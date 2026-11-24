@@ -1,4 +1,4 @@
-﻿"""
+"""
 Noah — AI assistant system
 
 This is the main module initialization file.
@@ -17,4 +17,4 @@ for _d in (DATA_DIR, LOG_DIR):
 
 APP_NAME = "Noah"
 __all__ = ("BASE_DIR", "LOG_DIR", "DATA_DIR", "__version__", "APP_NAME")
-__version__ = "0.25.3"
+__version__ = "0.25.4"
