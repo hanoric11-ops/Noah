@@ -1,4 +1,4 @@
-"""Диагностика голоса Ной — честный отчёт в voice_report.txt (v0.27.0).
+"""Диагностика голоса Ной — честный отчёт в voice_report.txt (v0.27.1).
 
 Зачем: хозяин просил «уши как у Алисы, Салют, Сири — без галлюцинаций».
 Чтобы ставить диагноз БЕЗ гаданий, этот скрипт проверяет ВЕСЬ голосовой
@@ -220,7 +220,7 @@ def check_mic_record(r: Reporter, seconds: float = 3.0) -> None:
         rms = float(np.sqrt(np.mean(a * a)) * 32768.0)
         peak = float(np.max(np.abs(a)) * 32768.0)
         r.ok(f"шум комнаты (RMS): {rms:.0f} ед., пик: {peak:.0f} ед.")
-        # порог будилки как в wake.py
+        # порог будилки как в wake.py (v0.27.1: считаем от измеренного шума)
         min_voice = 120.0
         noise_factor = 2.4
         try:
@@ -231,7 +231,7 @@ def check_mic_record(r: Reporter, seconds: float = 3.0) -> None:
             noise_factor = float(v.get("vad_noise_factor", 2.4))
         except Exception:                                 # noqa: BLE001
             pass
-        thr = max(noise * noise_factor, min_voice)
+        thr = max(rms * noise_factor, min_voice)
         r.ok(f"порог будилки: {thr:.0f} ед. (речь должна быть громче)")
         if peak >= thr:
             r.ok("в записи ЕСТЬ звук громче порога — будилка будет слышать")
