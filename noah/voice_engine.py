@@ -1,4 +1,4 @@
-"""Собственный голосовой движок Ной (v0.20.0 «Дыхание») — уши и рот.
+"""Собственный голосовой движок Ной (v0.27.0 «Уши без галлюцинаций») — уши и рот.
 
 Зачем (история): сервер Voicebox (чужой бинарник) на видеокарте падал
 при загрузке моделей, а Chatterbox в нашем процессе занимал ~10,5 ГБ из
@@ -18,6 +18,28 @@
     жалоба хозяина 30.10); голос Дмитрий + length_scale 0.95 + тишина
     между предложениями 0.12 с — самая «жидкая» связка (16% тишины
     против 26% у дефолта).
+
+v0.27.0 «Уши без галлюцинаций» (команда хозяина: «делай голос, и уши что
+б были без галлюцинаций и всё было как у станций Алиса, Салют, Сири»):
+
+  • ЕДИНЫЙ ВАЛИДАТОР ТЕКСТА validate_text() — прежде чем хоть слово
+    уйдёт в мозг, оно проходит проверку: не выдумка ли Whisper из тишины
+    («Продолжение следует», «Субтитры сделал…», «Подписывайтесь на
+    канал»), не дребезг ли («Ной. Ной. Ной. …»), не латиница ли вместо
+    русской речи, не «слишком много текста из короткого аудио» ли
+    (залипание декодера). Не прошло — в мозг не уходит, причина
+    честно пишется в журнал.
+  • МЕТА-РАСПОЗНАВАНИЕ transcribe_pcm_meta()/transcribe_wav_meta() —
+    контракт noah/wake.py: текст + уверенность (no_speech_prob,
+    avg_logprob). Раньше будилка звала метод, которого в репозитории
+    не было (AttributeError → «распознавание недоступно» → глухие уши).
+  • БЫСТРЫЕ УШИ GigaAM-v3 (Сбер, ONNX int8, MIT): команда разбирается
+    за 0,1–0,2 с против 2–3 с у whisper (замер 09.11). Whisper остаётся
+    запасным движком с подсказкой «Ной.». Файлы GigaAM лежат в
+    speech/gigaam/ (v3_ctc.int8.onnx + v3_vocab.txt); их нет — Ной
+    честно работает на whisper, молчаливых отказов нет.
+  • ТЕЛЕМЕТРИЯ: счётчик EARS_STATS (принято/отброшено и по каким
+    причинам) — видно в check_voice.py и в журнале.
 
 Приватность: всё считается локально, ни байта звука и текста наружу.
 Порядок pip-элиминации не нарушен: движок НИКОГДА не вызывает pip —
@@ -51,13 +73,29 @@ class EngineError(RuntimeError):
 
 # --------------------------------------------------------------- галлюцинации
 # Известные выдумки Whisper на тишине/шуме (русский + английский):
+# «Продолжение следует», титры, просьбы подписаться, пометки звуков
+# ([Музыка]), знаменитая «доставка продуктов» на шуме, английские
+# титровые шаблоны. Список расширяется по живым случаям из журнала.
 _HALLUCINATION_RE = re.compile(
-    r"^(?:продолжение\s+следует|субтитры\s+сделал\w*\s+dimatorzok|субтитры\s+делал\w*"
-    r"|приятного\s+просмотра|подписывай\w*\s+на\s+(?:наш\w*\s+)?канал"
+    r"^(?:продолжение\s+следует|субтитры\s+(?:сделал|делал)\w*(?:\s+\S+)?"
+    r"|приятного\s+(?:просмотра|аппетита)|подписыв\w*\s+на\s+(?:наш\w*\s+)?канал"
     r"|спасибо\s+за\s+просмотр|спасибо\s+что\s+смотрите|до\s+встречи\s+в\s+новых\s+сериях"
-    r"|this\s+video|thanks\s+for\s+watching|subscribe\s+to.*channel|amara\.org"
-    r"|смотрите\s+также|перевод выполнен|режиссёр(?:ская)?\s+версия)\b",
+    r"|this\s+video|thanks\s+for\s+watching|thank\s+you\s+for\s+watching"
+    r"|subscribe\s+to|please\s+subscribe|like\s+and\s+subscribe|amara\.org"
+    r"|смотрите\s+также|перевод\s+выполнен|переведено\s+фубасом"
+    r"|режиссёр(?:ская)?\s+версия|доставка\s+продуктов|коррекция\s+звуковых\s+дорожек"
+    r"|в\s+этом\s+видео|моё\s+имя\s+—|bye\s+bye)\b",
     re.IGNORECASE)
+
+# Пометки звуковых событий, которые Whisper печатает вместо речи:
+# «[Музыка]», «(аплодисменты)», «>>» и т. п. Фраза ТОЛЬКО из них — шум.
+_SOUND_TOKEN_RE = re.compile(r"[\[(<][^\])>]{0,30}[\])>]|>>")
+
+
+def is_sound_label_only(text: str) -> bool:
+    """Текст целиком из пометок звуков («[Музыка] (аплодисменты)») — True."""
+    t = _SOUND_TOKEN_RE.sub(" ", str(text or ""))
+    return not re.search(r"[а-яёa-z]", t.lower())
 
 
 def is_hallucination(text: str) -> bool:
@@ -66,6 +104,99 @@ def is_hallucination(text: str) -> bool:
     if not t:
         return True
     return bool(_HALLUCINATION_RE.match(str(text or "").strip()))
+
+
+# ------------------------------------------------------------ счётчик ушей
+# Телеметрия: сколько распознано и сколько отброшено валидатором (и почему).
+# Смотреть: check_voice.py → раздел «Уши (статистика)», а также журнал.
+EARS_STATS: dict = {"total": 0, "accepted": 0, "rejected": 0, "reasons": {}}
+_STATS_LOCK = threading.Lock()
+
+
+def _ears_stat(reason: str | None) -> None:
+    """Отметить одно распознавание: None — принято, иначе причина отброса."""
+    with _STATS_LOCK:
+        EARS_STATS["total"] += 1
+        if reason:
+            EARS_STATS["rejected"] += 1
+            EARS_STATS["reasons"][reason] = EARS_STATS["reasons"].get(reason, 0) + 1
+        else:
+            EARS_STATS["accepted"] += 1
+
+
+def validate_text(text: str, meta: dict | None = None,
+                  min_chars: int = 2) -> tuple:
+    """ВОРОТА ПЕРЕД МОЗГОМ: (ok, причина, чистый текст).
+
+    Всё, что не похоже на живую русскую речь, отбрасывается ЧЕСТНО —
+    с причиной в журнал, как у Алисы/Салют/Сири: лучше «не расслышал»,
+    чем выдуманный ответ из тишины.
+
+    Проверки (по порядку):
+      1. пусто / одна-две буквы               → «слишком коротко»
+      2. выдумки тишины («Продолжение
+         следует», «Субтитры сделал…»)         → «галлюцинация тишины»
+      3. «[Музыка] (аплодисменты)» без слов    → «метка звука вместо речи»
+      4. дребезг/эхо: «Ной. Ной. Ной.»         → «дребезг»
+      5. латиница вместо русской речи          → «не русская речь»
+      6. слишком много текста из короткого
+         аудио (залипание декодера)            → «текст длиннее аудио»
+      7. низкая уверенность (если есть мета:
+         no_speech_prob/avg_logprob)           → «не похоже на речь»
+    """
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    word_re = re.compile(r"[а-яёa-z0-9]+")
+    alpha_re = re.compile(r"[а-яёa-z]+")
+    cyr_re = re.compile(r"[а-яё]+", re.IGNORECASE)
+    words = word_re.findall(t.lower())
+    if not words or len("".join(alpha_re.findall(t.lower()))) < max(1, min_chars):
+        _ears_stat("слишком коротко")
+        return False, "слишком коротко", ""
+    if is_hallucination(t):
+        _ears_stat("галлюцинация тишины")
+        return False, "галлюцинация тишины", ""
+    if is_sound_label_only(t):
+        _ears_stat("метка звука вместо речи")
+        return False, "метка звука вместо речи", ""
+    # дребезг/самоэхо: ≥3 одинаковых слов подряд или ≥60% одного слова
+    if len(words) >= 3 and len(set(words)) == 1:
+        _ears_stat("дребезг/эхо")
+        return False, "дребезг/эхо", ""
+    if len(words) >= 4:
+        top = max(words.count(w) for w in set(words))
+        if top / len(words) >= 0.6:
+            _ears_stat("дребезг/эхо")
+            return False, "дребезг/эхо", ""
+    # латиница вместо русской речи: ни одного кириллического слова
+    cyr = cyr_re.findall(t)
+    if not cyr:
+        _ears_stat("не русская речь")
+        return False, "не русская речь", ""
+    m = meta if isinstance(meta, dict) else None
+    if m:
+        secs = float(m.get("seconds") or 0.0)
+        # заливание декодера: из 2–3 с аудио — сотни символов
+        if secs >= 1.0 and len(t) > 40 + 40 * secs:
+            _ears_stat("текст длиннее аудио")
+            return False, "текст длиннее аудио", ""
+        comp = float(m.get("compression_ratio") or 0.0)
+        if comp > 2.4 and len(words) >= 4:
+            _ears_stat("текст длиннее аудио")
+            return False, "текст длиннее аудио", ""
+        nsp = float(m.get("no_speech_prob") or 0.0)
+        alp = float(m.get("avg_logprob") or -9.0)
+        if nsp > 0.9 and alp < -1.2:
+            _ears_stat("не похоже на речь (низкая уверенность)")
+            return False, "не похоже на речь (низкая уверенность)", ""
+    _ears_stat(None)
+    return True, "", t
+
+
+def reject_message(reason: str) -> str:
+    """Честная фраза хозяину вместо выдумки (как у Алисы — «повторите»)."""
+    return ("Не расслышал — повторите, пожалуйста."
+            if reason == "слишком коротко"
+            else "Речь не распознал — повторите чуть громче.")
 
 
 def split_sentences(text: str, limit: int = 240) -> list[str]:
@@ -363,21 +494,36 @@ STT_MIN_BIN = {"tiny": 30 * 1024 * 1024,
                "medium": 1 * 1024 * 1024 * 1024,
                "large-v3": 2 * 1024 * 1024 * 1024}
 
+# Быстрые уши GigaAM-v3 (Сбер): файлы в speech/gigaam/, качает панель/
+# скрипт обновления; их нет — Ной работает на whisper (не молчит).
+GIGAAM_DIR_NAME = "gigaam"
+GIGAAM_MODEL = "v3_ctc.int8.onnx"
+GIGAAM_VOCAB = "v3_vocab.txt"
+
+_NO_META = {"text": "", "no_speech_prob": 1.0, "avg_logprob": -9.0,
+            "seconds": 0.0, "engine": "none"}
+
 
 class LocalEars:
-    """Распознавание речи faster-whisper: по умолчанию CPU (int8), русский.
+    """Распознавание речи: GigaAM-v3 (быстро) + faster-whisper (запасной).
 
-    transcribe_wav(path) — для кнопки «Говорить» (WAV любой частоты).
-    transcribe_pcm(pcm16, rate) — для будилки (моно, мгновенно).
+    v0.27.0 — контракт noah/wake.py: у ушей есть transcribe_pcm_meta()
+    и transcribe_wav_meta() → {text, no_speech_prob, avg_logprob, seconds,
+    engine}. Раньше будилка звала transcribe_pcm_meta, которого в
+    репозитории не было — уши молчали целиком (AttributeError гасился
+    как «распознавание недоступно»).
 
-    v0.20.0: устройство по умолчанию — ПРОЦЕССОР (видеопамять остаётся
-    мозгу); whisper-small int8 на Ryzen 5 3600 разбирает команду за 1–3 с.
-    Модель лежит в data/speech/stt/<модель>/ и качается напрямую
-    (с зеркалом) — huggingface-хаб не нужен.
+    Порядок выбора:
+      • GigaAM-v3 CTC int8 (ONNX Runtime, процессор, 0,07–0,16 с) — если
+        файлы модели на диске и voice.stt_gigaam не выключен;
+      • faster-whisper-small int8 (процессор, 1–3 с) — запасной и для
+        «страховки имени» (подсказка «Ной.»).
+    Всё на процессоре: видеопамять остаётся мозгу. Модель whisper лежит
+    в speech/stt/<модель>/ и качается напрямую (с зеркалом).
     """
 
     def __init__(self, model: str = "auto", device: str = "cpu",
-                 ram_gb: float = 0.0):
+                 ram_gb: float = 0.0, use_gigaam: bool = True):
         self._lock = threading.Lock()
         self._model_name = model
         self._device = device
@@ -385,6 +531,9 @@ class LocalEars:
         self._m = None                # WhisperModel
         self._ready = False
         self._failed: str | None = None
+        self._use_gigaam_enabled = bool(use_gigaam)
+        self._gigaam = None           # GigaAMEars (лениво)
+        self._gigaam_failed: str | None = None
 
     # ------------------------------------------------------------- статус
     @property
@@ -413,6 +562,46 @@ class LocalEars:
     def _stt_dir(self, model: str) -> Path:
         from noah.paths import speech_root
         return speech_root() / "stt" / model
+
+    def _gigaam_dir(self) -> Path:
+        from noah.paths import speech_root
+        return speech_root() / GIGAAM_DIR_NAME
+
+    def gigaam_present(self) -> bool:
+        """Файлы GigaAM уже на диске? (без загрузки в память)"""
+        try:
+            d = self._gigaam_dir()
+            return (d / GIGAAM_MODEL).is_file() and (d / GIGAAM_VOCAB).is_file()
+        except Exception:                                 # noqa: BLE001
+            return False
+
+    def _use_gigaam(self) -> bool:
+        """Быстрые уши включены и возможны? (звал wake.py — теперь есть)"""
+        if not self._use_gigaam_enabled:
+            return False
+        if self._gigaam is not None:
+            return True
+        if self._gigaam_failed:
+            return False
+        return self.gigaam_present()
+
+    def _gigaam_obj(self):
+        """GigaAMEars лениво; нет модели/библиотеки — None и честная причина."""
+        if self._gigaam is not None:
+            return self._gigaam
+        try:
+            from noah.stt_gigaam import GigaAMEars
+            g = GigaAMEars(self._gigaam_dir(),
+                           threads=max(4, (_cpu_count() or 4) - 2))
+            if not g.present():
+                self._gigaam_failed = ("файлы GigaAM не найдены в "
+                                       f"{self._gigaam_dir()}")
+                return None
+            self._gigaam = g
+            return g
+        except Exception as e:                            # noqa: BLE001
+            self._gigaam_failed = str(e)[:160]
+            return None
 
     def _ensure_model(self, model: str) -> Path:
         """Скачать модель напрямую (4 файла), с зеркалом; вернуть папку."""
@@ -462,8 +651,8 @@ class LocalEars:
                 WhisperModel = faster_whisper.WhisperModel
             except Exception as e:                        # noqa: BLE001
                 self._failed = ("нет библиотеки faster-whisper — библиотеки "
-                                "уже внутри Ной_Один_файл_v0.23.0.exe: "
-                                f"переустановите Ной из него. {e}")
+                                "уже внутри сборки Ной: переустановите Ной "
+                                f"из неё. {e}")
                 raise EngineError(self._failed) from e
             model, device = self.resolve()
             compute = "int8"          # int8 живёт и на Pascal (sm_61), и на CPU
@@ -502,8 +691,13 @@ class LocalEars:
             self._m = None
             self._ready = False
 
-    # ----------------------------------------------------------- распознать
-    def _run(self, audio16k, use_vad: bool) -> str:
+    # --------------------------------------------------- whisper с метой
+    def _whisper_meta(self, audio16k, prompt: str = "") -> dict:
+        """whisper → {text, no_speech_prob, avg_logprob, seconds, engine}.
+
+        Уверенность агрегируется по сегментам (вес — длительность), поэтому
+        один тихий сегмент не портит картину целой фразы.
+        """
         m = self._get()
         with self._lock:            # одна транскрипция за раз
             try:
@@ -511,28 +705,115 @@ class LocalEars:
                     audio16k, language="ru", beam_size=1,
                     temperature=0.0,
                     condition_on_previous_text=False,
-                    vad_filter=False,        # v0.20.0: свой VAD в будилке;
+                    vad_filter=False,        # свой VAD в будилке;
                                              # Silero требовал бы onnxruntime
                     no_speech_threshold=0.55,
                     log_prob_threshold=-0.9,
                     compression_ratio_threshold=2.4,
+                    initial_prompt=(prompt or None) or None,
                 )
-                texts = []
+                texts: list[str] = []
+                w_sum = 0.0
+                alp_sum = 0.0
+                nsp_sum = 0.0
+                comp = 0.0
+                n_seg = 0
                 for s in segments:
-                    t = (s.text or "").strip()
-                    if not t:
-                        continue
-                    # страховка от галлюцинаций: тихий/бессмысленный сегмент
-                    if float(getattr(s, "no_speech_prob", 0.0)) > 0.9 \
-                            and float(getattr(s, "avg_logprob", 0.0)) < -1.2:
-                        continue
-                    texts.append(t)
-                text = " ".join(texts).strip()
-                if is_hallucination(text):
-                    return ""
-                return text
+                    dur = max(0.1, float(getattr(s, "end", 0.0))
+                              - float(getattr(s, "start", 0.0)))
+                    t = (getattr(s, "text", "") or "").strip()
+                    nsp = float(getattr(s, "no_speech_prob", 0.0))
+                    alp = float(getattr(s, "avg_logprob", -9.0))
+                    comp = max(comp, float(getattr(s, "compression_ratio", 0.0)))
+                    # страховка: тихий/бессмысленный сегмент не несёт текст
+                    if t and not (nsp > 0.9 and alp < -1.2):
+                        texts.append(t)
+                    w_sum += dur
+                    alp_sum += alp * dur
+                    nsp_sum += nsp * dur
+                    n_seg += 1
+                secs = float(len(audio16k)) / 16000.0
+                if w_sum <= 0.0:
+                    w_sum = 1.0
+                meta = {"text": " ".join(texts).strip(),
+                        "no_speech_prob": round(nsp_sum / w_sum, 3),
+                        "avg_logprob": round(alp_sum / w_sum, 3),
+                        "compression_ratio": round(comp, 3),
+                        "segments": n_seg,
+                        "seconds": round(secs, 2),
+                        "engine": "whisper"}
+                return meta
             except Exception as e:                        # noqa: BLE001
                 raise EngineError(f"распознавание не удалось: {e}") from e
+
+    def _gigaam_meta(self, audio16k) -> dict:
+        """GigaAM → та же мета; ошибка — EngineError (честно, не молча)."""
+        g = self._gigaam_obj()
+        if g is None:
+            raise EngineError(f"GigaAM недоступна: {self._gigaam_failed}")
+        d = g.transcribe(audio16k)
+        d["engine"] = "gigaam"
+        return d
+
+    # ------------------------------------------------- мета-API (wake.py)
+    def transcribe_pcm_meta(self, pcm, rate: int = 16000,
+                            prompt: str = "",
+                            backend: str | None = None) -> dict:
+        """Моно PCM → {text, no_speech_prob, avg_logprob, seconds, engine}.
+
+        backend: None/"auto" — GigaAM, если возможна, иначе whisper;
+        "gigaam" / "whisper" — принудительно (страховка имени в будилке).
+        """
+        if isinstance(pcm, (bytes, bytearray)):
+            a = np.frombuffer(bytes(pcm), dtype="<i2").astype(np.float32) / 32768.0
+        else:
+            a = np.asarray(list(pcm), dtype=np.float32)
+        if rate != 16000:
+            n2 = max(1, int(round(len(a) * 16000.0 / float(rate))))
+            idx = np.linspace(0, len(a) - 1, n2)
+            a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
+        secs = round(float(len(a)) / 16000.0, 2)
+        be = str(backend or "auto").strip().lower()
+        # короткий писк/клик — не речь, честная мета «пусто»
+        if len(a) < int(16000 * 0.15):
+            return dict(_NO_META, seconds=secs)
+        # 1) быстрые уши
+        if be in ("auto", "gigaam") and self._use_gigaam():
+            try:
+                return self._gigaam_meta(a)
+            except Exception as e:                        # noqa: BLE001
+                journal.log("уши", f"GigaAM не смогла ({str(e)[:120]}) "
+                                   "— пробую whisper")
+                self._gigaam = None
+                if be == "gigaam":
+                    return dict(_NO_META, seconds=secs)
+        # 2) whisper (запасной; с подсказкой «Ной.» — иного не слышал)
+        return self._whisper_meta(a, prompt=prompt)
+
+    def transcribe_wav_meta(self, path: Path, prompt: str = "",
+                            backend: str | None = None) -> dict:
+        """WAV-файл → мета (кнопка «Говорить», диагностика)."""
+        return self.transcribe_pcm_meta(self._wav_to_16k(Path(path)),
+                                        rate=16000, prompt=prompt,
+                                        backend=backend)
+
+    # --------------------------------------------- старый API (только текст)
+    def _emit(self, meta: dict, source: str) -> str:
+        """Общий выход: валидатор + телеметрия. Пусто → причина в журнал."""
+        text = str(meta.get("text") or "").strip()
+        ok, reason, clean = validate_text(text, meta, min_chars=2)
+        if ok:
+            return clean
+        journal.log("уши", f"{source}: отброшено ({reason}): "
+                           f"«{text[:70]}» (nsp {meta.get('no_speech_prob')}, "
+                           f"alp {meta.get('avg_logprob')}, "
+                           f"{meta.get('seconds')} с, {meta.get('engine')})")
+        return ""
+
+    def _run(self, audio16k, use_vad: bool = False) -> str:
+        """Легаси-вызов: распознать и вернуть только чистый текст."""
+        meta = self._whisper_meta(audio16k)
+        return self._emit(meta, "уши")
 
     @staticmethod
     def _wav_to_16k(path: Path):
@@ -553,21 +834,14 @@ class LocalEars:
         return a
 
     def transcribe_wav(self, path: Path, language: str = "ru") -> str:
-        """Распознать WAV-файл (кнопка «Говорить»)."""
-        return self._run(self._wav_to_16k(Path(path)), use_vad=False)
+        """Распознать WAV-файл (кнопка «Говорить»): валидация внутри."""
+        meta = self.transcribe_wav_meta(path)
+        return self._emit(meta, "кнопка")
 
-    def transcribe_pcm(self, pcm: "bytes | list[float]",
-                        rate: int = 16000) -> str:
-        """Распознать моно PCM-сэмплы (будилка). rate — частота записи."""
-        if isinstance(pcm, (bytes, bytearray)):
-            a = np.frombuffer(bytes(pcm), dtype="<i2").astype(np.float32) / 32768.0
-        else:
-            a = np.asarray(list(pcm), dtype=np.float32)
-        if rate != 16000:
-            n2 = max(1, int(round(len(a) * 16000.0 / float(rate))))
-            idx = np.linspace(0, len(a) - 1, n2)
-            a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
-        return self._run(a, use_vad=False)
+    def transcribe_pcm(self, pcm, rate: int = 16000) -> str:
+        """Моно PCM (будилка, легаси): валидация внутри."""
+        meta = self.transcribe_pcm_meta(pcm, rate=rate)
+        return self._emit(meta, "будилка")
 
 
 def _cpu_count() -> int:
@@ -601,7 +875,8 @@ class Engine:
                 self.ears = LocalEars(
                     model=str(v.get("stt_model", "auto")),
                     device=str(v.get("stt_device", "cpu")),
-                    ram_gb=float(prof.get("ram_gb") or 0.0))
+                    ram_gb=float(prof.get("ram_gb") or 0.0),
+                    use_gigaam=bool(v.get("stt_gigaam", True)))
             if self.mouth is None:
                 self.mouth = PiperMouth(
                     voice=str(v.get("tts_voice", "dmitri")),
@@ -613,9 +888,12 @@ class Engine:
     def status_line(self) -> str:
         parts = []
         if self.ears:
-            parts.append("уши: " + ("готовы" if self.ears.ready
-                                    else (f"нет ({self.ears.failed})" if self.ears.failed
-                                          else "загрузятся при первом слушании")))
+            if self.ears._use_gigaam():
+                parts.append("уши: GigaAM (быстрые) + whisper запасной")
+            else:
+                parts.append("уши: " + ("готовы" if self.ears.ready
+                                        else (f"нет ({self.ears.failed})" if self.ears.failed
+                                              else "загрузятся при первом слушании")))
         if self.mouth:
             vname = {"dmitri": "Дмитрий", "irina": "Ирина",
                      "ruslan": "Руслан", "denis": "Денис"}.get(
