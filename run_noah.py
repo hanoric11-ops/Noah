@@ -1,0 +1,203 @@
+"""Лаунчер Ной: запускает шину, ядро и интерфейс одним кликом.
+
+  python run_noah.py              — графический режим (панель + аватар)
+  python run_noah.py --hidden     — скрытый старт (трей + аватар, панель спрятана)
+  python run_noah.py --console    — консольный режим
+
+В собранном .exe (PyInstaller) всё работает в одном процессе:
+шина — фоновым потоком, ядро — в потоках, интерфейс — в главном.
+Голос (v0.20.0+) — свой тракт: рот — Пайпер (процессор), уши —
+faster-whisper/GigaAM; всё качается ОДИН раз через noah/dlman.py в общую
+папку данных (data_root()/speech, см. noah/paths.py) и прогресс каждой
+загрузки виден полосой в панели. Скрытого voicebox-server.exe больше нет
+(выведен из тракта), поэтому никаких подпроцессов самого себя и pip:
+pip-элиминация (директива хозяина) — ни один вызов pip в программе
+не остался, легаси-цепочка «рантайм-Python → pip из колеса» удалена
+целиком (отчёт хозяина 29.10: «рантайм не подготовился», код 126).
+
+v0.9.17 «Чёрный ящик»: весь запуск пишется в журнал noah/journal.py
+(data/journal.log + эхо в терминал); ЛЮБОЕ необработанное исключение →
+журнал + отчёт data/crash_ГГГГММДД_ЧЧММСС.log; фатальный сбой запуска →
+окно на экране: что сломалось и ГДЕ отчёт — хозяин присылает файл, и
+причина становится видна.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path as _Path
+
+# v0.23.0: при запуске «runtime\python.exe run_noah.py» из другого каталога
+# (ярлык установщика) папка сценария обязана быть в sys.path ДО импорта noah
+sys.path.insert(0, str(_Path(__file__).resolve().parent))
+
+from noah import BASE_DIR
+from noah import __version__ as _NOAH_VERSION
+from noah import config as cfgmod
+from noah import journal
+
+
+def _is_packaged() -> bool:
+    """v0.13.0 «Настоящий установщик»: Ной, установленный установщиком,
+    несёт СВОЙ Python в папке runtime рядом с кодом — такой запуск
+    приравнивается к exe: один процесс, окно отчёта при фатальном сбое,
+    никаких дочерних python-процессов и консолей."""
+    return (BASE_DIR / "runtime" / "python.exe").is_file()
+
+
+def _spawn(args: list[str]) -> subprocess.Popen:
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return subprocess.Popen([sys.executable] + args, **kwargs)
+
+
+def _port_busy(port: int) -> bool:
+    """Занят ли порт шины (кто-то уже слушает)."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.4)
+        return s.connect_ex(("127.0.0.1", int(port))) == 0
+
+
+def _kill_bus_holders(port: int) -> None:
+    """v0.20.0: убить зомби-экземпляр, держащий порт шины (Windows).
+
+    Регрессия хозяина: «при повторном запуске ИИ зависает и более не
+    отвечает». Причина: прошлый экземпляр (или зависший pythonw) держит
+    порт 8765 — новая шина подняться не может, ядро и панель молча
+    подключаются к МЁРТВОЙ шине старого экземпляра. Лечим: перед стартом
+    находим процесс на порту и закрываем его; после этого шина точно наша.
+    """
+    if sys.platform != "win32" or not _port_busy(port):
+        return
+    journal.log("запуск", f"порт шины {port} занят — ищу и закрываю прошлый "
+                          "экземпляр Ной…")
+    pids: set[str] = set()
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
+                             capture_output=True, text=True, timeout=15)
+        for line in (out.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3].upper() == "LISTENING" \
+                    and parts[1].endswith(f":{port}"):
+                pids.add(parts[4])
+    except Exception as _ne:                              # noqa: BLE001
+        journal.log("запуск", f"netstat не ответил ({_ne}) — продолжаю как есть")
+    for pid in pids:
+        if pid == str(os.getpid()):
+            continue
+        try:
+            subprocess.run(["taskkill", "/F", "/PID", pid],
+                           capture_output=True, timeout=15)
+            journal.log("запуск", f"закрыл прошлый экземпляр (PID {pid})")
+        except Exception as _ke:                          # noqa: BLE001
+            journal.log("запуск", f"не смог закрыть PID {pid}: {_ke}")
+    time.sleep(0.6)
+
+
+def _run_single_process(port: int, console: bool, hidden: bool) -> int:
+    """Режим .exe: шина, ядро и интерфейс в одном процессе."""
+    _kill_bus_holders(port)
+    journal.log("запуск", "стартую шину сообщений (в потоке)…")
+    from noah.hub import start_in_thread
+    stop_hub = start_in_thread(port)
+    time.sleep(0.5)
+    journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+
+    code = 0
+    core = None
+    try:
+        journal.log("запуск", "стартую ядро (гибридный мозг)…")
+        from noah.core import NoahCore
+        core = NoahCore(port)
+        core.start()
+        time.sleep(0.5)
+        journal.log("запуск", "ядро запущено")
+
+        if console:
+            journal.log("запуск", "стартую консольный режим…")
+            from noah.console import run_console
+            run_console(port)
+        else:
+            journal.log("запуск", "стартую интерфейс (панель)…",
+                        "скрытый старт" if hidden else "")
+            from noah.ui.panel import run_app
+            code = run_app(port, start_hidden=hidden) or 0
+            journal.log("запуск", "интерфейс закрыт", f"код {code}")
+    finally:
+        if core is not None:
+            try:
+                core.stop()
+            except Exception:
+                pass
+        stop_hub()
+    return code
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Лаунчер Ной")
+    parser.add_argument("--console", action="store_true", help="консольный режим без графики")
+    parser.add_argument("--hidden", action="store_true", help="скрытый старт: панель спрятана, Ной в трее")
+    args = parser.parse_args()
+
+    # ─── v0.9.17: чёрный ящик включается ДО всего остального.
+    journal.install_excepthook()
+    cfg = cfgmod.load()
+    port = int(cfg.get("hub_port", 8765))
+    journal.startup(_NOAH_VERSION, port)
+
+    if getattr(sys, "frozen", False) or _is_packaged():
+        # Собранный .exe или установленный через установщик: один процесс.
+        # v0.9.17: фатальный сбой запуска → отчёт + ОКНО с его путём
+        # (просьба хозяина: «чтобы я мог прислать — и мы поняли проблему»).
+        try:
+            code = _run_single_process(port, args.console, args.hidden)
+        except Exception as e:  # noqa: BLE001 — ловим всё: это последняя инстанция
+            journal.fatal_and_report("запуск Ной.exe", e,
+                                     version=_NOAH_VERSION,
+                                     show_popup=True)
+            raise SystemExit(3)
+        sys.exit(code)
+
+    journal.log("запуск", "стартую шину сообщений (отдельным процессом)…")
+    _kill_bus_holders(port)          # v0.20.0: зомби-экземпляр — причина
+    hub = _spawn(["-m", "noah.hub", "--port", str(port)])   # «зависает при повторном запуске»
+    time.sleep(0.8)
+    journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+
+    journal.log("запуск", "стартую ядро (отдельным процессом)…")
+    core = _spawn(["-m", "noah.core"])
+    time.sleep(0.5)
+    journal.log("запуск", "ядро запущено")
+
+    code = 0
+    try:
+        if args.console:
+            from noah.console import run_console
+            run_console(port)
+        else:
+            try:
+                from noah.ui.panel import run_app
+                print("Ной: открываю панель…" if not args.hidden else "Ной: стартую скрыто (трей)…")
+                code = run_app(port, start_hidden=args.hidden) or 0
+            except ImportError as e:
+                print(f"Графическая библиотека недоступна ({e}), перехожу в консольный режим.")
+                from noah.console import run_console
+                run_console(port)
+    finally:
+        for proc in (core, hub):
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

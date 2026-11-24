@@ -1,0 +1,164 @@
+{
+  "hub_port": 8765,
+  "user_name": "",
+  "user_city": "",
+  "brains": {
+    "route_mode": "local_first",
+    "local": {
+      "enabled": true,
+      "provider": "llamacpp",
+      "base_url": "http://127.0.0.1:11434",
+      "model": "qwen3.5:9b",
+      "num_ctx": 64000,
+      "num_predict": 64000,
+      "temperature": 0.7,
+      "keep_alive": "1h",
+      "fast": true,
+      "preferred_model": "qwen3.5:9b"
+    },
+    "roles": {
+      "main": "",
+      "selfdev": ""
+    },
+    "cloud": {
+      "enabled": false,
+      "provider": "groq",
+      "api_key": "",
+      "model": "llama-3.3-70b-versatile",
+      "base_url": ""
+    },
+    "specialists": {
+      "search": {
+        "enabled": false,
+        "provider": "glm",
+        "api_key": "",
+        "model": "glm-4.5-flash",
+        "base_url": ""
+      },
+      "selfdev": {
+        "enabled": false,
+        "provider": "glm",
+        "api_key": "",
+        "model": "glm-4.5-flash",
+        "base_url": ""
+      }
+    }
+  },
+  "profiles": {
+    "active": "default",
+    "known": [
+      "default"
+    ],
+    "ask_on_start": true,
+    "wizard_on_start": true,
+    "data": {
+      "default": {
+        "user_name": "",
+        "user_city": "Новосибирск"
+      }
+    }
+  },
+  "files": {
+    "index_enabled": true,
+    "index_roots": [],
+    "index_max_files": 80000,
+    "index_depth": 6,
+    "index_exclude": [
+      "node_modules",
+      "__pycache__",
+      ".git",
+      "$RECYCLE.BIN",
+      "Windows",
+      "AppData",
+      "system volume information"
+    ]
+  },
+  "privacy": {
+    "block_cloud_on_card_numbers": true
+  },
+  "actions": {
+    "confirm_all": false
+  },
+  "ui": {
+    "scale": 100,
+    "show_avatar": true,
+    "avatar_size": 150,
+    "avatar_fps": 20,
+    "close_to_tray": true,
+    "avatar_pin_pos": true,
+    "avatar_click_through": true,
+    "clip_history": true,
+    "cursor_glow": true,
+    "notify_bubble": true,
+    "voice_reminders": true,
+    "voice_input": true,
+    "voice_name": "",
+    "audio_output_device": null,
+    "audio_input_device": null,
+    "audio_output_device_name": "",
+    "audio_input_device_name": "",
+    "window": {
+      "w": 1240,
+      "h": 869,
+      "max": false
+    },
+    "frameless": true
+  },
+  "voicebox": {
+    "enabled": false,
+    "port": 17500,
+    "data_mode": "auto",
+    "force_cpu": false,
+    "server_path": "",
+    "auto_install": false,
+    "warmup": false,
+    "stt_model": "auto"
+  },
+  "voice": {
+    "engine": "auto",
+    "wake_enabled": true,
+    "wake_word": "ной",
+    "silence_finish_s": 2.0,
+    "max_record_s": 15.0,
+    "followup_s": 8.0,
+    "min_command_chars": 2,
+    "app_volume": 1.0,
+    "min_voice_rms": 120.0,
+    "vad_noise_factor": 2.4,
+    "volume": 1.0,
+    "stt_model": "auto",
+    "stt_device": "cpu",
+    "tts_voice": "dmitri",
+    "tts_engine": "auto",
+    "silero_model": "v5",
+    "silero_voice": "eugene",
+    "silero_rate": "medium",
+    "silero_pause": 0.25,
+    "accents": {},
+    "piper_length_scale": 0.85,
+    "piper_sentence_silence": 0.05,
+    "tts_idle_unload_min": 0
+  },
+  "supervisor": {
+    "sample_interval": 20
+  },
+  "backup": {
+    "keep": 10
+  },
+  "memory": {
+    "context_messages": 14,
+    "db_path": "data/memory.db"
+  },
+  "screensense": {
+    "enabled": false,
+    "watch_interval_sec": 20,
+    "change_threshold": 8.0,
+    "max_events": 60,
+    "vision_enabled": true,
+    "vision_model": "moondream"
+  },
+  "web_search": {
+    "enabled": true,
+    "max_results": 6
+  }
+}

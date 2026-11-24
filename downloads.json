@@ -1,0 +1,74 @@
+{
+ "audit.test": {
+  "url": "https://yandex.ru/pogoda/novosibirsk",
+  "dst": "C:\\Temp\\tmpplxj_pc8\\page.html",
+  "status": "done",
+  "size": 1319967,
+  "updated": "2026-11-10T02:22:50"
+ },
+ "audit.progress": {
+  "url": "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip",
+  "dst": "C:\\Temp\\tmpc9hi0dpf\\piper_windows_amd64.zip",
+  "status": "done",
+  "size": 22477236,
+  "updated": "2026-11-10T02:21:54",
+  "note": "URLError: <urlopen error [WinError 10054] Удаленный хост принудительно разорвал существующее подключение>"
+ },
+ "test_0261_1794254932": {
+  "url": "https://speed.hetzner.de/10MB.bin",
+  "dst": "C:\\Temp\\noah_read\\dltest\\10MB.bin",
+  "status": "error",
+  "size": 0,
+  "updated": "2026-11-10T03:08:52",
+  "note": "URLError: <urlopen error [Errno 11001] getaddrinfo failed>"
+ },
+ "test_0261_1794255031": {
+  "url": "https://www.python.org/ftp/python/3.12.4/python-3.12.4-embed-amd64.zip",
+  "dst": "C:\\Temp\\noah_read\\dltest\\embed.zip",
+  "status": "done",
+  "size": 11065736,
+  "updated": "2026-11-10T03:10:32"
+ },
+ "test_0261_1794255072": {
+  "url": "https://www.python.org/ftp/python/3.12.4/python-3.12.4-embed-amd64.zip",
+  "dst": "C:\\Temp\\noah_read\\dltest\\embed.zip",
+  "status": "done",
+  "size": 11065736,
+  "updated": "2026-11-10T03:11:13"
+ },
+ "piper.voice.ruslan": {
+  "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/ru_RU-ruslan-medium.onnx",
+  "dst": "C:\\ProgramData\\Noah\\speech\\voices\\ru_RU-ruslan-medium.onnx",
+  "status": "done",
+  "size": 63201294,
+  "updated": "2026-11-10T03:16:56"
+ },
+ "piper.voice.ruslan.json": {
+  "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/ru_RU-ruslan-medium.onnx.json",
+  "dst": "C:\\ProgramData\\Noah\\speech\\voices\\ru_RU-ruslan-medium.onnx.json",
+  "status": "done",
+  "size": 4882,
+  "updated": "2026-11-10T03:16:57"
+ },
+ "piper.voice.denis": {
+  "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx",
+  "dst": "C:\\ProgramData\\Noah\\speech\\voices\\ru_RU-denis-medium.onnx",
+  "status": "done",
+  "size": 63221984,
+  "updated": "2026-11-10T03:22:40"
+ },
+ "piper.voice.denis.json": {
+  "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx.json",
+  "dst": "C:\\ProgramData\\Noah\\speech\\voices\\ru_RU-denis-medium.onnx.json",
+  "status": "done",
+  "size": 5464,
+  "updated": "2026-11-10T03:22:41"
+ },
+ "silero.v5": {
+  "url": "https://models.silero.ai/models/tts/ru/v5_ru.pt",
+  "dst": "C:\\ProgramData\\Noah\\speech\\silero\\v5_ru.pt",
+  "status": "done",
+  "size": 145382211,
+  "updated": "2026-11-10T04:50:58"
+ }
+}

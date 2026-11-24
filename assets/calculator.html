@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Калькулятор — Ной</title>
+<style>
+  :root { --bg:#07070d; --card:#10101c; --btn:#161628; --acc:#8b5cf6; --txt:#e9e7f5; --txt2:#a8a3c7; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:'Segoe UI',system-ui,sans-serif; }
+  body { background:radial-gradient(1200px 700px at 20% -10%, rgba(139,92,246,.22), transparent 60%),
+                    radial-gradient(900px 600px at 110% 110%, rgba(139,92,246,.14), transparent 55%), var(--bg);
+         min-height:100vh; display:flex; align-items:center; justify-content:center; color:var(--txt); }
+  .calc { width:340px; background:var(--card); border:1px solid rgba(139,92,246,.28);
+          border-radius:18px; padding:18px; box-shadow:0 24px 70px rgba(0,0,0,.55); }
+  .head { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .head h1 { font-size:13px; font-weight:600; color:var(--txt2); letter-spacing:1px; }
+  .head .dot { width:9px; height:9px; border-radius:50%; background:var(--acc);
+               box-shadow:0 0 10px var(--acc); }
+  .screen { background:#0a0a12; border:1px solid rgba(139,92,246,.18); border-radius:12px;
+            padding:12px 14px; margin-bottom:14px; text-align:right; }
+  .expr  { min-height:16px; font-size:13px; color:var(--txt2); word-break:break-all; }
+  .value { font-size:30px; font-weight:700; margin-top:2px; word-break:break-all; }
+  .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  button { border:0; border-radius:10px; padding:13px 0; font-size:17px; cursor:pointer;
+           background:var(--btn); color:var(--txt); transition:filter .12s, transform .05s; }
+  button:hover { filter:brightness(1.25); }
+  button:active { transform:scale(.96); }
+  .fn  { color:#c4b5fd; background:rgba(139,92,246,.14); }
+  .eq  { background:linear-gradient(135deg,#8b5cf6,#6d28d9); color:#fff; }
+  .zero{ grid-column:span 2; }
+  .note { margin-top:12px; font-size:11px; color:var(--txt2); text-align:center; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="calc">
+  <div class="head"><h1>КАЛЬКУЛЯТОР · НОЙ</h1><div class="dot"></div></div>
+  <div class="screen">
+    <div class="expr" id="expr">&nbsp;</div>
+    <div class="value" id="value">0</div>
+  </div>
+  <div class="grid" id="pad">
+    <button class="fn" data-a="C">C</button>
+    <button class="fn" data-a="back">←</button>
+    <button class="fn" data-a="%">%</button>
+    <button class="fn" data-a="/">÷</button>
+    <button data-n="7">7</button><button data-n="8">8</button><button data-n="9">9</button>
+    <button class="fn" data-a="*">×</button>
+    <button data-n="4">4</button><button data-n="5">5</button><button data-n="6">6</button>
+    <button class="fn" data-a="-">−</button>
+    <button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button>
+    <button class="fn" data-a="+">+</button>
+    <button class="zero" data-n="0">0</button>
+    <button data-n=",">,</button>
+    <button class="fn" data-a="sq">x²</button>
+    <button class="fn" data-a="sqrt">√</button>
+    <button class="eq" data-a="=" style="grid-column:span 4">=</button>
+  </div>
+  <div class="note">Встроенный калькулятор Ной (запасной, открыт в браузере,<br>
+    потому что приложение «Калькулятор» не установлено). Работает офлайн.</div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var cur = "0", expr = "", fresh = true;
+  var vEl = document.getElementById("value"), eEl = document.getElementById("expr");
+  function show() { vEl.textContent = cur; eEl.innerHTML = expr || "&nbsp;"; }
+  function calc(s) {
+    s = s.replace(/,/g, ".").replace(/[^0-9+\-*/().% ]/g, "");
+    if (!s) return "0";
+    try { s = s.replace(/(\d+(?:\.\d+)?)%/g, "($1/100)");
+          var r = Function('"use strict";return (' + s + ')')();
+          if (typeof r !== "number" || !isFinite(r)) return "Ошибка";
+          return String(Math.round(r * 1e10) / 1e10).replace(".", ",");
+        } catch (e) { return "Ошибка"; } }
+  function press(a, n) {
+    if (n) {
+      if (fresh || cur === "0" || cur === "Ошибка") { cur = n === "," ? "0," : n; fresh = false; }
+      else if (!(n === "," && cur.indexOf(",") >= 0)) { cur += n; }
+      show(); return;
+    }
+    switch (a) {
+      case "C": cur = "0"; expr = ""; fresh = true; break;
+      case "back": cur = cur.length > 1 ? cur.slice(0, -1) : "0"; break;
+      case "sq": cur = calc(cur + "*" + cur); fresh = true; break;
+      case "sqrt": cur = calc("Math.sqrt(" + cur.replace(/,/g, ".") + ")").replace(".", ","); fresh = true; break;
+      case "=": expr = expr + " " + cur + " ="; cur = calc(expr.replace("=", "").replace(/ /g, "")); fresh = true; show(); expr = ""; return;
+      default: expr = expr + " " + cur + " " + a; fresh = true;
+    }
+    show();
+  }
+  document.getElementById("pad").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button"); if (!b) return;
+    press(b.dataset.a, b.dataset.n);
+  });
+  document.addEventListener("keydown", function (ev) {
+    var k = ev.key;
+    if (/^[0-9]$/.test(k)) press(null, k);
+    else if (k === "." || k === ",") press(null, ",");
+    else if ("+-*/%".indexOf(k) >= 0) press(k);
+    else if (k === "Enter" || k === "=") press("=");
+    else if (k === "Backspace") press("back");
+    else if (k === "Escape") press("C");
+  });
+  show();
+})();
+</script>
+</body>
+</html>
