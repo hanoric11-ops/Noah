@@ -1,4 +1,4 @@
-"""Менеджер задач Ной (v0.9.5) — минимум 4 параллельных задачи по плану хозяина.
+"""Менеджер задач Ной (v0.9.5) — минимум 4 параллельные задачи по плану хозяина.
 
 Хозяин: «должно работать минимум 4 задачи:
   1. сам интерфейс для работы;
@@ -10,11 +10,13 @@
 «какие задачи работают». Задачи:
   • interface     — сама панель (UI-процесс Ной); менеджер её не создаёт,
                     а отражает её состояние;
-  • selfdev       — сердце будущего саморазвития: пульс-задача, которая
-                    раз в PULSE_S собирает лёгкий статус (версия, мозги,
-                    размер кода) и кладёт в data/selfdev_heartbeat.json.
-                    Реальные правки кода появятся в фазе «Саморазвитие» —
-                    и КАЖДОЕ действие будет проходить через Надзирателя;
+  • selfdev       — сердце саморазвития. v0.29.0 «Разум Ouroboros»: здесь
+                    живёт Разум Ной (память, циклы самоанализа, идеи,
+                    модули по запросу — адаптация razzant/ouroboros, MIT).
+                    Каждый цикл собирает честные факты и размышляет ролью
+                    selfdev; правки кода НЕ применяются автоматически —
+                    только предложения для хозяина. КАЖДОЕ действие проходит
+                    под присмотром Надзирателя;
   • supervisor    — Надзиратель (см. supervisor.py);
   • systemwatch   — системный наблюдатель + привычки (см. systemwatch.py).
 
@@ -36,7 +38,7 @@ GUARD_S = 15.0               # как часто проверяем живуче
 
 TASK_TITLES = {
     "interface": "Интерфейс (панель и аватар)",
-    "selfdev": "Саморазвитие (сердце, под присмотром Надзирателя)",
+    "selfdev": "Саморазвитие (Разум Ной, под присмотром Надзирателя)",
     "supervisor": "Надзиратель (защита и белый список сети)",
     "systemwatch": "Контроль системы и привычки",
 }
@@ -45,10 +47,12 @@ TASK_TITLES = {
 class TaskManager:
     """Запуск/остановка/статус фоновых задач Ной."""
 
-    def __init__(self, supervisor=None, systemwatch=None, data_dir=None) -> None:
+    def __init__(self, supervisor=None, systemwatch=None, data_dir=None,
+                 mind=None) -> None:
         self.supervisor = supervisor
         self.syswatch = systemwatch
         self.data_dir = Path(data_dir) if data_dir else None
+        self.mind = mind                    # v0.29.0: Разум Ной (или None)
         self._stop = threading.Event()
         self._threads: dict[str, threading.Thread] = {}
         self._started_at = 0.0
@@ -62,6 +66,19 @@ class TaskManager:
             self.supervisor.start()
         if self.syswatch is not None:
             self.syswatch.start()
+        # v0.29.0: если Разум не передали снаружи — создаём сами (пульс
+        # памяти и саморазвития должен жить на любом способе запуска).
+        # Секция "mind" с enabled=false полностью выключает Разум.
+        if self.mind is None:
+            try:
+                from noah.config import load as _load_cfg
+                _mind_cfg = (_load_cfg().get("mind") or {})
+                if bool(_mind_cfg.get("enabled", True)):
+                    from noah.mind import Mind
+                    self.mind = Mind(data_dir=self.data_dir,
+                                     version=self._version, cfg=_load_cfg())
+            except Exception:
+                self.mind = None
         t = threading.Thread(target=self._selfdev_loop, daemon=True,
                              name="noah-selfdev")
         t.start()
@@ -83,13 +100,17 @@ class TaskManager:
                 self.syswatch.close()
             except Exception:
                 pass
+        if self.mind is not None:
+            try:
+                self.mind.close()
+            except Exception:
+                pass
 
     # -------------------------------------------------------------- задачи
     def _selfdev_loop(self) -> None:
-        """Пульс саморазвития: раз в PULSE_S пишет живой статус на диск.
-
-        Настоящее самоперепрограммирование — следующая фаза, и она будет
-        работать ТОЛЬКО через Надзирателя (правила в коде не обойти).
+        """Пульс саморазвития: раз в PULSE_S пишет живой статус на диск и
+        даёт Разуму шаг (цикл самоанализа — только когда хозяин включил
+        саморазвитие; код Разум не правит, только предложения).
         """
         first = True
         while not self._stop.wait(2 if first else PULSE_S):
@@ -102,10 +123,15 @@ class TaskManager:
                         json.dumps({"ts": time.time(),
                                     "beats": self._selfdev_beats,
                                     "version": self._version,
-                                    "next": "фаза «Саморазвитие» под присмотром Надзирателя"},
+                                    "mind": "v0.29.0 «Разум Ouroboros»"},
                                    ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
+            if self.mind is not None:
+                try:
+                    self.mind.pulse()        # цикл саморазвития — когда пора
+                except Exception:
+                    pass
 
     def _guard_loop(self) -> None:
         """Авто-перезапуск задач, если поток умер (Надзиратель/наблюдатель)."""
@@ -121,10 +147,18 @@ class TaskManager:
     # -------------------------------------------------------------- статусы
     def status(self) -> dict:
         """Состояние каждой из 4 задач (для шины/чата/журнала)."""
+        if self.mind is not None:
+            try:
+                selfdev_info = self.mind.status_summary()
+            except Exception:
+                selfdev_info = "Разум Ной активен"
+            selfdev_running = True
+        else:
+            selfdev_info = f"пульс ×{self._selfdev_beats} (Разум не инициализирован)"
+            selfdev_running = self._selfdev_beats > 0
         return {
             "interface": {"running": True, "info": "панель активна"},
-            "selfdev": {"running": self._selfdev_beats > 0,
-                        "info": f"пульс ×{self._selfdev_beats} (фаза «Саморазвитие» впереди)"},
+            "selfdev": {"running": selfdev_running, "info": selfdev_info},
             "supervisor": {"running": bool(self.supervisor and self.supervisor.running),
                            "info": "белый список сети + DLP + поиск копий"},
             "systemwatch": {"running": bool(self.syswatch and self.syswatch.running),
@@ -139,6 +173,11 @@ class TaskManager:
         for key in ("interface", "selfdev", "supervisor", "systemwatch"):
             mark = "●" if st[key].get("running") else "○"
             lines.append(f"{mark} {TASK_TITLES[key]} — {st[key].get('info')}")
-        lines.append("Дальше по плану: саморазвитие подключается только через "
-                     "Надзирателя — он смотрит за каждой правкой.")
+        if self.mind is not None:
+            lines.append("Разум Ной (v0.29.0): память «запомни …», самоанализ "
+                         "«проверь себя», модули «запусти модуль …». Правки "
+                         "кода — только через Надзирателя и ваше решение.")
+        else:
+            lines.append("Дальше по плану: саморазвитие подключается только "
+                         "через Надзирателя — он смотрит за каждой правкой.")
         return "\n".join(lines)
