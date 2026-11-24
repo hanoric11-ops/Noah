@@ -181,6 +181,21 @@ DEFAULTS: dict = {
         "context_messages": 14,
         "db_path": "data/memory.db",
     },
+    # v0.29.0 «Разум Ouroboros»: долговременная память, саморазвитие и
+    # модули по запросу (адаптация функционала razzant/ouroboros, MIT).
+    # Хранилище Разума — data/mind/ (memory.db, ideas.db, reviews/,
+    # proposals/, modules/). Саморазвитие по умолчанию ВЫКЛЮЧЕНО (как
+    # фоновое сознание у ouroboros) — включается фразой
+    # «включи саморазвитие». Код саморазвитием НЕ переписывается:
+    # только файлы-предложения для хозяина.
+    "mind": {
+        "enabled": True,
+        "evolve": False,             # саморазвитие: включается командой хозяина
+        "evolve_interval_min": 60,   # период лёгких циклов самоанализа, мин
+        "memory_top_k": 6,           # сколько фактов подкладывать в диалог
+        "reviews_keep": 20,          # сколько отчётов самоанализа хранить
+        "modules_dir": "",           # своя папка модулей (пусто = data/mind/modules)
+    },
     # Фаза 4 «Зрение»: Ной видит экран и понимает, что на нём — всё локально
     "screensense": {
         "enabled": True,
@@ -276,6 +291,12 @@ def load() -> dict:
         roles = cfg.setdefault("brains", {}).setdefault("roles", {})
         for _role in ("main", "selfdev"):
             roles.setdefault(_role, "")
+    except Exception:
+        pass
+    # v0.29.0: секция Разума — старый конфиг без неё получает значения
+    # по умолчанию (файл config.json не перезаписывается молча).
+    try:
+        cfg.setdefault("mind", deep_merge(DEFAULTS["mind"], {}))
     except Exception:
         pass
     return cfg
