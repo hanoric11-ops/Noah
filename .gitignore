@@ -1,0 +1,29 @@
+# ─── Python ───────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ─── Ной: данные времени выполнения (живут на ПК в C:\ProgramData\Noah,
+#     в репозитории им места нет — см. Noah_Plan/AUDIT_2026-11-24.md) ──
+journal.log
+*.log
+crash/
+hwprobe.json
+downloads.json
+logs/
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/avatar_pos.json
+data/selfdev_heartbeat.json
+data/selfdev_notes.json
+
+# ─── Временные / системные файлы ─────────────────────────────────────
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+desktop.ini
