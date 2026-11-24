@@ -1,0 +1,318 @@
+"""Разум Ной (v0.29.0 «Разум Ouroboros») — фасад интеграции.
+
+Адаптация трёх разделов razzant/ouroboros (MIT) для Ной, функционал тот же,
+архитектура — нойская (локально, бесплатно, без облака по умолчанию):
+
+  • ПАМЯТЬ            → noah/mind/memory.py: долговременные факты с версиями,
+                        летопись размышлений, переживает перезапуски;
+  • САМОРАЗВИТИЕ      → noah/mind/evolution.py: циклы самоанализа (роль
+                        selfdev), отчёты с датой, бэклог идей, proposals
+                        (код не переписывается сам — порядок Ной);
+  • МОДУЛИ ПО ЗАПРОСУ → noah/mind/modules.py: встроенные + манифесты,
+                        запуск по фразе, в фоне, с тайм-аутом.
+
+Быстрые пути Разума (phrase shortcuts) проверяются ДО мозга в
+NoahCore.handle_message — это нойские «быстрые пути», как арифметика:
+  «запомни …» / «что ты помнишь» / «проверь себя» / «что ты надумал» /
+  «включи саморазвитие» / «выключи саморазвитие» / «запусти модуль …» /
+  «результат модуля» / «идеи» / «принять идею N» / «отклонить идею N».
+
+Разум НИКОГДА не бросает исключения наружу и не трогает шину (аудит
+п.1.3), пути данных (п.1.4) и блок Надзирателя.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from pathlib import Path
+
+try:
+    from noah import BASE_DIR
+except Exception:                       # pragma: no cover — прямой запуск
+    BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+try:
+    from noah.paths import data_root
+except Exception:                       # pragma: no cover
+    def data_root() -> Path:
+        return Path(__file__).resolve().parent.parent.parent / "data"
+
+try:
+    from noah.journal import log as _jlog
+except Exception:                       # pragma: no cover
+    def _jlog(*a, **k):
+        pass
+
+from noah.mind.memory import KnowledgeStore, guess_topic
+from noah.mind.evolution import EvolutionEngine
+from noah.mind.modules import ModuleRegistry
+
+
+class Mind:
+    """Фасад Разума: память + саморазвитие + модули по запросу."""
+
+    def __init__(self, data_dir: str | Path | None = None,
+                 profile: str = "default", cfg: dict | None = None,
+                 version: str = ""):
+        cfg = dict(cfg or {})
+        mcfg = dict(cfg.get("mind") or {})
+        root = Path(data_dir) if data_dir else Path(data_root()) / "mind"
+        root.mkdir(parents=True, exist_ok=True)
+        self.dir = root
+        self.profile = str(profile or "default")
+        self.knowledge = KnowledgeStore(root / "memory.db", profile=self.profile)
+        self.evolution = EvolutionEngine(
+            root, knowledge=self.knowledge, brain=self._ask_brain,
+            cfg=mcfg, version=version, base_dir=BASE_DIR)
+        self.modules = ModuleRegistry(
+            root, base_dir=BASE_DIR,
+            modules_dir=(mcfg.get("modules_dir") or None),
+            store=self.knowledge)
+        self._brain_lock = threading.Lock()
+        self._router = None
+        self._pending_confirm: str | None = None
+
+    # ------------------------------------------------------------ мозг (роль selfdev)
+    def _ask_brain(self, system: str, user: str) -> str | None:
+        """Вызов мозга Ной ролью selfdev; при недоступности — None, не падаем."""
+        with self._brain_lock:
+            router = self._router
+        if router is None:
+            try:
+                from noah.brains import Router
+                from noah.config import load as load_config
+                _cfg = load_config()
+                router = Router(_cfg.get("brains") or {}, _cfg.get("privacy") or {})
+                with self._brain_lock:
+                    self._router = router
+            except Exception as exc:
+                _jlog("разум", "router_init_error",
+                      detail=f"{type(exc).__name__}: {exc}", level="e")
+                return None
+        try:
+            content, _tcs, _label = router.chat(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": user}],
+                tools=None, role="selfdev", on_delta=None)
+            return content
+        except Exception as exc:
+            _jlog("разум", "brain_error",
+                  detail=f"{type(exc).__name__}: {exc}", level="e")
+            return None
+
+    # ------------------------------------------------------------ быстрые пути
+    def preprocess(self, text: str) -> str | None:
+        """Быстрые ответы Разума до мозга; None — пусть отвечает мозг."""
+        t = str(text or "").strip()
+        low = t.lower().strip(" !.?…")
+        if not low:
+            return None
+
+        # 1) «запомни(, что) …» / «помни, что …»
+        m = re.match(r"^(?:ну\s+)?(?:пожалуйста\s+)?"
+                     r"(?:запомни(?:,?\s*что)?|помни(?:,?\s*что)?)[,:]\s*(.+)$",
+                     low)
+        if m:
+            content = m.group(1).strip()
+            nid = self.knowledge.remember(content, source="хозяин")
+            if nid:
+                return (f"Запомнил в постоянную память: «{content[:160]}». "
+                        "Переживёт любой перезапуск.")
+            return "С этим уже знаком — вторую копию в память не кладу."
+
+        # 2) саморазвитие вкл/выкл/статус
+        if re.search(r"(?:включи|запусти|включить)\s+(?:режим\s+)?саморазвит", low):
+            self.evolution.set_evolve(True)
+            return ("Саморазвитие включено: буду раз в час тихо оглядывать себя "
+                    "и собирать идеи. Код сам не правлю — каждое изменение "
+                    "сначала показываю вам.")
+        if re.search(r"(?:выключи|останови|отключи)\s+(?:режим\s+)?саморазвит", low):
+            self.evolution.set_evolve(False)
+            return "Саморазвитие выключено. Память и модули по запросу продолжат работать."
+        if re.search(r"(?:статус|состояние)\s+(?:саморазвит|разума)", low) \
+                or low in ("статус разума", "как ты развиваешься"):
+            return self.evolution.status_summary()
+
+        # 3) самоанализ
+        if re.search(r"(проверь|проверьте)\s+(себя|себя,?\s*ноя|себя\s*ноя)", low) \
+                or low in ("самоанализ", "отчёт о развитии", "самообследование") \
+                or re.search(r"(?:сделай|запусти)\s+самоанализ", low):
+            return self.evolution.review_now(trigger="хозяин")
+
+        # 4) результат самоанализа
+        if low in ("что ты надумал", "что надумал", "результат самоанализа",
+                   "результаты самоанализа", "последний отчёт") \
+                or re.search(r"(?:что)\s+(?:ты\s+)?надума(?:л|ешь)", low):
+            return self.evolution.last_report()
+
+        # 5) идеи: список / принять / отклонить / сделано
+        if re.search(r"(?:приня(?:ть|л)|одобри(?:ть|л)?)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
+            num = int(re.search(r"№?\s*(\d+)", low).group(1))
+            res = self.evolution.idea_approve(num, by="хозяин")
+            if res.get("status") == "ok":
+                return (f"Идея №{num} одобрена: файл-предложение готов в "
+                        "data/mind/proposals. Код сам не правлю — реализуем "
+                        "вместе на обслуживании.")
+            return f"Идеи №{num} нет — посмотрите список: скажите «идеи»."
+        if re.search(r"(?:отклони(?:ть|л)?|нет)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
+            num = int(re.search(r"№?\s*(\d+)", low).group(1))
+            return ("Идея отклонена, в бэклоге помечена."
+                    if self.evolution.idea_reject(num)
+                    else f"Идеи №{num} не нашлось.")
+        if re.search(r"идея\s*№?\s*(\d+)\s+сделана", low) or \
+                re.search(r"(?:сделано|выполнено)\s+идея\s*№?\s*(\d+)", low):
+            num = int(re.search(r"№?\s*(\d+)", low).group(1))
+            return ("Поздравляю нас: идея закрыта."
+                    if self.evolution.idea_done(num)
+                    else f"Идеи №{num} не нашлось.")
+        if low in ("идеи", "список идей", "что ты хочешь улучшить", "бэклог"):
+            items = self.evolution.ideas(limit=8)
+            if not items:
+                return ("Бэклог улучшений пуст. Включите саморазвитие — и "
+                        "после самоанализа идеи появятся здесь.")
+            lines = ["Мой бэклог улучшений (новая — жду вашего решения):"]
+            for it in items:
+                mark = {"новая": "•", "одобрена": "✔", "отклонена": "✗",
+                        "сделана": "★"}.get(it["status"], "•")
+                lines.append(f"{mark} №{it['id']} [{it['status']}] "
+                             f"{it['title'][:80]}")
+            lines.append("Одобрить: «принять идею N», отклонить: «отклонить идею N».")
+            return "\n".join(lines)
+
+        # 6) модули по запросу
+        m = re.match(r"^(?:запусти(?:ть)?|выполни(?:ть)?)\s+модуль\s+(.+)$", low)
+        if m:
+            name = m.group(1).strip(" «»\"")
+            confirmed = low.startswith("подтверждаю") or "подтверждаю" in low
+            res = self.modules.run_async(name, confirmed=confirmed)
+            if res.get("status") == "started":
+                return res["message"]
+            return res.get("message", "Модуль не запустился.")
+        if low.startswith("подтверждаю") and self._pending_confirm:
+            name = self._pending_confirm
+            self._pending_confirm = None
+            res = self.modules.run_async(name, confirmed=True)
+            return res.get("message", "Запускаю.")
+        if low in ("результат модуля", "результаты модуля"):
+            return self.modules.last_result()
+        mod = self.modules.find_by_phrase(low)
+        if mod is not None and re.search(
+                r"(провер|покажи|запусти|диагност|здоров|сводк)", low):
+            res = self.modules.run_async(mod["name"],
+                                         confirmed="подтверждаю" in low)
+            if res.get("status") == "need_confirm":
+                self._pending_confirm = mod["name"]
+            return res.get("message", "Запускаю модуль.")
+
+        # 7) «что ты помнишь»
+        if re.search(r"что\s+(?:ты\s+)?(?:помнишь|знаешь)(?:\s+(?:про|обо?|о)\s*мне|\s+обо\s*мне)?", low) \
+                or low in ("моя память", "твоя память", "что помнишь"):
+            return self.knowledge.digest()
+
+        return None
+
+    # ------------------------------------------------------------ контекст мозга
+    def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
+        """Блок «Память Ной» для контекста диалога (короткий, релевантный)."""
+        try:
+            k = int(top_k or 6)
+            return self.knowledge.context_block(user_text, top_k=k)
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------ пульс задач
+    def pulse(self) -> dict | None:
+        """Вызывается задачей selfdev в TaskManager (раз в 30 минут)."""
+        try:
+            return self.evolution.pulse()
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------ API для ядра/UI
+    def mind_action(self, action: str = "status", **kw) -> dict:
+        """Команды Разума: msg_type 'mind' в шине / tool-обработчик 'mind'."""
+        a = str(action or "status").lower()
+        try:
+            if a == "remember":
+                nid = self.knowledge.remember(str(kw.get("content", "")),
+                                              topic=kw.get("topic"),
+                                              kind=kw.get("kind", "факт"),
+                                              importance=int(kw.get("importance", 1)),
+                                              source=str(kw.get("source", "ядро")))
+                return {"status": "ok", "id": nid} if nid else \
+                    {"status": "ignored", "message": "пусто или дубликат"}
+            if a == "search":
+                return {"status": "ok",
+                        "items": self.knowledge.search(str(kw.get("query", "")),
+                                                       top_k=int(kw.get("top_k", 6)))}
+            if a == "digest":
+                return {"status": "ok", "text": self.knowledge.digest()}
+            if a == "forget":
+                return {"status": "ok" if self.knowledge.forget(int(kw["id"]))
+                        else "not_found"}
+            if a == "edit":
+                return {"status": "ok" if self.knowledge.edit(int(kw["id"]),
+                                                              str(kw.get("content", "")))
+                        else "not_found"}
+            if a == "history":
+                return {"status": "ok", "items": self.knowledge.history(int(kw["id"]))}
+            if a == "reflections":
+                return {"status": "ok",
+                        "items": self.knowledge.reflections(int(kw.get("limit", 10)))}
+            if a == "review_now":
+                return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
+            if a == "review_status":
+                return {"status": "ok", "text": self.evolution.status_summary(),
+                        "last_report": self.evolution.last_report()}
+            if a in ("evolve_on", "evolve_off"):
+                st = self.evolution.set_evolve(a == "evolve_on")
+                return {"status": "ok", "evolve": bool(st.get("evolve"))}
+            if a == "ideas":
+                return {"status": "ok",
+                        "items": self.evolution.ideas(status=kw.get("status"))}
+            if a == "idea_add":
+                nid = self.evolution.idea_add(str(kw.get("title", "")),
+                                              str(kw.get("detail", "")),
+                                              origin=str(kw.get("origin", "хозяин")))
+                return {"status": "ok", "id": nid} if nid else {"status": "ignored"}
+            if a == "approve_idea":
+                return self.evolution.idea_approve(int(kw["id"]), by="ядро")
+            if a == "reject_idea":
+                return {"status": "ok" if self.evolution.idea_reject(int(kw["id"]))
+                        else "not_found"}
+            if a == "done_idea":
+                return {"status": "ok" if self.evolution.idea_done(
+                            int(kw["id"]), str(kw.get("note", ""))) else "not_found"}
+            if a == "modules":
+                return {"status": "ok", "items": self.modules.list_modules()}
+            if a == "run_module":
+                return self.modules.run_async(str(kw.get("name", "")),
+                                              confirmed=bool(kw.get("confirmed")))
+            if a == "module_result":
+                return {"status": "ok", "text": self.modules.last_result()}
+            if a == "status":
+                return {"status": "ok",
+                        "memory": self.knowledge.stats(),
+                        "evolution": self.evolution.status_summary(),
+                        "modules": [m["name"] for m in self.modules.list_modules()]}
+            return {"status": "unknown_action", "action": a}
+        except KeyError as exc:
+            return {"status": "error", "message": f"нет аргумента {exc}"}
+        except Exception as exc:                     # noqa: BLE001 — не падаем
+            return {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
+    def status_summary(self) -> str:
+        try:
+            st = self.knowledge.stats()
+            return (f"Разум Ной активен: память {st['notes']} фактов, "
+                    f"{st['reflections']} размышлений; "
+                    + self.evolution.status_summary())
+        except Exception:
+            return "Разум Ной активен (память ещё не читалась)."
+
+    def close(self) -> None:
+        try:
+            self.knowledge.close()
+        except Exception:
+            pass
