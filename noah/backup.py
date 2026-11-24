@@ -1,0 +1,189 @@
+"""Бэкапы Ной (v0.9.5) — страховка после каждого обновления.
+
+Просьба хозяина: «после каждого обновления создавал бэкапы в отдельный
+файл, чтобы можно было восстановить в случае ошибки».
+
+Как работает:
+  • При первом запуске НОЙ ВЕРСИИ (любое обновление — распаковка поверх)
+    ядро ДО открытия баз делает снапшот: config.json + все базы данных
+    (диалоги, напоминания, личное, индекс) + отметка версии →
+    backups/noah_backup_v0.9.5_ГГГГММДД_ЧЧММ.zip.
+  • Вручную: Настройки → «Создать бэкап сейчас».
+  • Восстановление: Настройки → выбрать бэкап → «Восстановить» → Ной
+    ставит пометку и (можно сразу кнопкой) закрывается; при следующем
+    запуске файлы из бэкапа ложатся на место ДО открытия баз — даже
+    сломанная база не мешает восстановлению.
+  • Ротация: хранятся последние N бэкапов (по умолчанию 10), старые
+    удаляются автоматически — диск не переполняется.
+
+Бэкапы полностью локальны и никуда не отправляются.
+"""
+from __future__ import annotations
+
+import json
+import time
+import zipfile
+from pathlib import Path
+
+MARKER = "RESTORE_PENDING.json"          # пометка восстановления (в data/)
+VERSION_FILE = ".last_backup_version"    # какая версия уже забэкаплена
+MAX_AUTO_KEEP = 10
+
+# что попадает в бэкап (внутри проекта)
+SNAPSHOT_TOP = ("config.json",)
+SNAPSHOT_DATA = ("memory.db", "reminders.db", "personal.db", "cliplog.db",
+                 "fileindex.db", "selfdev_notes.json", "system.db",
+                 "supervisor.db")
+
+
+def backups_dir(base: Path) -> Path:
+    return Path(base) / "backups"
+
+
+def _stamp() -> str:
+    return time.strftime("%Y%m%d_%H%M")
+
+
+def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
+    """Снапшот конфига и баз в backups/noah_backup_<версия>_<метка>_<дата>.zip.
+
+    Возвращает путь к созданному zip. Не бросает исключений наружу при
+    отсутствующих файлах (чего нет — того нет).
+    """
+    base = Path(base)
+    out_dir = backups_dir(base)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    v = version or ""
+    name = "noah_backup"
+    if v:
+        name += f"_v{v}"
+    if tag:
+        name += f"_{tag}"
+    name += f"_{_stamp()}.zip"
+    out = out_dir / name
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel in SNAPSHOT_TOP:
+            p = base / rel
+            if p.exists():
+                z.write(p, rel)
+        data = base / "data"
+        if data.exists():
+            for rel in SNAPSHOT_DATA:
+                p = data / rel
+                if p.exists():
+                    z.write(p, f"data/{rel}")
+        z.writestr("backup_info.txt",
+                   f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
+                   f"version: {v or '?'}\ntag: {tag or '-'}\n")
+    return out
+
+
+def list_backups(base: Path) -> list[dict]:
+    """Список бэкапов: новые сверху (name, size, mtime)."""
+    out_dir = backups_dir(Path(base))
+    if not out_dir.exists():
+        return []
+    items = []
+    for z in out_dir.glob("noah_backup_*.zip"):
+        st = z.stat()
+        items.append({"name": z.name, "size_kb": int(st.st_size / 1024),
+                      "mtime": int(st.st_mtime)})
+    items.sort(key=lambda i: i["mtime"], reverse=True)
+    return items
+
+
+def rotate(base: Path, keep: int = MAX_AUTO_KEEP) -> int:
+    """Оставить последние keep бэкапов. Возвращает число удалённых."""
+    items = list_backups(base)
+    removed = 0
+    for old in items[max(0, int(keep)):]:
+        try:
+            (backups_dir(Path(base)) / old["name"]).unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+# ------------------------------------------------------------------ авто-бэкап
+def ensure_version_backup(base: Path, version: str, keep: int = MAX_AUTO_KEEP) -> Path | None:
+    """Сделать бэкап при ПЕРВОМ запуске новой версии (обновление распаковано).
+
+    Повторные запуски той же версии — ничего не делают (метка в data/).
+    Возвращает путь zip или None (уже бэкапили / версия пустая).
+    """
+    base = Path(base)
+    if not str(version or "").strip():
+        return None
+    marker = base / "data" / VERSION_FILE
+    try:
+        if marker.exists() and marker.read_text(encoding="utf-8").strip() == version:
+            return None
+    except OSError:
+        pass
+    z = create_backup(base, tag="update", version=version)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(version), encoding="utf-8")
+    except OSError:
+        pass
+    rotate(base, keep)
+    return z
+
+
+# ------------------------------------------------------------------ восстановление
+def request_restore(base: Path, zip_name: str) -> bool:
+    """Пометить бэкап к восстановлению при следующем запуске Ной."""
+    base = Path(base)
+    z = backups_dir(base) / str(zip_name or "")
+    if not z.exists():
+        return False
+    (base / "data").mkdir(parents=True, exist_ok=True)
+    (base / "data" / MARKER).write_text(
+        json.dumps({"zip": z.name, "when": time.time()}, ensure_ascii=False),
+        encoding="utf-8")
+    return True
+
+
+def pending_restore(base: Path) -> str | None:
+    """Имя ждущего бэкапа или None."""
+    p = Path(base) / "data" / MARKER
+    try:
+        info = json.loads(p.read_text(encoding="utf-8"))
+        z = backups_dir(Path(base)) / str(info.get("zip") or "")
+        if z.exists():
+            return z.name
+    except Exception:
+        pass
+    return None
+
+
+def apply_pending(base: Path) -> str | None:
+    """Если пометка есть — разложить файлы бэкапа на место. Вызывается ДО
+    открытия баз (ядро зовёт первым делом). Возвращает имя применённого
+    zip или None."""
+    name = pending_restore(base)
+    if not name:
+        return None
+    base = Path(base)
+    z = backups_dir(base) / name
+    try:
+        with zipfile.ZipFile(z) as zz:
+            for member in zz.namelist():
+                if member.endswith("/") or member.startswith("backup_info"):
+                    continue
+                # защита от «путей наружу» (zip-slip)
+                target = (base / member).resolve()
+                if base.resolve() not in target.parents and target != (base / member).resolve():
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zz.open(member) as src, open(target, "wb") as dst:
+                    dst.write(src.read())
+    except Exception:
+        return None
+    finally:
+        try:
+            (base / "data" / MARKER).unlink()
+        except OSError:
+            pass
+    return name

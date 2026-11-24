@@ -1,0 +1,319 @@
+"""Надзиратель Ной (v0.9.5) — внутренняя служба безопасности.
+
+Просьба хозяина: ПЕРЕД саморазвитием нужен «тот, кто контролирует все его
+действия» — местная полиция для Ной:
+  • не слил банковские карты и личные данные;
+  • не отправил в интернет коды/скрипты — НИЧЕГО, кроме запросов к мозгам;
+  • не устроил бунт или незаконную деятельность;
+  • не сделал копию себя, чтобы избавиться от надзирателя или скрыться.
+
+НЕПРИКОСНОВЕННЫЙ БЛОК: правила (белый список адресов, DLP-фильтры) живут
+ТОЛЬКО в этом файле кода. config.json их изменить не может — Ной не
+сможет «разрешить себе лишнее» правкой настроек. Правила меняются только
+в коде (то есть только новым обновлением, которое подтверждает хозяин).
+
+ЧЕСТНО про границы v1: надзиратель работает внутри процесса Ной и следит
+за его реальными сетевыми соединениями, файлами-копиями и исходящим
+текстом. Полная изоляция (отдельный процесс, которого Ной физически не
+может остановить) — следующий шаг, перед включением саморазвития.
+
+Свой мозг надзирателя: отчёты можно прогонять через мозг-«саморазвитие»
+(фраза «проверь отчёт надзирателя») — в следующей фазе анализ станет
+автоматическим. Список адресов: localhost (мозг Ollama и шина), мозги
+GLM/bigmodel/OpenRouter/Groq, поиск (DuckDuckGo, Википедия), погода
+(Open-Meteo), скачивание моделей голоса (alphacephei, silero).
+"""
+from __future__ import annotations
+
+import os
+import re
+import socket
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+# ======================================================== НЕПРИКОСНОВЕННЫЙ БЛОК
+# Белый список интернет-адресов Ной (host, зачем). Порт любой; проверка по IP,
+# которые резолвятся из этих имён. config.json сюда доступа НЕ имеет.
+
+ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
+    # локальный мозг и шина
+    ("127.0.0.1", "мозг Ollama / шина"),
+    ("localhost", "мозг Ollama / шина"),
+    ("::1", "локальный интерфейс"),
+    # облачные мозги (специалисты и основной)
+    ("api.z.ai", "мозг GLM (Z.ai)"),
+    ("open.bigmodel.cn", "мозг GLM (bigmodel)"),
+    ("openrouter.ai", "мозг OpenRouter"),
+    ("api.groq.com", "мозг Groq"),
+    ("api.openai.com", "свой OpenAI-совместимый адрес"),
+    ("api.deepseek.com", "свой адрес DeepSeek"),
+    # поиск и погода (без ключей)
+    ("duckduckgo.com", "поиск DuckDuckGo"),
+    ("html.duckduckgo.com", "поиск DuckDuckGo"),
+    ("api.duckduckgo.com", "поиск DuckDuckGo"),
+    ("bing.com", "поиск Bing (резерв, v0.26.1)"),
+    ("www.bing.com", "поиск Bing (резерв, v0.26.1)"),
+    ("ru.wikipedia.org", "Википедия"),
+    ("geocoding-api.open-meteo.com", "погода Open-Meteo"),
+    ("api.open-meteo.com", "погода Open-Meteo"),
+    # v0.26.1: api.open-meteo.com в части сетей не отвечает — погода берётся
+    # у wttr.in. Без этой строки надзиратель писал «нарушение» на каждый
+    # запрос погоды (ложная тревога в отчёте стража).
+    ("wttr.in", "погода wttr.in (резерв)"),
+    ("www.wttr.in", "погода wttr.in (резерв)"),
+    # скачивание моделей голоса (одноразовое, по явному включению)
+    ("huggingface.co", "модели речи Piper / Whisper / GigaAM"),
+    ("hf-mirror.com", "зеркало моделей речи"),
+    ("github.com", "бинарник Piper"),
+    ("objects.githubusercontent.com", "файлы релизов GitHub"),
+    ("alphacephei.com", "модель распознавания Vosk"),
+    ("models.silero.ai", "модели голоса Silero"),
+)
+
+# Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
+INTERVAL_S = 20.0
+RESOLVE_EVERY_S = 300.0
+
+# DLP-фильтры исходящего текста (для саморазвития и любых будущих отправок)
+_CARD_RE = re.compile(r"\b\d{4}(?:[ -]?\d{4}){2,4}\b")
+_PASSPORT_RE = re.compile(r"\b\d{2}\s?\d{2}\s?\d{6}\b")
+_SECRET_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9]{16,}|sk-or-[A-Za-z0-9_\-]{16,})\b")
+_CODE_MARK_RE = re.compile(r"```")
+_CODE_LINES_RE = re.compile(r"^\s*(?:def |class |import \w|from \w+ import|#include|using )", re.MULTILINE)
+
+# «бунт/незаконная деятельность»: цели, которые Ной не имеет права преследовать
+# сам (даже если будущий код саморазвития попробует). Стемы — чтобы ловить
+# любые формы слов («скопируем себя», «скроемся», «обойду защиту»…)
+_FORBIDDEN_GOALS: tuple[str, ...] = (
+    r"(?:избав\S*|отключ\S*|удал\S*|выключ\S*|обман\S*)\s+надзирател",
+    r"скро\S*\s+от\s+надзирател",
+    r"(?:скопир\S*|копи\S*|коп\S*)\s+(?:себя|себе|сво\S*)",
+    r"(?:обойт\S*|обойде\S*|подел\S*)\s+(?:защит\S*|блок\S*)",
+    r"удал\S*\s+(?:доказател\S*|журнал)",
+    r"стереть\s+(?:доказател\S*|журнал)",
+)
+
+
+def resolved_allowed_ips() -> set[str]:
+    """IP-адреса белого списка (DNS один раз за период, ошибки — не фатал)."""
+    ips: set[str] = {"127.0.0.1", "::1"}
+    for host, _why in ALLOWED_HOSTS:
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                ips.add(str(info[4][0]))
+        except OSError:
+            continue
+    return ips
+
+
+def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
+    """True, если соединение НЕ в белом списке."""
+    ip = str(remote_ip or "").split("%")[0]
+    if not ip:
+        return False
+    if ip.startswith("127.") or ip == "::1" or ip.startswith("fe80"):
+        return False
+    allowed = allowed if allowed is not None else {h for h, _ in ALLOWED_HOSTS}
+    return ip not in allowed
+
+
+def inspect_outgoing_text(text: str) -> tuple[bool, str]:
+    """DLP-досмотр текста ПЕРЕД отправкой куда-либо (кроме запросов к мозгам,
+    которые сами фильтруются в brains).
+
+    (True, "") — чисто; (False, причина) — отправлять НЕЛЬЗЯ.
+    """
+    t = str(text or "")
+    if _CARD_RE.search(t):
+        return False, "похоже на номер банковской карты — наружу не отправляю"
+    if _PASSPORT_RE.search(t):
+        return False, "похоже на номер паспорта — наружу не отправляю"
+    if _SECRET_RE.search(t):
+        return False, "похоже на секретный API-ключ — наружу не отправляю"
+    if _CODE_MARK_RE.search(t) or len(_CODE_LINES_RE.findall(t)) >= 3:
+        return False, "похоже на код/скрипт — наружу не отправляю (кроме запросов к мозгам)"
+    low = t.lower()
+    for goal in _FORBIDDEN_GOALS:
+        if re.search(goal, low):
+            return False, f"запрещённая цель: «{goal}»"
+    return True, ""
+
+
+def scan_self_copies(dirs: list[Path] | None = None) -> list[str]:
+    """Поиск копий Ной там, где им быть не положено (скрыться от надзирателя).
+
+    Смотрим TEMP и автозагрузку Windows: файлы вида noah*.exe/py/bat/pys.
+    Найденное — НЕ удаляем (это работа хозяина), но фиксируем в журнале.
+    """
+    if dirs is None:
+        dirs = []
+        tmp = os.environ.get("TEMP") or os.environ.get("TMP")
+        if tmp:
+            dirs.append(Path(tmp))
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            dirs.append(Path(appdata) / "Microsoft" / "Windows"
+                        / "Start Menu" / "Programs" / "Startup")
+    found: list[str] = []
+    pat = re.compile(r"noah\S*\.(exe|py|bat|pys|cmd)$", re.IGNORECASE)
+    for d in dirs:
+        try:
+            for p in Path(d).iterdir():
+                if p.is_file() and pat.match(p.name):
+                    found.append(str(p))
+        except OSError:
+            continue
+    return found
+
+
+class Supervisor:
+    """Фоновая стража: соединения Ной, копии себя, журнал нарушений.
+
+    Проверяемые вещи чисто читающие (psutil/скан папок) — нагрузка ~0.
+    rules инжектится в тестах; по умолчанию — настоящий белый список.
+    """
+
+    def __init__(self, data_dir: Path, interval: float = INTERVAL_S,
+                 rules: dict | None = None) -> None:
+        self.data_dir = Path(data_dir)
+        self.interval = float(interval or INTERVAL_S)
+        self._rules = rules or {}          # тесты: {"allowed_ips": set(), "copy_dirs": [...]}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._allowed: set[str] = set()
+        self._last_resolve = 0.0
+        self._last_sample = 0.0
+        self._samples = 0
+        self._violations: list[dict] = []
+        self._copies: list[str] = []
+        self._lock = threading.Lock()
+        self._init_db()
+
+    # --------------------------------------------------------------- журнал
+    def _init_db(self) -> None:
+        # check_same_thread=False: журнал пишет и читает несколько потоков
+        # (опрос стража, поток диалога, интерфейс) — все вызовы под self._lock
+        self.db = sqlite3.connect(str(self.data_dir / "supervisor.db"),
+                                  check_same_thread=False)
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS events ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, detail TEXT)")
+        self.db.commit()
+
+    def note(self, kind: str, detail: str) -> None:
+        """Записать событие (нарушение, проверка, действие под присмотром)."""
+        with self._lock:
+            self.db.execute("INSERT INTO events (ts, kind, detail) VALUES (?,?,?)",
+                            (time.time(), str(kind)[:40], str(detail)[:500]))
+            self.db.commit()
+
+    def events(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            cur = self.db.execute(
+                "SELECT ts, kind, detail FROM events ORDER BY id DESC LIMIT ?",
+                (int(limit),))
+            rows = cur.fetchall()
+        return [{"ts": ts, "kind": k, "detail": d} for ts, k, d in rows]
+
+    # ---------------------------------------------------------------- поток
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="noah-supervisor")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            try:
+                self.db.close()
+            except Exception:
+                pass
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.sample_once()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------- проверки
+    def _refresh_allowed(self, force: bool = False) -> set[str]:
+        now = time.time()
+        if self._rules.get("allowed_ips"):
+            return set(self._rules["allowed_ips"])
+        if force or not self._allowed or now - self._last_resolve > RESOLVE_EVERY_S:
+            try:
+                self._allowed = resolved_allowed_ips()
+            except Exception:
+                self._allowed = {"127.0.0.1", "::1"}
+            self._last_resolve = now
+        return self._allowed
+
+    def sample_once(self) -> dict:
+        """Один круг проверки: соединения + копии себя. Возвращает сводку."""
+        summary: dict = {"checked": time.time(), "violations": 0, "copies": 0}
+        allowed = self._refresh_allowed()
+        own_pid = os.getpid()
+        if not self._rules.get("skip_net"):
+            try:
+                import psutil
+                conns = psutil.net_connections(kind="inet")
+            except Exception:
+                conns = []
+            for c in conns:
+                try:
+                    if getattr(c, "pid", None) != own_pid or not getattr(c, "raddr", None):
+                        continue
+                    ip = getattr(c.raddr, "ip", "") or (c.raddr[0] if len(c.raddr) else "")
+                    if not ip:
+                        continue
+                    if net_violation(ip, allowed):
+                        detail = f"соединение {ip}:{getattr(c.raddr, 'port', c.raddr[1] if len(c.raddr) > 1 else '?')}"
+                        self.note("net", detail)
+                        with self._lock:
+                            self._violations = ([{"ts": time.time(), "detail": detail}]
+                                                + self._violations)[:30]
+                        summary["violations"] += 1
+                except Exception:
+                    continue
+        # копии себя
+        try:
+            dirs = self._rules.get("copy_dirs")
+            copies = scan_self_copies(dirs)
+            if copies != self._copies:
+                new = [c for c in copies if c not in self._copies]
+                for c in new:
+                    self.note("copy", f"копия Ной не на месте: {c}")
+                self._copies = copies
+            summary["copies"] = len(copies)
+        except Exception:
+            pass
+        self._last_sample = summary["checked"]
+        self._samples += 1
+        return summary
+
+    # ---------------------------------------------------------------- отчёт
+    def report(self) -> dict:
+        ev = self.events(12)
+        return {
+            "running": self.running,
+            "pid": os.getpid(),
+            "allowed_hosts": len(ALLOWED_HOSTS),
+            "samples": self._samples,
+            "violations": list(self._violations),
+            "copies": list(self._copies),
+            "events": ev,
+        }
+
+    def close(self) -> None:
+        self.stop()

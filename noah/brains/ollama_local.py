@@ -1,0 +1,581 @@
+"""Провайдер локального мозга: Ollama (основной мозг Ной).
+
+v0.8.0 «Скорость»: хозяин ждал по 30 секунд. Что изменилось:
+  • fast-режим: короткий контекст (num_ctx ≤ 4096), короткий ответ, отключённый
+    режим размышления qwen3 («think": false + мягкий переключатель /no_think) —
+    скрытые «размышления» съедали до 80% времени;
+  • СТРИМИНГ: токены показываются в панели по мере генерации — первые слова
+    видны через 1–2 секунды, а не после всего ответа;
+  • warmup(): модель прогревается одним пустым запросом при старте, чтобы
+    первая настоящая реплика не ждала загрузки весов с диска.
+"""
+import json
+import logging
+import re
+import threading
+import time
+from collections import Counter
+
+import requests
+
+log = logging.getLogger("noah.brain.ollama")
+
+from noah import journal  # noqa: E402
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+# Маркеры моделей ЗРЕНИЯ (описывают картинки, но почти не умеют диалог):
+# их нельзя выбирать для разговоров — они «зацикливаются» и выдают кашу.
+VISION_MODEL_MARKERS = ("moondream", "llava", "minicpm-v", "bakllava", "cogvlm")
+
+# Модели с режимом размышления: им можно передавать "think": false (Ollama
+# поддерживает этот параметр; старые версии его просто игнорируют).
+THINKING_MODEL_MARKERS = ("qwen3", "qwq", "deepseek-r1", "openthinker", "granite3-dense", "glm-4")
+
+# Зацикливание текста: одна и та же короткая фраза повторяется много раз подряд
+# («коллава колава колава…» — реальный сбой moondream у хозяина).
+_REPEAT_RE = re.compile(r"(\S{2,60}?)(?:[\s,.;:!?—–\-]+\1){8,}", re.IGNORECASE)
+
+
+def looks_like_garbage(text: str) -> bool:
+    """Распознаёт бессвязные ответы модели: бесконечные повторы слов/фраз.
+
+    Такие ответы не показываем и не пишем в память — они портят контекст
+    всех последующих реплик. Ной вместо этого честно скажет, что модели
+    нужна замена, и попробует следующий мозг.
+    """
+    t = (text or "").strip()
+    if len(t) < 30:
+        return False
+    if _REPEAT_RE.search(t[:4000]):
+        return True
+    words = [w.lower().strip(".,!?;:\"'()«»…-–—") for w in t.split()]
+    words = [w for w in words if w]
+    if len(words) >= 20:
+        cnt = Counter(words)
+        tops = [n for _w, n in cnt.most_common(3)]
+        # «коллава колава…» — одно слово в половине текста
+        if tops[0] >= max(10, 0.45 * len(words)):
+            return True
+        # чередование двух форм («коллава колава»)
+        if sum(tops[:2]) >= max(14, 0.65 * len(words)):
+            return True
+        # повтор короткой фразы («я не знаю я не знаю…»)
+        if sum(tops) >= max(15, 0.75 * len(words)):
+            return True
+    return False
+
+
+def strip_think(text: str) -> str:
+    return _THINK_RE.sub("", text or "").strip()
+
+
+class FallbackNeeded(Exception):
+    """Провайдер не смог дать полезный ответ — нужно попробовать следующий."""
+
+
+# ---------------------------------------------------- v0.17.0: сам поднимаю
+_OllamaBootLock = threading.Lock()
+_OllamaBooted = False
+
+
+def _try_boot_ollama(base_url: str = "http://localhost:11434") -> bool:
+    """Ollama не отвечает — запускаю её САМ (одна попытка за сессию).
+
+    Реальный случай хозяина: «текст который написал в чат не выполнил» —
+    служба мозга просто не была запущена. Ной стартует её скрыто (без окон),
+    ждёт до 8 с и честно пишет в чёрный ящик. Никаких установок — только
+    запуск уже установленной программы."""
+    global _OllamaBooted
+    with _OllamaBootLock:
+        if _OllamaBooted:
+            return False
+        _OllamaBooted = True
+    import os
+    import subprocess
+    import sys as _sys
+    no_window = 0x08000000 if _sys.platform == "win32" else 0
+    candidates = ["ollama.exe" if _sys.platform == "win32" else "ollama"]
+    if _sys.platform == "win32":
+        la = os.environ.get("LOCALAPPDATA", "")
+        if la:
+            candidates.append(os.path.join(la, "Programs", "Ollama", "ollama.exe"))
+    proc = None
+    for exe in candidates:
+        try:
+            proc = subprocess.Popen(
+                [exe, "serve"], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=no_window)
+            break
+        except Exception:                                 # noqa: BLE001
+            proc = None
+    if proc is None:
+        journal.log("мозг", "Ollama не отвечает, а сама не нашлась — "
+                            "запустите Ollama и повторите вопрос")
+        return False
+    for _ in range(16):                                   # до 8 секунд
+        try:
+            requests.get(f"{(base_url or '').rstrip('/')}/api/tags", timeout=1.5)
+            journal.log("мозг", "Ollama не отвечала — запустил её сам, "
+                                "повторяю вопрос")
+            return True
+        except Exception:                                 # noqa: BLE001
+            time.sleep(0.5)
+    journal.log("мозг", "Ollama запущена, но ещё греется — повторите вопрос "
+                        "через полминуты")
+    return False
+
+
+class OllamaProvider:
+    name = "local"
+    supports_streaming = True  
+    def __init__(self, base_url: str, model: str, num_ctx: int = 8192,
+                 temperature: float = 0.7, keep_alive: str = "10m",
+                 num_predict: int = 512, fast: bool = True):
+        self.base_url = (base_url or "http://localhost:11434").rstrip("/")
+        self.requested_model = model or "auto"
+        self.num_ctx = int(num_ctx or 8192)
+        self.temperature = float(temperature or 0.7)
+        # Сколько модель держится в видеопамяти после ответа (нагрузка в простое).
+        # "10m" — выгрузить через 10 минут; "5m" — быстрее; "keep" — держать всегда.
+        self.keep_alive = str(keep_alive or "10m")
+        # Предел длины ответа: без него модель-зрение может «зациклиться»
+        # и генерировать кашу минутами (реальный случай у хозяина).
+        self.num_predict = int(num_predict or 512)
+        # v0.8.0 «Скорость»: без размышлений, короткий контекст и ответ.
+        self.fast = bool(fast)
+        self._resolved_model: str | None = None
+        # возможности моделей по данным самого Ollama (/api/show) — «сама
+        # определяет модель по api»: не надо угадывать, умеет ли модель tools
+        self._caps: dict[str, list[str]] = {}
+        self._tools_ok: bool | None = None   # None — пока неизвестно
+
+    # ---------- служебное ----------
+    def label(self) -> str:
+        return f"локально · {self.model()}"
+
+    def model(self) -> str:
+        return self._resolved_model or self.requested_model
+
+    def _is_thinking_model(self) -> bool:
+        m = self.model().lower()
+        return any(v in m for v in THINKING_MODEL_MARKERS)
+
+    def list_models(self) -> list[str]:
+        try:
+            r = requests.get(f"{self.base_url}/api/tags", timeout=5)
+            r.raise_for_status()
+            return [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+        except Exception:
+            return []
+
+    def pull_model(self, name: str, on_progress=None,
+                   cancelled=None) -> tuple[bool, str]:
+        """Скачивает модель через Ollama (POST /api/pull) со стримом прогресса.
+
+        v0.27.0 «Кнопка Установить»: хозяин не копирует команды в PowerShell —
+        Ной качает модель сам, но только по нажатию кнопки и после согласия.
+        Ничего не скачивается «в фоне» и без спроса.
+
+        on_progress(status, percent, done, total) — вызывается по мере загрузки
+        (percent=0 и total=0, если Ollama не сообщает размер блока).
+        cancelled — threading.Event: пока установлен, загрузка прерывается.
+        Возврат: (успех, сообщение для человека).
+        """
+        name = str(name or "").strip()
+        if not name:
+            return False, "не указана модель"
+
+        def _open():
+            r0 = requests.post(f"{self.base_url}/api/pull",
+                               json={"model": name, "stream": True},
+                               stream=True, timeout=(10, 300))
+            r0.encoding = "utf-8"
+            return r0
+
+        try:
+            r = _open()
+        except Exception as e:                                  # noqa: BLE001
+            log.warning("Скачивание %s: Ollama не отвечает (%s)", name, e)
+            # Ollama могла быть просто не запущена — поднимаю сама (как в чате)
+            if not _try_boot_ollama(self.base_url):
+                return False, "Ollama не отвечает — запустите её и повторите"
+            try:
+                r = _open()
+            except Exception as e2:                             # noqa: BLE001
+                return False, f"Ollama не отвечает: {e2}"
+        if r.status_code != 200:
+            body = (r.text or "")[:200]
+            try:
+                r.close()
+            except Exception:
+                pass
+            return False, f"Ollama: HTTP {r.status_code}: {body}"
+        journal.log("мозг", f"скачиваю модель {name} (по кнопке хозяина)")
+        try:
+            for raw in r.iter_lines(decode_unicode=True):
+                if cancelled is not None and cancelled.is_set():
+                    return False, "скачивание отменено"
+                if not raw:
+                    continue
+                try:
+                    chunk = json.loads(raw)
+                except ValueError:
+                    continue
+                err = chunk.get("error")
+                if err:
+                    return False, str(err)
+                status = str(chunk.get("status") or "")
+                total = int(chunk.get("total") or 0)
+                done = int(chunk.get("completed") or 0)
+                pct = int(done * 100 / total) if total > 0 else 0
+                if on_progress is not None:
+                    try:
+                        on_progress(status, pct, done, total)
+                    except Exception:                           # noqa: BLE001
+                        pass
+                if status == "success":
+                    journal.log("мозг", f"модель {name} установлена")
+                    return True, f"модель {name} установлена"
+            if cancelled is not None and cancelled.is_set():
+                return False, "скачивание отменено"
+            journal.log("мозг", f"модель {name} установлена")
+            return True, f"модель {name} установлена"
+        except Exception as e:                                  # noqa: BLE001
+            log.warning("Скачивание %s прервалось: %s", name, e)
+            return False, f"загрузка прервалась: {e}"
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+
+    def model_capabilities(self, model: str) -> list[str]:
+        """Спрашивает у Ollama возможности модели (tools, vision, …) — с кэшем."""
+        if model not in self._caps:
+            try:
+                r = requests.post(f"{self.base_url}/api/show",
+                                  json={"model": model}, timeout=8)
+                r.raise_for_status()
+                self._caps[model] = list(r.json().get("capabilities") or [])
+            except Exception:
+                self._caps[model] = []
+        return self._caps[model]
+
+    def resolve_model(self) -> str:
+        """Выбирает конкретную модель: preferred → лучшая с tools → приоритет семейств."""
+        self._resolved_model = None
+        if self.requested_model != "auto":
+            self._resolved_model = self.requested_model
+            self._tools_ok = "tools" in self.model_capabilities(self.requested_model) \
+                if self._caps.get(self.requested_model) else self._tools_ok
+            return self._resolved_model
+        models = self.list_models()
+        if not models:
+            raise FallbackNeeded("Ollama не отвечает или моделей нет (ollama list)")
+        prefs = ["qwen", "gemma", "llama", "mistral"]
+        # приоритет моделям, которые умеют вызывать действия (tools) —
+        # именно их неспособность раньше ломала запросы погоды и действий
+        with_tools = [m for m in models if "tools" in self.model_capabilities(m)]
+        candidates = with_tools or models
+        # модели зрения не годятся для диалога — в auto-режиме обходим их
+        # (если кроме них ничего нет, используем что есть)
+        chat_candidates = [m for m in candidates
+                           if not any(v in m.lower() for v in VISION_MODEL_MARKERS)]
+        if chat_candidates:
+            candidates = chat_candidates
+        for pref in prefs:
+            for m in candidates:
+                if pref in m.lower():
+                    self._resolved_model = m
+                    self._tools_ok = bool(with_tools) and m in with_tools
+                    return m
+        self._resolved_model = candidates[0]
+        self._tools_ok = bool(with_tools) and self._resolved_model in with_tools
+        return self._resolved_model
+
+    # ---------- формат сообщений ----------
+    def _convert_messages(self, messages: list[dict]) -> list[dict]:
+        out = []
+        for m in messages:
+            role = m.get("role")
+            if role == "system":
+                out.append({"role": "system", "content": m.get("content", "")})
+            elif role == "user":
+                out.append({"role": "user", "content": m.get("content", "")})
+            elif role == "assistant":
+                entry = {"role": "assistant", "content": m.get("content", "")}
+                tcs = m.get("tool_calls") or []
+                if tcs:
+                    entry["tool_calls"] = [
+                        {"function": {"name": tc["name"], "arguments": tc.get("args") or {}}}
+                        for tc in tcs
+                    ]
+                out.append(entry)
+            elif role == "tool":
+                out.append({"role": "tool", "content": str(m.get("content", ""))})
+        return out
+
+    # ---------- основной вызов ----------
+    def _post(self, payload: dict, timeout=(10, 600)):
+        try:
+            return requests.post(f"{self.base_url}/api/chat", json=payload,
+                                 timeout=timeout)
+        except requests.exceptions.ConnectionError:
+            if _try_boot_ollama(self.base_url):
+                try:                                      # одна повторная попытка
+                    return requests.post(f"{self.base_url}/api/chat",
+                                         json=payload, timeout=timeout)
+                except requests.exceptions.ConnectionError:
+                    pass
+            raise FallbackNeeded(f"Ollama не запущена ({self.base_url})")
+        except requests.exceptions.Timeout:
+            raise FallbackNeeded("Ollama отвечает слишком долго")
+
+    def _build_payload(self, messages: list[dict], tools: list[dict] | None,
+                       stream: bool) -> dict:
+        if self._resolved_model is None:
+            self.resolve_model()
+        # fast-режим: короткий контекст и ответ — главный выигрыш по времени
+        num_ctx = min(self.num_ctx, 4096) if self.fast else self.num_ctx
+        options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
+        if self.num_predict > 0:
+            options["num_predict"] = min(self.num_predict, 384) if self.fast \
+                else self.num_predict
+        conv = self._convert_messages(messages)
+        # qwen3: мягкое отключение размышлений (/no_think в system) — модель
+        # перестаёт писать скрытый <think>…</think> (десятки секунд впустую)
+        if self.fast and self._is_thinking_model() and conv:
+            for m in conv:
+                if m.get("role") == "system":
+                    if "/no_think" not in m["content"]:
+                        m["content"] = m["content"].rstrip() + "\n/no_think"
+                    break
+        payload = {
+            "model": self.model(),
+            "messages": conv,
+            "stream": bool(stream),
+            "options": options,
+            "keep_alive": self.keep_alive,
+        }
+        if self.fast and self._is_thinking_model():
+            payload["think"] = False
+        use_tools = bool(tools) and self._tools_ok is not False
+        if use_tools:
+            payload["tools"] = tools
+        return payload
+
+    def warmup(self) -> None:
+        """Прогрев при старте: веса модели поднимаются в память заранее,
+        чтобы первая реплика хозяина не ждала загрузку с диска."""
+        try:
+            if self.requested_model == "auto":
+                self.resolve_model()
+            self._post({
+                "model": self.model(),
+                "messages": [{"role": "user", "content": "пинг"}],
+                "stream": False,
+                "options": {"num_ctx": 512, "num_predict": 1},
+                "keep_alive": self.keep_alive,
+            }, timeout=(10, 120))
+            log.info("Модель %s прогрета (в памяти)", self.model())
+        except Exception as e:
+            log.info("Прогрев не удался (не страшно): %s", e)
+
+    def _parse_msg(self, msg: dict) -> tuple[str, list[dict]]:
+        content = strip_think(msg.get("content") or "")
+        tcs = []
+        for i, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function", {})
+            tcs.append({
+                "id": f"call_{i}",
+                "name": fn.get("name", ""),
+                "args": fn.get("arguments") or {},
+            })
+        if not tcs and content:
+            # v0.26.1: coder-модели (qwen2.5-coder — модель хозяина) не отдают
+            # нативный function-calling в Ollama: вместо tool_calls они ПИШУТ
+            # JSON-вызов в текст ответа, и он прилетал в чат как «код»
+            # (жалоба: «при уточнении погоды он выдаёт код»). Разбираем сами.
+            content, tcs = self._json_tool_calls(content)
+        return content, [tc for tc in tcs if tc["name"]]
+
+    @staticmethod
+    def _json_tool_calls(content: str) -> tuple[str, list[dict]]:
+        """Текст-ответ как JSON-вызов → настоящий tool_call (иначе как было).
+
+        Понимает форматы coder-моделей:
+          {"name": "get_weather", "arguments": {...}}
+          {"name": "get_weather", "parameters": {...}}
+          {"function": {"name": ..., "arguments": "…json…"}}
+          [{...}, {...}] — несколько вызовов, с ```json-обёрткой или без.
+        Возврат: (текст для хозяина, список вызовов). Если это не вызов —
+        текст не трогаем.
+        """
+        text = (content or "").strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+            text = re.sub(r"\s*```$", "", text).strip()
+        if not text or text[0] not in "[{":
+            return content, []
+        try:
+            data = json.loads(text)
+        except Exception:                       # noqa: BLE001 — это просто текст
+            return content, []
+        items = data if isinstance(data, list) else [data]
+        out: list[dict] = []
+        for it in items:
+            if not isinstance(it, dict):
+                return content, []
+            fn = it.get("function") if isinstance(it.get("function"), dict) else it
+            name = str(fn.get("name") or it.get("tool") or "").strip()
+            args = fn.get("arguments", fn.get("parameters", it.get("args", {})))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:               # noqa: BLE001
+                    args = {}
+            if name and isinstance(args, dict):
+                out.append({"id": f"call_{len(out)}", "name": name, "args": args})
+        if not out:
+            return content, []
+        return "", out
+
+    def _check_garbage(self, content: str, tcs: list[dict]) -> None:
+        # бессвязный поток повторов («коллава колава…») — не показываем и
+        # не запоминаем: пусть отвечает следующий мозг
+        if content and not tcs and looks_like_garbage(content):
+            self._garbage_streak = getattr(self, "_garbage_streak", 0) + 1
+            raise FallbackNeeded(
+                f"Модель {self.model()} выдала бессвязный текст (зациклилась). "
+                "Обычно это модель зрения (moondream, llava) — она описывает "
+                "картинки, но не умеет разговаривать. Поставьте чат-модель: "
+                "ollama pull qwen2.5:3b — и выберите её в Настройках.")
+        self._garbage_streak = 0
+
+    def _post_stream(self, payload: dict, on_delta) -> tuple[str, list[dict]]:
+        """Потоковый вызов: каждый кусочек ответа сразу уходит в панель.
+
+        Если модель решит вызвать действие (tool_calls) — все накопленные
+        дельты отменяются (on_delta(None)), чтобы в чате не осталось мусора.
+        """
+        try:
+            r = requests.post(f"{self.base_url}/api/chat", json=payload,
+                              stream=True, timeout=(10, 600))
+        except requests.exceptions.ConnectionError:
+            if _try_boot_ollama(self.base_url):
+                try:                                      # одна повторная попытка
+                    r = requests.post(f"{self.base_url}/api/chat", json=payload,
+                                      stream=True, timeout=(10, 600))
+                except requests.exceptions.ConnectionError:
+                    raise FallbackNeeded(
+                        f"Ollama не запущена ({self.base_url})")
+            else:
+                raise FallbackNeeded(f"Ollama не запущена ({self.base_url})")
+        except requests.exceptions.Timeout:
+            raise FallbackNeeded("Ollama отвечает слишком долго")
+        if r.status_code != 200:
+            raise FallbackNeeded(
+                f"Ollama: HTTP {r.status_code}: {(r.text or '')[:200]}")
+        content_parts: list[str] = []
+        tcs: list[dict] = []
+        cancelled = False
+        try:
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line.decode("utf-8", "ignore"))
+                except Exception:
+                    continue
+                msg = chunk.get("message") or {}
+                if msg.get("tool_calls"):
+                    parsed = self._parse_msg(msg)
+                    tcs = parsed[1]
+                    if not cancelled:
+                        cancelled = True
+                        try:
+                            on_delta(None)
+                        except Exception:
+                            pass
+                    continue
+                piece = msg.get("content") or ""
+                if piece:
+                    content_parts.append(piece)
+                    if not cancelled:
+                        try:
+                            on_delta(strip_think("".join(content_parts)))
+                        except Exception:
+                            pass
+                if chunk.get("done"):
+                    break
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+        content = strip_think("".join(content_parts))
+        if not tcs and content:
+            # v0.26.1: тот же JSON-вызов, но пришедший в потоке: в чате он уже
+            # начал печататься — отменяем дельты и превращаем его в действие.
+            content, tcs = self._json_tool_calls(content)
+            if tcs and not cancelled:
+                cancelled = True
+                try:
+                    on_delta(None)
+                except Exception:                     # noqa: BLE001
+                    pass
+        if not content and not tcs:
+            raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
+        if not tcs:
+            self._check_garbage(content, tcs)
+        return content, tcs
+
+    def chat(self, messages: list[dict], tools: list[dict] | None,
+             on_delta=None) -> tuple[str, list[dict]]:
+        use_tools = bool(tools) and self._tools_ok is not False
+        if on_delta is not None:
+            # стриминг возможен и с tools — но если модель вызовет действие,
+            # дельты отменяются внутри _post_stream; если поток не пошёл
+            # (старая Ollama и т.п.) — честно падаем на обычный вызов
+            try:
+                payload = self._build_payload(messages, tools, stream=True)
+                r0 = self._post_stream(payload, on_delta)
+                if use_tools:
+                    self._tools_ok = True
+                return r0
+            except FallbackNeeded as e:
+                if "HTTP" in str(e) or "Пустой" in str(e) or "бессвязн" in str(e):
+                    raise
+                log.warning("Стриминг не удался (%s) — повторяю без потока", e)
+        payload = self._build_payload(messages, tools, stream=False)
+        r = self._post(payload)
+        if r.status_code != 200:
+            body = (r.text or "")[:300]
+            # старые версии Ollama не знают параметр think — повторяем без него
+            if "think" in payload and "think" in body.lower():
+                payload.pop("think", None)
+                r = self._post(payload)
+                if r.status_code == 200:
+                    msg = r.json().get("message", {})
+                    return self._parse_msg(msg)
+            # модель не умеет tools (HTTP 400) — запоминаем и повторяем без них,
+            # чтобы диалог не ломался (быстрый путь всё равно выполняет действия)
+            if use_tools and "tool" in body.lower():
+                self._tools_ok = False
+                log.warning("Модель %s не поддерживает tools — повтор без них", self.model())
+                payload.pop("tools", None)
+                r = self._post(payload)
+                if r.status_code != 200:
+                    raise FallbackNeeded(
+                        f"Ollama: HTTP {r.status_code}: {(r.text or '')[:200]}")
+            else:
+                raise FallbackNeeded(f"Ollama: HTTP {r.status_code}: {body}")
+        elif use_tools:
+            self._tools_ok = True
+        msg = r.json().get("message", {})
+        content, tcs = self._parse_msg(msg)
+        if not content and not tcs:
+            raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
+        self._check_garbage(content, tcs)
+        return content, tcs

@@ -1,0 +1,323 @@
+"""Зрение Ной (Фаза 4): наблюдение за экраном — локально и экономно.
+
+Как это работает (как у «живых» ассистентов):
+  • каждые watch_interval_sec секунд делаем КАРЛИКОВЫЙ снимок экрана
+    (уменьшенная чёрно-белая миниатюра ~320 px) и сравниваем с предыдущим;
+  • если картинка изменилась сильнее порога — фиксируем событие и обновляем
+    «последний вид экрана» (data/screen/latest.jpg, уменьшенный, для памяти);
+  • к мозгу наблюдатель НИКОГДА не обращается сам — он только «глаз».
+    Анализ (что на экране) запускается только когда вы спросили
+    («что тут?», «что на экране?»), и происходит СТРОГО локально:
+    Ollama-модель зрения (moondream / llava / minicpm-v) или встроенный
+    OCR Windows как запасной вариант. Ни один пиксель не покидает компьютер.
+
+Нагрузка: один карликовый снимок раз в ~20 секунд — доли процента CPU,
+без обращений к нейросети в простое.
+"""
+import base64
+import logging
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+log = logging.getLogger("noah.screensense")
+
+# «Что на экране?» — фразы, по которым ядро включает зрение, не дожидаясь,
+# пока мозг решит вызвать действие (надёжный быстрый путь).
+SCREEN_INTENT_RE = None  # компилируется в core.py (импорт здесь — циклический)
+
+DEFAULTS = {
+    "enabled": True,
+    "watch_interval_sec": 20,     # период «взгляда» на экран
+    "change_threshold": 8.0,      # 0..100: насколько должна смениться картинка
+    "max_events": 60,             # сколько последних изменений помнить
+    "vision_enabled": True,       # анализ через локальную модель зрения
+    "vision_model": "moondream",  # ollama pull moondream (1.7 ГБ) / llava:7b / minicpm-v
+}
+
+
+class ScreenWatcher:
+    """Фоновый «глаз»: следит, меняется ли картинка на экране."""
+
+    def __init__(self, cfg: dict, data_dir: Path, on_change=None):
+        sc_cfg = dict(DEFAULTS)
+        sc_cfg.update((cfg or {}).get("screensense") or {})
+        self.cfg = sc_cfg
+        self.enabled = bool(sc_cfg.get("enabled", True))
+        self.interval = max(5, int(sc_cfg.get("watch_interval_sec", 20)))
+        self.threshold = float(sc_cfg.get("change_threshold", 8.0))
+        self.max_events = int(sc_cfg.get("max_events", 60))
+
+        self.data_dir = Path(data_dir)
+        self.screen_dir = self.data_dir / "screen"
+        self.on_change = on_change  # callback(ts: float, diff: float)
+
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._prev_thumb = None            # PIL Image (L) предыдущего взгляда
+        self._events: deque[float] = deque(maxlen=self.max_events)  # ts изменений
+        self._total_changes = 0
+        self._last_change_ts = 0.0
+        self._failed = False               # True, если снимки недоступны
+
+    # ------------------------------------------------------------ управление
+    def start(self) -> None:
+        if not self.enabled:
+            log.info("Зрение выключено в настройках (screensense.enabled=false)")
+            return
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="screen-watcher")
+        self._thread.start()
+        log.info("Наблюдатель экрана запущен (каждые %d с, порог %.1f)", self.interval, self.threshold)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    # ------------------------------------------------------------ цикл взгляда
+    def _loop(self) -> None:
+        # mss и PIL импортируем лениво: без них Ной работает, но без зрения
+        try:
+            import mss  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except Exception as e:
+            log.warning("Зрение недоступно (нет mss/Pillow): %s", e)
+            self._failed = True
+            return
+
+        # первый взгляд сразу, дальше — по интервалу
+        while not self._stop.is_set():
+            try:
+                self._tick()
+            except Exception:
+                if not self._failed:
+                    log.exception("Сбой взгляда на экран — отключаю наблюдение")
+                self._failed = True
+                return
+            self._stop.wait(self.interval)
+
+    def _tick(self) -> None:
+        from PIL import Image
+        thumb = self._capture_thumb()
+        if thumb is None:
+            return
+        with self._lock:
+            prev = self._prev_thumb
+            self._prev_thumb = thumb
+        if prev is None:
+            return  # первая точка сравнения — просто запомнили
+        diff = images_diff(prev, thumb)
+        if diff >= self.threshold:
+            now = time.time()
+            with self._lock:
+                self._events.append(now)
+                self._total_changes += 1
+                self._last_change_ts = now
+            # обновляем «последний вид экрана» (уменьшенный JPEG) — только на изменении
+            self._save_latest()
+            log.debug("Экран изменился (diff=%.1f)", diff)
+            if self.on_change:
+                try:
+                    self.on_change(now, diff)
+                except Exception:
+                    pass
+
+    # ------------------------------------------------------------ съёмка
+    def _capture_thumb(self):
+        """Карликовый ч/б снимок экрана (для сравнения). None, если не вышло."""
+        try:
+            import mss
+            from PIL import Image
+        except Exception:
+            self._failed = True
+            return None
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[1]  # основной монитор
+                raw = sct.grab(mon)
+                img = Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception as e:
+            if not self._failed:
+                log.warning("Не удалось снять экран: %s", e)
+            self._failed = True
+            return None
+        self._failed = False
+        return to_thumb(img)
+
+    def _capture_full(self, save_path: Path) -> Path | None:
+        """Полный снимок экрана в файл (JPEG, уменьшенный до 1280 px по ширине)."""
+        try:
+            import mss
+            from PIL import Image
+        except Exception:
+            return None
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[1]
+                raw = sct.grab(mon)
+                img = Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception as e:
+            log.warning("Не удалось сделать полный снимок: %s", e)
+            return None
+        if img.width > 1280:
+            h = int(img.height * 1280 / img.width)
+            img = img.resize((1280, h))
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            img.convert("RGB").save(save_path, "JPEG", quality=85)
+        except Exception:
+            save_path = save_path.with_suffix(".png")
+            img.save(save_path)
+        return save_path
+
+    def _save_latest(self) -> None:
+        try:
+            self._capture_full(self.screen_dir / "latest.jpg")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ информация
+    def snapshot_info(self) -> dict:
+        """Сводка для панели/статистики."""
+        hour_ago = time.time() - 3600
+        with self._lock:
+            per_hour = sum(1 for ts in self._events if ts >= hour_ago)
+            last = self._last_change_ts
+        watching = self.enabled and self._thread is not None and not self._failed
+        return {
+            "enabled": self.enabled,
+            "watching": watching,
+            "changes_per_hour": per_hour,
+            "total_changes": self._total_changes,
+            "last_change_ts": last,
+            "interval_sec": self.interval,
+        }
+
+    # ------------------------------------------------------------ анализ экрана
+    def describe(self, question: str = "", base_url: str = "http://localhost:11434") -> str:
+        """«Что на экране?» — снимок + ЛОКАЛЬНЫЙ анализ.
+
+        Порядок: модель зрения Ollama (если включена и установлена) →
+        встроенный OCR Windows. Облако не используется никогда.
+        """
+        now_png = self.screen_dir / "now.jpg"
+        path = self._capture_full(now_png)
+        if path is None or not path.exists():
+            return ("Не удалось снять экран прямо сейчас "
+                    "(возможно, нет доступа к рабочему столу).")
+
+        if self.cfg.get("vision_enabled", True):
+            answer = self._vision(path, question, base_url)
+            if answer:
+                return answer
+        ocr = self._ocr(path)
+        if ocr:
+            head = "Вот что я прочитал на экране (локальный OCR):\n"
+            return head + ocr
+        return (
+            "Пока не могу разобрать экран: ни модель зрения, ни OCR не доступны.\n"
+            "Чтобы я научился понимать экран, установи модель зрения (она маленькая и локальная):\n"
+            "    ollama pull moondream\n"
+            f"(модель из настроек: {self.cfg.get('vision_model', 'moondream')}) — "
+            "после этого спроси «что на экране?» ещё раз."
+        )
+
+    # --- локальная модель зрения (только Ollama, только свой компьютер) ---
+    def _vision(self, img_path: Path, question: str, base_url: str) -> str:
+        try:
+            import requests
+        except Exception:
+            return ""
+        model = str(self.cfg.get("vision_model", "moondream") or "moondream").strip()
+        prompt = (question or "").strip() or (
+            "Опиши по-русски, что сейчас на экране компьютера: какие окна или программы "
+            "открыты, что на них видно. Кратко, 2-4 предложения, по делу."
+        )
+        try:
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        except Exception:
+            return ""
+        url = base_url.rstrip("/") + "/api/chat"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt, "images": [b64]}],
+            "stream": False,
+            "options": {"num_ctx": 2048, "temperature": 0.4},
+        }
+        try:
+            r = requests.post(url, json=payload, timeout=180)
+        except Exception:
+            return ""  # Ollama не запущена — тихо уходим к OCR
+        if r.status_code != 200:
+            return ""
+        try:
+            return (r.json().get("message") or {}).get("content", "").strip()
+        except Exception:
+            return ""
+
+    # --- встроенный OCR Windows (бесплатный, локальный, без зависимостей) ---
+    def _ocr(self, img_path: Path) -> str:
+        import subprocess
+        import sys
+        if sys.platform != "win32":
+            return ""
+        ps = r'''
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Foundation,ContentType=WindowsRuntime]
+  $null = [Windows.Storage.StorageFile,Windows.Foundation,ContentType=WindowsRuntime]
+  $null = [Windows.Globalization.Language,Windows.Foundation,ContentType=WindowsRuntime]
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+      $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await($op, $type) {
+    $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+    $t.Wait(-1) | Out-Null
+    $t.Result
+  }
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if (-not $engine) { Write-Output 'OCR_ENGINE_MISSING'; exit }
+  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('%PATH%')) ([Windows.Storage.StorageFile])
+  $stream = Await ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+  Write-Output $res.Text
+} catch {
+  Write-Output ('OCR_ERROR: ' + $_.Exception.Message)
+}
+'''.replace("%PATH%", str(img_path).replace("'", "''"))
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                capture_output=True, timeout=60,
+            )
+            out = r.stdout.decode("utf-8", errors="replace").strip()
+        except Exception as e:
+            log.warning("OCR не удался: %s", e)
+            return ""
+        if not out or out.startswith("OCR_ENGINE_MISSING") or out.startswith("OCR_ERROR"):
+            return ""
+        return out[:4000]
+
+
+# ------------------------------------------------------------------ утилиты
+def to_thumb(img, width: int = 320):
+    """Миниатюра для сравнения: ч/б, ширина 320 px."""
+    from PIL import Image
+    if img.width > width:
+        h = max(1, int(img.height * width / img.width))
+        img = img.resize((width, h))
+    return img.convert("L")
+
+
+def images_diff(a, b) -> float:
+    """Средняя разница двух ч/б миниатюр, приведённая к шкале 0..100."""
+    from PIL import ImageChops, ImageStat
+    if a.size != b.size:
+        b = b.resize(a.size)
+    diff = ImageChops.difference(a, b)
+    mean = sum(ImageStat.Stat(diff).mean) / len(ImageStat.Stat(diff).mean)
+    return mean / 255.0 * 100.0

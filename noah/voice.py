@@ -1,0 +1,984 @@
+"""Голос Ной (v0.20.0 «Дыхание») — свой голос: Пайпер (рот) + faster-whisper (уши).
+
+Всё локально, бесплатно, БЕЗ pip и БЕЗ стороннего сервера:
+  • Speaker — озвучка (TTS): наш движок (noah/voice_engine.py) синтезирует
+    фразу Пайпером на процессоре (реальное время, ноль видеопамяти,
+    четыре русских голоса) и играет на выбранном устройстве. Работает
+    в фоновом потоке-очереди: интерфейс никогда не ждёт, фразы не
+    дублируются подряд, текущую фразу можно перебить. Куски по предложениям:
+    Ной начинает говорить сразу, а не после всего ответа.
+  • Listener — голосовой ввод (STT): кнопка «Говорить» — режим рации:
+    нажал → говоришь → отпустил. Запись микрофона (sounddevice) →
+    WAV 48 кГц → faster-whisper в нашем процессе → текст в диалог.
+
+v0.20.0: запасной путь «сервер Voicebox» УДАЛЁН из тракта — он один
+держал ~10,5 ГБ видеопамяти и был источником сбоев загрузки моделей.
+Если движок недоступен (не распакованы колёса ушей) — Ной честно скажет
+об этом в тосте и в журнале, молчаливых падений нет.
+
+Никакой телеметрии: звук не покидает компьютер.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import re
+import threading
+import time
+import uuid
+import wave
+from pathlib import Path
+
+log = logging.getLogger("noah.voice")
+
+from noah import journal  # noqa: E402  — чёрный ящик
+from noah.voice_engine import split_sentences  # noqa: E402  — куски для рта
+
+
+def _engine():
+    """Наш движок речи (v0.17.0) или None, если хозяин его выключил."""
+    try:
+        from noah.voice_engine import ENGINE
+        return ENGINE
+    except Exception:                                 # noqa: BLE001
+        return None
+
+
+def _ensure_built(kind: str = "mouth") -> None:
+    """v0.20.0: ленивая самосборка движка (рот/уши) в ЛЮБОМ процессе.
+
+    Панель — отдельный процесс от ядра; каждый собирает движок сам.
+    Сборка дешёвая (объекты + фоновая докачка файлов), блокирует редко.
+    """
+    eng = _engine()
+    if eng is None:
+        return
+    if kind == "mouth" and getattr(eng, "mouth", None) is None:
+        try:
+            from noah import config as _cfg
+            eng.build(_cfg.load())
+        except Exception:                             # noqa: BLE001
+            pass
+    elif kind == "ears" and getattr(eng, "ears", None) is None:
+        try:
+            from noah import config as _cfg
+            eng.build(_cfg.load())
+        except Exception:                             # noqa: BLE001
+            pass
+
+
+def _normalize_gain(arr):
+    """Тихий микрофон — поднять громкость локально (без искажений, с потолком).
+
+    Реальный случай хозяина: USB-микрофон записывает так тихо, что Whisper
+    «не слышит слов». Гейн чисто программный, клиппинг не даём."""
+    try:
+        import numpy as np
+        a = np.asarray(arr, dtype=np.float32)
+        rms = float(np.sqrt(np.mean(a * a))) if a.size else 0.0
+        if 0.0 < rms < 0.006:                 # ≈ ниже 200 единиц int16
+            gain = min(8.0, 0.02 / max(rms, 1e-6))
+            if gain > 1.3:
+                journal.log("голос", f"микрофон тихий — поднял громкость "
+                                     f"×{gain:.1f} (локально, без искажений)")
+                return (a * gain).astype(np.float32)
+        return a
+    except Exception:                                 # noqa: BLE001
+        return arr
+
+# ------------------------------------------------------------------ утилиты
+
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2190-\u21FF"
+    "\u2300-\u23FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\uFE0F\u200D]+")
+_MD_RE = re.compile(r"[*_`#>~\[\]]+")
+_WS_RE = re.compile(r"\s{2,}")
+
+
+def clean_for_speech(text: str) -> str:
+    """Текст для рта: без эмодзи/разметки/служебных скобок, с паузами."""
+    t = str(text or "")
+    t = _EMOJI_RE.sub(" ", t)
+    t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
+    t = _MD_RE.sub(" ", t)
+    t = t.replace("№", "номер ").replace("→", " — ").replace("%", " процентов")
+    t = _WS_RE.sub(" ", t).strip()
+    return t
+
+
+def tmp_wav(kind: str = "noah") -> Path:
+    """Свежий путь для WAV-результата (временная папка, уникальное имя)."""
+    import tempfile
+    d = Path(os.environ.get("TEMP") or tempfile.gettempdir())
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{kind}_{uuid.uuid4().hex[:10]}.wav"
+
+
+# ------------------------------------------------- устройства вывода/ввода
+# v0.9.7 «Правильный канал»: Ной играет и слушает на устройствах, что
+# стоят в Windows ПО УМОЛЧАНИЮ. v0.9.8 «Голос хозяина»: добавился ВЫБОР
+# устройства в Настройках (если дефолт Windows не тот, что слышно).
+# list_output_devices()/list_input_devices() питают выпадающие списки,
+# выбранный индекс идёт в config.json ui.audio_output_device/_input.
+
+
+def list_output_devices() -> list:
+    """Все устройства вывода Windows: (индекс, имя, каналы, API)."""
+    try:
+        import sounddevice as sd
+        out = []
+        apis = sd.query_hostapis()
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_output_channels", 0) > 0:
+                api = ""
+                try:
+                    api = apis[d.get("hostapi", 0)].get("name", "")
+                except Exception:
+                    pass
+                out.append((i, str(d.get("name", "")),
+                            int(d.get("max_output_channels", 0)), str(api)))
+        return out
+    except Exception as e:
+        log.warning("Список устройств вывода не получен: %s", e)
+        return []
+
+
+def list_input_devices() -> list:
+    """Все микрофоны Windows для выпадающего списка."""
+    try:
+        import sounddevice as sd
+        out = []
+        apis = sd.query_hostapis()
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_input_channels", 0) > 0:
+                api = ""
+                try:
+                    api = apis[d.get("hostapi", 0)].get("name", "")
+                except Exception:
+                    pass
+                out.append((i, str(d.get("name", "")),
+                            int(d.get("max_input_channels", 0)), str(api)))
+        return out
+    except Exception as e:
+        log.warning("Список микрофонов не получен: %s", e)
+        return []
+
+
+def device_label(idx, name, ch, api) -> str:
+    """Понятная подпись для выпадающего списка."""
+    return (f"[{idx}] {name} ({ch} кан., {api})" if api
+            else f"[{idx}] {name} ({ch} кан.)")
+
+
+def find_device_by_name(name, kind: str = "output") -> tuple:
+    """v0.24.0 «Не туда не говорю»: устройство по ИМЕНИ, а не по индексу.
+
+    Индексы PortAudio ПЕРЕЕЗЖАЮТ, когда в системе меняется набор устройств
+    (подключили/отключили HDMI, телевизор, Voicemeeter). Реальный случай
+    хозяина: в настройках было «Динамики (USB PnP Audio Device)» [11], после
+    перезагрузки индекс 11 стал «SMART TV (NVIDIA High Definition Audio)» —
+    Ной молча говорил в телевизор, а хозяин слышал тишину в колонках.
+    Поэтому имя — главный ключ, индекс — только запасной.
+
+    Возвращает (индекс, имя) или (None, ""). Поиск: точное имя → подстрока,
+    внутри группы предпочитается MME (hostapi 0) — самый совместимый путь.
+    """
+    want = str(name or "").strip().lower()
+    if not want:
+        return None, ""
+    try:
+        import sounddevice as sd
+        key = "max_output_channels" if kind == "output" else "max_input_channels"
+        exact, partial = [], []
+        for i, d in enumerate(sd.query_devices()):
+            try:
+                if int(d.get(key, 0) or 0) <= 0:
+                    continue
+            except Exception:
+                continue
+            dn = str(d.get("name", ""))
+            dl = dn.lower()
+            try:
+                api = int(d.get("hostapi", 0) or 0)
+            except Exception:
+                api = 0
+            item = (i, dn, api)
+            if dl == want:
+                exact.append(item)
+            elif want in dl or dl in want:
+                partial.append(item)
+        for pool in (exact, partial):
+            if pool:
+                pool.sort(key=lambda t: (t[2] != 0, t[0]))
+                return pool[0][0], pool[0][1]
+    except Exception as e:                            # noqa: BLE001
+        log.warning("Устройство «%s» по имени не нашлось: %s", name, e)
+    return None, ""
+
+
+def _resolve_output(override) -> tuple:
+    """Устройство вывода: ИМЯ или индекс из конфига, иначе дефолт Windows."""
+    if isinstance(override, str):
+        idx, name = find_device_by_name(override, "output")
+        if idx is not None:
+            return idx, name
+        override = None
+    if override not in (None, "", -1):
+        try:
+            import sounddevice as sd
+            d = sd.query_devices(int(override))
+            if int(d.get("max_output_channels", 0) or 0) > 0:
+                return int(override), str(d.get("name", ""))
+            log.warning("Индекс %s больше не устройство вывода — беру дефолт",
+                        override)
+        except Exception:
+            pass
+    return default_output()
+
+
+def _resolve_input(override) -> tuple:
+    """Микрофон: ИМЯ или индекс из конфига, иначе дефолт Windows."""
+    if isinstance(override, str):
+        idx, name = find_device_by_name(override, "input")
+        if idx is not None:
+            return idx, name
+        override = None
+    if override not in (None, "", -1):
+        try:
+            import sounddevice as sd
+            d = sd.query_devices(int(override))
+            if int(d.get("max_input_channels", 0) or 0) > 0:
+                return int(override), str(d.get("name", ""))
+            log.warning("Индекс %s больше не микрофон — беру дефолт", override)
+        except Exception:
+            pass
+    return default_input()
+
+
+def default_output() -> tuple:
+    """(индекс, имя) устройства вывода ПО УМОЛЧАНИЮ Windows."""
+    try:
+        import sounddevice as sd
+        d = sd.query_devices(kind="output")
+        return int(d.get("index", 0)) or None, str(d.get("name", ""))
+    except Exception as e:
+        log.warning("Устройство вывода по умолчанию не нашлось: %s", e)
+        return None, ""
+
+
+def default_input() -> tuple:
+    """(индекс, имя) микрофона ПО УМОЛЧАНИЮ Windows; (None, "") при сбое."""
+    try:
+        import sounddevice as sd
+        d = sd.query_devices(kind="input")
+        return int(d.get("index", 0)) or None, str(d.get("name", ""))
+    except Exception as e:
+        log.warning("Микрофон по умолчанию не нашёлся: %s", e)
+        return None, ""
+
+
+# ------------------------------------- громкость устройства (v0.24.0)
+# Просьба хозяина: «не даёт сменить микшер громкости в самой системе».
+# Громкость колонок живёт в Windows (IAudioEndpointVolume), а не в Ное — в
+# интерфейсе её не было, и устройство с громкостью 11 % выглядело как
+# «Ной молчит». Теперь ползунок в Настройках управляет ЕЮ же.
+
+def _endpoint_device(device=None):
+    """WASAPI-устройство Windows, соответствующее выбранному в Ное."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+    except Exception:                                 # noqa: BLE001
+        return None
+    name = ""
+    try:
+        _idx, name = _resolve_output(device)
+    except Exception:                                 # noqa: BLE001
+        name = ""
+    want = str(name or "").strip().lower()
+    best = None
+    try:
+        for d in AudioUtilities.GetAllDevices():
+            fl = str(getattr(d, "FriendlyName", "") or "").strip().lower()
+            if not fl:
+                continue
+            if want and (want in fl or fl in want):
+                return d
+            if best is None and ("динамики" in fl or "speakers" in fl):
+                best = d
+    except Exception:                                 # noqa: BLE001
+        return None
+    return best
+
+
+def device_volume(device=None):
+    """Громкость устройства вывода Windows (0.0–1.0) или None."""
+    d = _endpoint_device(device)
+    if d is None:
+        return None
+    try:
+        return float(d.EndpointVolume.GetMasterVolumeLevelScalar())
+    except Exception as e:                            # noqa: BLE001
+        log.warning("Громкость устройства не прочиталась: %s", e)
+        return None
+
+
+def set_device_volume(value: float, device=None) -> bool:
+    """Поставить громкость устройства вывода Windows (0.0–1.0).
+
+    Ной меняет ТОЛЬКО громкость СВОЕГО устройства вывода — то же, что
+    ползунок в системном микшере. True — получилось.
+    """
+    d = _endpoint_device(device)
+    if d is None:
+        return False
+    try:
+        v = max(0.0, min(1.0, float(value)))
+        d.EndpointVolume.SetMasterVolumeLevelScalar(v, None)
+        if v > 0.0 and d.EndpointVolume.GetMute():
+            d.EndpointVolume.SetMute(0, None)          # снять глухоту
+        journal.log("голос", f"громкость устройства — {v * 100:.0f} %")
+        return True
+    except Exception as e:                            # noqa: BLE001
+        log.warning("Громкость устройства не выставилась: %s", e)
+        return False
+
+
+# ------------------------------------------- громкость ПРИЛОЖЕНИЯ (микшер)
+# v0.25.0 «Тихий Ной в микшере». Скриншот хозяина 09.11: в «Диспетчере
+# громкости Windows» у приложения «Ной — командный центр» ползунок стоит на
+# 1 %, и вручную он не двигается. Это ОТДЕЛЬНАЯ от устройства громкость
+# аудиосессии (ISimpleAudioVolume) — движок её не касался. Теперь Ной сам
+# поднимает громкость своей сессии до voice.app_volume (по умолчанию 100 %).
+_APP_HINTS = ("noah", "python", "pythonw")
+_APP_VOL_T = 0.0                 # когда последний раз проверяли (троттлинг)
+_APP_VOL_LAST = None             # что прочитали в последний раз
+
+
+def app_sessions(hints=_APP_HINTS) -> list:
+    """Аудиосессии этого приложения в микшере Windows (может быть 0..N)."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+    except Exception:                                 # noqa: BLE001
+        return []
+    out = []
+    try:
+        sessions = AudioUtilities.GetAllSessions()
+    except Exception:                                 # noqa: BLE001
+        return []
+    for s in sessions:
+        try:
+            proc = getattr(s, "Process", None)
+            name = ""
+            if proc is not None:
+                try:
+                    name = str(proc.name() or "")
+                except Exception:                     # noqa: BLE001
+                    name = ""
+            low = name.lower()
+            if not low or not any(h in low for h in hints):
+                continue
+            out.append(s)
+        except Exception:                             # noqa: BLE001
+            continue
+    return out
+
+
+def app_volume(hints=_APP_HINTS):
+    """Громкость приложения в микшере Windows (0.0–1.0) или None."""
+    vols = []
+    for s in app_sessions(hints):
+        try:
+            vols.append(float(s.SimpleAudioVolume.GetMasterVolume()))
+        except Exception:                             # noqa: BLE001
+            continue
+    return max(vols) if vols else None
+
+
+def set_app_volume(value: float = 1.0, hints=_APP_HINTS) -> bool:
+    """Поставить громкость приложения в микшере Windows (обычно 1.0)."""
+    sessions = app_sessions(hints)
+    if not sessions:
+        return False
+    v = max(0.0, min(1.0, float(value)))
+    ok = False
+    for s in sessions:
+        try:
+            s.SimpleAudioVolume.SetMasterVolume(v, None)
+            if v > 0.0 and int(s.SimpleAudioVolume.GetMute()):
+                s.SimpleAudioVolume.SetMute(0, None)
+            ok = True
+        except Exception as e:                        # noqa: BLE001
+            log.warning("Громкость приложения не выставилась: %s", e)
+    if ok:
+        journal.log("голос", f"громкость приложения (микшер) — {v * 100:.0f} %")
+    return ok
+
+
+def ensure_app_volume(value: float | None = None, throttle: float = 2.0) -> None:
+    """Держать громкость сессии Ноя в микшере на нужном уровне (дёшево).
+
+    Windows помнит громкость приложения между запусками, и однажды
+    выставленные 1 % остаются навсегда — звук есть, но его не слышно.
+    """
+    global _APP_VOL_T, _APP_VOL_LAST
+    now = time.time()
+    if now - _APP_VOL_T < max(0.0, float(throttle)):
+        return
+    _APP_VOL_T = now
+    want = 1.0 if value is None else max(0.0, min(1.0, float(value)))
+    cur = app_volume()
+    _APP_VOL_LAST = cur
+    if cur is None:
+        return                     # сессии ещё нет — проверим на следующей фразе
+    if abs(cur - want) > 0.02:
+        log.warning("Микшер Windows: громкость приложения была %.0f %% — ставлю %.0f %%",
+                    cur * 100, want * 100)
+        set_app_volume(want)
+
+
+def play_wav(path, device=None, volume: float = 1.0) -> None:
+    """Проиграть WAV-файл на выбранном/дефолтном устройстве.
+
+    v0.9.9 «Гарантированный звук» сохранён: 16-битные WAV играют сырыми
+    байтами через RawOutputStream — БЕЗ numpy (отсутствие numpy было
+    первопричиной «тишины» в старых версиях).
+    """
+    import array
+    import sounddevice as sd
+    with wave.open(str(path), "rb") as w:
+        nch, sw, fr, n = (w.getnchannels(), w.getsampwidth(),
+                          w.getframerate(), w.getnframes())
+        raw = w.readframes(n)
+    dev_idx, dev_name = _resolve_output(device)
+    log.info("Голос: играю %s на «%s»",
+             Path(path).name, dev_name or "дефолт системы")
+
+    # ---- ГАРАНТИРОВАННЫЙ путь (без numpy): 16-бит PCM сырыми байтами
+    if sw == 2:
+        if abs(volume - 1.0) > 0.01:
+            a = array.array("h")
+            a.frombytes(raw)
+            raw = array.array(
+                "h", (max(-32768, min(32767, int(s * volume))) for s in a)
+            ).tobytes()
+        if nch == 1:                             # моно → стерео вручную
+            mono = array.array("h")
+            mono.frombytes(raw)
+            st = array.array("h")
+            for s in mono:
+                st.append(s)
+                st.append(s)
+            raw = st.tobytes()
+            nch = 2
+        elif nch > 2:                            # берём первые два канала
+            inter = array.array("h")
+            inter.frombytes(raw)
+            two = array.array("h")
+            for i in range(0, len(inter), nch):
+                two.append(inter[i])
+                two.append(inter[i + 1])
+            raw = two.tobytes()
+            nch = 2
+        try:
+            with sd.RawOutputStream(samplerate=fr, blocksize=0,
+                                    dtype="int16", channels=nch,
+                                    device=dev_idx) as stream:
+                ensure_app_volume()      # v0.25.0: сессия создана — держим 100 %
+                stream.write(raw)
+            return
+        except Exception as e:
+            log.warning("Raw-путь не удался (%s) — пробую путь с numpy", e)
+
+    # ---- универсальный путь (с numpy): 8-бит и прочие форматы
+    try:
+        import numpy as np
+    except ImportError:
+        raise RuntimeError("нет numpy — проверьте установку библиотек Ной")
+    if sw == 2:
+        data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif sw == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128.0
+    else:
+        raise RuntimeError(f"не поддерживаю глубину {sw} байт в {path}")
+    if nch == 1:
+        data = np.column_stack([data, data])
+    elif nch > 2:
+        data = data.reshape(-1, nch)[:, :2]
+    data = np.clip(data * float(volume), -1.0, 1.0)
+    sd.play(data, samplerate=fr, device=dev_idx)
+    sd.wait()
+
+
+# ------------------------------------------------- ресемпл и WAV (48 кГц)
+# Voicebox/Chatterbox выдаёт 24 кГц; часть звуковых карт Windows нестандартные
+# частоты открывает криво (тишина/хрипы, урок v0.9.7). Всё сводится к 48 кГц.
+
+def resample_to_48k(data, src_rate: int, dst_rate: int = 48000):
+    """Линейный ресемпл моно-массива float на нужную частоту (без scipy)."""
+    try:
+        import numpy as np
+        a = np.asarray(data, dtype=np.float32)
+        if a.ndim != 1 or int(src_rate) == int(dst_rate):
+            return a
+        n = a.shape[0]
+        m = max(1, int(round(n * float(dst_rate) / float(src_rate))))
+        idx = np.arange(m, dtype=np.float64) * (float(src_rate) / float(dst_rate))
+        out = np.interp(idx, np.arange(n, dtype=np.float64),
+                        a.astype(np.float64))
+        return np.clip(out, -1.0, 1.0).astype(np.float32)
+    except Exception:
+        return data
+
+
+def write_wav_48k(out_wav: Path, data, src_rate: int,
+                  stereo: bool = True) -> Path:
+    """Моно float → WAV 48 кГц 16-бит; stereo=True (рот) дублирует канал.
+
+    v0.13.1: у ушей появился stereo=False — Whisper работает с МОНО,
+    серверу не нужно сводить каналы, а запись вдвое меньше (быстрее уходит
+    на локальный HTTP). Рот играет стерео-путём raw-потока — ему stereo=True.
+    """
+    import array as _array
+    rs = resample_to_48k(data, int(src_rate), 48000)
+    try:
+        import numpy as np
+        a = np.clip(np.asarray(rs, dtype=np.float32), -1.0, 1.0)
+        ints = (a * 32767.0).astype("<i2")
+        mono = _array.array("h", ints.tobytes())
+    except Exception:
+        mono = _array.array("h",
+                            (max(-32768, min(32767, int(s * 32767.0)))
+                             for s in rs))
+    out_wav = Path(out_wav)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_wav), "wb") as w:
+        w.setnchannels(2 if stereo else 1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        if stereo:
+            st = _array.array("h")
+            for s in mono:
+                st.append(s)
+                st.append(s)
+            w.writeframes(st.tobytes())
+        else:
+            w.writeframes(mono.tobytes())
+    return out_wav
+
+
+def resample_wav_file(src: Path, dst: Path, dst_rate: int = 48000) -> Path:
+    """WAV → WAV 48 кГц стерео (приведение чужих файлов к безопасному виду)."""
+    src, dst = Path(src), Path(dst)
+    with wave.open(str(src), "rb") as w:
+        nch, sw, fr, n = (w.getnchannels(), w.getsampwidth(),
+                          w.getframerate(), w.getnframes())
+        raw = w.readframes(n)
+    if sw != 2:
+        raise RuntimeError(f"ресемпл: ожидал 16-бит WAV, а там {sw} байт/сэмпл")
+    import array as _array
+    mono = _array.array("h")
+    mono.frombytes(raw)
+    if nch > 1:                       # берём первый канал
+        mono = _array.array("h", (mono[i] for i in range(0, len(mono), nch)))
+    floats = [s / 32768.0 for s in mono]
+    return write_wav_48k(dst, floats, fr)
+
+
+def _wav_to_float_mono(path: Path) -> tuple:
+    """WAV → (моно float, частота) или (None, 0), если формат не 16-бит."""
+    try:
+        with wave.open(str(path), "rb") as w:
+            nch, sw, fr, n = (w.getnchannels(), w.getsampwidth(),
+                              w.getframerate(), w.getnframes())
+            raw = w.readframes(n)
+        if sw != 2:
+            return None, 0
+        import array as _array
+        a = _array.array("h")
+        a.frombytes(raw)
+        if nch > 1:
+            a = _array.array("h", (a[i] for i in range(0, len(a), nch)))
+        return ([s / 32768.0 for s in a], fr)
+    except Exception as e:
+        log.warning("WAV не прочитался (%s) — играю как есть", e)
+        return None, 0
+
+
+# ------------------------------------------------------------------ Speaker
+
+class Speaker:
+    """Рот Ной: очередь фраз → Voicebox (Chatterbox) → устройство.
+
+    Всё тяжёлое — в фоновом потоке: интерфейс никогда не ждёт синтеза.
+    Повтор фразы подряд не дублируется; текущую фразу можно перебить
+    новой (stop()) или выйти из приложения (stop(wait_ms)).
+    """
+
+    def __init__(self, volume: float = 1.0, on_fail=None, on_notice=None,
+                 voice_name: str | None = None, output_device=None,
+                 app_volume: float = 1.0, on_idle=None) -> None:
+        self.volume = max(0.0, min(1.0, float(volume)))
+        # v0.25.0: громкость ПРИЛОЖЕНИЯ в микшере Windows (не устройства!)
+        self.app_volume = max(0.0, min(1.0, float(app_volume)))
+        self._on_idle = on_idle           # «рот закончил» → открыть уши без имени
+        self._voice_name = voice_name
+        self.output_device = output_device
+        self.enabled = True
+        self._on_fail = on_fail          # панель: честный тост о причине
+        self._on_notice = on_notice      # панель: замечания (не ошибки)
+        self._q: "queue.Queue[tuple[str, bool]]" = queue.Queue()
+        self._stop_evt = threading.Event()
+        # v0.23.0: ЧЕСТНЫЙ флаг прерывания для конвейера синтеза.
+        # _stop_evt — легаси-событие с двойной ролью: его ставит и stop(),
+        # и воркер «нечему играть» каждые 0,5 с. Конвейеру нужен флаг,
+        # который ставит ТОЛЬКО перебой — иначе продюсер синтеза считал
+        # бы «стоп» в простое воркера и конвейер зависал
+        self._abort = threading.Event()
+        self._wakeup = threading.Event()
+        self._last_text = ""
+        self._alive = True
+        self._worker = threading.Thread(target=self._run, daemon=True,
+                                        name="noah-speaker")
+        self._worker.start()
+
+    # ------------------------------------------------------------ свойства
+    @property
+    def voice_name(self) -> str:
+        return self._voice_name or ""
+
+    @voice_name.setter
+    def voice_name(self, value) -> None:
+        self._voice_name = (str(value).strip() or None) if value else None
+
+    @property
+    def engine(self) -> str:
+        """Совместимость со старыми настройками: движок теперь один."""
+        return "voicebox"
+
+    @engine.setter
+    def engine(self, value) -> None:
+        pass  # легаси-движки удалены; всё говорит Voicebox
+
+    # --------------------------------------------------------------- API
+    def say(self, text: str, force: bool = False) -> None:
+        """Поставить фразу в очередь (force — даже если та же, что прошлой)."""
+        if not self.enabled:
+            return
+        t = clean_for_speech(text)
+        if not t:
+            return
+        if not force and t == self._last_text:
+            return
+        self._last_text = t
+        self._q.put((t, bool(force)))
+        self._wakeup.set()
+
+    def stop(self, wait_ms: int = 0) -> None:
+        """Перебить текущую фразу и вычистить очередь."""
+        self._stop_evt.set()
+        self._abort.set()             # v0.23.0: и конвейер синтеза тоже
+        self._wakeup.set()
+        if wait_ms:
+            time.sleep(wait_ms / 1000.0)
+
+    # ------------------------------------------------------------- поток
+    def _fail(self, reason: str) -> None:
+        journal.error("голос", "фраза не прозвучала", detail=reason)
+        if self._on_fail:
+            try:
+                self._on_fail(reason)
+            except Exception:
+                pass
+
+    def _notice(self, note: str) -> None:
+        journal.log("голос", str(note)[:200])
+        if self._on_notice:
+            try:
+                self._on_notice(note)
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        while self._alive:
+            try:
+                text, _force = self._q.get(timeout=0.5)
+            except queue.Empty:
+                self._stop_evt.set()      # нечему играть — сбрасываем перебой
+                continue
+            self._stop_evt.clear()
+            try:
+                self._speak_text(text)
+            except Exception as e:                        # noqa: BLE001
+                self._fail(f"{type(e).__name__}: {e}")
+            # v0.25.0 «как Алиса»: рот закончил и очередь пуста → уши
+            # открываются на voice.followup_s секунд без имени
+            if self._q.empty() and self._on_idle is not None:
+                try:
+                    self._on_idle()
+                except Exception:                         # noqa: BLE001
+                    pass
+
+    def _speak_text(self, text: str) -> None:
+        """v0.23.0 «Монолит»: рот — Пайпер, куски по предложениям, КОНВЕЙЕР.
+
+        Ной начинает говорить после первого предложения и НЕ делает паузу
+        на синтез между кусками: следующий кусок синтезируется, ПОКА
+        играет предыдущий (жалоба хозяина 31.10: «паузы между словами —
+        голос не монолитный»). Пока Ной говорит — будилка глухая
+        (анти-эхо: иначе Ной услышал бы своё имя из собственных фраз).
+        """
+        _ensure_built("mouth")
+        eng = _engine()
+        mouth = getattr(eng, "mouth", None) if eng else None
+        if mouth is None:
+            self._fail("движок речи не собран — перезапустите Ной")
+            return
+        # v0.28.0: у живого голоса куски длиннее (400 символов) — интонация
+        # связная внутри абзаца, а не рваная по коротким фразам
+        chunks = split_sentences(clean_for_speech(text),
+                                 limit=int(getattr(mouth, "chunk_limit", 240)))
+        if not chunks:
+            return
+        # анти-эхо на всём пути озвучки: будилка глухая, пока Ной говорит сам
+        eng.mouth_busy.set()
+        self._abort.clear()           # новый сеанс озвучки — перебоя нет
+        synth_q: "queue.Queue[tuple[str, Path] | None]" = queue.Queue(maxsize=2)
+        synth_fail: list[str] = []
+
+        def _put(item) -> None:
+            """Положить в очередь, не зависая при перебое (стоп → уходим)."""
+            while not self._abort.is_set():
+                try:
+                    synth_q.put(item, timeout=0.25)
+                    return
+                except queue.Full:
+                    continue
+
+        def _produce() -> None:
+            try:
+                for ch in chunks:
+                    if self._abort.is_set() or synth_fail:
+                        break
+                    wav = mouth.speak_wav(ch, self.voice_name)
+                    _put((ch, wav))
+            except Exception as e:                        # noqa: BLE001
+                synth_fail.append(str(e)[:220])
+            finally:
+                _put(None)
+
+        try:
+            threading.Thread(target=_produce, daemon=True,
+                             name="noah-synth").start()
+            while not self._abort.is_set():
+                try:
+                    item = synth_q.get(timeout=0.25)
+                except queue.Empty:
+                    continue          # перебой может прийти в любой момент
+                if item is None:
+                    break
+                wav = item[1]
+                self._play(wav)
+                try:
+                    wav.unlink(missing_ok=True)
+                except Exception:                         # noqa: BLE001
+                    pass
+            if self._abort.is_set():
+                # вычистить недоигранные WAV из очереди (временные файлы)
+                while True:
+                    try:
+                        leftover = synth_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if leftover is not None:
+                        try:
+                            leftover[1].unlink(missing_ok=True)
+                        except Exception:                 # noqa: BLE001
+                            pass
+            elif synth_fail:
+                self._fail(synth_fail[0])
+        finally:
+            if eng is not None:
+                eng.mouth_busy.clear()
+
+    def _play(self, wav: Path) -> None:
+        """Играем 48 кГц стерео с возможностью перебоя (_stop_evt)."""
+        import array
+        try:
+            import sounddevice as sd
+        except Exception as e:
+            self._fail(f"нет звуковой библиотеки sounddevice: {e}")
+            return
+        data, rate = _wav_to_float_mono(wav)
+        path48 = wav
+        if data is not None and int(rate) != 48000:
+            path48 = write_wav_48k(tmp_wav("noah_play"), data, rate)
+        dev_idx, _dn = _resolve_output(self.output_device)
+        with wave.open(str(path48), "rb") as w:
+            fr, nch = w.getframerate(), w.getnchannels()
+            frames = w.readframes(w.getnframes())
+        a = array.array("h")
+        a.frombytes(frames)
+        vol = self.volume
+        if abs(vol - 1.0) > 0.01:
+            a = array.array("h", (max(-32768, min(32767, int(s * vol)))
+                                  for s in a))
+        chunk = fr // 10 * nch          # ~0,1 с
+        try:
+            with sd.RawOutputStream(samplerate=fr, blocksize=0,
+                                    dtype="int16", channels=nch,
+                                    device=dev_idx) as stream:
+                ensure_app_volume(self.app_volume)   # v0.25.0: микшер, не тишина
+                for i in range(0, len(a), chunk):
+                    if self._stop_evt.is_set():
+                        return
+                    stream.write(a[i:i + chunk].tobytes())
+        except Exception as e:
+            # нестандартный путь — последний шанс: простой play_wav
+            log.warning("прерываемая игра не удалась (%s) — простой путь", e)
+            if not self._stop_evt.is_set():
+                play_wav(path48, device=self.output_device, volume=vol)
+
+
+# ------------------------------------------------------------------ Listener
+
+class Listener:
+    """Уши Ной: режим рации — старт → запись микрофона → стоп → Whisper.
+
+    on_text(text) зовётся из фонового потока (панель эмитит Qt-сигнал —
+    это потокобезопасно). on_partial не используется (Whisper пакетный) —
+    параметр оставлен для совместимости вызовов.
+    """
+
+    def __init__(self, on_text, on_partial=None, on_error=None,
+                 input_device=None, min_seconds: float = 0.4) -> None:
+        self._on_text = on_text
+        self._on_partial = on_partial
+        self._on_error = on_error or (lambda e: None)
+        self._device = input_device
+        self._min_seconds = float(min_seconds)
+        self._stream = None
+        self._frames: list[bytes] = []
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._sr = 48000
+
+    # ------------------------------------------------------------- API
+    @property
+    def listening(self) -> bool:
+        return self._stream is not None
+
+    def start(self) -> bool:
+        """Открыть микрофон и начать собирать звук. False — не вышло."""
+        if self._stream is not None:
+            return True
+        try:
+            import sounddevice as sd
+        except Exception as e:
+            self._err(f"нет звуковой библиотеки sounddevice: {e}")
+            return False
+        idx, name = _resolve_input(self._device)
+        try:
+            info = sd.query_devices(idx) if idx is not None \
+                else sd.query_devices(kind="input")
+            self._sr = int(info.get("default_samplerate") or 48000)
+            self._frames = []
+
+            def _cb(indata, frames_t, time_info, status):
+                with self._lock:
+                    self._frames.append(bytes(indata))
+
+            self._stream = sd.InputStream(
+                samplerate=self._sr, channels=1, dtype="int16",
+                device=idx, callback=_cb)
+            self._stream.start()
+            journal.log("голос", "слушаю микрофон",
+                        f"[{idx}] {name or 'дефолт'}, {self._sr} Гц")
+            return True
+        except Exception as e:
+            self._stream = None
+            self._err(f"микрофон не открылся: {e}")
+            return False
+
+    def stop(self) -> None:
+        """Закрыть микрофон, отправить запись в Whisper, отдать текст."""
+        st = self._stream
+        if st is None:
+            return
+        self._stream = None
+        try:
+            st.stop()
+            st.close()
+        except Exception:
+            pass
+        with self._lock:
+            frames = list(self._frames)
+            self._frames = []
+        seconds = 0.0
+        if frames:
+            seconds = (len(frames) * 1024) / float(self._sr)
+        if not frames or seconds < self._min_seconds:
+            self._err("Слишком короткая фраза — не расслышал.")
+            return
+        # распознавание — в отдельном потоке: панель не подвисает
+        self._thread = threading.Thread(target=self._transcribe,
+                                        args=(frames,), daemon=True,
+                                        name="noah-ears")
+        self._thread.start()
+
+    # ------------------------------------------------------------ внутри
+    def _transcribe(self, frames: list[bytes]) -> None:
+        try:
+            t0 = time.time()
+            import array as _array
+            flat = _array.array("h")
+            for f in frames:
+                flat.frombytes(f)
+            seconds = len(flat) / float(self._sr)
+            try:
+                # v0.13.1: numpy — конвертация минутной записи занимает
+                # миллисекунды вместо секунд чистого Python
+                import numpy as np
+                floats = (np.frombuffer(flat, dtype="<i2")
+                          .astype(np.float32) / 32768.0).tolist()
+            except Exception:
+                floats = [s / 32768.0 for s in flat]
+            # v0.17.0: тихий микрофон — локальный программный гейн
+            floats = _normalize_gain(floats)
+            # v0.13.1: уши отправляют МОНО (Whisper так и работает)
+            wav48 = write_wav_48k(tmp_wav("noah_ears"), floats, self._sr,
+                                  stereo=False)
+            text = ""
+            _ensure_built("ears")
+            eng = _engine()
+            ears = getattr(eng, "ears", None) if eng else None
+            if ears is None:
+                self._err("Движок ушей не собран — перезапустите Ной.")
+                return
+            try:
+                text = ears.transcribe_wav(wav48)
+            except Exception as e:                        # noqa: BLE001
+                # v0.20.0: запасного сервера больше нет — честная причина
+                self._err(f"Уши не готовы ({str(e)[:160]}). Запустите "
+                          "«Обновить_до_v0.20.0.bat» из папки Ной и попробуйте снова.")
+                return
+            try:
+                wav48.unlink(missing_ok=True)
+            except Exception:                             # noqa: BLE001
+                pass
+            if text:
+                journal.log("голос", f"фраза {seconds:.1f} с распознана "
+                                     f"за {time.time() - t0:.1f} с")
+                self._on_text(text)
+            else:
+                self._err("Речь не распознана — попробуйте ещё раз, "
+                          "говорите чуть громче.")
+        except Exception as e:                            # noqa: BLE001
+            self._err(f"{type(e).__name__}: {e}")
+
+    def _err(self, msg: str) -> None:
+        journal.log("голос", str(msg)[:200])
+        try:
+            self._on_error(msg)
+        except Exception:
+            pass

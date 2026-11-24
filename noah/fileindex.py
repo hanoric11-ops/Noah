@@ -1,0 +1,487 @@
+"""Файловый индекс Ной (v0.9.0 «Проводник») — мгновенный поиск файлов.
+
+Зачем: раньше «найди файл отчёт» уходил локальному мозгу, который перебирал
+диск или выдумывал пути. Теперь Ной строит ИНДЕКС папок в фоне (полностью
+локально) и отвечает за миллисекунды — локальный мозг не тратит ни секунды
+и не нагружает систему (хозяин просил «не нагружая»).
+
+Как строится без нагрузки:
+  • фоновой поток-демон, по одной папке за шаг, с паузами (0.12 с);
+  • os.scandir вместо рекурсивного walk — минимум системных вызовов;
+  • известные «тяжёлые» папки пропускаем (Windows, AppData, node_modules…);
+  • предел количества файлов (index_max_files, по умолчанию 80 000);
+  • повторное сканирование — только новые/изменившиеся пути (mtime);
+  • при запуске индекс читается из data/fileindex.db — мгновенный старт.
+
+v0.9.2 «Внимательный Ной» — поиск понимает хозяина с полуслова:
+  • транслитерация: «кира» найдёт Kira.exe и наоборот;
+  • неправильная раскладка: «ribf» → «кира», «кира» → «ribf»;
+  • хвосты слов: «договоры», «договора» → «договор»;
+  • опечатки: нечёткое сравнение (difflib) по всему индексу;
+  • если совсем ничего — ядро может подключить мозг (files.smart_search).
+"""
+import difflib
+import os
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+# Папки, которые сканируем по умолчанию (если не заданы index_roots)
+def default_roots() -> list[Path]:
+    home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or ".")
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    la = os.environ.get("LOCALAPPDATA", "")
+    roots = [
+        home / "Desktop", home / "Downloads", home / "Documents",
+        home / "Pictures", home / "Videos", home / "Music",
+        Path(pf) / "Steam" / "steamapps" / "common",
+        Path(pf86) / "Steam" / "steamapps" / "common",
+        Path("C:/Games"), Path("D:/Games"), Path("E:/Games"),
+        # v0.9.2: программы из Program Files и LOCALAPPDATA\Programs —
+        # хозяин искал Kira.exe из Program Files, а индекс туда не ходил
+        Path(pf), Path(pf86),
+    ]
+    if la:
+        roots.append(Path(la) / "Programs")
+    return [r for r in roots if str(r) and r != Path(".")]
+
+# глубина рекурсии по умолчанию — не уходить в бесконечные деревья
+# v0.9.2: 4 → 6 (файл хозяина лежал глубже, чем «видел» индекс)
+DEFAULT_DEPTH = 6
+MAX_DEPTH = 6                 # совместимость: переопределяется через cfg
+SCAN_PAUSE_S = 0.12          # пауза после каждой папки — система дышит
+RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
+DEFAULT_MAX_FILES = 80000    # v0.9.2: 40000 → 80000 (индекс видел не всё)
+
+
+# ================================================================ v0.9.2: умный запрос
+# Транслитерация (кириллица ↔ латиница) — «кира» найдёт Kira.exe
+_RU2LAT = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+           "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+           "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+           "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+           "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"}
+_LAT2RU = {}
+for _ru, _lat in _RU2LAT.items():
+    if len(_lat) == 1 and _lat not in _LAT2RU:
+        _LAT2RU[_lat] = _ru
+_LAT2RU.update({"w": "в", "x": "кс", "q": "к", "j": "й", "c": "с", "h": "х"})
+# обратные сочетания: sh→ш, ch→ч, zh→ж, sch→щ, ts→ц, ya→я, yu→ю, y→ы/й
+_LAT_DIGRAPHS = [("sch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"),
+                 ("ts", "ц"), ("ya", "я"), ("yu", "ю"), ("yo", "ё"), ("kh", "х"),
+                 ("ja", "я"), ("ju", "ю")]
+
+# Раскладка ЙЦУКЕН ↔ QWERTY — «ribf» → «кира», «кира» → «ribf»
+_LAYOUT_RU = "йцукенгшщзхъфывапролджэячсмитьбюё"
+_LAYOUT_EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
+_LAYOUT_EN2RU = dict(zip(_LAYOUT_EN, _LAYOUT_RU))
+_LAYOUT_RU2EN = {v: k for k, v in _LAYOUT_EN2RU.items()}
+
+# русские окончания, которые можно отрезать: «договоры» → «договор»
+_RU_TAILS = ("ами", "ями", "ов", "ев", "ей", "ам", "ям", "ах", "ях", "ую", "юю",
+             "ого", "его", "ому", "ему", "ые", "ие", "ая", "яя", "ой", "ий",
+             "ым", "им", "ом", "ем", "у", "ю", "а", "я", "ы", "и", "е", "ь")
+
+
+def _swap_layout(s: str) -> str:
+    out = []
+    for ch in s.lower():
+        if ch in _LAYOUT_RU2EN:
+            out.append(_LAYOUT_RU2EN[ch])
+        elif ch in _LAYOUT_EN2RU:
+            out.append(_LAYOUT_EN2RU[ch])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _ru_to_lat(s: str) -> str:
+    return "".join(_RU2LAT.get(ch, ch) for ch in s.lower())
+
+
+def _lat_to_ru(s: str) -> str:
+    out, i = [], 0
+    low = s.lower()
+    while i < len(low):
+        for dig, ru in _LAT_DIGRAPHS:
+            if low.startswith(dig, i):
+                out.append(ru)
+                i += len(dig)
+                break
+        else:
+            out.append(_LAT2RU.get(low[i], low[i]))
+            i += 1
+    return "".join(out)
+
+
+def _stems(word: str) -> list[str]:
+    """Хвосты русских слов: «договоры», «договора» → «договор»."""
+    w = word.lower()
+    out = []
+    if len(w) >= 5 and re.search(r"[а-яё]$", w):
+        for tail in _RU_TAILS:
+            if w.endswith(tail) and len(w) - len(tail) >= 4:
+                stem = w[: len(w) - len(tail)]
+                if stem not in out:
+                    out.append(stem)
+    return out
+
+
+def expand_query(query: str) -> list[str]:
+    """Все разумные варианты поискового запроса (без дублей, порядок важен).
+
+    Сюда входят: сам запрос, транслит туда-обратно («кира» ↔ «kira»),
+    смена раскладки («ribf» → «кира»), обрезанные русские хвосты слов.
+    """
+    raw = str(query or "").strip().lower().replace("%", "").replace("_", "")
+    raw = re.sub(r"\s+", " ", raw)
+    if not raw:
+        return []
+    words = raw.split(" ")
+    out: list[str] = [raw.replace("ё", "е")]   # ё→е сразу: «отчёт» = «отчет»
+
+    def add(v: str) -> None:
+        v = v.strip().replace("ё", "е")
+        if len(v) >= 2 and v not in out and not v.startswith("."):
+            out.append(v)
+
+    # 1) транслитерация всего запроса и отдельных слов
+    add(_ru_to_lat(raw))
+    add(_lat_to_ru(raw))
+    if len(words) > 1:
+        for w in words:
+            add(_ru_to_lat(w))
+            add(_lat_to_ru(w))
+    # 2) неправильная раскладка (вся строка и по словам)
+    sw = _swap_layout(raw)
+    if sw != raw:
+        add(sw)
+        add(_ru_to_lat(sw))     # раскладка + транслит вместе
+    for w in words:
+        sw_w = _swap_layout(w)
+        if sw_w != w:
+            add(sw_w)
+    # 3) обрезаем русские окончания у последнего слова («договоры» → «договор»)
+    for w in list(words):
+        for stem in _stems(w):
+            add(stem)
+            add(_ru_to_lat(stem))
+    # 4) множественное число латиницей: kira → kiras редко, зато s-хвост ищем
+    first = out[0]
+    if len(first) >= 4 and first.isascii() and first.isalpha():
+        add(first + "s")
+    return [v for v in out if v][:9]
+
+
+class FileIndex:
+    def __init__(self, db_path: str | Path, cfg: dict | None = None):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg = cfg or {}
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS files (
+                path TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                name_low TEXT NOT NULL DEFAULT '',
+                ext TEXT DEFAULT '',
+                dir TEXT DEFAULT '',
+                dir_low TEXT NOT NULL DEFAULT '',
+                size INTEGER DEFAULT 0,
+                mtime REAL DEFAULT 0
+            )""")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_files_name ON files(name_low)")
+        self._conn.commit()
+        # миграция старых баз (v0.9.0): колонка name_low — SQLite lower()/LIKE
+        # не работает с кириллицей, поэтому нижний регистр держим сами
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(files)").fetchall()]
+        if "name_low" not in cols:
+            self._conn.execute("ALTER TABLE files ADD COLUMN name_low TEXT NOT NULL DEFAULT ''")
+            self._conn.commit()
+            rows = self._conn.execute("SELECT path, name FROM files").fetchall()
+            self._conn.executemany(
+                "UPDATE files SET name_low = ? WHERE path = ?",
+                [(str(n).lower(), p) for p, n in rows])
+            self._conn.commit()
+        # миграция v0.9.2: dir_low — поиск по имени ПАПКИ («кира» → всё в Kira/)
+        # + нормализация ё→е в name_low: «отчеты» должно находить «Отчёт»
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(files)").fetchall()]
+        if "dir_low" not in cols:
+            self._conn.execute("ALTER TABLE files ADD COLUMN dir_low TEXT NOT NULL DEFAULT ''")
+            self._conn.commit()
+            rows = self._conn.execute("SELECT path, dir FROM files").fetchall()
+            self._conn.executemany(
+                "UPDATE files SET dir_low = ? WHERE path = ?",
+                [(str(d).lower(), p) for p, d in rows])
+            self._conn.commit()
+            self._conn.execute("UPDATE files SET name_low = REPLACE(name_low, 'ё', 'е')")
+            self._conn.commit()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._rescan = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.scanned = 0
+        self.last_scan = 0.0
+        self._count = 0                      # живой счётчик — без COUNT(*) на каждый файл
+        self._roots_cache: list[Path] = []
+        self._exclude = [str(e).lower() for e in
+                         (self.cfg.get("index_exclude") or [])]
+        # v0.9.2: конфиги со старым дефолтом 40000 считаем «не заданным» —
+        # индекс хозяина вырос вдвое (раньше «не весь индекс видит»)
+        cfg_max = int(self.cfg.get("index_max_files") or 0)
+        self._max_files = max(cfg_max, DEFAULT_MAX_FILES) if cfg_max <= 40000 else cfg_max
+        self._depth = max(3, min(10, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
+
+    # ------------------------------------------------------------------ API
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        if not bool(self.cfg.get("index_enabled", True)):
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True,
+                                        name="noah-fileindex")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._rescan.set()
+
+    def rescan(self, rebuild: bool = False) -> None:
+        """Запросить пересканирование (кнопка «Обновить индекс»)."""
+        if rebuild:
+            with self._lock:
+                self._conn.execute("DELETE FROM files")
+                self._conn.commit()
+            self._count = 0
+        self._rescan.set()
+
+    def status(self) -> dict:
+        with self._lock:
+            n = self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        idle = getattr(self, "_idle", None)
+        return {
+            "files": int(n),
+            "scanned_total": self.scanned,
+            "last_scan": self.last_scan,
+            "roots": [str(r) for r in self._roots_cache],
+            "scanning": bool(self._thread and self._thread.is_alive()
+                             and idle is not None and not idle.is_set()),
+        }
+
+    def roots(self) -> list[Path]:
+        """Папки для индекса: заданные хозяином (Настройки → «Свои папки»)
+        заменяют набор по умолчанию — так предсказуемо, что именно в индексе."""
+        extra = [Path(str(p)) for p in (self.cfg.get("index_roots") or [])]
+        if extra:
+            uniq: list[Path] = []
+            for p in extra:
+                if p not in uniq:
+                    uniq.append(p)
+            return uniq
+        return default_roots()
+
+    def reconfigure(self, cfg: dict) -> None:
+        """После config.updated — новые корни/исключения; индекс перезапускаем."""
+        self.cfg = cfg or {}
+        self._exclude = [str(e).lower() for e in (self.cfg.get("index_exclude") or [])]
+        cfg_max = int(self.cfg.get("index_max_files") or 0)
+        self._max_files = max(cfg_max, DEFAULT_MAX_FILES) if cfg_max <= 40000 else cfg_max
+        self._depth = max(3, min(10, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
+        if bool(self.cfg.get("index_enabled", True)):
+            self._rescan.set()
+            self.start()
+
+    def search(self, query: str, limit: int = 20) -> list[dict]:
+        """Умный поиск по имени файла (v0.9.2).
+
+        Порядок: точное → начало имени → подстрока → имя папки → нечёткое
+        совпадение (опечатки). Понимает транслитерацию («кира» ↔ «kira»),
+        неправильную раскладку («ribf» → «кира») и хвосты слов
+        («договоры» → «договор»). Ищем по name_low (нижний регистр хранится
+        в базе — SQLite LIKE не умеет кириллицу).
+        """
+        variants = expand_query(query)
+        if not variants:
+            return []
+        q_low = variants[0]
+        best: dict[str, tuple[int, dict]] = {}
+
+        def put(rows: list[tuple], base_score: int) -> None:
+            for path, name, ext, dir_, size, mtime in rows:
+                nl = str(name).lower().replace("ё", "е")
+                score = base_score
+                if nl == q_low:
+                    score += 40                        # точное совпадение
+                elif nl.startswith(q_low):
+                    score += 25                        # начало имени
+                elif f" {q_low}" in f" {nl}":
+                    score += 12                        # начало слова внутри имени
+                item = {"path": path, "name": name, "ext": ext,
+                        "dir": dir_, "size": size, "mtime": mtime}
+                old = best.get(path)
+                if old is None or score > old[0]:
+                    best[path] = (score, item)
+
+        with self._lock:
+            for v in variants:
+                like = f"%{v}%"
+                rows = self._conn.execute(
+                    "SELECT path, name, ext, dir, size, mtime FROM files "
+                    "WHERE name_low LIKE ? "
+                    "ORDER BY (name_low = ?) DESC, (name_low LIKE ?) DESC, size DESC "
+                    "LIMIT ?", (like, v, v + "%", int(limit) * 3)).fetchall()
+                put(rows, 60)
+            if len(best) < int(limit):
+                # совпадение по ИМЕНИ ПАПКИ: «кира» → всё, что лежит в Kira/
+                for v in variants:
+                    rows = self._conn.execute(
+                        "SELECT path, name, ext, dir, size, mtime FROM files "
+                        "WHERE dir_low LIKE ? ORDER BY size DESC LIMIT ?",
+                        (f"%{v}%", int(limit) * 2)).fetchall()
+                    put(rows, 35)
+
+        # нечёткий поиск (опечатки): только если прямые варианты дали мало
+        if len(best) < max(3, int(limit) // 2) and q_low.isalpha() and len(q_low) >= 3:
+            put(self._fuzzy_scan(q_low, int(limit) * 2), 20)
+
+        ranked = sorted(best.values(), key=lambda p: -p[0])
+        return [item for _score, item in ranked[:int(limit)]]
+
+    def _fuzzy_scan(self, q_low: str, limit: int) -> list[tuple]:
+        """Нечёткий проход по всему индексу (difflib). Индекс до ~150 тыс.
+        строк — быстрый quick_ratio отсекает большинство, ratio только для
+        кандидатов. Сравниваем и с полным именем, и с именем БЕЗ расширения
+        («кираа» должно находить «кира.txt»). Вызывается редко (когда точных
+        совпадений почти нет)."""
+        try:
+            with self._lock:
+                total = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+                if total > 150000:
+                    return []
+                rows = self._conn.execute(
+                    "SELECT path, name, ext, dir, size, mtime, name_low FROM files").fetchall()
+        except Exception:
+            return []
+        sm = difflib.SequenceMatcher(None, q_low, "")
+        out: list[tuple] = []
+        for path, name, ext, dir_, size, mtime, nl in rows:
+            if not nl:
+                continue
+            base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+            best = ""
+            for cand in (base, nl):
+                sm.set_seq2(cand)
+                if sm.real_quick_ratio() >= 0.62 and sm.ratio() >= 0.72:
+                    best = cand
+                    break
+            if best:
+                out.append((path, name, ext, dir_, size, mtime))
+            if len(out) > limit:
+                break
+        return out
+
+    def open_result(self, item: dict) -> str:
+        """Открыть найденное: папка → проводник, файл — системный обработчик."""
+        from noah.actions.files import open_path
+        return open_path(str(item.get("path", "")))
+
+    # ------------------------------------------------------------------ поток
+    def _loop(self) -> None:
+        self._idle = threading.Event()
+        self._idle.set()
+        while not self._stop.is_set():
+            self._idle.clear()
+            try:
+                self._scan_all()
+            except Exception:
+                pass
+            self.last_scan = time.time()
+            self._idle.set()
+            # ждём запрос на пересканирование или плановую перепроверку
+            self._rescan.wait(RESCHEDULE_S)
+            self._rescan.clear()
+
+    def _excluded(self, name: str) -> bool:
+        low = name.lower()
+        return any(ex and (ex in low or low == ex) for ex in self._exclude)
+
+    def _scan_all(self) -> None:
+        self._roots_cache = self.roots()
+        with self._lock:
+            self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+        count = 0
+        for root in self._roots_cache:
+            if self._stop.is_set():
+                return
+            try:
+                if not root.exists():
+                    continue
+            except OSError:
+                continue
+            count += self._scan_dir(root, depth=0)
+            time.sleep(SCAN_PAUSE_S)
+        self.scanned = count
+
+    def _scan_dir(self, d: Path, depth: int) -> int:
+        if self._stop.is_set() or depth > self._depth:
+            return 0
+        n = 0
+        try:
+            with os.scandir(d) as it:
+                for entry in it:
+                    if self._stop.is_set():
+                        return n
+                    if self._excluded(entry.name):
+                        continue
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            st = entry.stat(follow_symlinks=False)
+                            self._upsert(entry.path, entry.name, st)
+                            n += 1
+                            if n % 200 == 0:
+                                time.sleep(SCAN_PAUSE_S / 2)
+                            if self._count > self._max_files:
+                                return n
+                        elif entry.is_dir(follow_symlinks=False):
+                            n += self._scan_dir(Path(entry.path), depth + 1)
+                    except OSError:
+                        continue
+        except OSError:
+            return n
+        return n
+
+    def _total(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+
+    def _upsert(self, path: str, name: str, st: os.stat_result) -> None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
+            if row and abs((row[0] or 0) - st.st_mtime) < 1.0:
+                return
+            self._conn.execute(
+                "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET name = excluded.name, "
+                "name_low = excluded.name_low, ext = excluded.ext, "
+                "dir = excluded.dir, dir_low = excluded.dir_low, "
+                "size = excluded.size, mtime = excluded.mtime",
+                (path, name, name.lower().replace("ё", "е"), os.path.splitext(name)[1][:12],
+                 str(Path(path).parent), str(Path(path).parent).lower(),
+                 int(st.st_size), st.st_mtime))
+            self._conn.commit()
+            if not row:
+                self._count += 1
+
+    def close(self) -> None:
+        self.stop()
+        try:
+            self._conn.close()
+        except Exception:
+            pass

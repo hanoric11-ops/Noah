@@ -1,0 +1,457 @@
+"""Действия интернета (Фаза 4.6): поиск в сети — бесплатно, без API-ключей.
+
+Источники:
+  1. DuckDuckGo Instant Answer (api.duckduckgo.com) — мгновенные ответы;
+  2. DuckDuckGo HTML (html.duckduckgo.com) — обычные результаты поиска;
+  3. Википедия (ru.wikipedia.org) — краткие факты, если поиск пуст.
+
+В поисковик уходит ТОЛЬКО сам поисковый запрос — никаких файлов или
+персональных данных. Результаты обрабатывает мозг-«поиск» (если настроен)
+или основной мозг.
+"""
+import html
+import re
+import threading
+import time
+
+import requests
+
+from noah.actions import Action, register
+
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) NoahAssistant/0.6 Chrome/124.0 Safari/537.36")
+TIMEOUT = 10
+
+# v0.26.1: у хозяина api.open-meteo.com не отвечает (ConnectTimeout), и КАЖДЫЙ
+# вопрос «какая погода» ждал 8 секунд, прежде чем уйти в wttr.in (готов за 1 с).
+# Теперь недоступность запоминается на 10 минут: первый вопрос — короткий
+# таймаут, все следующие сразу идут в резерв. Ответ — за ~1 с, а не за ~9.
+OM_TIMEOUT = 4                 # секунд на попытку Open-Meteo
+OM_COOLDOWN = 600              # секунд «не дёргать» после провала
+_om_down_until = 0.0
+_om_lock = threading.Lock()
+
+
+def _ddg_instant(query: str) -> list[tuple[str, str, str]]:
+    """Мгновенные ответы DuckDuckGo (заголовок, текст, url)."""
+    out = []
+    try:
+        r = requests.get(
+            "https://api.duckduckgo.com/",
+            params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
+            headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+        data = r.json()
+        if data.get("AbstractText"):
+            out.append((data.get("Heading") or query, data["AbstractText"],
+                        data.get("AbstractURL") or ""))
+        for topic in (data.get("RelatedTopics") or []):
+            if isinstance(topic, dict) and topic.get("Text"):
+                out.append((topic.get("FirstURL", "").split("/")[-1].replace("_", " "),
+                            topic["Text"], topic.get("FirstURL", "")))
+            if len(out) >= 6:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def _ddg_html(query: str, max_results: int) -> list[tuple[str, str, str]]:
+    """Обычная выдача DuckDuckGo (html-версия) — парсим регулярками."""
+    out = []
+    try:
+        r = requests.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+        page = r.text
+        # ссыдки результатов: <a rel="nofollow" class="result__a" href="...">Title</a>
+        links = re.findall(
+            r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)
+        # сниппеты: <a class="result__snippet" ...>...</a>
+        snippets = re.findall(
+            r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
+        for i, (href, title) in enumerate(links[:max_results]):
+            clean = html.unescape(re.sub(r"<[^>]+>", "", title)).strip()
+            snip = ""
+            if i < len(snippets):
+                snip = html.unescape(re.sub(r"<[^>]+>", "", snippets[i])).strip()
+            # DuckDuckGo оборачивает адреса в редирект //duckduckgo.com/l/?uddg=...
+            m = re.search(r"uddg=([^&]+)", href)
+            if m:
+                from urllib.parse import unquote
+                href = unquote(m.group(1))
+            out.append((clean or "результат", snip, href))
+    except Exception:
+        pass
+    return out
+
+
+def _wiki_ru(query: str) -> tuple[str, str]:
+    """Краткая выжимка из русской Википедии (заголовок, текст)."""
+    try:
+        r = requests.get(
+            "https://ru.wikipedia.org/w/api.php",
+            params={"action": "opensearch", "search": query, "limit": 1,
+                    "format": "json"},
+            headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+        arr = r.json()
+        titles = arr[1] if len(arr) > 1 else []
+        if not titles:
+            return "", ""
+        title = titles[0]
+        r2 = requests.get(
+            "https://ru.wikipedia.org/w/api.php",
+            params={"action": "query", "prop": "extracts", "explaintext": 1,
+                    "exchars": 900, "titles": title, "format": "json"},
+            headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+        pages = r2.json().get("query", {}).get("pages", {})
+        for p in pages.values():
+            extract = (p.get("extract") or "").strip()
+            if extract:
+                return title, extract
+    except Exception:
+        pass
+    return "", ""
+
+
+def _bing(query: str, max_results: int) -> list[tuple[str, str, str]]:
+    """Резервная выдача: Bing (HTML). v0.26.1.
+
+    У хозяина DuckDuckGo отвечает заглушкой антибота (HTTP 202 без
+    результатов), а ru.wikipedia.org — 403. Из-за этого «поищи в интернете»
+    ВСЕГДА заканчивалось ошибкой, и вопрос уходил в диалог с coder-моделью —
+    в чат прилетал JSON/код вместо ответа. Bing отдаёт живую выдачу.
+    """
+    out: list[tuple[str, str, str]] = []
+    try:
+        r = requests.get(
+            "https://www.bing.com/search", params={"q": query},
+            headers={"User-Agent": USER_AGENT,
+                     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+                     "Accept": "text/html,application/xhtml+xml"},
+            timeout=TIMEOUT)
+        for block in re.findall(r'<li class="b_algo".*?</li>', r.text, re.S):
+            m = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+                          block, re.S)
+            if not m:
+                continue
+            href = html.unescape(m.group(1))
+            title = html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+            sn = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+            snip = (html.unescape(re.sub(r"<[^>]+>", "", sn.group(1))).strip()
+                    if sn else "")
+            if href.startswith("https://www.bing.com/ck/a"):
+                href = ""            # редирект-обёртка: полезного адреса нет
+            out.append((title or "результат", snip, href))
+            if len(out) >= max_results:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def web_search(query: str, max_results: int = 6) -> str:
+    """Поиск в интернете: DuckDuckGo → Bing → Википедия (первый живой выигрывает)."""
+    query = str(query or "").strip()
+    if not query:
+        return "Ошибка: пустой поисковый запрос."
+    max_results = max(3, min(int(max_results or 6), 10))
+
+    results = _ddg_instant(query)
+    if len(results) < max_results:
+        seen = {u for _, _, u in results}
+        for row in _ddg_html(query, max_results - len(results)):
+            if row[2] not in seen:
+                results.append(row)
+                seen.add(row[2])
+    # v0.26.1: DuckDuckGo в этой сети пуст — добираем выдачу у Bing
+    if len(results) < max_results:
+        seen_t = {(t, s) for t, s, _ in results}
+        seen_u = {u for _, _, u in results if u}
+        for row in _bing(query, max_results - len(results)):
+            key = (row[0], row[1])
+            if key in seen_t or (row[2] and row[2] in seen_u):
+                continue
+            results.append(row)
+            seen_t.add(key)
+            if row[2]:
+                seen_u.add(row[2])
+
+    wiki_title, wiki_text = _wiki_ru(query)
+
+    if not results and not wiki_text:
+        return ("Ошибка: поиск не дал результатов — поисковики не ответили "
+                "(DuckDuckGo, Bing, Википедия). Проверьте интернет и "
+                "попробуйте другой запрос.")
+
+    lines = [f"Результаты поиска «{query}»:"]
+
+    if wiki_text:
+        lines.append("")
+        lines.append(f"Википедия — {wiki_title}:")
+        lines.append(wiki_text[:900])
+
+    if results:
+        lines.append("")
+        lines.append("Ссылки и выдержки:")
+        for i, (title, snip, url) in enumerate(results[:max_results], 1):
+            row = f"{i}. {title}"
+            if snip:
+                row += f" — {snip[:260]}"
+            if url:
+                row += f" ({url})"
+            lines.append(row)
+
+    lines.append("")
+    lines.append("(источники: DuckDuckGo, Bing, ru.wikipedia.org — поисковику был "
+                 "передан только текст запроса)")
+    return "\n".join(lines)
+
+
+register(Action(
+    name="web_search",
+    description="Поиск в интернете (DuckDuckGo + Bing + Википедия). Возвращает "
+                "ссылки и выдержки, которые можно пересказать пользователю.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Поисковый запрос"},
+            "max_results": {"type": "integer",
+                            "description": "Сколько ссылок вернуть (3-10)"},
+        },
+        "required": ["query"],
+    },
+    risk="safe",
+    func=web_search,
+))
+
+
+# ------------------------------------------------------------- погода (Фаза 4.6.2)
+
+# Расшифровка кодов погоды WMO (Open-Meteo)
+WMO = {
+    0: "ясно", 1: "в основном ясно", 2: "переменная облачность", 3: "пасмурно",
+    45: "туман", 48: "изморозь (туман с обледенением)",
+    51: "лёгкая морось", 53: "морось", 55: "сильная морось",
+    56: "лёгкая ледяная морось", 57: "ледяная морось",
+    61: "небольшой дождь", 63: "дождь", 65: "сильный дождь",
+    66: "ледяной дождь", 67: "сильный ледяной дождь",
+    71: "небольшой снег", 73: "снег", 75: "сильный снег", 77: "снежные зёрна",
+    80: "кратковременные дожди", 81: "ливни", 82: "сильные ливни",
+    85: "снегопад", 86: "сильный снегопад",
+    95: "гроза", 96: "гроза с градом", 99: "сильная гроза с градом",
+}
+
+# v0.26.1: резервный источник wttr.in иногда отдаёт описание только
+# по-английски (lang_ru пуст, например «patchy rain nearby»). Переводим по
+# коду WorldWeatherOnline — таблица покрывает все коды, что отдаёт сервис.
+WWO_RU = {
+    113: "ясно", 116: "переменная облачность", 119: "облачно", 122: "пасмурно",
+    143: "дымка", 248: "туман", 260: "ледяной туман",
+    176: "местами дождь", 179: "местами снег", 182: "местами мокрый снег",
+    185: "местами ледяная морось",
+    200: "грозовые очаги рядом",
+    227: "метель", 230: "сильная метель",
+    263: "местами слабая морось", 266: "слабая морось",
+    281: "ледяная морось", 284: "сильная ледяная морось",
+    293: "местами небольшой дождь", 296: "небольшой дождь",
+    299: "временами умеренный дождь", 302: "умеренный дождь",
+    305: "временами сильный дождь", 308: "сильный дождь",
+    311: "слабый ледяной дождь", 314: "ледяной дождь",
+    317: "слабый мокрый снег", 320: "мокрый снег",
+    323: "местами небольшой снег", 326: "небольшой снег",
+    329: "местами умеренный снег", 332: "умеренный снег",
+    335: "местами сильный снег", 338: "сильный снег",
+    350: "ледяная крупа",
+    353: "небольшой ливень", 356: "ливень", 359: "сильнейший ливень",
+    362: "небольшой мокрый снег", 365: "мокрый снег",
+    368: "небольшой снегопад", 371: "снегопад",
+    374: "слабая ледяная крупа", 377: "ледяная крупа",
+    386: "местами дождь с грозой", 389: "дождь с грозой",
+    392: "местами снег с грозой", 395: "снег с грозой",
+}
+
+
+def _city_candidates(name: str) -> list[str]:
+    """«в Москве» → [«Москве», «Москва»]: подбираем варианты склонения,
+    чтобы геокодер нашёл город, даже если модель прислала падеж."""
+    name = str(name or "").strip().strip("?!.,;:")
+    # v0.26.1: предлог в начале мешал геокодеру — «в Новосибирске» не
+    # находился вообще, хотя «Новосибирске» находился. Срезаем.
+    name = re.sub(r"^(?:в|во|на|из|с|со|для|по|до|у|около|возле)\s+", "",
+                  name, flags=re.IGNORECASE).strip()
+    if not name:
+        return []
+    out, seen = [name], {name.lower()}
+    low = name.lower()
+    if len(low) > 4:
+        for suffix in ("е", "у", "ю", "ом", "ем", "ой"):
+            if low.endswith(suffix):
+                stem = name[:-1]
+                for cand in (stem, stem + "а", stem + "я", stem + "ь"):
+                    if cand.lower() not in seen:
+                        seen.add(cand.lower())
+                        out.append(cand)
+                break
+    return out
+
+
+def _geocode(city: str) -> dict | None:
+    """Геокодер Open-Meteo: «Новосибирске» → координаты + каноническое имя."""
+    for cand in _city_candidates(city)[:4]:
+        try:
+            g = requests.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": cand, "count": 1, "language": "ru", "format": "json"},
+                headers={"User-Agent": USER_AGENT}, timeout=8)
+            g.raise_for_status()
+            res = (g.json().get("results") or [None])[0]
+        except Exception:
+            res = None
+        if res:
+            return res
+    return None
+
+
+def _open_meteo_now(lat: float, lon: float) -> dict | None:
+    """Основной источник прогноза. None — источник недоступен (не ошибка!).
+
+    v0.26.1: недоступность запоминается на OM_COOLDOWN секунд, чтобы один
+    недоступный хост не съедал 8–10 секунд на КАЖДЫЙ вопрос о погоде.
+    """
+    global _om_down_until
+    with _om_lock:
+        if time.monotonic() < _om_down_until:
+            return None
+    try:
+        w = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={"latitude": lat, "longitude": lon,
+                    "current": "temperature_2m,apparent_temperature,"
+                               "relative_humidity_2m,wind_speed_10m,weather_code",
+                    "timezone": "auto"},
+            headers={"User-Agent": USER_AGENT}, timeout=OM_TIMEOUT)
+        w.raise_for_status()
+        cur = w.json().get("current") or {}
+        if "temperature_2m" not in cur:
+            return None
+        return {
+            "desc": WMO.get(int(cur.get("weather_code", -1)),
+                            "погода без особых явлений"),
+            "temp": cur.get("temperature_2m"),
+            "feels": cur.get("apparent_temperature"),
+            "hum": cur.get("relative_humidity_2m"),
+            "wind": f"{cur.get('wind_speed_10m')} м/с",
+            "time": cur.get("time", "?"),
+            "src": "Open-Meteo",
+            "name": "",
+        }
+    except Exception:
+        # v0.26.1: запомнили, что хост лежит — следующие вопросы не ждут его
+        with _om_lock:
+            _om_down_until = time.monotonic() + OM_COOLDOWN
+        return None
+
+
+def _wttr_now(query: str) -> dict | None:
+    """Резервный источник: wttr.in (WorldWeatherOnline), русские описания.
+
+    v0.26.1: у хозяина api.open-meteo.com не отвечает (ConnectTimeout), из-за
+    чего погода всегда заканчивалась ошибкой, а мозг-«кодер» на вопрос о
+    погоде выдавал в чат JSON/код. wttr.in доступен и отдаёт готовый
+    русский текст явления — второй шанс вместо ошибки.
+    """
+    try:
+        r = requests.get(f"https://wttr.in/{query}",
+                         params={"format": "j1", "lang": "ru"},
+                         headers={"User-Agent": USER_AGENT}, timeout=12)
+        r.raise_for_status()
+        d = r.json()
+        cur = (d.get("current_condition") or [None])[0] or {}
+        if not cur:
+            return None
+        ru = ((cur.get("lang_ru") or [{}])[0].get("value") or "").strip()
+        en = ((cur.get("weatherDesc") or [{}])[0].get("value") or "").strip()
+        try:
+            code_ru = WWO_RU.get(int(cur.get("weatherCode") or 0), "")
+        except (TypeError, ValueError):
+            code_ru = ""
+        # v0.26.1: wttr иногда кладёт в lang_ru английскую же строку
+        # («Patchy rain nearby» вместо перевода) — такую подмену отсеиваем
+        # и берём описание из собственной таблицы по коду явления.
+        if not re.search(r"[А-Яа-яЁё]", ru):
+            ru = ""
+        area = (((d.get("nearest_area") or [{}])[0].get("areaName") or
+                 [{}])[0].get("value") or "").strip()
+        return {
+            "desc": (ru or code_ru or en or "погода без особых явлений").lower(),
+            "temp": cur.get("temp_C"),
+            "feels": cur.get("FeelsLikeC"),
+            "hum": cur.get("humidity"),
+            "wind": f"{cur.get('windspeedKmph')} км/ч",
+            "time": cur.get("localObsDateTime") or "?",
+            "src": "wttr.in",
+            "name": area,
+        }
+    except Exception:
+        return None
+
+
+def city_name(city: str) -> str:
+    """Каноническое имя города («в Новосибирске» → «Новосибирск») или ""."""
+    res = _geocode(str(city or "").strip())
+    return str((res or {}).get("name") or "").strip()
+
+
+def get_weather(city: str = "") -> str:
+    """Погода сейчас: Open-Meteo (основной) → wttr.in (резерв).
+
+    В геокодер и прогноз уходит ТОЛЬКО название города — никаких личных данных.
+    """
+    city = str(city or "").strip()
+    if not city:
+        return "Ошибка: не указан город. Скажите, для какого города узнать погоду."
+    res = _geocode(city)
+    if not res:
+        # геокодер недоступен или город не найден — пробуем wttr.in по названию
+        cur = _wttr_now(city)
+        if cur is None:
+            return (f"Ошибка: город «{city}» не найден или сервисы погоды "
+                    "недоступны. Проверьте название и интернет.")
+        place = cur.get("name") or city
+    else:
+        place = ", ".join(dict.fromkeys(
+            x for x in (res.get("name"), res.get("admin1"), res.get("country")) if x))
+        cur = _open_meteo_now(res["latitude"], res["longitude"])
+        if cur is None:
+            cur = _wttr_now(f"{res['latitude']},{res['longitude']}")
+        if cur is None:
+            return ("Ошибка: сервисы погоды сейчас недоступны "
+                    "(Open-Meteo и wttr.in не ответили). Проверьте интернет "
+                    "и попробуйте ещё раз.")
+    stamp = str(cur.get("time") or "").strip()
+    when = f" (местное время {stamp})" if stamp and stamp != "?" else ""
+    return (
+        f"Погода сейчас — {place}{when}:\n"
+        f"- {cur['desc']}, температура {cur['temp']}°C, "
+        f"ощущается как {cur['feels']}°C\n"
+        f"- влажность {cur['hum']}%, ветер {cur['wind']}\n"
+        f"(источник: {cur['src']}, бесплатный, без ключей; "
+        "в запросе ушло только название города)")
+
+
+register(Action(
+    name="get_weather",
+    description="Погода сейчас в городе (Open-Meteo, без ключей): температура, "
+                "ощущается как, влажность, ветер, явления. Город можно писать по-русски.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "city": {"type": "string",
+                     "description": "Город, например: Новосибирск (можно с областью)"},
+        },
+        "required": ["city"],
+    },
+    risk="safe",
+    func=get_weather,
+))

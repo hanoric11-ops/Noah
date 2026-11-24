@@ -1,0 +1,288 @@
+"""Конфигурация Ной: config.json с мерджем значений по умолчанию."""
+# v0.9.0 «Личный Ной»: файловый индекс (проводник), масштаб интерфейса,
+# анкета-знакомство, контакты/навыки/проекты — личные разделы.
+import copy
+import json
+import threading
+
+from noah import BASE_DIR
+
+CONFIG_PATH = BASE_DIR / "config.json"
+
+DEFAULTS: dict = {
+    "hub_port": 8765,
+    "user_name": "",
+    "user_city": "",                 # город для погоды — Ной запоминает сам
+    "brains": {
+        # local_first | cloud_first | local_only
+        "route_mode": "local_first",
+        "local": {
+            "enabled": True,
+            "provider": "llamacpp",  # или "ollama"
+            "base_url": "http://127.0.0.1:8080/v1",
+            "model": "unsloth/gpt-oss-20b-gguf:ud-q4_k_xl",  # правильное имя модели
+            "num_ctx": 131072,
+            "num_predict": 512,
+            "temperature": 0.7,
+            "keep_alive": "10m",
+            "fast": True
+        },
+        # v0.27.0 «Модели по ролям»: какую ЛОКАЛЬНУЮ модель брать для какой
+        # работы. Пусто — как основная модель выше. Ной модели НЕ скачивает:
+        # список в Настройках показывает только то, что уже есть (ollama list).
+        "roles": {
+            "main": "",                  # разговор, действия, навыки — «главный мозг»
+            "selfdev": "",               # отчёты о развитии, самоанализ
+        },
+        "cloud": {
+            "enabled": True,
+            "provider": "groq",          # groq | openrouter | glm | glm_bigmodel
+            "api_key": "",
+            "model": "llama-3.3-70b-versatile",
+            "base_url": "",              # свой OpenAI-совместимый адрес (необязательно)
+        },
+        # Фаза 4.6 «Три мозга»: мозги-специалисты по ролям.
+        # Каждый — любой OpenAI-совместимый API (GLM 4.5 Flash — бесплатна).
+        # Если специалист не настроен — роль выполняет основной путь.
+        "specialists": {
+            "search": {                  # поиск в интернете: пересказ результатов
+                "enabled": False,
+                "provider": "glm",       # glm | glm_bigmodel | groq | openrouter
+                "api_key": "",
+                "model": "glm-4.5-flash",
+                "base_url": "",
+            },
+            "selfdev": {                 # самоанализ: отчёты о состоянии и развитии
+                "enabled": False,
+                "provider": "glm",
+                "api_key": "",
+                "model": "glm-4.5-flash",
+                "base_url": "",
+            },
+        },
+    },
+    # Фаза 5 «Профили»: за одним ПК сидят несколько людей (хозяин, супруга…).
+    # У каждого профиля СВОИ диалоги, память, напоминания, имя и город.
+    # Переключение: в диалоге «я Аня» / «меня зовут Аня» / «профиль Аня»,
+    # кнопкой «Профиль» в меню слева или вопросом при запуске.
+    "profiles": {
+        "active": "default",
+        "known": ["default"],
+        "ask_on_start": False,           # спрашивать «кто за компьютером?» при запуске
+        "wizard_on_start": True,         # v0.9.0: анкета-знакомство при первом запуске профиля
+        "data": {
+            "default": {"user_name": "", "user_city": ""},
+        },
+    },
+    # v0.9.0 «Проводник»: индекс файлов строится в фоне и ПОЛНОСТЬЮ локально.
+    # Поиск «найди файл отчёт» отвечает ядро мгновенно — локальный мозг не
+    # тратит ни секунды и не грузит систему перебором диска.
+    "files": {
+        "index_enabled": True,
+        "index_roots": [],               # доп. папки для индекса (например, D:\Игры)
+        "index_max_files": 80000,        # v0.9.2: 40000 → 80000 — индекс видел не всё
+        "index_depth": 6,                # v0.9.2: глубина обхода папок (было 4)
+        "index_exclude": ["node_modules", "__pycache__", ".git", "$RECYCLE.BIN",
+                          "Windows", "AppData", "system volume information"],
+    },
+    "privacy": {
+        # не отправлять в облако сообщения, похожие на номера банковских карт
+        "block_cloud_on_card_numbers": True,
+    },
+    "actions": {
+        "confirm_all": False,            # подтверждать даже «безопасные» действия
+    },
+    "ui": {
+        "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
+        "show_avatar": True,
+        "avatar_size": 150,
+        "avatar_fps": 20,            # кадров/с анимации аватара (меньше — экономнее)
+        "close_to_tray": True,       # закрытие панели прячет её в трей, а не выключает
+        "avatar_pin_pos": True,      # эмблема запоминает своё место на экране
+        "avatar_click_through": True,# мышь проходит насквозь мимо силуэта эмблемы
+        "clip_history": True,        # локальная история буфера обмена («помнит буфер»)
+        "cursor_glow": True,         # v0.9.1: мягкое свечение рядом с курсором (наш «огонёк»)
+        "notify_bubble": True,       # v0.9.2: облачко уведомления у аватара, висит до закрытия
+        "voice_reminders": True,     # v0.9.4: озвучивать сработавшие напоминания голосом
+        "voice_input": False,        # v0.9.4: кнопка «Говорить» (Whisper в Voicebox)
+        "voice_name": "",            # v0.12.0: голос Ной — имя профиля Voicebox (пусто = авто)
+        "audio_output_device": None, # v0.9.8: индекс устройства вывода (None = дефолт Windows)
+        "audio_input_device": None,  # v0.9.8: индекс микрофона (None = дефолт Windows)
+        # v0.24.0: ИМЯ выбранного устройства — индексы PortAudio переезжают
+        # при смене набора устройств (HDMI/телевизор/Voicemeeter), и Ной
+        # начинал говорить не туда. Имя — главный ключ, индекс — запасной.
+        "audio_output_device_name": "",
+        "audio_input_device_name": "",
+    },
+    # v0.12.0 «Один голос»: весь голос Ной — Voicebox (Chatterbox + Whisper).
+    # v0.20.0 «Дыхание»: Voicebox ВЫВЕДЕН из тракта (он один держал ~10,5 ГБ
+    # видеопамяти из 11 и ломал загрузку моделей). Секция оставлена только
+    # для совместимости старых конфигов — Ной её больше не читает при старте:
+    # ни сервер, ни прогрев, ни запасные пути. Сервер сам не запускается.
+    "voicebox": {
+        "enabled": False,          # ЗАМЕНЁН: рот — Пайпер, уши — faster-whisper
+        "port": 17500,             # порт нашего скрытого сервера (GUI занял 17493)
+        "data_mode": "auto",       # auto | shared | own — чья папка данных (голоса/модели)
+        "force_cpu": False,        # True — запретить видеокарту (честный CPU-режим)
+        "server_path": "",         # свой путь к voicebox-server.exe (обычно не нужно)
+        "auto_install": False,     # v0.20.0: установщик Voicebox больше не качаем
+        "warmup": False,           # v0.20.0: прогрев Voicebox отключён — экономим VRAM
+        "stt_model": "auto",      # v0.13.1: auto = turbo ≥8 ГБ VRAM, иначе small/base (или явно)
+    },
+    # v0.17.0 «Уши Алисы» + v0.20.0 «Дыхание»: собственный движок + будилка «Ной».
+    # Уши — faster-whisper на ПРОЦЕССОРЕ (int8): видеопамять остаётся мозгу;
+    # распознавание короткой команды занимает 1–3 с (Ryzen 5 3600, 12 потоков).
+    # Рот — Пайпер (piper.exe, процессор, реальное время): голос dmitri
+    # по замерам самый «жидкий» на паузах (16% тишины против 26% у ruslan).
+    "voice": {
+        "engine": "auto",          # auto (движок, если есть библиотеки) | voicebox (старый путь)
+        "wake_enabled": True,      # будилка «Ной» — уши включены при старте
+        "wake_word": "ной",        # имя-будильник (можно поменять на любое)
+        "silence_finish_s": 2.0,   # v0.25.0: пауза «конец вопроса», как у Алисы (было 5)
+        "max_record_s": 15.0,      # v0.25.0: потолок записи команды (было 30 — собирала шум)
+        "followup_s": 8.0,         # v0.25.0: после ответа можно спросить БЕЗ имени
+        "min_command_chars": 2,    # v0.25.0: «а»/«ну» — не команда (не гнать в мозг)
+        "app_volume": 1.0,         # v0.25.0: громкость приложения в микшере Windows
+        # v0.24.0: живой замер микрофона 09.11 дал речь 120–235 ед. int16 —
+        # старый порог 350 не преодолевался, будилка молчала совсем.
+        "min_voice_rms": 120.0,    # порог «это речь, а не шум» (ниже — слушать тише)
+        "vad_noise_factor": 2.4,   # речь = громче шума комнаты во столько раз
+        "volume": 1.0,             # громкость голоса Ноя (0.0–1.0)
+        "stt_model": "auto",      # уши: auto = small ≥8 ГБ ОЗУ / base (или явно tiny/base/small)
+        "stt_device": "cpu",      # v0.20.0: cpu (по умолчанию — бережём VRAM) | auto | cuda
+        "tts_voice": "dmitri",     # v0.20.0: dmitri | irina | ruslan | denis (Пайпер)
+        # v0.28.0 «Живой голос»: рот по умолчанию — нейросеть Silero
+        # (русский, 5 голосов, процессор). Пайпер остаётся запасным:
+        # если Silero не встал — Ной говорит им, но никогда не молчит.
+        "tts_engine": "auto",      # auto (живой, если есть torch) | silero | piper
+        "silero_model": "v5",      # v5 — самый живой | v4 — легче и быстрее
+        "silero_voice": "aidar",   # aidar | eugene | baya | kseniya | xenia
+        "silero_rate": "medium",   # slow | medium | fast | x-fast — темп речи
+        "silero_pause": 0.25,      # «дыхание» между кусками фразы, сек
+        # v0.28.1 «Ударения»: свои правки для живого голоса. Ключ — слово
+        # как в речи (нижний регистр), значение — с «+» перед ударной
+        # гласной. Пример: {"договор": "догов+ор", "звонит": "звон+ит"}.
+        # Работает поверх встроенных правок (noah/accents.py).
+        "accents": {},
+        "piper_length_scale": 0.85,  # v0.23.0: <1 — речь бодрее, паузы между словами короче
+        "piper_sentence_silence": 0.05,  # v0.23.0: тишина между предложениями, сек
+        "tts_idle_unload_min": 0,  # 0 = рот всегда тёплый (мгновенный ответ)
+    },
+    # v0.9.5 «Надзиратель»: правила в noah/supervisor.py (НЕПРИКОСНОВЕННЫЙ
+    # БЛОК — правятся только кодом, config на них не влияет). Здесь только
+    # лёгкие настройки эксплуатации.
+    "supervisor": {
+        "sample_interval": 20,       # период проверки соединений Ной, сек
+    },
+    "backup": {
+        "keep": 10,                  # v0.9.5: сколько бэкапов хранить (ротация)
+    },
+    "memory": {
+        "context_messages": 14,
+        "db_path": "data/memory.db",
+    },
+    # Фаза 4 «Зрение»: Ной видит экран и понимает, что на нём — всё локально
+    "screensense": {
+        "enabled": True,
+        "watch_interval_sec": 20,    # период лёгкого «взгляда» (карликовый снимок)
+        "change_threshold": 8.0,     # 0..100 — насколько должна смениться картинка
+        "max_events": 60,
+        "vision_enabled": True,      # анализ экрана локальной моделью зрения
+        "vision_model": "moondream", # ollama pull moondream (1.7 ГБ) / llava:7b / minicpm-v
+    },
+    # Фаза 4.6 «Интернет»: поиск в сети (DuckDuckGo + Википедия, без ключей).
+    # В поисковик уходит ТОЛЬКО текст запроса — никаких личных данных.
+    "web_search": {
+        "enabled": True,
+        "max_results": 6,
+    },
+}
+
+_LOCK = threading.Lock()
+
+
+def deep_merge(base: dict, extra: dict) -> dict:
+    """Рекурсивно объединяет extra поверх base (без мутации base)."""
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _migrate_profiles(cfg: dict) -> None:
+    """Фаза 5: приводим блок профилей в порядок.
+
+    Старые конфиги без профилей: user_name/user_city переезжают в профиль
+    «default»; ссылающиеся на несуществующие данные профили (active/known)
+    получают пустые записи — ничего не теряется и не ломается.
+    """
+    p = cfg.get("profiles") if isinstance(cfg.get("profiles"), dict) else {}
+    p = dict(p or {})
+    data = dict(p.get("data") or {})
+    legacy_name = str(cfg.get("user_name", "") or "")
+    legacy_city = str(cfg.get("user_city", "") or "")
+    if not data:
+        data = {"default": {"user_name": legacy_name, "user_city": legacy_city}}
+    if "default" not in data:
+        data["default"] = {"user_name": legacy_name, "user_city": legacy_city}
+    active = str(p.get("active") or "default")
+    known = [str(k) for k in (p.get("known") or ["default"]) if str(k)]
+    if active not in known:
+        known.append(active)
+    if "default" not in known:
+        known.insert(0, "default")
+    for name in known:
+        if name not in data:
+            data[name] = {"user_name": "", "user_city": ""}
+    p["active"], p["known"], p["data"] = active, known, data
+    cfg["profiles"] = p
+
+
+def load() -> dict:
+    with _LOCK:
+        raw = {}
+        if CONFIG_PATH.exists():
+            try:
+                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                raw = {}
+        cfg = deep_merge(DEFAULTS, raw)
+    try:
+        _migrate_profiles(cfg)
+    except Exception:
+        cfg["profiles"] = deep_merge(DEFAULTS["profiles"], {})
+    # v0.9.2 миграция: старое значение 40000 было нашим дефолтом — индекс
+    # хозяина «видел не всё». Поднимаем до нового дефолта автоматически.
+    try:
+        if int(cfg["files"].get("index_max_files") or 0) <= 40000:
+            cfg["files"]["index_max_files"] = 80000
+    except Exception:
+        pass
+    # v0.13.1 миграция: старые keep_alive (10m/30m) остывали — после паузы
+    # модель грузилась заново (минуты молчания). Поднимаем до 1 ч; явно
+    # выставленные хозяином другие значения (keep/5m/2h…) не трогаем.
+    try:
+        if str(cfg["brains"]["local"].get("keep_alive") or "").strip() \
+                in ("10m", "30m"):
+            cfg["brains"]["local"]["keep_alive"] = "1h"
+    except Exception:
+        pass
+    # v0.27.0: роли моделей — старый конфиг без раздела получает пустые
+    # значения (роль = основная модель), файл не перезаписывается молча.
+    try:
+        roles = cfg.setdefault("brains", {}).setdefault("roles", {})
+        for _role in ("main", "selfdev"):
+            roles.setdefault(_role, "")
+    except Exception:
+        pass
+    return cfg
+
+
+def save(cfg: dict) -> None:
+    with _LOCK:
+        CONFIG_PATH.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+        )

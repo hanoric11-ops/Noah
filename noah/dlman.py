@@ -1,0 +1,267 @@
+"""Менеджер загрузок Ной (v0.9.13) — скачал ОДИН раз, помнил ВСЕГДА.
+
+╔══════════════════════════════════════════════════════════════════╗
+║  ЗАКОН ЗАГРУЗОК (действует с v0.9.14 навсегда, просьба хозяина)   ║
+║  «мы будем много загружать данных извне» — поэтому ЛЮБАЯ загрузка ║
+║  в Ной ОБЯЗАНА:                                                   ║
+║   1) показать полоску в панели (панель: dl_strip под шапкой);     ║
+║   2) написать начало и итог в ЧАТ (⬇/✔/✖) — история не теряется;  ║
+║   3) НИКОГДА не выбрасывать прогресс — паттерн                    ║
+║      «progress=lambda p, note: None» ЗАПРЕЩЁН и ловится тестом.   ║
+║  Новый источник загрузок → прокинь progress/on_done в панель      ║
+║  через panel._dl_emit(...) — как это сделано у студии/пайпера/    ║
+║  Silero/Vosk. Молчаливых скачиваний больше не делать.             ║
+╚══════════════════════════════════════════════════════════════════╝
+
+
+Почему появился (отчёт хозяина): модель студии (~1,9 ГБ) скачивалась,
+но после перезапуска (exe → bat) Ной начинал качать заново — состояние
+загрузок жило только в памяти процесса. Теперь:
+
+  • журнал downloads.json в общей папке данных: по каждому файлу —
+    адрес, путь, статус (done/downloading/error), размер, время;
+  • если файл уже скачан (журнал «done» + файл на месте нужного размера)
+    — НЕ качаем второй раз, даже после перезапуска и смены exe↔bat;
+  • незнакомый, но живой файл на месте усыновляется (старые версии тоже
+    считаются: не заставляем перекачивать из-за отсутствия журнала);
+  • докачка в файл .part, потом атомарное переименование — обрыв связи
+    не оставляет «недокачанный мусор» под настоящим именем;
+  • на каждый ключ — свой замок: два потока не качают один файл вдвоём;
+  • безусловная загрузка (force=True) — по явной просьбе кнопки
+    «Установить заново», когда хозяин хочет переп поставить с нуля.
+
+progress(доля 0..1, сообщение) и on_done(ключ, ок, сообщение) — колбэки
+для панели (прогресс у аватара/тостом) и для «что сейчас скачивается».
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from noah import journal
+from noah.paths import downloads_state_file
+
+log_lock = threading.Lock()
+_key_locks: dict[str, threading.Lock] = {}
+_key_locks_guard = threading.Lock()
+
+UA = "Noah/0.20.0"
+
+# ---------------------------------------------------------------- v0.26.1: шина
+# Пункт 1 ЗАКОНА ЗАГРУЗОК («показать полоску в панели») держался на честном
+# слове: каждый вызывающий сам прокидывал progress в panel._dl_emit. Пайпер и
+# уши так не делали (слали только в journal) — полоска загрузок исчезла, хотя
+# dl_strip в панели жив и здоров. Теперь шина внутри dlman: панель ставит sink
+# ОДИН раз, и любая загрузка (включая будущие) показывает полоску и пишет
+# начало/итог в чат без участия вызывающего.
+_sink = None
+_sink_lock = threading.Lock()
+
+
+def set_sink(fn) -> None:
+    """Панель регистрирует свой _dl_emit — единственная точка показа загрузок."""
+    global _sink
+    with _sink_lock:
+        _sink = fn
+
+
+def emit(kind: str, title: str = "", p=None, note: str = "") -> None:
+    """Сообщить о загрузке в панель — из любого потока, никогда не бросает."""
+    with _sink_lock:
+        fn = _sink
+    if fn is None:
+        return
+    try:
+        fn(kind, title=title, p=p, note=note)
+    except Exception:                                   # noqa: BLE001
+        pass
+
+
+def _lock_for(key: str) -> threading.Lock:
+    with _key_locks_guard:
+        if key not in _key_locks:
+            _key_locks[key] = threading.Lock()
+        return _key_locks[key]
+
+
+def _load_state() -> dict:
+    try:
+        raw = downloads_state_file().read_text(encoding="utf-8")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_state(state: dict) -> None:
+    try:
+        f = downloads_state_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        tmp.replace(f)
+    except Exception:
+        pass
+
+
+def _record(key: str, **kw) -> None:
+    with log_lock:
+        state = _load_state()
+        entry = state.get(key) or {}
+        entry.update(kw)
+        entry["updated"] = datetime.now().isoformat(timespec="seconds")
+        state[key] = entry
+        _save_state(state)
+
+
+def entry(key: str) -> dict:
+    """Что в журнале про этот файл (для панели и статуса)."""
+    return _load_state().get(key) or {}
+
+
+def download(key: str, url: str, dst: Path, *, min_size: int = 1,
+             progress=None, on_done=None, force: bool = False,
+             note_done: str = "уже скачано") -> Path:
+    """Скачать url в dst (атомарно) с журналом; вернуть путь к файлу.
+
+    Гарантии:
+      • уже скачано (журнал done + файл живой) → мгновенный возврат;
+      • файл есть, журнала нет → усыновляем (не перекачиваем);
+      • иначе качаем в dst.part → переименование → журнал done;
+      • любая ошибка → журнал error с причиной + RuntimeError по-русски.
+    """
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with _lock_for(key):
+        if not force:
+            rec = entry(key)
+            if rec.get("status") == "done" and dst.exists() \
+                    and dst.stat().st_size >= min_size:
+                if progress:
+                    progress(1.0, f"{dst.name}: {note_done}")
+                if on_done:
+                    on_done(key, True, note_done)
+                return dst
+            if rec.get("status") != "done" and dst.exists() \
+                    and dst.stat().st_size >= min_size:
+                # файл живой, а журнала нет (старая версия Ной скачала) —
+                # усыновляем: считаем скачанным, журнализируем
+                _record(key, url=url, dst=str(dst), status="done",
+                        size=dst.stat().st_size, note="усыновлён старый файл")
+                if progress:
+                    progress(1.0, f"{dst.name}: {note_done}")
+                if on_done:
+                    on_done(key, True, note_done)
+                return dst
+        _record(key, url=url, dst=str(dst), status="downloading", size=0)
+        # v0.9.17: каждое скачивание — в чёрный ящик (что качали, чем кончилось)
+        journal.log("загрузки", f"качаю {dst.name}", f"ключ {key}")
+        # v0.26.1: полоска в панели + начало загрузки в чате (ЗАКОН, пункты 1-2)
+        title = f"Загрузка: {dst.name}"
+        emit("start", title=title, p=0.0, note=f"качаю {dst.name}…")
+        part = dst.with_name(dst.name + ".part")
+        try:
+            req = Request(url, headers={"User-Agent": UA})
+            with urlopen(req, timeout=120) as resp, open(part, "wb") as f:
+                total = int(resp.headers.get("Content-Length") or 0)
+                done = 0
+                stamp = time.time()
+                while True:
+                    chunk = resp.read(1 << 18)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    now = time.time()
+                    if now - stamp >= 0.4:
+                        stamp = now
+                        if total:
+                            note = (f"{dst.name}: {done >> 20}/"
+                                    f"{total >> 20} МБ")
+                            if progress:
+                                progress(done / total, note)
+                            # v0.26.1: та же доля — в полоску панели
+                            emit("progress", title=title, p=done / total,
+                                 note=note)
+                        else:
+                            emit("progress", title=title, p=-1,
+                                 note=f"{dst.name}: {done >> 20} МБ")
+            if total and done < total:
+                raise RuntimeError(f"скачано {done} из {total} байт — обрыв")
+            if done < min_size:
+                raise RuntimeError(f"файл подозрительно мал ({done} байт)")
+            part.replace(dst)
+        except Exception as e:
+            try:
+                part.unlink(missing_ok=True)
+            except Exception:
+                pass
+            _record(key, url=url, dst=str(dst), status="error",
+                    note=f"{type(e).__name__}: {e}")
+            # v0.9.17: причина ошибки загрузки — в чёрный ящик (для хозяина)
+            journal.error("загрузки", f"не скачалось {dst.name}", exc=e)
+            emit("error", title=title,
+                 note=f"{dst.name}: {type(e).__name__}: {str(e)[:90]}")
+            if on_done:
+                on_done(key, False, f"{type(e).__name__}: {e}")
+            raise RuntimeError(f"не удалось скачать {dst.name}: {e}") from e
+        _record(key, url=url, dst=str(dst), status="done", size=dst.stat().st_size)
+        # v0.9.17: успешная загрузка — тоже в журнал (что уже на диске)
+        journal.log("загрузки", f"скачано {dst.name}",
+                    f"{dst.stat().st_size // (1 << 20)} МБ")
+        emit("done", title=title, note=f"{dst.name}: готово")
+        if progress:
+            progress(1.0, f"{dst.name}: готово")
+        if on_done:
+            on_done(key, True, "готово")
+        return dst
+
+
+def in_progress() -> dict:
+    """Активные загрузки (status=downloading) из журнала."""
+    return {k: v for k, v in _load_state().items()
+            if v.get("status") == "downloading"}
+
+
+def status_text() -> str:
+    """Честный отчёт «что сейчас скачивается» — для чата Ной."""
+    state = _load_state()
+    if not state:
+        return ("Сейчас ничего не скачивается, и журнал загрузок пуст. "
+                "Большие файлы (модели голоса, студия) я качаю только по "
+                "вашей команде — и каждый только один раз.")
+    active = {k: v for k, v in state.items() if v.get("status") == "downloading"}
+    done = [k for k, v in state.items() if v.get("status") == "done"]
+    errors = {k: v for k, v in state.items() if v.get("status") == "error"}
+    lines: list[str] = []
+    if active:
+        rows = []
+        for k, v in list(active.items())[:5]:
+            size = int(v.get("size") or 0)
+            rows.append(f"• {k} → {v.get('dst', '?')} ({size // (1 << 20)} МБ)")
+        lines.append("Скачивается сейчас:\n" + "\n".join(rows))
+    else:
+        lines.append("Прямо сейчас ничего не качается.")
+    if done:
+        lines.append(f"Уже скачано и не будет качаться заново: {len(done)} шт. "
+                     f"({', '.join(done[:6])}{'…' if len(done) > 6 else ''}).")
+    if errors:
+        rows = []
+        for k, v in list(errors.items())[:3]:
+            rows.append(f"• {k}: {v.get('note', 'ошибка')}")
+        lines.append("Последние неудачи (нажмите кнопку установки ещё раз — "
+                     "докачаем):\n" + "\n".join(rows))
+    return "\n".join(lines)
+
+
+def reset_key(key: str) -> None:
+    """Забыть про файл (для «Установить заново»)."""
+    with log_lock:
+        state = _load_state()
+        state.pop(key, None)
+        _save_state(state)

@@ -1,0 +1,479 @@
+"""Личное хранилище Ной (v0.9.0 «Личный Ной»): всё в SQLite data/personal.db.
+
+Четыре раздела, у КАЖДОГО — колонка profile (приватность как у диалогов):
+
+  • prefs     — «что хозяин любит»: кино, игры, музыка, еда, работа,
+                интересы, цели… — Ной использует это для рекомендаций
+                и персональных ответов;
+  • contacts  — контакты (имя, телефон, e-mail, заметка) + экспорт/импорт
+                vCard (.vcf) и JSON: файл можно переслать на телефон или
+                другому человеку — «пересылка с устройства на устройство»;
+  • skills    — навыки: последовательности шагов, созданные хозяином
+                или самим Ноем по просьбе в чате;
+  • projects  — проекты разработчика: папка/путь + заметка, открываются
+                одной командой или кнопкой.
+
+Все операции потокобезопасны (один lock), база локальная и не покидает ПК.
+"""
+import json
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+# Категории предпочтений (порядок = порядок в разделе «Память»).
+# v0.9.1: «имя» и «город» из списка УДАЛЕНЫ — это данные профиля, а не вкусы.
+# Раньше анкета брала категории отсюда и спрашивала имя/город ДВАЖДЫ
+# (плюс отдельные страницы) — хозяин просил короче: 3 окна, без еды/питомцев.
+PREF_CATEGORIES: list[tuple[str, str, str]] = [
+    ("кино", "🎬", "Любимые фильмы и сериалы"),
+    ("игры", "🎮", "Любимые игры"),
+    ("музыка", "🎵", "Любимая музыка и исполнители"),
+    ("еда", "🍲", "Любимая еда и напитки"),
+    ("работа", "💼", "Чем занимаетесь, профессия"),
+    ("интересы", "✨", "Увлечения и интересы"),
+    ("цели", "🎯", "Цели и планы"),
+    ("питомцы", "🐾", "Домашние животные"),
+    ("спорт", "⚽", "Спорт и активность"),
+    ("прочее", "📎", "Всё остальное важное"),
+]
+PREF_IDS = [c[0] for c in PREF_CATEGORIES]
+
+# Вопросы анкеты-знакомства (v0.9.1: три окна вместо четырнадцати).
+# Хозяин: «питомцы, еда, прочее можно убрать — слишком загружает».
+WIZARD_STEPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
+    # (заголовок страницы, подзаголовок, [(ключ, заголовок поля, подсказка)])
+    ("👤  Давайте познакомимся",
+     "Два коротких вопроса: имя — чтобы обращаться к вам, город — для точной "
+     "погоды. Всё хранится ТОЛЬКО на этом компьютере. Можно пропустить.",
+     [("имя", "Как вас зовут?", "Например: Илья"),
+      ("город", "В каком вы городе?", "Например: Новосибирск")]),
+    ("🎬  Что вы любите смотреть, играть, слушать?",
+     "Через запятую — и я буду подбирать рекомендации под вас. "
+     "Можно пропустить любой вопрос.",
+     [("кино", "Фильмы и сериалы", "Например: Матрица, Интерстеллар…"),
+      ("игры", "Игры", "Например: Cyberpunk, танки…"),
+      ("музыка", "Музыка", "Например: Кино, Раммштайн, хардбасс…")]),
+    ("💼  Дело и увлечения",
+     "Последнее окно — чем занимаетесь и что вам интересно. "
+     "Дальше я всё запомню сам.",
+     [("работа", "Работа, ремесло", "Например: программист, учитель…"),
+      ("интересы", "Интересы", "Например: рыбалка, авто, книги…")]),
+]
+
+# Подсказки категории по словам («я люблю пиццу» → еда)
+_PREF_CATEGORY_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("кино", ("фильм", "сериал", "кино", "мультип", "комеди", "ужастик")),
+    ("игры", ("игр", "играть", "стим", "танк", "дота", "майнкрафт", "контр-страйк", "кс")),
+    ("музыка", ("музык", "песн", "исполнител", "группу", "трек", "слуша", "рок", "рэп")),
+    ("еда", ("еда", "пицц", "борщ", "суши", "кофе", "чай", "шоколад", "сладост",
+             "блюд", "готов", "кушать", "мясо", "рыбу")),
+    ("работа", ("работ", "программирова", "код", "кодить", "python", "разработ")),
+    ("спорт", ("спорт", "футбол", "хоккей", "шахмат", "зал", "бег", "велосипед")),
+    ("питомцы", ("кош", "собак", "котов", "пёс", "хомяк", "попуга", "рыбк")),
+)
+
+
+def prefs_category_guess(what: str) -> str:
+    """«я люблю пиццу» → «еда»; «люблю танки» → «игры»; иначе «интересы»."""
+    low = str(what or "").lower()
+    for cat, keys in _PREF_CATEGORY_HINTS:
+        if any(k in low for k in keys):
+            return cat
+    return "интересы"
+
+
+def _now() -> float:
+    return time.time()
+
+
+class PersonalStore:
+    def __init__(self, db_path: str | Path, profile: str = "default"):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.profile = str(profile or "default")
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        c = self._conn
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS prefs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                category TEXT NOT NULL,
+                value TEXT NOT NULL,
+                ts REAL NOT NULL
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS contacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                name TEXT NOT NULL,
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                ts REAL NOT NULL
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS skills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                name TEXT NOT NULL,
+                steps TEXT NOT NULL DEFAULT '[]',
+                author TEXT DEFAULT 'вы',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                ts REAL NOT NULL
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                name TEXT NOT NULL,
+                path TEXT NOT NULL DEFAULT '',
+                note TEXT DEFAULT '',
+                ts REAL NOT NULL
+            )""")
+        c.commit()
+
+    # ------------------------------------------------------------------ prefs
+    def prefs_list(self, profile: str | None = None, category: str | None = None) -> list[dict]:
+        prof = profile or self.profile
+        q = "SELECT id, category, value, ts FROM prefs WHERE profile = ?"
+        args: list = [prof]
+        if category:
+            q += " AND category = ?"
+            args.append(str(category))
+        q += " ORDER BY id ASC"
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [{"id": r[0], "category": r[1], "value": r[2], "ts": r[3]} for r in rows]
+
+    def prefs_add(self, category: str, value: str, profile: str | None = None) -> int:
+        prof = profile or self.profile
+        category = str(category or "прочее").strip().lower()[:30]
+        value = str(value or "").strip()[:300]
+        if not value:
+            return 0
+        # дубликат в той же категории не плодим
+        # (lower() в SQLite не умеет кириллицу — сравниваем в Python)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, value FROM prefs WHERE profile = ? AND category = ?",
+                (prof, category)).fetchall()
+            val_low = value.lower()
+            dup = next((r for r in rows if str(r[1]).lower() == val_low), None)
+            if dup:
+                return int(dup[0])
+            cur = self._conn.execute(
+                "INSERT INTO prefs (profile, category, value, ts) VALUES (?, ?, ?, ?)",
+                (prof, category, value, _now()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def prefs_delete(self, item_id: int, profile: str | None = None) -> bool:
+        prof = profile or self.profile
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM prefs WHERE id = ? AND profile = ?", (int(item_id), prof))
+            self._conn.commit()
+        return bool(cur.rowcount)
+
+    def prefs_clear_category(self, category: str, profile: str | None = None) -> int:
+        prof = profile or self.profile
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM prefs WHERE profile = ? AND category = ?",
+                (prof, str(category)))
+            self._conn.commit()
+        return cur.rowcount or 0
+
+    # ------------------------------------------------------------------ контакты
+    def contacts_list(self, profile: str | None = None) -> list[dict]:
+        prof = profile or self.profile
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, phone, email, note, ts FROM contacts "
+                "WHERE profile = ? ORDER BY name COLLATE NOCASE ASC",
+                (prof,)).fetchall()
+        return [{"id": r[0], "name": r[1], "phone": r[2], "email": r[3],
+                 "note": r[4], "ts": r[5]} for r in rows]
+
+    def contacts_add(self, name: str, phone: str = "", email: str = "",
+                     note: str = "", profile: str | None = None) -> int:
+        prof = profile or self.profile
+        name = str(name or "").strip()[:80]
+        if not name:
+            return 0
+        with self._lock:
+            # SQLite lower() не умеет кириллицу — сравниваем в Python
+            rows = self._conn.execute(
+                "SELECT id, name FROM contacts WHERE profile = ?", (prof,)).fetchall()
+            dup = next((r for r in rows if str(r[1]).lower() == name.lower()), None)
+            if dup:      # обновляем существующий контакт
+                self._conn.execute(
+                    "UPDATE contacts SET phone = ?, email = ?, note = ? WHERE id = ?",
+                    (str(phone or "").strip()[:40], str(email or "").strip()[:80],
+                     str(note or "").strip()[:200], int(dup[0])))
+                self._conn.commit()
+                return int(dup[0])
+            cur = self._conn.execute(
+                "INSERT INTO contacts (profile, name, phone, email, note, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (prof, name, str(phone or "").strip()[:40], str(email or "").strip()[:80],
+                 str(note or "").strip()[:200], _now()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def contacts_delete(self, item_id: int, profile: str | None = None) -> bool:
+        prof = profile or self.profile
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM contacts WHERE id = ? AND profile = ?", (int(item_id), prof))
+            self._conn.commit()
+        return bool(cur.rowcount)
+
+    def contacts_find(self, query: str, profile: str | None = None) -> list[dict]:
+        """Поиск по имени/телефону/заметке.
+
+        ВАЖНО: SQLite lower() и LIKE не работают с кириллицей (только ASCII),
+        поэтому приводим к нижнему регистру в Python — надёжно для «ирина».
+        """
+        prof = profile or self.profile
+        q = re.sub(r"[^\wа-яё ]+", " ", str(query or ""), flags=re.IGNORECASE).strip()
+        if not q:
+            return []
+        words = [w.lower() for w in q.split()[:4] if w]
+        if not words:
+            return []
+        items = self.contacts_list(prof)
+        out = []
+        for c in items:
+            hay = " ".join([c.get("name", ""), c.get("phone", ""),
+                            c.get("email", ""), c.get("note", "")]).lower()
+            if any(w in hay for w in words):
+                out.append(c)
+            if len(out) >= 8:
+                break
+        return out
+
+    # -------------------------------------------------- пересылка на устройства
+    def contacts_export_vcf(self, path: str | Path, profile: str | None = None) -> tuple[int, Path]:
+        """vCard 3.0 — читается Android/iPhone/Outlook: пересылка на телефон."""
+        prof = profile or self.profile
+        items = self.contacts_list(prof)
+        out: list[str] = []
+        for it in items:
+            out += ["BEGIN:VCARD", "VERSION:3.0"]
+            out.append(f"FN:{it['name']}")
+            out.append(f"N:{it['name']};;;;")
+            if it.get("phone"):
+                out.append(f"TEL;TYPE=CELL:{it['phone']}")
+            if it.get("email"):
+                out.append(f"EMAIL:{it['email']}")
+            if it.get("note"):
+                out.append(f"NOTE:{it['note']}")
+            out.append("END:VCARD")
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\r\n".join(out) + "\r\n", encoding="utf-8")
+        return len(items), p
+
+    def contacts_export_json(self, path: str | Path, profile: str | None = None) -> tuple[int, Path]:
+        prof = profile or self.profile
+        items = self.contacts_list(prof)
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+        return len(items), p
+
+    def contacts_import_vcf(self, path: str | Path, profile: str | None = None) -> int:
+        """Импорт vCard: пропускает контакты без имени, дубликаты обновляет."""
+        prof = profile or self.profile
+        try:
+            raw = Path(path).read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            return 0
+        n = 0
+        in_card = False
+        fn, tel, mail, note = "", "", "", ""
+        for line in raw.splitlines():
+            key, _, val = line.strip().partition(":")
+            key_l = key.lower()
+            if key_l == "begin" and val.lower() == "vcard":
+                in_card, fn, tel, mail, note = True, "", "", "", ""
+            elif key_l == "fn" and in_card:
+                fn = val.strip()
+            elif key_l.startswith("tel") and in_card:
+                tel = tel or val.strip()
+            elif key_l.startswith("email") and in_card:
+                mail = mail or val.strip()
+            elif key_l == "note" and in_card:
+                note = note or val.strip()
+            elif key_l == "end" and val.lower() == "vcard" and in_card:
+                in_card = False
+                if fn:
+                    self.contacts_add(fn, tel, mail, note, prof)
+                    n += 1
+        return n
+
+    def contacts_import_json(self, path: str | Path, profile: str | None = None) -> int:
+        prof = profile or self.profile
+        try:
+            items = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+        n = 0
+        for it in items if isinstance(items, list) else []:
+            if isinstance(it, dict) and it.get("name"):
+                self.contacts_add(str(it["name"]), str(it.get("phone", "")),
+                                  str(it.get("email", "")), str(it.get("note", "")), prof)
+                n += 1
+        return n
+
+    # ------------------------------------------------------------------ навыки
+    def skills_list(self, profile: str | None = None) -> list[dict]:
+        prof = profile or self.profile
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, steps, author, enabled, ts FROM skills "
+                "WHERE profile = ? ORDER BY id ASC", (prof,)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                steps = json.loads(r[2])
+            except Exception:
+                steps = []
+            out.append({"id": r[0], "name": r[1], "steps": steps,
+                        "author": r[3], "enabled": bool(r[4]), "ts": r[5]})
+        return out
+
+    def skills_add(self, name: str, steps: list[dict], author: str = "вы",
+                   profile: str | None = None) -> int:
+        prof = profile or self.profile
+        name = str(name or "").strip()[:60]
+        if not name or not steps:
+            return 0
+        with self._lock:
+            # SQLite lower() не умеет кириллицу — сравниваем в Python
+            rows = self._conn.execute(
+                "SELECT id, name FROM skills WHERE profile = ?", (prof,)).fetchall()
+            dup = next((r for r in rows if str(r[1]).lower() == name.lower()), None)
+            payload = json.dumps(steps[:20], ensure_ascii=False)
+            if dup:      # перезапись существующего навыка тем же именем
+                self._conn.execute(
+                    "UPDATE skills SET steps = ?, author = ?, enabled = 1 WHERE id = ?",
+                    (payload, str(author)[:20], int(dup[0])))
+                self._conn.commit()
+                return int(dup[0])
+            cur = self._conn.execute(
+                "INSERT INTO skills (profile, name, steps, author, enabled, ts) "
+                "VALUES (?, ?, ?, ?, 1, ?)", (prof, name, payload, str(author)[:20], _now()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def skills_delete(self, item_id: int, profile: str | None = None) -> bool:
+        prof = profile or self.profile
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM skills WHERE id = ? AND profile = ?", (int(item_id), prof))
+            self._conn.commit()
+        return bool(cur.rowcount)
+
+    def skills_find(self, text: str, profile: str | None = None) -> dict | None:
+        """«запусти навык чай» → навык по имени (в любом регистре, частично)."""
+        prof = profile or self.profile
+        t = re.sub(r"^\s*(?:ну\s+)?(?:пожалуйста\s+)?"
+                   r"(?:запусти(?:ть)?|выполни(?:ть)?|включи(?:ть)?|открой(?:те)?)\s+"
+                   r"(?:навык|скилл|сценарий|команду)\s*", "", str(text or ""),
+                   flags=re.IGNORECASE).strip(" !.?…")
+        t = re.sub(r"\s*(?:навык|скилл|сценарий)\s*$", "", t, flags=re.IGNORECASE).strip()
+        if not t:
+            return None
+        low = t.lower()
+        for s in self.skills_list(prof):
+            name = str(s.get("name", ""))
+            if name.lower() == low:
+                return s
+        for s in self.skills_list(prof):
+            name = str(s.get("name", ""))
+            if low in name.lower() or name.lower() in low:
+                return s
+        return None
+
+    # ------------------------------------------------------------------ проекты
+    def projects_list(self, profile: str | None = None) -> list[dict]:
+        prof = profile or self.profile
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, path, note, ts FROM projects "
+                "WHERE profile = ? ORDER BY name COLLATE NOCASE ASC", (prof,)).fetchall()
+        return [{"id": r[0], "name": r[1], "path": r[2], "note": r[3], "ts": r[4]}
+                for r in rows]
+
+    def projects_add(self, name: str, path: str, note: str = "",
+                     profile: str | None = None) -> int:
+        prof = profile or self.profile
+        name = str(name or "").strip()[:80]
+        path = str(path or "").strip()[:400]
+        if not name or not path:
+            return 0
+        with self._lock:
+            # SQLite lower() не умеет кириллицу — сравниваем в Python
+            rows = self._conn.execute(
+                "SELECT id, name FROM projects WHERE profile = ?", (prof,)).fetchall()
+            dup = next((r for r in rows if str(r[1]).lower() == name.lower()), None)
+            if dup:
+                self._conn.execute(
+                    "UPDATE projects SET path = ?, note = ? WHERE id = ?",
+                    (path, str(note or "").strip()[:200], int(dup[0])))
+                self._conn.commit()
+                return int(dup[0])
+            cur = self._conn.execute(
+                "INSERT INTO projects (profile, name, path, note, ts) VALUES (?, ?, ?, ?, ?)",
+                (prof, name, path, str(note or "").strip()[:200], _now()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def projects_delete(self, item_id: int, profile: str | None = None) -> bool:
+        prof = profile or self.profile
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM projects WHERE id = ? AND profile = ?", (int(item_id), prof))
+            self._conn.commit()
+        return bool(cur.rowcount)
+
+    def projects_find(self, text: str, profile: str | None = None) -> dict | None:
+        prof = profile or self.profile
+        t = re.sub(r"^\s*(?:ну\s+)?(?:пожалуйста\s+)?"
+                   r"(?:открой(?:те)?|запусти(?:ть)?|покажи)\s+(?:проект|проэкт)\s*",
+                   "", str(text or ""), flags=re.IGNORECASE).strip(" !.?…")
+        if not t:
+            return None
+        low = t.lower()
+        for p in self.projects_list(prof):
+            if str(p.get("name", "")).lower() == low:
+                return p
+        for p in self.projects_list(prof):
+            if low in str(p.get("name", "")).lower():
+                return p
+        return None
+
+    # ------------------------------------------------------------------ переезд профиля
+    def rename_profile(self, old: str, new: str) -> None:
+        with self._lock:
+            for table in ("prefs", "contacts", "skills", "projects"):
+                self._conn.execute(
+                    f"UPDATE {table} SET profile = ? WHERE profile = ?", (new, old))
+            self._conn.commit()
+
+    def delete_profile(self, name: str) -> None:
+        with self._lock:
+            for table in ("prefs", "contacts", "skills", "projects"):
+                self._conn.execute(f"DELETE FROM {table} WHERE profile = ?", (name,))
+            self._conn.commit()
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
