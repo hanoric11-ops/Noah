@@ -1,0 +1,45 @@
+ОТЧЁТ О СБОЕ НОЙ
+==============================================================
+Время: 2026-11-21 03:35:03
+Версия Ной: 0.26.1
+Режим: исходники    Python: 3.12.8
+Где: необработанное исключение
+Папка данных: C:\ProgramData\Noah
+
+── ПОСЛЕДНИЕ ДЕЙСТВИЯ (журнал, последние 16) ──
+──────────────────── Ной v0.26.1, запуск 2026-11-21 03:35:00, режим исходники, Python 3.12.8, nt / win32 ──────
+2026-11-21 03:35:00 [i] запуск: папка данных: C:\ProgramData\Noah
+2026-11-21 03:35:00 [i] запуск: шина ws://127.0.0.1:8765
+2026-11-21 03:35:01 [i] запуск: стартую шину сообщений (в потоке)…
+2026-11-21 03:35:01 [i] запуск: шина запущена — ws://127.0.0.1:8765
+2026-11-21 03:35:01 [i] запуск: стартую ядро (гибридный мозг)…
+2026-11-21 03:35:01 [i] голос: рот: живой голос Сайлеро «baya» (v5, скорость medium); запасной — Пайпер
+2026-11-21 03:35:02 [i] будилка: слушаю постоянно (будилка «ной») — [1] Микрофон (USB PnP Audio Device), 16000 Гц, всё локально
+2026-11-21 03:35:02 [i] ядро: ядро запущено — Ной v0.26.1, профиль «default»
+2026-11-21 03:35:02 [i] будилка: аудио с микрофона пошло: 960 байт/кадр, 16000 Гц
+2026-11-21 03:35:02 [i] будилка: микрофон тихий — поднял громкость ×1.7 (локально, без искажений)
+2026-11-21 03:35:03 [i] запуск: ядро запущено
+2026-11-21 03:35:03 [i] запуск: стартую интерфейс (панель)…
+2026-11-21 03:35:03 [i] панель: интерфейс запускается…
+2026-11-21 03:35:03 [!] сбой: необработанное исключение — AttributeError: 'LlamaCppProvider' object has no attribute 'list_models' | AttributeError: 'LlamaCppProvider' object has no attribute 'list_models'
+2026-11-21 03:35:03 [i] железо: железо: проба системы — видеокарта: NVIDIA GeForce GTX 1080 Ti (11 ГБ видеопамяти); ОЗУ 32 ГБ; ЦП: 12 ядер / AMD64 Family 23 Model 113 Stepping 0, AuthenticAMD; на диске свободно 421 ГБ · режим речи: быстрый — на видеокарте (GPU)
+
+── ТРЕССБЕК ──
+Traceback (most recent call last):
+  File "threading.py", line 1075, in _bootstrap_inner
+  File "threading.py", line 1012, in run
+  File "C:\ProgramData\Noah\noah\core.py", line 2835, in _announce_later
+    self._announce()
+  File "C:\ProgramData\Noah\noah\core.py", line 1289, in _announce
+    "models": self.router.local_models(),
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\ProgramData\Noah\noah\brains\__init__.py", line 104, in local_models
+    return self.local.list_models() if self.local else []
+           ^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'LlamaCppProvider' object has no attribute 'list_models'
+
+── ДРУГИЕ ЖУРНАЛЫ (можно прислать тоже) ──
+  C:\ProgramData\Noah\pip-install.log — нет
+  C:\ProgramData\Noah\paths.log — нет
+  C:\ProgramData\Noah\downloads.json — ЕСТЬ
+  всего отчётов о сбоях: 5 (храню 5)
