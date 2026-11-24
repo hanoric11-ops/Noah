@@ -123,7 +123,7 @@ class TaskManager:
                         json.dumps({"ts": time.time(),
                                     "beats": self._selfdev_beats,
                                     "version": self._version,
-                                    "mind": "v0.29.0 «Разум Ouroboros»"},
+                                    "mind": "v0.29.1 «Разум Ouroboros»"},
                                    ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
@@ -174,7 +174,7 @@ class TaskManager:
             mark = "●" if st[key].get("running") else "○"
             lines.append(f"{mark} {TASK_TITLES[key]} — {st[key].get('info')}")
         if self.mind is not None:
-            lines.append("Разум Ной (v0.29.0): память «запомни …», самоанализ "
+            lines.append("Разум Ной (v0.29.1): память «запомни …», самоанализ "
                          "«проверь себя», модули «запусти модуль …». Правки "
                          "кода — только через Надзирателя и ваше решение.")
         else:
