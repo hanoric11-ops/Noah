@@ -1,43 +1,26 @@
-"""
-Main entry point for Noah application
+"""Точка входа `python -m noah.main` — тонкий переходник на run_noah.py.
+
+История (аудит 24.11.2026): раньше main.py вёл свою жизнь и ВСЕГДА падал
+с AttributeError при старте: у модуля noah.config нет атрибута brains
+(там только load()/save()/DEFAULTS), а у NoahCore нет атрибута name. При
+этом STATUS.txt рекомендовал именно этот способ запуска. Единый вход в
+программу — run_noah.py (GUI/консоль/скрытый старт, чёрный ящик журнала,
+закрытие зомби-экземпляра на порту шины) — теперь и `python -m noah.main`
+ведёт туда же, никаких отдельных «жизней» больше нет.
 """
 import sys
-import logging
 from pathlib import Path
 
-# Add project to path
 BASE_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE_DIR))
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger("noah.main")
 
-def main():
-    """Start Noah application"""
-    logger.info("Starting Noah...")
-    
-    try:
-        from noah.core import NoahCore
-        from noah.bus import BusClient
-        from noah import config
-        
-        # Initialize core components
-        noah = NoahCore()
-        bus = BusClient()
-        
-        logger.info(f"Noah initialized: {noah.name}")
-        logger.info(f"Model configured: {config.brains.local.model}")
-        
-        print("Noah started successfully!")
-        print("Type 'quit' or press Ctrl+C to exit")
-        
-    except Exception as e:
-        logger.error(f"Error starting Noah: {e}", exc_info=True)
-        raise
+def main() -> None:
+    import run_noah  # noqa: PLC0415 — путь уже вставлен выше
+
+    run_noah.main()
+
 
 if __name__ == "__main__":
     main()
