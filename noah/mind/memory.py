@@ -1,1 +1,286 @@
-"""Долговременная память Ной (v0.29.0 «Разум Ouroboros»)."""
+"""Долговременная память Ной (v0.29.0 «Разум Ouroboros»).
+
+Адаптация функционала долговременной памяти проекта razzant/ouroboros
+(MIT) для Ной: знания переживают перезапуски, каждая заметка имеет
+версии (правки не стирают историю), размышления хранятся как датированная
+летопись. Поиск — на Python (SQLite lower()/LIKE не умеет кириллицу).
+
+Хранилище: SQLite data/mind/memory.db. Таблицы:
+  notes          — заметки-факты (тема, содержание, вид, важность, версия);
+  note_versions  — история правок заметки (старые версии сохраняются);
+  reflections    — размышления Ной: датированная летопись самоанализа.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+_KINDS = ("факт", "урок", "предпочтение", "размышление")
+
+# лёгкая догадка темы по словам (как prefs_category_guess в personal.py)
+_TOPIC_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("вкусы", ("люблю", "нравится", "любим", "предпочит")),
+    ("работа", ("работ", "проект", "код", "программ", "задач")),
+    ("люди", ("жена", "супруг", "друг", "коллег", "мама", "папа", "сын", "дочь")),
+    ("планы", ("план", "хочу", "собир", "намерен")),
+    ("здоровье", ("здоров", "болит", "врач", "таблет")),
+    ("дом", ("квартир", "дом", "свет", "розет", "интернет")),
+)
+
+
+def guess_topic(text: str) -> str:
+    low = str(text or "").lower()
+    for topic, keys in _TOPIC_HINTS:
+        if any(k in low for k in keys):
+            return topic
+    return "факт"
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[а-яёa-z0-9]{2,}", str(text or "").lower())
+
+
+class KnowledgeStore:
+    """Долговременные знания Ной: заметки с версиями + летопись размышлений."""
+
+    def __init__(self, db_path: str | Path, profile: str = "default"):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.profile = str(profile or "default")
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.db_path), timeout=10,
+                                     check_same_thread=False)
+        c = self._conn
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                topic TEXT NOT NULL DEFAULT 'факт',
+                content TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'факт',
+                importance INTEGER NOT NULL DEFAULT 1,
+                source TEXT NOT NULL DEFAULT 'хозяин',
+                version INTEGER NOT NULL DEFAULT 1,
+                created REAL NOT NULL,
+                updated REAL NOT NULL
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS note_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                ts REAL NOT NULL
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS reflections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                kind TEXT NOT NULL DEFAULT 'самоанализ',
+                title TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                ts REAL NOT NULL
+            )""")
+        c.commit()
+
+    # ------------------------------------------------------------------ заметки
+    def remember(self, content: str, topic: str | None = None,
+                 kind: str = "факт", importance: int = 1,
+                 source: str = "хозяин", profile: str | None = None) -> int:
+        """Запомнить факт. Дубликат по содержанию не плодится."""
+        content = str(content or "").strip()[:2000]
+        if not content:
+            return 0
+        prof = profile or self.profile
+        topic = str(topic or guess_topic(content))[:40]
+        kind = kind if kind in _KINDS else "факт"
+        importance = max(0, min(3, int(importance or 1)))
+        now = time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, content FROM notes WHERE profile = ?", (prof,)).fetchall()
+            low = content.lower()
+            dup = next((r for r in rows if str(r[1]).lower() == low), None)
+            if dup:
+                return int(dup[0])
+            cur = self._conn.execute(
+                "INSERT INTO notes (profile, topic, content, kind, importance, "
+                "source, version, created, updated) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                (prof, topic, content, kind, importance, str(source)[:40], now, now))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def edit(self, note_id: int, new_content: str) -> bool:
+        """Правка заметки: старая версия уходит в note_versions (история целá)."""
+        new_content = str(new_content or "").strip()[:2000]
+        if not new_content:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT content, version FROM notes WHERE id = ? AND profile = ?",
+                (int(note_id), self.profile)).fetchone()
+            if not row:
+                return False
+            self._conn.execute(
+                "INSERT INTO note_versions (note_id, content, ts) VALUES (?, ?, ?)",
+                (int(note_id), row[0], time.time()))
+            self._conn.execute(
+                "UPDATE notes SET content = ?, version = ?, updated = ? "
+                "WHERE id = ?",
+                (new_content, int(row[1]) + 1, time.time(), int(note_id)))
+            self._conn.commit()
+        return True
+
+    def forget(self, note_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM notes WHERE id = ? AND profile = ?",
+                (int(note_id), self.profile))
+            self._conn.execute(
+                "DELETE FROM note_versions WHERE note_id = ?", (int(note_id),))
+            self._conn.commit()
+        return bool(cur.rowcount)
+
+    def find(self, note_id: int) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, topic, content, kind, importance, source, version, "
+                "created, updated FROM notes WHERE id = ? AND profile = ?",
+                (int(note_id), self.profile)).fetchone()
+        if not row:
+            return None
+        return {"id": row[0], "topic": row[1], "content": row[2], "kind": row[3],
+                "importance": row[4], "source": row[5], "version": row[6],
+                "created": row[7], "updated": row[8]}
+
+    def notes(self, kind: str | None = None, limit: int = 200) -> list[dict]:
+        prof = self.profile
+        q = ("SELECT id, topic, content, kind, importance, source, version, "
+             "created, updated FROM notes WHERE profile = ?")
+        args: list = [prof]
+        if kind:
+            q += " AND kind = ?"
+            args.append(str(kind))
+        q += " ORDER BY updated DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [{"id": r[0], "topic": r[1], "content": r[2], "kind": r[3],
+                 "importance": r[4], "source": r[5], "version": r[6],
+                 "created": r[7], "updated": r[8]} for r in rows]
+
+    def history(self, note_id: int) -> list[dict]:
+        """Прежние версии заметки (ouroboros-принцип: правки не стирают прошлое)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT content, ts FROM note_versions WHERE note_id = ? "
+                "ORDER BY ts DESC", (int(note_id),)).fetchall()
+        return [{"content": r[0], "ts": r[1]} for r in rows]
+
+    # ------------------------------------------------------------------ поиск
+    def search(self, query: str, top_k: int = 6) -> list[dict]:
+        """Поиск заметок по словам. Кириллица через Python (SQLite не умеет).
+
+        Русская морфология: «пицца» должна находить «пиццу». Берём обрубок
+        корня (первые 4 буквы длинных слов) — грубо, но для блока контекста
+        надёжнее точного совпадения форм.
+        """
+        raw = _words(query)
+        roots: list[str] = []
+        for w in raw:
+            root = w[:4] if len(w) >= 5 else w
+            if root not in roots:
+                roots.append(root)
+        if not roots:
+            return []
+        scored: list[tuple[float, float, dict]] = []
+        for n in self.notes(limit=500):
+            hay = f"{n['topic']} {n['content']}".lower()
+            score = sum(1 for r in roots if r in hay)
+            if score:
+                scored.append((score + n["importance"] * 0.1, n["updated"], n))
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return [n for _, _, n in scored[:max(1, int(top_k))]]
+
+    def context_block(self, query: str, top_k: int = 6,
+                      max_chars: int = 700) -> str | None:
+        """Блок «Память Ной» для контекста мозга (коротко, только релевантное)."""
+        hits = self.search(query, top_k=top_k)
+        if not hits:
+            return None
+        lines = ["Память Ной (долговременные факты о хозяине и доме, не выдумывай):"]
+        total = len(lines[0])
+        used = 0
+        for n in hits:
+            line = f"- [{n['topic']}] {n['content']}"
+            if total + len(line) > max_chars or used >= top_k:
+                break
+            lines.append(line)
+            total += len(line)
+            used += 1
+        return "\n".join(lines) if used else None
+
+    def digest(self, limit: int = 12) -> str:
+        """«Что ты помнишь» — человеческий дайджест долговременной памяти."""
+        items = self.notes(limit=int(limit))
+        if not items:
+            return "Постоянная память пока пуста: скажите «запомни …» — и я сохраню."
+        lines = [f"В постоянной памяти {len(items)} записей, самые свежие:"]
+        for n in items:
+            mark = {0: "·", 1: "•", 2: "◆", 3: "★"}.get(int(n["importance"]), "•")
+            lines.append(f"{mark} [{n['topic']}] {n['content'][:110]}")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------ летопись
+    def add_reflection(self, kind: str, title: str, body: str,
+                       profile: str | None = None) -> int:
+        """Размышление в датированную летопись (как история рефлексий ouroboros)."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO reflections (profile, kind, title, body, ts) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (profile or self.profile, str(kind or "самоанализ")[:30],
+                 str(title or "")[:120], str(body or "")[:8000], time.time()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def reflections(self, limit: int = 10) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, kind, title, body, ts FROM reflections "
+                "WHERE profile = ? ORDER BY ts DESC LIMIT ?",
+                (self.profile, int(limit))).fetchall()
+        return [{"id": r[0], "kind": r[1], "title": r[2], "body": r[3], "ts": r[4]}
+                for r in rows]
+
+    # ------------------------------------------------------------------ служебное
+    def rename_profile(self, old: str, new: str) -> None:
+        with self._lock:
+            for table in ("notes", "reflections"):
+                self._conn.execute(
+                    f"UPDATE {table} SET profile = ? WHERE profile = ?", (new, old))
+            self._conn.commit()
+
+    def delete_profile(self, name: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM notes WHERE profile = ?", (name,))
+            self._conn.execute("DELETE FROM reflections WHERE profile = ?", (name,))
+            self._conn.commit()
+
+    def stats(self) -> dict:
+        with self._lock:
+            notes = self._conn.execute(
+                "SELECT COUNT(*) FROM notes WHERE profile = ?",
+                (self.profile,)).fetchone()[0]
+            refl = self._conn.execute(
+                "SELECT COUNT(*) FROM reflections WHERE profile = ?",
+                (self.profile,)).fetchone()[0]
+        return {"notes": notes, "reflections": refl}
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
