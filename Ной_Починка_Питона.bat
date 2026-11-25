@@ -14,6 +14,7 @@ if not exist "runtime\python.exe" (
 )
 call :probe
 if "%PROBE%"=="1" (
+    call :ensure_pth
     echo Среда Питона runtime/ в порядке — починка не нужна.
     goto finish
 )
@@ -34,6 +35,7 @@ if not exist "runtime\python312.zip" goto noextract
 echo Привожу runtime\python312._pth к рабочему виду (старый сохранён как .bak).
 > "runtime\python312._pth" echo python312.zip
 >> "runtime\python312._pth" echo .
+>> "runtime\python312._pth" echo ..
 >> "runtime\python312._pth" echo Lib
 >> "runtime\python312._pth" echo Lib\site-packages
 >> "runtime\python312._pth" echo import site
@@ -48,6 +50,15 @@ goto finish
 :probe
 set "PROBE=0"
 "runtime\python.exe" -c "import encodings" >nul 2>&1 && set "PROBE=1"
+exit /b 0
+
+:ensure_pth
+rem v0.29.2: корень проекта (строка «..») обязан быть в путях встроенного
+rem Питона, иначе «-m noah...» и скрипты не находят пакет noah.
+if not exist "runtime\python312._pth" goto pth_done
+findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
+>> "runtime\python312._pth" echo ..
+:pth_done
 exit /b 0
 
 :nodownload
@@ -66,6 +77,7 @@ echo   3) положите его в папку runtime\ рядом с python.ex
 echo   4) в файле runtime\python312._pth должны быть строки:
 echo      python312.zip
 echo      .
+echo      ..
 echo      Lib
 echo      Lib\site-packages
 echo      import site

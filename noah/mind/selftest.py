@@ -14,6 +14,23 @@ import time
 import traceback
 from pathlib import Path
 
+
+def _ensure_project_root() -> None:
+    """v0.29.2: встроенный Питон с runtime/python312._pth стартует изолированно
+    и не добавляет в sys.path ни текущую папку, ни папку скрипта — поэтому
+    «python -m noah.mind.selftest» и прямой запуск файла не находили пакет
+    noah (ModuleNotFoundError), хотя пакет лежит в корне проекта. Добавляем
+    корень проекта (папку, где лежит noah/) в sys.path сами, до импортов."""
+    here = Path(__file__).resolve()
+    for _parent in here.parents:
+        if (_parent / "noah" / "__init__.py").is_file():
+            if str(_parent) not in sys.path:
+                sys.path.insert(0, str(_parent))
+            break
+
+
+_ensure_project_root()
+
 _OK = 0
 _FAIL = 0
 _LINES: list[str] = []
