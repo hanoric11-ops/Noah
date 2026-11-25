@@ -10,9 +10,12 @@
   1) КАЖДЫЙ значимый шаг Ной пишется в журнал: запуск, шина, ядро,
      сообщение от хозяина (БЕЗ текста — приватность!), загрузки, установка
      студии/пайпера, pip с его кодом возврата, голос, синтез, сбои;
-  2) журнал ЖИВЁТ НА ДИСКЕ: data/journal.log в общей папке данных
-     (один и тот же для exe и bat — урок v0.9.13), а не только в памяти;
-  3) при СБОЕ пишется отчёт data/crash_ГГГГММДД_ЧЧММСС.log: шапка
+  2) журнал ЖИВЁТ НА ДИСКЕ: data/journal.log РЯДОМ С ПРОГРАММОЙ — в папке
+     проекта (для собранного exe — рядом с самим exe), один и тот же для
+     exe и bat (урок v0.9.13), а не только в памяти; если папка программы
+     не записываема (read-only диск) — общая папка C:\ProgramData\Noah;
+  3) при СБОЕ пишется отчёт data\crash\crash_ГГГГММДД_ЧЧММСС.log (в той
+     же папке, что и журнал): шапка
      (версия/режим/Python/система) + ПОСЛЕДНИЕ ~200 ДЕЙСТВИЙ + полный
      трейсбек + ссылки на остальные журналы (pip-install.log и др.);
   4) в терминале — ЭХО каждой строки (как было в bat): если Ной запущен
@@ -56,10 +59,48 @@ _echo_override: "bool | None" = None   # для тестов; None = «как п
 
 # ---------------------------------------------------------------- пути/режим
 
+# Решение «где лежит журнал» принимается один раз и кешируется: папка
+# data/ РЯДОМ С ПРОГРАММОЙ (жалоба хозяина 25.11: «путь ошибок другой,
+# а не корневой проекта» — журнал уезжал в C:\ProgramData\Noah).
+_local_base_cache: "Path | None" = None
+_local_base_done = False
+
+
+def _local_base() -> "Path | None":
+    """data/ рядом с программой: папка проекта (для exe — папка exe).
+
+    Если записать туда нельзя (read-only диск, установка в Program Files) —
+    None, и тогда журнал и crash-отчёты пишутся в общую папку данных
+    C:\ProgramData\Noah (noah.paths.data_root), как раньше.
+    """
+    global _local_base_cache, _local_base_done
+    if not _local_base_done:
+        _local_base_done = True
+        try:
+            if getattr(sys, "frozen", False):
+                base = Path(sys.executable).resolve().parent
+            else:
+                import noah  # noqa: PLC0415 — сами живём в пакете noah
+                base = noah.BASE_DIR
+            d = base / "data"
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".journal_probe.tmp"   # папка реально записываема?
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            _local_base_cache = d
+        except Exception:
+            _local_base_cache = None
+    return _local_base_cache
+
+
 def path() -> Path:
-    """Файл журнала: data/journal.log в общей папке данных (exe и bat — одна)."""
-    from noah.paths import data_root  # лениво: нет циклов, paths лёгкий
-    p = data_root() / "journal.log"
+    """Файл журнала: data/journal.log рядом с программой; если папка
+    программы не записываема — data/journal.log в C:\ProgramData\Noah."""
+    base = _local_base()
+    if base is None:
+        from noah.paths import data_root  # лениво: нет циклов, paths лёгкий
+        base = data_root()
+    p = base / "journal.log"
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -68,8 +109,12 @@ def path() -> Path:
 
 
 def crash_dir() -> Path:
-    from noah.paths import data_root  # noqa: PLC0415
-    p = data_root() / "crash"
+    """Папка crash-отчётов: data\crash рядом с программой (или общая)."""
+    base = _local_base()
+    if base is None:
+        from noah.paths import data_root  # noqa: PLC0415
+        base = data_root()
+    p = base / "crash"
     try:
         p.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -180,6 +225,7 @@ def startup(version: str = "", port: int | None = None) -> None:
             f"режим {mode_str()}, Python {py}, {sysname} ──────")
     _append(head)
     _append(_fmt("i", "запуск", f"папка данных: {data}", ""))
+    _append(_fmt("i", "запуск", f"журнал: {path()}", ""))
     if port is not None:
         _append(_fmt("i", "запуск", f"шина ws://127.0.0.1:{port}", ""))
 
@@ -239,8 +285,12 @@ def crash_report(where: str, exc=None, note: str = "") -> Path:
             f"Где: {where}" + (f"    ({note})" if note else ""),
         ]
         try:
+            blocks.append(f"Журнал и папка данных: {path().parent}")
+        except Exception:
+            pass
+        try:
             from noah.paths import data_root  # noqa: PLC0415
-            blocks.append(f"Папка данных: {data_root()}")
+            blocks.append(f"Общая папка данных (большие файлы): {data_root()}")
         except Exception:
             pass
         blocks += ["", f"── ПОСЛЕДНИЕ ДЕЙСТВИЯ (журнал, последние {len(recent(200))}) ──"]

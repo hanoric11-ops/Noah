@@ -11,6 +11,7 @@ rem we still start - Noah itself falls back to console mode.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
+echo Noah folder: %~dp0
 if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_tk

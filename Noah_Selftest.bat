@@ -6,6 +6,7 @@ rem (noah_report.txt) so it opens correctly in any Windows codepage.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
+echo Noah folder: %~dp0
 if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_basic

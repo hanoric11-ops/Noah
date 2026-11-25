@@ -8,6 +8,7 @@ rem No hardcoded old paths (they made data and reports land in the old copy).
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
+echo Noah folder: %~dp0
 if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_basic

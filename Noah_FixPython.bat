@@ -9,6 +9,7 @@ cd /d "%~dp0"
 :main
 set "PYTHONHOME="
 set "PYTHONPATH="
+cd /d "%~dp0"
 if not exist "runtime\python.exe" (
     echo No runtime\python.exe in the project - Noah will use system Python.
     echo Nothing to repair.

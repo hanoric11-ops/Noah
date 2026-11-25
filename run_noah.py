@@ -50,6 +50,17 @@ def _spawn(args: list[str]) -> subprocess.Popen:
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    # Дети (шина, ядро) всегда стартуют ИЗ КОРНЯ ПРОЕКТА и с корнем проекта
+    # в PYTHONPATH: их работа не зависит от того, откуда вызван лаунчер
+    # (ярлык, другая рабочая папка) — раньше «-m noah.hub» искал пакет
+    # относительно случайной текущей папки, и запуск рассыпался.
+    env = dict(os.environ)
+    if env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = str(BASE_DIR) + os.pathsep + env["PYTHONPATH"]
+    else:
+        env["PYTHONPATH"] = str(BASE_DIR)
+    kwargs["cwd"] = str(BASE_DIR)
+    kwargs["env"] = env
     return subprocess.Popen([sys.executable] + args, **kwargs)
 
 
@@ -69,6 +80,11 @@ def _kill_bus_holders(port: int) -> None:
     порт 8765 — новая шина подняться не может, ядро и панель молча
     подключаются к МЁРТВОЙ шине старого экземпляра. Лечим: перед стартом
     находим процесс на порту и закрываем его; после этого шина точно наша.
+
+    v0.29.3: слушателя опознаём по ЛОКАЛЬНОМУ адресу (только у слушателя
+    он оканчивается на «:порт»), а НЕ по слову состояния — русская Windows
+    пишет в netstat «Прослушивание» вместо «LISTENING», поэтому прежняя
+    проверка зомби не находила и повторный запуск зависал.
     """
     if sys.platform != "win32" or not _port_busy(port):
         return
@@ -80,9 +96,9 @@ def _kill_bus_holders(port: int) -> None:
                              capture_output=True, text=True, timeout=15)
         for line in (out.stdout or "").splitlines():
             parts = line.split()
-            if len(parts) >= 5 and parts[3].upper() == "LISTENING" \
-                    and parts[1].endswith(f":{port}"):
-                pids.add(parts[4])
+            if len(parts) >= 5 and parts[1].endswith(f":{port}") \
+                    and parts[-1].isdigit():
+                pids.add(parts[-1])
     except Exception as _ne:                              # noqa: BLE001
         journal.log("запуск", f"netstat не ответил ({_ne}) — продолжаю как есть")
     for pid in pids:
@@ -95,6 +111,10 @@ def _kill_bus_holders(port: int) -> None:
         except Exception as _ke:                          # noqa: BLE001
             journal.log("запуск", f"не смог закрыть PID {pid}: {_ke}")
     time.sleep(0.6)
+    if _port_busy(port):
+        journal.error("запуск",
+                      f"порт {port} всё ещё занят после чистки — держит "
+                      "чужая программа либо зомби выжил; шина может не подняться")
 
 
 def _run_single_process(port: int, console: bool, hidden: bool) -> int:

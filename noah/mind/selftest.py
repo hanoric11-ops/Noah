@@ -194,14 +194,21 @@ if __name__ == "__main__":
         if "--report" in sys.argv:
             try:
                 idx = sys.argv.index("--report")
-                path = Path(sys.argv[idx + 1]) if len(sys.argv) > idx + 1 \
-                    else Path("noah_report.txt")
+                raw = sys.argv[idx + 1] if len(sys.argv) > idx + 1 \
+                    else "noah_report.txt"
+                pth = Path(raw)
+                if not pth.is_absolute():
+                    # относительный путь отсчитываем ОТ КОРНЯ ПРОЕКТА, а не
+                    # от случайной рабочей папки: ярлык мог запустить
+                    # самотест откуда угодно, и отчёт уезжал не туда
+                    # (жалоба хозяина 25.11: «путь другой, не корень проекта»)
+                    pth = Path(__file__).resolve().parents[2] / raw
                 stamp = time.strftime("%d.%m.%Y %H:%M:%S")
-                path.write_text("Разум Ной — отчёт самопроверки\n"
-                                f"Время: {stamp}\n\n"
-                                + "\n".join(_LINES) + "\n",
-                                encoding="utf-8")
-                print(f"Отчёт сохранён: {path.resolve()}")
+                pth.write_text("Разум Ной — отчёт самопроверки\n"
+                               f"Время: {stamp}\n\n"
+                               + "\n".join(_LINES) + "\n",
+                               encoding="utf-8")
+                print(f"Отчёт сохранён: {pth.resolve()}")
             except Exception:
                 pass
     sys.exit(_code)
