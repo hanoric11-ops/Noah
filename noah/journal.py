@@ -13,8 +13,8 @@
   2) журнал ЖИВЁТ НА ДИСКЕ: data/journal.log РЯДОМ С ПРОГРАММОЙ — в папке
      проекта (для собранного exe — рядом с самим exe), один и тот же для
      exe и bat (урок v0.9.13), а не только в памяти; если папка программы
-     не записываема (read-only диск) — общая папка C:\ProgramData\Noah;
-  3) при СБОЕ пишется отчёт data\crash\crash_ГГГГММДД_ЧЧММСС.log (в той
+     не записываема (read-only диск) — общая папка C:/ProgramData/Noah;
+  3) при СБОЕ пишется отчёт data/crash/crash_ГГГГММДД_ЧЧММСС.log (в той
      же папке, что и журнал): шапка
      (версия/режим/Python/система) + ПОСЛЕДНИЕ ~200 ДЕЙСТВИЙ + полный
      трейсбек + ссылки на остальные журналы (pip-install.log и др.);
@@ -61,7 +61,7 @@ _echo_override: "bool | None" = None   # для тестов; None = «как п
 
 # Решение «где лежит журнал» принимается один раз и кешируется: папка
 # data/ РЯДОМ С ПРОГРАММОЙ (жалоба хозяина 25.11: «путь ошибок другой,
-# а не корневой проекта» — журнал уезжал в C:\ProgramData\Noah).
+# а не корневой проекта» — журнал уезжал в C:/ProgramData/Noah).
 _local_base_cache: "Path | None" = None
 _local_base_done = False
 
@@ -71,7 +71,7 @@ def _local_base() -> "Path | None":
 
     Если записать туда нельзя (read-only диск, установка в Program Files) —
     None, и тогда журнал и crash-отчёты пишутся в общую папку данных
-    C:\ProgramData\Noah (noah.paths.data_root), как раньше.
+    C:/ProgramData/Noah (noah.paths.data_root), как раньше.
     """
     global _local_base_cache, _local_base_done
     if not _local_base_done:
@@ -95,7 +95,7 @@ def _local_base() -> "Path | None":
 
 def path() -> Path:
     """Файл журнала: data/journal.log рядом с программой; если папка
-    программы не записываема — data/journal.log в C:\ProgramData\Noah."""
+    программы не записываема — data/journal.log в C:/ProgramData/Noah."""
     base = _local_base()
     if base is None:
         from noah.paths import data_root  # лениво: нет циклов, paths лёгкий
@@ -109,7 +109,7 @@ def path() -> Path:
 
 
 def crash_dir() -> Path:
-    """Папка crash-отчётов: data\crash рядом с программой (или общая)."""
+    """Папка crash-отчётов: data/crash рядом с программой (или общая)."""
     base = _local_base()
     if base is None:
         from noah.paths import data_root  # noqa: PLC0415
