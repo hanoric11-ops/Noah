@@ -1,6 +1,6 @@
-"""Самопроверка Разума Ной (v0.29.0) — без сети, без микрофона, без мозга.
+"""Самопроверка Разума Ной — без сети, без микрофона, без мозга.
 
-Запуск: python -m noah.mind.selftest [--report Разум_отчёт.txt]
+Запуск: python -m noah.mind.selftest [--report noah_report.txt]
 Проверяет: память (запомнить/дубликат/поиск/правка с версиями/дайджест),
 саморазвитие (факты/идеи/одобрить/отклонить/цикл без мозга/летопись),
 модули (реестр/встроенный запуск/защита манифестов от чужих путей),
@@ -31,6 +31,10 @@ def _ensure_project_root() -> None:
 
 _ensure_project_root()
 
+# Версия берётся живьём из пакета — раньше в шапке была зашита «v0.29.0»,
+# и хозяин путался, какая копия реально запущена (v0.29.0 против 0.29.2).
+from noah import __version__ as _NOAH_VERSION
+
 _OK = 0
 _FAIL = 0
 _LINES: list[str] = []
@@ -53,13 +57,18 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def main() -> int:
-    _say("=== Проверка Разума Ной (v0.29.0 «Разум Ouroboros») ===")
+    _say(f"=== Проверка Разума Ной (v{_NOAH_VERSION} «Разум Ouroboros») ===")
     from noah.mind import Mind
     from noah.mind.memory import guess_topic
 
-    with tempfile.TemporaryDirectory(prefix="noah_mind_") as tmp:
+    # ignore_cleanup_errors: движок саморазвития мог оставить фоновый поток
+    # с открытым ideas.db — Windows запрещает удалять занятый файл, и раньше
+    # сама проверка падала в КОНЦЕ с PermissionError [WinError 32], хотя все
+    # проверки были пройдены. Теперь незакрытый файл не роняет отчёт.
+    with tempfile.TemporaryDirectory(prefix="noah_mind_",
+                                     ignore_cleanup_errors=True) as tmp:
         mind = Mind(data_dir=Path(tmp) / "mind", profile="default",
-                    cfg={"mind": {}}, version="0.29.0-test")
+                    cfg={"mind": {}}, version=f"{_NOAH_VERSION}-test")
 
         # --- память ------------------------------------------------------
         _say("\n[1] Долговременная память")
@@ -186,7 +195,7 @@ if __name__ == "__main__":
             try:
                 idx = sys.argv.index("--report")
                 path = Path(sys.argv[idx + 1]) if len(sys.argv) > idx + 1 \
-                    else Path("Разум_отчёт.txt")
+                    else Path("noah_report.txt")
                 stamp = time.strftime("%d.%m.%Y %H:%M:%S")
                 path.write_text("Разум Ной — отчёт самопроверки\n"
                                 f"Время: {stamp}\n\n"

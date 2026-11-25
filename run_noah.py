@@ -123,9 +123,22 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
         else:
             journal.log("запуск", "стартую интерфейс (панель)…",
                         "скрытый старт" if hidden else "")
-            from noah.ui.panel import run_app
-            code = run_app(port, start_hidden=hidden) or 0
-            journal.log("запуск", "интерфейс закрыт", f"код {code}")
+            # Исправление: во встроенном Питоне (runtime/) нет tkinter —
+            # импорт панели падал и весь запуск умирал фатальным окном
+            # «что сломалось». Теперь отсутствие графики — не катастрофа:
+            # Ной честно переходит в консольный режим и продолжает работать.
+            try:
+                from noah.ui.panel import run_app
+            except ImportError as e:
+                journal.log("запуск",
+                            f"панель недоступна ({e}) — консольный режим")
+                print(f"Графическая библиотека недоступна ({e}), "
+                      "перехожу в консольный режим.")
+                from noah.console import run_console
+                run_console(port)
+            else:
+                code = run_app(port, start_hidden=hidden) or 0
+                journal.log("запуск", "интерфейс закрыт", f"код {code}")
     finally:
         if core is not None:
             try:
