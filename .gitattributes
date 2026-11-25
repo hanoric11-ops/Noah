@@ -1,0 +1,4 @@
+# Batch files must keep CRLF line endings on checkout: cmd.exe misparses
+# LF-only bat files (goto labels and parenthesized blocks can break).
+*.bat text eol=crlf
+*.cmd text eol=crlf

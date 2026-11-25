@@ -1,0 +1,75 @@
+@echo off
+title Noah - GUI
+rem ASCII-only launcher. Reason: the old bat had Russian text saved as UTF-8,
+rem cmd.exe read it in OEM codepage and lines fell apart into garbage
+rem commands ("ho", quote fragments, broken file names). Pure ASCII works
+rem in every codepage. Project folder = this bat's folder only - no hardcoded
+rem old paths (they made data and reports land in the old copy).
+rem The GUI panel needs tkinter, which the embedded runtime/ Python lacks,
+rem so candidates are probed with "import tkinter" first; if none has it,
+rem we still start - Noah itself falls back to console mode.
+set "PYTHONHOME="
+set "PYTHONPATH="
+cd /d "%~dp0"
+if not exist "noah\__init__.py" goto nopackage
+set "PYEXE="
+call :pick_tk
+if defined PYEXE goto run
+rem No Python with tkinter found - take any working one.
+call :pick_basic
+if defined PYEXE goto run
+echo.
+echo Working Python not found. Double-click Noah_FixPython.bat first,
+echo then send the text of this window to Noah in the chat.
+pause
+exit /b 1
+
+:run
+echo Python: %PYEXE%
+"%PYEXE%" run_noah.py
+if errorlevel 1 pause
+goto :eof
+
+:nopackage
+echo ERROR: noah\ package not found next to this bat.
+echo This project copy is incomplete or outdated, so Noah cannot start here.
+echo Fix 1: open this folder, right-click in empty space - "Git Bash Here" - run: git pull
+echo Fix 2: or download fresh ZIP on GitHub (Code - Download ZIP) and unpack it over this folder.
+pause
+exit /b 1
+
+:pick_tk
+set "PYEXE="
+if not exist "runtime\python.exe" goto tk_sys
+"runtime\python.exe" -c "import tkinter" >nul 2>&1
+if errorlevel 1 goto tk_sys
+set "PYEXE=runtime\python.exe"
+exit /b 0
+:tk_sys
+python -c "import tkinter" >nul 2>&1
+if errorlevel 1 goto tk_py
+set "PYEXE=python"
+exit /b 0
+:tk_py
+py -c "import tkinter" >nul 2>&1
+if errorlevel 1 exit /b 0
+set "PYEXE=py"
+exit /b 0
+
+:pick_basic
+set "PYEXE="
+if not exist "runtime\python.exe" goto pb_sys
+"runtime\python.exe" -c "import encodings" >nul 2>&1
+if errorlevel 1 goto pb_sys
+set "PYEXE=runtime\python.exe"
+exit /b 0
+:pb_sys
+python -c "import encodings" >nul 2>&1
+if errorlevel 1 goto pb_py
+set "PYEXE=python"
+exit /b 0
+:pb_py
+py -c "import encodings" >nul 2>&1
+if errorlevel 1 exit /b 0
+set "PYEXE=py"
+exit /b 0
