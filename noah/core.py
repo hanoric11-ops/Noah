@@ -1,7 +1,22 @@
-﻿"""Ядро системы Noah: обработка сообщений, роутинг действий, работа с памятью."""
+"""Ядро системы Noah: обработка сообщений, роутинг действий, работа с памятью.
+
+v0.29.6 «Ядро отвечает на шине»: раньше `python -m noah.core` выполнял
+одноразовый тестовый скрипт — обрабатывал одно захардкоженное сообщение
+«в никуда», печатал результат в несуществующую консоль и завершался.
+В режиме исходников (bat) панель посылала вопрос в шину сообщений, а
+слушателя-ответчика не существовало вовсе: Ной открывался, но молчал на
+любой вопрос. Теперь модуль при запуске поднимает ПОЛНОЦЕННУЮ СЛУЖБУ
+ЯДРА: подключается к шине, объявляет себя (core.info — «ядро на связи:
+мозг …») и отвечает на chat.user / chat сообщением chat.assistant —
+ровно тот протокол, которого ждут панель и консольный режим
+(noah/console.py). Прежнее одноразовое поведение доступно флагом
+--selftest.
+"""
 import copy
+import queue
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Any
@@ -140,7 +155,20 @@ class NoahCore:
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "error_router_chat", detail=error_msg, level="e")
-            return {"role": "assistant", "content": f"[ОШИБКА] {error_msg[:500]}"}
+            # v0.29.6: хозяин должен видеть ПРИЧИНУ молчания прямо в чате.
+            _s = str(exc)
+            _low = _s.lower()
+            hint = ""
+            if "ни один мозг" in _low:
+                hint = ("\n\nВключите мозг в настройках: локальный (Ollama) или "
+                        "облачный провайдер, затем задайте вопрос снова.")
+            elif any(k in _low for k in ("connection", "refused", "отказано",
+                                         "max retries", "timed out", "timeout",
+                                         "11434", "failed to establish")):
+                hint = ("\n\nПохоже, локальный мозг (Ollama) не запущен. "
+                        "Откройте программу Ollama и проверьте модель командой "
+                        "`ollama list` (нужна qwen3.5:9b), затем задайте вопрос снова.")
+            return {"role": "assistant", "content": f"[ОШИБКА] {error_msg[:500]}{hint}"}
     
     # ------------------------------------------------------ v0.29.0: Разум
     def _mind_preprocess(self, text: str) -> str | None:
@@ -170,8 +198,14 @@ class NoahCore:
             return {"status": "error", "message": "Разум недоступен"}
         return self._mind.mind_action(action, **kwargs)
 
-    def handle_message(self, message: dict) -> None:
-        """Обработка входящих сообщений от шины."""
+    def handle_message(self, message: dict) -> dict:
+        """Обработка входящих сообщений от шины.
+
+        v0.29.6: возвращает результат обработки (раньше результат терялся —
+        только писался в память, и служба ядра не могла отправить его
+        обратно в шину). Прежние вызовы, игнорировавшие возвращаемое
+        значение, продолжают работать как раньше.
+        """
         msg_type = message.get("type", "")
         content = message.get("content", "")
         
@@ -387,7 +421,8 @@ class NoahCore:
                 response_text,
                 brain="main"
             )
-            
+            return result
+
         except Exception as exc:
             error_msg = f"Ошибка ядра при обработке: {type(exc).__name__}: {exc}"
             if self._journal_file:
@@ -397,6 +432,7 @@ class NoahCore:
             
             self._memory.add("user", message.get("content", ""))
             self._memory.add("assistant", result["content"], brain="main")
+            return result
     
     def register_handler(self, name: str, handler: Callable) -> None:
         """Регистрация обработчиков действий."""
@@ -428,15 +464,175 @@ class BrainManager:
         return self._config["brains"]["cloud"].get("enabled", False)
 
 
-def main():
-    """Тестирование ядра."""
+# ============================================ v0.29.6: служба ядра на шине
+_CORE_BUS_HINT = (
+    "Библиотека websockets недоступна — служба ядра не может подключиться к "
+    "шине сообщений. Из исходников поставьте библиотеки из requirements.txt "
+    "вашим менеджером пакетов (например: pip install websockets requests)."
+)
+
+# Типы сообщений, которые служба ядра обрабатывает. Всё прочее (эхо наших
+# ответов chat.assistant, core.result, служебные сообщения шины) — молча
+# игнорируется: иначе ответ, вернувшийся от шины обратно, обрабатывался бы
+# как новый вопрос, и служба зациклилась бы сама на себе.
+_KNOWN_TYPES = frozenset((
+    "chat.user", "chat", "chat.new_session",
+    "mind", "tool", "vision", "file", "clipboard",
+))
+
+
+def _chat_model_label(core: "NoahCore") -> str:
+    """Имя модели, которая реально отвечает в чате (для core.info)."""
+    try:
+        info = core._router.info()
+        return str(info.get("chat_model") or info.get("local_model") or "?")
+    except Exception:
+        return "?"
+
+
+def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
+    """Один шаг службы: сообщение из шины -> обработка -> ответ в шину.
+
+    Протокол — тот же, на котором сидят панель и консоль (noah/console.py):
+      вопрос   {type: "chat.user", text: …}   и старое  {type: "chat", content: …}
+      статусы  {type: "chat.status", state: "thinking", detail: …}
+      ответ    {type: "chat.assistant", text: …}
+      объявка  {type: "core.info", local_model: …}
+    Прочие известные типы (mind/tool/vision/file/clipboard) обрабатываются
+    ядром как раньше, результат уходит в шину как core.result.
+    """
+    msg_type = str(message.get("type", ""))
+    if msg_type not in _KNOWN_TYPES:
+        return
+    # защита от собственного эха (шина развешивает сообщения всем клиентам)
+    if str(message.get("origin", "")) == "core":
+        return
+
+    if msg_type in ("chat.user", "chat"):
+        text = str(message.get("text", message.get("content", "")) or "").strip()
+        if not text:
+            return
+        bus.send({"type": "chat.status", "state": "thinking",
+                  "detail": "спрашиваю локальный мозг…"})
+        result = core.handle_message({"type": "chat", "content": text})
+        if isinstance(result, dict):
+            answer = result.get("content", "")
+        else:
+            answer = "" if result is None else str(result)
+        bus.send({"type": "chat.assistant", "text": str(answer)})
+        return
+
+    if msg_type == "chat.new_session":
+        try:
+            core._memory.add("system", "— начат новый диалог —")
+        except Exception:
+            pass
+        bus.send({"type": "chat.status", "state": "idle",
+                  "detail": "новый диалог начат"})
+        return
+
+    # mind / tool / vision / file / clipboard — прежняя обработка ядра
+    result = core.handle_message(message)
+    if isinstance(result, dict):
+        bus.send({"type": "core.result", "request_type": msg_type,
+                  "result": result})
+
+
+def serve_forever(port: int) -> int:
+    """Служба ядра: живёт, слушает шину и отвечает на вопросы (v0.29.6).
+
+    Код возврата: 0 — работа завершена (закрыт лаунчером), 2 — подключиться
+    к шине не удалось (нет библиотеки websockets или шина не поднялась).
+    """
+    from noah.bus import BusClient
+
+    if port is None or int(port) <= 0:
+        port = int(load_config().get("hub_port", 8765))
+
+    # Шина обязана слушать ДО подключения: лаунчер поднимает хаб на долю
+    # секунды раньше нас, но если шина не поднялась вовсе (например, в том
+    # процессе нет библиотеки websockets) — служба честно сообщает об этом
+    # и завершается, а не висит в вечных переподключениях без следа.
+    listening = False
+    import socket as _socket
+    for _ in range(24):
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as _s:
+            _s.settimeout(0.4)
+            if _s.connect_ex(("127.0.0.1", int(port))) == 0:
+                listening = True
+                break
+        time.sleep(0.25)
+    if not listening:
+        print(f"[NoahCore] Шина на порту {port} не поднялась — служба ядра "
+              "завершается (см. data/boot/hub.log).")
+        journal_log("ядро", "serve_no_bus",
+                    detail=f"шина ws://127.0.0.1:{port} не поднялась", level="e")
+        return 2
+
+    core = NoahCore(int(port))
+    inbox: "queue.Queue[dict]" = queue.Queue()
+    bus = BusClient(f"ws://127.0.0.1:{int(port)}", origin="core",
+                    on_message=inbox.put)
+
+    try:
+        bus.start()
+    except RuntimeError as _no_ws:
+        print(f"[NoahCore] {_CORE_BUS_HINT}")
+        journal_log("ядро", "serve_no_websockets", detail=str(_no_ws), level="e")
+        return 2
+
+    label = _chat_model_label(core)
+    journal_log("ядро", "serve_started",
+                detail=f"служба ядра отвечает на шине ws://127.0.0.1:{port} "
+                       f"(мозг: {label})")
+    bus.send({"type": "core.info", "local_model": label})
+    print(f"[NoahCore] Служба ядра на шине ws://127.0.0.1:{port} (мозг: {label})")
+
+    try:
+        # core.info повторяется раз в 30 секунд: панель или консоль могут
+        # подключиться к шине позже службы, и объявка «ядро на связи: мозг …»
+        # должна до них всё-таки дойти.
+        last_announce = time.time()
+        while True:
+            message = None
+            try:
+                message = inbox.get(timeout=1.0)
+            except queue.Empty:
+                pass
+            if message is not None:
+                try:
+                    _process_bus_message(core, bus, message)
+                except Exception:
+                    journal_log("ядро", "serve_message_error",
+                                detail="ошибка обработки сообщения службы ядра",
+                                level="e")
+            if time.time() - last_announce >= 30.0:
+                last_announce = time.time()
+                bus.send({"type": "core.info",
+                          "local_model": _chat_model_label(core)})
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            core.stop()
+        except Exception:
+            pass
+        try:
+            bus.stop()
+        except Exception:
+            pass
+    return 0
+
+
+def _selftest() -> None:
+    """Прежний одноразовый тест ядра: python -m noah.core --selftest."""
     core = NoahCore()
-    
+
     print(f"Активный профиль: {core._profile}")
     print(f"Путь к памяти: {core._memory.db_path}")
     if core._mind is not None:
         print(f"Разум Ной: {core._mind.status_summary()}")
-    
+
     # Тест обработки сообщения
     test_msg = {
         "type": "chat",
@@ -444,6 +640,31 @@ def main():
     }
     core.handle_message(test_msg)
     print(f"Контекст памяти: {len(core._memory.context())} сообщений")
+
+
+def main() -> None:
+    """v0.29.6: `python -m noah.core` — СЛУЖБА ЯДРА на шине, а не тест.
+
+    Прежнее одноразовое поведение (тест обработки одного сообщения)
+    доступно флагом --selftest — им пользуются проверки и диагностика.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Служба ядра Ной")
+    parser.add_argument("--port", type=int, default=None,
+                        help="порт шины (по умолчанию — из config.json)")
+    parser.add_argument("--selftest", action="store_true",
+                        help="одноразовый тест обработки, без шины")
+    args = parser.parse_args()
+
+    if args.selftest:
+        _selftest()
+        return
+
+    port = args.port
+    if port is None:
+        port = int(load_config().get("hub_port", 8765))
+    raise SystemExit(serve_forever(port))
 
 
 if __name__ == "__main__":
