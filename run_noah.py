@@ -17,25 +17,109 @@ pip-элиминация (директива хозяина) — ни один �
 
 v0.9.17 «Чёрный ящик»: весь запуск пишется в журнал noah/journal.py
 (data/journal.log + эхо в терминал); ЛЮБОЕ необработанное исключение →
-журнал + отчёт data/crash_ГГГГММДД_ЧЧММСС.log; фатальный сбой запуска →
-окно на экране: что сломалось и ГДЕ отчёт — хозяин присылает файл, и
-причина становится видна.
+журнал + отчёт data/crash/crash_ГГГГММДД_ЧЧММСС.log; фатальный сбой
+запуска → окно на экране: что сломалось и ГДЕ отчёт — хозяин присылает
+файл, и причина становится видна.
+
+v0.29.4 «Последняя линия» (урок 25.11): если сломан сам ПАКЕТ noah
+(недокачанное обновление — например, journal.py с неэкранированными
+путями Windows), лаунчер раньше умирал голым трейсбеком, и хозяин
+видел только «ошибка при запуска… интерфейс не запускается». Теперь
+импорт пакета обёрнут: при любой ошибке импорта пишется САМОСТОЯТЕЛЬНЫЙ
+отчёт data/crash/ (обычным Питоном, без пакета noah), показывается окно
+с путём к отчёту и печатается понятная подсказка «обновите копию».
+Сломанный запуск больше не бывает молчаливым.
 """
 import argparse
 import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path as _Path
+from traceback import format_exc as _format_exc
 
 # v0.23.0: при запуске «runtime\python.exe run_noah.py» из другого каталога
 # (ярлык установщика) папка сценария обязана быть в sys.path ДО импорта noah
 sys.path.insert(0, str(_Path(__file__).resolve().parent))
 
-from noah import BASE_DIR
-from noah import __version__ as _NOAH_VERSION
-from noah import config as cfgmod
-from noah import journal
+
+def _bootstrap_report(exc: BaseException) -> None:
+    """v0.29.4: отчёт о сбое ЗАПУСКА, когда сам пакет noah не импортируется.
+
+    Работает обычным Питоном, БЕЗ пакета noah (тот как раз сломан):
+    пишет data/crash/crash_*.log рядом с этим файлом, печатает трейсбек
+    и на Windows показывает окно с путём к отчёту — как fatal_and_report,
+    только раньше и независимее.
+    """
+    try:
+        root = _Path(__file__).resolve().parent
+        d = root / "data" / "crash"
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        p = d / f"crash_{stamp}.log"
+        py = (f"{sys.version_info.major}.{sys.version_info.minor}."
+              f"{sys.version_info.micro}")
+        blocks = [
+            "ОТЧЁТ О СБОЕ ЗАПУСКА НОЙ (пакет noah не импортировался)",
+            "=" * 62,
+            f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Python: {py}    Режим: исходники (bat)",
+            f"Папка запуска: {root}",
+            "",
+            "ЧТО ЭТО ЗНАЧИТ:",
+            "пакет noah/ рядом с лаунчером сломан или обновлён не полностью",
+            "(часть файлов от старой версии, часть от новой). Так бывает,",
+            "если обновление скопировалось поверх с пропусками или git pull",
+            "прервался на середине.",
+            "",
+            "ЧТО ДЕЛАТЬ:",
+            "  1) Обновить копию целиком: git pull, или скачать свежий ZIP",
+            "     (Code - Download ZIP) и распаковать ПОВЕРХ с заменой файлов.",
+            "  2) Запустить Noah_GUI.bat снова.",
+            "  3) Если не поможет — прислать этот файл в чат Ной.",
+            "",
+            "── ТЕХНИЧЕСКИЕ ДЕТАЛИ ──",
+            _format_exc().rstrip(),
+        ]
+        p.write_text("\n".join(blocks) + "\n", encoding="utf-8")
+    except Exception:
+        p = None  # даже диск не пишет — остаётся только печать
+    try:
+        print("=" * 62)
+        print("НОЙ НЕ СТАРТУЕТ: пакет noah импортировался с ошибкой.")
+        print(f"Причина: {type(exc).__name__}: {exc}")
+        if p is not None:
+            print(f"Отчёт о сбое: {p}")
+            print("Пришлите этот файл в чат — по нему видна точная причина.")
+        print("Чаще всего лечится обновлением копии (git pull / свежий ZIP")
+        print("с заменой файлов) и повторным запуском Noah_GUI.bat.")
+        print("=" * 62)
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            import ctypes  # noqa: PLC0415
+            text = ("Ной не стартует: пакет noah повреждён или обновлён "
+                    "не полностью.\n\n"
+                    f"Причина: {type(exc).__name__}: {exc}\n\n"
+                    + (f"Отчёт о сбое:\n{p}\n\n" if p is not None else "")
+                    + "Лечение: обновить копию (git pull или свежий ZIP "
+                    "с заменой файлов) и запустить Noah_GUI.bat снова.")
+            ctypes.windll.user32.MessageBoxW(0, text,
+                                             "Ной — сбой запуска", 0x10)
+    except Exception:
+        pass
+
+
+try:
+    from noah import BASE_DIR
+    from noah import __version__ as _NOAH_VERSION
+    from noah import config as cfgmod
+    from noah import journal
+except Exception as _boot_exc:  # noqa: BLE001 — последняя линия запуска
+    _bootstrap_report(_boot_exc)
+    raise SystemExit(3)
 
 
 def _is_packaged() -> bool:
@@ -154,6 +238,8 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
                             f"панель недоступна ({e}) — консольный режим")
                 print(f"Графическая библиотека недоступна ({e}), "
                       "перехожу в консольный режим.")
+                print("Хотите вернуть панель — запустите Noah_FixPython.bat "
+                      "(поставит Питон с tkinter), затем Noah_GUI.bat.")
                 from noah.console import run_console
                 run_console(port)
             else:
@@ -217,6 +303,7 @@ def main() -> None:
                 code = run_app(port, start_hidden=args.hidden) or 0
             except ImportError as e:
                 print(f"Графическая библиотека недоступна ({e}), перехожу в консольный режим.")
+                print("Хотите вернуть панель — запустите Noah_FixPython.bat (поставит Питон с tkinter), затем Noah_GUI.bat.")
                 from noah.console import run_console
                 run_console(port)
     finally:

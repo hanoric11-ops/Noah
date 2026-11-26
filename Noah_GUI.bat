@@ -8,6 +8,8 @@ rem old paths (they made data and reports land in the old copy).
 rem The GUI panel needs tkinter, which the embedded runtime/ Python lacks,
 rem so candidates are probed with "import tkinter" first; if none has it,
 rem we still start - Noah itself falls back to console mode.
+rem v0.29.4: when run_noah.py exits with an error, the window points to
+rem data\crash\ - the newest crash_*.log explains the reason.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
@@ -28,7 +30,15 @@ exit /b 1
 :run
 echo Python: %PYEXE%
 "%PYEXE%" run_noah.py
-if errorlevel 1 pause
+if errorlevel 1 goto failed
+goto :eof
+
+:failed
+echo.
+echo Noah exited with an error. Look into the data\crash\ folder next to
+echo this bat - the newest crash_*.log file explains the reason.
+echo Send that file to Noah in the chat.
+pause
 goto :eof
 
 :nopackage
