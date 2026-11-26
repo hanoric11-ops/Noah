@@ -519,12 +519,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             answer = result.get("content", "")
         else:
             answer = "" if result is None else str(result)
-        bus.send({"type": "chat.assistant", "text": str(answer)})
+        bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main"})
         return
 
     if msg_type == "chat.new_session":
         try:
-            core._memory.add("system", "— начат новый диалог —")
+            core._memory.new_session()
         except Exception:
             pass
         bus.send({"type": "chat.status", "state": "idle",
