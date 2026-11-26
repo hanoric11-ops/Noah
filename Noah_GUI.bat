@@ -10,10 +10,24 @@ rem so candidates are probed with "import tkinter" first; if none has it,
 rem we still start - Noah itself falls back to console mode.
 rem v0.29.4: when run_noah.py exits with an error, the window points to
 rem data\crash\ - the newest crash_*.log explains the reason.
+rem v0.29.5: every step is appended to data\boot_log.txt (folder, version,
+rem chosen python, exit code) - a trace for failures that happen BEFORE
+rem Python prints anything. The window also shows the version number, so
+rem it is visible which copy is actually running.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
+if not exist "data" mkdir "data" >nul 2>&1
+set "BOOTLOG=%~dp0data\boot_log.txt"
+for %%A in ("%BOOTLOG%") do if exist "%%~A" if %%~zA GTR 200000 del "%%~A" >nul 2>&1
+echo.>>"%BOOTLOG%"
+echo [%date% %time%] === Noah_GUI.bat start ===>>"%BOOTLOG%"
+echo [%date% %time%] folder: %~dp0>>"%BOOTLOG%"
+set "NOAH_VER=unknown"
+if exist "VERSION.txt" set /p NOAH_VER=<"VERSION.txt"
 echo Noah folder: %~dp0
+echo Noah version: %NOAH_VER%
+echo [%date% %time%] version: %NOAH_VER%>>"%BOOTLOG%"
 if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_tk
@@ -21,6 +35,7 @@ if defined PYEXE goto run
 rem No Python with tkinter found - take any working one.
 call :pick_basic
 if defined PYEXE goto run
+echo [%date% %time%] result: working Python not found>>"%BOOTLOG%"
 echo.
 echo Working Python not found. Double-click Noah_FixPython.bat first,
 echo then send the text of this window to Noah in the chat.
@@ -29,8 +44,11 @@ exit /b 1
 
 :run
 echo Python: %PYEXE%
+echo [%date% %time%] python: %PYEXE%>>"%BOOTLOG%"
 "%PYEXE%" run_noah.py
-if errorlevel 1 goto failed
+set "RC=%ERRORLEVEL%"
+echo [%date% %time%] run_noah.py exit code: %RC%>>"%BOOTLOG%"
+if not "%RC%"=="0" goto failed
 goto :eof
 
 :failed
@@ -42,6 +60,7 @@ pause
 goto :eof
 
 :nopackage
+echo [%date% %time%] result: noah package missing>>"%BOOTLOG%"
 echo ERROR: noah\ package not found next to this bat.
 echo This project copy is incomplete or outdated, so Noah cannot start here.
 echo Fix 1: open this folder, right-click in empty space - "Git Bash Here" - run: git pull
