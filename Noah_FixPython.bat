@@ -3,6 +3,9 @@ rem Noah - Python runtime repair (runtime/). "silent" mode = no pauses,
 rem used when called from other bats. ASCII-only text: the old bat had
 rem Russian text saved as UTF-8, cmd.exe read it in OEM codepage and lines
 rem fell apart into garbage commands. ASCII works in every codepage.
+rem v0.29.6: also checks the libraries the Noah core needs (websockets for
+rem the message bus, requests for the brain client). Pip is used ONLY in
+rem this repair script - the Noah program itself never calls pip.
 if /i "%~1"=="silent" goto main
 title Noah - fix Python runtime
 cd /d "%~dp0"
@@ -13,12 +16,14 @@ cd /d "%~dp0"
 if not exist "runtime\python.exe" (
     echo No runtime\python.exe in the project - Noah will use system Python.
     echo Nothing to repair.
+    call :fixlibs
     goto finish
 )
 call :probe
 if "%PROBE%"=="1" (
     call :ensure_pth
     echo Python runtime/ is OK - nothing to repair.
+    call :fixlibs
     goto finish
 )
 echo Python runtime/ is broken: standard library does not load - no python312.zip.
@@ -45,6 +50,7 @@ echo Writing runtime\python312._pth - old file saved as .bak.
 call :probe
 if "%PROBE%"=="1" (
     echo DONE: Python runtime repaired. Run Noah_Selftest.bat to check the Mind.
+    call :fixlibs
     goto finish
 )
 echo Repair did not help - send this text and runtime\python312._pth content to Noah.
@@ -62,6 +68,43 @@ if not exist "runtime\python312._pth" goto pth_done
 findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
 >> "runtime\python312._pth" echo ..
 :pth_done
+exit /b 0
+
+:fixlibs
+rem Check the libraries Noah needs to answer questions: websockets (message
+rem bus) and requests (brain client). If they are missing, the panel opens
+rem but Noah stays silent. Installing needs internet, one time.
+set "FIXPY="
+if exist "runtime\python.exe" (
+    "runtime\python.exe" -m pip --version >nul 2>&1 && set "FIXPY=runtime\python.exe"
+)
+if not defined FIXPY (
+    python -m pip --version >nul 2>&1 && set "FIXPY=python"
+)
+if not defined FIXPY (
+    py -m pip --version >nul 2>&1 && set "FIXPY=py"
+)
+if not defined FIXPY (
+    echo Libraries: pip not found - cannot check websockets/requests automatically.
+    echo If Noah opens but does not answer questions, run in a terminal:
+    echo   pip install websockets requests
+    exit /b 0
+)
+"%FIXPY%" -c "import websockets, requests" >nul 2>&1
+if errorlevel 1 goto install_libs
+echo Libraries check: websockets and requests are OK.
+exit /b 0
+
+:install_libs
+echo Library websockets or requests is missing - installing, internet needed once...
+"%FIXPY%" -m pip install --disable-pip-version-check websockets requests
+"%FIXPY%" -c "import websockets, requests" >nul 2>&1
+if errorlevel 1 (
+    echo INSTALL FAILED - check the internet. Noah needs websockets and requests
+    echo to answer questions. Send the text of this window to Noah in the chat.
+) else (
+    echo Libraries installed OK - run Noah_GUI.bat again.
+)
 exit /b 0
 
 :nodownload
