@@ -37,7 +37,7 @@ v0.29.6 «Ядро отвечает на шине»: в режиме исход�
 data/boot/hub.log и data/boot/core.log, после старта проверяется,
 жив ли ребёнок и слушает ли шина свой порт; если ребёнок упал — пишется
 отчёт data/crash/crash_*.log с хвостом его лога, строка-след в
-data/boot_log.txt и понятная печать в окно запуска.
+data/boot_log.txt, печатается подсказка и показывается окно.
 """
 import argparse
 import os
@@ -187,8 +187,9 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     """v0.29.6: ребёнок лаунчера умер при старте — отчёт вместо тишины.
 
     Пишет data/crash/crash_*.log с хвостом лога ребёнка (data/boot/<log>),
-    строку-след в data/boot_log.txt (файл загрузочного следа Noah_GUI.bat)
-    и печатает суть в окно запуска: сбой части Ной больше не молчит.
+    строку-след в data/boot_log.txt (файл загрузочного следа Noah_GUI.bat),
+    печатает суть в окно запуска и на Windows показывает окно с путём к
+    отчёту — сбой части Ной больше не молчит.
     """
     tail = ""
     try:
@@ -211,10 +212,14 @@ def _child_failed_report(kind: str, log_name: str) -> None:
             f"Папка проекта: {BASE_DIR}",
             f"Лог ребёнка: data\\boot\\{log_name}",
             "",
+            "ЧТО ДЕЛАТЬ:",
+            "  1) Запустить Noah_FixPython.bat — он проверит и поставит",
+            "     недостающие библиотеки (websockets, requests).",
+            "  2) Запустить Noah_GUI.bat снова.",
+            "  3) Если не поможет — прислать этот файл в чат Ной.",
+            "",
             "── ХВОСТ ЛОГА РЕБЁНКА ──",
             tail.rstrip() or "(лог пуст — ребёнок умер до первой печати)",
-            "",
-            "ЧТО ДЕЛАТЬ: пришлите этот файл в чат Ной.",
         ]
         report_path.write_text("\n".join(blocks) + "\n", encoding="utf-8")
     except Exception:
@@ -232,6 +237,25 @@ def _child_failed_report(kind: str, log_name: str) -> None:
             f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
                     f"run_noah.py: не запустился {kind}; отчёт: "
                     f"{report_path.name if report_path is not None else 'data/crash'}\n")
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            import ctypes  # noqa: PLC0415
+            text = ("Ной открылся, но часть службы не смогла запуститься.\n\n"
+                    f"Что не запустилось: {kind}\n\n"
+                    "Вероятные причины: нет библиотеки websockets (шина "
+                    "сообщений), requests (мозг), или копия обновилась "
+                    "не полностью.\n\n"
+                    "Что делать:\n"
+                    "  1) Запустить Noah_FixPython.bat — он проверит и "
+                    "поставит недостающие библиотеки;\n"
+                    "  2) запустить Noah_GUI.bat снова.\n\n"
+                    + (f"Отчёт о сбое:\n{report_path}\n\n" if report_path is not None else "")
+                    + "Отчёт можно прислать в чат Ной.")
+            ctypes.windll.user32.MessageBoxW(0, text,
+                                             "Ной — служба не запустилась",
+                                             0x30)
     except Exception:
         pass
 
