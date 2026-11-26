@@ -29,6 +29,15 @@ v0.29.4 «Последняя линия» (урок 25.11): если слома�
 отчёт data/crash/ (обычным Питоном, без пакета noah), показывается окно
 с путём к отчёту и печатается понятная подсказка «обновите копию».
 Сломанный запуск больше не бывает молчаливым.
+
+v0.29.6 «Ядро отвечает на шине»: в режиме исходников ядро больше не
+одноразовый тестовый скрипт — `python -m noah.core` теперь живая служба,
+которая слушает шину и отвечает на вопросы (см. noah/core.py). Плюс дети
+лаунчера перестали умирать молча: вывод шины и ядра пишется в
+data/boot/hub.log и data/boot/core.log, после старта проверяется,
+жив ли ребёнок и слушает ли шина свой порт; если ребёнок упал — пишется
+отчёт data/crash/crash_*.log с хвостом его лога, строка-след в
+data/boot_log.txt и понятная печать в окно запуска.
 """
 import argparse
 import os
@@ -130,7 +139,7 @@ def _is_packaged() -> bool:
     return (BASE_DIR / "runtime" / "python.exe").is_file()
 
 
-def _spawn(args: list[str]) -> subprocess.Popen:
+def _spawn(args: list[str], log_name: str | None = None) -> subprocess.Popen:
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -145,7 +154,86 @@ def _spawn(args: list[str]) -> subprocess.Popen:
         env["PYTHONPATH"] = str(BASE_DIR)
     kwargs["cwd"] = str(BASE_DIR)
     kwargs["env"] = env
-    return subprocess.Popen([sys.executable] + args, **kwargs)
+    # v0.29.6: вывод детей — в файл data/boot/<имя>.log. Раньше всё, что
+    # ребёнок печатал (включая трейсбек последнего вздоха), пропадало в
+    # несуществующую консоль CREATE_NO_WINDOW, и смерть шины/ядра была
+    # немой: панель открывалась, а ответы не приходили — без единого следа.
+    # Теперь трейсбек ребёнка остаётся на диске и попадает в отчёт о сбое.
+    f = None
+    if log_name:
+        try:
+            boot_dir = BASE_DIR / "data" / "boot"
+            boot_dir.mkdir(parents=True, exist_ok=True)
+            f = open(boot_dir / log_name, "a", encoding="utf-8",
+                     errors="replace")
+            f.write(f"\n===== {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} "
+                    f"запуск {' '.join(args)} =====\n")
+            f.flush()
+            kwargs["stdout"] = f
+            kwargs["stderr"] = f
+        except Exception:
+            f = None
+    try:
+        return subprocess.Popen([sys.executable] + args, **kwargs)
+    finally:
+        if f is not None:
+            try:
+                f.close()  # ребёнок уже получил свой дескриптор
+            except Exception:
+                pass
+
+
+def _child_failed_report(kind: str, log_name: str) -> None:
+    """v0.29.6: ребёнок лаунчера умер при старте — отчёт вместо тишины.
+
+    Пишет data/crash/crash_*.log с хвостом лога ребёнка (data/boot/<log>),
+    строку-след в data/boot_log.txt (файл загрузочного следа Noah_GUI.bat)
+    и печатает суть в окно запуска: сбой части Ной больше не молчит.
+    """
+    tail = ""
+    try:
+        p = BASE_DIR / "data" / "boot" / log_name
+        if p.exists():
+            tail = p.read_text(encoding="utf-8", errors="replace")[-1500:]
+    except Exception:
+        tail = ""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    report_path = None
+    try:
+        d = BASE_DIR / "data" / "crash"
+        d.mkdir(parents=True, exist_ok=True)
+        report_path = d / f"crash_{stamp}.log"
+        blocks = [
+            "ОТЧЁТ: ЧАСТЬ НОЙ НЕ СМОГЛА ЗАПУСТИТЬСЯ",
+            "=" * 62,
+            f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Что не запустилось: {kind}",
+            f"Папка проекта: {BASE_DIR}",
+            f"Лог ребёнка: data\\boot\\{log_name}",
+            "",
+            "── ХВОСТ ЛОГА РЕБЁНКА ──",
+            tail.rstrip() or "(лог пуст — ребёнок умер до первой печати)",
+            "",
+            "ЧТО ДЕЛАТЬ: пришлите этот файл в чат Ной.",
+        ]
+        report_path.write_text("\n".join(blocks) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        print(f"НОЙ: не запустился {kind}. Отчёт: "
+              f"{report_path if report_path is not None else 'data\\crash\\'}")
+        if tail.strip():
+            print("НОЙ: хвост лога ребёнка:\n" + tail.rstrip()[-800:])
+    except Exception:
+        pass
+    try:
+        bl = BASE_DIR / "data" / "boot_log.txt"
+        with open(bl, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
+                    f"run_noah.py: не запустился {kind}; отчёт: "
+                    f"{report_path.name if report_path is not None else 'data/crash'}\n")
+    except Exception:
+        pass
 
 
 def _port_busy(port: int) -> bool:
@@ -208,7 +296,13 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
     from noah.hub import start_in_thread
     stop_hub = start_in_thread(port)
     time.sleep(0.5)
-    journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+    # v0.29.6: честная проверка вместо optimistic-лога «шина запущена»
+    if _port_busy(port):
+        journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+    else:
+        journal.error("запуск",
+                      "шина (в потоке) не поднялась — возможно, нет библиотеки "
+                      "websockets; ответы будут невозможны")
 
     code = 0
     core = None
@@ -282,14 +376,38 @@ def main() -> None:
 
     journal.log("запуск", "стартую шину сообщений (отдельным процессом)…")
     _kill_bus_holders(port)          # v0.20.0: зомби-экземпляр — причина
-    hub = _spawn(["-m", "noah.hub", "--port", str(port)])   # «зависает при повторном запуске»
-    time.sleep(0.8)
-    journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+    hub = _spawn(["-m", "noah.hub", "--port", str(port)],   # «зависает при повторном запуске»
+                 log_name="hub.log")
+    # v0.29.6: честная проверка — шина ОБЯЗАНА начать слушать порт. Раньше
+    # «шина запущена» писалось без единой проверки: если процесс шины умирал
+    # (например, нет библиотеки websockets), панель открывалась и молчала
+    # на любой вопрос — без единого следа в журналах.
+    bus_ok = False
+    for _ in range(16):                            # до ~4 секунд
+        time.sleep(0.25)
+        if hub.poll() is not None:
+            break
+        if _port_busy(port):
+            bus_ok = True
+            break
+    if bus_ok:
+        journal.log("запуск", "шина запущена", f"ws://127.0.0.1:{port}")
+    else:
+        journal.error("запуск",
+                      "шина сообщений НЕ поднялась — панель не сможет получать "
+                      "ответы; см. data\\boot\\hub.log")
+        _child_failed_report("шина сообщений (noah.hub)", "hub.log")
 
-    journal.log("запуск", "стартую ядро (отдельным процессом)…")
-    core = _spawn(["-m", "noah.core"])
-    time.sleep(0.5)
-    journal.log("запуск", "ядро запущено")
+    journal.log("запуск", "стартую ядро (службу ответов на шине)…")
+    core = _spawn(["-m", "noah.core"], log_name="core.log")
+    time.sleep(1.2)
+    if core.poll() is not None:
+        journal.error("запуск",
+                      "ядро упало сразу после старта — ответы невозможны; "
+                      "см. data\\boot\\core.log")
+        _child_failed_report("ядро (noah.core)", "core.log")
+    else:
+        journal.log("запуск", "ядро запущено")
 
     code = 0
     try:
