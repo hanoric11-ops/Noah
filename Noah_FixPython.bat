@@ -71,32 +71,47 @@ findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
 exit /b 0
 
 :fixlibs
-rem Check the libraries Noah needs to answer questions: websockets (message
-rem bus) and requests (brain client). If they are missing, the panel opens
-rem but Noah stays silent. Installing needs internet, one time.
+rem v0.29.6: Noah answers only when websockets (message bus) and requests
+rem (brain client) are importable by the SAME Python the launcher uses.
+rem Without them the GUI opens but Noah stays silent on every question.
+rem Pip is allowed ONLY inside this repair bat, run by the owner's click.
 set "FIXPY="
 if exist "runtime\python.exe" (
-    "runtime\python.exe" -m pip --version >nul 2>&1 && set "FIXPY=runtime\python.exe"
+    "runtime\python.exe" -c "import encodings" >nul 2>&1 && set "FIXPY=runtime\python.exe"
 )
 if not defined FIXPY (
-    python -m pip --version >nul 2>&1 && set "FIXPY=python"
+    python -c "import encodings" >nul 2>&1 && set "FIXPY=python"
 )
 if not defined FIXPY (
-    py -m pip --version >nul 2>&1 && set "FIXPY=py"
+    py -c "import encodings" >nul 2>&1 && set "FIXPY=py"
 )
 if not defined FIXPY (
-    echo Libraries: pip not found - cannot check websockets/requests automatically.
-    echo If Noah opens but does not answer questions, run in a terminal:
-    echo   pip install websockets requests
+    echo Libraries: no working Python found - nothing to install into.
     exit /b 0
 )
-"%FIXPY%" -c "import websockets, requests" >nul 2>&1
-if errorlevel 1 goto install_libs
-echo Libraries check: websockets and requests are OK.
+"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
+echo Pip is missing in %FIXPY% - trying ensurepip...
+"%FIXPY%" -m ensurepip --upgrade >nul 2>&1
+"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
+echo ensurepip did not help - trying get-pip.py from the internet...
+set "GETPIP=%TEMP%\get-pip_noah.py"
+where curl >nul 2>&1 && curl -L --retry 2 -s -o "%GETPIP%" https://bootstrap.pypa.io/get-pip.py
+if not exist "%GETPIP%" powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile '%GETPIP%' -UseBasicParsing } catch { exit 1 }" >nul 2>&1
+if exist "%GETPIP%" "%FIXPY%" "%GETPIP%" --no-warn-script-location >nul 2>&1
+"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
+echo Pip could not be installed automatically. Install the libraries manually:
+echo   "%FIXPY%" -m pip install websockets requests
+echo Then run Noah_GUI.bat again. Send this window text to Noah if it fails.
 exit /b 0
 
-:install_libs
-echo Library websockets or requests is missing - installing, internet needed once...
+:fixlibs_check
+"%FIXPY%" -c "import websockets, requests" >nul 2>&1
+if errorlevel 1 goto fixlibs_install
+echo Libraries check: websockets and requests are OK (%FIXPY%).
+exit /b 0
+
+:fixlibs_install
+echo Installing websockets and requests (internet needed once)...
 "%FIXPY%" -m pip install --disable-pip-version-check websockets requests
 "%FIXPY%" -c "import websockets, requests" >nul 2>&1
 if errorlevel 1 (
