@@ -26,6 +26,8 @@ from noah.config import load as load_config
 from noah.journal import log as journal_log
 from noah.memory import Memory
 from noah.cliplog import ClipStore
+from noah.personal import PersonalStore
+from noah.reminders import ReminderStore
 from noah.fileindex import FileIndex
 from noah.web import weather_response
 from noah.paths import app_data_dir
@@ -123,13 +125,34 @@ class NoahCore:
             str(_mem_path),
             profile=self._profile
         )
+        # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
+        # папка данных ОДНА — из noah/paths.py::app_data_dir.
+        _data_dir = app_data_dir()
+        # v0.30.1 «Интерфейс работает»: PersonalStore (предпочтения/контакты/
+        # навыки/проекты) и ReminderStore (напоминания) — как память диалогов,
+        # принадлежат профилю. Раньше ядро их совсем не открывало — панель
+        # просила personal.list / reminders.list, а ответа не было.
+        # Пути к БД ОПРЕДЕЛЯЮТСЯ ДО открытия магазинов.
+        self._personal_path = _data_dir / "personal.db"
+        self._reminders_path = _data_dir / "reminders.db"
+        try:
+            self._personal = PersonalStore(str(self._personal_path),
+                                           profile=self._profile)
+        except Exception as exc:
+            journal_log("ядро", "personal_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            self._personal = None
+        try:
+            self._reminders = ReminderStore(str(self._reminders_path),
+                                            profile=self._profile)
+        except Exception as exc:
+            journal_log("ядро", "reminders_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            self._reminders = None
         self._handlers: dict[str, Callable] = {}
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir (data/ рядом
-        # с программой, иначе общая C:/ProgramData/Noah). Раньше тут была
-        # несуществующая секцию config["paths"] с откатом на data/ рядом
-        # с кодом — данные могли расползаться по двум папкам.
-        _data_dir = app_data_dir()
+        # с программой, иначе общая C:/ProgramData/Noah).
         self._journal_path = _data_dir / "journal.log"
         self._cliplog_path = _data_dir / "cliplog.db"
         self._journal_file = self._journal_path
@@ -208,6 +231,13 @@ class NoahCore:
         """Остановить ядро Noah."""
         import os
         journal_file = app_data_dir() / "journal.log"
+        for _store in (getattr(self, "_personal", None),
+                       getattr(self, "_reminders", None)):
+            if _store is not None:
+                try:
+                    _store.close()
+                except Exception:
+                    pass
         if self._mind is not None:
             try:
                 self._mind.close()
@@ -229,10 +259,12 @@ class NoahCore:
         """
         profiles = self._config.get("profiles", {})
         active_name = str(profiles.get("active", "default"))
-        if active_name in profiles.get("data", {}):
-            user_data = profiles["data"][active_name]
-            name = str(user_data.get("user_name", "") or "").strip()
-            return f"{name}_{active_name}" if name else active_name
+        # v0.30.1: профиль — это ИМЯ профиля из config (active), а не
+        # «имя_актив». Раньше возвращалось f"{name}_{active_name}" — и
+        # память диалогов клалась в «Илья_default», а панель смотрела в
+        # profiles.data["default"] и в memory.sessions под своим ключом —
+        # профили не сходились, знакомство не запоминалось. Теперь имя
+        # хозяина живёт В config (user_name), а ключ памяти — active.
         return active_name
     
     def _get_context_messages(self, raw_msgs) -> list[dict]:
@@ -624,6 +656,460 @@ class NoahCore:
             self._memory.add("assistant", result["content"], brain="main")
             return result
     
+    # ========================================== v0.30.1 «Интерфейс работает»
+    # Вспомогательные методы для запросов панели (история, профиль, память,
+    # напоминания, действия, файлы). Раньше эти запросы не обрабатывались
+    # вовсе — интерфейс получал пустоту.
+
+    def _profiles_known(self) -> list[str]:
+        try:
+            return [str(k) for k in (self._config.get("profiles", {})
+                                     .get("known") or ["default"])]
+        except Exception:
+            return ["default"]
+
+    def _profile_user_name(self) -> str:
+        try:
+            data = (self._config.get("profiles", {}).get("data", {}) or {})
+            return str(data.get(self._profile, {}).get("user_name", "") or "")
+        except Exception:
+            return ""
+
+    def _actions_registry(self) -> list:
+        try:
+            from noah.actions import REGISTRY
+            return list(REGISTRY.values())
+        except Exception:
+            return []
+
+    def _save_wizard(self, message: dict) -> bool:
+        """Анкета-знакомство: имя/город → профиль, предпочтения → память.
+
+        v0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство
+        не запоминалось, профиль не ставился. Теперь: имя/город записываются
+        в config profiles.data[active], wizard_done ставится, предпочтения
+        идут в PersonalStore (prefs), и возвращается ok.
+        """
+        try:
+            name = str(message.get("name", "") or "").strip()
+            city = str(message.get("city", "") or "").strip()
+            prefs = message.get("prefs") or {}
+            prof = self._config.setdefault("profiles", {})
+            data = prof.setdefault("data", {}).setdefault(self._profile, {})
+            data["user_name"] = name
+            data["user_city"] = city
+            data["wizard_done"] = True
+            # глобальные user_name/user_city (для мозга и погоды)
+            self._config["user_name"] = name
+            self._config["user_city"] = city
+            from noah.config import save as _save
+            _save(self._config)
+            # предпочтения → PersonalStore
+            n = 0
+            if prefs and self._personal is not None:
+                for cat, vals in prefs.items():
+                    for v in vals:
+                        try:
+                            self._personal.prefs_add(str(cat), str(v),
+                                                     profile=self._profile)
+                            n += 1
+                        except Exception:
+                            pass
+            message["_prefs_saved"] = n
+            journal_log("ядро", "wizard_saved",
+                        detail=f"профиль {self._profile!r} имя={name!r} "
+                               f"город={city!r} предпочтений={n}")
+            return True
+        except Exception as exc:
+            journal_log("ядро", "wizard_save_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            return False
+
+    def _personal_list(self, kind: str) -> list[dict]:
+        if self._personal is None:
+            return []
+        try:
+            if kind == "prefs":
+                return self._personal.prefs_list(profile=self._profile)
+            if kind == "contacts":
+                return self._personal.contacts_list(profile=self._profile)
+            if kind == "skills":
+                return self._personal.skills_list(profile=self._profile)
+            if kind == "projects":
+                return self._personal.projects_list(profile=self._profile)
+        except Exception as exc:
+            journal_log("ядро", "personal_list_error",
+                        detail=f"{kind}: {type(exc).__name__}: {exc}",
+                        level="e")
+        return []
+
+    def _personal_mutate(self, action: str, message: dict) -> dict:
+        """Изменение личных данных (предпочтения/контакты/навыки/проекты)."""
+        if self._personal is None:
+            return {"ok": False, "kind": action,
+                    "message": "личная база не доступна"}
+        try:
+            if action == "prefs.add":
+                self._personal.prefs_add(str(message.get("category", "")),
+                                         str(message.get("value", "")),
+                                         profile=self._profile)
+                return {"ok": True, "kind": "prefs",
+                        "message": "Предпочтение добавлено."}
+            if action == "prefs.delete":
+                ok = self._personal.prefs_delete(int(message.get("id", 0)),
+                                                 profile=self._profile)
+                return {"ok": bool(ok), "kind": "prefs",
+                        "message": "Предпочтение удалено." if ok
+                                   else "Не удалось удалить."}
+            if action == "contacts.add":
+                self._personal.contacts_add(str(message.get("name", "")),
+                                            str(message.get("phone", "")),
+                                            str(message.get("email", "")),
+                                            str(message.get("note", "")),
+                                            profile=self._profile)
+                return {"ok": True, "kind": "contacts",
+                        "message": "Контакт добавлен."}
+            if action == "contacts.delete":
+                ok = self._personal.contacts_delete(int(message.get("id", 0)),
+                                                    profile=self._profile)
+                return {"ok": bool(ok), "kind": "contacts",
+                        "message": "Контакт удалён." if ok
+                                   else "Не удалось удалить."}
+            if action == "contacts.import":
+                n = self._personal.contacts_import_vcf(
+                    str(message.get("path", "")), profile=self._profile)
+                return {"ok": n > 0, "kind": "contacts",
+                        "message": f"Импортировано контактов: {n}."}
+            if action == "skills.add":
+                self._personal.skills_add(str(message.get("name", "")),
+                                          self._parse_steps(message.get("steps")),
+                                          str(message.get("author", "вы")),
+                                          profile=self._profile)
+                return {"ok": True, "kind": "skills",
+                        "message": "Навык сохранён."}
+            if action == "skills.delete":
+                ok = self._personal.skills_delete(int(message.get("id", 0)),
+                                                  profile=self._profile)
+                return {"ok": bool(ok), "kind": "skills",
+                        "message": "Навык удалён." if ok
+                                   else "Не удалось удалить."}
+            if action == "skills.run":
+                sk = self._personal.skills_find(str(message.get("id", "")),
+                                                profile=self._profile)
+                if not sk:
+                    return {"ok": False, "kind": "skills",
+                            "message": "Навык не найден."}
+                return {"ok": True, "kind": "skills", "skill": sk,
+                        "message": f"Навык «{sk.get('name')}» запущен."}
+            if action == "projects.add":
+                self._personal.projects_add(str(message.get("name", "")),
+                                            str(message.get("path", "")),
+                                            str(message.get("note", "")),
+                                            profile=self._profile)
+                return {"ok": True, "kind": "projects",
+                        "message": "Проект добавлен."}
+            if action == "projects.delete":
+                ok = self._personal.projects_delete(int(message.get("id", 0)),
+                                                    profile=self._profile)
+                return {"ok": bool(ok), "kind": "projects",
+                        "message": "Проект удалён." if ok
+                                   else "Не удалось удалить."}
+            if action == "projects.open":
+                p = self._personal.projects_find(str(message.get("id", "")),
+                                                 profile=self._profile)
+                if p:
+                    self._open_path(str(p.get("path", "")))
+                    return {"ok": True, "kind": "projects",
+                            "message": f"Открыт проект «{p.get('name')}»."}
+                return {"ok": False, "kind": "projects",
+                        "message": "Проект не найден."}
+        except Exception as exc:
+            journal_log("ядро", "personal_mutate_error",
+                        detail=f"{action}: {type(exc).__name__}: {exc}",
+                        level="e")
+            return {"ok": False, "kind": action,
+                    "message": f"Ошибка: {exc}"}
+
+    @staticmethod
+    def _parse_steps(raw) -> list[dict]:
+        """Текст steps («шаг1\nшаг2») → [{text/target}, …]."""
+        steps = []
+        for line in str(raw or "").splitlines():
+            line = line.strip()
+            if line:
+                steps.append({"text": line, "target": line})
+        return steps
+
+    def _reminder_mutate(self, action: str, message: dict) -> dict:
+        if self._reminders is None:
+            return {"ok": False, "message": "напоминания не доступны"}
+        try:
+            if action == "reminders.add":
+                text = str(message.get("text", "") or "").strip()
+                when = message.get("when", "")
+                due_ts = self._parse_when(when)
+                if due_ts is None:
+                    return {"ok": False, "message": "Не удалось распознать время."}
+                rid = self._reminders.add(text, due_ts)
+                return {"ok": True, "id": rid,
+                        "message": f"Напоминание #{rid} поставлено."}
+            if action == "reminders.remove":
+                rid = int(message.get("id", 0) or 0)
+                ok = self._reminders.delete(rid)
+                return {"ok": bool(ok),
+                        "message": "Напоминание удалено." if ok
+                                   else "Не удалось удалить."}
+        except Exception as exc:
+            journal_log("ядро", "reminder_mutate_error",
+                        detail=f"{action}: {type(exc).__name__}: {exc}",
+                        level="e")
+            return {"ok": False, "message": f"Ошибка: {exc}"}
+        return {"ok": False, "message": "неизвестное действие"}
+
+    @staticmethod
+    def _parse_when(when) -> float | None:
+        """«18:30», «+30m», «+2h», ISO → unix timestamp."""
+        import re as _re
+        w = str(when or "").strip()
+        if not w:
+            return None
+        now = time.time()
+        m = _re.fullmatch(r"\+(\d+)([mhd])", w)
+        if m:
+            n = int(m.group(1))
+            mult = {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
+            return now + n * mult
+        m = _re.fullmatch(r"(\d{1,2}):(\d{2})", w)
+        if m:
+            hh, mm = int(m.group(1)), int(m.group(2))
+            lt = time.localtime(now)
+            ts = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0,
+                              lt.tm_wday, lt.tm_yday, lt.tm_isdst))
+            return ts if ts > now else ts + 86400
+        try:
+            return float(w)
+        except (TypeError, ValueError):
+            return None
+
+    def _switch_profile(self, name: str) -> dict:
+        """Сменить активный профиль — память/напоминания следуют за ним."""
+        try:
+            name = str(name or "").strip()
+            prof = self._config.setdefault("profiles", {})
+            known = prof.setdefault("known", ["default"])
+            if name and name not in known:
+                known.append(name)
+            data = prof.setdefault("data", {})
+            data.setdefault(name, {})
+            prof["active"] = name
+            from noah.config import save as _save
+            _save(self._config)
+            is_new = name not in (self._profiles_known() or [])
+            # переоткрыть магазины под новым профилем
+            self._reopen_stores(name)
+            journal_log("ядро", "profile_switched",
+                        detail=f"профиль → {name!r} (было {self._profile!r})")
+            return {"profile": name, "known": self._profiles_known(),
+                    "user_name": self._profile_user_name(), "is_new": is_new}
+        except Exception as exc:
+            journal_log("ядро", "profile_switch_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            return {"profile": self._profile, "known": self._profiles_known(),
+                    "user_name": self._profile_user_name(), "is_new": False}
+
+    def _reopen_stores(self, profile: str) -> None:
+        """Переоткрыть memory/personal/reminders под новым профилем."""
+        old = self._profile
+        self._profile = str(profile or "default")
+        try:
+            self._memory.profile = self._profile
+        except Exception:
+            pass
+        try:
+            if self._personal is not None:
+                self._personal.close()
+            self._personal = PersonalStore(str(self._personal_path),
+                                           profile=self._profile)
+        except Exception:
+            pass
+        try:
+            if self._reminders is not None:
+                self._reminders.close()
+            self._reminders = ReminderStore(str(self._reminders_path),
+                                            profile=self._profile)
+        except Exception:
+            pass
+        if self._mind is not None:
+            try:
+                self._mind.profile = self._profile
+            except Exception:
+                pass
+
+    def _edit_profile(self, message: dict) -> dict:
+        try:
+            old = str(message.get("old", "") or "")
+            new = str(message.get("new", "") or "").strip()
+            if not new:
+                return {"ok": False, "known": self._profiles_known(),
+                        "message": "Имя профиля не может быть пустым."}
+            prof = self._config.setdefault("profiles", {})
+            known = prof.setdefault("known", [])
+            data = prof.setdefault("data", {})
+            if old in known:
+                known.remove(old)
+            if new not in known:
+                known.append(new)
+            if old in data and old != new:
+                data[new] = data.pop(old)
+            else:
+                data.setdefault(new, {})
+            if str(prof.get("active", "")) == old:
+                prof["active"] = new
+            from noah.config import save as _save
+            _save(self._config)
+            if self._memory is not None:
+                try:
+                    self._memory.rename_profile(old, new)
+                except Exception:
+                    pass
+            if self._personal is not None:
+                try:
+                    self._personal.rename_profile(old, new)
+                except Exception:
+                    pass
+            if self._reminders is not None:
+                try:
+                    self._reminders.rename_profile(old, new)
+                except Exception:
+                    pass
+            return {"ok": True, "known": self._profiles_known(),
+                    "message": f"Профиль переименован в «{new}»."}
+        except Exception as exc:
+            journal_log("ядро", "profile_edit_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            return {"ok": False, "known": self._profiles_known(),
+                    "message": f"Ошибка: {exc}"}
+
+    def _delete_profile(self, name: str) -> dict:
+        try:
+            name = str(name or "").strip()
+            prof = self._config.setdefault("profiles", {})
+            known = prof.setdefault("known", [])
+            if name not in known:
+                return {"ok": False, "known": self._profiles_known(),
+                        "active": prof.get("active", "default"),
+                        "message": "Профиль не найден."}
+            known.remove(name)
+            data = prof.setdefault("data", {})
+            data.pop(name, None)
+            if str(prof.get("active", "")) == name:
+                prof["active"] = known[0] if known else "default"
+            from noah.config import save as _save
+            _save(self._config)
+            if self._memory is not None:
+                try:
+                    self._memory.delete_profile(name)
+                except Exception:
+                    pass
+            if self._personal is not None:
+                try:
+                    self._personal.delete_profile(name)
+                except Exception:
+                    pass
+            if self._reminders is not None:
+                try:
+                    self._reminders.delete_profile(name)
+                except Exception:
+                    pass
+            return {"ok": True, "known": self._profiles_known(),
+                    "active": prof.get("active", "default"),
+                    "message": f"Профиль «{name}» удалён."}
+        except Exception as exc:
+            journal_log("ядро", "profile_delete_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+            return {"ok": False, "known": self._profiles_known(),
+                    "active": self._profile,
+                    "message": f"Ошибка: {exc}"}
+
+    def _quick_run(self, name: str) -> dict:
+        """Быстрое действие из панели (скриншот, блокировка, сон…)."""
+        try:
+            from noah.actions import execute as _exec
+            result = _exec(str(name), {})
+            return {"ok": True, "action": str(name), "args": {},
+                    "result": str(result)[:300]}
+        except Exception as exc:
+            return {"ok": False, "action": str(name), "args": {},
+                    "result": f"Ошибка: {exc}"}
+
+    def _files_action(self, action: str, message: dict) -> dict:
+        try:
+            from pathlib import Path as _P
+            if action == "files.status":
+                from noah.fileindex import FileIndex
+                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                return {"status": idx.status()}
+            if action == "files.rescan":
+                from noah.fileindex import FileIndex
+                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                idx.rebuild()
+                return {"status": idx.status(), "items": []}
+            if action == "files.search":
+                q = str(message.get("query", "") or "")
+                from noah.fileindex import FileIndex
+                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                files = idx.search(q, limit=50)
+                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                                  for f in files],
+                        "status": idx.status(), "smart": False}
+            if action == "files.smart_search":
+                q = str(message.get("query", "") or "")
+                from noah.fileindex import FileIndex
+                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                files = idx.smart_search(q, limit=50) if hasattr(idx, "smart_search") \
+                    else idx.search(q, limit=50)
+                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                                  for f in files],
+                        "status": idx.status(), "smart": True,
+                        "smart_query": q}
+            if action == "files.open":
+                p = str(message.get("path", "") or "")
+                self._open_path(p)
+                return {"status": {"opened": p}, "items": []}
+        except Exception as exc:
+            journal_log("ядро", "files_action_error",
+                        detail=f"{action}: {type(exc).__name__}: {exc}",
+                        level="e")
+            return {"items": [], "status": {"error": str(exc)},
+                    "smart": False}
+        return {"items": [], "status": {}, "smart": False}
+
+    @staticmethod
+    def _open_path(path: str) -> None:
+        """Открыть файл/папку системным средством (без блокировки панели)."""
+        import os as _os
+        import subprocess
+        from pathlib import Path as _Path
+        try:
+            if not path:
+                return
+            p = _Path(path)
+            if not p.exists():
+                return
+            if p.is_dir():
+                if _os.name == "nt":
+                    subprocess.Popen(["explorer", str(p)],
+                                     creationflags=0x08000000)
+                else:
+                    subprocess.Popen(["xdg-open", str(p)])
+            else:
+                if _os.name == "nt":
+                    _os.startfile(str(p))  # type: ignore[attr-defined]
+                else:
+                    subprocess.Popen(["xdg-open", str(p)])
+        except Exception:
+            pass
+
     def register_handler(self, name: str, handler: Callable) -> None:
         """Регистрация обработчиков действий."""
         self._handlers[name] = handler
@@ -925,12 +1411,28 @@ _CORE_BUS_HINT = (
 # игнорируется: иначе ответ, вернувшийся от шины обратно, обрабатывался бы
 # как новый вопрос, и служба зациклилась бы сама на себе.
 _KNOWN_TYPES = frozenset((
-    "chat.user", "chat", "chat.new_session",
+    "chat.user", "chat", "chat.new_session", "chat.open_session",
     "mind", "tool", "vision", "file", "clipboard",
     # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт управляется
     # из панели — ядро слушает эти сообщения (см. VoiceService).
     "voice.wake_toggle", "voice.mouth_start", "voice.mouth_end",
     "config.updated",
+    # v0.30.1 «Интерфейс работает»: панель просит данные (история, профиль,
+    # память, напоминания, действия, файлы) — ядро на них отвечает. Раньше
+    # эти запросы падали в пустоту (не в _KNOWN_TYPES), и интерфейс показывал
+    # пустоту/заглушки.
+    "stats.get", "memory.sessions", "memory.history",
+    "memory.session.delete", "memory.clear",
+    "wizard.save", "actions.list",
+    "personal.list", "prefs.add", "prefs.delete",
+    "contacts.add", "contacts.delete", "contacts.import",
+    "skills.add", "skills.delete", "skills.run",
+    "projects.add", "projects.delete", "projects.open",
+    "reminders.list", "reminders.add", "reminders.remove",
+    "notifications.list", "notifications.clear",
+    "profile.switch", "profiles.edit", "profiles.delete",
+    "quick.run", "files.open", "files.search", "files.smart_search",
+    "files.rescan", "files.status", "clip.copied",
 ))
 
 
@@ -986,6 +1488,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         # v0.30.0: канал «voice» проходит через ядро — панель озвучивает
         # ответы на голосовые вопросы (рот в процессе панели).
         bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
+                  "ts": time.time(),
                   "channel": message.get("channel")})
         return
 
@@ -997,6 +1500,165 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         bus.send({"type": "chat.status", "state": "idle",
                   "detail": "новый диалог начат"})
         return
+
+    # ---- v0.30.1 «Интерфейс работает»: панель просит данные и ядро
+    # отвечает. Раньше эти запросы не были в _KNOWN_TYPES — падали в
+    # пустоту, и интерфейс показывал заглушки (пустая история, нет
+    # профиля после знакомства, нет статистики и т.д.).
+    try:
+        if msg_type == "stats.get":
+            _st = core._memory.stats()
+            _rm = core._reminders.pending(limit=1000) if core._reminders else []
+            _acts = len(core._tools_schema) if core._tools_schema else 0
+            # экран/зрение — у ядра нет ScreenWatcher, но панели нужен
+            # стабильный объект с interval (как в config), чтобы не
+            # выдавать нули и не сбрасывать счётчики на экране
+            _sc = {"watching": False,
+                   "interval_sec": int((core._config.get("screensense", {})
+                                        .get("watch_interval_sec", 20))),
+                   "changes_per_hour": 0,
+                   "total_changes": 0}
+            bus.send({"type": "stats",
+                      "sessions": _st.get("sessions", 0),
+                      "messages": _st.get("messages", 0),
+                      "reminders_active": len(_rm),
+                      "actions_count": _acts,
+                      "profile": core._profile,
+                      "profiles_known": core._profiles_known(),
+                      "user_name": core._profile_user_name(),
+                      "screen": _sc,
+                      "brain": _chat_model_label(core)})
+            return
+
+        if msg_type == "memory.sessions":
+            items = core._memory.list_sessions(limit=40)
+            bus.send({"type": "memory.sessions", "items": items,
+                      "current": core._memory.session})
+            return
+
+        if msg_type == "memory.history":
+            items = core._memory.context(limit=200)
+            bus.send({"type": "memory.history", "items": items})
+            return
+
+        if msg_type == "chat.open_session":
+            sid = str(message.get("session", "") or "")
+            items = core._memory.get_history(sid, limit=200) if sid else []
+            bus.send({"type": "memory.history", "items": items,
+                      "session": sid})
+            return
+
+        if msg_type == "memory.session.delete":
+            sid = str(message.get("session", "") or "")
+            n = core._memory.delete_session(sid) if sid else 0
+            bus.send({"type": "memory.sessions",
+                      "items": core._memory.list_sessions(limit=40),
+                      "current": core._memory.session,
+                      "deleted": n})
+            return
+
+        if msg_type == "memory.clear":
+            n = core._memory.clear_all()
+            bus.send({"type": "memory.sessions",
+                      "items": core._memory.list_sessions(limit=40),
+                      "current": core._memory.session,
+                      "cleared": n})
+            return
+
+        if msg_type == "wizard.save":
+            _ok = core._save_wizard(message)
+            bus.send({"type": "wizard.saved", "ok": _ok,
+                      "prefs_saved": int(message.get("_prefs_saved", 0))})
+            return
+
+        if msg_type == "actions.list":
+            items = []
+            for a in (core._actions_registry() or []):
+                risk = a.risk_for({}) if hasattr(a, "risk_for") else a.risk
+                items.append({"name": a.name, "description": a.description,
+                              "risk": risk if isinstance(risk, str)
+                                     else "динамический"})
+            bus.send({"type": "actions.list", "items": items})
+            return
+
+        if msg_type == "personal.list":
+            _kind = str(message.get("kind", "") or "")
+            items = core._personal_list(_kind)
+            bus.send({"type": "personal.list", "kind": _kind, "items": items})
+            return
+
+        if msg_type in ("prefs.add", "prefs.delete",
+                        "contacts.add", "contacts.delete", "contacts.import",
+                        "skills.add", "skills.delete", "skills.run",
+                        "projects.add", "projects.delete", "projects.open"):
+            _r = core._personal_mutate(msg_type, message)
+            bus.send({"type": "personal.result", **_r})
+            return
+
+        if msg_type == "reminders.list":
+            items = core._reminders.pending(limit=30) if core._reminders else []
+            bus.send({"type": "reminders.list", "items": items})
+            return
+
+        if msg_type in ("reminders.add", "reminders.remove"):
+            _r = core._reminder_mutate(msg_type, message)
+            bus.send({"type": "reminders.result", **_r})
+            return
+
+        if msg_type == "notifications.list":
+            items = (core._reminders.notifications(limit=60)
+                     if core._reminders else [])
+            bus.send({"type": "notifications.list", "items": items})
+            return
+
+        if msg_type == "notifications.clear":
+            n = core._reminders.clear_notifications() if core._reminders else 0
+            bus.send({"type": "notifications.list", "items": [],
+                      "cleared": n})
+            return
+
+        if msg_type == "profile.switch":
+            _r = core._switch_profile(str(message.get("name", "") or ""))
+            bus.send({"type": "profile.changed", **_r})
+            return
+
+        if msg_type == "profiles.edit":
+            _r = core._edit_profile(message)
+            bus.send({"type": "profiles.edited", **_r})
+            return
+
+        if msg_type == "profiles.delete":
+            _r = core._delete_profile(str(message.get("name", "") or ""))
+            bus.send({"type": "profiles.deleted", **_r})
+            return
+
+        if msg_type == "quick.run":
+            _r = core._quick_run(str(message.get("name", "") or ""))
+            bus.send({"type": "action.executed", **_r})
+            return
+
+        if msg_type in ("files.open", "files.search", "files.smart_search",
+                        "files.rescan", "files.status"):
+            _r = core._files_action(msg_type, message)
+            if msg_type == "files.status":
+                bus.send({"type": "files.status", "status": _r.get("status", {})})
+            else:
+                bus.send({"type": "files.results", **_r})
+            return
+
+        if msg_type == "clip.copied":
+            txt = str(message.get("text", "") or "")
+            if txt and core._cliplog_path:
+                try:
+                    from noah.cliplog import ClipStore
+                    ClipStore(str(core._cliplog_path)).add(txt)
+                except Exception:
+                    pass
+            return
+    except Exception as _exc:
+        journal_log("ядро", "panel_request_error",
+                    detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
+                    level="e")
 
     # mind / tool / vision / file / clipboard — прежняя обработка ядра
     result = core.handle_message(message)

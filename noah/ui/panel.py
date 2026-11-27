@@ -990,6 +990,13 @@ class Panel(QMainWindow):
         self._files_cache: list[dict] = []
         self._files_status: dict = {}
         self._wizard_shown = False
+        # v0.30.1 «Бар загрузки»: стартовый подъём данных — полоса видна,
+        # пока панель ждет первых ответов ядра (stats/sessions/actions/
+        # reminders). Раньше полоса показывалась ТОЛЬКО при первой
+        # загрузке голосовой модели — с готовыми файлами Ной стартовал
+        # мгновенно и бар вообще не показывался (жалоба #4).
+        self._boot_pending = 0
+        self._boot_done = False
         self._sidebar_collapsed = False
         self._sidebar_user_choice = False    # пользователь сам выбрал режим
         # v0.9.1: запасной ресайз мышью (края/углы) и свет у курсора
@@ -1033,6 +1040,18 @@ class Panel(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
+        # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
+        # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
+        # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
+        # честно (с ошибкой), чтобы не висеть вечно на «загрузке».
+        self._boot_pending = 4
+        self._dl_emit("start", title="Ной запускается", p=0.0,
+                      note="Подключаюсь к ядру и поднимаю данные…")
+        self._boot_timer = QTimer(self)
+        self._boot_timer.setSingleShot(True)
+        self._boot_timer.setInterval(15000)
+        self._boot_timer.timeout.connect(self._boot_force_done)
+        self._boot_timer.start()
         QTimer.singleShot(400, lambda: self.bus.send({"type": "stats.get"}))
         QTimer.singleShot(700, lambda: self.bus.send({"type": "memory.sessions"}))
         QTimer.singleShot(900, lambda: self.bus.send({"type": "actions.list"}))
@@ -1789,7 +1808,16 @@ class Panel(QMainWindow):
             pass
 
     def _voice_changed(self, idx: int) -> None:
-        """Смена голоса: сохраняем и применяем к следующим фразам сразу."""
+        """Смена голоса: сохраняем, применяем к следующим фразам и
+        ПРЕДЗАГРУЗКА голосового model для нового голоса.
+
+        v0.30.1 «Голос 部分 работает» (#5): раньше ensure_async() качал
+        ТОЛЬКО стартовый голос (dmitri). При переключении на irina/ruslan/
+        denis первая фраза падала в ensure() ВНУТРИ блокировки синтеза —
+        либо качала 63 МБ под блоком (длинная пауза), либо качок падал
+        (не доступен) и голос молчал. Теперь смена голоса СРАЗУ запускает
+        фоновую докачку нового голоса — «Послушать» работает сразу.
+        """
         ids = getattr(self, "_voice_ids", [])
         if not (0 <= idx < len(ids)):
             return
@@ -1803,6 +1831,9 @@ class Panel(QMainWindow):
         try:
             if ve.ENGINE.mouth is not None:
                 ve.ENGINE.mouth.set_voice(vid)
+                # v0.30.1: фоновая докачка нового голоса — готов к первой
+                # фразе без внезапной паузы/ошибки (см. #5)
+                ve.ENGINE.mouth.ensure_async()
         except Exception:
             pass
         if self.speaker is not None:
@@ -2796,9 +2827,12 @@ class Panel(QMainWindow):
         if box.clickedButton() is yes:
             self.bus.send({"type": "quick.run", "name": "sleep_pc"})
 
-    def _refresh_home(self) -> None:
-        if not self.isVisible() or self.stack.currentIndex() != self.PAGE_HOME:
-            return
+    def _update_sensors(self) -> None:
+        """v0.30.1: сенсоры нагрузки (CPU/RAM/аптайм) обновляются ВСЕГДА,
+        независимо от текущей страницы. Раньше _refresh_home ранним
+        возвратом на PAGE_HOME пропускал обновление на других страницах —
+        датчик показывал 0%/—, хотя система отаботка шла Normal.
+        """
         try:
             cpu = psutil.cpu_percent(interval=None)
             mem = psutil.virtual_memory()
@@ -2816,6 +2850,36 @@ class Panel(QMainWindow):
                 pass
         except Exception:
             pass
+
+    def _boot_tick(self, step: str = "") -> None:
+        """v0.30.1: отсчёт стартовой загрузки — каждый ответ ядра на
+        начальный запрос приближает готовность. Потом полоска закрывается.
+        """
+        if self._boot_done or self._boot_pending <= 0:
+            return
+        self._boot_pending -= 1
+        frac = 1.0 - self._boot_pending / 4.0
+        self._dl_emit("progress", p=frac,
+                      note=f"Данные ядра: {'%d/4' % (4 - self._boot_pending)}"
+                           if step else "")
+        if self._boot_pending <= 0:
+            self._boot_done = True
+            self._dl_emit("done", note="Готов — данные Ной подняты.")
+
+    def _boot_force_done(self) -> None:
+        """v0.30.1: таймаут стартового бара — ядро не ответило за 15 с."""
+        if self._boot_done:
+            return
+        self._boot_pending = 0
+        self._boot_done = True
+        self._dl_emit("error", note="Ядро не ответило на стартовый запрос — "
+                     "проверяйте, запущена ли служба Ной.")
+
+    def _refresh_home(self) -> None:
+        # сенсоры нагрузки — ВСЕГДА (независимо от страницы, см. #8)
+        self._update_sensors()
+        if not self.isVisible() or self.stack.currentIndex() != self.PAGE_HOME:
+            return
         self.bus.send({"type": "stats.get"})
 
     @property
@@ -4687,7 +4751,10 @@ class Panel(QMainWindow):
 
     @staticmethod
     def _hhmm(ts: float | None) -> str:
-        t = ts if ts is not None else 0.0
+        # v0.30.1: если ts не передан (живые сообщения в чате) — берём
+        # ОСНОВНОЕ ВРЕМЯ, а не 0.0. Раньше в пропущенных ts доставалось
+        # time.localtime(0.0) = 00:00 для EVERY сообщения в диалоге.
+        t = ts if ts is not None else time.time()
         return time.strftime("%H:%M", time.localtime(t))
 
     def _bubble_html(self, who: str, text: str, brain: str = "",
@@ -4741,7 +4808,7 @@ class Panel(QMainWindow):
         if not text:
             return
         self.input.clear()
-        self._append_bubble("user", text)
+        self._append_bubble("user", text, ts=time.time())
         self._await_stream = True
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
@@ -4753,7 +4820,7 @@ class Panel(QMainWindow):
 
     def _ask_from_search(self, text: str) -> None:
         """Глобальный поиск не нашёл совпадений — спросим Ной этим текстом."""
-        self._append_bubble("user", text)
+        self._append_bubble("user", text, ts=time.time())
         self._await_stream = True
         self.bus.send({"type": "chat.user", "text": text})
         self._switch_page(self.PAGE_CHAT)
@@ -4873,7 +4940,8 @@ class Panel(QMainWindow):
         if mtype == "chat.assistant":
             self._stream_text = None
             self._await_stream = False
-            self._append_bubble("noah", msg.get("text", ""), msg.get("brain", ""))
+            self._append_bubble("noah", msg.get("text", ""), msg.get("brain", ""),
+                               ts=msg.get("ts"))
             self._set_status("idle")
             self._sessions_refresh.start()
             # v0.17.0 канальность: голосовые запросы — озвучиваем; чат — только
@@ -4957,14 +5025,18 @@ class Panel(QMainWindow):
             self.home_log.setText("\n".join(self._log_tail))
         elif mtype == "memory.sessions":
             self._fill_sessions(msg.get("items") or [], msg.get("current") or "")
+            self._boot_tick("sessions")
         elif mtype == "memory.history":
             self._render_history(msg.get("items") or [])
         elif mtype == "stats":
             self._apply_stats(msg)
+            self._boot_tick("stats")
         elif mtype == "actions.list":
             self._fill_actions(msg.get("items") or [])
+            self._boot_tick("actions")
         elif mtype == "reminders.list":
             self._fill_reminders(msg.get("items") or [])
+            self._boot_tick("reminders")
         elif mtype == "reminders.result":
             self.remind_result.setText(msg.get("message", ""))
             self._sessions_refresh.start()
