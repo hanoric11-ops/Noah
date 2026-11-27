@@ -1027,6 +1027,16 @@ class Panel(QMainWindow):
         self._home_timer.setInterval(4000)
         self._home_timer.timeout.connect(self._refresh_home)
         self._home_timer.start()
+        # v0.30.2 «Датчики точнее»: cpu_percent(interval=None) считает
+        # дельту с момента последнего вызова. При опросе раз в 4 с
+        # окно слишком длинное — сглаживает пики, датчик показывает
+        # меньше, чем в диспетчере задач. Отдельный таймер в 500 мс
+        # keeps delta window short — значение обновляется чаще и точнее.
+        self._cpu_last = 0.0
+        self._sensor_timer = QTimer(self)
+        self._sensor_timer.setInterval(500)
+        self._sensor_timer.timeout.connect(self._sensor_tick)
+        self._sensor_timer.start()
 
         # v0.9.1: тихая синхронизация напоминаний раз в 30 секунд, пока открыт
         # их раздел — что бы ни случилось с шиной, раздел сам восстанавливается
@@ -1316,7 +1326,7 @@ class Panel(QMainWindow):
             self.glow = CursorGlow(central)
             self.glow.hide()
             self._glow_timer2 = QTimer(self)
-            self._glow_timer2.setInterval(40)
+            self._glow_timer2.setInterval(100)  # v0.30.2: 40мс→100мс — 25→10 кадр/с, меньше нагрузка на ЦП
             self._glow_timer2.timeout.connect(self._glow_follow_cursor)
             self._glow_timer2.start()
         self.setCentralWidget(central)
@@ -2827,14 +2837,28 @@ class Panel(QMainWindow):
         if box.clickedButton() is yes:
             self.bus.send({"type": "quick.run", "name": "sleep_pc"})
 
+    def _sensor_tick(self) -> None:
+        """v0.30.2: короткий опрос CPU — держим delta-окно коротким,
+        чтобы датчик соответствовал диспетчеру задач.
+        """
+        try:
+            self._cpu_last = psutil.cpu_percent(interval=None)
+        except Exception:
+            pass
+
     def _update_sensors(self) -> None:
         """v0.30.1: сенсоры нагрузки (CPU/RAM/аптайм) обновляются ВСЕГДА,
         независимо от текущей страницы. Раньше _refresh_home ранним
         возвратом на PAGE_HOME пропускал обновление на других страницах —
         датчик показывал 0%/—, хотя система отаботка шла Normal.
+
+        v0.30.2: CPU берём из _cpu_last (обновлённого таймером 500 мс),
+        а не из прямого вызова cpu_percent — окно дельты короткое.
         """
         try:
-            cpu = psutil.cpu_percent(interval=None)
+            cpu = self._cpu_last if hasattr(self, "_cpu_last") else 0.0
+            if cpu <= 0.0:
+                cpu = psutil.cpu_percent(interval=None)
             mem = psutil.virtual_memory()
             self.rc_cpu_bar.setValue(int(cpu))
             self.rc_cpu_lab.setText(f"CPU  {cpu:.0f}%")

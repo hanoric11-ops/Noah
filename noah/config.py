@@ -20,8 +20,11 @@ DEFAULTS: dict = {
             "enabled": True,
             "provider": "llamacpp",  # или "ollama"
             "base_url": "http://127.0.0.1:8080/v1",
-            "model": "unsloth/gpt-oss-20b-gguf:ud-q4_k_xl",  # правильное имя модели
-            "num_ctx": 131072,
+            # v0.30.2 «Меньше нагрузки»: qwen3:4b — лёгкая чат-модель
+            # с инструментами, без размышлений в fast-режиме. Раньше
+            # gpt-oss-20b с num_ctx 131072 физически перегружал ЦП.
+            "model": "qwen3:4b",
+            "num_ctx": 4096,
             "num_predict": 512,
             "temperature": 0.7,
             "keep_alive": "10m",
