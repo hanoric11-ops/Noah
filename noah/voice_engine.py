@@ -242,6 +242,10 @@ PIPER_HF_MIRROR = "https://hf-mirror.com/rhasspy/piper-voices/resolve/main/"
 PIPER_BIN_URL = ("https://github.com/rhasspy/piper/releases/download/"
                  "2023.11.14-2/piper_windows_amd64.zip")
 PIPER_BIN_KEY = "piper.bin.win64"
+# зеркало GitHub-релизов (если github.com недоступен на машине хозяина)
+PIPER_BIN_URL_MIRROR = ("https://ghproxy.com/"
+                        "https://github.com/rhasspy/piper/releases/download/"
+                        "2023.11.14-2/piper_windows_amd64.zip")
 PIPER_BIN_MIN = 20 * 1024 * 1024          # 21 МБ по факту
 
 
@@ -337,7 +341,14 @@ class PiperMouth:
         return _p
 
     def ensure(self, voice: str | None = None) -> None:
-        """Проверить/докачать бинарник и голос (блокирует, один раз)."""
+        """Проверить/докачать бинарник и голос (блокирует, один раз).
+
+        v0.30.2 «Голоса работают»: если докачка конкретного голоса
+        проваливается (нет сети, huggingface недоступен и зеркало тоже),
+        выбираем готовый голос из тех, что уже на диске — не роняем
+        синтез из-за одного провалившагося файла. Раньше падение
+        докачки irina/ruslan/denis гасило озвучку целиком.
+        """
         v = (voice or self._voice).lower()
         if v not in PIPER_VOICES:
             v = self._voice
@@ -345,17 +356,38 @@ class PiperMouth:
         exe = self._exe()
         if not exe.is_file():
             self._ensure_binary(dlman)
-        if not self._voice_onnx(v).is_file():
-            self._ensure_voice(dlman, v)
-        if not self._voice_json(v).is_file():
-            self._ensure_voice(dlman, v)          # json докачается там же
         if not exe.is_file():
             self._failed = "Пайпер не установился — подробности в журнале"
             raise EngineError(self._failed)
+        # v0.30.2: пробуем докачать запрошенный голос
+        try:
+            if not self._voice_onnx(v).is_file():
+                self._ensure_voice(dlman, v)
+            if not self._voice_json(v).is_file():
+                self._ensure_voice(dlman, v)
+        except Exception as _ve:                         # noqa: BLE001
+            journal.log("пайпер", f"голос «{v}» недоступен "
+                                  f"({str(_ve)[:100]}) — ищу готовый")
+            # падаем на любой голос, который уже на диске
+            for _k in PIPER_VOICES:
+                if self._voice_onnx(_k).is_file() and self._voice_json(_k).is_file():
+                    v = _k
+                    self._voice = v
+                    journal.log("пайпер", f"использую голос «{v}» из готовых")
+                    break
+            else:
+                self._failed = f"Нет ни одного голоса Пайпера на диске: {str(_ve)[:120]}"
+                raise EngineError(self._failed)
 
-    def ensure_async(self) -> None:
-        """Фоновая докачка при старте — первая фраза не ждёт загрузки."""
-        if self.ready:
+    def ensure_async(self, all_voices: bool = True) -> None:
+        """Фоновая докачка при старте — первая фраза не ждёт загрузки.
+
+        v0.30.2 «Голоса работают»: ранее качался ТОЛЬКО стартовый голос.
+        При переключении на irina/ruslan/denis первая фраза могла
+        падать или долго качать 63 МБ под блоком. Теперь по умолчанию
+        фоне докачиваем ВСЕ голоса — переключение работает мгновенно.
+        """
+        if self.ready and not all_voices:
             self._warmed = True
             return
 
@@ -368,14 +400,36 @@ class PiperMouth:
             except Exception as e:                        # noqa: BLE001
                 self._failed = str(e)[:200]
                 journal.log("пайпер", f"не готов (не критично): {self._failed}")
+            # v0.30.2: докачиваем остальные голоса — переключение
+            # не требует первой загрузки 63 МБ
+            if all_voices:
+                for v in PIPER_VOICES:
+                    if v == self._voice:
+                        continue
+                    try:
+                        from noah import dlman as _dl
+                        if not self._voice_onnx(v).is_file():
+                            self._ensure_voice(_dl, v)
+                        if not self._voice_json(v).is_file():
+                            self._ensure_voice(_dl, v)
+                        journal.log("пайпер", f"голос «{v}» готов")
+                    except Exception as _ve:               # noqa: BLE001
+                        journal.log("пайпер", f"голос «{v}» недоступен: "
+                                              f"{str(_ve)[:100]}")
 
         threading.Thread(target=_job, daemon=True, name="piper-warm").start()
 
     def _ensure_binary(self, dlman) -> None:
         zdst = self._root() / "piper.zip"
         journal.log("пайпер", "скачиваю синтезатор Пайпер (~21 МБ, один раз)…")
-        dlman.download(PIPER_BIN_KEY, PIPER_BIN_URL, zdst,
-                       min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
+        try:
+            dlman.download(PIPER_BIN_KEY, PIPER_BIN_URL, zdst,
+                           min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
+        except Exception as _be:                         # noqa: BLE001
+            journal.log("пайпер", f"github.com недоступен "
+                                  f"({str(_be)[:80]}) — пробую зеркало")
+            dlman.download(PIPER_BIN_KEY + ".mirror", PIPER_BIN_URL_MIRROR, zdst,
+                           min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
         pdir = self._piper_dir()
         if not self._exe().is_file():
             journal.log("пайпер", "распаковываю синтезатор…")
@@ -435,7 +489,19 @@ class PiperMouth:
         if v not in PIPER_VOICES:
             v = self._voice
         with self._lock:
-            self.ensure(v)
+            try:
+                self.ensure(v)
+            except EngineError:
+                # v0.30.2: ensure уже tries fallback, но если и он провалился —
+                # пробуем default_voice; в крайнем случае пропускаем фразу
+                dv = "dmitri"
+                if (dv != v and self._voice_onnx(dv).is_file()
+                        and self._voice_json(dv).is_file()):
+                    v = dv
+                    self._voice = dv
+                    journal.log("пайпер", "перехожу на голосовой голос «dmitri»")
+                else:
+                    raise
             out = (self._root() / f"noah_piper_{uuid.uuid4().hex[:10]}.wav")
             cmd = [str(self._exe()),
                    "--model", str(self._voice_onnx(v)),

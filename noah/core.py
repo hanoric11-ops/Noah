@@ -292,14 +292,27 @@ class NoahCore:
         уходит модели обратно (до 3 кругов). Действия с риском «confirm»
         из чата НЕ исполняются молча: модель получает просьбу подтвердить,
         хозяин решает сам (безопасность Фазы 2 сохранена).
+
+        v0.30.2 «Меньше нагрузки, стабильный ответ»: потоковые дельты
+        передаются в панель (chat.delta), чтобы ответ появлялся по частям —
+        не казалось, что модель «прервалась» посередине.
         """
+        bus = getattr(self, "_bus", None)
+
+        def _on_delta(chunk: str) -> None:
+            if bus is not None and chunk:
+                try:
+                    bus.send({"type": "chat.delta", "text": str(chunk)})
+                except Exception:
+                    pass
+
         try:
             tools = self._tools_schema or None
             response = self._router.chat(
                 messages=messages,
                 tools=tools,
                 role="main",
-                on_delta=None
+                on_delta=_on_delta
             )
             text_response = response[0]
             tcs = response[1] if len(response) > 1 else []
@@ -343,7 +356,7 @@ class NoahCore:
                     messages=messages,
                     tools=tools,
                     role="main",
-                    on_delta=None
+                    on_delta=_on_delta
                 )
                 text_response = response[0]
                 tcs = response[1] if len(response) > 1 else []
