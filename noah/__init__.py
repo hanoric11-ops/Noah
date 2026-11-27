@@ -1,5 +1,5 @@
 """
-Noah \u2014 AI assistant system
+Noah — AI assistant system
 
 This is the main module initialization file.
 """
