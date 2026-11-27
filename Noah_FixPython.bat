@@ -6,6 +6,12 @@ rem fell apart into garbage commands. ASCII works in every codepage.
 rem v0.29.6: also checks the libraries the Noah core needs (websockets for
 rem the message bus, requests for the brain client). Pip is used ONLY in
 rem this repair script - the Noah program itself never calls pip.
+rem v0.29.7: the libraries are installed into EVERY working Python found
+rem (runtime\, system python, py). Reason: the GUI launcher picks the first
+rem Python WITH TKINTER, and the embedded runtime\ Python has no tkinter,
+rem so on most machines the GUI runs on the SYSTEM Python - while the old
+rem fixlibs installed the libraries into runtime\python.exe only. The
+rem libraries landed in the wrong Python and Noah kept silence on the bus.
 if /i "%~1"=="silent" goto main
 title Noah - fix Python runtime
 cd /d "%~dp0"
@@ -71,55 +77,74 @@ findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
 exit /b 0
 
 :fixlibs
-rem v0.29.6: Noah answers only when websockets (message bus) and requests
-rem (brain client) are importable by the SAME Python the launcher uses.
-rem Without them the GUI opens but Noah stays silent on every question.
-rem Pip is allowed ONLY inside this repair bat, run by the owner's click.
-set "FIXPY="
+rem v0.29.7: Noah answers only when websockets (message bus) and requests
+rem (brain client) are importable by the SAME Python the launcher runs.
+rem Different launchers pick different Pythons: the GUI needs tkinter
+rem (embedded runtime\ has none, so system Python wins), console and
+rem selftest take the first Python that loads at all. The old fixlibs
+rem installed the libraries into ONE Python (runtime\ first) - often not
+rem the one the GUI actually used, and the panel stayed silent. Now EVERY
+rem working Python found gets the libraries. Pip is allowed ONLY inside
+rem this repair bat, run by the owner's click.
+set "FIXED_ONE=0"
 if exist "runtime\python.exe" (
-    "runtime\python.exe" -c "import encodings" >nul 2>&1 && set "FIXPY=runtime\python.exe"
+    "runtime\python.exe" -c "import encodings" >nul 2>&1 && call :fixlibs_one "runtime\python.exe"
 )
-if not defined FIXPY (
-    python -c "import encodings" >nul 2>&1 && set "FIXPY=python"
-)
-if not defined FIXPY (
-    py -c "import encodings" >nul 2>&1 && set "FIXPY=py"
-)
-if not defined FIXPY (
+python -c "import encodings" >nul 2>&1 && call :fixlibs_one "python"
+py -c "import encodings" >nul 2>&1 && call :fixlibs_one "py"
+if not "%FIXED_ONE%"=="1" (
     echo Libraries: no working Python found - nothing to install into.
+)
+exit /b 0
+
+:fixlibs_one
+rem %1 = Python command. Ensure pip, then install websockets and requests.
+set "FIXED_ONE=1"
+echo Checking libraries in %~1 ...
+"%~1" -c "import websockets, requests" >nul 2>&1
+if not errorlevel 1 (
+    echo Libraries OK in %~1 - websockets and requests are importable.
     exit /b 0
 )
-"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
-echo Pip is missing in %FIXPY% - trying ensurepip...
-"%FIXPY%" -m ensurepip --upgrade >nul 2>&1
-"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
+echo Libraries missing in %~1 - installing (internet needed once)...
+call :fixlibs_pip %~1
+if not "%PIPOK%"=="1" (
+    echo Could not prepare pip in %~1 - libraries NOT installed there.
+    echo Install them manually: "%~1" -m pip install websockets requests
+    exit /b 0
+)
+"%~1" -m pip install --disable-pip-version-check websockets requests
+"%~1" -c "import websockets, requests" >nul 2>&1
+if errorlevel 1 (
+    echo INSTALL FAILED in %~1 - check the internet. Noah needs websockets
+    echo and requests to answer questions. Send this window text to Noah.
+) else (
+    echo Libraries installed OK in %~1.
+)
+exit /b 0
+
+:fixlibs_pip
+rem %1 = Python command. Makes sure pip works in it. Sets PIPOK=1 on success.
+set "PIPOK=0"
+"%~1" -m pip --version >nul 2>&1
+if not errorlevel 1 (
+    set "PIPOK=1"
+    exit /b 0
+)
+echo Pip is missing in %~1 - trying ensurepip...
+"%~1" -m ensurepip --upgrade >nul 2>&1
+"%~1" -m pip --version >nul 2>&1
+if not errorlevel 1 (
+    set "PIPOK=1"
+    exit /b 0
+)
 echo ensurepip did not help - trying get-pip.py from the internet...
 set "GETPIP=%TEMP%\get-pip_noah.py"
 where curl >nul 2>&1 && curl -L --retry 2 -s -o "%GETPIP%" https://bootstrap.pypa.io/get-pip.py
 if not exist "%GETPIP%" powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile '%GETPIP%' -UseBasicParsing } catch { exit 1 }" >nul 2>&1
-if exist "%GETPIP%" "%FIXPY%" "%GETPIP%" --no-warn-script-location >nul 2>&1
-"%FIXPY%" -m pip --version >nul 2>&1 && goto fixlibs_check
-echo Pip could not be installed automatically. Install the libraries manually:
-echo   "%FIXPY%" -m pip install websockets requests
-echo Then run Noah_GUI.bat again. Send this window text to Noah if it fails.
-exit /b 0
-
-:fixlibs_check
-"%FIXPY%" -c "import websockets, requests" >nul 2>&1
-if errorlevel 1 goto fixlibs_install
-echo Libraries check: websockets and requests are OK (%FIXPY%).
-exit /b 0
-
-:fixlibs_install
-echo Installing websockets and requests (internet needed once)...
-"%FIXPY%" -m pip install --disable-pip-version-check websockets requests
-"%FIXPY%" -c "import websockets, requests" >nul 2>&1
-if errorlevel 1 (
-    echo INSTALL FAILED - check the internet. Noah needs websockets and requests
-    echo to answer questions. Send the text of this window to Noah in the chat.
-) else (
-    echo Libraries installed OK - run Noah_GUI.bat again.
-)
+if exist "%GETPIP%" "%~1" "%GETPIP%" --no-warn-script-location >nul 2>&1
+"%~1" -m pip --version >nul 2>&1
+if not errorlevel 1 set "PIPOK=1"
 exit /b 0
 
 :nodownload
