@@ -1,4 +1,9 @@
-# Batch files must keep CRLF line endings on checkout: cmd.exe misparses
-# LF-only bat files (goto labels and parenthesized blocks can break).
-*.bat text eol=crlf
-*.cmd text eol=crlf
+# Bat/cmd files must be stored BYTE-EXACT: any EOL normalization breaks
+# the two-platform sync of this repo (GitHub API pushes vs git-client
+# commits). A git commit with "text eol=crlf" normalizes bat blobs to LF
+# in the repository, while GitHub ZIP downloads deliver the raw blob -
+# so the owner receives LF bat files again, and cmd.exe misparses them
+# (goto / "call :label" scanning breaks). "-text" disables ALL conversion
+# in both directions: whatever is committed is what everyone receives.
+*.bat -text
+*.cmd -text
