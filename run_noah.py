@@ -186,7 +186,7 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     """v0.29.6: ребёнок лаунчера умер при старте — отчёт вместо тишины.
 
     Пишет data/crash/crash_*.log с хвостом лога ребёнка (data/boot/<log>),
-    строка-след в data/boot_log.txt (файл загрузочного следа Noah_GUI.bat),
+    строку-след в data/boot_log.txt (файл загрузочного следа Noah_GUI.bat),
     печатает суть в окно запуска и на Windows показывает окно с путём к
     отчёту — сбой части Ной больше не молчит.
     """
