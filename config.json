@@ -54,7 +54,7 @@
     "data": {
       "default": {
         "user_name": "",
-        "user_city": "Новосибирск"
+        "user_city": ""
       }
     }
   },
@@ -103,16 +103,6 @@
       "max": false
     },
     "frameless": true
-  },
-  "voicebox": {
-    "enabled": false,
-    "port": 17500,
-    "data_mode": "auto",
-    "force_cpu": false,
-    "server_path": "",
-    "auto_install": false,
-    "warmup": false,
-    "stt_model": "auto"
   },
   "voice": {
     "engine": "auto",
