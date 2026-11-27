@@ -2659,6 +2659,10 @@ class Panel(QMainWindow):
         return w
 
     def _update_know_chips(self) -> None:
+        # noah-fix-295-unbound: значения по умолчанию — при пустом профиле
+        # функция падала: UnboundLocalError: local variable 'name'
+        name = ""
+        city = ""
         # v0.9.3: чипы ПЕРЕИСПОЛЬЗУЮТСЯ (setText вместо deleteLater+создание):
         # раньше свежесозданные QLabel до активации раскладки рисовались
         # дефолтными 640×480 — стопка полупрозрачных плашек заливала карточку

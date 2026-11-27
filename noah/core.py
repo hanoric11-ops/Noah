@@ -576,6 +576,7 @@ def serve_forever(port: int) -> int:
 
     try:
         bus.start()
+        core._bus = bus
     except RuntimeError as _no_ws:
         print(f"[NoahCore] {_CORE_BUS_HINT}")
         journal_log("ядро", "serve_no_websockets", detail=str(_no_ws), level="e")

@@ -199,18 +199,20 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     except Exception:
         tail = ""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    boot_log_txt = BASE_DIR / "data" / "boot_log.txt"
     report_path = None
     try:
         d = BASE_DIR / "data" / "crash"
         d.mkdir(parents=True, exist_ok=True)
         report_path = d / f"crash_{stamp}.log"
+        crash_dir = str("data/crash/")
         blocks = [
             "ОТЧЁТ: ЧАСТЬ НОЙ НЕ СМОГЛА ЗАПУСТИТЬСЯ",
             "=" * 62,
             f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"Что не запустилось: {kind}",
             f"Папка проекта: {BASE_DIR}",
-            f"Лог ребёнка: data\\boot\\{log_name}",
+            f"Лог ребёнка: data/boot/{log_name}",
             "",
             "ЧТО ДЕЛАТЬ:",
             "  1) Запустить Noah_FixPython.bat — он проверит и поставит",
@@ -224,19 +226,19 @@ def _child_failed_report(kind: str, log_name: str) -> None:
         report_path.write_text("\n".join(blocks) + "\n", encoding="utf-8")
     except Exception:
         pass
+    crash_txt = report_path.name if report_path is not None else "data/crash/"
     try:
-        print(f"НОЙ: не запустился {kind}. Отчёт: "
-              f"{report_path if report_path is not None else 'data\\crash\\'}")
+        print("НОЙ: не запустился " + kind + ". Отчёт: " + crash_txt)
         if tail.strip():
             print("НОЙ: хвост лога ребёнка:\n" + tail.rstrip()[-800:])
     except Exception:
         pass
     try:
         bl = BASE_DIR / "data" / "boot_log.txt"
+        boot_log_name = report_path.name if report_path is not None else "data/crash"
         with open(bl, "a", encoding="utf-8", errors="replace") as f:
-            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
-                    f"run_noah.py: не запустился {kind}; отчёт: "
-                    f"{report_path.name if report_path is not None else 'data/crash'}\n")
+            log_entry = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] run_noah.py: не запустился {kind}; отчёт: {boot_log_name}\n"
+            f.write(log_entry)
     except Exception:
         pass
     try:
