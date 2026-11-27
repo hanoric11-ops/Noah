@@ -14,6 +14,10 @@ rem v0.29.5: every step is appended to data\boot_log.txt (folder, version,
 rem chosen python, exit code) - a trace for failures that happen BEFORE
 rem Python prints anything. The window also shows the version number, so
 rem it is visible which copy is actually running.
+rem v0.29.7: the exit-code line is written with the redirection FIRST
+rem (">>log echo ..."): a digit standing right before ">>" was eaten by
+rem cmd.exe as a file-handle number, so the log showed "exit code: " with
+rem no number at all.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
@@ -47,7 +51,7 @@ echo Python: %PYEXE%
 echo [%date% %time%] python: %PYEXE%>>"%BOOTLOG%"
 "%PYEXE%" run_noah.py
 set "RC=%ERRORLEVEL%"
-echo [%date% %time%] run_noah.py exit code: %RC%>>"%BOOTLOG%"
+>>"%BOOTLOG%" echo [%date% %time%] run_noah.py exit code: %RC%
 if not "%RC%"=="0" goto failed
 goto :eof
 
