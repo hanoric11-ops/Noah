@@ -137,7 +137,7 @@
   },
   "memory": {
     "context_messages": 14,
-    "db_path": "data/memory.db"
+    "db_path": "memory.db"
   },
   "mind": {
     "enabled": true,

@@ -19,7 +19,30 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+
+# v0.30.0 «Пути данных — один источник правды» (аудит п.1.4): решение
+# «где лежат данные» принимается ВСЁГДА здесь, в paths.py. Никто больше
+# не вычисляет data/ сам (core.py читала несуществующую секцию
+# config["paths"], journal.py — свой копии логики, memory.db — относила
+# к рабочей папке). app_data_dir() — прикладная папка (журнал, базы,
+# Разум, скриншоты); data_root() — общая папка тяжёлых файлов (речь,
+# кеши). Обе функции кешируются и ни при каком сбое не бросают.
+_app_data_cache: "Path | None" = None
+_app_data_done = False
+_config_override: "str | None" = None   # пути из config["paths"]["data_dir"]
+
+
+def set_data_dir_override(path) -> None:
+    """v0.30.0: принудительно задать прикладную папку данных (config.json
+    paths.data_dir). Сбрасывает кеш app_data_dir() — звать до первого
+    вызова app_data_dir(), чтобы решение принять заново."""
+    global _app_data_cache, _app_data_done, _config_override
+    if path:
+        _config_override = str(path)
+        _app_data_cache = None
+        _app_data_done = False
 
 
 def data_root() -> Path:
@@ -48,6 +71,53 @@ def data_root() -> Path:
     p = Path(__file__).resolve().parent.parent / "data"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def app_data_dir() -> Path:
+    """Прикладная папка данных: data/ рядом с программой.
+
+    v0.30.0 «Пути данных — один источник правды» (аудит п.1.4): это
+    ТАК ЖЕ папка, где живёт журнал (noah/journal.py) — решение
+    "где лежат данные" принимается ОДИН раз, здесь. Приоритет:
+      1) NOAH_DATA_DIR — переменная окружения (тесты так изолируются);
+      2) data/ рядом с программой: папка проекта (исходники) или папка
+         exe (собранный Ной.exe); если записать туда нельзя
+         (read-only диск, установка в Program Files) —
+      3) data_root() — общая папка общих данных (C:/ProgramData/Noah).
+
+    Всё, что относится к приложению (журнал, memory.db, cliplog.db,
+    fileindex.db, data/mind Разума, скриншоты), идёт ОТСЮДА.
+    """
+    global _app_data_cache, _app_data_done
+    if not _app_data_done:
+        _app_data_done = True
+        try:
+            env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
+            if env:
+                p = Path(env)
+                p.mkdir(parents=True, exist_ok=True)
+                _app_data_cache = p
+                return p
+            if _config_override:
+                p = Path(_config_override)
+                p.mkdir(parents=True, exist_ok=True)
+                _app_data_cache = p
+                return p
+            if getattr(sys, "frozen", False):
+                base = Path(sys.executable).resolve().parent
+            else:
+                base = Path(__file__).resolve().parent.parent
+            d = base / "data"
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".noah_app_data_probe.tmp"   # папка реально записываема?
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            _app_data_cache = d
+        except Exception:
+            _app_data_cache = None
+    if _app_data_cache is not None:
+        return _app_data_cache
+    return data_root()
 
 
 def downloads_state_file() -> Path:

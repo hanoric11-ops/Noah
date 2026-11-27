@@ -935,7 +935,12 @@ class Panel(QMainWindow):
             voice_name=str(self.cfg.get("voice", {}).get("tts_voice", "dmitri") or "dmitri"),
             on_fail=lambda reason: self.voice_error.emit(str(reason)),
             on_notice=lambda note: self.voice_error.emit(str(note)),
-            output_device=self.cfg.get("ui", {}).get("audio_output_device"))
+            output_device=self.cfg.get("ui", {}).get("audio_output_device"),
+            # v0.30.0 «Голос и уши из интерфейса»: событие «рот заговорил»
+            # → ядро глушит будилку (анти-эхо); «рот закончил» → ядро
+            # открывает уши без имени на followup_s (как у Алисы).
+            on_start=lambda: self.bus.send({"type": "voice.mouth_start"}),
+            on_idle=lambda: self.bus.send({"type": "voice.mouth_end"}))
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
@@ -1586,9 +1591,13 @@ class Panel(QMainWindow):
                 on_text=self.voice_text.emit,
                 on_partial=self.voice_partial.emit,
                 on_error=lambda e: self.voice_error.emit(str(e)),
-                input_device=self._selected_input_device()
+                # v0.30.0: ИМЯ устройства — главный ключ (индексы PortAudio
+                # переезжают); индекс как запасной.
+                input_device=(self._selected_input_device_name()
+                              or self._selected_input_device())
                 if hasattr(self, "cmb_audio_in") else
-                self.cfg.get("ui", {}).get("audio_input_device"))
+                self.cfg.get("ui", {}).get("audio_input_device_name")
+                or self.cfg.get("ui", {}).get("audio_input_device"))
             self._listener.start()
             if need_strip:
                 self._dl_emit("done", note="Уши готовы — можно говорить.")
@@ -1610,7 +1619,8 @@ class Panel(QMainWindow):
         if not text:
             return
         self.input.setText(text)
-        self._send()
+        # v0.30.0: канал «voice» — ответ на голосовой вопрос озвучивается
+        self._send(channel="voice")
 
     def _voice_partial_gui(self, text: str) -> None:
         self.input.setPlaceholderText(f"🎤 {text}")
@@ -1807,6 +1817,18 @@ class Panel(QMainWindow):
             line = "движок речи ещё не собран"
         extra = ("Пайпер работает на процессоре: видеопамять остаётся мозгу. "
                  "Голос применяется к следующим фразам.")
+        # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
+        # сколько отброшено валидатором (кнопка «Говорить» в этом процессе;
+        # телеметрия будилки идёт в журнал панели через voice.wake_status).
+        try:
+            st = ve.EARS_STATS
+            extra += (f" Уши (кнопка «Говорить»): принято {st['accepted']}, "
+                      f"отброшено {st['rejected']}.")
+        except Exception:
+            pass
+        wake = "будилка вкл" if bool(self.cfg.get("voice", {}).get("wake_enabled", True)) \
+            else "будилка выкл"
+        extra += f" {wake}."
         hwline = ""
         try:
             hwline = hwmod.voice_mode_line() + "."
@@ -1827,6 +1849,33 @@ class Panel(QMainWindow):
                          f"Служу верно — напоминания скажу точно в срок.",
                          force=True)
 
+    def _voice_diag(self) -> None:
+        """v0.30.0: «Диагностика» — окно диагностики голоса (check_voice.py).
+
+        Запускается В ПОДПРОЦЕССЕ: окно диагностики живёт своей жизнью
+        (живой уровень микрофона, кнопка прогона, отчёт в voice_report.txt),
+        а панель при этом не блокируется. Скрипт сам подставит путь и
+        запустится — импорт окна в процессе панели не нужен.
+        """
+        try:
+            import subprocess
+            import sys
+            script = BASE_DIR / "check_voice.py"
+            if not script.is_file():
+                self.voice_error.emit("check_voice.py не найден — переустановите Ной.")
+                return
+            kwargs = {}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
+            try:
+                subprocess.Popen([sys.executable, str(script), "--gui"],
+                                 cwd=str(BASE_DIR), **kwargs)
+                journal.log("панель", "голос: диагностика запущена в окне")
+            except Exception as e:
+                self.voice_error.emit(f"Диагностика не запустилась: {e}")
+        except Exception as e:                              # noqa: BLE001
+            self.voice_error.emit(f"Диагностика не запустилась: {e}")
+
     # -------------------------------------------- v0.9.8: выбор устройства
     # v0.13.1 «Живой отклик»: PortAudio-перечисление устройств вынесено из
     # построения панели в фон. С «неудобными» USB-микрофонами (как у хозяина —
@@ -1836,6 +1885,7 @@ class Panel(QMainWindow):
     def _fill_audio_devices(self) -> None:
         """«Устройство вывода»: сразу дефолт Windows, полный список — из фона."""
         self._audio_out_ids = [None]   # «По умолчанию (Windows)»
+        self._audio_out_names = [""]
         self.cmb_audio_out.clear()
         self.cmb_audio_out.addItem("По умолчанию (Windows)")
         self._audio_enum_start()
@@ -1843,6 +1893,7 @@ class Panel(QMainWindow):
     def _fill_audio_in_devices(self) -> None:
         """«Микрофон»: сразу дефолт Windows, полный список — из фона."""
         self._audio_in_ids = [None]
+        self._audio_in_names = [""]
         self.cmb_audio_in.clear()
         self.cmb_audio_in.addItem("По умолчанию (Windows)")
         self._audio_enum_start()
@@ -1868,20 +1919,24 @@ class Panel(QMainWindow):
         except Exception:
             out, inp = [], []
         self._audio_out_ids = [None]
+        self._audio_out_names = [""]
         self.cmb_audio_out.clear()
         self.cmb_audio_out.addItem("По умолчанию (Windows)")
         for idx, name, ch, api in (out or []):
             self.cmb_audio_out.addItem(voicemod.device_label(idx, name, ch, api))
             self._audio_out_ids.append(idx)
+            self._audio_out_names.append(str(name))
         saved = self.cfg.get("ui", {}).get("audio_output_device")
         if saved is not None and saved in self._audio_out_ids:
             self.cmb_audio_out.setCurrentIndex(self._audio_out_ids.index(saved))
         self._audio_in_ids = [None]
+        self._audio_in_names = [""]
         self.cmb_audio_in.clear()
         self.cmb_audio_in.addItem("По умолчанию (Windows)")
         for idx, name, ch, api in (inp or []):
             self.cmb_audio_in.addItem(voicemod.device_label(idx, name, ch, api))
             self._audio_in_ids.append(idx)
+            self._audio_in_names.append(str(name))
         saved_in = self.cfg.get("ui", {}).get("audio_input_device")
         if saved_in is not None and saved_in in self._audio_in_ids:
             self.cmb_audio_in.setCurrentIndex(self._audio_in_ids.index(saved_in))
@@ -1893,11 +1948,25 @@ class Panel(QMainWindow):
         except Exception:
             return None
 
+    def _selected_output_device_name(self) -> str:
+        """ИМЯ выбранного устройства вывода (ключ — индексы переезжают)."""
+        try:
+            return self._audio_out_names[self.cmb_audio_out.currentIndex()] or ""
+        except Exception:
+            return ""
+
     def _selected_input_device(self):
         try:
             return self._audio_in_ids[self.cmb_audio_in.currentIndex()]
         except Exception:
             return None
+
+    def _selected_input_device_name(self) -> str:
+        """ИМЯ выбранного микрофона (ключ — индексы переезжают)."""
+        try:
+            return self._audio_in_names[self.cmb_audio_in.currentIndex()] or ""
+        except Exception:
+            return ""
 
     def _audio_test(self) -> None:
         """«Тест звука» — играем зашитый в архив эталонный тон на выбранном
@@ -3507,8 +3576,16 @@ class Panel(QMainWindow):
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
         self.btn_voice_test.clicked.connect(self._voice_test)
+        # v0.30.0 «Диагностика голоса в интерфейсе» (план п.1): полная
+        # проверка тракта «уши → мозг → рот» в отдельном окне с живым
+        # уровнем микрофона — как Ной_Диагностика.bat, но из панели.
+        self.btn_voice_diag = QPushButton("Диагностика")
+        self.btn_voice_diag.setToolTip("Открыть окно диагностики голоса: "
+                                       "микрофон, уши, рот, отчёт в файл")
+        self.btn_voice_diag.clicked.connect(self._voice_diag)
         _vrow.addWidget(self.cmb_voice, 1)
         _vrow.addWidget(self.btn_voice_test, 0)
+        _vrow.addWidget(self.btn_voice_diag, 0)
         flu.addRow("Голос:", _vrow)
         self.lbl_voice_status = QLabel()
         self.lbl_voice_status.setObjectName("pageSub")
@@ -4659,14 +4736,19 @@ class Panel(QMainWindow):
         self._await_stream = False
         self.chat_view.clear()
 
-    def _send(self) -> None:
+    def _send(self, channel: str | None = None) -> None:
         text = self.input.text().strip()
         if not text:
             return
         self.input.clear()
         self._append_bubble("user", text)
         self._await_stream = True
-        self.bus.send({"type": "chat.user", "text": text})
+        # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
+        # озвучивает ответ (рот). У руки/чата канала нет — только текст.
+        msg = {"type": "chat.user", "text": text}
+        if channel:
+            msg["channel"] = channel
+        self.bus.send(msg)
         self._switch_page(self.PAGE_CHAT)
 
     def _ask_from_search(self, text: str) -> None:
@@ -4810,7 +4892,15 @@ class Panel(QMainWindow):
             self._log_tail = self._log_tail[-7:]
             self.home_log.setText("\n".join(self._log_tail))
         elif mtype == "voice.wake_state":
-            self._set_ears_state(bool(msg.get("enabled")))
+            # v0.30.0: реальное состояние будилки от ядра (может не совпадать
+            # с конфигом, если микрофон не открылся) — кнопка и конфиг
+            # в памяти подстраиваются под факт.
+            enabled = bool(msg.get("enabled"))
+            self._set_ears_state(enabled)
+            try:
+                self.cfg.setdefault("voice", {})["wake_enabled"] = enabled
+            except Exception:
+                pass
         elif mtype == "voice.partial":
             # живой текст команды: хозяин видит, ЧТО Ной расслышал
             self.input.setPlaceholderText(f"🎤 {msg.get('text', '')}" if msg.get("text")
@@ -5264,12 +5354,23 @@ class Panel(QMainWindow):
         except Exception:
             pass
         if self.speaker is not None:
-            self.speaker.enabled = self.cb_voice_rem.isChecked()
+            # v0.30.0 ФИКС: раньше рот отключался ВСЕГДА, когда снималась
+            # галочка «Озвучивать напоминания» — и голосовые ответы тоже
+            # молчали. Галочка воротит ОЗВУЧИВАНИЕ напоминаний (проверка
+            # отдельно в notify.show), а рот остаётся включенным, пока
+            # не выключен сам голос (voice.engine = "off").
+            self.speaker.enabled = (str(self.cfg.get("voice", {}).get("engine", "auto"))
+                                    != "off")
         # v0.9.8: выбранные устройства вывода и микрофона (применяем сразу)
         try:
             cfg["ui"]["audio_output_device"] = self._selected_output_device()
             self.speaker.output_device = cfg["ui"]["audio_output_device"]
             cfg["ui"]["audio_input_device"] = self._selected_input_device()
+            # v0.30.0: ИМЯ устройства — главный ключ (индексы PortAudio
+            # переезжают при смене набора устройств). Имя уходит в конфиг,
+            # и ядро берёт микрофон ПО ИМЕНИ для будилки.
+            cfg["ui"]["audio_output_device_name"] = self._selected_output_device_name()
+            cfg["ui"]["audio_input_device_name"] = self._selected_input_device_name()
         except Exception:
             pass
         if not self.cb_voice_in.isChecked() and self._listener is not None \

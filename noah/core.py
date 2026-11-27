@@ -28,6 +28,7 @@ from noah.memory import Memory
 from noah.cliplog import ClipStore
 from noah.fileindex import FileIndex
 from noah.web import weather_response
+from noah.paths import app_data_dir
 from noah.actions.vision import whats_on_screen
 
 # v0.29.0 «Разум Ouroboros»: память, саморазвитие, модули по запросу.
@@ -38,34 +39,116 @@ except Exception:                                       # pragma: no cover
     Mind = None                                         # type: ignore[assignment]
 
 
+def _migrate_mind_db(data_dir) -> None:
+    """v0.30.0: Разум — в data/mind/memory.db, память диалогов — в
+    data/memory.db. Раньше Разум делил файл с памятью (data/memory.db
+    содержал и messages, и notes/note_versions/reflections). Если старый
+    объединённый файл есть, а новый Разума ещё нет — переносим таблицы
+    Разума один раз (старыя память диалогов остаётся на месте).
+    """
+    try:
+        import sqlite3 as _sq
+        from pathlib import Path as _P
+        old_db = _P(data_dir) / "memory.db"
+        new_db = _P(data_dir) / "mind" / "memory.db"
+        if not old_db.is_file() or new_db.is_file():
+            return
+        old_conn = _sq.connect(str(old_db))
+        tables = {r[0] for r in old_conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        mind_tables = {"notes", "note_versions", "reflections"} & tables
+        if not mind_tables:
+            old_conn.close()
+            return
+        new_db.parent.mkdir(parents=True, exist_ok=True)
+        new_conn = _sq.connect(str(new_db))
+        # присоединяем старую базу к новой — чтобы INSERT..SELECT увидел
+        # старые таблицы (два отдельных соединения не видят друг друга).
+        new_conn.execute("ATTACH DATABASE ? AS olddb", (str(old_db),))
+        for t in sorted(mind_tables):
+            info = old_conn.execute(f"PRAGMA table_info({t})").fetchall()
+            # (cid, name, type, notnull, dflt_value, pk)
+            col_defs = []
+            col_names = []
+            for _cid, name, ctype, _nn, _dflt, pk in info:
+                q = '"' + str(name).replace('"', '""') + '"'
+                col_names.append(q)
+                pk_part = " PRIMARY KEY" if pk else ""
+                col_defs.append(f"{q} {ctype or 'TEXT'}{pk_part}")
+            if not col_defs:
+                continue
+            new_conn.execute(f"CREATE TABLE {t} ({', '.join(col_defs)})")
+            new_conn.execute(f"INSERT INTO {t} SELECT * FROM olddb.{t}")
+        new_conn.commit()
+        old_conn.close()
+        new_conn.close()
+        journal_log("ядро", "mind_db_migrated",
+                    detail=f"Разум → {new_db} (таблицы: {sorted(mind_tables)})")
+    except Exception:
+        pass
+
+
 class NoahCore:
     """Основной класс ядра системы Noah."""
     
     def __init__(self, port=None):
         self._config = load_config()
+        # v0.30.0: config paths.data_dir — переопределение папки данных.
+        # Применяем ДО первого app_data_dir() и пересваиваем noah.DATA_DIR
+        # (у потребителей from noah import DATA_DIR — увидят новую папку).
+        _cfg_data = str(self._config.get("paths", {}).get("data_dir") or "").strip()
+        if _cfg_data:
+            from noah.paths import set_data_dir_override
+            set_data_dir_override(_cfg_data)
+            import noah as _noah_mod
+            _noah_mod.DATA_DIR = app_data_dir()
         self._profile = self._get_active_profile()
+        # v0.30.0: db_path из конфига — относительный путь. Раньше он
+        # трактовался как data/memory.db относительно РАБОЧЕЙ ПАПКИ
+        # (запуск из другой папки — база в другом месте). Теперь
+        # относительная часть считается против ЕДИНОЙ папки данных
+        # app_data_dir() — данных больше не расползается.
+        _mem_db = str(self._config["memory"]["db_path"] or "memory.db")
+        _mem_path = Path(_mem_db)
+        if not _mem_path.is_absolute():
+            # обратная совместимость: старый конфиг вёл "data/memory.db"
+            # (относительно РАБОЧЕЙ ПАПКИ). Теперь папка данных — одна
+            # (app_data_dir), "data/memory.db" уже живёт внутри неё —
+            # убираем дублирующий "data/", чтобы не было data/data/memory.db.
+            _parts = _mem_path.parts
+            if len(_parts) > 1 and _parts[0] == "data":
+                _mem_path = Path(*_parts[1:])
+            _mem_path = app_data_dir() / _mem_path
         self._memory = Memory(
-            str(self._config["memory"]["db_path"]),
+            str(_mem_path),
             profile=self._profile
         )
         self._handlers: dict[str, Callable] = {}
-        self._journal_path = (Path(self._config.get("paths", {}).get("data") or 
-                                  Path(__file__).resolve().parent.parent / "data") / "journal.log")
-        self._cliplog_path = (Path(self._config.get("paths", {}).get("data") or
-                                    Path(__file__).resolve().parent.parent / "data") / "cliplog.db")
+        # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
+        # папка данных ОДНА — из noah/paths.py::app_data_dir (data/ рядом
+        # с программой, иначе общая C:/ProgramData/Noah). Раньше тут была
+        # несуществующая секцию config["paths"] с откатом на data/ рядом
+        # с кодом — данные могли расползаться по двум папкам.
+        _data_dir = app_data_dir()
+        self._journal_path = _data_dir / "journal.log"
+        self._cliplog_path = _data_dir / "cliplog.db"
         self._journal_file = self._journal_path
         self._router = Router()
         self._port = port
 
         # v0.29.0 «Разум Ouroboros»: долговременная память, саморазвитие,
-        # модули по запросу. Данные — рядом с журналом ядра (та же папка
-        # data/, как у journal.log/cliplog.db); шину (п.1.3) не трогаем.
+        # модули по запросу. Данные Разума — в data/mind/ (как в
+        # noah/mind/memory.py: «Хранилище: SQLite data/mind/memory.db»).
+        # v0.30.0: раньше передавался data/ разом с журналом, и базы
+        # Разума (notes/note_versions/reflections) делили файл с памятью
+        # диалогов (messages) — теперь Разум в своей подпапке.
         self._mind = None
         if Mind is not None \
                 and bool(self._config.get("mind", {}).get("enabled", True)):
             try:
+                _migrate_mind_db(app_data_dir())
                 self._mind = Mind(
-                    data_dir=self._journal_path.parent,
+                    data_dir=app_data_dir() / "mind",
                     profile=self._profile,
                     cfg=self._config,
                 )
@@ -124,7 +207,7 @@ class NoahCore:
     def stop(self) -> None:
         """Остановить ядро Noah."""
         import os
-        journal_file = Path(__file__).resolve().parent.parent / "data" / "journal.log"
+        journal_file = app_data_dir() / "journal.log"
         if self._mind is not None:
             try:
                 self._mind.close()
@@ -422,7 +505,7 @@ class NoahCore:
                     limit = content.get("limit", 10)
                     try:
                         from pathlib import Path as P
-                        db_path = self._config.get("paths", {}).get("data") or str(Path(__file__).resolve().parent.parent / "data")
+                        db_path = str(app_data_dir())
                         idx = FileIndex(P(db_path) / "fileindex.db")
                         files = idx.search(search_text, limit=limit)
                         result = {
@@ -571,6 +654,265 @@ class BrainManager:
         return self._config["brains"]["cloud"].get("enabled", False)
 
 
+class VoiceService:
+    """Постоянные уши (будилка «Ной») в службе ядра — v0.30.0 «Голос и уши
+    из интерфейса».
+
+    Всё, что связано с голосом и ушами из интерфейса, живёт в ядре:
+      • «👂 Уши» (voice.wake_toggle) — вкл/выкл постоянного слушания;
+      • voice.mouth_start / voice.mouth_end — анти-эхо и follow-up
+        «как у Алисы»: рот говорит — будилка глухая; рот закончил —
+        ушки открываются без имени на voice.followup_s;
+      • voice.wake_status / voice.partial / voice.speak — статус, живой
+        текст команды и честные реплики в панель;
+      • config.updated — перезапуск будилки, если изменились её настройки
+        или выбранный микрофон.
+
+    Команда из будилки шлётся в шину как chat.user с channel «voice» —
+    именно этот канал панель озвучивает в ответе. Движок речи собирается
+    В ПОТРЕБИТЕЛЬСКОМ процессе (каждый процесс — сам, см. noah/voice.py:
+    «Панель — отдельный процесс от ядра; каждый собирает движок сам»).
+    """
+
+    def __init__(self, cfg: dict, send) -> None:
+        self._cfg = cfg
+        self._send = send
+        self._wake = None           # WakeListener
+        self._lock = threading.Lock()
+        self._busy = False          # старт ушей в фоне — не блокировать цикл
+        self._want = False         # чего хочет хозяин (вкл/выкл) — на случай
+                                   # быстрой отмены в ходе открытия микрофона
+        self._built = False        # движок речи собран в этом процессе
+
+    # ------------------------------------------------------------ настройки
+    @staticmethod
+    def _sig(cfg: dict) -> tuple:
+        """Фирменный хэш настроек ушей — перезапуск только при изменениях."""
+        v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+        ui = cfg.get("ui", {}) if isinstance(cfg.get("ui"), dict) else {}
+        keys = ("wake_enabled", "wake_word", "silence_finish_s", "max_record_s",
+                "followup_s", "min_command_chars", "min_voice_rms",
+                "vad_noise_factor", "stt_model", "stt_device", "stt_gigaam",
+                "stt_fallback")
+        sig = tuple((k, str(v.get(k))) for k in keys)
+        sig += (str(ui.get("audio_input_device")),
+                str(ui.get("audio_input_device_name")))
+        return sig
+
+    def _voice_cfg(self) -> dict:
+        v = self._cfg.get("voice", {})
+        return v if isinstance(v, dict) else {}
+
+    def _input_device(self):
+        """Микрофон для будилки: ИМЯ — главный ключ (индексы PortAudio
+        переезжают при смене набора устройств), индекс — запасной."""
+        ui = self._cfg.get("ui", {}) or {}
+        name = str(ui.get("audio_input_device_name") or "").strip()
+        if name:
+            return name
+        dev = ui.get("audio_input_device")
+        return None if dev in (None, "", -1) else dev
+
+    # -------------------------------------------------------------- движок
+    def _ensure_engine(self) -> bool:
+        """Собрать движок речи в ПОТРЕБИТЕЛЬСКОМ процессе (каждый — сам)."""
+        if self._built:
+            return True
+        try:
+            from noah import voice_engine as ve
+            ve.ENGINE.build(self._cfg)
+            self._built = True
+            journal_log("ядро", "voice_engine_ready",
+                        detail=ve.ENGINE.status_line())
+            return True
+        except Exception as e:                                # noqa: BLE001
+            journal_log("ядро", "voice_engine_error",
+                        detail=f"{type(e).__name__}: {e}", level="e")
+            return False
+
+    # ------------------------------------------------------------ будилка
+    def start_wake(self, background: bool = True) -> None:
+        """Включить постоянные уши (из фона, если background=True)."""
+        with self._lock:
+            if self._wake is not None:
+                return
+            if self._busy:
+                return
+            self._want = True
+            if not background:
+                self._do_start_wake()
+                return
+            self._busy = True
+        threading.Thread(target=self._do_start_wake, daemon=True,
+                         name="noah-wake-start").start()
+
+    def _do_start_wake(self) -> None:
+        try:
+            with self._lock:
+                self._busy = True
+            if not self._ensure_engine():
+                self._fail_wake("Движок ушей не собран — перезапустите Ной.")
+                return
+            try:
+                from noah.wake import WakeListener
+            except Exception as e:                            # noqa: BLE001
+                self._fail_wake(f"будилка недоступна: {e}")
+                return
+            try:
+                wake = WakeListener(
+                    on_command=self._on_command,
+                    on_status=self._on_status,
+                    on_partial=self._on_partial,
+                    input_device=self._input_device(),
+                    cfg=self._cfg)
+                if not wake.start():
+                    self._fail_wake("микрофон не открылся — уши не включились "
+                                    "(проверьте выбор микрофона в Настройках)")
+                    return
+            except Exception as e:                            # noqa: BLE001
+                self._fail_wake(f"уши не поднялись: {e}")
+                return
+            with self._lock:
+                # отмена в ходе старта (выключили быстрее, чем открыли микрофон)
+                if not self._want:
+                    try:
+                        wake.stop()
+                    except Exception:                         # noqa: BLE001
+                        pass
+                    return
+                self._wake = wake
+            word = str(self._voice_cfg().get("wake_word", "ной") or "ной")
+            journal_log("ядро", "voice_wake_started", detail=f"будилка «{word}»")
+            self._send({"type": "voice.wake_state", "enabled": True})
+            self._send({"type": "voice.wake_status",
+                        "text": f"Уши включены — слушаю имя «{word}»."})
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def _fail_wake(self, reason: str) -> None:
+        journal_log("ядро", "voice_wake_error", detail=reason, level="e")
+        self._send({"type": "voice.wake_status", "text": reason})
+        self._send({"type": "voice.wake_state", "enabled": False})
+
+    def stop_wake(self) -> None:
+        with self._lock:
+            self._want = False
+            wake = self._wake
+            self._wake = None
+        if wake is not None:
+            try:
+                wake.stop()
+            except Exception:                                 # noqa: BLE001
+                pass
+            journal_log("ядро", "voice_wake_stopped")
+
+    def on_wake_toggle(self, enabled: bool) -> None:
+        """voice.wake_toggle из панели («👂 Уши»)."""
+        if enabled:
+            self.start_wake()
+        else:
+            self.stop_wake()
+            self._send({"type": "voice.wake_state", "enabled": False})
+            self._send({"type": "voice.wake_status",
+                        "text": "Уши выключены — слушаю только по кнопке «Говорить»."})
+
+    def on_mouth_state(self, busy: bool) -> None:
+        """voice.mouth_start / voice.mouth_end от панели — анти-эхо и
+        follow-up: рот говорит → будилка глухая; рот закончил → уши без
+        имени на voice.followup_s (как у Алисы)."""
+        with self._lock:
+            wake = self._wake
+        if wake is None:
+            return
+        try:
+            wake.set_muted(busy)
+            if not busy:
+                wake.open_followup()
+        except Exception as e:                                # noqa: BLE001
+            journal_log("ядро", "voice_mouth_state_error",
+                        detail=f"{type(e).__name__}: {e}", level="e")
+
+    def on_config_updated(self) -> None:
+        """config.updated — перезапустить будилку, если изменились
+        её настройки или выбранный микрофон."""
+        try:
+            from noah import config as cfgmod
+            new = cfgmod.load()
+        except Exception:                                     # noqa: BLE001
+            return
+        if self._sig(new) == self._sig(self._cfg):
+            self._cfg = new
+            return
+        self._cfg = new
+        with self._lock:
+            running = self._wake is not None
+        if not bool(self._voice_cfg().get("wake_enabled", True)):
+            if running:
+                self.stop_wake()
+                self._send({"type": "voice.wake_state", "enabled": False})
+            return
+        # будилка включена: перезапускаем (так же включает и после
+        # выключения — настройки вернули «вкл» в конфиге)
+        if running:
+            with self._lock:
+                wake = self._wake
+                self._wake = None
+            if wake is not None:
+                try:
+                    wake.stop()
+                except Exception:                             # noqa: BLE001
+                    pass
+                journal_log("ядро", "voice_wake_restart",
+                            detail="настройки ушей изменились")
+        self.start_wake()
+
+    # ------------------------------------------------------------ команда
+    def _on_command(self, text: str) -> None:
+        """Команда от будилки — в диалог и в мозг (с каналом «voice»)."""
+        text = str(text or "").strip()
+        if not text:
+            # имя услышано, а команда не прошла валидатор — честная фраза,
+            # как у Алисы («повторите»), вместо выдумки или молчания.
+            self._send({"type": "voice.speak",
+                        "text": "Не расслышал — повторите, пожалуйста."})
+            return
+        try:
+            self._send({"type": "chat.user_echo", "text": text})
+        except Exception:                                     # noqa: BLE001
+            pass
+        self._send({"type": "chat.user", "text": text, "channel": "voice"})
+        self.open_followup()
+
+    def open_followup(self) -> None:
+        """«как у Алисы»: после команды — уши без имени на followup_s."""
+        with self._lock:
+            wake = self._wake
+        if wake is not None:
+            try:
+                wake.open_followup()
+            except Exception:                                 # noqa: BLE001
+                pass
+
+    def _on_status(self, text: str) -> None:
+        extra = ""
+        try:
+            from noah import voice_engine as ve
+            st = ve.EARS_STATS
+            extra = (f" · уши: принято {st['accepted']}, "
+                     f"отброшено {st['rejected']}")
+        except Exception:                                     # noqa: BLE001
+            pass
+        self._send({"type": "voice.wake_status",
+                    "text": str(text)[:200] + extra})
+
+    def _on_partial(self, text: str) -> None:
+        self._send({"type": "voice.partial", "text": str(text or "")[:200]})
+
+    def shutdown(self) -> None:
+        self.stop_wake()
+
+
 # ============================================ v0.29.6: служба ядра на шине
 _CORE_BUS_HINT = (
     "Библиотека websockets недоступна — служба ядра не может подключиться к "
@@ -585,6 +927,10 @@ _CORE_BUS_HINT = (
 _KNOWN_TYPES = frozenset((
     "chat.user", "chat", "chat.new_session",
     "mind", "tool", "vision", "file", "clipboard",
+    # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт управляется
+    # из панели — ядро слушает эти сообщения (см. VoiceService).
+    "voice.wake_toggle", "voice.mouth_start", "voice.mouth_end",
+    "config.updated",
 ))
 
 
@@ -615,6 +961,17 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     if str(message.get("origin", "")) == "core":
         return
 
+    # ---- v0.30.0: голосовой тракт из интерфейса (см. VoiceService) ----
+    if msg_type == "voice.wake_toggle":
+        core.voice.on_wake_toggle(bool(message.get("enabled")))
+        return
+    if msg_type in ("voice.mouth_start", "voice.mouth_end"):
+        core.voice.on_mouth_state(msg_type == "voice.mouth_start")
+        return
+    if msg_type == "config.updated":
+        core.voice.on_config_updated()
+        return
+
     if msg_type in ("chat.user", "chat"):
         text = str(message.get("text", message.get("content", "")) or "").strip()
         if not text:
@@ -626,7 +983,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             answer = result.get("content", "")
         else:
             answer = "" if result is None else str(result)
-        bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main"})
+        # v0.30.0: канал «voice» проходит через ядро — панель озвучивает
+        # ответы на голосовые вопросы (рот в процессе панели).
+        bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
+                  "channel": message.get("channel")})
         return
 
     if msg_type == "chat.new_session":
@@ -689,12 +1049,24 @@ def serve_forever(port: int) -> int:
         journal_log("ядро", "serve_no_websockets", detail=str(_no_ws), level="e")
         return 2
 
+    # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт (будилка,
+    # анти-эхо, follow-up) живёт в службе ядра — уши работают сразу
+    # после старта и не зависят от открытой панели.
+    voice = VoiceService(core._config, bus.send)
+    core.voice = voice
+
     label = _chat_model_label(core)
     journal_log("ядро", "serve_started",
                 detail=f"служба ядра отвечает на шине ws://127.0.0.1:{port} "
                        f"(мозг: {label})")
     bus.send({"type": "core.info", "local_model": label})
     print(f"[NoahCore] Служба ядра на шине ws://127.0.0.1:{port} (мозг: {label})")
+
+    # уши поднимаются С ядром, если в конфиге включена будилка
+    if bool(core._config.get("voice", {}).get("wake_enabled", True)):
+        journal_log("ядро", "voice_wake_autostart",
+                    detail="voice.wake_enabled — поднимаю будилку")
+        voice.start_wake()
 
     try:
         # core.info повторяется раз в 30 секунд: панель или консоль могут
@@ -721,6 +1093,10 @@ def serve_forever(port: int) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            voice.shutdown()
+        except Exception:
+            pass
         try:
             core.stop()
         except Exception:
