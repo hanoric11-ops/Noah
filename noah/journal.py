@@ -59,35 +59,26 @@ _echo_override: "bool | None" = None   # для тестов; None = «как п
 
 # ---------------------------------------------------------------- пути/режим
 
-# Решение «где лежит журнал» принимается один раз и кешируется: папка
-# data/ РЯДОМ С ПРОГРАММОЙ (жалоба хозяина 25.11: «путь ошибок другой,
-# а не корневой проекта» — журнал уезжал в C:/ProgramData/Noah).
+# Решение «где лежит журнал» принимается ВСЁГДА в noah/paths.py
+# (app_data_dir, v0.30.0 «Пути данных — один источник правды»): папка
+# data/ РЯДОМ С ПРОГРАММОЙ (папка проекта или exe), если записать
+# туда нельзя — общая папка данных C:/ProgramData/Noah.
 _local_base_cache: "Path | None" = None
 _local_base_done = False
 
 
 def _local_base() -> "Path | None":
-    """data/ рядом с программой: папка проекта (для exe — папка exe).
+    """data/ рядом с программой — ЕДИНИЙ источник правды (noah.paths).
 
-    Если записать туда нельзя (read-only диск, установка в Program Files) —
-    None, и тогда журнал и crash-отчёты пишутся в общую папку данных
-    C:/ProgramData/Noah (noah.paths.data_root), как раньше.
+    v0.30.0: логика перенесена в noah/paths.py::app_data_dir — здесь
+    только ленивый импорт и кеширование (нет циклов: paths лёгкий).
     """
     global _local_base_cache, _local_base_done
     if not _local_base_done:
         _local_base_done = True
         try:
-            if getattr(sys, "frozen", False):
-                base = Path(sys.executable).resolve().parent
-            else:
-                import noah  # noqa: PLC0415 — сами живём в пакете noah
-                base = noah.BASE_DIR
-            d = base / "data"
-            d.mkdir(parents=True, exist_ok=True)
-            probe = d / ".journal_probe.tmp"   # папка реально записываема?
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink(missing_ok=True)
-            _local_base_cache = d
+            from noah.paths import app_data_dir  # noqa: PLC0415
+            _local_base_cache = app_data_dir()
         except Exception:
             _local_base_cache = None
     return _local_base_cache

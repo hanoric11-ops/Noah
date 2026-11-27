@@ -617,11 +617,15 @@ class Speaker:
 
     def __init__(self, volume: float = 1.0, on_fail=None, on_notice=None,
                  voice_name: str | None = None, output_device=None,
-                 app_volume: float = 1.0, on_idle=None) -> None:
+                 app_volume: float = 1.0, on_idle=None, on_start=None) -> None:
         self.volume = max(0.0, min(1.0, float(volume)))
         # v0.25.0: громкость ПРИЛОЖЕНИЯ в микшере Windows (не устройства!)
         self.app_volume = max(0.0, min(1.0, float(app_volume)))
         self._on_idle = on_idle           # «рот закончил» → открыть уши без имени
+        # v0.30.0 «Голос и уши из интерфейса»: событие «рот заговорил» —
+        # панель шлёт voice.mouth_start в шину, ядро глушит будилку
+        # (анти-эхо: иначе Ной услышал бы своё имя из собственных фраз).
+        self._on_start = on_start
         self._voice_name = voice_name
         self.output_device = output_device
         self.enabled = True
@@ -699,6 +703,14 @@ class Speaker:
             except Exception:
                 pass
 
+    def _notify_start(self) -> None:
+        """v0.30.0: «рот заговорил» — для анти-эха в ядре (см. on_start)."""
+        if self._on_start:
+            try:
+                self._on_start()
+            except Exception:                                 # noqa: BLE001
+                pass
+
     def _run(self) -> None:
         while self._alive:
             try:
@@ -707,6 +719,7 @@ class Speaker:
                 self._stop_evt.set()      # нечему играть — сбрасываем перебой
                 continue
             self._stop_evt.clear()
+            self._notify_start()          # v0.30.0: анти-эхо ставится ТУДА же
             try:
                 self._speak_text(text)
             except Exception as e:                        # noqa: BLE001
@@ -859,6 +872,7 @@ class Listener:
         self._min_seconds = float(min_seconds)
         self._stream = None
         self._frames: list[bytes] = []
+        self._nframes = 0                # v0.30.0: настоящие кадры (не дамп ×1024)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._sr = 48000
@@ -883,10 +897,20 @@ class Listener:
                 else sd.query_devices(kind="input")
             self._sr = int(info.get("default_samplerate") or 48000)
             self._frames = []
+            self._nframes = 0
 
             def _cb(indata, frames_t, time_info, status):
                 with self._lock:
                     self._frames.append(bytes(indata))
+                    # v0.30.0: считаем РЕАЛЬНЫЕ кадры. Раньше длительность
+                    # оценивалась как len(frames)*1024/sr — при blocksize
+                    # устройства, отличном от 1024 (480, 2048…), короткая
+                    # фраза могла попасться под лимит «слишком короткая» и
+                    # отбрасываться без распознавания.
+                    try:
+                        self._nframes += int(frames_t)
+                    except Exception:                         # noqa: BLE001
+                        pass
 
             self._stream = sd.InputStream(
                 samplerate=self._sr, channels=1, dtype="int16",
@@ -913,10 +937,12 @@ class Listener:
             pass
         with self._lock:
             frames = list(self._frames)
+            nframes = self._nframes
             self._frames = []
+            self._nframes = 0
         seconds = 0.0
         if frames:
-            seconds = (len(frames) * 1024) / float(self._sr)
+            seconds = float(nframes) / float(self._sr)
         if not frames or seconds < self._min_seconds:
             self._err("Слишком короткая фраза — не расслышал.")
             return

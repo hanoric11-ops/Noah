@@ -330,12 +330,17 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
                       "websockets; ответы будут невозможны")
 
     code = 0
-    core = None
     try:
         journal.log("запуск", "стартую ядро (гибридный мозг)…")
-        from noah.core import NoahCore
-        core = NoahCore(port)
-        core.start()
+        # v0.30.0 «Голос и уши из интерфейса»: в однопроцессном режиме ядро
+        # запускается ТАК ЖЕ, как в исходниках — живая служба на шине
+        # (serve_forever). Раньше здесь был только core.start(), который
+        # печатал строки и не подписывался на шине: в exe-режиме ни мозг,
+        # ни уши (будилка живёт в службе ядра) не отвечали.
+        import threading as _threading
+        from noah.core import serve_forever as _core_serve
+        _threading.Thread(target=_core_serve, args=(port,), daemon=True,
+                          name="noah-core").start()
         time.sleep(0.5)
         journal.log("запуск", "ядро запущено")
 
@@ -365,11 +370,8 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
                 code = run_app(port, start_hidden=hidden) or 0
                 journal.log("запуск", "интерфейс закрыт", f"код {code}")
     finally:
-        if core is not None:
-            try:
-                core.stop()
-            except Exception:
-                pass
+        # служба ядра (даемный поток) чистит себя сама в своем finally;
+        # остановка шины ниже завершает все сокеты процесса.
         stop_hub()
     return code
 
