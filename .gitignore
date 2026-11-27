@@ -1,29 +1,13 @@
-# ─── Python ───────────────────────────────────────────────────────────
+# Noah runtime artifacts - they are created on the owner's machine while
+# Noah runs and must not be committed. The old sync churned pyc caches
+# and runtime data (60 .pyc files and data\ were committed on 27.11).
+# Already-tracked files need a one-time untrack:
+#   git rm -r --cached noah/__pycache__ data
 __pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-
-# ─── Ной: данные времени выполнения (живут на ПК в C:\ProgramData\Noah,
-#     в репозитории им места нет — см. Noah_Plan/AUDIT_2026-11-24.md) ──
-journal.log
-*.log
-crash/
-hwprobe.json
-downloads.json
-logs/
-data/*.db
-data/*.db-journal
-data/*.db-wal
-data/*.db-shm
-data/avatar_pos.json
-data/selfdev_heartbeat.json
-data/selfdev_notes.json
-
-# ─── Временные / системные файлы ─────────────────────────────────────
-*.tmp
+*.pyc
+*.pyo
 *.bak
-.DS_Store
-Thumbs.db
-desktop.ini
+*.bak_*
+data/
+noah_report.txt
+panel_patch_report.txt
