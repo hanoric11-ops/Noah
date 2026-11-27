@@ -81,6 +81,25 @@ class NoahCore:
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
 
+        # v0.29.8 «Руки подключены»: реестр действий noah.actions
+        # (напоминания, файлы, система, поиск, погода, буфер, зрение)
+        # нигде не подключался к службе ядра: на ЛЮБОЙ tool-запрос панель
+        # получала «Неизвестный инструмент», и Ной не выполнял команды —
+        # только разговаривал. Теперь каждый tool-запрос идёт в реестр
+        # действий, а мозг получает схемы действий (tools) — модель может
+        # сама вызывать их (function calling). Импорт защищён: без реестра
+        # ядро продолжает отвечать в чате, как раньше.
+        self._action_execute = None
+        self._tools_schema: list[dict] = []
+        try:
+            from noah.actions import execute as _action_execute
+            from noah.actions import get_tools_schema as _tools_schema_fn
+            self._action_execute = _action_execute
+            self._tools_schema = _tools_schema_fn()
+        except Exception as exc:
+            journal_log("ядро", "actions_registry_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
         
@@ -117,12 +136,20 @@ class NoahCore:
         print("[NoahCore] Ядро Noah остановлено.")
     
     def _get_active_profile(self) -> str:
-        """Получить активный профиль пользователя."""
+        """Получить активный профиль пользователя.
+
+        v0.29.8: пустое имя больше не даёт профиль «_default» с лишним
+        подчёркиванием (f-строка всегда непуста, поэтому старый запасной
+        вариант «or active_name» никогда не срабатывал). История диалогов
+        и напоминания снова попадают в профиль «default», а не в мусорный
+        «_default», который не совпадает ни с одним профилем из config.json.
+        """
         profiles = self._config.get("profiles", {})
         active_name = str(profiles.get("active", "default"))
         if active_name in profiles.get("data", {}):
             user_data = profiles["data"][active_name]
-            return f"{user_data.get('user_name', '')}_{active_name}" or active_name
+            name = str(user_data.get("user_name", "") or "").strip()
+            return f"{name}_{active_name}" if name else active_name
         return active_name
     
     def _get_context_messages(self, raw_msgs) -> list[dict]:
@@ -141,15 +168,80 @@ class NoahCore:
         return result
     
     def _do_chat(self, messages: list[dict]) -> str | dict:
-        """Вызов к мозгу через Router.chat()."""
+        """Вызов к мозгу через Router.chat().
+
+        v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
+        — раньше передавался tools=None, и модель физически не могла вызвать
+        ни напоминание, ни поиск, ни открытие программы. Если модель вернула
+        вызовы действий, они исполняются реестром noah.actions и результат
+        уходит модели обратно (до 3 кругов). Действия с риском «confirm»
+        из чата НЕ исполняются молча: модель получает просьбу подтвердить,
+        хозяин решает сам (безопасность Фазы 2 сохранена).
+        """
         try:
+            tools = self._tools_schema or None
             response = self._router.chat(
                 messages=messages,
-                tools=None,
+                tools=tools,
                 role="main",
                 on_delta=None
             )
             text_response = response[0]
+            tcs = response[1] if len(response) > 1 else []
+
+            # исполнение действий, которые вызвал мозг (максимум 3 круга)
+            rounds = 0
+            while tcs and self._action_execute is not None and rounds < 3:
+                rounds += 1
+                tool_results = []
+                for tc in tcs:
+                    name = str(tc.get("name") or "")
+                    args = tc.get("args") or {}
+                    if not name:
+                        continue
+                    try:
+                        from noah.actions import REGISTRY
+                        act = REGISTRY.get(name)
+                        risk = act.risk_for(args) if act is not None else "safe"
+                    except Exception:
+                        risk = "safe"
+                    if risk == "confirm":
+                        out = (f"Действие «{name}» требует подтверждения хозяина. "
+                               "Не выполняй его молча: спроси разрешение и "
+                               "дождись согласия человека.")
+                        journal_log("ядро", "tool_confirm_needed", detail=name)
+                    else:
+                        out = str(self._action_execute(name, args))
+                        journal_log("ядро", "tool_call", detail=name)
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": str(tc.get("id") or "call_0"),
+                        "content": out,
+                    })
+                if not tool_results:
+                    break
+                messages = messages + [
+                    {"role": "assistant", "content": text_response,
+                     "tool_calls": tcs},
+                ] + tool_results
+                response = self._router.chat(
+                    messages=messages,
+                    tools=tools,
+                    role="main",
+                    on_delta=None
+                )
+                text_response = response[0]
+                tcs = response[1] if len(response) > 1 else []
+
+            if tcs:
+                # модель три круга настаивала на вызове — не молчим: честно
+                # сообщаем, что действие требует подтверждения хозяина
+                names = ", ".join(sorted({str(tc.get("name") or "?") for tc in tcs if tc.get("name")}))
+                if names:
+                    text_response = ((text_response or "").strip()
+                                     + ("\n" if (text_response or "").strip() else "")
+                                     + f"[Ной] Не выполнил действие(я): {names} — требуется подтверждение хозяина.")
+
             return {"role": "assistant", "content": text_response}
         except Exception as exc:
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
@@ -224,10 +316,16 @@ class NoahCore:
                     self._memory.add("assistant", mind_reply, brain="mind")
                 else:
                     raw_msgs = self._memory.context(limit=self._config["memory"]["context_messages"])
-                    chat_msgs = [{"role": "user", "content": content}] + [
+                    # v0.29.8: история уходит мозгу В ХРОНОЛОГИЧЕСКОМ ПОРЯДКЕ
+                    # (старое→новое), новый вопрос — ПОСЛЕДНИМ сообщением.
+                    # Раньше history разворачивалась (reversed) и новый вопрос
+                    # стоял ПЕРВЫМ: модель видела диалог задом наперёд и путалась
+                    # в контексте («о чём мы говорили?»).
+                    history = [
                         {"role": m["role"], "content": m["content"]}
-                        for m in reversed(raw_msgs)
-                    ][:self._config["memory"]["context_messages"]]
+                        for m in raw_msgs
+                    ][-self._config["memory"]["context_messages"] - 1:]
+                    chat_msgs = history + [{"role": "user", "content": content}]
                     # v0.29.0: долговременные факты о хозяине — в контекст,
                     # чтобы мозг помнил то, что Ной запомнил раньше.
                     kn = self._mind_context(str(content or ""))
@@ -267,6 +365,15 @@ class NoahCore:
                 
                 if tool_name in self._handlers:
                     result = self._handlers[tool_name](**tool_args)
+                elif self._action_execute is not None:
+                    # v0.29.8: прямые tool-запросы шины (панель) идут в
+                    # реестр действий — раньше всё падало в «Неизвестный
+                    # инструмент», и панель не могла выполнить НИЧЕГО.
+                    out = str(self._action_execute(tool_name, tool_args))
+                    if out.startswith("Неизвестное действие"):
+                        result = {"status": "error", "message": out}
+                    else:
+                        result = {"status": "ok", "result": out}
                 else:
                     result = {"status": "error", "message": f"Неизвестный инструмент: {tool_name}"}
                 
