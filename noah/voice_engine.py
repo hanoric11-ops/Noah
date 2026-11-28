@@ -47,12 +47,10 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 import threading
 import time
 import uuid
 import wave
-import zipfile
 from pathlib import Path
 
 log = logging.getLogger("noah.voice_engine")
@@ -187,13 +185,6 @@ def validate_text(text: str, meta: dict | None = None,
             return False, "не похоже на речь (низкая уверенность)", ""
     _ears_stat(None)
     return True, "", t
-
-
-def reject_message(reason: str) -> str:
-    """Честная фраза хозяину вместо выдумки (как у Алисы — «повторите»)."""
-    return ("Не расслышал — повторите, пожалуйста."
-            if reason == "слишком коротко"
-            else "Речь не распознал — повторите чуть громче.")
 
 
 def split_sentences(text: str, limit: int = 240) -> list[str]:
@@ -409,11 +400,6 @@ class KokoroMouth:
         return self._failed
 
     @staticmethod
-    def voices_list() -> list[dict]:
-        """Список голосов для панели: [{id, label}]."""
-        return [{"id": k, "label": v["label"]}
-                for k, v in KOKORO_VOICES.items()]
-
     # ------------------------------------------------------------- файлы
     def _root(self) -> Path:
         from noah.paths import speech_root
@@ -623,7 +609,7 @@ class KokoroMouth:
         # 2) Омографы: добавляем ударение через «+» (RUAccent понимает)
         # Используем словарь из accents.py, если доступен
         try:
-            from noah.accents import ACCENT_FIX, apply_accents
+            from noah.accents import apply_accents
             t = apply_accents(t)
         except Exception:
             pass
@@ -926,11 +912,6 @@ class LocalEars:
             self._device = device
             return self._m
 
-    def unload(self) -> None:
-        with self._lock:
-            self._m = None
-            self._ready = False
-
     # --------------------------------------------------- whisper с метой
     def _whisper_meta(self, audio16k, prompt: str = "") -> dict:
         """whisper → {text, no_speech_prob, avg_logprob, seconds, engine}.
@@ -1077,12 +1058,6 @@ class LocalEars:
         """Распознать WAV-файл (кнопка «Говорить»): валидация внутри."""
         meta = self.transcribe_wav_meta(path)
         return self._emit(meta, "кнопка")
-
-    def transcribe_pcm(self, pcm, rate: int = 16000) -> str:
-        """Моно PCM (будилка, легаси): валидация внутри."""
-        meta = self.transcribe_pcm_meta(pcm, rate=rate)
-        return self._emit(meta, "будилка")
-
 
 def _cpu_count() -> int:
     try:

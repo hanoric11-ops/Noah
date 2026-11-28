@@ -12,14 +12,13 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 (noah/console.py). Прежнее одноразовое поведение доступно флагом
 --selftest.
 """
-import copy
 import queue
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from typing import Callable, Any
+from typing import Callable
 
 from noah.brains import Router
 from noah.config import load as load_config
