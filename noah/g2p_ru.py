@@ -1,67 +1,77 @@
 """Встроенный русскоязычный G2P для Kokoro — без внешних зависимостей.
 
-Заменяет скачиваемый с HF ru_g2p.py, который требовал ruaccent + phonemizer
-(espeak-ng как системную зависимость) + misaki + espeak-data — слишком
-тяжёлая цепочка для Windows.
+v0.30.7: замена скачиваемого ru_g2p.py (требовал ruaccent + phonemizer
++ espeak-ng + misaki). Без внешних пакетов.
 
-Правила: текст → IPA в vocab Kokoro (114 символов). Без ruaccent — ударения
-не расставляются явно, но Kokoro восстанавливает просодику из вектора стиля.
-Согласные определяют мягкость по следующей букве, ё всегда ударный.
+Правила русской фонетики:
+- Редукция гласных (akanye): неударные а/о → ə (полная) / ɐ (предоторичная)
+- Ударные гласные — полная форма
+- Согласные: мягкость по следующей букве
+- ё всегда ударная
+- ы → ɨ (не сливается с и)
+- Шипящие: ш→ʃ, щ→ɕː, ж→ʒ, ч→ʧ, ц→ʦ
 """
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 # ── Символы pause / punct в vocab Kokoro ──────────────────────────────
 _PUNCT = {
     ".": ".", ",": ",", "!": "!", "?": "?", ";": ";", ":": ":",
     "—": "—", "…": "…", "«": "“", "»": "”",
-    "\"": "\"", "'": "'", "(": "(", ")": ")",
+    '"': '"', "'": "'", "(": "(", ")": ")",
 }
 
-# ── Алфавит: буква → список возможных IPA (зависит от мягкости) ───────
-# index 0 = жёсткий, index 1 = мягкий
+# ── Согласные: [жёсткий IPA, мягкий IPA] ──────────────────────────────
 _CONSONANTS = {
-    "б": ["b", "bʲ"],
-    "в": ["v", "vʲ"],
-    "г": ["ɡ", "ɟ"],
-    "д": ["d", "ɟ"],
-    "ж": ["ʒ", "ʒ"],
-    "з": ["z", "ɕ"],
-    "к": ["k", "c"],
-    "л": ["l", "ʎ"],
-    "м": ["m", "mʲ"],
-    "н": ["n", "ɲ"],
-    "п": ["p", "pʲ"],
-    "р": ["ɾ", "ɾ"],
-    "с": ["s", "ɕ"],
-    "т": ["t", "ʈ"],
-    "ф": ["f", "fʲ"],
-    "х": ["x", "χ"],
-    "ц": ["ʦ", "ʦ"],
+    "б": ("b", "bʲ"),
+    "в": ("v", "vʲ"),
+    "г": ("ɡ", "ɟ"),
+    "д": ("d", "ɟ"),
+    "ж": ("ʒ", "ʒʲ"),
+    "з": ("z", "ɕ"),
+    "к": ("k", "c"),
+    "л": ("l", "ʎ"),
+    "м": ("m", "mʲ"),
+    "н": ("n", "ɲ"),
+    "п": ("p", "pʲ"),
+    "р": ("ɾ", "ɾʲ"),
+    "с": ("s", "ɕ"),
+    "т": ("t", "ʈ"),
+    "ф": ("f", "fʲ"),
+    "х": ("x", "χ"),
+    "ц": ("ʦ", "ʦʲ"),
+    "ш": ("ʃ", "ʃ"),
+    "щ": ("ɕː", "ɕː"),
+    "ч": ("ʧ", "ʧ"),
+    "дж": ("ʤ", "ʤ"),
 }
 
-# Согласные с фиксированной мягкостью
-_ALWAYS_HARD = {"ш": "ʃ", "щ": "ɕː", "ж": "ʒ", "р": "ɾ", "ц": "ʦ"}
-_ALWAYS_SOFT = {"ч": "ʧ", "щ": "ɕː"}
-
-# Ъзuals: полная форма (ударная) и Reduced (неударная)
-_VOWELS_STRESSED = {
-    "а": "ɑ", "о": "ɔ", "у": "u", "э": "e",
-    "и": "i", "е": "e", "я": "a", "ё": "o", "ю": "u",
-}
-_VOWELS_UNSTRESSED = {
-    "а": "ə", "о": "ə", "у": "ə", "э": "ə",
-    "и": "ɪ", "е": "ɪ", "я": "ɪ", "ю": "ə", "ы": "ɨ",
-}
-
-# Буквы, считающиеся «мягкими» (после них согласные мягкие)
+# Буквы мягкости
 _SOFT_VOWELS = set("еёюия")
 _HARD_VOWELS = set("аоуыэ")
 
-# ё всегда ударная
-_STRESSED_FIXED = {"ё", "Ё"}
+# Ударные гласные → IPA
+_VOWEL_STRESSED = {
+    "а": "ɑ", "о": "ɔ", "у": "u", "э": "e",
+    "и": "i", "е": "e", "я": "a", "ё": "o",
+    "ю": "u", "ы": "ɨ",
+}
+
+# Неударные гласные → IPA (редукция)
+# а/о → ə (полная редукция), но предоторичная → ɐ
+_VOWEL_UNSTRESSED = {
+    "а": "ə", "о": "ə", "у": "ə", "э": "ə",
+    "и": "ɪ", "е": "ɪ", "я": "ɪ", "ю": "ə",
+    "ы": "ɨ",
+}
+
+# Ударные гласные в начале слова (предоторичные) → ɐ
+_VOWEL_PRETONIC = {
+    "а": "ɐ", "о": "ɐ",
+}
 
 
 class RuG2P:
@@ -73,13 +83,11 @@ class RuG2P:
             cfg = json.loads(Path(vocab_path).read_text(encoding="utf-8"))
             self.vocab = set(cfg.get("vocab", {}).keys())
 
-    # ── Основной вход ───────────────────────────────────────────────
     def phonemize(self, text: str) -> tuple[str, set]:
         text = text.lower()
-        # Удаляем diacritics (комбинируемые акценты) — у нас нет ruaccent
         text = _strip_diacritics(text)
 
-        # Разбиваем на токен: буквы + пунктуация
+        # Разбиваем на слова и пунктуацию
         tokens = _tokenize(text)
 
         ipa_parts: list[str] = []
@@ -90,14 +98,12 @@ class RuG2P:
             if tok == " ":
                 ipa_parts.append(" ")
                 continue
-            # Преобразуем слово
             ipa_parts.append(self._word_to_ipa(tok))
 
         ipa = "".join(ipa_parts)
         oov = {c for c in ipa if self.vocab and c not in self.vocab and c != " "}
         return ipa, oov
 
-    # ── Слово → IPA ────────────────────────────────────────────────
     def _word_to_ipa(self, word: str) -> str:
         if not word:
             return ""
@@ -106,54 +112,73 @@ class RuG2P:
         n = len(chars)
         out: list[str] = []
 
-        # Проходим по буквам, учитывая мягкость по следующей букве
+        # Шаг 1: определить ударную гласную (простой heuristic)
+        stress_idx = self._guess_stress(chars)
+
+        # Шаг 2: пройти по буквам
         for i, ch in enumerate(chars):
-            # ё → всегда o (ударная)
             if ch in _STRESSED_FIXED:
-                out.append("o")
+                out.append("o")  # ё всегда ударная
                 continue
 
-            # й → j
             if ch == "й":
                 out.append("j")
                 continue
 
-            # ь → мягкость предыдущей согласной (уже обработана в контексте)
             if ch == "ь":
+                # Мягкость предыдущей согласной уже обработана в контексте
                 continue
 
-            # ъ → жёсткость предыдущей согласной
             if ch == "ъ":
+                continue
+
+            # Двухбуквенная «дж»
+            if ch == "д" and i + 1 < n and chars[i + 1] == "ж":
+                soft = self._is_soft(chars, i)
+                out.append(_CONSONANTS["дж"][1] if soft else _CONSONANTS["дж"][0])
+                i += 1  # skip ж
                 continue
 
             # Согласные
             if ch in _CONSONANTS:
-                # Определяем мягкость: мягкая если следующая буква — мягкий гласный или ь
-                soft = self._is_soft_context(chars, i)
+                soft = self._is_soft(chars, i)
                 ipa = _CONSONANTS[ch][1] if soft else _CONSONANTS[ch][0]
                 out.append(ipa)
                 continue
 
-            # ы → ɨ
-            if ch == "ы":
-                out.append("ɨ")
+            # Гласные
+            if ch in _VOWEL_STRESSED:
+                if stress_idx is not None and i == stress_idx:
+                    out.append(_VOWEL_STRESSED[ch])
+                elif i == 0:
+                    # Преддоторичная позиция в начале слова
+                    out.append(_VOWEL_PRETONIC.get(ch, _VOWEL_UNSTRESSED.get(ch, "ə")))
+                else:
+                    out.append(_VOWEL_UNSTRESSED.get(ch, "ə"))
                 continue
 
-            # Гласные — simplified: используем полную форму (без ударений)
-            # Kokoro восстановит просодику из вектора стиля
-            if ch in _VOWELS_STRESSED:
-                out.append(_VOWELS_STRESSED[ch])
-                continue
-
-            # Неизвестная буква — пропускаем
+            # Неизвестная буква
             continue
 
         return "".join(out)
 
     @staticmethod
-    def _is_soft_context(chars: list[str], i: int) -> bool:
-        """Определяет, должна ли согласная быть мягкой."""
-        # Следующая буква
+    def _guess_stress(chars: list[str]) -> int | None:
+        """Простой heuristic для ударения: последняя гласная в слове.
+
+        Русская речь: ударение обычно на آخرем или предпоследнем слоге.
+        Это приближение — без ruaccent точное ударение невозможно,
+        но последняя гласная даёт правдоподобное звучание.
+        """
+        for i in range(len(chars) - 1, -1, -1):
+            c = chars[i]
+            if c in _VOWEL_STRESSED or c in _STRESSED_FIXED:
+                return i
+        return None
+
+    @staticmethod
+    def _is_soft(chars: list[str], i: int) -> bool:
+        """Определяет мягкость согласной по следующей букве."""
         if i + 1 < len(chars):
             nxt = chars[i + 1]
             if nxt in _SOFT_VOWELS:
@@ -164,28 +189,26 @@ class RuG2P:
                 return False
         return False
 
-    # Совместимость с HF ru_g2p
     __call__ = phonemize
 
     def accentuate(self, text: str) -> str:
-        """Пустой метод — без ruaccent не можем ставить ударения."""
         return text
 
     def phonemize_accented(self, accent_text: str) -> tuple[str, set]:
-        """Пустой метод — без ruaccent."""
         return self.phonemize(accent_text)
 
 
-# ── Вспомогательные функции ─────────────────────────────────────────
+_STRESSED_FIXED = {"ё"}
+
 
 def _strip_diacritics(text: str) -> str:
-    """Удаляет комбинируемые символы акцента (U+0301 и подобные)."""
-    import unicodedata
-    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+    return "".join(
+        c for c in unicodedata.normalize("NFD", text)
+        if not unicodedata.combining(c)
+    )
 
 
 def _tokenize(text: str) -> list[str]:
-    """Разбивает текст на токены: буквы, пробелы, пунктуация."""
     tokens: list[str] = []
     buf: list[str] = []
     for ch in text:

@@ -336,12 +336,20 @@ class OllamaProvider:
                        stream: bool) -> dict:
         if self._resolved_model is None:
             self.resolve_model()
-        # fast-режим: короткий контекст и ответ — главный выигрыш по времени
-        num_ctx = min(self.num_ctx, 4096) if self.fast else self.num_ctx
+        # fast-режим: короткий контекст — главный выигрыш по времени.
+        # Но контекст ДОЛЖЕН быть ≥ num_predict: Ollama не выдаст больше
+        # токенов ответа, чем контекст window. Если пользователь ставит
+        # 16384 токенов ответа, контекст поднимаем до 20480 (16384 + запас).
+        if self.fast:
+            num_ctx = min(self.num_ctx, 4096)
+            # Если num_predict больше контекста — поднимаем контекст
+            if self.num_predict > num_ctx:
+                num_ctx = self.num_predict + 4096
+        else:
+            num_ctx = self.num_ctx
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
         if self.num_predict > 0:
-            # v0.30.7: используем точное значение из настроек — без перехлёста.
-            # Пользователь ставит нужное количество токенов, и код его соблюдает.
+            # v0.30.7: точное значение из настроек — без перехлёста.
             options["num_predict"] = self.num_predict
         # v0.30.6: stop-токены — Kokoro/голос не нужно кодить в ответе,
         # заканчиваем на точке, а не «трансформаторно» продолжаем
