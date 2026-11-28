@@ -479,21 +479,13 @@ class KokoroMouth:
                            progress=self._log_progress("kokoro"))
 
     def _ensure_g2p(self, dlman) -> None:
-        """Скачать ru_g2p.py (RU G2P модуль с RUAccent)."""
-        dst = self._g2p_path()
-        if dst.is_file():
-            return
-        try:
-            dlman.download("kokoro.g2p", KOKORO_HF + KOKORO_G2P, dst,
-                           min_size=2000,
-                           progress=self._log_progress("kokoro"))
-        except Exception as _hf:                          # noqa: BLE001
-            journal.log("kokoro", f"huggingface недоступен "
-                                  f"({str(_hf)[:90]}) — пробую зеркало")
-            dlman.download("kokoro.g2p.mirror",
-                           KOKORO_HF_MIRROR + KOKORO_G2P, dst,
-                           min_size=2000,
-                           progress=self._log_progress("kokoro"))
+        """v0.30.7: G2P встроен в noah/g2p_ru.py — качать ru_g2p.py не нужно.
+
+        Раньше качали ru_g2p.py с HF, который требовал ruaccent + phonemizer
+        (espeak-ng) + misaki — слишком тяжёлая цепочка для Windows.
+        Теперь используем встроенный в noah/g2p_ru.py без внешних зависимостей.
+        """
+        pass
 
     def ensure(self, voice: str | None = None) -> None:
         """Проверить/докачать модель и голос (блокирует, один раз).
@@ -583,25 +575,18 @@ class KokoroMouth:
 
     # ---------------------------------------------------------- G2P и vocab
     def _load_g2p(self):
-        """Загрузить RuG2P модуль (скачанный ru_g2p.py) + vocab."""
+        """Загрузить встроенный RuG2P (noah/g2p_ru.py) + vocab.
+
+        v0.30.7: заменяем скачиваемый ru_g2p.py (требовал ruaccent + phonemizer
+        + espeak-ng + misaki) на встроенный модуль без внешних зависимостей.
+        """
         if self._g2p is not None and self._vocab:
             return
-        g2p_file = self._g2p_path()
-        if not g2p_file.is_file():
-            self._failed = "ru_g2p.py не скачан — Kokoro G2P недоступен"
-            raise EngineError(self._failed)
-        # ru_g2p.py нужен в sys.path для импорта
-        import sys as _sys
-        gdir = str(g2p_file.parent)
-        if gdir not in _sys.path:
-            _sys.path.insert(0, gdir)
         try:
-            import importlib
-            mod = importlib.import_module("ru_g2p")
-            self._g2p = mod.RuG2P()
+            from noah.g2p_ru import RuG2P
+            self._g2p = RuG2P()
         except ImportError as _ie:
-            self._failed = (f"ruaccent не установлен — нужен для Kokoro G2P: "
-                            f"pip install ruaccent ({str(_ie)[:80]})")
+            self._failed = f"G2P модуль не найден: {str(_ie)[:80]}"
             raise EngineError(self._failed)
         # vocab из config.json
         import json as _json
