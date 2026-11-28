@@ -77,8 +77,9 @@ findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
 exit /b 0
 
 :fixlibs
-rem v0.29.7: Noah answers only when websockets (message bus) and requests
-rem (brain client) are importable by the SAME Python the launcher runs.
+rem v0.30.7: Noah needs websockets (message bus), requests (brain client) and
+rem ruaccent (Kokoro Russian G2P accents) importable by the SAME Python the
+rem launcher runs.
 rem Different launchers pick different Pythons: the GUI needs tkinter
 rem (embedded runtime\ has none, so system Python wins), console and
 rem selftest take the first Python that loads at all. The old fixlibs
@@ -101,9 +102,9 @@ exit /b 0
 rem %1 = Python command. Ensure pip, then install websockets and requests.
 set "FIXED_ONE=1"
 echo Checking libraries in %~1 ...
-"%~1" -c "import websockets, requests" >nul 2>&1
+"%~1" -c "import websockets, requests, ruaccent" >nul 2>&1
 if not errorlevel 1 (
-    echo Libraries OK in %~1 - websockets and requests are importable.
+    echo Libraries OK in %~1 - websockets, requests, ruaccent importable.
     exit /b 0
 )
 echo Libraries missing in %~1 - installing (internet needed once)...
@@ -113,11 +114,11 @@ if not "%PIPOK%"=="1" (
     echo Install them manually: "%~1" -m pip install websockets requests
     exit /b 0
 )
-"%~1" -m pip install --disable-pip-version-check websockets requests
-"%~1" -c "import websockets, requests" >nul 2>&1
+"%~1" -m pip install --disable-pip-version-check websockets requests ruaccent
+"%~1" -c "import websockets, requests, ruaccent" >nul 2>&1
 if errorlevel 1 (
-    echo INSTALL FAILED in %~1 - check the internet. Noah needs websockets
-    echo and requests to answer questions. Send this window text to Noah.
+    echo INSTALL FAILED in %~1 - check the internet. Noah needs websockets,
+    echo requests and ruaccent to answer questions. Send this window text to Noah.
 ) else (
     echo Libraries installed OK in %~1.
 )
