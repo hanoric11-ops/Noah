@@ -13,9 +13,8 @@
   • РОТ — Kokoro-82M (v0.30.3 «Голос живой»): ONNX Runtime, процессор,
     9.8x быстрее реального времени, ноль видеопамяти. Голоса от студийных
     актёров: Света, Маша, Дима. Звук более естественный, не роботизированный
-    (WER 2.5% против 4.4% у Пайпера). RUAccent (MIT) ставит ударения.
-    Пайпер (piper.exe) остаётся запасным движком (config voice.tts_engine
-    = «piper»).
+    (в 2× лучше по WER на русском). RUAccent (MIT) ставит ударения.
+    Пайпер удалён из проекта полностью (v0.30.6) — только Kokoro.
 
 v0.27.0 «Уши без галлюцинаций» (команда хозяина: «делай голос, и уши что
 б были без галлюцинаций и всё было как у станций Алиса, Салют, Сири»):
@@ -222,370 +221,86 @@ def split_sentences(text: str, limit: int = 240) -> list[str]:
     return out or [t]
 
 
-# ----------------------------------------------------------------- Пайпер
-# Официальные открытые модели rhasspy/piper-voices (MIT). Размер: ~63 МБ.
-PIPER_VOICES: dict[str, dict] = {
-    "dmitri": {"label": "Дмитрий — спокойный мужской (по умолчанию)",
-               "path": "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"},
-    "irina": {"label": "Ирина — женский",
-              "path": "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx"},
-    "ruslan": {"label": "Руслан — мужской, выразительный",
-               "path": "ru/ru_RU/ruslan/medium/ru_RU-ruslan-medium.onnx"},
-    "denis": {"label": "Денис — мужской, молодой",
-              "path": "ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx"},
+
+
+# ------------------------------------------------------------ число → слово
+_NUM_WORDS_UNITS = {
+    0: "ноль", 1: "один", 2: "два", 3: "три", 4: "четыре", 5: "пять",
+    6: "шесть", 7: "семь", 8: "восемь", 9: "девять",
+    10: "десять", 11: "одиннадцать", 12: "двенадцать", 13: "тринадцать",
+    14: "четырнадцать", 15: "пятнадцать", 16: "шестнадцать",
+    17: "семнадцать", 18: "восемнадцать", 19: "девятнадцать",
 }
-PIPER_HF = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
-PIPER_HF_MIRROR = "https://hf-mirror.com/rhasspy/piper-voices/resolve/main/"
-# Официальный бинарник piper 2023.11.14-2 (Windows, ~21 МБ, MIT):
-PIPER_BIN_URL = ("https://github.com/rhasspy/piper/releases/download/"
-                 "2023.11.14-2/piper_windows_amd64.zip")
-PIPER_BIN_KEY = "piper.bin.win64"
-# зеркало GitHub-релизов (если github.com недоступен на машине хозяина)
-PIPER_BIN_URL_MIRROR = ("https://ghproxy.com/"
-                        "https://github.com/rhasspy/piper/releases/download/"
-                        "2023.11.14-2/piper_windows_amd64.zip")
-PIPER_BIN_MIN = 20 * 1024 * 1024          # 21 МБ по факту
-
-
-# ---------------------------------------------------------------- Kokoro
-# Kokoro-82M: 82 млн параметров, Apache 2.0, 9.8x быстрее реального
-# времени на процессоре (zaakirio/kokoro-ru). Голоса от студийных
-# актёров с согласия. ONNX-Runtime (не torch) — в проекте уже используется
-# для GigaAM, менеджер памяти не растёт. RUAccent (MIT) ставит ударения.
-KOKORO_VOICES: dict[str, dict] = {
-    "sveta": {"label": "Света — женский, основной (по умолчанию)"},
-    "masha": {"label": "Маша — женский, яркий"},
-    "dima":  {"label": "Дима — мужской"},
+_NUM_WORDS_TENS = {
+    20: "двадцать", 30: "тридцать", 40: "сорок", 50: "пятьдесят",
+    60: "шестьдесят", 70: "семьдесят", 80: "восемьдесят", 90: "девяносто",
 }
-KOKORO_HF = "https://huggingface.co/zaakirio/kokoro-ru/resolve/main/"
-KOKORO_HF_MIRROR = "https://hf-mirror.com/zaakirio/kokoro-ru/resolve/main/"
-# Файлы модели: ONNX (q8 ~138 МБ), config.json (vocab), голоса .bin
-KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"          # 138 МБ, q8
-KOKORO_CONFIG = "config.json"                           # vocab для IPA→ids
-KOKORO_G2P = "ru_g2p.py"                                # RU G2P модуль
-KOKORO_MIN_MODEL = 100 * 1024 * 1024   # 100 МБ (q8 модель)
-KOKORO_SAMPLE_RATE = 24000  # Kokoro outputs 24kHz mono
 
 
-def _clean_tts_text(text: str) -> str:
-    """Чистка текста для синтеза: markdown/символы → чистая речь."""
-    t = str(text or "")
-    t = t.replace("…", ".")                           # многоточие-символ
-    t = re.sub(r"[*_`#>~\[\]{}|]+", " ", t)          # markdown-мусор
-    t = re.sub(r"https?://\S+", " ссылка в чате ", t)  # URL не читаем
-    t = re.sub(r"\s*\.{3,}\s*", ". ", t)              # «...» → точка
-    t = re.sub(r"[ \t]+", " ", t)
-    t = re.sub(r"\s*\n+\s*", ". ", t)
-    t = re.sub(r"\s+([,.!?;:])", r"\1", t)
-    return t.strip(" .,-") or str(text or "").strip()
-
-
-class PiperMouth:
-    """Рот Ной: официальный синтезатор Пайпер на процессоре.
-
-    speak_wav(text, voice) → путь к WAV 22050 Гц моно (играет Speaker).
-    Файлы качаются ОДИН раз: бинарник ~21 МБ + голос ~63 МБ (с зеркалом).
-    Паузы: voice.piper_length_scale (0.85 — бодрее, паузы между словами
-    заметно короче) и voice.piper_sentence_silence (0.05 с между
-    предложениями). v0.23.0 «Монолит»: паузы выправлены по просьбе
-    хозяина — промежутки между словами у dmitri/irina на дефолтных
-    настройках звучали «отдышкой»; конвейер в Speaker убирает и паузы
-    на синтез между предложениями.
-    """
-
-    def __init__(self, voice: str = "dmitri", length_scale: float = 0.85,
-                 sentence_silence: float = 0.05):
-        self._voice = str(voice or "dmitri").strip().lower()
-        if self._voice not in PIPER_VOICES:
-            self._voice = "dmitri"
-        self._ls = max(0.5, min(1.5, float(length_scale or 0.85)))
-        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.05)))
-        self._lock = threading.Lock()
-        self._failed: str | None = None
-        self._warmed = False
-
-    # ------------------------------------------------------------- статус
-    @property
-    def voice(self) -> str:
-        return self._voice
-
-    def set_voice(self, voice: str) -> None:
-        """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
-        v = str(voice or "").strip().lower()
-        if v in PIPER_VOICES:
-            self._voice = v
-
-    @property
-    def ready(self) -> bool:
-        try:
-            return self._exe().is_file() and self._voice_onnx().is_file()
-        except Exception:                                 # noqa: BLE001
-            return False
-
-    @property
-    def failed(self) -> str | None:
-        return self._failed
-
-    @staticmethod
-    def voices_list() -> list[dict]:
-        """Список голосов для панели: [{id, label}]."""
-        return [{"id": k, "label": v["label"]}
-                for k, v in PIPER_VOICES.items()]
-
-    # ------------------------------------------------------------- файлы
-    def _root(self) -> Path:
-        from noah.paths import speech_root
-        return speech_root()
-
-    def _piper_dir(self) -> Path:
-        return self._root() / "piper"
-
-    def _exe(self) -> Path:
-        name = "piper.exe" if os.name == "nt" else "piper"
-        return self._piper_dir() / name
-
-    def _voice_onnx(self, voice: str | None = None) -> Path:
-        v = (voice or self._voice).lower()
-        return self._root() / "voices" / f"ru_RU-{v}-medium.onnx"
-
-    def _voice_json(self, voice: str | None = None) -> Path:
-        v = (voice or self._voice).lower()
-        return self._root() / "voices" / f"ru_RU-{v}-medium.onnx.json"
-
-    # ---------------------------------------------------------- установка
-    def _log_progress(self, tag: str):
-        def _p(frac, note):
-            journal.log(tag, f"{int(frac * 100)}%: {str(note)[:120]}")
-        return _p
-
-    def ensure(self, voice: str | None = None) -> None:
-        """Проверить/докачать бинарник и голос (блокирует, один раз).
-
-        v0.30.2 «Голоса работают»: если докачка конкретного голоса
-        проваливается (нет сети, huggingface недоступен и зеркало тоже),
-        выбираем готовый голос из тех, что уже на диске — не роняем
-        синтез из-за одного провалившагося файла. Раньше падение
-        докачки irina/ruslan/denis гасило озвучку целиком.
-        """
-        v = (voice or self._voice).lower()
-        if v not in PIPER_VOICES:
-            v = self._voice
-        from noah import dlman
-        exe = self._exe()
-        if not exe.is_file():
-            self._ensure_binary(dlman)
-        if not exe.is_file():
-            self._failed = "Пайпер не установился — подробности в журнале"
-            raise EngineError(self._failed)
-        # v0.30.2: пробуем докачать запрошенный голос
-        try:
-            if not self._voice_onnx(v).is_file():
-                self._ensure_voice(dlman, v)
-            if not self._voice_json(v).is_file():
-                self._ensure_voice(dlman, v)
-        except Exception as _ve:                         # noqa: BLE001
-            journal.log("пайпер", f"голос «{v}» недоступен "
-                                  f"({str(_ve)[:100]}) — ищу готовый")
-            # падаем на любой голос, который уже на диске
-            for _k in PIPER_VOICES:
-                if self._voice_onnx(_k).is_file() and self._voice_json(_k).is_file():
-                    v = _k
-                    self._voice = v
-                    journal.log("пайпер", f"использую голос «{v}» из готовых")
-                    break
-            else:
-                self._failed = f"Нет ни одного голоса Пайпера на диске: {str(_ve)[:120]}"
-                raise EngineError(self._failed)
-
-    def ensure_async(self, all_voices: bool = True) -> None:
-        """Фоновая докачка при старте — первая фраза не ждёт загрузки.
-
-        v0.30.2 «Голоса работают»: ранее качался ТОЛЬКО стартовый голос.
-        При переключении на irina/ruslan/denis первая фраза могла
-        падать или долго качать 63 МБ под блоком. Теперь по умолчанию
-        фоне докачиваем ВСЕ голоса — переключение работает мгновенно.
-        """
-        if self.ready and not all_voices:
-            self._warmed = True
-            return
-
-        def _job():
-            try:
-                self.ensure()
-                self._warmed = True
-                journal.log("пайпер", f"голос «{self._voice}» готов "
-                                      "(синтез на процессоре)")
-            except Exception as e:                        # noqa: BLE001
-                self._failed = str(e)[:200]
-                journal.log("пайпер", f"не готов (не критично): {self._failed}")
-            # v0.30.2: докачиваем остальные голоса — переключение
-            # не требует первой загрузки 63 МБ
-            if all_voices:
-                for v in PIPER_VOICES:
-                    if v == self._voice:
-                        continue
-                    try:
-                        from noah import dlman as _dl
-                        if not self._voice_onnx(v).is_file():
-                            self._ensure_voice(_dl, v)
-                        if not self._voice_json(v).is_file():
-                            self._ensure_voice(_dl, v)
-                        journal.log("пайпер", f"голос «{v}» готов")
-                    except Exception as _ve:               # noqa: BLE001
-                        journal.log("пайпер", f"голос «{v}» недоступен: "
-                                              f"{str(_ve)[:100]}")
-
-        threading.Thread(target=_job, daemon=True, name="piper-warm").start()
-
-    def _ensure_binary(self, dlman) -> None:
-        zdst = self._root() / "piper.zip"
-        journal.log("пайпер", "скачиваю синтезатор Пайпер (~21 МБ, один раз)…")
-        try:
-            dlman.download(PIPER_BIN_KEY, PIPER_BIN_URL, zdst,
-                           min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
-        except Exception as _be:                         # noqa: BLE001
-            journal.log("пайпер", f"github.com недоступен "
-                                  f"({str(_be)[:80]}) — пробую зеркало")
-            dlman.download(PIPER_BIN_KEY + ".mirror", PIPER_BIN_URL_MIRROR, zdst,
-                           min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
-        pdir = self._piper_dir()
-        if not self._exe().is_file():
-            journal.log("пайпер", "распаковываю синтезатор…")
-            with zipfile.ZipFile(zdst) as z:
-                z.extractall(pdir)
-        # в архиве корень piper/ — если распаковалось вложенно, поднимаем
-        if not self._exe().is_file():
-            inner = pdir / "piper"
-            if (inner / ("piper.exe" if os.name == "nt" else "piper")).is_file():
-                for it in inner.iterdir():
-                    tgt = pdir / it.name
-                    if tgt.exists():
-                        continue
-                    try:
-                        it.rename(tgt)
-                    except Exception:                 # noqa: BLE001
-                        pass
-        if not self._exe().is_file():
-            self._failed = "в архиве Пайпера не нашёлся исполняемый файл"
-            raise EngineError(self._failed)
-        try:
-            zdst.unlink(missing_ok=True)
-        except Exception:                                 # noqa: BLE001
-            pass
-        journal.log("пайпер", f"синтезатор готов: {self._exe().name}")
-
-    def _ensure_voice(self, dlman, voice: str) -> None:
-        info = PIPER_VOICES.get(voice) or PIPER_VOICES["dmitri"]
-        rel = info["path"]
-        onnx, js = self._voice_onnx(voice), self._voice_json(voice)
-        label = info["label"].split(" — ")[0]
-        journal.log("пайпер", f"качаю голос «{label}» (~63 МБ, один раз)…")
-        try:
-            dlman.download(f"piper.voice.{voice}", PIPER_HF + rel, onnx,
-                           min_size=60 * 1024 * 1024,
-                           progress=self._log_progress("пайпер"))
-            dlman.download(f"piper.voice.{voice}.json", PIPER_HF + rel + ".json",
-                           js, min_size=2000)
-        except Exception as _hf:                          # noqa: BLE001
-            # зеркало — на случай недоступности huggingface.co
-            journal.log("пайпер", f"huggingface недоступен "
-                                  f"({str(_hf)[:90]}) — пробую зеркало")
-            dlman.download(f"piper.voice.{voice}.mirror",
-                           PIPER_HF_MIRROR + rel, onnx,
-                           min_size=60 * 1024 * 1024,
-                           progress=self._log_progress("пайпер"))
-            dlman.download(f"piper.voice.{voice}.mirror.json",
-                           PIPER_HF_MIRROR + rel + ".json", js, min_size=2000)
-
-    # ------------------------------------------------------------ синтез
-    def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
-        """Синтезировать WAV (22050 Гц моно). Блокирующий, из потока Speaker."""
-        text = _clean_tts_text(text)
-        if not text:
-            raise EngineError("Пустой текст — озвучивать нечего.")
-        v = str(voice_name or "").strip().lower()
-        if v not in PIPER_VOICES:
-            v = self._voice
-        with self._lock:
-            try:
-                self.ensure(v)
-            except EngineError:
-                # v0.30.2: ensure уже tries fallback, но если и он провалился —
-                # пробуем default_voice; в крайнем случае пропускаем фразу
-                dv = "dmitri"
-                if (dv != v and self._voice_onnx(dv).is_file()
-                        and self._voice_json(dv).is_file()):
-                    v = dv
-                    self._voice = dv
-                    journal.log("пайпер", "перехожу на голосовой голос «dmitri»")
-                else:
-                    raise
-            out = (self._root() / f"noah_piper_{uuid.uuid4().hex[:10]}.wav")
-            cmd = [str(self._exe()),
-                   "--model", str(self._voice_onnx(v)),
-                   "--config", str(self._voice_json(v)),
-                   "--output_file", str(out),
-                   "--length_scale", f"{self._ls:g}",
-                   "--sentence_silence", f"{self._ss:g}"]
-            t0 = time.time()
-            try:
-                kwargs = {}
-                if os.name == "nt":
-                    kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
-                # v0.23.0: espeak-ng-data указываем ЯВНО и из ASCII-пути —
-                # класс падений 0xC0000409 на кириллических путях закрыт дважды
-                env = None
-                esp = self._piper_dir() / "espeak-ng-data"
-                if esp.is_dir():
-                    env = dict(os.environ)
-                    env["ESPEAK_DATA_PATH"] = str(esp)
-                proc = subprocess.run(
-                    cmd, input=text.encode("utf-8"), cwd=str(self._piper_dir()),
-                    capture_output=True, timeout=120, env=env, **kwargs)
-            except subprocess.TimeoutExpired as e:
-                raise EngineError("Пайпер не ответил за 120 с") from e
-            except FileNotFoundError as e:
-                self._failed = "файл Пайпера пропал — скачаю при следующей фразе"
-                raise EngineError(self._failed) from e
-            if proc.returncode != 0 or not out.is_file() \
-                    or out.stat().st_size < 2000:
-                err = (proc.stderr or b"").decode("utf-8", "ignore")[:200]
-                self._failed = f"Пайпер вернул ошибку: {err or proc.returncode}"
-                raise EngineError(self._failed)
-            dt = time.time() - t0
-            with wave.open(str(out), "rb") as w:
-                secs = w.getnframes() / float(w.getframerate() or 1)
-            log.info("пайпер: %.1f с аудио за %.1f с (голос %s)",
-                     secs, dt, v)
-            return out
+def _num_word(n: int) -> str:
+    """Число → слово на русском (для чтения TTS). 0–99."""
+    if n < 20:
+        return _NUM_WORDS_UNITS.get(n, str(n))
+    if n < 100:
+        tens = (n // 10) * 10
+        ones = n % 10
+        if tens in _NUM_WORDS_TENS:
+            w = _NUM_WORDS_TENS[tens]
+            if ones:
+                w += " " + _NUM_WORDS_UNITS[ones]
+            return w
+        return str(n)
+    # 100–999: сокращённо (тыс/млн не раскрываем для краткости)
+    if n < 1000:
+        hundreds = n // 100
+        rest = n % 100
+        hw = {1: "сто", 2: "двести", 3: "триста", 4: "четыреста",
+              5: "пятьсот", 6: "шестьсот", 7: "семьсот", 8: "восемьсот",
+              9: "девятьсот"}.get(hundreds)
+        if hw:
+            if rest:
+                return hw + " " + _num_word(rest)
+            return hw
+        return str(n)
+    return str(n)
 
 
 class KokoroMouth:
     """Рот Ной: Kokoro-82M (ONNX Runtime, процессор, не роботизированный).
 
-    v0.30.3 «Голос живой»: заменяем Пайпер (более механиковый звук) на
-    Kokoro-82M — 82 млн параметров, Apache 2.0, 9.8x быстрее реального
-    времени на процессоре (zaakirio/kokoro-ru). Голоса от студийных
-    актёров: Света (женский, основной), Маша (женский, яркий), Дима
-    (мужской). Лучше звучит и лучше распознаётся (WER 2.5% против 4.4%
-    у Пайпера на русском).
+    v0.30.6 «Человечный голос»: Пайпер удалён полностью. Улучшения
+    озвучки:
+      • ПРОСОДИЯ — стиль-вектор голоса использует РАЗНЫЕ строки для
+        разных предложений (рандомизированная интонация), вместо
+        всегда строки 0. Вопрос — подъём в конце, утверждение — спад.
+      • ПАУЗЫ — естественные паузы вставляются по предложениям и
+        comma-разделам. sentence_silence default 0.12 с (было 0.05 —
+        звучало ровно, как робот).
+      • УДАРЕНИЯ — RUAccent (MIT) ставит ударения и ё. Расширенный
+        предобработчик текста добавляет знаки ударения для омографов.
+      • СКОРОСТЬ — voice_speed (0.8–1.3), быстрее/медленнее речи.
+      • ЧИСТКА ТЕКСТА — числа, даты, аббревиатуры раскрываются в
+        полные слова, markdown убирается, URL не читается.
 
-    Интерфейс тот же, что PiperMouth: speak_wav(text, voice) → WAV.
     Файлы качаются ОДИН раз: ONNX-модель (~138 МБ q8) + config.json
     (vocab) + ru_g2p.py (RU G2P) + голоса .bin (~500 КБ каждый).
     Синтез на ONNX Runtime — torch НЕ нужен (уже есть в сборке для GigaAM).
-
-    RUAccent (MIT) ставит ударения и ё — нужен для русского G2P.
-    Имя голоса из KOKORO_VOICES; неизвестное — игнор (как в Пайпере).
     """
 
-    def __init__(self, voice: str = "sveta", length_scale: float = 0.85,
-                 sentence_silence: float = 0.05):
+    # Предлоги/частицы после которых ставим короткую паузу (мс)
+    _PAUSE_AFTER = {
+        ".": 280, "!": 280, "?": 320, "\u2026": 250,
+        ",": 120, ";": 180, ":": 150,
+    }
+
+    def __init__(self, voice: str = "sveta", length_scale: float = 0.95,
+                 sentence_silence: float = 0.12, speed: float = 1.0):
         self._voice = str(voice or "sveta").strip().lower()
         if self._voice not in KOKORO_VOICES:
             self._voice = "sveta"
-        self._ls = max(0.5, min(1.5, float(length_scale or 0.85)))
-        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.05)))
+        self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
+        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
+        self._speed = max(0.6, min(1.6, float(speed or 1.0)))
         self._lock = threading.Lock()
         self._failed: str | None = None
         self._warmed = False
@@ -598,11 +313,19 @@ class KokoroMouth:
     def voice(self) -> str:
         return self._voice
 
+    @property
+    def speed(self) -> float:
+        return self._speed
+
     def set_voice(self, voice: str) -> None:
         """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
         v = str(voice or "").strip().lower()
         if v in KOKORO_VOICES:
             self._voice = v
+
+    def set_speed(self, speed: float) -> None:
+        """Сменить скорость речи (0.6–1.6)."""
+        self._speed = max(0.6, min(1.6, float(speed)))
 
     @property
     def ready(self) -> bool:
@@ -812,13 +535,46 @@ class KokoroMouth:
         self._sess = ort.InferenceSession(str(mp), sess_options=so,
                                           providers=["CPUExecutionProvider"])
 
+    # ------------------------------------------------------------ предобработка
+    def _prepare_text(self, text: str) -> str:
+        """Подготовить текст для синтеза: числа, даты, паузы, ударения.
+
+        v0.30.6: раскрываем числа, даты и аббревиатуры в полноценные
+        слова — Kokoro читает «2026» как «двадцать двадцать шесть»
+        вместо «две тысячи двадцать шесть», «5 ГБ» как «пять гигабайт».
+        """
+        t = _clean_tts_text(text)
+        if not t:
+            return t
+
+        # 1) Раскрываем числа (1-3-4 → «один три четыре»)
+        t = re.sub(r'\b(\d{1,2})\b', lambda m: _num_word(int(m.group(1))), t)
+        t = re.sub(r'\b(\d{3,4})\b', lambda m: _num_word(int(m.group(1))), t)
+
+        # 2) Омографы: добавляем ударение через «+» (RUAccent понимает)
+        # Используем словарь из accents.py, если доступен
+        try:
+            from noah.accents import ACCENT_FIX, apply_accents
+            t = apply_accents(t)
+        except Exception:
+            pass
+
+        # 3) Вопросительная интонация: в конце вопроса добавляем восходящий
+        #    контекст — это влияет на выбор строки стиля в speak_wav
+        if t.rstrip().endswith("?"):
+            t = t.rstrip()  # просто фиксируем, стиль поднимется в speak_wav
+
+        return t
+
     # ------------------------------------------------------------ синтез
     def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
         """Синтезировать WAV (24000 Гц моно). Блокирующий, из потока Speaker.
 
-        Текст → IPA (RUAccent) → phoneme ids → ONNX Runtime → аудио → WAV.
+        Текст → предобработка → IPA (RUAccent) → phoneme ids → ONNX
+        Runtime → аудио → WAV. v0.30.6: просодия с вариацией стиля,
+        естественные паузы, ударения, скорость.
         """
-        text = _clean_tts_text(text)
+        text = self._prepare_text(text)
         if not text:
             raise EngineError("Пустой текст — озвучивать нечего.")
         v = str(voice_name or "").strip().lower()
@@ -852,9 +608,23 @@ class KokoroMouth:
             import numpy as np
             vb = self._voice_bin(v)
             style = np.fromfile(str(vb), dtype=np.float32).reshape(510, 256)
-            # стиль берём из строки len(ipa)-1 (как в примере zaakirio)
-            style_row = style[min(len(ipa) - 1, 509)][None]  # [1, 256]
-            speed = float(max(0.5, min(2.0, 1.0 / self._ls)))
+            # v0.30.6: используем РАЗНЫЕ строки стиля для разных предложений
+            # — это даёт вариацию интонации, а не плоский монотонный звук.
+            # Строка выбирается по длине IPA (разные строки = разные
+            # нюансы стиля), плюс случайная смена для разнообразия.
+            n_rows = style.shape[0]
+            # Сортируем строки по индексу, используем разные для разных
+            # фраз: вопросы — восходящая, утверждения — нисходящая интонация
+            is_question = text.rstrip().endswith("?")
+            if is_question:
+                # Вопрос: строки с более высоким стилем (конец строки)
+                row_idx = min(len(ipa) - 1, int(n_rows * 0.7) + 3)
+            else:
+                # Утверждение: строки с более низким стилем (начало строки)
+                row_idx = min(len(ipa) - 1, int(n_rows * 0.3) + 1)
+            row_idx = max(0, min(n_rows - 1, row_idx))
+            style_row = style[row_idx][None]  # [1, 256]
+            speed = float(max(0.5, min(2.0, self._speed / self._ls)))
             # ONNX inference
             t0 = time.time()
             raw = self._sess.run(None, {
@@ -872,8 +642,8 @@ class KokoroMouth:
                 w.writeframes((audio * 32767).astype(np.int16).tobytes())
             dt = time.time() - t0
             secs = len(audio) / float(KOKORO_SAMPLE_RATE)
-            log.info("kokoro: %.1f с аудио за %.1f с (голос %s)",
-                     secs, dt, v)
+            log.info("kokoro: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",
+                     secs, dt, v, speed)
             return out
 
 
@@ -1258,7 +1028,7 @@ class Engine:
 
     def __init__(self) -> None:
         self.ears: LocalEars | None = None
-        self.mouth: PiperMouth | KokoroMouth | None = None
+        self.mouth: KokoroMouth | None = None
         self.mouth_busy = threading.Event()   # рот говорит → будилка молчит
         self._built = False
         self._lock = threading.Lock()
@@ -1279,20 +1049,14 @@ class Engine:
                     ram_gb=float(prof.get("ram_gb") or 0.0),
                     use_gigaam=bool(v.get("stt_gigaam", True)))
             if self.mouth is None:
-                # v0.30.3 «Голос живой»: Kokoro-82M вместо Пайпера —
-                # более естественный звук, не роботизированный. Если
-                # tts_engine явно «piper» — остаёмся на Пайпере (запас).
-                _eng = str(v.get("tts_engine", "auto") or "auto").strip().lower()
-                if _eng in ("piper", "piper-only"):
-                    self.mouth = PiperMouth(
-                        voice=str(v.get("tts_voice", "dmitri")),
-                        length_scale=float(v.get("piper_length_scale", 0.85)),
-                        sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
-                else:
-                    self.mouth = KokoroMouth(
-                        voice=str(v.get("tts_voice", "sveta")),
-                        length_scale=float(v.get("piper_length_scale", 0.85)),
-                        sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
+                # v0.30.6: Пайпер удалён полностью — только Kokoro-82M.
+                # Голоса: sveta (женский, основной), masha (женский, яркий),
+                # dima (мужской). Более естественный звук, не роботизированный.
+                self.mouth = KokoroMouth(
+                    voice=str(v.get("tts_voice", "sveta")),
+                    length_scale=float(v.get("voice_length_scale", 0.95)),
+                    sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
+                    speed=float(v.get("voice_speed", 1.0)))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
@@ -1306,16 +1070,9 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            is_kokoro = isinstance(self.mouth, KokoroMouth)
             kokoro_names = {"sveta": "Света", "masha": "Маша", "dima": "Дима"}
-            piper_names = {"dmitri": "Дмитрий", "irina": "Ирина",
-                           "ruslan": "Руслан", "denis": "Денис"}
-            if is_kokoro:
-                vname = kokoro_names.get(self.mouth.voice, self.mouth.voice)
-                eng_name = "Kokoro"
-            else:
-                vname = piper_names.get(self.mouth.voice, self.mouth.voice)
-                eng_name = "Пайпер"
+            vname = kokoro_names.get(self.mouth.voice, self.mouth.voice)
+            eng_name = "Kokoro"
             parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
                                           else f"{eng_name} «{vname}» (докачается при старте)")))

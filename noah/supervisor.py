@@ -64,9 +64,9 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
     # скачивание моделей голоса (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Piper / Whisper / GigaAM"),
+    ("huggingface.co", "модели речи Kokoro / Whisper / GigaAM"),
     ("hf-mirror.com", "зеркало моделей речи"),
-    ("github.com", "бинарник Piper"),
+    ("github.com", "бинарник Kokoro / GigaAM"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),

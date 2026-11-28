@@ -141,7 +141,7 @@ def format_weather_response(text: str) -> str:
     # Убираем влажность
     result = re.sub(r'влажность \d+%\.?', '', result, flags=re.IGNORECASE)
 
-    # v0.26.2: °C → «градусов», м/с → «метров в секунду» — TTS (Piper)
+    # v0.26.2: °C → «градусов», м/с → «метров в секунду» — TTS (Kokoro)
     # нормально произносит только слова, не символы и единицы измерения
     result = re.sub(r'(\d+(?:\.\d+)?)\s*°C', r'\1 градусов', result, flags=re.IGNORECASE)
     result = re.sub(r'(\d+(?:\.\d+)?)\s*м/с', r'\1 метров в секунду', result, flags=re.IGNORECASE)    

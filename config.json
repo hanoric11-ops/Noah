@@ -125,9 +125,10 @@
     "silero_rate": "medium",
     "silero_pause": 0.25,
     "accents": {},
-    "piper_length_scale": 0.85,
-    "piper_sentence_silence": 0.05,
-    "tts_idle_unload_min": 0
+    "tts_idle_unload_min": 0,
+    "voice_length_scale": 0.95,
+    "voice_sentence_silence": 0.12,
+    "voice_speed": 1.0
   },
   "supervisor": {
     "sample_interval": 20
