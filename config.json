@@ -130,7 +130,8 @@
     "voice_length_scale": 0.95,
     "voice_sentence_silence": 0.12,
     "voice_speed": 1.0,
-    "voice_dsp": true
+    "voice_dsp": true,
+    "experimental_voices": false
   },
   "supervisor": {
     "sample_interval": 20
