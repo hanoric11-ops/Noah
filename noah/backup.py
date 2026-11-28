@@ -27,7 +27,7 @@ from pathlib import Path
 
 MARKER = "RESTORE_PENDING.json"          # пометка восстановления (в data/)
 VERSION_FILE = ".last_backup_version"    # какая версия уже забэкаплена
-MAX_AUTO_KEEP = 10
+MAX_AUTO_KEEP = 5
 
 # что попадает в бэкап (внутри проекта)
 SNAPSHOT_TOP = ("config.json",)
