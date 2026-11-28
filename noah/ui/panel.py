@@ -139,7 +139,6 @@ QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
               border-radius: 10px; padding: 9px 18px; font-weight: 600;
 
 }
- }
 
 QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                     stop:0 @ACCENT_LIGHT@, stop:1 @ACCENT@); }
@@ -200,7 +199,6 @@ QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox {
     padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
 
     }
- }
 
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
@@ -210,7 +208,6 @@ QListWidget { background: transparent; border: none; color: @TEXT1@; }
 QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
 
                     }
- }
 
 QListWidget::item:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@; }
 QListWidget::item:selected { background: rgba(139, 92, 246, 0.20); color: #ffffff; }
@@ -225,8 +222,6 @@ QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
                        border: 1px solid rgba(139, 92, 246, 0.40); background: @BG2@;
 
                        }
- }
- }
 
 QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
 QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
