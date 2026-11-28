@@ -604,12 +604,16 @@ class OllamaProvider:
         # достигнет предела продолжений. Длинные задачи (книги, код,
         # саморазвитие) не обрываются на полуслове.
         if not tcs and done_reason == "length" and not _no_continue:
-            content = self._continue_truncated(content, payload, on_delta,
-                                               cancelled)
+            content, _continued = self._continue_truncated(
+                content, payload, on_delta, cancelled)
+            if not _continued:
+                raise FallbackNeeded(
+                    "Контекст переполнен — автопродолжение не удалось. "
+                    "Увеличьте num_ctx в настройках мозга.")
         return content, tcs
 
     def _continue_truncated(self, content: str, payload: dict,
-                            on_delta, cancelled: bool) -> str:
+                            on_delta, cancelled: bool) -> tuple[str, bool]:
         """Автопродолжение ответа, обрывшегося по лимиту токенов.
 
         v0.32.0: когда модель достигает num_predict, Ollama отдаёт
@@ -617,8 +621,14 @@ class OllamaProvider:
         продолжений: передаём моделью накопленный текст и просим
         «продолжить ответ с того места, где оборвалось». Максимум
         CONTINUE_MAX_ROUNDS попыток, чтобы не зациклиться.
+
+        Возвращает (content, continued) — continued=False, если
+        продолжение не удалось (контекст переполнен или модель
+        отказалась продолжать). Ядро показывает пользователю
+        причину и рекомендации.
         """
         max_rounds = getattr(self, "_continue_max", 4)
+        continued = False
         for _ in range(max_rounds):
             cont_payload = dict(payload)
             cont_payload["stream"] = True
@@ -638,13 +648,13 @@ class OllamaProvider:
                 break
             if not sub_tcs:
                 content = content + sub_content
-                # проверяем, был ли обрыв снова
+                continued = True
                 # если sub_content пустой или короткий — model закончила
                 if len(sub_content) < 10:
                     break
             else:
                 break  # model вызвала tool — не продолжаем
-        return content
+        return content, continued
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
              on_delta=None) -> tuple[str, list[dict]]:
@@ -701,5 +711,10 @@ class OllamaProvider:
                 {"role": "assistant", "content": content},
                 {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
             ]
-            content = self._continue_truncated(content, payload, None, False)
+            content, _continued = self._continue_truncated(
+                content, payload, None, False)
+            if not _continued:
+                raise FallbackNeeded(
+                    "Контекст переполнен — автопродолжение не удалось. "
+                    "Увеличьте num_ctx в настройках мозга.")
         return content, tcs
