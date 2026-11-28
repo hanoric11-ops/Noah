@@ -10,6 +10,11 @@ v0.30.7: замена скачиваемого ru_g2p.py (требовал ruacc
 - ё всегда ударная
 - ы → ɨ (не сливается с и)
 - Шипящие: ш→ʃ, щ→ɕː, ж→ʒ, ч→ʧ, ц→ʦ
+
+v0.30.8: знак ударения «+» (ставит noah/accents.py и словарь
+voice.accents из config.json) теперь РЕАЛЬНО работает: «догов+ор»
+читается с ударением на «о», как задумано. Раньше G2P молча выбрасывал
+«+» и пользовательские ударения не действовали.
 """
 
 import json
@@ -91,21 +96,41 @@ class RuG2P:
         # Разбиваем на слова и пунктуацию
         tokens = _tokenize(text)
 
+        # v0.30.8: знак «+» перед гласной = ударение (apply_accents и
+        # словарь voice.accents). Токенизатор разрезает слово знаком «+»
+        # («догов+ор» → «догов», «+», «ор»), поэтому склеиваем куски в одно
+        # слово и запоминаем позицию ударной гласной внутри него.
         ipa_parts: list[str] = []
+        buf = ""
+        stress_pos: int | None = None
+
+        def _flush() -> None:
+            nonlocal buf, stress_pos
+            if buf:
+                ipa_parts.append(self._word_to_ipa(buf, stress_pos))
+            buf, stress_pos = "", None
+
         for tok in tokens:
-            if tok in _PUNCT:
-                ipa_parts.append(_PUNCT[tok])
+            if tok == "+":
+                if stress_pos is None:
+                    stress_pos = len(buf)
                 continue
             if tok == " ":
+                _flush()
                 ipa_parts.append(" ")
                 continue
-            ipa_parts.append(self._word_to_ipa(tok))
+            if tok in _PUNCT:
+                _flush()
+                ipa_parts.append(_PUNCT[tok])
+                continue
+            buf += tok
+        _flush()
 
         ipa = "".join(ipa_parts)
         oov = {c for c in ipa if self.vocab and c not in self.vocab and c != " "}
         return ipa, oov
 
-    def _word_to_ipa(self, word: str) -> str:
+    def _word_to_ipa(self, word: str, forced_stress: int | None = None) -> str:
         if not word:
             return ""
 
@@ -113,8 +138,15 @@ class RuG2P:
         n = len(chars)
         out: list[str] = []
 
-        # Шаг 1: определить ударную гласную (простой heuristic)
-        stress_idx = self._guess_stress(chars)
+        # Шаг 1: определить ударную гласную.
+        # v0.30.8: если в слове был «+» — ударная гласная стоит на позиции
+        # forced_stress; если там вдруг не гласная — обычная эвристика.
+        if forced_stress is not None and 0 <= forced_stress < n \
+                and (chars[forced_stress] in _VOWEL_STRESSED
+                     or chars[forced_stress] in _STRESSED_FIXED):
+            stress_idx = forced_stress
+        else:
+            stress_idx = self._guess_stress(chars)
 
         # Шаг 2: пройти по буквам
         for i, ch in enumerate(chars):
