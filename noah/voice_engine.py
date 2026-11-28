@@ -325,6 +325,30 @@ def _num_word(n: int) -> str:
     return " ".join(parts)
 
 
+# ── Kokoro-82M-v1.0-ONNX: пути загрузки и параметры ──────────────────
+# Репозиторий: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
+# KOKORO_HF — base URL для прямых скачиваний (resolve/main/…)
+# KOKORO_HF_MIRROR — зеркало (для регионов, где HF заблокирован)
+KOKORO_HF = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/"
+KOKORO_HF_MIRROR = "https://hf-mirror.com/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/"
+
+# Файлы внутри репозитория
+KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"      # q8, ~92 МБ
+KOKORO_CONFIG = "config.json"
+KOKORO_G2P = "ru_g2p.py"
+
+# Голоса: id → {label: человекочитаемое имя}
+KOKORO_VOICES: dict[str, dict[str, str]] = {
+    "sveta": {"label": "Света"},
+    "masha": {"label": "Маша"},
+    "dima": {"label": "Дима"},
+}
+
+# Аудио-параметры Kokoro
+KOKORO_SAMPLE_RATE = 24000       # Гц (из docs Kokoro: wavfile.write(…, 24000, …))
+KOKORO_MIN_MODEL = 90 * 1024 * 1024   # ~90 МБ — минимум для q8-модели
+
+
 class KokoroMouth:
     """Рот Ной: Kokoro-82M (ONNX Runtime, процессор, не роботизированный).
 
