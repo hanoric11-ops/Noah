@@ -38,6 +38,31 @@ v0.27.0 «Уши без галлюцинаций» (команда хозяин�
   • ТЕЛЕМЕТРИЯ: счётчик EARS_STATS (принято/отброшено и по каким
     причинам) — видно в check_voice.py и в журнале.
 
+v0.30.8 «Говорит одним языком и живо» (просьба хозяина: «голос чистый
+русский или другой язык, который использует пользователь — это можно
+настроить в Настройках, чтобы не было никаких смен языка; и сделай его
+живым и человеческим»):
+
+  • ЕДИНЫЙ ЯЗЫК voice.language (ru | en) из Настроек: уши слушают, рот
+    говорит и валидатор проверяет — ВСЁ на одном языке, никаких
+    автопереключений. GigaAM (русская модель) подключается только для ru.
+  • ЛАТИНИЦА В РЕЧИ: встроенный G2P не знает латинских букв, слова вроде
+    «Wi-Fi» и «Windows» молча ВЫПАДАЛИ из речи (звучало как смена языка).
+    Теперь перед синтезом латиница читается русскими буквами
+    (noah/voice_human.py), иероглифы убираются — речь всегда однородная.
+  • ПРОСОДИЯ ПО ЛИТЕРАТУРЕ KOKORO: строка стиля = длина фонемной
+    последовательности (как в официальном kokoro-onnx). Раньше брали
+    «интонационные» строки 0.3/0.7 высоты матрицы — короткая фраза
+    получала стиль длинной, просодия ломалась, голос звучал ровно.
+  • ЖИВАЯ ПОДАЧА: лёгкий джиттер темпа (±2 %), чутье смеси стиля с
+    соседней строкой (±10 %) — у каждой фразы свой оттенок интонации;
+    настройка voice_sentence_silence теперь РЕАЛЬНО добавляет тишину
+    между предложениями (раньше хранилась, но не применялась).
+  • УДАРЕНИЯ РАБОТАЮТ: знак «+» от apply_accents/voice.accents больше не
+    выбрасывается — встроенный G2P ставит по нему ударение.
+  • БЕЗ ВЕЧНОЙ ПЕРЕКАЧКИ: битая (меньше 100 МБ) модель Kokoro перекачивается
+    ОДИН раз за процесс, при повторе — честная ошибка, а не бесконечный цикл.
+
 Приватность: всё считается локально, ни байта звука и текста наружу.
 Порядок pip-элиминации не нарушен: движок НИКОГДА не вызывает pip —
 библиотеки (faster-whisper и колёса к нему) распаковывает скрипт
@@ -120,12 +145,13 @@ def _ears_stat(reason: str | None) -> None:
 
 
 def validate_text(text: str, meta: dict | None = None,
-                  min_chars: int = 2) -> tuple:
+                  min_chars: int = 2,
+                  language: str = "ru") -> tuple:
     """ВОРОТА ПЕРЕД МОЗГОМ: (ok, причина, чистый текст).
 
-    Всё, что не похоже на живую русскую речь, отбрасывается ЧЕСТНО —
-    с причиной в журнал, как у Алисы/Салют/Сири: лучше «не расслышал»,
-    чем выдуманный ответ из тишины.
+    Всё, что не похоже на живую речь выбранного языка, отбрасывается
+    ЧЕСТНО — с причиной в журнал, как у Алисы/Салют/Сири: лучше
+    «не расслышал», чем выдуманный ответ из тишины.
 
     Проверки (по порядку):
       1. пусто / одна-две буквы               → «слишком коротко»
@@ -133,7 +159,8 @@ def validate_text(text: str, meta: dict | None = None,
          следует», «Субтитры сделал…»)         → «галлюцинация тишины»
       3. «[Музыка] (аплодисменты)» без слов    → «метка звука вместо речи»
       4. дребезг/эхо: «Ной. Ной. Ной.»         → «дребезг»
-      5. латиница вместо русской речи          → «не русская речь»
+      5. не тот язык (v0.30.8: ru — без
+         кириллицы, en — без латиницы)         → «не русская/английская речь»
       6. слишком много текста из короткого
          аудио (залипание декодера)            → «текст длиннее аудио»
       7. низкая уверенность (если есть мета:
@@ -162,11 +189,18 @@ def validate_text(text: str, meta: dict | None = None,
         if top / len(words) >= 0.6:
             _ears_stat("дребезг/эхо")
             return False, "дребезг/эхо", ""
-    # латиница вместо русской речи: ни одного кириллического слова
-    cyr = cyr_re.findall(t)
-    if not cyr:
-        _ears_stat("не русская речь")
-        return False, "не русская речь", ""
+    # v0.30.8: единый язык пользователя (Настройки → «Язык голоса»):
+    # ru — ждём кириллицу, en — латиницу. Никаких автопереключений языка.
+    _lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+    if _lang == "en":
+        if not re.search(r"[a-z]", t.lower()):
+            _ears_stat("не английская речь")
+            return False, "не английская речь", ""
+    else:
+        cyr = cyr_re.findall(t)
+        if not cyr:
+            _ears_stat("не русская речь")
+            return False, "не русская речь", ""
     m = meta if isinstance(meta, dict) else None
     if m:
         secs = float(m.get("seconds") or 0.0)
@@ -334,8 +368,8 @@ KOKORO_HF = "https://huggingface.co/zaakirio/kokoro-ru/resolve/main/"
 KOKORO_HF_MIRROR = "https://hf-mirror.com/zaakirio/kokoro-ru/resolve/main/"
 
 # Файлы внутри репозитория
-KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"      # q8, ~88 МБ (sveta/masha)
-KOKORO_MODEL_Q8_DIMA = "onnx/model_dima_quantized.onnx"  # q8, ~88 МБ (dima)
+KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"      # q8, русская модель (~131 МБ)
+KOKORO_MODEL_Q8_DIMA = "onnx/model_dima_quantized.onnx"  # q8 (мужской голос dima)
 
 KOKORO_CONFIG = "config.json"
 KOKORO_G2P = "ru_g2p.py"
@@ -350,46 +384,51 @@ KOKORO_VOICES: dict[str, dict[str, str]] = {
 # Аудио-параметры Kokoro
 KOKORO_SAMPLE_RATE = 24000       # Гц (из docs Kokoro: wavfile.write(…, 24000, …))
 
-KOKORO_MIN_MODEL = 80 * 1024 * 1024   # ~80 МБ — минимум для q8-модели (факт ~88 МБ)
+KOKORO_MIN_MODEL = 80 * 1024 * 1024   # ~80 МБ — минимум для q8-модели
 
 
 
 class KokoroMouth:
     """Рот Ной: Kokoro-82M (ONNX Runtime, процессор, не роботизированный).
 
-    v0.30.6 «Человечный голос»: Пайпер удалён полностью. Улучшения
-    озвучки:
-      • ПРОСОДИЯ — стиль-вектор голоса использует РАЗНЫЕ строки для
-        разных предложений (рандомизированная интонация), вместо
-        всегда строки 0. Вопрос — подъём в конце, утверждение — спад.
-      • ПАУЗЫ — естественные паузы вставляются по предложениям и
-        comma-разделам. sentence_silence default 0.12 с (было 0.05 —
-        звучало ровно, как робот).
-      • УДАРЕНИЯ — RUAccent (MIT) ставит ударения и ё. Расширенный
-        предобработчик текста добавляет знаки ударения для омографов.
-      • СКОРОСТЬ — voice_speed (0.8–1.3), быстрее/медленнее речи.
+    v0.30.8 «Говорит одним языком и живо»:
+      • ЕДИНЫЙ ЯЗЫК — voice.language из Настроек; латиница в тексте
+        читается русскими буквами (noah/voice_human.py), чужие
+        письменности убираются — никаких «смен языка» в речи.
+      • ПРОСОДИЯ ПО ЛИТЕРАТУРЕ — строка стиля = len(ids) - 1
+        (соответствует длине фразы, как в kokoro-onnx); раньше стиль
+        короткой фразы брался «интонационно» с дальней строки матрицы
+        и просодия ломалась.
+      • ЖИВАЯ ПОДАЧА — микро-джиттер темпа ±2 %, смесь стиля с соседней
+        строкой ±10 %, настоящая тишина voice_sentence_silence между
+        предложениями (раньше настройка не применялась).
+      • ПАУЗЫ — естественные паузы даёт живая пунктуация
+        (noah/voice_human.py: тире/многоточия → запятые).
+      • УДАРЕНИЯ — apply_accents() (accents.py) и словарь voice.accents;
+        знак «+» теперь понимает встроенный G2P (v0.30.8).
+      • СКОРОСТЬ — voice_speed (0.6–1.6), тонкая регулировка темпа.
       • ЧИСТКА ТЕКСТА — числа, даты, аббревиатуры раскрываются в
         полные слова, markdown убирается, URL не читается.
 
-    Файлы качаются ОДИН раз: ONNX-модель (~138 МБ q8) + config.json
-    (vocab) + ru_g2p.py (RU G2P) + голоса .bin (~500 КБ каждый).
-    Синтез на ONNX Runtime — torch НЕ нужен (уже есть в сборке для GigaAM).
+    Файлы качаются ОДИН раз: ONNX-модель + config.json (vocab) +
+    голоса .bin (~500 КБ каждый). Синтез на ONNX Runtime — torch НЕ нужен.
     """
 
-    # Предлоги/частицы после которых ставим короткую паузу (мс)
-    _PAUSE_AFTER = {
-        ".": 280, "!": 280, "?": 320, "\u2026": 250,
-        ",": 120, ";": 180, ":": 150,
-    }
-
     def __init__(self, voice: str = "sveta", length_scale: float = 0.95,
-                 sentence_silence: float = 0.12, speed: float = 1.0):
+                 sentence_silence: float = 0.12, speed: float = 1.0,
+                 language: str = "ru"):
         self._voice = str(voice or "sveta").strip().lower()
         if self._voice not in KOKORO_VOICES:
             self._voice = "sveta"
         self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
         self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
         self._speed = max(0.6, min(1.6, float(speed or 1.0)))
+        # v0.30.8: единый язык голоса (ru | en) — Настройки → «Язык голоса».
+        # Рот озвучивает русскими фонемами (Kokoro-ru), латиница текста
+        # читается русскими буквами — смешения языков не бывает.
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+        # v0.30.8: перекачка битой модели — один раз за процесс (см. ensure)
+        self._model_redownloaded = False
         self._lock = threading.Lock()
         self._failed: str | None = None
         self._warmed = False
@@ -415,6 +454,14 @@ class KokoroMouth:
     def set_speed(self, speed: float) -> None:
         """Сменить скорость речи (0.6–1.6)."""
         self._speed = max(0.6, min(1.6, float(speed)))
+
+    def set_language(self, language: str) -> None:
+        """Сменить язык голоса на лету (панель → Настройки). ru | en.
+
+        Язык один и для рта, и для ушей (voice.language) — Ной не
+        переключает язык посреди разговора никогда.
+        """
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
 
     @property
     def ready(self) -> bool:
@@ -492,6 +539,8 @@ class KokoroMouth:
 
         v0.30.3: если докачка Kokoro проваливается, падаем на готовый
         голос из тех, что уже на диске — не роняем синтез.
+        v0.30.8: битая модель (<100 МБ) перекачивается ОДИН раз за процесс;
+        при повторе — честная ошибка вместо вечного цикла удаления/скачки.
         """
         v = (voice or self._voice).lower()
         if v not in KOKORO_VOICES:
@@ -510,11 +559,19 @@ class KokoroMouth:
                 # перекачиваем русскую модель.
                 _sz = _mp.stat().st_size
                 if _sz < 100 * 1024 * 1024:
+                    # v0.30.8: без вечного цикла — второй раз не удаляем
+                    if self._model_redownloaded:
+                        self._failed = (
+                            "модель Kokoro меньше 100 МБ даже после перекачки "
+                            f"({_sz // 1024 // 1024} МБ) — файл битый. "
+                            "Удалите папку speech/kokoro и запустите Ной снова")
+                        raise EngineError(self._failed)
                     journal.log("kokoro",
                                 f"модель {_mp.name} слишком мала "
                                 f"({_sz // 1024 // 1024} МБ) — старая "
                                 f"английская? Удаляю и перекачиваю русскую")
                     _mp.unlink(missing_ok=True)
+                    self._model_redownloaded = True
             if not _mp.is_file():
                 dlman.download("kokoro.model", KOKORO_HF + _model_rel,
                                _mp,
@@ -592,6 +649,7 @@ class KokoroMouth:
 
         v0.30.7: заменяем скачиваемый ru_g2p.py (требовал ruaccent + phonemizer
         + espeak-ng + misaki) на встроенный модуль без внешних зависимостей.
+        v0.30.8: RuG2P понимает знак ударения «+» (accents/voice.accents).
         """
         if self._g2p is not None and self._vocab:
             return
@@ -629,11 +687,14 @@ class KokoroMouth:
 
     # ------------------------------------------------------------ предобработка
     def _prepare_text(self, text: str) -> str:
-        """Подготовить текст для синтеза: числа, даты, паузы, ударения.
+        """Подготовить текст для синтеза: язык, паузы, числа, ударения.
 
-        v0.30.6: раскрываем числа, даты и аббревиатуры в полноценные
-        слова — Kokoro читает «2026» как «двадцать двадцать шесть»
-        вместо «две тысячи двадцать шесть», «5 ГБ» как «пять гигабайт».
+        v0.30.8: сначала живая пунктуация и чистый язык
+        (noah/voice_human.py): тире/многоточия → запятые (дыхательные
+        паузы), кавычки/скобки убираются, латиница читается русскими
+        буквами («Wi-Fi» → «вай-фай»), иероглифы убираются. Без этого
+        слова латиницей ВЫПАДАЛИ из речи (G2P латиницы не знает) —
+        звучало как смена языка посреди фразы.
         """
         # Чистка текста для речи (эмодзи, markdown, URL) — из noah/voice.py
         try:
@@ -650,12 +711,26 @@ class KokoroMouth:
         if not t:
             return t
 
+        # 0) v0.30.8: живая пунктуация → паузы запятыми
+        try:
+            from noah.voice_human import humanize_punctuation
+            t = humanize_punctuation(t)
+        except Exception:                                 # noqa: BLE001
+            pass
+        # 0б) v0.30.8: один язык — латиница русскими буквами, чужие
+        #     письменности убираем. Никаких смен языка в речи.
+        try:
+            from noah.voice_human import ensure_one_language
+            t = ensure_one_language(t, self._lang)
+        except Exception:                                 # noqa: BLE001
+            pass
+
         # 1) Раскрываем числа (любой длины — 2026, 1500000, 3000000000…)
         #    Один regex для всех: миллионы/миллиарды/триллионы тоже.
         t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
 
-        # 2) Омографы: добавляем ударение через «+» (RUAccent понимает)
-        # Используем словарь из accents.py, если доступен
+        # 2) Омографы: добавляем ударение через «+» — v0.30.8: встроенный
+        #    G2P его РЕАЛЬНО применяет (раньше знак выбрасывался)
         try:
             from noah.accents import apply_accents
             t = apply_accents(t)
@@ -673,9 +748,9 @@ class KokoroMouth:
     def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
         """Синтезировать WAV (24000 Гц моно). Блокирующий, из потока Speaker.
 
-        Текст → предобработка → IPA (RUAccent) → phoneme ids → ONNX
-        Runtime → аудио → WAV. v0.30.6: просодия с вариацией стиля,
-        естественные паузы, ударения, скорость.
+        Текст → предобработка → IPA (встроенный G2P) → phoneme ids → ONNX
+        Runtime → аудио → WAV. v0.30.8: просодия по длине фразы,
+        микро-вариация темпа и стиля, настоящая тишина между фразами.
         """
         text = self._prepare_text(text)
         if not text:
@@ -713,23 +788,32 @@ class KokoroMouth:
             import numpy as np
             vb = self._voice_bin(v)
             style = np.fromfile(str(vb), dtype=np.float32).reshape(510, 256)
-            # v0.30.6: используем РАЗНЫЕ строки стиля для разных предложений
-            # — это даёт вариацию интонации, а не плоский монотонный звук.
-            # Строка выбирается по длине IPA (разные строки = разные
-            # нюансы стиля), плюс случайная смена для разнообразия.
+            # v0.30.8 ИСПРАВЛЕНИЕ ПРОСОДИИ: строка стиля должна
+            # соответствовать ДЛИНЕ фонемной последовательности
+            # (row = len(ids) - 1 — так делает официальный kokoro-onnx).
+            # Раньше брали «интонационные» строки (0.3/0.7 высоты матрицы):
+            # короткая фраза получала стиль длинной, просодия ломалась,
+            # голос звучал неестественно и ровно.
             n_rows = style.shape[0]
-            # Сортируем строки по индексу, используем разные для разных
-            # фраз: вопросы — восходящая, утверждения — нисходящая интонация
-            is_question = text.rstrip().endswith("?")
-            if is_question:
-                # Вопрос: строки с более высоким стилем (конец строки)
-                row_idx = min(len(ipa) - 1, int(n_rows * 0.7) + 3)
-            else:
-                # Утверждение: строки с более низким стилем (начало строки)
-                row_idx = min(len(ipa) - 1, int(n_rows * 0.3) + 1)
-            row_idx = max(0, min(n_rows - 1, row_idx))
-            style_row = style[row_idx][None]  # [1, 256]
+            row_idx = max(0, min(n_rows - 1, len(ids) - 1))
+            style_row = style[row_idx][None]
+            # лёгкое человеческое разнообразие: ±10 % смеси с соседней
+            # строкой — у каждой фразы свой оттенок интонации
+            try:
+                import random as _rnd
+                _neigh = row_idx + (1 if _rnd.random() < 0.5 else -1)
+                _neigh = max(0, min(n_rows - 1, _neigh))
+                style_row = (0.9 * style[row_idx]
+                             + 0.1 * style[_neigh])[None]
+            except Exception:                             # noqa: BLE001
+                pass
             speed = float(max(0.5, min(2.0, self._speed / self._ls)))
+            # живой темп: лёгкий джиттер ±2 % — человек не говорит метрономом
+            try:
+                import random as _rnd
+                speed = float(speed * _rnd.uniform(0.98, 1.02))
+            except Exception:                             # noqa: BLE001
+                pass
             # ONNX inference
             t0 = time.time()
             raw = self._sess.run(None, {
@@ -738,6 +822,12 @@ class KokoroMouth:
                 "speed": np.ones(1, dtype=np.float32) * speed,
             })[0]
             audio = raw.reshape(-1).astype(np.float32)
+            # v0.30.8: РЕАЛЬНАЯ тишина между предложениями — настройка
+            # voice_sentence_silence раньше хранилась, но не применялась
+            if self._ss > 0:
+                _pad = np.zeros(int(KOKORO_SAMPLE_RATE * self._ss),
+                                dtype=np.float32)
+                audio = np.concatenate([audio, _pad])
             out = (self._root() / f"noah_kokoro_{uuid.uuid4().hex[:10]}.wav")
             import wave as _wave
             with _wave.open(str(out), "wb") as w:
@@ -791,19 +881,27 @@ class LocalEars:
 
     Порядок выбора:
       • GigaAM-v3 CTC int8 (ONNX Runtime, процессор, 0,07–0,16 с) — если
-        файлы модели на диске и voice.stt_gigaam не выключен;
+        файлы модели на диске, voice.stt_gigaam не выключен и язык ушей —
+        русский (v0.30.8: GigaAM понимает ТОЛЬКО русский);
       • faster-whisper-small int8 (процессор, 1–3 с) — запасной и для
         «страховки имени» (подсказка «Ной.»).
     Всё на процессоре: видеопамять остаётся мозгу. Модель whisper лежит
     в speech/stt/<модель>/ и качается напрямую (с зеркалом).
+
+    v0.30.8 «Единый язык»: язык ушей задаётся в Настройках
+    (voice.language, ru | en) — whisper слушает выбранный язык, без
+    автопереключений.
     """
 
     def __init__(self, model: str = "auto", device: str = "cpu",
-                 ram_gb: float = 0.0, use_gigaam: bool = True):
+                 ram_gb: float = 0.0, use_gigaam: bool = True,
+                 language: str = "ru"):
         self._lock = threading.Lock()
         self._model_name = model
         self._device = device
         self._ram_gb = float(ram_gb or 0.0)
+        # v0.30.8: единый язык ушей (ru | en) — Настройки → «Язык голоса»
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
         self._m = None                # WhisperModel
         self._ready = False
         self._failed: str | None = None
@@ -819,6 +917,10 @@ class LocalEars:
     @property
     def failed(self) -> str | None:
         return self._failed
+
+    def set_language(self, language: str) -> None:
+        """Сменить язык ушей на лету (панель → Настройки). ru | en."""
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
 
     def resolve(self) -> tuple[str, str]:
         """(модель, устройство): small при ≥8 ГБ ОЗУ, иначе base; CPU по умолчанию."""
@@ -854,6 +956,10 @@ class LocalEars:
     def _use_gigaam(self) -> bool:
         """Быстрые уши включены и возможны? (звал wake.py — теперь есть)"""
         if not self._use_gigaam_enabled:
+            return False
+        # v0.30.8: GigaAM понимает только русский — при языке ушей «en»
+        # работаем на whisper с явным языком
+        if self._lang != "ru":
             return False
         if self._gigaam is not None:
             return True
@@ -968,12 +1074,15 @@ class LocalEars:
 
         Уверенность агрегируется по сегментам (вес — длительность), поэтому
         один тихий сегмент не портит картину целой фразы.
+        v0.30.8: язык распознавания — из Настроек (voice.language), без
+        автопереключений: ru — «ru», en — «en».
         """
         m = self._get()
         with self._lock:            # одна транскрипция за раз
             try:
                 segments, _info = m.transcribe(
-                    audio16k, language="ru", beam_size=1,
+                    audio16k, language=getattr(self, "_lang", "ru"),
+                    beam_size=1,
                     temperature=0.0,
                     condition_on_previous_text=False,
                     vad_filter=False,        # свой VAD в будилке;
@@ -1048,7 +1157,7 @@ class LocalEars:
         # короткий писк/клик — не речь, честная мета «пусто»
         if len(a) < int(16000 * 0.15):
             return dict(_NO_META, seconds=secs)
-        # 1) быстрые уши
+        # 1) быстрые уши (только для русского — см. _use_gigaam)
         if be in ("auto", "gigaam") and self._use_gigaam():
             try:
                 return self._gigaam_meta(a)
@@ -1072,7 +1181,8 @@ class LocalEars:
     def _emit(self, meta: dict, source: str) -> str:
         """Общий выход: валидатор + телеметрия. Пусто → причина в журнал."""
         text = str(meta.get("text") or "").strip()
-        ok, reason, clean = validate_text(text, meta, min_chars=2)
+        ok, reason, clean = validate_text(text, meta, min_chars=2,
+                                          language=getattr(self, "_lang", "ru"))
         if ok:
             return clean
         journal.log("уши", f"{source}: отброшено ({reason}): "
@@ -1104,8 +1214,13 @@ class LocalEars:
             a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
         return a
 
-    def transcribe_wav(self, path: Path, language: str = "ru") -> str:
-        """Распознать WAV-файл (кнопка «Говорить»): валидация внутри."""
+    def transcribe_wav(self, path: Path, language: str = "") -> str:
+        """Распознать WAV-файл (кнопка «Говорить»): валидация внутри.
+
+        v0.30.8: язык берётся из настроек ушей (voice.language); параметр
+        language оставлен для совместимости и больше не переопределяет
+        настройку — никаких смен языка без ведома хозяина.
+        """
         meta = self.transcribe_wav_meta(path)
         return self._emit(meta, "кнопка")
 
@@ -1131,6 +1246,8 @@ class Engine:
         """Создать уши/рот по config (voice.*). Безопасно звать повторно."""
         with self._lock:
             v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+            # v0.30.8: единый язык голоса и ушей (Настройки → «Язык голоса»)
+            _lang = str(v.get("language", "ru") or "ru")
             if self.ears is None:
                 try:
                     from noah import hardware as hw
@@ -1141,7 +1258,8 @@ class Engine:
                     model=str(v.get("stt_model", "auto")),
                     device=str(v.get("stt_device", "cpu")),
                     ram_gb=float(prof.get("ram_gb") or 0.0),
-                    use_gigaam=bool(v.get("stt_gigaam", True)))
+                    use_gigaam=bool(v.get("stt_gigaam", True)),
+                    language=_lang)
             if self.mouth is None:
                 # v0.30.6: Пайпер удалён полностью — только Kokoro-82M.
                 # Голоса: sveta (женский, основной), masha (женский, яркий),
@@ -1150,7 +1268,8 @@ class Engine:
                     voice=str(v.get("tts_voice", "sveta")),
                     length_scale=float(v.get("voice_length_scale", 0.95)),
                     sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
-                    speed=float(v.get("voice_speed", 1.0)))
+                    speed=float(v.get("voice_speed", 1.0)),
+                    language=_lang)
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
