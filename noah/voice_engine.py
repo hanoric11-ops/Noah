@@ -329,11 +329,14 @@ def _num_word(n: int) -> str:
 # Репозиторий: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
 # KOKORO_HF — base URL для прямых скачиваний (resolve/main/…)
 # KOKORO_HF_MIRROR — зеркало (для регионов, где HF заблокирован)
-KOKORO_HF = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/"
-KOKORO_HF_MIRROR = "https://hf-mirror.com/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/"
+
+KOKORO_HF = "https://huggingface.co/zaakirio/kokoro-ru/resolve/main/"
+KOKORO_HF_MIRROR = "https://hf-mirror.com/zaakirio/kokoro-ru/resolve/main/"
 
 # Файлы внутри репозитория
-KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"      # q8, ~92 МБ
+KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"      # q8, ~88 МБ (sveta/masha)
+KOKORO_MODEL_Q8_DIMA = "onnx/model_dima_quantized.onnx"  # q8, ~88 МБ (dima)
+
 KOKORO_CONFIG = "config.json"
 KOKORO_G2P = "ru_g2p.py"
 
@@ -346,7 +349,9 @@ KOKORO_VOICES: dict[str, dict[str, str]] = {
 
 # Аудио-параметры Kokoro
 KOKORO_SAMPLE_RATE = 24000       # Гц (из docs Kokoro: wavfile.write(…, 24000, …))
-KOKORO_MIN_MODEL = 90 * 1024 * 1024   # ~90 МБ — минимум для q8-модели
+
+KOKORO_MIN_MODEL = 80 * 1024 * 1024   # ~80 МБ — минимум для q8-модели (факт ~88 МБ)
+
 
 
 class KokoroMouth:
@@ -431,8 +436,12 @@ class KokoroMouth:
     def _kokoro_dir(self) -> Path:
         return self._root() / "kokoro"
 
-    def _model_path(self) -> Path:
-        return self._kokoro_dir() / "model_quantized.onnx"
+
+    def _model_path(self, voice: str | None = None) -> Path:
+        v = (voice or self._voice).lower()
+        # Dima имеет отдельную модель (male voice)
+        fname = "model_dima_quantized.onnx" if v == "dima" else "model_quantized.onnx"
+        return self._kokoro_dir() / fname
 
     def _config_path(self) -> Path:
         return self._kokoro_dir() / "config.json"
@@ -442,6 +451,7 @@ class KokoroMouth:
 
     def _voice_bin(self, voice: str | None = None) -> Path:
         v = (voice or self._voice).lower()
+
         return self._kokoro_dir() / "voices" / f"{v}.bin"
 
     # ---------------------------------------------------------- установка
@@ -497,9 +507,13 @@ class KokoroMouth:
         from noah import dlman
         # модель + config
         try:
-            if not self._model_path().is_file():
-                dlman.download("kokoro.model", KOKORO_HF + KOKORO_MODEL_Q8,
-                               self._model_path(),
+
+            _mp = self._model_path(v)
+            _model_rel = KOKORO_MODEL_Q8_DIMA if v == "dima" else KOKORO_MODEL_Q8
+            if not _mp.is_file():
+                dlman.download("kokoro.model", KOKORO_HF + _model_rel,
+                               _mp,
+
                                min_size=KOKORO_MIN_MODEL,
                                progress=self._log_progress("kokoro"))
             if not self._config_path().is_file():
@@ -595,11 +609,13 @@ class KokoroMouth:
             cfg = _json.load(f)
         self._vocab = {c: i for c, i in (cfg.get("vocab") or {}).items()}
 
-    def _load_session(self):
+
+    def _load_session(self, voice: str | None = None):
         """Загрузить ONNX session (лениво, один раз)."""
         if self._sess is not None:
             return
-        mp = self._model_path()
+        mp = self._model_path(voice or self._voice)
+
         if not mp.is_file():
             self._failed = "Kokoro ONNX-модель не скачана"
             raise EngineError(self._failed)
@@ -682,7 +698,9 @@ class KokoroMouth:
                     raise
             try:
                 self._load_g2p()
-                self._load_session()
+
+                self._load_session(v)
+
             except EngineError:
                 raise
             # G2P: текст → IPA

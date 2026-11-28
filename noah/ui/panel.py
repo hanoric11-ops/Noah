@@ -137,7 +137,10 @@ QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
 QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
               stop:0 @ACCENT@, stop:1 @ACCENT_2@); color: #ffffff; border: none;
               border-radius: 10px; padding: 9px 18px; font-weight: 600;
-              transition: background 150ms, border 150ms; }
+
+}
+ }
+
 QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                     stop:0 @ACCENT_LIGHT@, stop:1 @ACCENT@); }
 QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
@@ -195,14 +198,20 @@ QProgressBar::chunk { border-radius: 6px;
 QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox {
     background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
     padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
-    transition: border 150ms; }
+
+    }
+ }
+
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
     selection-background-color: rgba(139, 92, 246, 0.35); }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
 QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
-                    transition: background 120ms; }
+
+                    }
+ }
+
 QListWidget::item:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@; }
 QListWidget::item:selected { background: rgba(139, 92, 246, 0.20); color: #ffffff; }
 
@@ -214,7 +223,11 @@ QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 16px; paddin
 QCheckBox { color: @TEXT1@; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
                        border: 1px solid rgba(139, 92, 246, 0.40); background: @BG2@;
-                       transition: background 120ms; }
+
+                       }
+ }
+ }
+
 QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
 QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
                                 image: none; }
