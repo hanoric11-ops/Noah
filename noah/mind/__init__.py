@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import re
 import threading
-import time
 from pathlib import Path
 
 try:
@@ -44,7 +43,7 @@ except Exception:                       # pragma: no cover
     def _jlog(*a, **k):
         pass
 
-from noah.mind.memory import KnowledgeStore, guess_topic
+from noah.mind.memory import KnowledgeStore
 from noah.mind.evolution import EvolutionEngine
 from noah.mind.modules import ModuleRegistry
 

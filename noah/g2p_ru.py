@@ -18,7 +18,6 @@ voice.accents из config.json) теперь РЕАЛЬНО работает: «
 """
 
 import json
-import re
 import unicodedata
 from pathlib import Path
 
