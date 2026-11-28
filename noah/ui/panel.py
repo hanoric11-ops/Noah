@@ -104,10 +104,6 @@ QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
 QMainWindow { background: @BG1@; }
 QLabel { background: transparent; }
 
-/* ---------- анимации ---------- */
-@keyframes blink { 0%, 100% { opacity: 1.0; } 50% { opacity: 0.2; } }
-@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-
 /* ---------- шапка окна ---------- */
 QFrame#titlebar { background: #f2@BG0_@; border: none; border-bottom: 1px solid @BORDER@; }
 QLabel#brand { font-size: 16px; font-weight: 800; letter-spacing: 3px; color: @ACCENT_TEXT@; }
