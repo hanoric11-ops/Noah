@@ -12,5 +12,6 @@ data/
 noah_report.txt
 panel_patch_report.txt
 journal.log
+noah.lock
 crash/
 data/speech/

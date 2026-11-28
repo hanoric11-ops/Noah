@@ -376,6 +376,70 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
     return code
 
 
+def _lock_path() -> "_Path":
+    """Путь к lock-файлу для защиты от повторного запуска."""
+    return _Path(BASE_DIR) / "data" / "noah.lock"
+
+
+def _acquire_single_instance() -> "_Path | None":
+    """v0.32.0: защита от повторного запуска на любом платформе.
+
+    Требование №10: Ной должен работать как single instance.
+    В Windows уже есть _kill_bus_holders (netstat + taskkill), но на
+    Linux/macOS порт может быть занят чужой программой — тогда шина
+    не поднимется. Lock-файл наделяет лаунчер unique-ID процесса:
+    если файл существует и владеет его другой процесс — выходим
+    с понятным сообщением, не запуская второй экземпляр.
+    """
+    lp = _lock_path()
+    try:
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        # Пытаемся создать файл exclusively (atomic create).
+        # Если уже есть — читаем PID владельца для сообщения.
+        fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return lp
+    except FileExistsError:
+        # Уже запущен другой экземпляр
+        owner_pid = ""
+        try:
+            owner_pid = lp.read_text(encoding="utf-8").strip()
+        except Exception:
+            pass
+        journal.error("запуск",
+                      f"Ной уже запущен (PID {owner_pid or '?'}) — "
+                      "второй экземпляр не запускается. Остановите первый "
+                      "или закройте панель.")
+        if sys.platform == "win32":
+            try:
+                _show_popup("Ной уже запущен", "Уже работает другой экземпляр Ноя.\n\n"
+                            f"PID: {owner_pid or '?'}\nЗакройте первый, чтобы запустить новый.")
+            except Exception:
+                pass
+        return None
+    except OSError:
+        # Не можем создать lock — пропускаем (например, read-only fs)
+        return None
+
+
+def _release_single_instance(lp: "_Path | None") -> None:
+    """Удалить lock-файл при выходе."""
+    if lp is None:
+        return
+    try:
+        # Только если мы владеем (PID совпадает) — не трогаем чужой
+        if lp.exists():
+            try:
+                owner = lp.read_text(encoding="utf-8").strip()
+                if owner == str(os.getpid()):
+                    lp.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Лаунчер Ной")
     parser.add_argument("--console", action="store_true", help="консольный режим без графики")
@@ -388,6 +452,19 @@ def main() -> None:
     port = int(cfg.get("hub_port", 8765))
     journal.startup(_NOAH_VERSION, port)
 
+    # v0.32.0: single instance — lock-файл на всех платформах
+    lock_file = _acquire_single_instance()
+    if lock_file is None:
+        sys.exit(4)
+
+    try:
+        _run_main(port, args, lock_file)
+    finally:
+        _release_single_instance(lock_file)
+
+
+def _run_main(port: int, args, lock_file: "_Path | None") -> None:
+    """Основная логика запуска (вынесена для try/finally с lock-файлом)."""
     if getattr(sys, "frozen", False) or _is_packaged():
         # Собранный .exe или установленный через установщик: один процесс.
         # v0.9.17: фатальный сбой запуска → отчёт + ОКНО с его путём
