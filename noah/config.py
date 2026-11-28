@@ -25,7 +25,7 @@ DEFAULTS: dict = {
             # gpt-oss-20b с num_ctx 131072 физически перегружал ЦП.
             "model": "qwen3:4b",
             "num_ctx": 4096,
-            "num_predict": 512,
+            "num_predict": 16384,
             "temperature": 0.7,
             "keep_alive": "10m",
             "fast": True

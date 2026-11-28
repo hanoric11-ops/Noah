@@ -401,11 +401,10 @@ class OllamaProvider:
         if self.num_predict > 0:
             # v0.30.7: точное значение из настроек — без перехлёста.
             options["num_predict"] = self.num_predict
-        # v0.30.6: stop-токены — Kokoro/голос не нужно кодить в ответе,
-        # заканчиваем на точке, а не «трансформаторно» продолжаем
-        options["stop"] = ["\n\n", "\n\n\n"] if self.fast else None
-        if options["stop"] is None:
-            options.pop("stop")
+        # v0.32.0: stop-токены УБРАННЫ — «\n\n» обрёзки обрывают ответ
+        # на первом абзаце (жалобы: «ответ всегда неполный, прерывается»).
+        # Модель и так заканчивает на точке естественно; ограничивает ответ
+        # num_predict, а не стоп-токены.
         conv = self._convert_messages(messages)
         # qwen3: мягкое отключение размышлений (/no_think в system) — модель
         # перестаёт писать скрытый <think>…</think> (десятки секунд впустую)

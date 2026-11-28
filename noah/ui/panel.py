@@ -3507,7 +3507,7 @@ class Panel(QMainWindow):
         _local_model_hint_update(self.cb_model.currentText())
         self.ed_num_ctx = QLineEdit(str(self.cfg["brains"]["local"].get("num_ctx", 8192)))
         self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 512)))
-        self.ed_num_predict.setPlaceholderText("512 — предел длины ответа (защита от зацикливания)")
+        self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
         fl.addRow("Максимум ответа (токены):", self.ed_num_predict)
         # v0.8.0 «Скорость»: без размышлений и с коротким контекстом
