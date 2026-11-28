@@ -11,3 +11,6 @@ __pycache__/
 data/
 noah_report.txt
 panel_patch_report.txt
+journal.log
+crash/
+data/speech/
