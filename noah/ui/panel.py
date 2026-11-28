@@ -3775,6 +3775,28 @@ class Panel(QMainWindow):
         self.cb_avatar_pin = QCheckBox("Эмблема запоминает своё место на экране")
         self.cb_avatar_pin.setChecked(bool(self.cfg.get("ui", {}).get("avatar_pin_pos", True)))
         flu.addRow(self.cb_avatar_pin)
+        # v0.32.0: выбор стиля аватару (android / samurai-библиотека)
+        self.cmb_avatar_style = QComboBox()
+        self.cmb_avatar_style.addItem("Андроид (встроено)", "android")
+        self.cmb_avatar_style.addItem("Самурай (Grab3D, CC0)", "samurai")
+        _style = str(self.cfg.get("ui", {}).get("avatar_style", "android"))
+        _idx = self.cmb_avatar_style.findData(_style)
+        if _idx >= 0:
+            self.cmb_avatar_style.setCurrentIndex(_idx)
+        self.cmb_avatar_style.currentIndexChanged.connect(self._avatar_style_changed)
+        flu.addRow("Стиль аватара:", self.cmb_avatar_style)
+        self.cmb_avatar_style.setToolTip(
+            "Самурай — 3D-модель из библиотеки Grab3D (CC0). Нужна модель и "
+            "спрайты: нажмите «Установить Самурай»"
+        )
+        # v0.32.0: кнопка установки модели Самурай + генерации спрайтов
+        _samurai_row = QHBoxLayout()
+        self.btn_samurai = QPushButton("Установить Самурай (скачать + спрайты)")
+        self.btn_samurai.setObjectName("ghost")
+        self.btn_samurai.setCursor(Qt.PointingHandCursor)
+        self.btn_samurai.clicked.connect(self._samurai_install)
+        _samurai_row.addWidget(self.btn_samurai, 1)
+        flu.addRow("Самурай:", _samurai_row)
         self.cb_frameless = QCheckBox("Шапка окна в стиле Киры (без системной рамки)")
         self.cb_frameless.setChecked(bool(self.cfg.get("ui", {}).get("frameless", True)))
         flu.addRow(self.cb_frameless)
@@ -5603,6 +5625,7 @@ class Panel(QMainWindow):
         }
         cfg["ui"]["show_avatar"] = self.cb_avatar.isChecked()
         cfg["ui"]["avatar_pin_pos"] = self.cb_avatar_pin.isChecked()
+        cfg["ui"]["avatar_style"] = str(self.cmb_avatar_style.currentData() or "android")
         cfg["ui"]["close_to_tray"] = self.cb_tray.isChecked()
         cfg["ui"]["frameless"] = self.cb_frameless.isChecked()
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
@@ -5784,11 +5807,68 @@ class Panel(QMainWindow):
             pass
         return None
 
+    def _avatar_style_changed(self, _idx: int) -> None:
+        """v0.32.0: сменить стиль аватару в реальности (через библиотеку)."""
+        style = str(self.cmb_avatar_style.currentData() or "android")
+        if self.avatar is not None:
+            if not self.avatar.set_style(style):
+                self._toast(APP_NAME,
+                            f"Стиль «{style}» не готов — нужны спрайты. "
+                            "Скачайте модель и запустите render_sprites.", 8000)
+                _cur = str(self.avatar._style)
+                _idx2 = self.cmb_avatar_style.findData(_cur)
+                if _idx2 >= 0:
+                    self.cmb_avatar_style.blockSignals(True)
+                    self.cmb_avatar_style.setCurrentIndex(_idx2)
+                    self.cmb_avatar_style.blockSignals(False)
+
+    def _samurai_install(self) -> None:
+        """v0.32.0: скачать модель Самурай и сгенерировать спрайты."""
+        from noah.ui import avatar_lib as alib
+        try:
+            self._show_banner(APP_NAME, "Установка Самурай: скачиваю модель Grab3D…", 15000)
+        except Exception:
+            pass
+        try:
+            # Grab3D выдаёт GLB по прямой ссылке (CC0, без логина)
+            url = "https://grab3d.com/download/samurai.glb"
+            path = alib.download_samurai(url,
+                                          on_done=lambda k, ok, note: None)
+            if not alib.model_ready("samurai"):
+                self._toast(APP_NAME, "Модель не скачалась — проверьте интернет.", 7000)
+                return
+            # Генерация спрайтов (trimesh/Pillow)
+            self._toast(APP_NAME, "Модель скачана. Генерирую спрайты…", 6000)
+            import subprocess, sys
+            r = subprocess.run([sys.executable, "-m", "noah.ui.render_sprites"],
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode == 0 and alib.sprites_ready("samurai"):
+                self._toast(APP_NAME, "Самурай готов! Выбирайте стиль в настройках.", 8000)
+            else:
+                self._toast(APP_NAME,
+                            "Спрайты не созданы — нужно trimesh/Pillow. "
+                            "pip install trimesh Pillow", 9000)
+        except Exception as e:
+            self._toast(APP_NAME, f"Установка Самурай не удалось: {e}", 9000)
+
     def _show_avatar(self, show: bool) -> None:
         if show and self.avatar is None:
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
             self.avatar = Avatar(size=size, fps=fps)
+            # v0.32.0: стиль из конфига (avatar_style)
+            _cfg_style = str(self.cfg.get("ui", {}).get("avatar_style", "android"))
+            if _cfg_style != "android":
+                if self.avatar.set_style(_cfg_style):
+                    self.avatar._style = _cfg_style
+                else:
+                    try:
+                        from noah import journal
+                        journal.log("аватар",
+                                    f"стиль «{_cfg_style}» в конфиге, но спрайтов нет — "
+                                    "оставляю android")
+                    except Exception:
+                        pass
             self.avatar.openPanelRequested.connect(self._raise_panel)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)

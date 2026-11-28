@@ -29,10 +29,11 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QPoint, Signal
-from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion
+from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion, QPixmap
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
+from noah.ui import avatar_lib as alib
 
 POS_FILE = Path(DATA_DIR) / "avatar_pos.json"
 
@@ -64,6 +65,11 @@ class Avatar(QWidget):
         self._dragging = False
         self._moved = False
 
+        # v0.32.0: стиль аватару (android по умолчанию, samuarа — спрайты)
+        self._style = "android"
+        self._sprites: dict[str, QPixmap] = {}
+        self._load_style()
+
         self._apply_click_through()
 
         self._timer = QTimer(self)
@@ -94,6 +100,55 @@ class Avatar(QWidget):
         }.get(self._state, 0.9)
         self._rot = (self._rot + speed) % 360
         self.update()
+
+    # ------------------------------------------------------------ стиль
+    def _load_style(self) -> None:
+        """v0.32.0: выбрать стиль аватару и загрузить спрайты.
+
+        android — QPainter (встроено, без файлов).
+        samurai — PNG-спрайты из data/avatars/samurai/.
+        Если спрайтов нет — честно падаем на android и логируем причину.
+        """
+        style = alib.active_style()
+        self._style = style
+        if style != "android":
+            d = alib.sprite_dir(style)
+            needed = ["idle", "thinking", "acting",
+                      "waiting_confirm", "error"]
+            for state in needed:
+                p = d / f"{state}.png"
+                if p.exists():
+                    try:
+                        pm = QPixmap(str(p))
+                        if not pm.isNull():
+                            self._sprites[state] = pm
+                    except Exception:
+                        pass
+            if len(self._sprites) < 3:
+                # Спрайтов мало — падаем на android
+                try:
+                    from noah import journal
+                    journal.log("аватар", f"стиль {style} не готов — "
+                                         "спрайтов не хватает, падаю на android")
+                except Exception:
+                    pass
+                self._style = "android"
+                self._sprites = {}
+
+    def set_style(self, style: str) -> bool:
+        """Сменить стиль аватару (через UI/настройки)."""
+        if style == "android":
+            self._style = "android"
+            self._sprites = {}
+            self.update()
+            return True
+        if not alib.sprites_ready(style):
+            return False
+        self._style = style
+        self._sprites = {}
+        self._load_style()
+        self.update()
+        return self._style == style
 
     def set_state(self, state: str) -> None:
         if state in STATE_COLORS:
@@ -160,6 +215,16 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ отрисовка
     def paintEvent(self, _event) -> None:
+        # v0.32.0: samuarа-стиль — спрайт по состоянию
+        if self._style != "android" and self._sprites:
+            pm = self._sprites.get(self._state) or self._sprites.get("idle")
+            if pm is not None:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                p.drawPixmap(0, 0, self.width(), self.height(), pm)
+                p.end()
+                return
+
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
