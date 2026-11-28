@@ -10,7 +10,7 @@
   python check_voice.py --play     — прослушать проверочную фразу рта вслух
 
 Проверки: окружение → библиотеки → config.json → папки данных → модели
-(whisper / GigaAM / Пайпер) → микрофоны → запись 3 с (шум/пик) → логика
+(whisper / GigaAM / Kokoro) → микрофоны → запись 3 с (шум/пик) → логика
 будилки (имя/дребезг) → валидатор ушей (галлюцинации) → живой тест ушей
 (тишина НЕ превращается в слова) → рот (синтез) → хвост журнала.
 
@@ -135,7 +135,7 @@ def check_data_dirs(r: Reporter) -> None:
         dr, sr = data_root(), speech_root()
         r.ok(f"данные: {dr}")
         r.ok(f"голос: {sr}")
-        for sub in ("stt", "gigaam", "piper", "voices"):
+        for sub in ("stt", "gigaam", "kokoro", "voices"):
             d = sr / sub
             r.ok(f"{sub}/: {'есть' if d.is_dir() else 'появится при скачивании'}")
     except Exception as e:                                # noqa: BLE001
@@ -176,11 +176,6 @@ def check_models(r: Reporter) -> None:
         if kokoro_voices.is_dir():
             kvs = [p.stem for p in kokoro_voices.glob("*.bin")]
             r.ok(f"голоса Kokoro: {', '.join(kvs) if kvs else 'появятся при скачивании'}")
-        # Пайпер (запасной движок)
-        exe = sr / "piper" / ("piper.exe" if sys.platform == "win32" else "piper")
-        voices = sr / "voices"
-        r.ok("рот Пайпер (запас): бинарник есть" if exe.is_file()
-             else "рот Пайпер (запас): нет — используется Kokoro")
     except Exception as e:                                # noqa: BLE001
         r.bad(f"проверка моделей не удалась: {e}")
 
@@ -367,11 +362,11 @@ def check_mouth(r: Reporter, play: bool = False) -> None:
     r.title("11. Рот (Kokoro): синтез проверочной фразы")
     try:
         from noah import voice_engine as ve
-        # v0.30.3: проверяем Kokoro (основной), иначе Пайпер (запас)
+        # v0.30.6: проверяем Kokoro (единственный движок, Пайпер удалён)
         try:
             mouth = ve.KokoroMouth()
         except AttributeError:
-            mouth = ve.PiperMouth()
+            mouth = ve.KokoroMouth()
         if not mouth.ready:
             r.warn("Голос ещё не скачан — Ной скачает при первом запуске")
             return
@@ -407,7 +402,7 @@ def check_journal_tail(r: Reporter, lines_n: int = 15) -> None:
             return
         lines = jp.read_text(encoding="utf-8", errors="ignore").splitlines()
         tail = [ln for ln in lines[-200:] if any(
-            k in ln for k in ("будилка", "уши", "пайпер", "голос", "Запуск Ной"))]
+            k in ln for k in ("будилка", "уши", "kokoro", "голос", "Запуск Ной"))]
         for ln in tail[-lines_n:]:
             r.line(f"  {ln[-150:]}")
         r.ok(f"журнал: {jp} ({len(lines)} строк)")

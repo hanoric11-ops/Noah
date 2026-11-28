@@ -340,8 +340,16 @@ class OllamaProvider:
         num_ctx = min(self.num_ctx, 4096) if self.fast else self.num_ctx
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
         if self.num_predict > 0:
-            options["num_predict"] = min(self.num_predict, 384) if self.fast \
+            # v0.30.6: 256 токенов в fast-режиме — достаточно для 1-4
+            # предложений голосового ответа, но не тратит время на
+            # генерацию лишнего (было 384 — model могла «разещаться»)
+            options["num_predict"] = min(self.num_predict, 256) if self.fast \
                 else self.num_predict
+        # v0.30.6: stop-токены — Kokoro/голос не нужно кодить в ответе,
+        # заканчиваем на точке, а не «трансформаторно» продолжаем
+        options["stop"] = ["\n\n", "\n\n\n"] if self.fast else None
+        if options["stop"] is None:
+            options.pop("stop")
         conv = self._convert_messages(messages)
         # qwen3: мягкое отключение размышлений (/no_think в system) — модель
         # перестаёт писать скрытый <think>…</think> (десятки секунд впустую)

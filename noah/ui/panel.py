@@ -47,7 +47,7 @@ from noah import APP_NAME, BASE_DIR, __version__
 from noah import config as cfgmod
 from noah import backup as backupmod
 from noah import voice as voicemod
-# v0.20.0 «Дыхание»: голос Ной — свой движок: Пайпер (рот, процессор) +
+# v0.20.0 «Дыхание»: голос Ной — свой движок: Kokoro-82M (рот, процессор) +
 # faster-whisper (уши). Сервер Voicebox выведен из тракта — модуль не
 # импортируется, сервер сам не поднимается, видеопамять — только мозгу.
 from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
@@ -103,6 +103,10 @@ QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
          font-family: 'Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', sans-serif; }
 QMainWindow { background: @BG1@; }
 QLabel { background: transparent; }
+
+/* ---------- анимации ---------- */
+@keyframes blink { 0%, 100% { opacity: 1.0; } 50% { opacity: 0.2; } }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
 /* ---------- шапка окна ---------- */
 QFrame#titlebar { background: #f2@BG0_@; border: none; border-bottom: 1px solid @BORDER@; }
@@ -1833,18 +1837,12 @@ class Panel(QMainWindow):
     def _fill_voice_combo(self) -> None:
         """Голоса Kokoro (Света/Маша/Дима); выбранный — из config voice.tts_voice.
 
-        v0.30.3 «Голос живой»: заменяем Пайпер на Kokoro-82M — более
-        естественный, не роботизированный звук. Если tts_engine=piper
-        в config — показываем голоса Пайпера (запасной движок).
+        v0.30.6: Пайпер удалён полностью. Голоса Kokoro:
+        Света (женский, основной), Маша (женский, яркий), Дима (мужской).
+        Более естественный звук, не роботизированный.
         """
-        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "auto")
-                   or "auto").strip().lower()
-        if _eng in ("piper", "piper-only"):
-            voices = ve.PIPER_VOICES
-            default = "dmitri"
-        else:
-            voices = ve.KOKORO_VOICES
-            default = "sveta"
+        voices = ve.KOKORO_VOICES
+        default = "sveta"
         self._voice_ids = []
         self.cmb_voice.blockSignals(True)
         self.cmb_voice.clear()
@@ -1904,7 +1902,7 @@ class Panel(QMainWindow):
                       if hasattr(ve, "KokoroMouth") else False)
         extra = ("Kokoro работает на процессоре (ONNX Runtime): видеопамять остаётся мозгу. "
                  "Голос применяется к следующим фразам." if _is_kokoro else
-                 "Пайпер работает на процессоре: видеопамять остаётся мозгу. "
+                 "Kokoro работает на процессоре: видеопамять остаётся мозгу. "
                  "Голос применяется к следующим фразам.")
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
         # сколько отброшено валидатором (кнопка «Говорить» в этом процессе;
@@ -1933,9 +1931,7 @@ class Panel(QMainWindow):
         self.speaker.voice_name = vid
         if hasattr(self, "cmb_audio_out"):
             self.speaker.output_device = self._selected_output_device()
-        _vdict = (ve.PIPER_VOICES if str(self.cfg.get("voice", {}).get(
-            "tts_engine", "auto") or "auto").strip().lower() in ("piper", "piper-only")
-            else ve.KOKORO_VOICES)
+        _vdict = ve.KOKORO_VOICES
         label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
         self.speaker.say(f"Привет! Голос {label} на связи, хозяин. "
                          f"Служу верно — напоминания скажу точно в срок.",
@@ -3662,15 +3658,14 @@ class Panel(QMainWindow):
         vcfg = self.cfg.get("voice", {})
         gb_voice = QGroupBox("Голос и уши (рот + будилка + распознавание)")
         flv = QFormLayout(gb_voice)
-        # Движок речи: Kokoro (основной) или Piper (запас)
+        # Движок речи: Kokoro-82M (единственный, v0.30.6: Пайпер удалён)
         self.cmb_tts_engine = QComboBox()
-        self.cmb_tts_engine.addItems(["kokoro", "piper"])
+        self.cmb_tts_engine.addItems(["kokoro"])
         _no_wheel(self.cmb_tts_engine)
         self.cmb_tts_engine.setToolTip(
-            "Kokoro-82M — основной (ONNX Runtime, процессор, не роботизированный).\n"
-            "Piper — запасной движок (если Kokoro не установился).")
-        _e = str(vcfg.get("tts_engine", "kokoro") or "kokoro").strip().lower()
-        self.cmb_tts_engine.setCurrentText("piper" if _e in ("piper", "piper-only") else "kokoro")
+            "Kokoro-82M — единственный движок речи (ONNX Runtime,\n"
+            "процессор, не роботизированный). Пайпер удалён полностью.")
+        self.cmb_tts_engine.setCurrentText("kokoro")
         flv.addRow("Движок речи:", self.cmb_tts_engine)
         # Будилка
         self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
@@ -3725,6 +3720,15 @@ class Panel(QMainWindow):
         self.ed_voice_vol.setToolTip(
             "Громкость голоса Ноя (0.0–1.0). 1.0 — максимальная.")
         flv.addRow("Громкость голоса:", self.ed_voice_vol)
+        # v0.30.6: скорость речи — человечный голос должен говорить
+        # в естественном темпе, а не ровно и монотонно
+        self.ed_voice_speed = QLineEdit(str(vcfg.get("voice_speed", 1.0)))
+        self.ed_voice_speed.setToolTip(
+            "Скорость речи Ноя (0.8–1.3).\n"
+            "1.0 — естественный темп. 0.8 — slower, спокойнее;\n"
+            "1.2–1.3 — быстрее, бодро. Kokoro читает с естественной\n"
+            "интонацией и паузами — эта настройка тонко регулирует темп.")
+        flv.addRow("Скорость речи:", self.ed_voice_speed)
         iv.addWidget(gb_voice)
 
         gb_ui = QGroupBox("Облик и поведение")
@@ -4908,24 +4912,28 @@ class Panel(QMainWindow):
                      ts: float | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
-            meta = f'<span style="color:{ACCENT_TEXT};font-size:11px;">Вы · {t}</span>'
-            body = (f'<div style="margin:6px 2px 6px 96px; padding:10px 14px; '
-                    f'background-color:rgba(139,92,246,0.24); border:1px solid rgba(139,92,246,0.45); '
-                    f'border-radius:14px;">'
+            meta = f'<span style="color:{ACCENT_TEXT};font-size:11px;font-weight:600;">Вы · {t}</span>'
+            body = (f'<div style="margin:4px 2px 4px 96px; padding:10px 16px; '
+                    f'background:qlineargradient(x1:0,y1:0,x2:1,y2:0,'
+                    f'stop:0 rgba(139,92,246,0.20), stop:1 rgba(139,92,246,0.32)); '
+                    f'border:1px solid rgba(139,92,246,0.40); '
+                    f'border-radius:16px 16px 4px 16px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
             meta = (f'<span style="color:{TEXT2};font-size:11px;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:6px 96px 6px 2px; padding:10px 14px; '
-                    f'background-color:rgba(22,22,40,0.92); border:1px solid rgba(139,92,246,0.30); '
-                    f'border-radius:14px;">'
+            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
+                    f'background:rgba(22,22,40,0.94); '
+                    f'border:1px solid rgba(139,92,246,0.25); '
+                    f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
             meta = f'<span style="color:{TEXT2};font-size:11px;">Ной · {t}{meta_extra}</span>'
-            body = (f'<div style="margin:6px 96px 6px 2px; padding:10px 14px; '
-                    f'background-color:rgba(22,22,40,0.92); border:1px solid rgba(139,92,246,0.16); '
-                    f'border-radius:14px;">'
+            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
+                    f'background:rgba(22,22,40,0.94); '
+                    f'border:1px solid rgba(139,92,246,0.18); '
+                    f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         return body
 
@@ -5600,6 +5608,10 @@ class Panel(QMainWindow):
             _v["volume"] = max(0.0, min(1.0, float(self.ed_voice_vol.text())))
         except ValueError:
             pass
+        try:
+            _v["voice_speed"] = max(0.8, min(1.3, float(self.ed_voice_speed.text())))
+        except ValueError:
+            pass
         # Применяем громкость сразу
         if self.speaker is not None:
             try:
@@ -5611,21 +5623,10 @@ class Panel(QMainWindow):
         try:
             if ve.ENGINE.mouth is not None:
                 _eng = _v.get("tts_engine", "kokoro")
-                if _eng == "piper" and isinstance(ve.ENGINE.mouth, ve.KokoroMouth):
-                    # Пересобираем рот на Пайпере
-                    ve.ENGINE.mouth = ve.PiperMouth(
-                        voice=str(_v.get("tts_voice", "dmitri")),
-                        length_scale=float(_v.get("piper_length_scale", 0.85)),
-                        sentence_silence=float(_v.get("piper_sentence_silence", 0.05)))
-                    ve.ENGINE.mouth.ensure_async()
-                    self._update_voice_status()
-                elif _eng == "kokoro" and isinstance(ve.ENGINE.mouth, ve.PiperMouth):
-                    ve.ENGINE.mouth = ve.KokoroMouth(
-                        voice=str(_v.get("tts_voice", "sveta")),
-                        length_scale=float(_v.get("piper_length_scale", 0.85)),
-                        sentence_silence=float(_v.get("piper_sentence_silence", 0.05)))
-                    ve.ENGINE.mouth.ensure_async()
-                    self._update_voice_status()
+                # v0.30.6: Пайпер удалён. Голос всегда Kokoro,
+                # обновим параметры рта (скорость) при смене настроек.
+                if isinstance(ve.ENGINE.mouth, ve.KokoroMouth):
+                    ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
         except Exception:
             pass
         # v0.30.3: выбранный голос — id голоса Kokoro (voice.tts_voice)
