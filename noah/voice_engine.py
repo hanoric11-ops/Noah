@@ -238,7 +238,14 @@ _NUM_WORDS_TENS = {
 
 
 def _num_word(n: int) -> str:
-    """Число → слово на русском (для чтения TTS). 0–99."""
+    """Число → слово на русском (для чтения TTS). 0–9999.
+
+    v0.30.6: корректно раскрываем тысячи — «2026» → «две тысячи двадцать
+    шесть», а не «двадцать двадцать шесть». Годы, объёмы, количества
+    читаются по-человечески.
+    """
+    if n < 0:
+        return str(n)
     if n < 20:
         return _NUM_WORDS_UNITS.get(n, str(n))
     if n < 100:
@@ -250,7 +257,6 @@ def _num_word(n: int) -> str:
                 w += " " + _NUM_WORDS_UNITS[ones]
             return w
         return str(n)
-    # 100–999: сокращённо (тыс/млн не раскрываем для краткости)
     if n < 1000:
         hundreds = n // 100
         rest = n % 100
@@ -262,6 +268,30 @@ def _num_word(n: int) -> str:
                 return hw + " " + _num_word(rest)
             return hw
         return str(n)
+    # 1000–9999: тысячи с правильным родом. «тысяча» — жёнский род,
+    # поэтому 1/2 тысячи: «одна тысяча»/«две тысячи» (не «один/два»),
+    # 3/4: «три/четыре тысячи», 5+: «пять тысяч» — «2026» → «две тысячи двадцать шесть»
+    if n < 10000:
+        thousands = n // 1000
+        rest = n % 1000
+        if thousands == 1:
+            tw = "одна"
+            tf = "тысяча"
+        elif thousands == 2:
+            tw = "две"
+            tf = "тысячи"
+        elif thousands == 3:
+            tw = "три"
+            tf = "тысячи"
+        elif thousands == 4:
+            tw = "четыре"
+            tf = "тысячи"
+        else:
+            tw = _num_word(thousands)
+            tf = "тысяч"
+        if rest:
+            return f"{tw} {tf} {_num_word(rest)}"
+        return f"{tw} {tf}"
     return str(n)
 
 
