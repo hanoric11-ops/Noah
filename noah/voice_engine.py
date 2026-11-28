@@ -79,7 +79,7 @@ v0.31.0 «Голос без артефактов — живой и лёгкий�
     простыня звучит ровнее и «дальше». Между фразами — паузы с живым
     джиттером (0.8–1.3 × voice_sentence_silence) и редкие тихие вдохи
     (главный признак живого человека: у английских паков Kokoro вдохи
-    вшиты обучением, у русских почти потеряны).
+    вшит обучением, у русских почти потеряны).
   • ЖИВАЯ ОТДЕЛКА ЗВУКА (noah/voice_dsp.py, чистый numpy, БЕЗ scipy и
     новых зависимостей): приглушается артефакт ж/ш/х (~3 кГц, −1.7 дБ),
     возвращаются верхние частоты (+2.5 дБ выше ~6.3 кГц — тембр «ближе»,
@@ -90,6 +90,35 @@ v0.31.0 «Голос без артефактов — живой и лёгкий�
     нагрузку на систему не поднимает, VRAM не трогает.
   • ОТКАЗОУСТОЙЧИВОСТЬ: любой сбой склейки/отделки откатывается на
     прежний цельный синтез без отделки — Ной не молчит.
+
+v0.32.0 «Голосовая мастерская» (вопрос хозяина: «нельзя ли взять
+англоязычную версию, оставить все те же параметры, но заменить на знания
+русского языка? И создать совершенно новые голоса — мужские, женские,
+может даже мультяшные?»):
+
+  • КАК УСТРОЕН ГОЛОС: голос в Kokoro — это НЕ буквы и не «температура»,
+    а стиль-матрица [510×256] чисел: тембр, темп, интонационный почерк.
+    Знание языка живёт в весах модели и G2P, а не в голосе. Поэтому
+    «английский голос + русские знания» собирается буквально: русская
+    ONNX-модель + английский пак стиля. Температуры у Kokoro нет — модель
+    детерминированная; «живость» дают джиттер, паузы и вдохи (v0.31.0).
+  • ГИБРИДЫ (эксперимент, voice.experimental_voices, по умолчанию выкл.):
+    heart_ru/bella_ru (женские), michael_ru/george_ru (мужские) —
+    английские паки стиля (hexgrad/Kokoro-82M, ~500 КБ) на русской
+    модели: произношение русское, тембр английский. Честно: английские
+    паки — вне обученного распределения русской модели, у части голосов
+    может поплыть интонация; включил — паки докачаются сами, не
+    понравилось — выключил, модель не менялась.
+  • ГОЛОСОВОЙ КОНСТРУКТОР (всегда доступен): belka (мультяшная: Маша
+    +3.5 полутона, живее), mishutka (детский: Маша +5.5), grom (низкий
+    мужской: Дима −3, теплее). Питч/темп/яркость считаются ПОСЛЕ синтеза
+    (noah/voice_dsp.apply_profile, чистый numpy: SOLA + передекимация с
+    антиалиасингом) — десятки мс на фразу, нагрузку не поднимает,
+    вторых моделей и обучения не нужно.
+  • ИТОГО ГОЛОСОВ: 3 базовых + 3 бленда + 3 конструктора = 9 штатных,
+    + 4 гибрида по желанию. Настоящий голос «с нуля» — это обучение
+    нового пака на записи (10+ минут чистой речи), а «голос по
+    текстовому описанию» умеют только другие модели — модель не меняем.
 
 Приватность: всё считается локально, ни байта звука и текста наружу.
 Порядок pip-элиминации не нарушен: движок НИКОГДА не вызывает pip —
@@ -423,6 +452,55 @@ KOKORO_VOICES["alina"] = {"label": "Алина (Света+Маша)"}
 KOKORO_VOICES["nadya"] = {"label": "Надя (Света+Маша 50/50)"}
 KOKORO_VOICES["vera"] = {"label": "Вера (Маша+Света)"}
 
+# v0.32.0: ГОЛОСОВОЙ КОНСТРУКТОР — новые голоса из готовых тембров.
+# Питч/темп/яркость применяются ПОСЛЕ синтеза (voice_dsp.apply_profile,
+# чистый numpy): «мультяшные» и низкие голоса без обучения и без второй
+# модели. base — чей пак и чья модель используются (Дима на своей).
+# pitch — полутона (+выше/−ниже), tempo (>1 — живее/быстрее),
+# brightness_db — плюс ярче, минус теплее.
+KOKORO_DSP_VOICES: dict[str, dict] = {
+    "belka":    {"label": "Белка (мультяшная)", "base": "masha",
+                 "pitch": 3.5, "tempo": 1.04, "brightness_db": 0.0},
+    "mishutka": {"label": "Мишутка (детский)",  "base": "masha",
+                 "pitch": 5.5, "tempo": 1.08, "brightness_db": 1.0},
+    "grom":     {"label": "Гром (низкий)",      "base": "dima",
+                 "pitch": -3.0, "tempo": 0.97, "brightness_db": -1.5},
+}
+for _dk, _dm in KOKORO_DSP_VOICES.items():
+    KOKORO_VOICES[_dk] = {"label": _dm["label"]}
+
+# v0.32.0: ГИБРИДЫ «английский голос + русские знания» (ЭКСПЕРИМЕНТ).
+# Русская модель + английский пак стиля (hexgrad/Kokoro-82M): произношение
+# русское, тембр английский. Паки вне обученного распределения русской
+# модели — качество «как повезёт», поэтому по умолчанию ВЫКЛЮЧЕНЫ
+# (voice.experimental_voices в config.json). В KOKORO_VOICES не входят,
+# чтобы панель и фоновая докачка не видели их без спроса.
+KOKORO_EN_HF = "https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/VOICES/"
+KOKORO_EN_HF_MIRROR = "https://hf-mirror.com/hexgrad/Kokoro-82M/resolve/main/VOICES/"
+KOKORO_EN_HYBRIDS: dict[str, dict[str, str]] = {
+    "heart_ru":   {"label": "Харт RU (эксп.)",   "pack": "af_heart"},
+    "bella_ru":   {"label": "Белла RU (эксп.)",  "pack": "af_bella"},
+    "michael_ru": {"label": "Майкл RU (эксп.)",  "pack": "am_michael"},
+    "george_ru":  {"label": "Джордж RU (эксп.)", "pack": "bm_george"},
+}
+
+
+def _base_voice(v: str) -> str:
+    """Базовый тембр голоса: для конструкторов — их base, остальные сами."""
+    d = KOKORO_DSP_VOICES.get(v)
+    return d["base"] if d else v
+
+
+def voice_label(v: str) -> str:
+    """Человекочитаемое имя голоса из любого реестра (статус, панель)."""
+    m = KOKORO_VOICES.get(v)
+    if m and m.get("label"):
+        return str(m["label"])
+    h = KOKORO_EN_HYBRIDS.get(v)
+    if h:
+        return str(h.get("label") or v)
+    return v
+
 # Аудио-параметры Kokoro
 KOKORO_SAMPLE_RATE = 24000       # Гц (из docs Kokoro: wavfile.write(…, 24000, …))
 
@@ -462,6 +540,10 @@ class KokoroMouth:
         выключается voice.dsp = false.
       • БЛЕНДЫ — alina/nadya/vera: новые тембры из паков Светы и Маши,
         пак собирается локально, скачивать нечего.
+      • ГОЛОСОВАЯ МАСТЕРСКАЯ (v0.32.0) — конструктор belka/mishutka/grom
+        (питч/темп/яркость поверх базового тембра) и по желанию
+        экспериментальные гибриды «английский тембр + русские знания»
+        (heart_ru/bella_ru/michael_ru/george_ru).
 
     Файлы качаются ОДИН раз: ONNX-модель + config.json (vocab) +
     голоса .bin (~500 КБ каждый). Синтез на ONNX Runtime — torch НЕ нужен.
@@ -469,9 +551,14 @@ class KokoroMouth:
 
     def __init__(self, voice: str = "sveta", length_scale: float = 0.95,
                  sentence_silence: float = 0.12, speed: float = 1.0,
-                 language: str = "ru", dsp: bool = True):
+                 language: str = "ru", dsp: bool = True,
+                 experimental: bool = False):
+        # v0.32.0: экспериментальные гибриды (heart_ru…) — по умолчанию
+        # выключены (voice.experimental_voices); флаг нужен ДО первой
+        # валидации голоса, поэтому ставим его первым.
+        self._experimental = bool(experimental)
         self._voice = str(voice or "sveta").strip().lower()
-        if self._voice not in KOKORO_VOICES:
+        if not self._voice_ok(self._voice):
             self._voice = "sveta"
         self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
         self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
@@ -504,8 +591,36 @@ class KokoroMouth:
     def set_voice(self, voice: str) -> None:
         """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
         v = str(voice or "").strip().lower()
-        if v in KOKORO_VOICES:
+        if self._voice_ok(v):
             self._voice = v
+
+    # ----------------------------------------------------------- реестр
+    def _voice_ok(self, v: str) -> bool:
+        """Голос доступен? Штатные — всегда; гибриды — при experimental."""
+        if v in KOKORO_VOICES:
+            return True
+        return self._experimental and v in KOKORO_EN_HYBRIDS
+
+    @staticmethod
+    def _pack_id(v: str) -> str:
+        """Какой .bin-пак несёт стиль этого голоса.
+
+        Обычный голос и бленд — сам id (пак бленда собирается в ensure),
+        гибрид — английский пак (af_heart…), конструктор — пак базового
+        тембра (belka говорит паком Маши).
+        """
+        h = KOKORO_EN_HYBRIDS.get(v)
+        if h:
+            return h["pack"]
+        return _base_voice(v)
+
+    @property
+    def experimental(self) -> bool:
+        return self._experimental
+
+    def set_experimental(self, on: bool) -> None:
+        """Включить/выключить экспериментальные гибриды на лету."""
+        self._experimental = bool(on)
 
     def set_speed(self, speed: float) -> None:
         """Сменить скорость речи (0.6–1.6)."""
@@ -524,9 +639,11 @@ class KokoroMouth:
         try:
             if not self._model_path().is_file():
                 return False
-            if self._voice_bin(self._voice).is_file():
+            # v0.32.0: пак смотрим по _pack_id (гибрид — af_heart.bin,
+            # конструктор — пак базового тембра, бленд — свой .bin)
+            if self._voice_bin(self._pack_id(self._voice)).is_file():
                 return True
-            # v0.31.0: бленд готов, если на диске оба исходных пака —
+            # бленд готов, если на диске оба исходных пака —
             # сам пак бленда собирается за миллисекунды в ensure()
             spec = KOKORO_BLENDS.get(self._voice)
             if spec:
@@ -550,7 +667,8 @@ class KokoroMouth:
 
 
     def _model_path(self, voice: str | None = None) -> Path:
-        v = (voice or self._voice).lower()
+        # v0.32.0: конструкторы говорят тембром base-голоса — модель та же
+        v = _base_voice((voice or self._voice).lower())
         # Dima имеет отдельную модель (male voice); бленды — на базовой
         # (общей со Светой и Машей) — v0.31.0
         fname = "model_dima_quantized.onnx" if v == "dima" else "model_quantized.onnx"
@@ -591,6 +709,28 @@ class KokoroMouth:
                            min_size=100 * 1024,
                            progress=self._log_progress("kokoro"))
 
+    def _ensure_en_voice_bin(self, dlman, pack: str) -> None:
+        """Скачать английский пак стиля (VOICES/<pack>.bin, ~500 КБ).
+
+        v0.32.0: гибриды «английский тембр + русские знания». Пак кладётся
+        рядом с русскими (voices/af_heart.bin) — имя своё, коллизий нет.
+        """
+        dst = self._voice_bin(pack)
+        if dst.is_file():
+            return
+        try:
+            dlman.download(f"kokoro.envoice.{pack}",
+                           KOKORO_EN_HF + pack + ".bin", dst,
+                           min_size=100 * 1024,
+                           progress=self._log_progress("kokoro"))
+        except Exception as _hf:                          # noqa: BLE001
+            journal.log("kokoro", f"huggingface недоступен "
+                                  f"({str(_hf)[:90]}) — пробую зеркало")
+            dlman.download(f"kokoro.envoice.{pack}.mirror",
+                           KOKORO_EN_HF_MIRROR + pack + ".bin", dst,
+                           min_size=100 * 1024,
+                           progress=self._log_progress("kokoro"))
+
     def _ensure_voice_or_blend(self, dlman, v: str) -> None:
         """Пак голоса на диске: скачать или собрать бленд локально.
 
@@ -598,7 +738,21 @@ class KokoroMouth:
         взвешенная сумма паков Светы и Маши (один чекпойнт). Нужны только
         исходные .bin; сумма считается на месте за миллисекунды. Если
         готовый пак бленда уже на диске — ничего не делаем.
+        v0.32.0: гибриды качают английский пак (если включены), голосам-
+        конструкторам нужен только пак базового тембра.
         """
+        h = KOKORO_EN_HYBRIDS.get(v)
+        if h:
+            if not self._experimental:
+                raise EngineError(
+                    f"голос «{v}» — экспериментальный: включите "
+                    "voice.experimental_voices в config.json")
+            self._ensure_en_voice_bin(dlman, h["pack"])
+            return
+        if v in KOKORO_DSP_VOICES:
+            # конструктор: нужен только пак базового тембра
+            self._ensure_voice_or_blend(dlman, _base_voice(v))
+            return
         spec = KOKORO_BLENDS.get(v)
         if spec is None:
             if not self._voice_bin(v).is_file():
@@ -652,14 +806,16 @@ class KokoroMouth:
         (см. _ensure_voice_or_blend), скачивать для него нечего.
         """
         v = (voice or self._voice).lower()
-        if v not in KOKORO_VOICES:
+        if not self._voice_ok(v):
             v = self._voice
         from noah import dlman
         # модель + config
         try:
 
             _mp = self._model_path(v)
-            _model_rel = KOKORO_MODEL_Q8_DIMA if v == "dima" else KOKORO_MODEL_Q8
+            # v0.32.0: модель выбирается по базовому тембру (grom → Дима)
+            _model_rel = (KOKORO_MODEL_Q8_DIMA if _base_voice(v) == "dima"
+                          else KOKORO_MODEL_Q8)
             if _mp.is_file():
                 # v0.30.7: если на диске осталась старая АНГЛИЙСКАЯ Kokoro
                 # (~92 МБ) вместо русской (~131 МБ), она выдаёт непонятный
@@ -739,7 +895,10 @@ class KokoroMouth:
                 self._failed = str(e)[:200]
                 journal.log("kokoro", f"не готов (не критично): {self._failed}")
             if all_voices:
-                for _v in KOKORO_VOICES:
+                # v0.32.0: гибриды докачиваем тоже, но только если включены
+                for _v in (list(KOKORO_VOICES)
+                           + (list(KOKORO_EN_HYBRIDS) if self._experimental
+                              else [])):
                     if _v == self._voice:
                         continue
                     try:
@@ -871,8 +1030,9 @@ class KokoroMouth:
         ids = [0] + [self._vocab[c] for c in ipa if c in self._vocab] + [0]
         if not ids or len(ids) < 3:
             raise EngineError("G2P вернул пустой телефонный список")
-        # загружаем стиль-вектор голоса
-        style = np.fromfile(str(self._voice_bin(v)),
+        # загружаем стиль-вектор голоса (v0.32.0: по _pack_id —
+        # конструктор говорит паком базового тембра, гибрид — англ. паком)
+        style = np.fromfile(str(self._voice_bin(self._pack_id(v))),
                             dtype=np.float32).reshape(510, 256)
         # v0.30.8 ИСПРАВЛЕНИЕ ПРОСОДИИ: строка стиля должна
         # соответствовать ДЛИНЕ фонемной последовательности
@@ -906,7 +1066,22 @@ class KokoroMouth:
             "style": style_row,
             "speed": np.ones(1, dtype=np.float32) * speed,
         })[0]
-        return raw.reshape(-1).astype(np.float32)
+        raw = raw.reshape(-1).astype(np.float32)
+        # v0.32.0: голосовой конструктор — питч/темп/яркость профиля.
+        # Считается ДО склейки: паузы и вдохи остаются натуральными.
+        meta = KOKORO_DSP_VOICES.get(v)
+        if meta:
+            try:
+                from noah.voice_dsp import apply_profile
+                raw = apply_profile(
+                    raw, KOKORO_SAMPLE_RATE,
+                    pitch=float(meta.get("pitch", 0.0)),
+                    tempo=float(meta.get("tempo", 1.0)),
+                    brightness_db=float(meta.get("brightness_db", 0.0)))
+            except Exception as _pe:                      # noqa: BLE001
+                journal.log("kokoro", f"профиль голоса «{v}» пропущен "
+                                      f"({str(_pe)[:90]})")
+        return raw
 
     def _join(self, parts: list) -> np.ndarray:
         """Склейка фраз: живые паузы с джиттером + вдохи (v0.31.0).
@@ -946,7 +1121,7 @@ class KokoroMouth:
         if not text:
             raise EngineError("Пустой текст — озвучивать нечего.")
         v = str(voice_name or "").strip().lower()
-        if v not in KOKORO_VOICES:
+        if not self._voice_ok(v):
             v = self._voice
         with self._lock:
             try:
@@ -1423,13 +1598,16 @@ class Engine:
                 # dima (мужской). Более естественный звук, не роботизированный.
                 # v0.31.0: ещё бленды alina/nadya/vera (Света+Маша) и живая
                 # отделка звука (voice_dsp), управляется voice.dsp.
+                # v0.32.0: конструкторы belka/mishutka/grom и (по желанию,
+                # voice.experimental_voices) гибриды «англ. тембр + ru».
                 self.mouth = KokoroMouth(
                     voice=str(v.get("tts_voice", "sveta")),
                     length_scale=float(v.get("voice_length_scale", 0.95)),
                     sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
                     speed=float(v.get("voice_speed", 1.0)),
                     language=_lang,
-                    dsp=bool(v.get("voice_dsp", True)))
+                    dsp=bool(v.get("voice_dsp", True)),
+                    experimental=bool(v.get("experimental_voices", False)))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
@@ -1443,10 +1621,8 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            # v0.31.0: человекочитаемое имя — из единого реестра голосов
-            # (включая бленды Алина/Надя/Вера)
-            vname = (KOKORO_VOICES.get(self.mouth.voice, {})
-                     .get("label") or self.mouth.voice)
+            # v0.32.0: имя из любого реестра (бленды, конструкторы, гибриды)
+            vname = voice_label(self.mouth.voice)
             eng_name = "Kokoro"
             parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
