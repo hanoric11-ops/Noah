@@ -122,6 +122,15 @@ if errorlevel 1 (
 ) else (
     echo Libraries installed OK in %~1.
 )
+rem v0.30.8: optional Blue TTS v3 dependencies (blue-onnx needs Python >=3.12).
+rem Installed separately and non-fatally: on Python <3.12 pip skips it and
+rem Noah falls back to the Kokoro TTS engine. Noah itself never calls pip.
+"%~1" -m pip install --disable-pip-version-check blue-onnx >nul 2>&1
+if errorlevel 1 (
+    rem blue-onnx needs Python >=3.12 - skip on older Python (not fatal)
+) else (
+    echo Blue TTS v3 dependencies installed in %~1.
+)
 exit /b 0
 
 :fixlibs_pip

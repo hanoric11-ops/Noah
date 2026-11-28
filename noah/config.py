@@ -153,7 +153,7 @@ DEFAULTS: dict = {
         # v0.28.0 «Живой голос»: рот по умолчанию — нейросеть Silero
         # (русский, 3 голоса, процессор). Пайпер удалён (v0.30.6):
         # если Silero не встал — Ной говорит им, но никогда не молчит.
-        "tts_engine": "kokoro",    # v0.30.6: kokoro (Kokoro-82M, ONNX, не роботизированный). Пайпер удалён.
+        "tts_engine": "kokoro",    # v0.30.8: kokoro (Kokoro-82M) | bluetts (Blue TTS v3, 99M, 44.1 кГц). Пайпер удалён.
         "silero_model": "v5",      # v5 — самый живой | v4 — легче и быстрее
         "silero_voice": "aidar",   # aidar | eugene | baya | kseniya | xenia
         "silero_rate": "medium",   # slow | medium | fast | x-fast — темп речи

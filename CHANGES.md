@@ -497,3 +497,34 @@ def weather_response(place, when, cur):
    ```bash
    python -m noah.final_verification
    ```
+
+## 28 ноября 2026 — Blue TTS v3: новый движок озвучки (v0.30.8)
+
+Хозяин выбрал Blue TTS v3 вместо Supertonic 3 (клонирование голосов
+не в открытых весах). Добавлен второй движок озвучки наряду с Kokoro.
+
+1. **BlueMouth** (noah/voice_engine.py): новый класс-рот для Blue TTS v3
+   (BlueV3-onnx, 99M параметров, ONNX Runtime, процессор, 44.1 кГц,
+   MOS 4.43/5). Bundle ~388 МБ качается через dlman с зеркалом
+   (hf-mirror.com). 15 голосов (maya, noa, lily, tamar, shira, yael,
+   emma, sara, adam, daniel, david, jonathan, ethan, michael, ariel).
+
+2. **G2P без polyg2p**: Blue TTS принимает IPA через
+   `text_is_phonemes=True`. Используется встроенный `noah/g2p_ru.py` —
+   polyg2p (нет на PyPI для Windows) не нужен. Совместимость vocab
+   проверена: все IPA-символы g2p_ru.py есть в vocab.json Blue V3.
+
+3. **Панель** (noah/ui/panel.py): движок речи теперь выбор
+   (Kokoro / Blue TTS). Смена движка перезаполняет список голосов.
+   Tooltip обновлён. Live-apply скорости работает для обоих движков.
+
+4. **Engine.build()**: branch `tts_engine == "bluetts"` → BlueMouth.
+   status_line() показывает имя движка и голоса.
+
+5. **Setup**: `Noah_FixPython.bat` устанавливает `blue-onnx` необязательно
+   (требует Python >=3.12; на старом Python pip пропускает — падает на
+   Kokoro). Supervisor whitelist уже включает huggingface.co и
+   hf-mirror.com.
+
+6. **Config**: `tts_engine` принимает `kokoro` или `bluetts`.
+   requirements.txt добавлен `blue-onnx>=0.2.4`.
