@@ -502,6 +502,19 @@ class KokoroMouth:
 
             _mp = self._model_path(v)
             _model_rel = KOKORO_MODEL_Q8_DIMA if v == "dima" else KOKORO_MODEL_Q8
+            if _mp.is_file():
+                # v0.30.7: если на диске осталась старая АНГЛИЙСКАЯ Kokoro
+                # (~92 МБ) вместо русской (~131 МБ), она выдаёт непонятный
+                # звук (как китайский) — English model не понимает русские
+                # фонемы. Проверяем размер: если меньше 100 МБ — удаляем и
+                # перекачиваем русскую модель.
+                _sz = _mp.stat().st_size
+                if _sz < 100 * 1024 * 1024:
+                    journal.log("kokoro",
+                                f"модель {_mp.name} слишком мала "
+                                f"({_sz // 1024 // 1024} МБ) — старая "
+                                f"английская? Удаляю и перекачиваю русскую")
+                    _mp.unlink(missing_ok=True)
             if not _mp.is_file():
                 dlman.download("kokoro.model", KOKORO_HF + _model_rel,
                                _mp,
