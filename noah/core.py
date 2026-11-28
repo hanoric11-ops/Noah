@@ -339,16 +339,26 @@ class NoahCore:
         Здесь каждое сообщение сводится к краткому итогу: роль + первое
         предложение. Это сохраняет логику диалога, не заполняя контекст
         полным текстом. Долговременные факты уже идут через _mind_context.
+
+        v0.32.0+: лимит на количество строк (MAX_SUMMARY_LINES) — если
+        история очень длинная, compact-блок может сам заполнить контекст.
+        Тогда старые строки заменяются на «... и N предыдущих сообщений».
         """
         if not msgs:
             return ""
         lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
-        for m in msgs:
+        max_lines = 30
+        for i, m in enumerate(msgs):
+            if i >= max_lines:
+                # остаток — одной строкой
+                remaining = len(msgs) - i
+                lines.append(f"- … и ещё {remaining} предыдущих сообщений (в долговременной памяти)")
+                break
             role = m.get("role", "?")
             content = str(m.get("content", "")).strip()
-            # Берём первые 80 знаков содержания — суть сообщения
-            first = content[:80].replace("\n", " ")
-            if len(content) > 80:
+            # Берём первые 60 знаков содержания — суть сообщения
+            first = content[:60].replace("\n", " ")
+            if len(content) > 60:
                 first += "…"
             label = "хозяин" if role == "user" else "Ной"
             lines.append(f"- {label}: {first}")
