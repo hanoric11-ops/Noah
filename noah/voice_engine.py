@@ -235,64 +235,103 @@ _NUM_WORDS_TENS = {
     20: "двадцать", 30: "тридцать", 40: "сорок", 50: "пятьдесят",
     60: "шестьдесят", 70: "семьдесят", 80: "восемьдесят", 90: "девяносто",
 }
+_NUM_WORDS_HUNDREDS = {
+    1: "сто", 2: "двести", 3: "триста", 4: "четыреста",
+    5: "пятьсот", 6: "шестьсот", 7: "семьсот", 8: "восемьсот",
+    9: "девятьсот",
+}
+
+# Суффиксные единицы с родом и формами.
+# «тысяча» — жёнский род: одна тысяча, две тысячи, пять тысяч.
+# «миллион/миллиард/триллион» — мужской род: один миллион, два миллиона, пять миллионов.
+# Формы: [1-form, 2-4 form, 5+ form]
+_BIG_UNITS = [
+    # (разряд, [1, 2-4, 5+], род: 'f'=ж / 'm'=м)
+    (10**12, ("триллион", "триллиона", "триллионов"), "m"),
+    (10**9,  ("миллиард", "миллиарда", "миллиардов"), "m"),
+    (10**6,  ("миллион", "миллиона", "миллионов"), "m"),
+    (10**3,  ("тысяча", "тысячи", "тысяч"), "f"),
+]
 
 
-def _num_word(n: int) -> str:
-    """Число → слово на русском (для чтения TTS). 0–9999.
-
-    v0.30.6: корректно раскрываем тысячи — «2026» → «две тысячи двадцать
-    шесть», а не «двадцать двадцать шесть». Годы, объёмы, количества
-    читаются по-человечески.
-    """
-    if n < 0:
-        return str(n)
+def _num_word_small(n: int, gender: str = "m") -> str:
+    """Число 0–999 → слово на русском. gender='f' для жёнского рода
+    (согласование последней цифры: 1→одна, 2→две)."""
     if n < 20:
-        return _NUM_WORDS_UNITS.get(n, str(n))
+        w = _NUM_WORDS_UNITS.get(n, str(n))
+        # 1/2 согласуются с родом единицы
+        if n == 1 and gender == "f":
+            return "одна"
+        if n == 2 and gender == "f":
+            return "две"
+        return w
     if n < 100:
         tens = (n // 10) * 10
         ones = n % 10
         if tens in _NUM_WORDS_TENS:
             w = _NUM_WORDS_TENS[tens]
             if ones:
-                w += " " + _NUM_WORDS_UNITS[ones]
+                w += " " + _num_word_small(ones, gender)
             return w
         return str(n)
-    if n < 1000:
-        hundreds = n // 100
-        rest = n % 100
-        hw = {1: "сто", 2: "двести", 3: "триста", 4: "четыреста",
-              5: "пятьсот", 6: "шестьсот", 7: "семьсот", 8: "восемьсот",
-              9: "девятьсот"}.get(hundreds)
-        if hw:
-            if rest:
-                return hw + " " + _num_word(rest)
-            return hw
-        return str(n)
-    # 1000–9999: тысячи с правильным родом. «тысяча» — жёнский род,
-    # поэтому 1/2 тысячи: «одна тысяча»/«две тысячи» (не «один/два»),
-    # 3/4: «три/четыре тысячи», 5+: «пять тысяч» — «2026» → «две тысячи двадцать шесть»
-    if n < 10000:
-        thousands = n // 1000
-        rest = n % 1000
-        if thousands == 1:
-            tw = "одна"
-            tf = "тысяча"
-        elif thousands == 2:
-            tw = "две"
-            tf = "тысячи"
-        elif thousands == 3:
-            tw = "три"
-            tf = "тысячи"
-        elif thousands == 4:
-            tw = "четыре"
-            tf = "тысячи"
-        else:
-            tw = _num_word(thousands)
-            tf = "тысяч"
+    # 100–999
+    hundreds = n // 100
+    rest = n % 100
+    hw = _NUM_WORDS_HUNDREDS.get(hundreds)
+    if hw:
         if rest:
-            return f"{tw} {tf} {_num_word(rest)}"
-        return f"{tw} {tf}"
+            return hw + " " + _num_word_small(rest, gender)
+        return hw
     return str(n)
+
+
+def _unit_form(n: int, forms: tuple[str, str, str]) -> str:
+    """Форма единицы по ПОСЛЕДНЕЙ цифре: 1 / 2–4 / 5+.
+
+    «21 тысяча» (оканчивается на 1), «22 тысячи» (на 2), «234 миллиона»
+    (на 4), «250 тысяч» (на 0 → 5+). Последняя цифра определяет форму.
+    """
+    last = n % 10
+    if last == 1:
+        return forms[0]
+    if last in (2, 3, 4):
+        return forms[1]
+    return forms[2]
+
+
+def _num_word(n: int) -> str:
+    """Число → слово на русском (для чтения TTS). Без ограничений:
+    единицы, десятки, сотни, тысячи, миллионы, миллиарды, триллионы.
+
+    «2026» → «две тысячи двадцать шесть»
+    «1 000 000» → «один миллион»
+    «2 500 000» → «два миллиона пятьсот тысяч»
+    «3 000 000 000» → «три миллиарда»
+    «1 234 567 890» → «один миллиард двести тридцать четыре миллиона
+    пятьсот шестьдесят семь тысяч восемьсот девяносто»
+    """
+    if n < 0:
+        return str(n)
+    if n < 1000:
+        return _num_word_small(n)
+
+    parts: list[str] = []
+    for place, forms, gender in _BIG_UNITS:
+        if n >= place:
+            coeff = n // place
+            n %= place
+            if coeff == 0:
+                continue
+            # цифровая часть коэффициента с согласованием по роду
+            coeff_word = _num_word_small(coeff, gender)
+            unit = _unit_form(coeff, forms)
+            parts.append(f"{coeff_word} {unit}")
+
+    # Остаток (ниже тысяч)
+    if n > 0:
+        parts.append(_num_word_small(n))
+
+    return " ".join(parts)
 
 
 class KokoroMouth:
@@ -577,9 +616,9 @@ class KokoroMouth:
         if not t:
             return t
 
-        # 1) Раскрываем числа (1-3-4 → «один три четыре»)
-        t = re.sub(r'\b(\d{1,2})\b', lambda m: _num_word(int(m.group(1))), t)
-        t = re.sub(r'\b(\d{3,4})\b', lambda m: _num_word(int(m.group(1))), t)
+        # 1) Раскрываем числа (любой длины — 2026, 1500000, 3000000000…)
+        #    Один regex для всех: миллионы/миллиарды/триллионы тоже.
+        t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
 
         # 2) Омографы: добавляем ударение через «+» (RUAccent понимает)
         # Используем словарь из accents.py, если доступен
