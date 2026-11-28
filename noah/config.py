@@ -142,11 +142,11 @@ DEFAULTS: dict = {
         "volume": 1.0,             # громкость голоса Ноя (0.0–1.0)
         "stt_model": "auto",      # уши: auto = small ≥8 ГБ ОЗУ / base (или явно tiny/base/small)
         "stt_device": "cpu",      # v0.20.0: cpu (по умолчанию — бережём VRAM) | auto | cuda
-        "tts_voice": "dmitri",     # v0.20.0: dmitri | irina | ruslan | denis (Пайпер)
+        "tts_voice": "sveta",      # v0.30.3: sveta | masha | dima (Kokoro, не роботизированный)
         # v0.28.0 «Живой голос»: рот по умолчанию — нейросеть Silero
         # (русский, 5 голосов, процессор). Пайпер остаётся запасным:
         # если Silero не встал — Ной говорит им, но никогда не молчит.
-        "tts_engine": "auto",      # auto (живой, если есть torch) | silero | piper
+        "tts_engine": "kokoro",    # v0.30.3: kokoro (Kokoro-82M, ONNX, не роботизированный) | piper (запас)
         "silero_model": "v5",      # v5 — самый живой | v4 — легче и быстрее
         "silero_voice": "aidar",   # aidar | eugene | baya | kseniya | xenia
         "silero_rate": "medium",   # slow | medium | fast | x-fast — темп речи

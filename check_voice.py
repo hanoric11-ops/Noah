@@ -168,14 +168,19 @@ def check_models(r: Reporter) -> None:
                  "(распознавание за 0,1–0,2 с)")
         else:
             r.warn("GigaAM нет на диске — уши будут на whisper (медленнее, но работает)")
-        # пайпер
+        # Kokoro (основной движок v0.30.3)
+        kokoro_model = sr / "kokoro" / "model_quantized.onnx"
+        kokoro_voices = sr / "kokoro" / "voices"
+        r.ok("рот Kokoro: ONNX-модель есть" if kokoro_model.is_file()
+             else "рот Kokoro: скачается при первом запуске")
+        if kokoro_voices.is_dir():
+            kvs = [p.stem for p in kokoro_voices.glob("*.bin")]
+            r.ok(f"голоса Kokoro: {', '.join(kvs) if kvs else 'появятся при скачивании'}")
+        # Пайпер (запасной движок)
         exe = sr / "piper" / ("piper.exe" if sys.platform == "win32" else "piper")
         voices = sr / "voices"
-        r.ok("рот Пайпер: бинарник есть" if exe.is_file()
-             else "рот Пайпер: скачается при первом запуске")
-        if voices.is_dir():
-            vs = [p.name for p in voices.glob("*.onnx")]
-            r.ok(f"голоса рта: {', '.join(vs) if vs else 'появятся при скачивании'}")
+        r.ok("рот Пайпер (запас): бинарник есть" if exe.is_file()
+             else "рот Пайпер (запас): нет — используется Kokoro")
     except Exception as e:                                # noqa: BLE001
         r.bad(f"проверка моделей не удалась: {e}")
 
@@ -359,12 +364,16 @@ def check_ears_live(r: Reporter) -> None:
 
 
 def check_mouth(r: Reporter, play: bool = False) -> None:
-    r.title("11. Рот (Пайпер): синтез проверочной фразы")
+    r.title("11. Рот (Kokoro): синтез проверочной фразы")
     try:
         from noah import voice_engine as ve
-        mouth = ve.PiperMouth()
+        # v0.30.3: проверяем Kokoro (основной), иначе Пайпер (запас)
+        try:
+            mouth = ve.KokoroMouth()
+        except AttributeError:
+            mouth = ve.PiperMouth()
         if not mouth.ready:
-            r.warn("Пайпер ещё не скачан — Ной скачает при первом запуске")
+            r.warn("Голос ещё не скачан — Ной скачает при первом запуске")
             return
         t0 = time.time()
         wav = mouth.speak_wav("Проверка голоса. Уши и рот готовы.")

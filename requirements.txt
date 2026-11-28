@@ -19,6 +19,11 @@ PySide6>=6.6
 sounddevice>=0.4.6
 numpy>=1.24
 
+# v0.30.3 «Голос живой» — Kokoro-82M (TTS, ONNX Runtime, не роботизированный)
+# onnxruntime — уже в сборке (GigaAM уши); ruaccent — ударения для русского G2P
+onnxruntime>=1.16
+ruaccent>=1.0
+
 # v0.20.0 «Дыхание» — голос Ной ПОЛНОСТЬЮ СВОЙ, лёгкий и без VRAM:
 #   рот  = Пайпер (piper.exe, официальный open-source MIT) — качает сам
 #          Ной один раз (~21 МБ бинарник + ~63 МБ голос); pip НЕ нужен.

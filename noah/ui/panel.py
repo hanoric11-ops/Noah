@@ -932,7 +932,7 @@ class Panel(QMainWindow):
             # v0.9.6 «Голос слышен»: если голос не прозвучал — честный тост
             # с причиной, а не тихое молчание (закон остаётся в силе);
             # v0.9.8: устройство вывода из Настроек (None = дефолт Windows)
-            voice_name=str(self.cfg.get("voice", {}).get("tts_voice", "dmitri") or "dmitri"),
+            voice_name=str(self.cfg.get("voice", {}).get("tts_voice", "sveta") or "sveta"),
             on_fail=lambda reason: self.voice_error.emit(str(reason)),
             on_notice=lambda note: self.voice_error.emit(str(note)),
             output_device=self.cfg.get("ui", {}).get("audio_output_device"),
@@ -944,7 +944,7 @@ class Panel(QMainWindow):
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
-        # ответов/напоминаний, уши для «Говорить»); докачка Пайпера идёт
+        # ответов/напоминаний, уши для «Говорить»); докачка Kokoro идёт
         # в том же фоне — панель не ждёт ни секунды
         threading.Thread(target=lambda: ve.ENGINE.build(self.cfg),
                          daemon=True, name="noah-engine-build").start()
@@ -1795,20 +1795,33 @@ class Panel(QMainWindow):
             self._dl_hide_timer.start(12000)
 
     # ------------------------------------------------ v0.20.0: голос Ной
-    # Рот — Пайпер (процессор, реальное время, ноль видеопамяти), уши —
+    # Рот — Kokoro (процессор, ONNX, не роботизированный), уши —
     # faster-whisper. Сервер Voicebox выведен из тракта: ни установки,
     # ни прогрева, ни клонов — четыре готовых русских голоса.
 
     def _fill_voice_combo(self) -> None:
-        """Четыре русских голоса Пайпера; выбранный — из config voice.tts_voice."""
+        """Голоса Kokoro (Света/Маша/Дима); выбранный — из config voice.tts_voice.
+
+        v0.30.3 «Голос живой»: заменяем Пайпер на Kokoro-82M — более
+        естественный, не роботизированный звук. Если tts_engine=piper
+        в config — показываем голоса Пайпера (запасной движок).
+        """
+        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "auto")
+                   or "auto").strip().lower()
+        if _eng in ("piper", "piper-only"):
+            voices = ve.PIPER_VOICES
+            default = "dmitri"
+        else:
+            voices = ve.KOKORO_VOICES
+            default = "sveta"
         self._voice_ids = []
         self.cmb_voice.blockSignals(True)
         self.cmb_voice.clear()
-        for vid, info in ve.PIPER_VOICES.items():
+        for vid, info in voices.items():
             self.cmb_voice.addItem(info["label"])
             self._voice_ids.append(vid)
-        saved = str(self.cfg.get("voice", {}).get("tts_voice", "dmitri")
-                    or "dmitri").strip().lower()
+        saved = str(self.cfg.get("voice", {}).get("tts_voice", default)
+                    or default).strip().lower()
         if saved in self._voice_ids:
             self.cmb_voice.setCurrentIndex(self._voice_ids.index(saved))
         self.cmb_voice.blockSignals(False)
@@ -1856,7 +1869,11 @@ class Panel(QMainWindow):
             line = ve.ENGINE.status_line()
         except Exception:
             line = "движок речи ещё не собран"
-        extra = ("Пайпер работает на процессоре: видеопамять остаётся мозгу. "
+        _is_kokoro = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.KokoroMouth)
+                      if hasattr(ve, "KokoroMouth") else False)
+        extra = ("Kokoro работает на процессоре (ONNX Runtime): видеопамять остаётся мозгу. "
+                 "Голос применяется к следующим фразам." if _is_kokoro else
+                 "Пайпер работает на процессоре: видеопамять остаётся мозгу. "
                  "Голос применяется к следующим фразам.")
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
         # сколько отброшено валидатором (кнопка «Говорить» в этом процессе;
@@ -1878,14 +1895,17 @@ class Panel(QMainWindow):
         self.lbl_voice_status.setText(f"{line}. {extra} {hwline}")
 
     def _voice_test(self) -> None:
-        """«Послушать» — тестовая фраза выбранным голосом Пайпера."""
+        """«Послушать» — тестовая фраза выбранным голосом Kokoro."""
         ids = getattr(self, "_voice_ids", [])
         idx = self.cmb_voice.currentIndex()
-        vid = ids[idx] if 0 <= idx < len(ids) else "dmitri"
+        vid = ids[idx] if 0 <= idx < len(ids) else "sveta"
         self.speaker.voice_name = vid
         if hasattr(self, "cmb_audio_out"):
             self.speaker.output_device = self._selected_output_device()
-        label = ve.PIPER_VOICES.get(vid, {}).get("label", vid).split(" — ")[0]
+        _vdict = (ve.PIPER_VOICES if str(self.cfg.get("voice", {}).get(
+            "tts_engine", "auto") or "auto").strip().lower() in ("piper", "piper-only")
+            else ve.KOKORO_VOICES)
+        label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
         self.speaker.say(f"Привет! Голос {label} на связи, хозяин. "
                          f"Служу верно — напоминания скажу точно в срок.",
                          force=True)
@@ -3651,13 +3671,13 @@ class Panel(QMainWindow):
                                     "Распознавание локальное (Whisper на сервере Voicebox). "
                                     "«Закрой это напоминание» закрывает облачко без клавиатуры.")
         flu.addRow(self.cb_voice_in)
-        # v0.20.0 «Дыхание»: голос — Пайпер (4 русских голоса, процессор),
+        # v0.30.3 «Голос живой»: голос — Kokoro (3 русских голоса, процессор),
         # уши — faster-whisper. Установка не нужна: всё докачается само
         # при старте (бинарник ~21 МБ + голос ~63 МБ, один раз).
         _vrow = QHBoxLayout()
         self.cmb_voice = QComboBox()
         _no_wheel(self.cmb_voice)
-        self.cmb_voice.setToolTip("Голос Ной (синтезатор Пайпер, локально).\n"
+        self.cmb_voice.setToolTip("Голос Ной (Kokoro-82M, локально, не роботизированный).\n"
                                   "Дмитрий — самый «жидкий» на паузах (замер 30.10),\n"
                                   "Ирина — женский, Руслан и Денис — альтернативы.\n"
                                   "Смена действует с следующей фразы.")
@@ -5438,7 +5458,7 @@ class Panel(QMainWindow):
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
         cfg["ui"]["voice_reminders"] = self.cb_voice_rem.isChecked()
         cfg["ui"]["voice_input"] = self.cb_voice_in.isChecked()
-        # v0.20.0: выбранный голос — id голоса Пайпера (voice.tts_voice)
+        # v0.30.3: выбранный голос — id голоса Kokoro (voice.tts_voice)
         try:
             idx = self.cmb_voice.currentIndex()
             ids = getattr(self, "_voice_ids", [])
