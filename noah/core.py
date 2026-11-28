@@ -331,6 +331,29 @@ class NoahCore:
             result.append({"role": role, "content": content})
         return result
     
+    def _summarize_history(self, msgs: list[dict]) -> str:
+        """Сжатие старой истории диалога в compact блок для контекста.
+
+        v0.32.0: при длинном диалоге (саморазвитие, книги, код — много
+        поворотов) старые сообщения теряют место в контекстном окне.
+        Здесь каждое сообщение сводится к краткому итогу: роль + первое
+        предложение. Это сохраняет логику диалога, не заполняя контекст
+        полным текстом. Долговременные факты уже идут через _mind_context.
+        """
+        if not msgs:
+            return ""
+        lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
+        for m in msgs:
+            role = m.get("role", "?")
+            content = str(m.get("content", "")).strip()
+            # Берём первые 80 знаков содержания — суть сообщения
+            first = content[:80].replace("\n", " ")
+            if len(content) > 80:
+                first += "…"
+            label = "хозяин" if role == "user" else "Ной"
+            lines.append(f"- {label}: {first}")
+        return "\n".join(lines)
+
     def _do_chat(self, messages: list[dict]) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
@@ -499,16 +522,30 @@ class NoahCore:
                     self._memory.add("assistant", mind_reply, brain="mind")
                 else:
                     raw_msgs = self._memory.context(limit=self._config["memory"]["context_messages"])
-                    # v0.29.8: история уходит мозгу В ХРОНОЛОГИЧЕСКОМ ПОРЯДКЕ
-                    # (старое→новое), новый вопрос — ПОСЛЕДНИМ сообщением.
-                    # Раньше history разворачивалась (reversed) и новый вопрос
-                    # стоял ПЕРВЫМ: модель видела диалог задом наперёд и путалась
-                    # в контексте («о чём мы говорили?»).
-                    history = [
+                    cm = self._config["memory"]["context_messages"]
+                    formatted = [
                         {"role": m["role"], "content": m["content"]}
                         for m in raw_msgs
-                    ][-self._config["memory"]["context_messages"] - 1:]
-                    chat_msgs = history + [{"role": "user", "content": content}]
+                    ]
+                    # v0.32.0: сжатие контекста — если истории больше, чем
+                    # окно контекста, старые сообщения суммируем в compact
+                    # блок, чтобы вкладывать больше истории без переполнения.
+                    # Это keeps логику и память целыми при длинных диалогах
+                    # (саморазвитие, книги, код — много поворотов).
+                    if len(formatted) > cm:
+                        split = max(1, cm - 4)  # минимум 4 сообщения — свежие
+                        old_msgs = formatted[:split]
+                        recent_msgs = formatted[split:]
+                        compact = self._summarize_history(old_msgs)
+                    else:
+                        compact = None
+                        recent_msgs = formatted
+                    history = recent_msgs
+                    chat_msgs = []
+                    if compact:
+                        chat_msgs.append({"role": "system",
+                                          "content": compact})
+                    chat_msgs = chat_msgs + history + [{"role": "user", "content": content}]
                     # v0.29.0: долговременные факты о хозяине — в контекст,
                     # чтобы мозг помнил то, что Ной запомнил раньше.
                     kn = self._mind_context(str(content or ""))

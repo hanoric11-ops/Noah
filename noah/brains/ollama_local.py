@@ -543,6 +543,7 @@ class OllamaProvider:
         content_parts: list[str] = []
         tcs: list[dict] = []
         cancelled = False
+        done_reason = ""
         try:
             for line in r.iter_lines():
                 if not line:
@@ -575,6 +576,7 @@ class OllamaProvider:
                             on_delta(piece)
                         except Exception:
                             pass
+                done_reason = chunk.get("done_reason") or done_reason
                 if chunk.get("done"):
                     break
         finally:
@@ -597,7 +599,52 @@ class OllamaProvider:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         if not tcs:
             self._check_garbage(content, tcs)
+        # v0.32.0: автопродолжение — если обрыв по лимиту токенов (done_reason
+        # == "length"), продолжаем ответ, пока модель не закончит или не
+        # достигнет предела продолжений. Длинные задачи (книги, код,
+        # саморазвитие) не обрываются на полуслове.
+        if not tcs and done_reason == "length" and not _no_continue:
+            content = self._continue_truncated(content, payload, on_delta,
+                                               cancelled)
         return content, tcs
+
+    def _continue_truncated(self, content: str, payload: dict,
+                            on_delta, cancelled: bool) -> str:
+        """Автопродолжение ответа, обрывшегося по лимиту токенов.
+
+        v0.32.0: когда модель достигает num_predict, Ollama отдаёт
+        done_reason=length и ответ обрывается. Здесь посылаем серию
+        продолжений: передаём моделью накопленный текст и просим
+        «продолжить ответ с того места, где оборвалось». Максимум
+        CONTINUE_MAX_ROUNDS попыток, чтобы не зациклиться.
+        """
+        max_rounds = getattr(self, "_continue_max", 4)
+        for _ in range(max_rounds):
+            cont_payload = dict(payload)
+            cont_payload["stream"] = True
+            cont_payload.pop("tools", None)   # продолжение — без вызовов действий
+            cont_payload.pop("think", None)
+            # передаём накопленный текст как assistant, просим продолжить
+            cont_payload["messages"] = [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
+            ]
+            try:
+                sub_content, sub_tcs = self._post_stream(
+                    cont_payload, on_delta, _no_continue=True)
+            except FallbackNeeded:
+                break
+            if not sub_tcs and not sub_content:
+                break
+            if not sub_tcs:
+                content = content + sub_content
+                # проверяем, был ли обрыв снова
+                # если sub_content пустой или короткий — model закончила
+                if len(sub_content) < 10:
+                    break
+            else:
+                break  # model вызвала tool — не продолжаем
+        return content
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
              on_delta=None) -> tuple[str, list[dict]]:
@@ -641,9 +688,18 @@ class OllamaProvider:
                 raise FallbackNeeded(f"Ollama: HTTP {r.status_code}: {body}")
         elif use_tools:
             self._tools_ok = True
-        msg = r.json().get("message", {})
+        resp = r.json()
+        msg = resp.get("message", {})
+        done_reason = resp.get("done_reason", "")
         content, tcs = self._parse_msg(msg)
         if not content and not tcs:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         self._check_garbage(content, tcs)
+        # v0.32.0: автопродолжение — обрыв по лимиту токенов (нестриминг)
+        if not tcs and done_reason == "length":
+            payload["messages"] = [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
+            ]
+            content = self._continue_truncated(content, payload, None, False)
         return content, tcs
