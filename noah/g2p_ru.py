@@ -149,6 +149,9 @@ class RuG2P:
             # Гласные
             if ch in _VOWEL_STRESSED:
                 if stress_idx is not None and i == stress_idx:
+                    # Ударная гласная — ставим stress mark ˈ перед ней
+                    # Kokoro использует ˈ (vocab 156) для ударения/просодики
+                    out.append("ˈ")
                     out.append(_VOWEL_STRESSED[ch])
                 elif i == 0:
                     # Преддоторичная позиция в начале слова
@@ -164,17 +167,26 @@ class RuG2P:
 
     @staticmethod
     def _guess_stress(chars: list[str]) -> int | None:
-        """Простой heuristic для ударения: последняя гласная в слове.
+        """Heuristic ударения: распределённый выбор, ближе к реальному.
 
-        Русская речь: ударение обычно на آخرем или предпоследнем слоге.
-        Это приближение — без ruaccent точное ударение невозможно,
-        но последняя гласная даёт правдоподобное звучание.
+        Без ruaccent точное ударение невозможно, но "последняя гласная"
+        часто бывает неверной. Используем смешанную стратегию:
+        - Для 1 гласной: эта гласная.
+        - Для 2 гласных: первая (предоторичная) — статистика: ударение
+          в двуслоговых словах чаще на первом слоге.
+        - Для 3+ гласных: предпоследняя гласная (index n-2).
+        - ё всегда на месте (обрабатывается в _STRESSED_FIXED).
         """
-        for i in range(len(chars) - 1, -1, -1):
-            c = chars[i]
-            if c in _VOWEL_STRESSED or c in _STRESSED_FIXED:
-                return i
-        return None
+        vowels = [(i, c) for i, c in enumerate(chars)
+                  if c in _VOWEL_STRESSED or c in _STRESSED_FIXED]
+        if not vowels:
+            return None
+        n = len(vowels)
+        if n <= 1:
+            return vowels[0][0]
+        if n == 2:
+            return vowels[0][0]
+        return vowels[-2][0]
 
     @staticmethod
     def _is_soft(chars: list[str], i: int) -> bool:

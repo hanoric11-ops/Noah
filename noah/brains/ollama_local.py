@@ -336,17 +336,13 @@ class OllamaProvider:
                        stream: bool) -> dict:
         if self._resolved_model is None:
             self.resolve_model()
-        # fast-режим: короткий контекст — главный выигрыш по времени.
-        # Но контекст ДОЛЖЕН быть ≥ num_predict: Ollama не выдаст больше
-        # токенов ответа, чем контекст window. Если пользователь ставит
-        # 16384 токенов ответа, контекст поднимаем до 20480 (16384 + запас).
-        if self.fast:
-            num_ctx = min(self.num_ctx, 4096)
-            # Если num_predict больше контекста — поднимаем контекст
-            if self.num_predict > num_ctx:
-                num_ctx = self.num_predict + 4096
-        else:
-            num_ctx = self.num_ctx
+        # v0.30.7: контекст — ровно то, что пользователь поставил в настройках.
+        # Не ограничиваем 4096 — если хозяин ставит 16384, контекст должен
+        # быть 16384. Только проверяем, что контекст ≥ num_predict, иначе
+        # Ollama не выдаст больше токенов ответа, чем контекст window.
+        num_ctx = self.num_ctx
+        if self.fast and self.num_predict > num_ctx:
+            num_ctx = self.num_predict + 4096
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
         if self.num_predict > 0:
             # v0.30.7: точное значение из настроек — без перехлёста.

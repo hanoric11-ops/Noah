@@ -525,6 +525,17 @@ class WakeListener:
                 # шум вентилятора «будит» Ноя и он отвечает сам себе.
                 # И только в НАЧАЛЕ фразы (первые 4 слова): «в ней», «найди»
                 # в середине длинной фразы — не обращение к Ною.
+                # v0.30.7: если имя не распознано, но речь уверенная (низкий
+                # no_speech_prob, хороший logprob) и фраза достаточно длинная —
+                # принимаем как команду anyway. Whisper-small часто не слышит
+                # короткое «ной» в начале фразы, и хозяин получал «слышал без
+                # имени» вместо выполнения. Лучше обработать, чем проигнорировать.
+                _confident_cmd = (text and not self.wake_ok(text)
+                                  and confident(meta, 0.60, -1.1)
+                                  and not self.is_dribble(text)
+                                  and len(re.findall(r"[а-яёa-z0-9]+",
+                                                       text.lower())) >= 2
+                                  and 0.5 <= len(audio) / 16000.0 <= 15.0)
                 if (text and self.wake_ok(text) and confident(meta, 0.55, -1.0)
                         and not self.is_dribble(text)):
                     toks = re.findall(r"[а-яёa-z0-9]+", text.lower())
@@ -545,6 +556,19 @@ class WakeListener:
                     cmd_started_t = cmd_voice_t = time.time()
                     self._status(f"услышал «{self._word}» в «{text[:60]}» — "
                                  f"открываю уши")
+                    self._on_partial("")
+                elif _confident_cmd:
+                    # v0.30.7: имя не распознано, но речь уверенная —
+                    # принимаем как команду. journal.log для отслеживания.
+                    journal.log("будилка", f"имя не распознано, но речь "
+                                           f"уверена — принимаю как команду: "
+                                           f"«{text[:60]}»")
+                    state = "command"
+                    cmd_audio, cmd_texts = [audio], [text]
+                    cmd_silence_frames = 0
+                    cmd_started_t = cmd_voice_t = time.time()
+                    self._status(f"услышал без имени, но речь ясна — "
+                                 f"открываю уши: «{text[:60]}»")
                     self._on_partial("")
                 elif text and time.time() >= self._followup_from \
                         and time.time() < self._followup_until \
