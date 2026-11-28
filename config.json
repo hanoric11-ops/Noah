@@ -119,6 +119,7 @@
     "stt_model": "auto",
     "stt_device": "cpu",
     "tts_voice": "sveta",
+    "language": "ru",
     "tts_engine": "kokoro",
     "silero_model": "v5",
     "silero_voice": "eugene",
