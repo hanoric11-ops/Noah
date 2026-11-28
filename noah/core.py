@@ -88,6 +88,42 @@ def _migrate_mind_db(data_dir) -> None:
         pass
 
 
+def _quick_reply(text: str) -> str | None:
+    """v0.32.0 «Скорость как у Алисы»: быстрый ответ без вызова мозга.
+
+    Простые фразы (приветствие, благодарность, подтверждение, короткие
+    вопросы о состояниях) обрабатываются напрямую — мгновенный ответ,
+    как у голосовых помощников. Возвращает None, если фраза требует мозга.
+    """
+    t = (text or "").strip().lower()
+    if not t:
+        return None
+    # Приветствие
+    if t in ("привет", "здравствуй", "здравствуйте", "хай", "хей",
+             "приветствую", "добрый день", "добрый вечер", "доброе утро"):
+        return "Привет! Я Ной — готов помочь: задайте вопрос, попросите вспомнить что-либо или попросите выполнить действие."
+    # Благодарность
+    if t in ("спасибо", "хорошо", "хорош", "отлично", " great",
+             "спасибо большое", "благодарствую"):
+        return "Всегда пожалуйста! Если что-то ещё понадобится — обращайтесь."
+    # Прощание
+    if t in ("пока", "до свидания", "до встречи", "бай", "увидимся"):
+        return "До встречи! Я здесь, когда понадоблюсь."
+    # Краткие вопросы о состоянии
+    if t in ("как дела", "как ты", "что нового", "что происходит"):
+        return "Всё в порядке — готова к работе. Задайте вопрос или попросите что-то сделать."
+    if t in ("что умеешь", "какие функции", "что ты умеешь"):
+        return "Я могу разговаривать, запоминать, напоминать, искать информацию, управлять программами и файлами — спросите, что вам нужно."
+    if t in ("как тебя зовут", "кто ты"):
+        return "Я Ной — личный ИИ-помощник, работающий локально на вашем компьютере."
+    # Короткие подтверждения
+    if t in ("да", "ок", "окей", "хорошо", "верно", "так"):
+        return "Поняла."
+    if t in ("нет", "нет, не нужно"):
+        return "Хорошо, как вы пожелаете."
+    return None
+
+
 class NoahCore:
     """Основной класс ядра системы Noah."""
     
@@ -364,6 +400,40 @@ class NoahCore:
             lines.append(f"- {label}: {first}")
         return "\n".join(lines)
 
+    # v0.32.0: кеш ответов для скорости (последние 100, TTL 5 мин)
+    _ANSWER_CACHE_MAX = 100
+    _ANSWER_CACHE_TTL = 300
+
+    def _answer_cache_get(self, key: str) -> str | None:
+        """Получить кешированный ответ (если не истек TTL)."""
+        cache = getattr(self, "_answer_cache", None)
+        if not cache:
+            return None
+        entry = cache.get(key)
+        if not entry:
+            return None
+        ts, text = entry
+        if time.time() - ts > self._ANSWER_CACHE_TTL:
+            cache.pop(key, None)
+            return None
+        return text
+
+    def _answer_cache_put(self, key: str, text: str) -> None:
+        """Записать ответ в кеш (простые ответы, ограничение размера)."""
+        if not key or not text:
+            return
+        cache = getattr(self, "_answer_cache", None)
+        if cache is None:
+            cache = {}
+            self._answer_cache = cache
+        cache[key] = (time.time(), text)
+        # Ограничиваем размер: удаляем старые
+        if len(cache) > self._ANSWER_CACHE_MAX:
+            sorted_keys = sorted(cache.keys(),
+                                 key=lambda k: cache[k][0])
+            for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
+                cache.pop(old_key, None)
+
     def _do_chat(self, messages: list[dict]) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
@@ -380,6 +450,26 @@ class NoahCore:
         не казалось, что модель «прервалась» посередине.
         """
         bus = getattr(self, "_bus", None)
+
+        # v0.32.0 «Скорость как у Алисы»: быстрый путь для простых фраз
+        # (приветствие, благодарность, подтверждение) — без вызова мозга,
+        # мгновенный ответ. Также кеш повторных ответов.
+        last_user = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user = str(m.get("content", "") or "").strip().lower()
+                break
+        # Простые фразы — быстрый ответ без мозга
+        if last_user and len(last_user) < 40:
+            quick = _quick_reply(last_user)
+            if quick:
+                return {"role": "assistant", "content": quick}
+        # Кеш ответов (последние 100 вопросов, TTL 5 мин)
+        cache_key = last_user[:200]
+        if cache_key:
+            cached = self._answer_cache_get(cache_key)
+            if cached is not None:
+                return {"role": "assistant", "content": cached}
 
         def _on_delta(chunk: str | None) -> None:
             if bus is None:
@@ -458,6 +548,8 @@ class NoahCore:
                                      + ("\n" if (text_response or "").strip() else "")
                                      + f"[Ной] Не выполнил действие(я): {names} — требуется подтверждение хозяина.")
 
+            if cache_key and text_response:
+                self._answer_cache_put(cache_key, text_response)
             return {"role": "assistant", "content": text_response}
         except Exception as exc:
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
