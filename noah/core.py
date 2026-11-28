@@ -13,7 +13,6 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 --selftest.
 """
 import queue
-import sqlite3
 import threading
 import time
 from datetime import datetime

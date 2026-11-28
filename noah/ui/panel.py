@@ -1986,39 +1986,7 @@ class Panel(QMainWindow):
         except Exception as e:                              # noqa: BLE001
             self.voice_error.emit(f"Диагностика не запустилась: {e}")
 
-    def _voice_diag(self) -> None:
-        """v0.30.0: «Диагностика» — окно диагностики голоса (check_voice.py).
 
-        Запускается В ПОДПРОЦЕССЕ: окно диагностики живёт своей жизнью
-        (живой уровень микрофона, кнопка прогона, отчёт в voice_report.txt),
-        а панель при этом не блокируется. Скрипт сам подставит путь и
-        запустится — импорт окна в процессе панели не нужен.
-        """
-        try:
-            import subprocess
-            import sys
-            script = BASE_DIR / "check_voice.py"
-            if not script.is_file():
-                self.voice_error.emit("check_voice.py не найден — переустановите Ной.")
-                return
-            kwargs = {}
-            if sys.platform == "win32":
-                kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
-            try:
-                subprocess.Popen([sys.executable, str(script), "--gui"],
-                                 cwd=str(BASE_DIR), **kwargs)
-                journal.log("панель", "голос: диагностика запущена в окне")
-            except Exception as e:
-                self.voice_error.emit(f"Диагностика не запустилась: {e}")
-        except Exception as e:                              # noqa: BLE001
-            self.voice_error.emit(f"Диагностика не запустилась: {e}")
-
-    # -------------------------------------------- v0.9.8: выбор устройства
-    # v0.13.1 «Живой отклик»: PortAudio-перечисление устройств вынесено из
-    # построения панели в фон. С «неудобными» USB-микрофонами (как у хозяина —
-    # «USB PnP Audio Device») первый опрос PortAudio занимает 10–15 секунд —
-    # столько и висел запуск панели. Теперь панель готова сразу, а списки
-    # подтягиваются тихо: «По умолчанию (Windows)» доступен уже сейчас.
     def _fill_audio_devices(self) -> None:
         """«Устройство вывода»: сразу дефолт Windows, полный список — из фона."""
         self._audio_out_ids = [None]   # «По умолчанию (Windows)»
