@@ -70,6 +70,60 @@ def strip_think(text: str) -> str:
     return _THINK_RE.sub("", text or "").strip()
 
 
+# v0.30.7: qwen3 с think:false выдаёт рассуждения как обычный текст
+# (без ных тегов): «Хорошо, пользователь спрашивает…», «Нужно перечислить…».
+# Strip таких мета-ответов — оставляем только реальный ответ.
+#
+# Стратегия: убираем начальные предложения, содержащие маркеры рассуждения,
+# пока не встретится предложение, которое выглядит как прямой ответ.
+
+_REASONING_MARKERS = (
+    "Хорошо,", "Хорошо.", "Нужно", "Сначала", "Посмотрю", "Посмотрим",
+    "Проверим", "Я должен", "Пользователь", "Итак", "Давайте",
+    "Учитывая", "Поскольку", "Так как", "Пользователь спрашивает",
+    "Нужно перечислить", "Посмотрим на", "Проверим",
+)
+
+
+def strip_reasoning(text: str) -> str:
+    """Удалить мета-рассуждения модели из ответа (v0.30.7).
+
+    qwen3 с think:false иногда выдаёт рассуждения как обычный текст —
+    без ных тегов: «Хорошо, пользователь спрашивает…», «Нужно перечислить…».
+    Strip таких фраз, оставляя только реальный ответ.
+
+    Если ВСЕ предложения — рассуждения (результат пуст), оставляем
+    последнее предложение: иногда в нём есть заключение-ответ.
+    """
+    t = (text or "").strip()
+    if not t:
+        return t
+
+    sentences = re.split(r'(?<=[.!?])\s+', t)
+    if not sentences:
+        return t
+
+    kept = []
+    stripping = True
+    for sent in sentences:
+        sent_lower = sent.lower()
+        if stripping and any(mk.lower() in sent_lower for mk in _REASONING_MARKERS):
+            continue
+        if stripping and len(sent.strip()) < 8:
+            continue
+        stripping = False
+        kept.append(sent)
+
+    result = " ".join(kept).strip()
+    if result:
+        return result
+
+    # ВСЕ предложения — рассуждения. Оставляем последнее (может быть заключением).
+    if sentences:
+        return sentences[-1].strip()
+    return t
+
+
 class FallbackNeeded(Exception):
     """Провайдер не смог дать полезный ответ — нужно попробовать следующий."""
 
@@ -393,7 +447,7 @@ class OllamaProvider:
             log.info("Прогрев не удался (не страшно): %s", e)
 
     def _parse_msg(self, msg: dict) -> tuple[str, list[dict]]:
-        content = strip_think(msg.get("content") or "")
+        content = strip_reasoning(strip_think(msg.get("content") or ""))
         tcs = []
         for i, tc in enumerate(msg.get("tool_calls") or []):
             fn = tc.get("function", {})
@@ -529,7 +583,7 @@ class OllamaProvider:
                 r.close()
             except Exception:
                 pass
-        content = strip_think("".join(content_parts))
+        content = strip_reasoning(strip_think("".join(content_parts)))
         if not tcs and content:
             # v0.26.1: тот же JSON-вызов, но пришедший в потоке: в чате он уже
             # начал печататься — отменяем дельты и превращаем его в действие.

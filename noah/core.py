@@ -1436,7 +1436,20 @@ class VoiceService:
             self._send({"type": "chat.user_echo", "text": text})
         except Exception:                                     # noqa: BLE001
             pass
-        self._send({"type": "chat.user", "text": text, "channel": "voice"})
+        # v0.30.7: лог для отслеживания — команда уходит в мозг?
+        try:
+            from noah import journal
+            journal.log("голос", f"команда в мозг: «{text[:60]}»")
+        except Exception:
+            pass
+        try:
+            self._send({"type": "chat.user", "text": text, "channel": "voice"})
+        except Exception as _e:
+            try:
+                from noah import journal
+                journal.log("голос", f"ошибка отправки chat.user: {_e}")
+            except Exception:
+                pass
         self.open_followup()
 
     def open_followup(self) -> None:
@@ -1547,6 +1560,11 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         text = str(message.get("text", message.get("content", "")) or "").strip()
         if not text:
             return
+        try:
+            from noah import journal
+            journal.log("ядро", f"получил chat.user channel={message.get('channel')} «{text[:60]}»")
+        except Exception:
+            pass
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": "спрашиваю локальный мозг…"})
         result = core.handle_message({"type": "chat", "content": text})
@@ -1556,6 +1574,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             answer = "" if result is None else str(result)
         # v0.30.0: канал «voice» проходит через ядро — панель озвучивает
         # ответы на голосовые вопросы (рот в процессе панели).
+        try:
+            from noah import journal
+            if not answer:
+                journal.log("ядро", f"пустой ответ на «{text[:60]}» channel={message.get('channel')}")
+        except Exception:
+            pass
         bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
                   "ts": time.time(),
                   "channel": message.get("channel")})
