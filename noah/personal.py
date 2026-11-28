@@ -136,7 +136,10 @@ class PersonalStore:
         c.commit()
 
     # ------------------------------------------------------------------ prefs
-    def prefs_list(self, profile: str | None = None, category: str | None = None) -> list[dict]:
+    def prefs_list(self, category: str | None = None, profile: str | None = None) -> list[dict]:
+        # v0.30.5: категория — первый параметр (было наоборот: calling
+        # prefs_list("кино") ставило "кино" в profile, а не в category,
+        # и возвращало пустой список). profile почти всегда по умолчанию.
         prof = profile or self.profile
         q = "SELECT id, category, value, ts FROM prefs WHERE profile = ?"
         args: list = [prof]

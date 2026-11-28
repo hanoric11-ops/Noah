@@ -215,6 +215,7 @@ class NoahCore:
         self._supervisor = None
         self._syswatch = None
         self._tasks = None
+        self._screenwatcher = None
         try:
             from noah.supervisor import Supervisor
             self._supervisor = Supervisor(data_dir=_data_dir)
@@ -237,6 +238,23 @@ class NoahCore:
             )
         except Exception as exc:
             journal_log("ядро", "taskmanager_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        # v0.30.5: запускаем Наблюдатель экрана (зрение) — раньше он никогда
+        # не создавался в ядре, поэтому «что на экране?» и журнал изменений
+        # всегда говорили «не активировано». Теперь при старте ядра
+        # ScreenWatcher запускается и подхватывается действиями зрения.
+        try:
+            from noah.screensense import ScreenWatcher
+            _sc_cfg = dict(self._config.get("screensense") or {})
+            self._screenwatcher = ScreenWatcher(
+                cfg=self._config,
+                data_dir=_data_dir,
+                on_change=lambda ts, diff: self.bus.send({
+                    "type": "screen.changed",
+                    "ts": ts, "diff": round(diff, 1)}),
+            )
+        except Exception as exc:
+            journal_log("ядро", "screensense_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
@@ -1562,14 +1580,24 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             _st = core._memory.stats()
             _rm = core._reminders.pending(limit=1000) if core._reminders else []
             _acts = len(core._tools_schema) if core._tools_schema else 0
-            # экран/зрение — у ядра нет ScreenWatcher, но панели нужен
-            # стабильный объект с interval (как в config), чтобы не
-            # выдавать нули и не сбрасывать счётчики на экране
-            _sc = {"watching": False,
-                   "interval_sec": int((core._config.get("screensense", {})
-                                        .get("watch_interval_sec", 20))),
-                   "changes_per_hour": 0,
-                   "total_changes": 0}
+            # экран/зрение — v0.30.5: передаём реальное состояние
+            # Наблюдателя экрана (раньше всегда False, даже при работающем
+            # наблюдении). Если наблюдатель ещё не запустился — false,
+            # но interval берём из конфига (как раньше).
+            _ssw = core._screenwatcher
+            if _ssw is not None and _ssw._thread is not None and _ssw._thread.is_alive():
+                _ch = [t for t in _ssw._events
+                       if (time.time() - t) < 3600]
+                _sc = {"watching": True,
+                       "interval_sec": _ssw.interval,
+                       "changes_per_hour": len(_ch),
+                       "total_changes": _ssw._total_changes}
+            else:
+                _sc = {"watching": False,
+                       "interval_sec": int((core._config.get("screensense", {})
+                                            .get("watch_interval_sec", 20))),
+                       "changes_per_hour": 0,
+                       "total_changes": 0}
             bus.send({"type": "stats",
                       "sessions": _st.get("sessions", 0),
                       "messages": _st.get("messages", 0),
@@ -1794,6 +1822,21 @@ def serve_forever(port: int) -> int:
             journal_log("ядро", "tasks_start_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
 
+    # v0.30.5: запускаем Наблюдатель экрана (зрение) и подключаем к
+    # действиям зрения — раньше ScreenWatcher создавался только формально,
+    # но не стартовал, поэтому «что на экране?» всегда отвечало «не активировано».
+    if core._screenwatcher is not None:
+        try:
+            from noah.actions.vision import set_watcher
+            set_watcher(core._screenwatcher)
+            core._screenwatcher.start()
+            journal_log("ядро", "screensense_started",
+                        detail=f"наблюдатель экрана запущен (каждые "
+                               f"{core._screenwatcher.interval} с)")
+        except Exception as exc:
+            journal_log("ядро", "screensense_start_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+
     try:
         # core.info повторяется раз в 30 секунд: панель или консоль могут
         # подключиться к шине позже службы, и объявка «ядро на связи: мозг …»
@@ -1826,6 +1869,13 @@ def serve_forever(port: int) -> int:
         try:
             if core._tasks is not None:
                 core._tasks.stop()
+        except Exception:
+            pass
+        try:
+            if core._screenwatcher is not None:
+                from noah.actions.vision import set_watcher
+                set_watcher(None)
+                core._screenwatcher.stop()
         except Exception:
             pass
         try:
