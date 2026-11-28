@@ -340,13 +340,9 @@ class OllamaProvider:
         num_ctx = min(self.num_ctx, 4096) if self.fast else self.num_ctx
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
         if self.num_predict > 0:
-            # v0.30.6: 256 токенов — мало для thinking-моделей (qwen3):
-            # модель тратит всё на <think>…</think> и не оставляет токены
-            # на ответ. Для thinking-моделей поднимаем до 512, иначе
-            # оставляем 256 (голосовой быстрый ответ).
-            _cap = 512 if (self.fast and self._is_thinking_model()) else 256
-            options["num_predict"] = min(self.num_predict, _cap) if self.fast \
-                else self.num_predict
+            # v0.30.7: используем точное значение из настроек — без перехлёста.
+            # Пользователь ставит нужное количество токенов, и код его соблюдает.
+            options["num_predict"] = self.num_predict
         # v0.30.6: stop-токены — Kokoro/голос не нужно кодить в ответе,
         # заканчиваем на точке, а не «трансформаторно» продолжаем
         options["stop"] = ["\n\n", "\n\n\n"] if self.fast else None
