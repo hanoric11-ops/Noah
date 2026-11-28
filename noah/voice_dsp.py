@@ -30,8 +30,14 @@
 
   make_breath(sr, dur) — сам вдох: шум → дыхательный фильтр → огибающая.
 
+  v0.32.0 «Голосовой конструктор»: time_stretch (SOLA, тон не плывёт),
+  pitch_shift (тон ±, длина на месте, антиалиасинг), _shelf (мягкая
+  тембровая полка ВЧ) и apply_profile(pitch, tempo, brightness) —
+  основа новых голосов Ной (belka/mishutka/grom в voice_engine):
+  мультяшные, детские и низкие тембры БЕЗ обучения и без вторых моделей.
+
 Нагрузка на систему: все операции векторные (FFT-фильтры, блочные
-огибющие, ни одного цикла по сэмплам). Типичная фраза 3–5 с
+огибающие, ни одного цикла по сэмплам). Типичная фраза 3–5 с
 обрабатывается за десятки миллисекунд на процессоре — на фоне синтеза
 (Kokoro и так ~10× быстрее реального времени) это незаметно. Никаких
 новых зависимостей: numpy уже в комплекте Ной.
@@ -218,3 +224,136 @@ def join_chunks(parts: list, sr: int, gap_s: float,
     if not out:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(out).astype(np.float32)
+
+
+# ----------------------------------------- голосовой конструктор (v0.32.0)
+def time_stretch(x: np.ndarray, sr: int, factor: float) -> np.ndarray:
+    """Растянуть/сжать звук по времени БЕЗ смены высоты тона (SOLA).
+
+    factor > 1 — длиннее (медленнее), factor < 1 — короче (быстрее).
+    Алгоритм SOLA (synchronized overlap-add): кадры перекрываются с
+    поиском синхронизации в выходном буфере — щелчков нет, тон не плывёт.
+    Кадр 1024 сэмпла (~43 мс на 24 кГц), шаг 256, поиск ±96 — параметры
+    под речь. Вход короче 4096 сэмплов и фактор ~1 возвращаются как есть.
+    """
+    x = np.asarray(x, dtype=np.float32).reshape(-1)
+    factor = float(np.clip(factor, 0.5, 2.0))
+    if abs(factor - 1.0) < 1e-3 or len(x) < 4096:
+        return x
+    frame, hop, search = 1024, 256, 96
+    win = np.hanning(frame).astype(np.float32)
+    out_len = int(len(x) * factor) + frame
+    out = np.zeros(out_len, dtype=np.float32)
+    norm = np.zeros(out_len, dtype=np.float32)
+    out_pos = 0
+    in_pos = 0
+    # входной шаг = выходной шаг / фактор: фактор > 1 — вход тратится
+    # медленнее, звук растягивается; < 1 — сжимается
+    step_in = max(1, int(round(hop / factor)))
+    while in_pos + frame < len(x) and out_pos + frame < out_len:
+        if out_pos > 0:
+            # SOLA: подравниваем вход под то, что уже звучит в зоне
+            # перекрытия выхода (максимальная корреляция с «хвостом»)
+            tail = out[out_pos:out_pos + hop]
+            te = float(np.sqrt(np.dot(tail, tail))) + 1e-9
+            lo = max(0, in_pos - search)
+            hi = min(len(x) - frame, in_pos + search)
+            best, bd = -2.0, in_pos
+            for d in range(lo, hi + 1, 8):
+                cand = x[d:d + hop]
+                ce = float(np.sqrt(np.dot(cand, cand))) + 1e-9
+                c = float(np.dot(tail, cand)) / (te * ce)
+                if c > best:
+                    best, bd = c, d
+            in_pos = bd
+        out[out_pos:out_pos + frame] += x[in_pos:in_pos + frame] * win
+        norm[out_pos:out_pos + frame] += win
+        out_pos += hop
+        in_pos += step_in
+    norm[norm < 1e-6] = 1.0
+    y = (out / norm)[:max(1, int(len(x) * factor))]
+    return y.astype(np.float32)
+
+
+def pitch_shift(x: np.ndarray, sr: int, semitones: float) -> np.ndarray:
+    """Сменить высоту тона БЕЗ смены длительности (питч-шифт).
+
+    Два шага: 1) SOLA-растяжение в r раз (тон прежний, длина ×r),
+    2) передекимация в r раз (тон ×r, длина исходная). При подъёме
+    (r > 1) перед передекимацией — антиалиасинговый ФНЧ (всё выше
+    нового Найквиста режется), иначе питч-ап даёт «звенящий» мусор.
+    Диапазон ±12 полутонов; только numpy — десятки мс на фразу.
+    """
+    x = np.asarray(x, dtype=np.float32).reshape(-1)
+    st = float(np.clip(semitones, -12.0, 12.0))
+    if abs(st) < 1e-3 or len(x) < 4096:
+        return x
+    r = 2.0 ** (st / 12.0)
+    y = time_stretch(x, sr, r)
+    if r > 1.001:
+        cut = 0.45 * sr / r                 # новый Найквист с запасом
+        y = _fft_filter(
+            y, sr,
+            np.array([0.0, cut * 0.85, cut, sr * 0.5]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+        )
+    n_out = max(1, int(len(y) / r))
+    idx = np.arange(n_out, dtype=np.float64) * r
+    i0 = np.clip(idx.astype(np.int64), 0, len(y) - 1)
+    i1 = np.minimum(i0 + 1, len(y) - 1)
+    frac = (idx - i0).astype(np.float32)
+    z = y[i0] * (1.0 - frac) + y[i1] * frac
+    return z.astype(np.float32)
+
+
+def _shelf(x: np.ndarray, sr: int, gain_db: float,
+           freq: float = 5000.0) -> np.ndarray:
+    """Мягкая тембровая полка ВЧ: gain_db > 0 — ярче, < 0 — теплее.
+
+    Кривая: 1.0 ниже 0.6×freq, плавный ход к 10^(gain_db/20) на freq,
+    держится до 0.92 Найквиста и возвращается к 1.0 у края (не поднимаем
+    шипение синтеза у Найквиста) — тот же приём, что в эксайтере.
+    """
+    g = 10.0 ** (float(gain_db) / 20.0)
+    ny = sr * 0.5
+    f = float(np.clip(freq, 1000.0, ny * 0.8))
+    return _fft_filter(
+        x, sr,
+        np.array([0.0, f * 0.6, f, ny * 0.92, ny]),
+        np.array([1.0, 1.0, g, g, 1.0]),
+    )
+
+
+def apply_profile(x: np.ndarray, sr: int, pitch: float = 0.0,
+                  tempo: float = 1.0,
+                  brightness_db: float = 0.0) -> np.ndarray:
+    """Голосовой конструктор: питч-шифт + темп + яркость одним вызовом.
+
+    Это основа «мультяшных» и низких голосов Ной (v0.32.0): профили
+    голосов (voice_engine.KOKORO_DSP_VOICES) превращают базовый тембр
+    в детский/звонкий/низкий БЕЗ обучения и БЕЗ вторых моделей. Порядок:
+    питч (длина на месте) → темп (честно меняет длительность, tempo > 1 —
+    живее) → яркость. Каждый шаг в своём try: если что-то не вышло —
+    вернётся результат предыдущего шага, голос не молчит. Выход чистый:
+    без NaN, пики ≤ 1.0.
+    """
+    x = np.asarray(x, dtype=np.float32).reshape(-1)
+    if len(x) < int(sr * 0.12):
+        return x
+    try:
+        if abs(float(pitch)) >= 0.05:
+            x = pitch_shift(x, sr, float(pitch))
+    except Exception:                                     # noqa: BLE001
+        pass
+    try:
+        if abs(float(tempo) - 1.0) >= 0.005:
+            x = time_stretch(x, sr, 1.0 / float(tempo))
+    except Exception:                                     # noqa: BLE001
+        pass
+    try:
+        if abs(float(brightness_db)) >= 0.1:
+            x = _shelf(x, sr, float(brightness_db))
+    except Exception:                                     # noqa: BLE001
+        pass
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    return np.clip(x, -1.0, 1.0).astype(np.float32)
