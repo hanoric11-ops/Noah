@@ -206,6 +206,39 @@ class NoahCore:
             journal_log("ядро", "actions_registry_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
 
+        # v0.30.4 «Задачи подключены»: TaskManager (4 параллельные задачи
+        # по закону хозяина) определялся, но НИКОГДА не создавался —
+        # SystemWatcher (мониторинг CPU/RAM/сети), Supervisor (белый
+        # список сети + DLP) и пульс саморазвития (selfdev) жили как
+        # мёртвый код. Теперь ядро создаёт все три и передаёт в
+        # TaskManager, который запускает их и следит за живучестью.
+        self._supervisor = None
+        self._syswatch = None
+        self._tasks = None
+        try:
+            from noah.supervisor import Supervisor
+            self._supervisor = Supervisor(data_dir=_data_dir)
+        except Exception as exc:
+            journal_log("ядро", "supervisor_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        try:
+            from noah.systemwatch import SystemWatcher
+            self._syswatch = SystemWatcher(data_dir=_data_dir)
+        except Exception as exc:
+            journal_log("ядро", "systemwatch_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        try:
+            from noah.tasks import TaskManager
+            self._tasks = TaskManager(
+                supervisor=self._supervisor,
+                systemwatch=self._syswatch,
+                data_dir=_data_dir,
+                mind=self._mind,
+            )
+        except Exception as exc:
+            journal_log("ядро", "taskmanager_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
         
@@ -299,12 +332,17 @@ class NoahCore:
         """
         bus = getattr(self, "_bus", None)
 
-        def _on_delta(chunk: str) -> None:
-            if bus is not None and chunk:
-                try:
+        def _on_delta(chunk: str | None) -> None:
+            if bus is None:
+                return
+            try:
+                if chunk is None:
+                    # сброс потока (tool_calls обнаружены) — панель чистит
+                    bus.send({"type": "chat.delta", "text": "", "reset": True})
+                elif chunk:
                     bus.send({"type": "chat.delta", "text": str(chunk)})
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
         try:
             tools = self._tools_schema or None
@@ -349,7 +387,8 @@ class NoahCore:
                 if not tool_results:
                     break
                 messages = messages + [
-                    {"role": "assistant", "content": text_response,
+                    {"role": "assistant",
+                     "content": text_response or " выполнить действие",
                      "tool_calls": tcs},
                 ] + tool_results
                 response = self._router.chat(
@@ -1743,6 +1782,18 @@ def serve_forever(port: int) -> int:
                     detail="voice.wake_enabled — поднимаю будилку")
         voice.start_wake()
 
+    # v0.30.4: запускаем менеджер задач (системный наблюдатель, надзиратель,
+    # пульс саморазвития) — раньше TaskManager определялся, но не стартовал.
+    if core._tasks is not None:
+        try:
+            core._tasks.start(version=core._config.get("_version", ""))
+            journal_log("ядро", "tasks_started",
+                        detail="менеджер задач запущен (systemwatch, "
+                               "supervisor, selfdev)")
+        except Exception as exc:
+            journal_log("ядро", "tasks_start_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="e")
+
     try:
         # core.info повторяется раз в 30 секунд: панель или консоль могут
         # подключиться к шине позже службы, и объявка «ядро на связи: мозг …»
@@ -1770,6 +1821,11 @@ def serve_forever(port: int) -> int:
     finally:
         try:
             voice.shutdown()
+        except Exception:
+            pass
+        try:
+            if core._tasks is not None:
+                core._tasks.stop()
         except Exception:
             pass
         try:

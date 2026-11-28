@@ -461,12 +461,12 @@ class OllamaProvider:
         """
         try:
             r = requests.post(f"{self.base_url}/api/chat", json=payload,
-                              stream=True, timeout=(10, 600))
+                              stream=True, timeout=(10, 300))
         except requests.exceptions.ConnectionError:
             if _try_boot_ollama(self.base_url):
                 try:                                      # одна повторная попытка
                     r = requests.post(f"{self.base_url}/api/chat", json=payload,
-                                      stream=True, timeout=(10, 600))
+                                      stream=True, timeout=(10, 300))
                 except requests.exceptions.ConnectionError:
                     raise FallbackNeeded(
                         f"Ollama не запущена ({self.base_url})")
@@ -503,8 +503,13 @@ class OllamaProvider:
                 if piece:
                     content_parts.append(piece)
                     if not cancelled:
+                        # v0.30.4: передаём только НОВЫЙ кусок (инкремент),
+                        # а не полный накопленный текст. Раньше на каждый
+                        # токлен срабатывал _flush_chat в панели, который
+                        # пересобирает ВСЕ HTML-пузырьки диалога — для
+                        # длинного ответа это O(n²) и тормозит поток.
                         try:
-                            on_delta(strip_think("".join(content_parts)))
+                            on_delta(piece)
                         except Exception:
                             pass
                 if chunk.get("done"):

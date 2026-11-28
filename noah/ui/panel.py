@@ -976,6 +976,7 @@ class Panel(QMainWindow):
         self._bubbles: list[str] = []        # html-пузыри текущего диалога
         self._stream_text: str | None = None # печатаемый сейчас ответ
         self._await_stream = False           # ждём ли стриминг после отправки
+        self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
         # Фаза 5 «Профили»: кто сейчас за компьютером
         self._profile_v = str(self.cfg.get("profiles", {}).get("active") or "default")
@@ -4841,10 +4842,18 @@ class Panel(QMainWindow):
         sb = self.chat_view.verticalScrollBar()
         sb.setValue(sb.maximum())
 
+    def _flush_chat_now(self) -> None:
+        """v0.30.4: throttled flush — обнуляем флаг, собираем HTML.
+        Вызывается QTimer.singleShot из _on_bus при потоковом дельте.
+        """
+        self._flush_pending = False
+        self._flush_chat()
+
     def _clear_chat(self) -> None:
         self._bubbles = []
         self._stream_text = None
         self._await_stream = False
+        self._flush_pending = False
         self.chat_view.clear()
 
     def _send(self, channel: str | None = None) -> None:
@@ -4984,6 +4993,7 @@ class Panel(QMainWindow):
         if mtype == "chat.assistant":
             self._stream_text = None
             self._await_stream = False
+            self._flush_pending = False
             self._append_bubble("noah", msg.get("text", ""), msg.get("brain", ""),
                                ts=msg.get("ts"))
             self._set_status("idle")
@@ -5023,13 +5033,20 @@ class Panel(QMainWindow):
                 self.speaker.say(str(msg.get("text", "")), force=True)
         elif mtype == "chat.delta":
             # v0.8.0: живой ответ — текст появляется по мере генерации
+            # v0.30.4: delta приходит как ИНКРЕМЕНТ (новый кусок),
+            # а не полный текст — копим его в поток. Также откладываем
+            # _flush_chat на 80 мс: иначе каждый токен пересобирает
+            # ВСЕ HTML-пузырьки диалога (O(n²) для длинного ответа).
             if not self._await_stream:
                 return
             if msg.get("reset"):
                 self._stream_text = ""
             else:
-                self._stream_text = str(msg.get("text", ""))
-            self._flush_chat()
+                delta = str(msg.get("text", ""))
+                self._stream_text = (self._stream_text or "") + delta
+            if not getattr(self, "_flush_pending", False):
+                self._flush_pending = True
+                QTimer.singleShot(80, self._flush_chat_now)
         elif mtype == "chat.status":
             self._set_status(msg.get("state", "idle"), msg.get("detail", ""))
         elif mtype == "action.confirm_request":
