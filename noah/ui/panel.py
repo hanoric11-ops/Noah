@@ -75,20 +75,28 @@ RISK_LABELS = {"safe": "безопасно", "confirm": "с подтвержде
 
 # ============================================================ токены KIRA
 # Извлечены из out/renderer/assets/index-bjMSI6AF.css (app.asar Киры)
-BG0 = "#07070d"        # --bg-0   самый тёмный
-BG1 = "#0a0a12"        # --bg-1   фон окна
-BG2 = "#10101c"        # --bg-2   поля ввода, попапы
-BG3 = "#161628"        # --bg-3   карточки, ховеры
-ACCENT = "#8b5cf6"     # --accent
+# v0.30.5: palette refined — deeper blacks, warmer accents, clearer hierarchy
+BG0 = "#06060c"        # --bg-0   самый тёмный (шапка, тёмные фоны)
+BG1 = "#0b0b14"        # --bg-1   фон окна
+BG2 = "#13131f"        # --bg-2   поля ввода, попапы
+BG3 = "#1a1a2e"        # --bg-3   карточки, ховеры
+ACCENT = "#8b5cf6"     # --accent (фиолетовый — фирменный)
+ACCENT_LIGHT = "#a78bfa"  # светлее для ховеров
 ACCENT_2 = "#6d28d9"   # тёмный край градиента кнопок
 ACCENT_TEXT = "#c4b5fd"
-TEXT0 = "#f1f0f7"
-TEXT1 = "#b6b3cc"
-TEXT2 = "#706d8a"
-BORDER = "rgba(139, 92, 246, 0.12)"
-BORDER_STRONG = "rgba(139, 92, 246, 0.30)"
+# Дополнительные акценты для статусов и интерактивности
+OK_GREEN = "#34d399"       # успешно / вкл
+WARN_AMBER = "#fbbf24"     # ожидание / предупреждение
+ERR_RED = "#f87171"        # ошибка / выкл
+TEXT0 = "#f0eff7"
+TEXT1 = "#b8b5d0"
+TEXT2 = "#6e6c8a"
+BORDER = "rgba(139, 92, 246, 0.14)"
+BORDER_STRONG = "rgba(139, 92, 246, 0.35)"
 
 # Шаблон темы: токены @...@ заменяются на значения выше.
+# v0.30.5: современный тёмный интерфейс — глубокие чёрные фоне,
+# мягкие фиолетовые градиенты, улучшенные ховеры и фокусы.
 _QSS_TEMPLATE = """
 * { outline: none; }
 QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
@@ -128,24 +136,33 @@ QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
 /* ---------- кнопки ---------- */
 QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
               stop:0 @ACCENT@, stop:1 @ACCENT_2@); color: #ffffff; border: none;
-              border-radius: 9px; padding: 9px 16px; font-weight: 600; }
+              border-radius: 10px; padding: 9px 18px; font-weight: 600;
+              transition: background 150ms, border 150ms; }
 QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #9d75f8, stop:1 #7c3aed); }
-QPushButton:disabled { background: #1d1a2e; color: @TEXT2@; }
-QPushButton#ghost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@; }
-QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@; }
+                    stop:0 @ACCENT_LIGHT@, stop:1 @ACCENT@); }
+QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:1 @ACCENT_2@, stop:0 @ACCENT@); }
+QPushButton:disabled { background: #1a1830; color: @TEXT2@; }
+QPushButton#ghost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@;
+                    border-radius: 10px; }
+QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
+                          background: rgba(139, 92, 246, 0.08); }
+QPushButton#ghost:pressed { background: rgba(139, 92, 246, 0.16); }
 QPushButton#danger { background: rgba(239, 68, 68, 0.12);
-                     border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5; }
-QPushButton#danger:hover { background: rgba(239, 68, 68, 0.20); }
+                     border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5;
+                     border-radius: 10px; }
+QPushButton#danger:hover { background: rgba(239, 68, 68, 0.22); color: #ffffff; }
 QPushButton#chipBtn { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@;
-                      padding: 7px 10px; font-weight: 500; font-size: 12px; }
+                      padding: 7px 12px; font-weight: 500; font-size: 12px;
+                      border-radius: 8px; }
 QPushButton#chipBtn:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
                             background: rgba(139, 92, 246, 0.12); }
 
 /* ---------- карточки ---------- */
-QFrame#card { background: rgba(16, 16, 28, 0.88); border: 1px solid @BORDER@;
+QFrame#card { background: rgba(26, 26, 46, 0.82); border: 1px solid @BORDER@;
               border-radius: 14px; }
-QFrame#card:hover { border: 1px solid @BORDER_STRONG@; }
+QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
+                    background: rgba(30, 30, 52, 0.90); }
 QLabel#heroTitle { font-size: 26px; font-weight: 800; color: #ffffff; }
 QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
 QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
@@ -169,51 +186,63 @@ QLabel#dot { color: #34d399; font-size: 12px; }
 
 /* ---------- прогресс-бары ---------- */
 QProgressBar { background: rgba(139, 92, 246, 0.10); border: none;
-               border-radius: 5px; min-height: 10px; max-height: 10px; }
-QProgressBar::chunk { border-radius: 5px;
+               border-radius: 6px; min-height: 10px; max-height: 10px; }
+QProgressBar::chunk { border-radius: 6px;
                       background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                      stop:0 @ACCENT@, stop:1 #c084fc); }
+                      stop:0 @ACCENT@, stop:1 @ACCENT_LIGHT@); }
 
 /* ---------- поля ввода и списки ---------- */
 QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox {
-    background: @BG2@; border: 1px solid @BORDER@; border-radius: 9px;
-    padding: 9px 12px; color: @TEXT0@; selection-background-color: @ACCENT@; }
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border: 1px solid @ACCENT@; }
+    background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
+    padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
+    transition: border 150ms; }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
+    border: 1px solid @ACCENT@; background: #16162a; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
     selection-background-color: rgba(139, 92, 246, 0.35); }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
-QListWidget::item { padding: 8px 10px; border-radius: 9px; margin: 1px 2px; }
+QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
+                    transition: background 120ms; }
 QListWidget::item:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@; }
-QListWidget::item:selected { background: rgba(139, 92, 246, 0.14); color: #ffffff; }
+QListWidget::item:selected { background: rgba(139, 92, 246, 0.20); color: #ffffff; }
 
 /* ---------- настройки ---------- */
-QGroupBox { background: rgba(16, 16, 28, 0.88); border: 1px solid @BORDER@;
-            border-radius: 14px; margin-top: 14px; padding: 12px 8px 8px 8px; }
-QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 14px; padding: 0 4px; }
-QCheckBox { color: @TEXT1@; }
+QGroupBox { background: rgba(26, 26, 46, 0.75); border: 1px solid @BORDER@;
+            border-radius: 14px; margin-top: 16px; padding: 14px 10px 10px 10px; }
+QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 16px; padding: 0 6px;
+                   font-weight: 600; }
+QCheckBox { color: @TEXT1@; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
-                       border: 1px solid rgba(139, 92, 246, 0.35); background: @BG2@; }
-QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@; }
+                       border: 1px solid rgba(139, 92, 246, 0.40); background: @BG2@;
+                       transition: background 120ms; }
+QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
+QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
+                                image: none; }
 
 /* ---------- служебные ---------- */
 QMenu { background: @BG2@; border: 1px solid @BORDER_STRONG@; border-radius: 10px;
         color: @TEXT0@; padding: 6px; }
-QMenu::item { padding: 7px 24px; border-radius: 7px; }
-QMenu::item:selected { background: rgba(139, 92, 246, 0.30); }
+QMenu::item { padding: 8px 24px; border-radius: 7px; }
+QMenu::item:hover { background: rgba(139, 92, 246, 0.12); }
+QMenu::item:selected { background: rgba(139, 92, 246, 0.35); }
 QMessageBox { background: @BG2@; }
 QMessageBox QLabel { color: @TEXT0@; }
 QToolTip { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-           padding: 4px 8px; }
+           padding: 6px 10px; border-radius: 8px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
-QScrollBar:vertical { background: transparent; width: 9px; margin: 0; }
-QScrollBar::handle:vertical { background: rgba(139, 92, 246, 0.22);
-                              border-radius: 4px; min-height: 30px; }
-QScrollBar::handle:vertical:hover { background: rgba(139, 92, 246, 0.45); }
-QScrollBar:horizontal { background: transparent; height: 9px; margin: 0; }
-QScrollBar::handle:horizontal { background: rgba(139, 92, 246, 0.22);
-                                border-radius: 4px; min-width: 30px; }
-QScrollBar::handle:horizontal:hover { background: rgba(139, 92, 246, 0.45); }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: rgba(139, 92, 246, 0.25);
+                              border-radius: 5px; min-height: 40px;
+                              border: 2px solid transparent; }
+QScrollBar::handle:vertical:hover { background: rgba(139, 92, 246, 0.50); }
+QScrollBar::handle:vertical:pressed { background: rgba(139, 92, 246, 0.65); }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: rgba(139, 92, 246, 0.25);
+                                border-radius: 5px; min-width: 40px;
+                                border: 2px solid transparent; }
+QScrollBar::handle:horizontal:hover { background: rgba(139, 92, 246, 0.50); }
+QScrollBar::handle:horizontal:pressed { background: rgba(139, 92, 246, 0.65); }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 """
@@ -229,6 +258,7 @@ def make_qss(scale: int = 100) -> str:
            .replace("@BG0_@", BG0[1:])          # для альфы шапки #f2 + BG0
            .replace("@BG0@", BG0).replace("@BG1@", BG1).replace("@BG2@", BG2)
            .replace("@BG3@", BG3).replace("@ACCENT@", ACCENT).replace("@ACCENT_2@", ACCENT_2)
+           .replace("@ACCENT_LIGHT@", ACCENT_LIGHT)
            .replace("@ACCENT_TEXT@", ACCENT_TEXT).replace("@TEXT0@", TEXT0)
            .replace("@TEXT1@", TEXT1).replace("@TEXT2@", TEXT2)
            .replace("@BORDER@", BORDER).replace("@BORDER_STRONG@", BORDER_STRONG))
@@ -3625,6 +3655,77 @@ class Panel(QMainWindow):
         hint.setWordWrap(True)
         fls.addRow(hint)
         iv.addWidget(gb_ss)
+        iv.addWidget(gb_ss)
+
+        # v0.30.5 «Голос и уши — полный набор»: движок речи, будилка,
+        # уши и громкость — всё в одном месте, без перезапуска.
+        vcfg = self.cfg.get("voice", {})
+        gb_voice = QGroupBox("Голос и уши (рот + будилка + распознавание)")
+        flv = QFormLayout(gb_voice)
+        # Движок речи: Kokoro (основной) или Piper (запас)
+        self.cmb_tts_engine = QComboBox()
+        self.cmb_tts_engine.addItems(["kokoro", "piper"])
+        _no_wheel(self.cmb_tts_engine)
+        self.cmb_tts_engine.setToolTip(
+            "Kokoro-82M — основной (ONNX Runtime, процессор, не роботизированный).\n"
+            "Piper — запасной движок (если Kokoro не установился).")
+        _e = str(vcfg.get("tts_engine", "kokoro") or "kokoro").strip().lower()
+        self.cmb_tts_engine.setCurrentText("piper" if _e in ("piper", "piper-only") else "kokoro")
+        flv.addRow("Движок речи:", self.cmb_tts_engine)
+        # Будилка
+        self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
+        self.cb_wake.setChecked(bool(vcfg.get("wake_enabled", True)))
+        self.cb_wake.setToolTip(
+            "Ной постоянно слушает микрофон и реагирует на имя «Ной».\n"
+            "Сказали «Ной» — уши открываются, дальше говорите команду.\n"
+            "Все локально, звук не уходит с компьютера.")
+        flv.addRow(self.cb_wake)
+        self.ed_wake_word = QLineEdit(str(vcfg.get("wake_word", "ной") or "ной"))
+        self.ed_wake_word.setPlaceholderText("Ной")
+        self.ed_wake_word.setToolTip(
+            "Имя-будильник. Можно любое слово: «Ной», «Алиса», «Компьютер».")
+        flv.addRow("Имя-будильник:", self.ed_wake_word)
+        self.ed_silence = QLineEdit(str(vcfg.get("silence_finish_s", 2.0)))
+        self.ed_silence.setToolTip(
+            "Пауза, которая завершает команду (как у Алисы — 1.5–2 с).\n"
+            "Чем меньше — быстрее ответ, но длинные фразы могут рубиться.")
+        flv.addRow("Пауза конца команды, с:", self.ed_silence)
+        self.ed_followup = QLineEdit(str(vcfg.get("followup_s", 8.0)))
+        self.ed_followup.setToolTip(
+            "Сколько секунд после ответа Ноя можно спросить БЕЗ имени\n"
+            "(как у Алисы: спросил — ответила — сразу уточняешь).")
+        flv.addRow("Без имени после ответа, с:", self.ed_followup)
+        # Уши (STT)
+        self.cmb_stt_model = QComboBox()
+        self.cmb_stt_model.setEditable(True)
+        _no_wheel(self.cmb_stt_model)
+        self.cmb_stt_model.addItems(["auto", "tiny", "base", "small", "medium", "large-v3"])
+        _sm = str(vcfg.get("stt_model", "auto") or "auto").strip().lower()
+        if _sm not in ("auto", "tiny", "base", "small", "medium", "large-v3"):
+            _sm = "auto"
+        self.cmb_stt_model.setCurrentText(_sm)
+        self.cmb_stt_model.setToolTip(
+            "Модель ушей (faster-whisper). «auto» — выбирает сам:\n"
+            "small (≥8 ГБ ОЗУ) или base. tiny/base — быстрее, но менее точно.\n"
+            "GigaAM-v3 (Сбер) используется автоматически, если файлы на диске.")
+        flv.addRow("Модель ушей:", self.cmb_stt_model)
+        self.cb_stt_gigaam = QCheckBox("Быстрые уши GigaAM-v3 (Сбер, ONNX — 16–30× быстрее whisper)")
+        self.cb_stt_gigaam.setChecked(bool(vcfg.get("stt_gigaam", True)))
+        self.cb_stt_gigaam.setToolTip(
+            "GigaAM-v3 распознаёт за 0.1–0.2 с (whisper — 2–3 с).\n"
+            "Файлы模型 качаются отдельно; если их нет — Ной работает на whisper.")
+        flv.addRow(self.cb_stt_gigaam)
+        # Громкость
+        self.ed_app_vol = QLineEdit(str(vcfg.get("app_volume", 1.0)))
+        self.ed_app_vol.setToolTip(
+            "Громкость приложения в микшере Windows (0.0–1.0).\n"
+            "Если Ной тих в системе — поднимите до 1.0.")
+        flv.addRow("Громкость приложения:", self.ed_app_vol)
+        self.ed_voice_vol = QLineEdit(str(vcfg.get("volume", 1.0)))
+        self.ed_voice_vol.setToolTip(
+            "Громкость голоса Ноя (0.0–1.0). 1.0 — максимальная.")
+        flv.addRow("Громкость голоса:", self.ed_voice_vol)
+        iv.addWidget(gb_voice)
 
         gb_ui = QGroupBox("Облик и поведение")
         flu = QFormLayout(gb_ui)
@@ -3678,10 +3779,11 @@ class Panel(QMainWindow):
         _vrow = QHBoxLayout()
         self.cmb_voice = QComboBox()
         _no_wheel(self.cmb_voice)
-        self.cmb_voice.setToolTip("Голос Ной (Kokoro-82M, локально, не роботизированный).\n"
-                                  "Дмитрий — самый «жидкий» на паузах (замер 30.10),\n"
-                                  "Ирина — женский, Руслан и Денис — альтернативы.\n"
-                                  "Смена действует с следующей фразы.")
+        self.cmb_voice.setToolTip("Голос Ной (Kokoro-82M, ONNX Runtime, локально,\n"
+                                  "не роботизированный). Света — женский, основной;\n"
+                                  "Маша — женский, яркий; Дима — мужской. Лучше\n"
+                                  "звучит и распознаётся (WER 2.5% против 4.4%).\n"
+                                  "Смена — с следующей фразы.")
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
         self.btn_voice_test.clicked.connect(self._voice_test)
@@ -5475,6 +5577,57 @@ class Panel(QMainWindow):
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
         cfg["ui"]["voice_reminders"] = self.cb_voice_rem.isChecked()
         cfg["ui"]["voice_input"] = self.cb_voice_in.isChecked()
+        # v0.30.5: полный набор настроек голоса и ушей
+        _v = cfg.setdefault("voice", {})
+        _v["tts_engine"] = self.cmb_tts_engine.currentText().strip() or "kokoro"
+        _v["wake_enabled"] = self.cb_wake.isChecked()
+        _v["wake_word"] = self.ed_wake_word.text().strip() or "ной"
+        try:
+            _v["silence_finish_s"] = max(0.5, float(self.ed_silence.text()))
+        except ValueError:
+            pass
+        try:
+            _v["followup_s"] = max(0.0, min(60.0, float(self.ed_followup.text())))
+        except ValueError:
+            pass
+        _v["stt_model"] = self.cmb_stt_model.currentText().strip() or "auto"
+        _v["stt_gigaam"] = self.cb_stt_gigaam.isChecked()
+        try:
+            _v["app_volume"] = max(0.0, min(1.0, float(self.ed_app_vol.text())))
+        except ValueError:
+            pass
+        try:
+            _v["volume"] = max(0.0, min(1.0, float(self.ed_voice_vol.text())))
+        except ValueError:
+            pass
+        # Применяем громкость сразу
+        if self.speaker is not None:
+            try:
+                self.speaker.volume = float(_v.get("volume", 1.0))
+                self.speaker.app_volume = float(_v.get("app_volume", 1.0))
+            except Exception:
+                pass
+        # Применяем движок речи сразу
+        try:
+            if ve.ENGINE.mouth is not None:
+                _eng = _v.get("tts_engine", "kokoro")
+                if _eng == "piper" and isinstance(ve.ENGINE.mouth, ve.KokoroMouth):
+                    # Пересобираем рот на Пайпере
+                    ve.ENGINE.mouth = ve.PiperMouth(
+                        voice=str(_v.get("tts_voice", "dmitri")),
+                        length_scale=float(_v.get("piper_length_scale", 0.85)),
+                        sentence_silence=float(_v.get("piper_sentence_silence", 0.05)))
+                    ve.ENGINE.mouth.ensure_async()
+                    self._update_voice_status()
+                elif _eng == "kokoro" and isinstance(ve.ENGINE.mouth, ve.PiperMouth):
+                    ve.ENGINE.mouth = ve.KokoroMouth(
+                        voice=str(_v.get("tts_voice", "sveta")),
+                        length_scale=float(_v.get("piper_length_scale", 0.85)),
+                        sentence_silence=float(_v.get("piper_sentence_silence", 0.05)))
+                    ve.ENGINE.mouth.ensure_async()
+                    self._update_voice_status()
+        except Exception:
+            pass
         # v0.30.3: выбранный голос — id голоса Kokoro (voice.tts_voice)
         try:
             idx = self.cmb_voice.currentIndex()
