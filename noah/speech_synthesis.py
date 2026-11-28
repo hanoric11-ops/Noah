@@ -15,7 +15,6 @@
 """
 
 import re
-import random
 
 
 def add_pauses(text: str) -> str:
