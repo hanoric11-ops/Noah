@@ -10,14 +10,12 @@
     ПРОЦЕССОРЕ: короткая команда распознаётся за 1–3 с, а видеопамять
     остаётся мозгу (бюджет хозяина: ≤5–6 ГБ на всё). Модель качается
     НАПРЯМУЮ (без huggingface-хаба) с зеркалом на случай блокировки.
-  • РОТ — Пайпер (piper.exe, официальный open-source, MIT): синтез на
-    процессоре В РЕАЛЬНОМ ВРЕМЕНИ (фраза 5 с озвучивается за ~0,3 с),
-    ноль видеопамяти. Четыре русских голоса (Дмитрий, Ирина, Руслан,
-    Денис). Паузы выверены по замерам песочницы (scripts/piper_pause_probe.py):
-    у дефолтных настроек между словами до 237 мс тишины («отдышка»,
-    жалоба хозяина 30.10); голос Дмитрий + length_scale 0.95 + тишина
-    между предложениями 0.12 с — самая «жидкая» связка (16% тишины
-    против 26% у дефолта).
+  • РОТ — Kokoro-82M (v0.30.3 «Голос живой»): ONNX Runtime, процессор,
+    9.8x быстрее реального времени, ноль видеопамяти. Голоса от студийных
+    актёров: Света, Маша, Дима. Звук более естественный, не роботизированный
+    (WER 2.5% против 4.4% у Пайпера). RUAccent (MIT) ставит ударения.
+    Пайпер (piper.exe) остаётся запасным движком (config voice.tts_engine
+    = «piper»).
 
 v0.27.0 «Уши без галлюцинаций» (команда хозяина: «делай голос, и уши что
 б были без галлюцинаций и всё было как у станций Алиса, Салют, Сири»):
@@ -247,6 +245,26 @@ PIPER_BIN_URL_MIRROR = ("https://ghproxy.com/"
                         "https://github.com/rhasspy/piper/releases/download/"
                         "2023.11.14-2/piper_windows_amd64.zip")
 PIPER_BIN_MIN = 20 * 1024 * 1024          # 21 МБ по факту
+
+
+# ---------------------------------------------------------------- Kokoro
+# Kokoro-82M: 82 млн параметров, Apache 2.0, 9.8x быстрее реального
+# времени на процессоре (zaakirio/kokoro-ru). Голоса от студийных
+# актёров с согласия. ONNX-Runtime (не torch) — в проекте уже используется
+# для GigaAM, менеджер памяти не растёт. RUAccent (MIT) ставит ударения.
+KOKORO_VOICES: dict[str, dict] = {
+    "sveta": {"label": "Света — женский, основной (по умолчанию)"},
+    "masha": {"label": "Маша — женский, яркий"},
+    "dima":  {"label": "Дима — мужской"},
+}
+KOKORO_HF = "https://huggingface.co/zaakirio/kokoro-ru/resolve/main/"
+KOKORO_HF_MIRROR = "https://hf-mirror.com/zaakirio/kokoro-ru/resolve/main/"
+# Файлы модели: ONNX (q8 ~138 МБ), config.json (vocab), голоса .bin
+KOKORO_MODEL_Q8 = "onnx/model_quantized.onnx"          # 138 МБ, q8
+KOKORO_CONFIG = "config.json"                           # vocab для IPA→ids
+KOKORO_G2P = "ru_g2p.py"                                # RU G2P модуль
+KOKORO_MIN_MODEL = 100 * 1024 * 1024   # 100 МБ (q8 модель)
+KOKORO_SAMPLE_RATE = 24000  # Kokoro outputs 24kHz mono
 
 
 def _clean_tts_text(text: str) -> str:
@@ -538,6 +556,323 @@ class PiperMouth:
             with wave.open(str(out), "rb") as w:
                 secs = w.getnframes() / float(w.getframerate() or 1)
             log.info("пайпер: %.1f с аудио за %.1f с (голос %s)",
+                     secs, dt, v)
+            return out
+
+
+class KokoroMouth:
+    """Рот Ной: Kokoro-82M (ONNX Runtime, процессор, не роботизированный).
+
+    v0.30.3 «Голос живой»: заменяем Пайпер (более механиковый звук) на
+    Kokoro-82M — 82 млн параметров, Apache 2.0, 9.8x быстрее реального
+    времени на процессоре (zaakirio/kokoro-ru). Голоса от студийных
+    актёров: Света (женский, основной), Маша (женский, яркий), Дима
+    (мужской). Лучше звучит и лучше распознаётся (WER 2.5% против 4.4%
+    у Пайпера на русском).
+
+    Интерфейс тот же, что PiperMouth: speak_wav(text, voice) → WAV.
+    Файлы качаются ОДИН раз: ONNX-модель (~138 МБ q8) + config.json
+    (vocab) + ru_g2p.py (RU G2P) + голоса .bin (~500 КБ каждый).
+    Синтез на ONNX Runtime — torch НЕ нужен (уже есть в сборке для GigaAM).
+
+    RUAccent (MIT) ставит ударения и ё — нужен для русского G2P.
+    Имя голоса из KOKORO_VOICES; неизвестное — игнор (как в Пайпере).
+    """
+
+    def __init__(self, voice: str = "sveta", length_scale: float = 0.85,
+                 sentence_silence: float = 0.05):
+        self._voice = str(voice or "sveta").strip().lower()
+        if self._voice not in KOKORO_VOICES:
+            self._voice = "sveta"
+        self._ls = max(0.5, min(1.5, float(length_scale or 0.85)))
+        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.05)))
+        self._lock = threading.Lock()
+        self._failed: str | None = None
+        self._warmed = False
+        self._sess = None           # ONNX session (лениво)
+        self._vocab: dict = {}      # IPA char → id (лениво)
+        self._g2p = None            # RuG2P (лениво)
+
+    # ------------------------------------------------------------- статус
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    def set_voice(self, voice: str) -> None:
+        """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
+        v = str(voice or "").strip().lower()
+        if v in KOKORO_VOICES:
+            self._voice = v
+
+    @property
+    def ready(self) -> bool:
+        try:
+            return (self._model_path().is_file()
+                    and self._voice_bin(self._voice).is_file())
+        except Exception:                                 # noqa: BLE001
+            return False
+
+    @property
+    def failed(self) -> str | None:
+        return self._failed
+
+    @staticmethod
+    def voices_list() -> list[dict]:
+        """Список голосов для панели: [{id, label}]."""
+        return [{"id": k, "label": v["label"]}
+                for k, v in KOKORO_VOICES.items()]
+
+    # ------------------------------------------------------------- файлы
+    def _root(self) -> Path:
+        from noah.paths import speech_root
+        return speech_root()
+
+    def _kokoro_dir(self) -> Path:
+        return self._root() / "kokoro"
+
+    def _model_path(self) -> Path:
+        return self._kokoro_dir() / "model_quantized.onnx"
+
+    def _config_path(self) -> Path:
+        return self._kokoro_dir() / "config.json"
+
+    def _g2p_path(self) -> Path:
+        return self._kokoro_dir() / "ru_g2p.py"
+
+    def _voice_bin(self, voice: str | None = None) -> Path:
+        v = (voice or self._voice).lower()
+        return self._kokoro_dir() / "voices" / f"{v}.bin"
+
+    # ---------------------------------------------------------- установка
+    def _log_progress(self, tag: str):
+        def _p(frac, note):
+            journal.log(tag, f"{int(frac * 100)}%: {str(note)[:120]}")
+        return _p
+
+    def _ensure_voice_bin(self, dlman, voice: str) -> None:
+        """Скачать .bin голоса (стиль-вектор [510, 256] float32)."""
+        dst = self._voice_bin(voice)
+        if dst.is_file():
+            return
+        rel = f"voices/{voice}.bin"
+        try:
+            dlman.download(f"kokoro.voice.{voice}", KOKORO_HF + rel, dst,
+                           min_size=100 * 1024,
+                           progress=self._log_progress("kokoro"))
+        except Exception as _hf:                          # noqa: BLE001
+            journal.log("kokoro", f"huggingface недоступен "
+                                  f"({str(_hf)[:90]}) — пробую зеркало")
+            dlman.download(f"kokoro.voice.{voice}.mirror",
+                           KOKORO_HF_MIRROR + rel, dst,
+                           min_size=100 * 1024,
+                           progress=self._log_progress("kokoro"))
+
+    def _ensure_g2p(self, dlman) -> None:
+        """Скачать ru_g2p.py (RU G2P модуль с RUAccent)."""
+        dst = self._g2p_path()
+        if dst.is_file():
+            return
+        try:
+            dlman.download("kokoro.g2p", KOKORO_HF + KOKORO_G2P, dst,
+                           min_size=2000,
+                           progress=self._log_progress("kokoro"))
+        except Exception as _hf:                          # noqa: BLE001
+            journal.log("kokoro", f"huggingface недоступен "
+                                  f"({str(_hf)[:90]}) — пробую зеркало")
+            dlman.download("kokoro.g2p.mirror",
+                           KOKORO_HF_MIRROR + KOKORO_G2P, dst,
+                           min_size=2000,
+                           progress=self._log_progress("kokoro"))
+
+    def ensure(self, voice: str | None = None) -> None:
+        """Проверить/докачать модель и голос (блокирует, один раз).
+
+        v0.30.3: если докачка Kokoro проваливается, падаем на готовый
+        голос из тех, что уже на диске — не роняем синтез.
+        """
+        v = (voice or self._voice).lower()
+        if v not in KOKORO_VOICES:
+            v = self._voice
+        from noah import dlman
+        # модель + config
+        try:
+            if not self._model_path().is_file():
+                dlman.download("kokoro.model", KOKORO_HF + KOKORO_MODEL_Q8,
+                               self._model_path(),
+                               min_size=KOKORO_MIN_MODEL,
+                               progress=self._log_progress("kokoro"))
+            if not self._config_path().is_file():
+                dlman.download("kokoro.config", KOKORO_HF + KOKORO_CONFIG,
+                               self._config_path(),
+                               min_size=1000,
+                               progress=self._log_progress("kokoro"))
+            self._ensure_g2p(dlman)
+            # голос
+            try:
+                if not self._voice_bin(v).is_file():
+                    self._ensure_voice_bin(dlman, v)
+            except Exception as _ve:                       # noqa: BLE001
+                journal.log("kokoro", f"голос «{v}» недоступен "
+                                      f"({str(_ve)[:100]}) — ищу готовый")
+                for _k in KOKORO_VOICES:
+                    if self._voice_bin(_k).is_file():
+                        v = _k
+                        self._voice = v
+                        journal.log("kokoro", f"использую голос «{v}» из готовых")
+                        break
+                else:
+                    self._failed = f"Нет ни одного голоса Kokoro на диске: {str(_ve)[:120]}"
+                    raise EngineError(self._failed)
+        except EngineError:
+            raise
+        except Exception as _ke:                          # noqa: BLE001
+            self._failed = f"Kokoro недоступен: {str(_ke)[:150]}"
+            raise EngineError(self._failed)
+        if not self._model_path().is_file():
+            self._failed = "Kokoro-модель не скачалась — подробности в журнале"
+            raise EngineError(self._failed)
+
+    def ensure_async(self, all_voices: bool = True) -> None:
+        """Фоновая докачка при старте — первая фраза не ждёт загрузки.
+
+        v0.30.3: докачиваем ВСЕ голоса Kokoro в фоне — переключение
+        работает мгновенно, без паузы на загрузку.
+        """
+        if self.ready and not all_voices:
+            self._warmed = True
+            return
+
+        def _job():
+            try:
+                self.ensure()
+                self._warmed = True
+                journal.log("kokoro", f"голос «{self._voice}» готов "
+                                      "(Kokoro, ONNX, процессор)")
+            except Exception as e:                        # noqa: BLE001
+                self._failed = str(e)[:200]
+                journal.log("kokoro", f"не готов (не критично): {self._failed}")
+            if all_voices:
+                from noah import dlman as _dl
+                for v in KOKORO_VOICES:
+                    if v == self._voice:
+                        continue
+                    try:
+                        if not self._voice_bin(v).is_file():
+                            self._ensure_voice_bin(_dl, v)
+                        journal.log("kokoro", f"голос «{v}» готов")
+                    except Exception as _ve:               # noqa: BLE001
+                        journal.log("kokoro", f"голос «{v}» недоступен: "
+                                              f"{str(_ve)[:100]}")
+
+        threading.Thread(target=_job, daemon=True, name="kokoro-warm").start()
+
+    # ---------------------------------------------------------- G2P и vocab
+    def _load_g2p(self):
+        """Загрузить RuG2P модуль (скачанный ru_g2p.py) + vocab."""
+        if self._g2p is not None and self._vocab:
+            return
+        g2p_file = self._g2p_path()
+        if not g2p_file.is_file():
+            self._failed = "ru_g2p.py не скачан — Kokoro G2P недоступен"
+            raise EngineError(self._failed)
+        # ru_g2p.py нужен в sys.path для импорта
+        import sys as _sys
+        gdir = str(g2p_file.parent)
+        if gdir not in _sys.path:
+            _sys.path.insert(0, gdir)
+        try:
+            import importlib
+            mod = importlib.import_module("ru_g2p")
+            self._g2p = mod.RuG2P()
+        except ImportError as _ie:
+            self._failed = (f"ruaccent не установлен — нужен для Kokoro G2P: "
+                            f"pip install ruaccent ({str(_ie)[:80]})")
+            raise EngineError(self._failed)
+        # vocab из config.json
+        import json as _json
+        with open(self._config_path(), encoding="utf-8") as f:
+            cfg = _json.load(f)
+        self._vocab = {c: i for c, i in (cfg.get("vocab") or {}).items()}
+
+    def _load_session(self):
+        """Загрузить ONNX session (лениво, один раз)."""
+        if self._sess is not None:
+            return
+        mp = self._model_path()
+        if not mp.is_file():
+            self._failed = "Kokoro ONNX-модель не скачана"
+            raise EngineError(self._failed)
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            self._failed = "нет onnxruntime — он уже внутри сборки Ной"
+            raise EngineError(self._failed)
+        so = ort.SessionOptions()
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self._sess = ort.InferenceSession(str(mp), sess_options=so,
+                                          providers=["CPUExecutionProvider"])
+
+    # ------------------------------------------------------------ синтез
+    def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
+        """Синтезировать WAV (24000 Гц моно). Блокирующий, из потока Speaker.
+
+        Текст → IPA (RUAccent) → phoneme ids → ONNX Runtime → аудио → WAV.
+        """
+        text = _clean_tts_text(text)
+        if not text:
+            raise EngineError("Пустой текст — озвучивать нечего.")
+        v = str(voice_name or "").strip().lower()
+        if v not in KOKORO_VOICES:
+            v = self._voice
+        with self._lock:
+            try:
+                self.ensure(v)
+            except EngineError:
+                dv = "sveta"
+                if (dv != v and self._voice_bin(dv).is_file()):
+                    v = dv
+                    self._voice = dv
+                    journal.log("kokoro", "перехожу на голос «sveta»")
+                else:
+                    raise
+            try:
+                self._load_g2p()
+                self._load_session()
+            except EngineError:
+                raise
+            # G2P: текст → IPA
+            ipa, oov = self._g2p(text)
+            if oov:
+                journal.log("kokoro", f"неизвестные символы в тексте: {oov[:50]}")
+            # IPA → ids через vocab
+            ids = [0] + [self._vocab[c] for c in ipa if c in self._vocab] + [0]
+            if not ids or len(ids) < 3:
+                raise EngineError("G2P вернул пустой телефонный список")
+            # загружаем стиль-вектор голоса
+            import numpy as np
+            vb = self._voice_bin(v)
+            style = np.fromfile(str(vb), dtype=np.float32).reshape(510, 256)
+            # стиль берём из строки len(ipa)-1 (как в примере zaakirio)
+            style_row = style[min(len(ipa) - 1, 509)][None]  # [1, 256]
+            speed = float(max(0.5, min(2.0, 1.0 / self._ls)))
+            # ONNX inference
+            t0 = time.time()
+            raw = self._sess.run(None, {
+                "input_ids": np.array([ids], dtype=np.int64),
+                "style": style_row,
+                "speed": np.ones(1, dtype=np.float32) * speed,
+            })[0]
+            audio = raw.reshape(-1).astype(np.float32)
+            out = (self._root() / f"noah_kokoro_{uuid.uuid4().hex[:10]}.wav")
+            import wave as _wave
+            with _wave.open(str(out), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(KOKORO_SAMPLE_RATE)
+                w.writeframes((audio * 32767).astype(np.int16).tobytes())
+            dt = time.time() - t0
+            secs = len(audio) / float(KOKORO_SAMPLE_RATE)
+            log.info("kokoro: %.1f с аудио за %.1f с (голос %s)",
                      secs, dt, v)
             return out
 
@@ -923,7 +1258,7 @@ class Engine:
 
     def __init__(self) -> None:
         self.ears: LocalEars | None = None
-        self.mouth: PiperMouth | None = None
+        self.mouth: PiperMouth | KokoroMouth | None = None
         self.mouth_busy = threading.Event()   # рот говорит → будилка молчит
         self._built = False
         self._lock = threading.Lock()
@@ -944,11 +1279,21 @@ class Engine:
                     ram_gb=float(prof.get("ram_gb") or 0.0),
                     use_gigaam=bool(v.get("stt_gigaam", True)))
             if self.mouth is None:
-                self.mouth = PiperMouth(
-                    voice=str(v.get("tts_voice", "dmitri")),
-                    length_scale=float(v.get("piper_length_scale", 0.85)),
-                    sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
-            # докачка голоса в фоне — первая фраза не ждёт 63 МБ
+                # v0.30.3 «Голос живой»: Kokoro-82M вместо Пайпера —
+                # более естественный звук, не роботизированный. Если
+                # tts_engine явно «piper» — остаёмся на Пайпере (запас).
+                _eng = str(v.get("tts_engine", "auto") or "auto").strip().lower()
+                if _eng in ("piper", "piper-only"):
+                    self.mouth = PiperMouth(
+                        voice=str(v.get("tts_voice", "dmitri")),
+                        length_scale=float(v.get("piper_length_scale", 0.85)),
+                        sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
+                else:
+                    self.mouth = KokoroMouth(
+                        voice=str(v.get("tts_voice", "sveta")),
+                        length_scale=float(v.get("piper_length_scale", 0.85)),
+                        sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
+            # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
     def status_line(self) -> str:
@@ -961,12 +1306,19 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            vname = {"dmitri": "Дмитрий", "irina": "Ирина",
-                     "ruslan": "Руслан", "denis": "Денис"}.get(
-                self.mouth.voice, self.mouth.voice)
-            parts.append("рот: " + ("Пайпер «%s» готов" % vname if self.mouth.ready
+            is_kokoro = isinstance(self.mouth, KokoroMouth)
+            kokoro_names = {"sveta": "Света", "masha": "Маша", "dima": "Дима"}
+            piper_names = {"dmitri": "Дмитрий", "irina": "Ирина",
+                           "ruslan": "Руслан", "denis": "Денис"}
+            if is_kokoro:
+                vname = kokoro_names.get(self.mouth.voice, self.mouth.voice)
+                eng_name = "Kokoro"
+            else:
+                vname = piper_names.get(self.mouth.voice, self.mouth.voice)
+                eng_name = "Пайпер"
+            parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
-                                          else f"Пайпер «{vname}» (докачается при старте)")))
+                                          else f"{eng_name} «{vname}» (докачается при старте)")))
         return " · ".join(parts) if parts else "движок не собран"
 
 
