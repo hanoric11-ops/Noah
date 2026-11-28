@@ -63,6 +63,34 @@ v0.30.8 «Говорит одним языком и живо» (просьба �
   • БЕЗ ВЕЧНОЙ ПЕРЕКАЧКИ: битая (меньше 100 МБ) модель Kokoro перекачивается
     ОДИН раз за процесс, при повторе — честная ошибка, а не бесконечный цикл.
 
+v0.31.0 «Голос без артефактов — живой и лёгкий» (просьба хозяина: «голос
+нормальный без артефактов, живой без роботизированного формата, и главное
+что б не нагружал систему»; отдельно — «есть ли возможность добавить ещё
+голоса помимо тех 3?»):
+
+  • БОЛЬШЕ ГОЛОСОВ БЕЗ СКАЧИВАНИЯ: бленды alina/nadya/vera — новые
+    тембры из паков Светы и Маши (они на одном чекпойнте, поэтому паки
+    корректно смешиваются взвешенной суммой). Пак бленда собирается
+    ЛОКАЛЬНО из готовых .bin за миллисекунды, модель общая базовая —
+    ни байта лишней загрузки. Голосов теперь 6: Света, Маша, Дима,
+    Алина, Надя, Вера. Дима на своём чекпойнте — с ним не смешиваем.
+  • РЕЧЬ ФРАЗАМИ: текст синтезируется по предложениям — у Kokoro
+    просодия лучше всего на фразах 100–200 токенов, длинная цельная
+    простыня звучит ровнее и «дальше». Между фразами — паузы с живым
+    джиттером (0.8–1.3 × voice_sentence_silence) и редкие тихие вдохи
+    (главный признак живого человека: у английских паков Kokoro вдохи
+    вшиты обучением, у русских почти потеряны).
+  • ЖИВАЯ ОТДЕЛКА ЗВУКА (noah/voice_dsp.py, чистый numpy, БЕЗ scipy и
+    новых зависимостей): приглушается артефакт ж/ш/х (~3 кГц, −1.7 дБ),
+    возвращаются верхние частоты (+2.5 дБ выше ~6.3 кГц — тембр «ближе»,
+    в карте модели kokoro-ru тембр темнее живой речи), лёгкая компрессия
+    только вниз, 12 % короткой «комнаты» против сухости DSP, громкость
+    к −16 дБ RMS с мягким лимитером. Вся отделка векторная: типичная
+    фраза обрабатывается за десятки миллисекунд на процессоре —
+    нагрузку на систему не поднимает, VRAM не трогает.
+  • ОТКАЗОУСТОЙЧИВОСТЬ: любой сбой склейки/отделки откатывается на
+    прежний цельный синтез без отделки — Ной не молчит.
+
 Приватность: всё считается локально, ни байта звука и текста наружу.
 Порядок pip-элиминации не нарушен: движок НИКОГДА не вызывает pip —
 библиотеки (faster-whisper и колёса к нему) распаковывает скрипт
@@ -332,8 +360,6 @@ def _num_word(n: int) -> str:
     «1 000 000» → «один миллион»
     «2 500 000» → «два миллиона пятьсот тысяч»
     «3 000 000 000» → «три миллиарда»
-    «1 234 567 890» → «один миллиард двести тридцать четыре миллиона
-    пятьсот шестьдесят семь тысяч восемьсот девяносто»
     """
     if n < 0:
         return str(n)
@@ -381,6 +407,22 @@ KOKORO_VOICES: dict[str, dict[str, str]] = {
     "dima": {"label": "Дима"},
 }
 
+# v0.31.0: БЛЕНДЫ — новые голоса БЕЗ обучения и БЕЗ скачивания.
+# Света и Маша обучены на одном чекпойнте (kokoro-ru-v2-base), поэтому их
+# паки-стили корректно смешиваются взвешенной суммой: получается новый
+# тембр, который говорит по-русски так же чисто. Пак бленда собирается
+# ЛОКАЛЬНО из готовых .bin (миллисекунды), модель — общая базовая.
+# Дима на своём чекпойнте — с ним не смешиваем (он сам полноценный голос).
+# Формула: имя бленда → (первый голос, его вес, второй голос).
+KOKORO_BLENDS: dict[str, tuple[str, float, str]] = {
+    "alina": ("sveta", 0.65, "masha"),   # тембр Светы, чуть ярче и звонче
+    "nadya": ("sveta", 0.50, "masha"),   # золотая середина двух тембров
+    "vera":  ("sveta", 0.35, "masha"),   # ближе к Маше, живая яркость
+}
+KOKORO_VOICES["alina"] = {"label": "Алина (Света+Маша)"}
+KOKORO_VOICES["nadya"] = {"label": "Надя (Света+Маша 50/50)"}
+KOKORO_VOICES["vera"] = {"label": "Вера (Маша+Света)"}
+
 # Аудио-параметры Kokoro
 KOKORO_SAMPLE_RATE = 24000       # Гц (из docs Kokoro: wavfile.write(…, 24000, …))
 
@@ -410,13 +452,24 @@ class KokoroMouth:
       • ЧИСТКА ТЕКСТА — числа, даты, аббревиатуры раскрываются в
         полные слова, markdown убирается, URL не читается.
 
+    v0.31.0 «Без артефактов, живой и лёгкий»:
+      • РЕЧЬ ФРАЗАМИ — текст синтезируется по предложениям (просодия
+        Kokoro лучше всего на фразах 100–200 токенов), между фразами —
+        паузы с джиттером и редкие тихие вдохи (noah/voice_dsp.py).
+      • ЖИВАЯ ОТДЕЛКА — дегарш (артефакт ж/ш/х), эксайтер (верх
+        возвращается — тембр «ближе»), лёгкая компрессия, «комната»,
+        громкость −16 дБ. Чистый numpy, десятки мс на фразу,
+        выключается voice.dsp = false.
+      • БЛЕНДЫ — alina/nadya/vera: новые тембры из паков Светы и Маши,
+        пак собирается локально, скачивать нечего.
+
     Файлы качаются ОДИН раз: ONNX-модель + config.json (vocab) +
     голоса .bin (~500 КБ каждый). Синтез на ONNX Runtime — torch НЕ нужен.
     """
 
     def __init__(self, voice: str = "sveta", length_scale: float = 0.95,
                  sentence_silence: float = 0.12, speed: float = 1.0,
-                 language: str = "ru"):
+                 language: str = "ru", dsp: bool = True):
         self._voice = str(voice or "sveta").strip().lower()
         if self._voice not in KOKORO_VOICES:
             self._voice = "sveta"
@@ -427,6 +480,9 @@ class KokoroMouth:
         # Рот озвучивает русскими фонемами (Kokoro-ru), латиница текста
         # читается русскими буквами — смешения языков не бывает.
         self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+        # v0.31.0: живая отделка звука после синтеза (voice_dsp.py).
+        # По умолчанию включена; voice.dsp = false возвращает сырой синтез.
+        self._dsp = bool(dsp)
         # v0.30.8: перекачка битой модели — один раз за процесс (см. ensure)
         self._model_redownloaded = False
         self._lock = threading.Lock()
@@ -466,8 +522,17 @@ class KokoroMouth:
     @property
     def ready(self) -> bool:
         try:
-            return (self._model_path().is_file()
-                    and self._voice_bin(self._voice).is_file())
+            if not self._model_path().is_file():
+                return False
+            if self._voice_bin(self._voice).is_file():
+                return True
+            # v0.31.0: бленд готов, если на диске оба исходных пака —
+            # сам пак бленда собирается за миллисекунды в ensure()
+            spec = KOKORO_BLENDS.get(self._voice)
+            if spec:
+                return (self._voice_bin(spec[0]).is_file()
+                        and self._voice_bin(spec[2]).is_file())
+            return False
         except Exception:                                 # noqa: BLE001
             return False
 
@@ -486,7 +551,8 @@ class KokoroMouth:
 
     def _model_path(self, voice: str | None = None) -> Path:
         v = (voice or self._voice).lower()
-        # Dima имеет отдельную модель (male voice)
+        # Dima имеет отдельную модель (male voice); бленды — на базовой
+        # (общей со Светой и Машей) — v0.31.0
         fname = "model_dima_quantized.onnx" if v == "dima" else "model_quantized.onnx"
         return self._kokoro_dir() / fname
 
@@ -525,6 +591,47 @@ class KokoroMouth:
                            min_size=100 * 1024,
                            progress=self._log_progress("kokoro"))
 
+    def _ensure_voice_or_blend(self, dlman, v: str) -> None:
+        """Пак голоса на диске: скачать или собрать бленд локально.
+
+        v0.31.0: бленды (alina/nadya/vera) НЕ скачиваются — их пак это
+        взвешенная сумма паков Светы и Маши (один чекпойнт). Нужны только
+        исходные .bin; сумма считается на месте за миллисекунды. Если
+        готовый пак бленда уже на диске — ничего не делаем.
+        """
+        spec = KOKORO_BLENDS.get(v)
+        if spec is None:
+            if not self._voice_bin(v).is_file():
+                self._ensure_voice_bin(dlman, v)
+            return
+        v1, w, v2 = spec
+        for src in (v1, v2):
+            self._ensure_voice_bin(dlman, src)
+        dst = self._voice_bin(v)
+        if dst.is_file():
+            return
+        try:
+            a = np.fromfile(str(self._voice_bin(v1)), dtype=np.float32)
+            b = np.fromfile(str(self._voice_bin(v2)), dtype=np.float32)
+            if a.size == 0 or b.size == 0:
+                raise EngineError(f"пустой пак голоса: {v1}/{v2}")
+            if a.size != b.size:
+                raise EngineError(f"паки разного размера: "
+                                  f"{v1}={a.size}, {v2}={b.size}")
+            mix = (w * a + (1.0 - w) * b).astype(np.float32)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            mix.tofile(str(dst))
+            journal.log("kokoro", f"голос «{v}» собран локально: "
+                                  f"{v1} {int(round(w * 100))}% + {v2} "
+                                  f"{int(round((1.0 - w) * 100))}%")
+        except EngineError:
+            dst.unlink(missing_ok=True)
+            raise
+        except Exception as _me:                          # noqa: BLE001
+            # битый/чужой пак — удалить и собрать заново в следующий раз
+            dst.unlink(missing_ok=True)
+            raise EngineError(f"бленд «{v}» не собрался: {_me}") from _me
+
     def _ensure_g2p(self, dlman) -> None:
         """v0.30.7: G2P встроен в noah/g2p_ru.py — качать ru_g2p.py не нужно.
 
@@ -541,6 +648,8 @@ class KokoroMouth:
         голос из тех, что уже на диске — не роняем синтез.
         v0.30.8: битая модель (<100 МБ) перекачивается ОДИН раз за процесс;
         при повторе — честная ошибка вместо вечного цикла удаления/скачки.
+        v0.31.0: голосом может быть и бленд — он собирается локально
+        (см. _ensure_voice_or_blend), скачивать для него нечего.
         """
         v = (voice or self._voice).lower()
         if v not in KOKORO_VOICES:
@@ -584,10 +693,9 @@ class KokoroMouth:
                                min_size=1000,
                                progress=self._log_progress("kokoro"))
             self._ensure_g2p(dlman)
-            # голос
+            # голос (v0.31.0: обычный — скачать, бленд — собрать локально)
             try:
-                if not self._voice_bin(v).is_file():
-                    self._ensure_voice_bin(dlman, v)
+                self._ensure_voice_or_blend(dlman, v)
             except Exception as _ve:                       # noqa: BLE001
                 journal.log("kokoro", f"голос «{v}» недоступен "
                                       f"({str(_ve)[:100]}) — ищу готовый")
@@ -614,6 +722,8 @@ class KokoroMouth:
 
         v0.30.3: докачиваем ВСЕ голоса Kokoro в фоне — переключение
         работает мгновенно, без паузы на загрузку.
+        v0.31.0: заодно собираются и паки блендов (alina/nadya/vera) —
+        они строятся из исходных .bin локально.
         """
         if self.ready and not all_voices:
             self._warmed = True
@@ -629,16 +739,16 @@ class KokoroMouth:
                 self._failed = str(e)[:200]
                 journal.log("kokoro", f"не готов (не критично): {self._failed}")
             if all_voices:
-                from noah import dlman as _dl
-                for v in KOKORO_VOICES:
-                    if v == self._voice:
+                for _v in KOKORO_VOICES:
+                    if _v == self._voice:
                         continue
                     try:
-                        if not self._voice_bin(v).is_file():
-                            self._ensure_voice_bin(_dl, v)
-                        journal.log("kokoro", f"голос «{v}» готов")
+                        # v0.31.0: ensure() умеет и скачивать пак, и
+                        # собирать бленд — единый путь без дублирования
+                        self.ensure(_v)
+                        journal.log("kokoro", f"голос «{_v}» готов")
                     except Exception as _ve:               # noqa: BLE001
-                        journal.log("kokoro", f"голос «{v}» недоступен: "
+                        journal.log("kokoro", f"голос «{_v}» недоступен: "
                                               f"{str(_ve)[:100]}")
 
         threading.Thread(target=_job, daemon=True, name="kokoro-warm").start()
@@ -745,12 +855,92 @@ class KokoroMouth:
         return t
 
     # ------------------------------------------------------------ синтез
+    def _synth_chunk(self, text: str, v: str) -> np.ndarray:
+        """Одна фраза → float32 аудио (24 кГц), без сохранения WAV.
+
+        v0.30.8: просодия по длине фразы (row = len(ids) - 1, как в
+        kokoro-onnx), смесь с соседней строкой ±10 % и джиттер темпа ±2 % —
+        у каждой фразы свой живой оттенок интонации.
+        """
+        self._load_g2p()
+        self._load_session(v)
+        ipa, oov = self._g2p(text)
+        if oov:
+            journal.log("kokoro", f"неизвестные символы в тексте: {oov[:50]}")
+        # IPA → ids через vocab
+        ids = [0] + [self._vocab[c] for c in ipa if c in self._vocab] + [0]
+        if not ids or len(ids) < 3:
+            raise EngineError("G2P вернул пустой телефонный список")
+        # загружаем стиль-вектор голоса
+        style = np.fromfile(str(self._voice_bin(v)),
+                            dtype=np.float32).reshape(510, 256)
+        # v0.30.8 ИСПРАВЛЕНИЕ ПРОСОДИИ: строка стиля должна
+        # соответствовать ДЛИНЕ фонемной последовательности
+        # (row = len(ids) - 1 — так делает официальный kokoro-onnx).
+        # Раньше брали «интонационные» строки (0.3/0.7 высоты матрицы):
+        # короткая фраза получала стиль длинной, просодия ломалась,
+        # голос звучал неестественно и ровно.
+        n_rows = style.shape[0]
+        row_idx = max(0, min(n_rows - 1, len(ids) - 1))
+        style_row = style[row_idx][None]
+        # лёгкое человеческое разнообразие: ±10 % смеси с соседней
+        # строкой — у каждой фразы свой оттенок интонации
+        try:
+            import random as _rnd
+            _neigh = row_idx + (1 if _rnd.random() < 0.5 else -1)
+            _neigh = max(0, min(n_rows - 1, _neigh))
+            style_row = (0.9 * style[row_idx]
+                         + 0.1 * style[_neigh])[None]
+        except Exception:                                 # noqa: BLE001
+            pass
+        speed = float(max(0.5, min(2.0, self._speed / self._ls)))
+        # живой темп: лёгкий джиттер ±2 % — человек не говорит метрономом
+        try:
+            import random as _rnd
+            speed = float(speed * _rnd.uniform(0.98, 1.02))
+        except Exception:                                 # noqa: BLE001
+            pass
+        # ONNX inference
+        raw = self._sess.run(None, {
+            "input_ids": np.array([ids], dtype=np.int64),
+            "style": style_row,
+            "speed": np.ones(1, dtype=np.float32) * speed,
+        })[0]
+        return raw.reshape(-1).astype(np.float32)
+
+    def _join(self, parts: list) -> np.ndarray:
+        """Склейка фраз: живые паузы с джиттером + вдохи (v0.31.0).
+
+        Отделка (voice_dsp) может не собраться — тогда честная склейка
+        с ровной тишиной voice_sentence_silence, как в v0.30.8.
+        """
+        if self._ss <= 0:
+            return np.concatenate([np.asarray(p, dtype=np.float32).reshape(-1)
+                                   for p in parts])
+        try:
+            from noah.voice_dsp import join_chunks
+            return join_chunks(parts, KOKORO_SAMPLE_RATE, self._ss,
+                               breaths=self._dsp)
+        except Exception:                                 # noqa: BLE001
+            gap = np.zeros(int(KOKORO_SAMPLE_RATE * self._ss),
+                           dtype=np.float32)
+            out: list[np.ndarray] = []
+            for i, p in enumerate(parts):
+                out.append(np.asarray(p, dtype=np.float32).reshape(-1))
+                if i < len(parts) - 1:
+                    out.append(gap)
+            return np.concatenate(out)
+
     def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
         """Синтезировать WAV (24000 Гц моно). Блокирующий, из потока Speaker.
 
-        Текст → предобработка → IPA (встроенный G2P) → phoneme ids → ONNX
-        Runtime → аудио → WAV. v0.30.8: просодия по длине фразы,
-        микро-вариация темпа и стиля, настоящая тишина между фразами.
+        Текст → предобработка → ФРАЗЫ (v0.31.0: по предложениям, у Kokoro
+        просодия лучше всего на фразах 100–200 токенов) → IPA (встроенный
+        G2P) → phoneme ids → ONNX Runtime → аудио фраз → склейка с живыми
+        паузами и вдохами → живая отделка → WAV.
+
+        Отказоустойчивость: сбой склейки/отделки откатывается на прежний
+        цельный синтез без отделки — Ной не молчит.
         """
         text = self._prepare_text(text)
         if not text:
@@ -769,76 +959,52 @@ class KokoroMouth:
                     journal.log("kokoro", "перехожу на голос «sveta»")
                 else:
                     raise
+            t0 = time.time()
+            chunks = split_sentences(text, limit=240) or [text]
             try:
-                self._load_g2p()
-
-                self._load_session(v)
-
+                if len(chunks) > 1:
+                    try:
+                        parts = [self._synth_chunk(c, v) for c in chunks]
+                        audio = self._join(parts)
+                    except EngineError:
+                        raise
+                    except Exception as _je:              # noqa: BLE001
+                        journal.log("kokoro",
+                                    f"склейка фраз не удалась "
+                                    f"({str(_je)[:90]}) — говорю целиком")
+                        audio = self._synth_chunk(text, v)
+                else:
+                    audio = self._synth_chunk(chunks[0], v)
+                    # v0.30.8: РЕАЛЬНАЯ тишина между предложениями —
+                    # настройка voice_sentence_silence
+                    if self._ss > 0:
+                        _pad = np.zeros(int(KOKORO_SAMPLE_RATE * self._ss),
+                                        dtype=np.float32)
+                        audio = np.concatenate([audio, _pad])
             except EngineError:
                 raise
-            # G2P: текст → IPA
-            ipa, oov = self._g2p(text)
-            if oov:
-                journal.log("kokoro", f"неизвестные символы в тексте: {oov[:50]}")
-            # IPA → ids через vocab
-            ids = [0] + [self._vocab[c] for c in ipa if c in self._vocab] + [0]
-            if not ids or len(ids) < 3:
-                raise EngineError("G2P вернул пустой телефонный список")
-            # загружаем стиль-вектор голоса
-            import numpy as np
-            vb = self._voice_bin(v)
-            style = np.fromfile(str(vb), dtype=np.float32).reshape(510, 256)
-            # v0.30.8 ИСПРАВЛЕНИЕ ПРОСОДИИ: строка стиля должна
-            # соответствовать ДЛИНЕ фонемной последовательности
-            # (row = len(ids) - 1 — так делает официальный kokoro-onnx).
-            # Раньше брали «интонационные» строки (0.3/0.7 высоты матрицы):
-            # короткая фраза получала стиль длинной, просодия ломалась,
-            # голос звучал неестественно и ровно.
-            n_rows = style.shape[0]
-            row_idx = max(0, min(n_rows - 1, len(ids) - 1))
-            style_row = style[row_idx][None]
-            # лёгкое человеческое разнообразие: ±10 % смеси с соседней
-            # строкой — у каждой фразы свой оттенок интонации
-            try:
-                import random as _rnd
-                _neigh = row_idx + (1 if _rnd.random() < 0.5 else -1)
-                _neigh = max(0, min(n_rows - 1, _neigh))
-                style_row = (0.9 * style[row_idx]
-                             + 0.1 * style[_neigh])[None]
-            except Exception:                             # noqa: BLE001
-                pass
-            speed = float(max(0.5, min(2.0, self._speed / self._ls)))
-            # живой темп: лёгкий джиттер ±2 % — человек не говорит метрономом
-            try:
-                import random as _rnd
-                speed = float(speed * _rnd.uniform(0.98, 1.02))
-            except Exception:                             # noqa: BLE001
-                pass
-            # ONNX inference
-            t0 = time.time()
-            raw = self._sess.run(None, {
-                "input_ids": np.array([ids], dtype=np.int64),
-                "style": style_row,
-                "speed": np.ones(1, dtype=np.float32) * speed,
-            })[0]
-            audio = raw.reshape(-1).astype(np.float32)
-            # v0.30.8: РЕАЛЬНАЯ тишина между предложениями — настройка
-            # voice_sentence_silence раньше хранилась, но не применялась
-            if self._ss > 0:
-                _pad = np.zeros(int(KOKORO_SAMPLE_RATE * self._ss),
-                                dtype=np.float32)
-                audio = np.concatenate([audio, _pad])
+            # v0.31.0: живая отделка звука (voice_dsp.py) — артефакт ↓,
+            # верх ↑, компрессия, комната, громкость. Чистый numpy:
+            # десятки мс на фразу, нагрузки не заметно.
+            if self._dsp and len(audio) > int(KOKORO_SAMPLE_RATE * 0.4):
+                try:
+                    from noah.voice_dsp import polish
+                    audio = polish(audio, KOKORO_SAMPLE_RATE)
+                except Exception as _pe:                  # noqa: BLE001
+                    journal.log("kokoro", f"живая отделка пропущена "
+                                          f"({str(_pe)[:90]})")
             out = (self._root() / f"noah_kokoro_{uuid.uuid4().hex[:10]}.wav")
             import wave as _wave
             with _wave.open(str(out), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(KOKORO_SAMPLE_RATE)
-                w.writeframes((audio * 32767).astype(np.int16).tobytes())
+                w.writeframes((np.clip(audio, -1.0, 1.0)
+                               * 32767).astype(np.int16).tobytes())
             dt = time.time() - t0
             secs = len(audio) / float(KOKORO_SAMPLE_RATE)
-            log.info("kokoro: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",
-                     secs, dt, v, speed)
+            log.info("kokoro: %.1f с аудио за %.1f с (голос %s, фраз: %d)",
+                     secs, dt, v, len(chunks))
             return out
 
 
@@ -877,20 +1043,11 @@ class LocalEars:
     и transcribe_wav_meta() → {text, no_speech_prob, avg_logprob, seconds,
     engine}. Раньше будилка звала transcribe_pcm_meta, которого в
     репозитории не было — уши молчали целиком (AttributeError гасился
-    как «распознавание недоступно»).
-
-    Порядок выбора:
+    как «распознавание недоступно»). Порядок выбора:
       • GigaAM-v3 CTC int8 (ONNX Runtime, процессор, 0,07–0,16 с) — если
-        файлы модели на диске, voice.stt_gigaam не выключен и язык ушей —
-        русский (v0.30.8: GigaAM понимает ТОЛЬКО русский);
-      • faster-whisper-small int8 (процессор, 1–3 с) — запасной и для
-        «страховки имени» (подсказка «Ной.»).
-    Всё на процессоре: видеопамять остаётся мозгу. Модель whisper лежит
-    в speech/stt/<модель>/ и качается напрямую (с зеркалом).
-
-    v0.30.8 «Единый язык»: язык ушей задаётся в Настройках
-    (voice.language, ru | en) — whisper слушает выбранный язык, без
-    автопереключений.
+        файлы модели на диске и язык ушей — русский;
+      • faster-whisper-small int8 (процессор, 1–3 с) — запасной.
+    Всё на процессоре: видеопамять остаётся мозгу.
     """
 
     def __init__(self, model: str = "auto", device: str = "cpu",
@@ -1264,12 +1421,15 @@ class Engine:
                 # v0.30.6: Пайпер удалён полностью — только Kokoro-82M.
                 # Голоса: sveta (женский, основной), masha (женский, яркий),
                 # dima (мужской). Более естественный звук, не роботизированный.
+                # v0.31.0: ещё бленды alina/nadya/vera (Света+Маша) и живая
+                # отделка звука (voice_dsp), управляется voice.dsp.
                 self.mouth = KokoroMouth(
                     voice=str(v.get("tts_voice", "sveta")),
                     length_scale=float(v.get("voice_length_scale", 0.95)),
                     sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
                     speed=float(v.get("voice_speed", 1.0)),
-                    language=_lang)
+                    language=_lang,
+                    dsp=bool(v.get("voice_dsp", True)))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
@@ -1283,8 +1443,10 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            kokoro_names = {"sveta": "Света", "masha": "Маша", "dima": "Дима"}
-            vname = kokoro_names.get(self.mouth.voice, self.mouth.voice)
+            # v0.31.0: человекочитаемое имя — из единого реестра голосов
+            # (включая бленды Алина/Надя/Вера)
+            vname = (KOKORO_VOICES.get(self.mouth.voice, {})
+                     .get("label") or self.mouth.voice)
             eng_name = "Kokoro"
             parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
