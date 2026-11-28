@@ -423,7 +423,6 @@ class KokoroMouth:
     def failed(self) -> str | None:
         return self._failed
 
-    @staticmethod
     # ------------------------------------------------------------- файлы
     def _root(self) -> Path:
         from noah.paths import speech_root
@@ -622,7 +621,18 @@ class KokoroMouth:
         слова — Kokoro читает «2026» как «двадцать двадцать шесть»
         вместо «две тысячи двадцать шесть», «5 ГБ» как «пять гигабайт».
         """
-        t = _clean_tts_text(text)
+        # Чистка текста для речи (эмодзи, markdown, URL) — из noah/voice.py
+        try:
+            from noah.voice import clean_for_speech as _clean_tts_text
+        except Exception:
+            _clean_tts_text = None
+        if _clean_tts_text:
+            t = _clean_tts_text(text)
+        else:
+            import re as _re
+            t = str(text or "")
+            t = _re.sub(r"[*_`#>~\[\]]+", " ", t)
+            t = _re.sub(r"\s{2,}", " ", t).strip()
         if not t:
             return t
 
