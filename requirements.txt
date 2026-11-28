@@ -24,6 +24,11 @@ numpy>=1.24
 onnxruntime>=1.16
 ruaccent>=1.0
 
+# v0.30.8 «Blue TTS v3» — альтернативный движок озвучки (99M, 44.1 кГц, MOS 4.43/5)
+# blue-onnx требует Python >=3.12; устанавливается необязательно на этапе setup
+# (Noah_FixPython.bat). Если не установлен — панель падает на Kokoro.
+# G2P обходится через text_is_phonemes=True + noah/g2p_ru.py (polyg2p не нужен).
+blue-onnx>=0.2.4
 # v0.20.0 «Дыхание» — голос Ной ПОЛНОСТЬЮ СВОЙ, лёгкий и без VRAM:
 #   рот  = Kokoro-82M (ONNX Runtime, Apache 2.0) — качает сам
 #          Ной один раз (~21 МБ бинарник + ~63 МБ голос); pip НЕ нужен.

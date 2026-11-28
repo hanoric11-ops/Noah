@@ -414,6 +414,48 @@ def _num_word(n: int) -> str:
     return " ".join(parts)
 
 
+# ── Blue TTS v3 (BlueV3-onnx): пути загрузки и параметры ───────────
+# Репозиторий: https://huggingface.co/notmax123/BlueV3-onnx
+# Bundle revision (sha256-pinned, see pins.json из addon-bluetts)
+BLUE_REPO = "notmax123/BlueV3-onnx"
+BLUE_REVISION = "39c4843019442bbf67e3980242549504b8583f2c"
+BLUE_HF = f"https://huggingface.co/{BLUE_REPO}/resolve/{BLUE_REVISION}/"
+BLUE_HF_MIRROR = f"https://hf-mirror.com/{BLUE_REPO}/resolve/{BLUE_REVISION}/"
+
+# Файлы core-группы bundle (onnx + конфигурация). frontend/polyg2p_data
+# НЕ качаем — G2P обходится через text_is_phonemes=True + noah/g2p_ru.py.
+# (path, min_size_bytes) — dlman проверяет размер и усыновляет существующие.
+BLUE_CORE_FILES: list[tuple[str, int]] = [
+    ("onnx/duration_predictor_style.onnx", 1_000_000),
+    ("onnx/text_encoder.onnx", 20_000_000),
+    ("onnx/vector_estimator.onnx", 200_000_000),
+    ("onnx/vocoder.onnx", 80_000_000),
+    ("onnx/tts.json", 1000),
+    ("onnx/vocab.json", 1000),
+    ("onnx/stats.npz", 1000),
+    ("onnx/uncond.npz", 10_000),
+]
+
+# Голоса Blue TTS v3: id → {label: человекочитаемое имя}
+BLUE_VOICES: dict[str, dict[str, str]] = {
+    "maya":    {"label": "Майя"},
+    "noa":     {"label": "Ноа"},
+    "lily":    {"label": "Лили"},
+    "tamar":   {"label": "Тамар"},
+    "shira":   {"label": "Шира"},
+    "yael":    {"label": "Яэль"},
+    "emma":    {"label": "Эмма"},
+    "sara":    {"label": "Сара"},
+    "adam":    {"label": "Адам"},
+    "daniel":  {"label": "Дэниел"},
+    "david":   {"label": "Дэвид"},
+    "jonathan":{"label": "Джонатан"},
+    "ethan":   {"label": "Итан"},
+    "michael": {"label": "Михаэль"},
+    "ariel":   {"label": "Ариэль"},
+}
+
+
 # ── Kokoro-82M-v1.0-ONNX: пути загрузки и параметры ──────────────────
 # Репозиторий: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
 # KOKORO_HF — base URL для прямых скачиваний (resolve/main/…)
@@ -1183,6 +1225,368 @@ class KokoroMouth:
             return out
 
 
+class BlueMouth:
+    """Рот Ной: Blue TTS v3 (BlueV3-onnx, ONNX Runtime, процессор).
+
+    v0.30.8 «Blue TTS»: второй движок озвучки с более естественным
+    звуком, чем Kokoro. 99M параметров, 44.1 кГц, MOS 4.43/5.
+
+    G2P: обходится без polyg2p (которого нет на PyPI для Windows) —
+    текст преобразуется в IPA через встроенный noah/g2p_ru.py, а
+    IPA подаётся в Blue TTS с text_is_phonemes=True. Совместимость
+    vocab проверена: все символы IPA из g2p_ru.py есть в vocab.json
+    Blue V3.
+
+    Файлы качаются ОДИН раз: 4 ONNX-графы (~388 МБ) + tts.json +
+    vocab.json + 15 voice JSON (~4.3 МБ). polyg2p_data НЕ качается.
+    Синтез на ONNX Runtime — torch НЕ нужен.
+    """
+
+    # Максимальная длина чанка для Speaker (как у Kokoro)
+    chunk_limit = 240
+
+    # Blue TTS operating point (из docs: 8 Euler steps, CFG 4.0)
+    _DEFAULT_STEPS = 8
+    _DEFAULT_CFG = 4.0
+    _DEFAULT_SILENCE = 0.1  # с паузы между чанками
+
+    def __init__(self, voice: str = "maya", length_scale: float = 0.95,
+                 sentence_silence: float = 0.12, speed: float = 1.0):
+        self._voice = str(voice or "maya").strip().lower()
+        if self._voice not in BLUE_VOICES:
+            self._voice = "maya"
+        self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
+        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
+        self._speed = max(0.6, min(1.6, float(speed or 1.0)))
+        self._lock = threading.Lock()
+        self._failed: str | None = None
+        self._warmed = False
+        self._tts = None            # TextToSpeech (лениво)
+        self._style = None          # Style голоса (лениво)
+        self._g2p = None            # RuG2P (лениво)
+
+    # ------------------------------------------------------------- статус
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    def set_voice(self, voice: str) -> None:
+        """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
+        v = str(voice or "").strip().lower()
+        if v in BLUE_VOICES:
+            self._voice = v
+
+    def set_speed(self, speed: float) -> None:
+        """Сменить скорость речи (0.6–1.6)."""
+        self._speed = max(0.6, min(1.6, float(speed)))
+
+    @property
+    def ready(self) -> bool:
+        try:
+            return (self._onnx_dir() / "vector_estimator.onnx").is_file()
+        except Exception:                                 # noqa: BLE001
+            return False
+
+    @property
+    def failed(self) -> str | None:
+        return self._failed
+
+    # ------------------------------------------------------------- файлы
+    def _root(self) -> Path:
+        from noah.paths import speech_root
+        return speech_root()
+
+    def _blue_dir(self) -> Path:
+        return self._root() / "bluev3"
+
+    def _onnx_dir(self) -> Path:
+        return self._blue_dir() / "onnx"
+
+    def _voice_path(self, voice: str | None = None) -> Path:
+        v = (voice or self._voice).lower()
+        return self._blue_dir() / "voices" / f"{v}.json"
+
+    # ---------------------------------------------------------- установка
+    def _log_progress(self, tag: str):
+        def _p(frac, note):
+            journal.log(tag, f"{int(frac * 100)}%: {str(note)[:120]}")
+        return _p
+
+    def _ensure_bundle(self, dlman) -> None:
+        """Скачать core-группу bundle (onnx + конфигурация)."""
+        for rel, min_size in BLUE_CORE_FILES:
+            dst = self._blue_dir() / rel
+            if dst.is_file() and dst.stat().st_size >= min_size:
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                dlman.download(f"bluev3.{rel}", BLUE_HF + rel, dst,
+                               min_size=min_size,
+                               progress=self._log_progress("bluetts"))
+            except Exception as _hf:                      # noqa: BLE001
+                journal.log("bluetts", f"huggingface недоступен "
+                                      f"({str(_hf)[:90]}) — пробую зеркало")
+                dlman.download(f"bluev3.{rel}.mirror", BLUE_HF_MIRROR + rel, dst,
+                               min_size=min_size,
+                               progress=self._log_progress("bluetts"))
+
+    def _ensure_voice_json(self, dlman, voice: str) -> None:
+        """Скачать JSON голоса (стиль-вектор)."""
+        dst = self._voice_path(voice)
+        if dst.is_file():
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        rel = f"voices/{voice}.json"
+        try:
+            dlman.download(f"bluev3.voice.{voice}", BLUE_HF + rel, dst,
+                           min_size=10_000,
+                           progress=self._log_progress("bluetts"))
+        except Exception as _hf:                          # noqa: BLE001
+            journal.log("bluetts", f"huggingface недоступен "
+                                  f"({str(_hf)[:90]}) — пробую зеркало")
+            dlman.download(f"bluev3.voice.{voice}.mirror",
+                           BLUE_HF_MIRROR + rel, dst,
+                           min_size=10_000,
+                           progress=self._log_progress("bluetts"))
+
+    def ensure(self, voice: str | None = None) -> None:
+        """Проверить/докачать bundle и голос (блокирует, один раз)."""
+        v = (voice or self._voice).lower()
+        if v not in BLUE_VOICES:
+            v = self._voice
+        from noah import dlman
+        try:
+            self._ensure_bundle(dlman)
+            try:
+                if not self._voice_path(v).is_file():
+                    self._ensure_voice_json(dlman, v)
+            except Exception as _ve:                       # noqa: BLE001
+                journal.log("bluetts", f"голос «{v}» недоступен "
+                                      f"({str(_ve)[:100]}) — ищу готовый")
+                for _k in BLUE_VOICES:
+                    if self._voice_path(_k).is_file():
+                        v = _k
+                        self._voice = v
+                        journal.log("bluetts", f"использую голос «{v}» из готовых")
+                        break
+                else:
+                    self._failed = f"Нет ни одного голоса Blue TTS на диске: {str(_ve)[:120]}"
+                    raise EngineError(self._failed)
+        except EngineError:
+            raise
+        except Exception as _ke:                          # noqa: BLE001
+            self._failed = f"Blue TTS недоступен: {str(_ke)[:150]}"
+            raise EngineError(self._failed)
+        if not (self._onnx_dir() / "vector_estimator.onnx").is_file():
+            self._failed = "Blue TTS-модель не скачалась — подробности в журнале"
+            raise EngineError(self._failed)
+
+    def ensure_async(self, all_voices: bool = True) -> None:
+        """Фоновая докачка при старте — первая фраза не ждёт загрузки."""
+        if self.ready and not all_voices:
+            self._warmed = True
+            return
+
+        def _job():
+            try:
+                self.ensure()
+                self._warmed = True
+                journal.log("bluetts", f"голос «{self._voice}» готов "
+                                      "(Blue TTS v3, ONNX, процессор)")
+            except Exception as e:                        # noqa: BLE001
+                self._failed = str(e)[:200]
+                journal.log("bluetts", f"не готов (не критично): {self._failed}")
+            if all_voices:
+                from noah import dlman as _dl
+                for v in BLUE_VOICES:
+                    if v == self._voice:
+                        continue
+                    try:
+                        if not self._voice_path(v).is_file():
+                            self._ensure_voice_json(_dl, v)
+                        journal.log("bluetts", f"голос «{v}» готов")
+                    except Exception as _ve:               # noqa: BLE001
+                        journal.log("bluetts", f"голос «{v}» недоступен: "
+                                              f"{str(_ve)[:100]}")
+
+        threading.Thread(target=_job, daemon=True, name="bluetts-warm").start()
+
+    # ---------------------------------------------------------- G2P
+    def _load_g2p(self):
+        """Загрузить встроенный RuG2P (noah/g2p_ru.py)."""
+        if self._g2p is not None:
+            return
+        try:
+            from noah.g2p_ru import RuG2P
+            self._g2p = RuG2P()
+        except ImportError as _ie:
+            self._failed = f"G2P модуль не найден: {str(_ie)[:80]}"
+            raise EngineError(self._failed)
+
+    # ---------------------------------------------------------- загрузка модели
+    def _load_tts(self):
+        """Загрузить TextToSpeech (ONNX sessions, лениво, один раз).
+
+        v0.30.8: конструируем TextToSpeech ручками — PyPI blue_onnx 0.2.4
+        ищет duration_predictor.onnx, а bundle shipит duration_predictor_style.onnx.
+        Также передаём g2p=None — G2P обходится через text_is_phonemes=True.
+        """
+        if self._tts is not None:
+            return
+        od = self._onnx_dir()
+        if not od.is_dir():
+            self._failed = "Blue TTS onnx-папка не скачана"
+            raise EngineError(self._failed)
+        try:
+            import blue_onnx as blt
+            import onnxruntime as ort
+        except ImportError as _ie:
+            self._failed = f"blue_onnx не установлен: {str(_ie)[:80]}"
+            raise EngineError(self._failed)
+        try:
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            n_threads = int(__import__("os").environ.get(
+                "ORT_NUM_THREADS", min(8, __import__("os").cpu_count() or 1)))
+            opts.intra_op_num_threads = n_threads
+            opts.inter_op_num_threads = 1
+            providers = ["CPUExecutionProvider"]
+            # duration_predictor_style.onnx (bundle) или duration_predictor.onnx (fallback)
+            dp_path = od / "duration_predictor_style.onnx"
+            if not dp_path.is_file():
+                dp_path = od / "duration_predictor.onnx"
+            dp_ort = blt.load_onnx(str(dp_path), opts, providers)
+            text_enc_ort = blt.load_onnx(str(od / "text_encoder.onnx"), opts, providers)
+            vector_est_ort = blt.load_onnx(str(od / "vector_estimator.onnx"), opts, providers)
+            vocoder_ort = blt.load_onnx(str(od / "vocoder.onnx"), opts, providers)
+            cfgs = blt.load_cfgs(str(od))
+            text_processor = blt.UnicodeProcessor(str(od / "vocab.json"))
+            self._tts = blt.TextToSpeech(
+                cfgs, text_processor, dp_ort, text_enc_ort,
+                vector_est_ort, vocoder_ort, g2p=None)
+        except EngineError:
+            raise
+        except Exception as _le:
+            self._failed = f"Загрузка Blue TTS модели: {str(_le)[:150]}"
+            raise EngineError(self._failed)
+
+    def _load_style(self, voice: str | None = None):
+        """Загрузить стиль-вектор голоса (лениво)."""
+        if self._style is not None:
+            return
+        vp = self._voice_path(voice or self._voice)
+        if not vp.is_file():
+            self._failed = f"Голос «{self._voice}» не скачан"
+            raise EngineError(self._failed)
+        try:
+            import blue_onnx as blt
+            self._style = blt.load_voice_style([str(vp)])
+        except Exception as _se:
+            self._failed = f"Загрузка голоса Blue TTS: {str(_se)[:120]}"
+            raise EngineError(self._failed)
+
+    # ------------------------------------------------------------ предобработка
+    def _prepare_text(self, text: str) -> str:
+        """Подготовить текст для синтеза: числа, даты, ударения.
+
+        Same pipeline as KokoroMouth: clean_for_speech → _num_word →
+        apply_accents. G2P (IPA conversion) happens in speak_wav().
+        """
+        try:
+            from noah.voice import clean_for_speech as _clean_tts_text
+        except Exception:
+            _clean_tts_text = None
+        if _clean_tts_text:
+            t = _clean_tts_text(text)
+        else:
+            t = str(text or "")
+            t = re.sub(r"[*_`#>~\[\]]+", " ", t)
+            t = re.sub(r"\s{2,}", " ", t).strip()
+        if not t:
+            return t
+        # Раскрываем числа (полные тысячи/миллионы)
+        t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
+        # Омографы: добавляем ударение
+        try:
+            from noah.accents import apply_accents
+            t = apply_accents(t)
+        except Exception:
+            pass
+        return t
+
+    # ------------------------------------------------------------ синтез
+    def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
+        """Синтезировать WAV (44100 Гц моно). Блокирующий, из потока Speaker.
+
+        Текст → предобработка → IPA (g2p_ru) → Blue TTS synthesize
+        (text_is_phonemes=True) → аудио float32 → WAV.
+        """
+        text = self._prepare_text(text)
+        if not text:
+            raise EngineError("Пустой текст — озвучивать нечего.")
+        v = str(voice_name or "").strip().lower()
+        if v not in BLUE_VOICES:
+            v = self._voice
+        with self._lock:
+            try:
+                self.ensure(v)
+            except EngineError:
+                dv = "maya"
+                if (dv != v and self._voice_path(dv).is_file()):
+                    v = dv
+                    self._voice = dv
+                    journal.log("bluetts", "перехожу на голос «maya»")
+                else:
+                    raise
+            try:
+                self._load_g2p()
+                self._load_tts()
+                self._load_style(v)
+            except EngineError:
+                raise
+            # G2P: текст → IPA (без polyg2p)
+            ipa, oov = self._g2p(text)
+            if oov:
+                journal.log("bluetts", f"неизвестные символы в тексте: {oov[:50]}")
+            if not ipa:
+                raise EngineError("G2P вернул пустой телефонный список")
+            # Blue TTS synthesize с text_is_phonemes=True
+            speed = float(max(0.5, min(2.0, self._speed / self._ls)))
+            t0 = time.time()
+            audio, sr = self._tts(
+                ipa, lang="en", style=self._style,
+                total_step=self._DEFAULT_STEPS,
+                speed=speed, cfg_scale=self._DEFAULT_CFG,
+                silence_duration=self._DEFAULT_SILENCE,
+                text_is_phonemes=True)
+            # peak limit до 0.95 (как в addon engine.py)
+            try:
+                import numpy as _np
+                peak = float(_np.max(_np.abs(audio))) if _np.size(audio) else 0.0
+                if peak > 0.95:
+                    audio = audio * (0.95 / peak)
+            except Exception:
+                pass
+            audio = audio.reshape(-1).astype(__import__("numpy").float32)
+            out = (self._root() / f"noah_bluetts_{uuid.uuid4().hex[:10]}.wav")
+            import wave as _wave
+            with _wave.open(str(out), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(int(sr))
+                w.writeframes((audio * 32767).astype(__import__("numpy").int16).tobytes())
+            dt = time.time() - t0
+            secs = len(audio) / float(sr)
+            log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",
+                     secs, dt, v, speed)
+            return out
+
+
 # ---------------------------------------------------------------------- уши
 # Модели ушей качаются НАПРЯМУЮ (без huggingface-hub): 4 файла на модель.
 STT_REPOS = {
@@ -1569,7 +1973,7 @@ class Engine:
 
     def __init__(self) -> None:
         self.ears: LocalEars | None = None
-        self.mouth: KokoroMouth | None = None
+        self.mouth: KokoroMouth | BlueMouth | None = None
         self.mouth_busy = threading.Event()   # рот говорит → будилка молчит
         self._built = False
         self._lock = threading.Lock()
@@ -1593,21 +1997,32 @@ class Engine:
                     use_gigaam=bool(v.get("stt_gigaam", True)),
                     language=_lang)
             if self.mouth is None:
-                # v0.30.6: Пайпер удалён полностью — только Kokoro-82M.
-                # Голоса: sveta (женский, основной), masha (женский, яркий),
-                # dima (мужской). Более естественный звук, не роботизированный.
-                # v0.31.0: ещё бленды alina/nadya/vera (Света+Маша) и живая
-                # отделка звука (voice_dsp), управляется voice.dsp.
-                # v0.32.0: конструкторы belka/mishutka/grom и (по желанию,
-                # voice.experimental_voices) гибриды «англ. тембр + ru».
-                self.mouth = KokoroMouth(
-                    voice=str(v.get("tts_voice", "sveta")),
-                    length_scale=float(v.get("voice_length_scale", 0.95)),
-                    sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
-                    speed=float(v.get("voice_speed", 1.0)),
-                    language=_lang,
-                    dsp=bool(v.get("voice_dsp", True)),
-                    experimental=bool(v.get("experimental_voices", False)))
+                # v0.30.8: два движка озвучки — Kokoro-82M и Blue TTS v3.
+                engine = str(v.get("tts_engine", "kokoro") or "kokoro").strip().lower()
+                if engine == "bluetts":
+                    # Blue TTS v3: 99M ONNX, 44.1 кГц, MOS 4.43/5.
+                    # G2P через text_is_phonemes=True + noah/g2p_ru.py.
+                    self.mouth = BlueMouth(
+                        voice=str(v.get("tts_voice", "maya")),
+                        length_scale=float(v.get("voice_length_scale", 0.95)),
+                        sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
+                        speed=float(v.get("voice_speed", 1.0)))
+                else:
+                    # v0.30.6: Пайпер удалён полностью — только Kokoro-82M.
+                    # Голоса: sveta (женский, основной), masha (женский, яркий),
+                    # dima (мужской). Более естественный звук, не роботизированный.
+                    # v0.31.0: ещё бленды alina/nadya/vera (Света+Маша) и живая
+                    # отделка звука (voice_dsp), управляется voice.dsp.
+                    # v0.32.0: конструкторы belka/mishutka/grom и (по желанию,
+                    # voice.experimental_voices) гибриды «англ. тембр + ru».
+                    self.mouth = KokoroMouth(
+                        voice=str(v.get("tts_voice", "sveta")),
+                        length_scale=float(v.get("voice_length_scale", 0.95)),
+                        sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
+                        speed=float(v.get("voice_speed", 1.0)),
+                        language=_lang,
+                        dsp=bool(v.get("voice_dsp", True)),
+                        experimental=bool(v.get("experimental_voices", False)))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
@@ -1621,9 +2036,14 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            # v0.32.0: имя из любого реестра (бленды, конструкторы, гибриды)
-            vname = voice_label(self.mouth.voice)
-            eng_name = "Kokoro"
+            if isinstance(self.mouth, BlueMouth):
+                blue_names = {k: d["label"] for k, d in BLUE_VOICES.items()}
+                vname = blue_names.get(self.mouth.voice, self.mouth.voice)
+                eng_name = "Blue TTS"
+            else:
+                # v0.32.0: имя из любого реестра (бленды, конструкторы, гибриды)
+                vname = voice_label(self.mouth.voice)
+                eng_name = "Kokoro"
             parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
                                           else f"{eng_name} «{vname}» (докачается при старте)")))

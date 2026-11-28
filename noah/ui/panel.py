@@ -1839,14 +1839,19 @@ class Panel(QMainWindow):
     # ни прогрева, ни клонов — четыре готовых русских голоса.
 
     def _fill_voice_combo(self) -> None:
-        """Голоса Kokoro (Света/Маша/Дима); выбранный — из config voice.tts_voice.
+        """Голоса выбранного движка озвучки.
 
-        v0.30.6: Пайпер удалён полностью. Голоса Kokoro:
-        Света (женский, основной), Маша (женский, яркий), Дима (мужской).
-        Более естественный звук, не роботизированный.
+        v0.30.8: два движка — Kokoro (Света/Маша/Дима) и Blue TTS v3
+        (15 голосов). Выбор движка влияет на список голосов.
         """
-        voices = ve.KOKORO_VOICES
-        default = "sveta"
+        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "kokoro")
+                   or "kokoro").strip().lower()
+        if _eng == "bluetts":
+            voices = getattr(ve, "BLUE_VOICES", ve.KOKORO_VOICES)
+            default = "maya"
+        else:
+            voices = ve.KOKORO_VOICES
+            default = "sveta"
         self._voice_ids = []
         self.cmb_voice.blockSignals(True)
         self.cmb_voice.clear()
@@ -1902,12 +1907,20 @@ class Panel(QMainWindow):
             line = ve.ENGINE.status_line()
         except Exception:
             line = "движок речи ещё не собран"
+        _is_blue = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.BlueMouth)
+                    if hasattr(ve, "BlueMouth") else False)
         _is_kokoro = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.KokoroMouth)
                       if hasattr(ve, "KokoroMouth") else False)
-        extra = ("Kokoro работает на процессоре (ONNX Runtime): видеопамять остаётся мозгу. "
-                 "Голос применяется к следующим фразам." if _is_kokoro else
-                 "Kokoro работает на процессоре: видеопамять остаётся мозгу. "
-                 "Голос применяется к следующим фразам.")
+        if _is_blue:
+            extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime, 44.1 кГц): "
+                     "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
+        elif _is_kokoro:
+            extra = ("Kokoro работает на процессоре (ONNX Runtime): видеопамять остаётся мозгу. "
+                     "Голос применяется к следующим фразам." if _is_kokoro else
+                     "Kokoro работает на процессоре: видеопамять остаётся мозгу. "
+                     "Голос применяется к следующим фразам.")
+        else:
+            extra = "Голос применяется к следующим фразам."
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
         # сколько отброшено валидатором (кнопка «Говорить» в этом процессе;
         # телеметрия будилки идёт в журнал панели через voice.wake_status).
@@ -1928,18 +1941,50 @@ class Panel(QMainWindow):
         self.lbl_voice_status.setText(f"{line}. {extra} {hwline}")
 
     def _voice_test(self) -> None:
-        """«Послушать» — тестовая фраза выбранным голосом Kokoro."""
+        """«Послушать» — тестовая фраза выбранным голосом."""
         ids = getattr(self, "_voice_ids", [])
         idx = self.cmb_voice.currentIndex()
         vid = ids[idx] if 0 <= idx < len(ids) else "sveta"
         self.speaker.voice_name = vid
         if hasattr(self, "cmb_audio_out"):
             self.speaker.output_device = self._selected_output_device()
-        _vdict = ve.KOKORO_VOICES
+        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "kokoro")
+                   or "kokoro").strip().lower()
+        if _eng == "bluetts":
+            _vdict = getattr(ve, "BLUE_VOICES", ve.KOKORO_VOICES)
+        else:
+            _vdict = ve.KOKORO_VOICES
         label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
         self.speaker.say(f"Привет! Голос {label} на связи, хозяин. "
                          f"Служу верно — напоминания скажу точно в срок.",
                          force=True)
+
+    def _voice_diag(self) -> None:
+        """v0.30.0: «Диагностика» — окно диагностики голоса (check_voice.py).
+
+        Запускается В ПОДПРОЦЕССЕ: окно диагностики живёт своей жизнью
+        (живой уровень микрофона, кнопка прогона, отчёт в voice_report.txt),
+        а панель при этом не блокируется. Скрипт сам подставит путь и
+        запустится — импорт окна в процессе панели не нужен.
+        """
+        try:
+            import subprocess
+            import sys
+            script = BASE_DIR / "check_voice.py"
+            if not script.is_file():
+                self.voice_error.emit("check_voice.py не найден — переустановите Ной.")
+                return
+            kwargs = {}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
+            try:
+                subprocess.Popen([sys.executable, str(script), "--gui"],
+                                 cwd=str(BASE_DIR), **kwargs)
+                journal.log("панель", "голос: диагностика запущена в окне")
+            except Exception as e:
+                self.voice_error.emit(f"Диагностика не запустилась: {e}")
+        except Exception as e:                              # noqa: BLE001
+            self.voice_error.emit(f"Диагностика не запустилась: {e}")
 
     def _voice_diag(self) -> None:
         """v0.30.0: «Диагностика» — окно диагностики голоса (check_voice.py).
@@ -3662,15 +3707,24 @@ class Panel(QMainWindow):
         vcfg = self.cfg.get("voice", {})
         gb_voice = QGroupBox("Голос и уши (рот + будилка + распознавание)")
         flv = QFormLayout(gb_voice)
-        # Движок речи: Kokoro-82M (единственный, v0.30.6: Пайпер удалён)
+        # Движок речи: Kokoro-82M / Blue TTS v3 (v0.30.6: Пайпер удалён)
         self.cmb_tts_engine = QComboBox()
-        self.cmb_tts_engine.addItems(["kokoro"])
+        self.cmb_tts_engine.addItems(["kokoro", "bluetts"])
         _no_wheel(self.cmb_tts_engine)
         self.cmb_tts_engine.setToolTip(
-            "Kokoro-82M — единственный движок речи (ONNX Runtime,\n"
-            "процессор, не роботизированный). Пайпер удалён полностью.")
-        self.cmb_tts_engine.setCurrentText("kokoro")
+            "Kokoro-82M — ONNX Runtime, процессор, не роботизированный.\n"
+            "Blue TTS v3 — 99M параметров, 44.1 кГц, MOS 4.43/5, более\n"
+            "естественный звук. Оба работают локально на процессоре.")
+        _eng_saved = str(vcfg.get("tts_engine", "kokoro") or "kokoro").strip().lower()
+        if _eng_saved in ("kokoro", "bluetts"):
+            self.cmb_tts_engine.setCurrentText(_eng_saved)
         flv.addRow("Движок речи:", self.cmb_tts_engine)
+        # v0.30.8: смена движка → перезаполнение списка голосов
+        try:
+            self.cmb_tts_engine.currentTextChanged.connect(
+                lambda _t: self._fill_voice_combo())
+        except Exception:
+            pass
         # Будилка
         self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
         self.cb_wake.setChecked(bool(vcfg.get("wake_enabled", True)))
@@ -3787,10 +3841,9 @@ class Panel(QMainWindow):
         _vrow = QHBoxLayout()
         self.cmb_voice = QComboBox()
         _no_wheel(self.cmb_voice)
-        self.cmb_voice.setToolTip("Голос Ной (Kokoro-82M, ONNX Runtime, локально,\n"
-                                  "не роботизированный). Света — женский, основной;\n"
-                                  "Маша — женский, яркий; Дима — мужской. Лучше\n"
-                                  "звучит и распознаётся (WER 2.5% против 4.4%).\n"
+        self.cmb_voice.setToolTip("Голос Ной (ONNX Runtime, локально,\n"
+                                  "не роботизированный). Зависит от движка:\n"
+                                  "Kokoro — Света/Маша/Дима; Blue TTS — 15 голосов.\n"
                                   "Смена — с следующей фразы.")
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
@@ -5627,9 +5680,10 @@ class Panel(QMainWindow):
         try:
             if ve.ENGINE.mouth is not None:
                 _eng = _v.get("tts_engine", "kokoro")
-                # v0.30.6: Пайпер удалён. Голос всегда Kokoro,
-                # обновим параметры рта (скорость) при смене настроек.
-                if isinstance(ve.ENGINE.mouth, ve.KokoroMouth):
+                # v0.30.8: оба движка (Kokoro + Blue TTS) — обновляем скорость
+                if (isinstance(ve.ENGINE.mouth, ve.KokoroMouth)
+                        or (hasattr(ve, "BlueMouth")
+                            and isinstance(ve.ENGINE.mouth, ve.BlueMouth))):
                     ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
         except Exception:
             pass
