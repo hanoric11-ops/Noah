@@ -9,14 +9,36 @@
   Z.ai (мировая) — https://z.ai           (glm-4.5-flash бесплатна,
                                              старшие — очень дёшево)
 Любой свой OpenAI-совместимый адрес можно задать через base_url.
+
+v0.30.8 — починка облака (аудит ветки):
+  • chain автопочинки пересобирается ПОСЛЕ каждой смены провайдера —
+    раньше Ной мог уйти на опознанный по ключу эндпоинт, а затем
+    «перебор бесплатных моделей» уводил его ОБРАТНО на чужой;
+  • каждая связка «провайдер + модель» пробуется один раз за запрос
+    (set tried) — без повторных трат лимита;
+  • при сбое сервера (HTTP 5xx) — одна повторная попытка той же связкой
+    с паузой 1,5 с, раньше сразу FallbackNeeded;
+  • в запросе явно stream: false — некоторые OpenAI-совместимые серверы
+    по умолчанию шлют SSE-поток, и Ной получал «неожиданный ответ»;
+  • в assistant-сообщениях content всегда строка (пустая строка вместо
+    null) — часть серверов отклоняет null с tool_calls (как и в ядре в
+    v0.30.4);
+  • strip_think импортируется мягко — старые сборки без него не падают.
 """
 import json
 import logging
 import re
+import time
 
 import requests
 
-from noah.brains.ollama_local import strip_think, FallbackNeeded
+try:  # мягкий импорт: старые сборки без strip_think продолжают работать
+    from noah.brains.ollama_local import strip_think, FallbackNeeded
+except ImportError:  # pragma: no cover
+    from noah.brains.ollama_local import FallbackNeeded
+
+    def strip_think(text: str) -> str:
+        return text
 
 log = logging.getLogger("noah.brain.cloud")
 
@@ -130,7 +152,8 @@ def _ping(provider: str, api_key: str, model: str,
                      **_EXTRA_HEADERS.get(provider, {})},
             json={"model": model,
                   "messages": [{"role": "user", "content": "ping"}],
-                  "max_tokens": 8},
+                  "max_tokens": 8,
+                  "stream": False},
             timeout=25,
         )
         return r.status_code, (r.text or "")[:300], url
@@ -316,6 +339,9 @@ def test_connection(provider: str, api_key: str, model: str = "",
 
 class OpenAICompatProvider:
     name = "cloud"
+    # v0.30.8: облако отвечает цельным ответом (стриминг не реализован) —
+    # маршрутизатор по этому флагу не передаёт ему on_delta.
+    supports_streaming = False
     # Некоторые подклассы (например LlamaCppProvider) работают с
     # OpenAI-совместимым локальным API, который не требует ключа.
     # Подкласс должен переопределить этот атрибут в False, чтобы в
@@ -354,7 +380,9 @@ class OpenAICompatProvider:
                 out.append({"role": "user", "content": m.get("content", "")})
             elif role == "assistant":
                 tcs = m.get("tool_calls") or []
-                entry = {"role": "assistant", "content": m.get("content", "") or None}
+                # v0.30.8: content — ВСЕГДА строка (не null): часть
+                # OpenAI-совместимых серверов отклоняет null с tool_calls
+                entry = {"role": "assistant", "content": m.get("content") or ""}
                 if tcs:
                     entry["tool_calls"] = [
                         {
@@ -412,17 +440,22 @@ class OpenAICompatProvider:
         # переопределяют requires_api_key = False — проверка пропускается.
         if self.requires_api_key and not self.api_key:
             raise FallbackNeeded("Не задан API-ключ облака")
-        # самопочинка: модель не принята / лимит / чужой эндпоинт — пробуем сам
-        chain = []
-        for prov, m in _repair_candidates(self.provider, self.model):
-            chain.append((prov, m))
         detected = detect_provider(self.api_key)
         last_err = ""
+        tried: set[tuple[str, str]] = set()   # v0.30.8: связку пробуем один раз
         for round_no in range(6):
+            # v0.30.8: кандидаты пересобираются каждый круг от ТЕКУЩЕГО
+            # провайдера. Раньше после смены провайдера по виду ключа
+            # «перебор» уводил Ной обратно на чужой эндпоинт.
+            chain = _repair_candidates(self.provider, self.model)
+            tried.add((self.provider, self.model))
             payload = {
                 "model": self.model,
                 "messages": self._convert_messages(messages),
                 "temperature": 0.7,
+                # v0.30.8: явно просим цельный JSON-ответ — часть серверов
+                # по умолчанию шлёт SSE-поток, и парсер ловил «неожиданный ответ»
+                "stream": False,
             }
             if tools:
                 payload["tools"] = tools
@@ -436,12 +469,15 @@ class OpenAICompatProvider:
             except requests.exceptions.RequestException as e:
                 raise FallbackNeeded(f"Облако недоступно: {e.__class__.__name__}")
             if r.status_code == 200:
-                # Если on_delta задан и провайдер поддерживает streaming, но у нас нет встроенного streaming
-                # то мы просто возвращаем результат (т.к. облако возвращает полный ответ)
                 return self._parse_ok(r)
             text = r.text or ""
             last_err = f"HTTP {r.status_code}: {text[:200]}"
             log.info("Облако %s: %s (модель %s)", self.provider, last_err, self.model)
+            # v0.30.8: сбой самого сервера (5xx) — одна повторная попытка
+            # той же связкой с короткой паузой (раньше сразу FallbackNeeded)
+            if r.status_code >= 500 and round_no < 5:
+                time.sleep(1.5)
+                continue
             # ключ от другой платформы — один раз переключаемся на опознанную
             if r.status_code in (401, 403) and round_no == 0 \
                     and detected and detected != self.provider and detected in PRESETS:
@@ -449,7 +485,7 @@ class OpenAICompatProvider:
                 self.model = PRESETS[detected]["default_model"]
                 continue
             # неизвестная модель — спрашиваем у API список и берём бесплатную
-            if r.status_code in (400, 404) and round_no <= 1:
+            if r.status_code in (400, 404):
                 ids, _ferr = fetch_models(self.provider, self.api_key)
                 m = pick_free_model(ids, self.provider)
                 if m and m != self.model:
@@ -457,15 +493,15 @@ class OpenAICompatProvider:
                     continue
             # лимит/баланс/сбой модели — перебираем бесплатные модели и эндпоинты
             if r.status_code in (429, 400, 404):
-                for prov, m in list(chain):
-                    chain.remove((prov, m))
-                    if prov == self.provider and m == self.model:
-                        continue
-                    self._switch_provider(prov)
-                    self.model = m
-                    break
-                else:
+                nxt = None
+                for prov, m in chain:
+                    if (prov, m) not in tried:
+                        nxt = (prov, m)
+                        break
+                if nxt is None:
                     raise FallbackNeeded(f"Облако: {last_err}")
+                self._switch_provider(nxt[0])
+                self.model = nxt[1]
                 continue
             raise FallbackNeeded(f"Облако: {last_err}")
         raise FallbackNeeded(f"Облако: {last_err}")
