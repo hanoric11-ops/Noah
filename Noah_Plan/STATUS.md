@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.6** |
+| Текущая версия | **v0.33.7** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -40,7 +40,7 @@
 |---|---|---|---|
 | 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото) | `noah/actions/studio.py` (v0.33.5) |
 | 2 | Генератор приложений | 🔶 Частично (прототипы web/python) | `noah/actions/appgen.py` (v0.33.6) |
-| 3 | Карта архитектуры | ⏳ Планируется | — |
+| 3 | Карта архитектуры | ✅ (SVG-карта) | `noah/actions/archmap.py` (v0.33.7) |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
 | 5 | Максимальная приватность | ✅ | supervisor.py (IP-whitelist, DLP) |
 | 6 | Песочница | ⏳ Планируется (OpenShell) | — |
@@ -244,6 +244,20 @@
 - Папка `<DATA_DIR>/apps/<slug>/` — пути внутри data, path-traversal защищён.
 
 **Тесты:** 43/43 (добавлен `tests/test_appgen.py`, 7 тестов).
+
+## 🗺️ Карта архитектуры (29.11.2026, v0.33.7)
+
+**Требование №3** — интерактивная карта архитектуры из репозитория,
+экспорт SVG/PNG:
+
+- **`noah/actions/archmap.py`**:
+  - `archmap_status` (safe) — доступность + число модулей пакета;
+  - `archmap_generate` (confirm) — анализ import-графа модулей `noah/` →
+    слоистая схема (ядро/действия/разум/интерфейс/навыки) в SVG;
+    PNG через опциональный cairosvg.
+- Путь вывода `<DATA_DIR>/archmap/` (внутри data, path-traversal защищён).
+
+**Тесты:** 47/47 (добавлен `tests/test_archmap.py`, 4 теста).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
