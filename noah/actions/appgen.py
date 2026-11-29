@@ -428,6 +428,15 @@ def appgen_open(slug: str, kind: str = "") -> str:
             url = "file://" + os.path.join(path, "index.html").replace("\\", "/")
             webbrowser.open(url)
             return f"Генератор: открыто приложение '{slug}' в браузере."
+        if k == "fullstack":
+            # локальный dev-сервер в новом окне процесса
+            import subprocess
+            import sys
+            subprocess.Popen([sys.executable, "-m", "http.server", "8000",
+                              "--directory", path],
+                             cwd=path, shell=False)
+            return (f"Генератор: запущено приложение '{slug}' (full-stack) "
+                    f"в новом окне: http://127.0.0.1:8000")
         if k == "python":
             import subprocess
             import sys

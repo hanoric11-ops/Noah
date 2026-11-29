@@ -93,6 +93,25 @@ def test_path_traversal_blocked(tmp_path, monkeypatch):
     assert not os.path.exists(os.path.join(str(tmp_path), "..", "evil"))
 
 
+def test_appgen_open_fullstack_dev_server(tmp_path, monkeypatch):
+    """full-stack приложение запускается через http.server в окне процесса."""
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    execute("appgen_generate", {"name": "Склад", "description": "база", "kind": "fullstack"})
+    calls = []
+
+    import subprocess
+
+    class _FakePopen:
+        def __init__(self, *a, **k):
+            calls.append((a, k))
+
+    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
+    out = execute("appgen_open", {"slug": "склад", "kind": "fullstack"})
+    assert "запущено" in out and "127.0.0.1:8000" in out
+    assert calls and "http.server" in str(calls[0][0])
+
+
 def test_fullstack_app_generate(tmp_path, monkeypatch):
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))

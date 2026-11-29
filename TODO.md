@@ -180,6 +180,10 @@
       `graph_edges` в `KnowledgeStore`; `graph_add_node`, `graph_link`,
       `graph_node`, `graph_stats`; действия `graph_link`/`graph_query`/
       `graph_stats` через протокол `mind.*`. Тесты 119/119.
+- [x] **Запуск full-stack приложений** (v0.33.23, требование №2,
+      закрытие блока генератора): `appgen_open` запускает full-stack
+      приложения через локальный dev-сервер (http.server) в окне
+      процесса. Тесты 120/120. **Требование №2 — закрыто полностью.**
 - [x] **Генератор приложений** (требование №2, v0.33.6): генерация
       full-stack из описания локально (`noah/actions/appgen.py`):
       `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,
