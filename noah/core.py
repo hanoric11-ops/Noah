@@ -904,9 +904,34 @@ class NoahCore:
                 
                 else:
                     result = {"status": "unknown_action"}
-            
+
+            # v0.33 (пункт дипсику №7): изменения whitelist host — через
+            # надзирателя, с логированием (кто/когда/host/действие).
+            elif msg_type in ("supervisor.host_add", "supervisor.host_remove"):
+                host = str(content.get("host", "") or "") if isinstance(content, dict) else ""
+                who = str(message.get("who", "") or "")
+                if self._supervisor is None:
+                    result = {"status": "error", "message": "Страж недоступен"}
+                else:
+                    try:
+                        from noah.supervisor import (add_allowed_host,
+                                                      remove_allowed_host)
+                        if msg_type == "supervisor.host_add":
+                            r = add_allowed_host(host, who=who)
+                        else:
+                            r = remove_allowed_host(host, who=who)
+                        result = {"status": "ok" if r.get("ok") else "error",
+                                  "message": r.get("error", ""),
+                                  "host": host}
+                    except Exception as exc:
+                        result = {"status": "error",
+                                  "message": f"{type(exc).__name__}: {exc}"}
+                    self._memory.add("supervisor_host_change",
+                                     f"{msg_type} host={host} by={who}",
+                                     brain="mind")
+
             else:
-                result = {"role": "assistant", 
+                result = {"role": "assistant",
                          "content": f"Тип сообщения не поддерживается: {msg_type}"}
             
             response = result if isinstance(result, dict) else {"status": "unknown"}

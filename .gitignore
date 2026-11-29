@@ -13,5 +13,8 @@ noah_report.txt
 panel_patch_report.txt
 journal.log
 noah.lock
+# runtime-интегритет: манифEST runtime/ генерируется при первом запуске
+# (noah/runtime_check.py), не коммитится
+runtime/manifest.json
 crash/
 data/speech/

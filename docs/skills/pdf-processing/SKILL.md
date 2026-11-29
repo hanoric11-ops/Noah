@@ -9,3 +9,9 @@ description: Extracts text and tables from PDF files, fills PDF forms. Use when 
 
 Gotchas: иногда PDF содержит изображения без текстового слоя — тогда
 сообщи честно, что текст не извлечен.
+
+Безопасность (пункт дипсику №14): PDF/Office-архивы распаковываются через
+`noah/office_safety.py` — макросы НЕ выполняются, есть лимиты на размер и
+вложенность (zip-bomb) и фильтрация path traversal. Если нужно прочитать
+архив — используй `noah.office_safety.open_office_archive`, не распаковывай
+вручную без проверки.

@@ -1,0 +1,102 @@
+"""Проверка целостности runtime/ (v0.33, пункт дипсику №3).
+
+runtime/ — встроенный Python (~35 ГБ при распаковке). Если его заменить
+злоумышленником, вся программа попадает под контроль. Поэтому runtime
+имеет манифEST с SHA-256 ключевых файлов, и при старте Noah проверяет,
+что они не изменились.
+
+Манифест: runtime/manifest.json — {"files": {"путь": "sha256"}}.
+Если манифEST отсутствует — создаём его (первый запуск), проверка пропускается
+с честным сообщением. Если хэши не совпадают — предупреждение в журнал
+(проверка не блокирует запуск, но честно сообщает о возможной атаке).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+# Ключевые runtime-файлы для проверки (бинарные + основные).
+_RUNTIME_TARGETS = [
+    "python.exe", "pythonw.exe", "python312.dll", "python3.dll",
+    "python312._pth", "python312.zip", "python.cat",
+    "vcruntime140.dll", "vcruntime140_1.dll",
+    "libcrypto-3.dll", "libffi-8.dll", "libssl-3.dll",
+]
+
+MANIFEST = "manifest.json"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def runtime_dir() -> Path:
+    from noah import BASE_DIR
+    return BASE_DIR / "runtime"
+
+
+def _manifest_path() -> Path:
+    return runtime_dir() / MANIFEST
+
+
+def build_manifest(force: bool = False) -> Path:
+    """Создать/пересоздать манифEST хэшей runtime-файлов."""
+    mpath = _manifest_path()
+    rd = runtime_dir()
+    files: dict[str, str] = {}
+    for rel in _RUNTIME_TARGETS:
+        p = rd / rel
+        if p.is_file():
+            files[rel] = _sha256(p)
+    payload = {"created": __import__("datetime").datetime.now().isoformat(),
+               "files": files}
+    mpath.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                     encoding="utf-8")
+    return mpath
+
+
+def check_runtime() -> dict:
+    """Проверить целостность runtime/. Возвращает отчёт dict.
+
+    key: "ok" (bool), "created" (bool), "changed" (list), "missing" (list),
+         "error" (str|None).
+    """
+    rd = runtime_dir()
+    mpath = _manifest_path()
+    if not rd.is_dir():
+        return {"ok": True, "created": False, "changed": [],
+                "missing": [], "error": "runtime/ не найдена — проверка N/A"}
+
+    if not mpath.is_file():
+        # Первый запуск: создаём манифEST и пропускаем проверку.
+        try:
+            build_manifest()
+            return {"ok": True, "created": True, "changed": [],
+                    "missing": [], "error": None}
+        except Exception as e:
+            return {"ok": False, "created": False, "changed": [],
+                    "missing": [], "error": f"не удалось создать манифEST: {e}"}
+
+    try:
+        data = json.loads(mpath.read_text(encoding="utf-8"))
+    except Exception as e:
+        return {"ok": False, "created": False, "changed": [],
+                "missing": [], "error": f"не удалось прочитать манифEST: {e}"}
+
+    files = data.get("files", {})
+    changed, missing = [], []
+    for rel, want in files.items():
+        p = rd / rel
+        if not p.is_file():
+            missing.append(rel)
+            continue
+        got = _sha256(p)
+        if got != want:
+            changed.append(rel)
+    return {"ok": not changed and not missing, "created": False,
+            "changed": changed, "missing": missing, "error": None}

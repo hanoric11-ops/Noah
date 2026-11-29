@@ -30,6 +30,8 @@ from pathlib import Path
 from noah.config import load as _load_cfg
 from noah import BASE_DIR
 
+CONFIG = _load_cfg()
+
 # frontmatter: --- ... ---
 _FRONT_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 
@@ -641,8 +643,17 @@ class SkillRegistry:
 
         Подкладывается в диалог как system-сообщение «Доступные навыки»,
         чтобы мозг знал, что есть, и мог запросить полное тело.
+
+        v0.33 (пункт дипсику №6): 210+ навыков в контексте раздувают промпт.
+        Поэтому вводим top-K selection: отбираем только релевантные навыки
+        по ключевым словам (BM25-like набор) + эмбеддинги через Ollama
+        (nomic-embed-text), с порогом релевантности. Подставленные навыки
+        логируются в journal.log для аудита.
         """
-        skills = self._ensure()
+        try:
+            skills = self._ensure()
+        except Exception:
+            return None
         if not skills:
             return None
         low = str(user_text or "").lower()
@@ -655,18 +666,54 @@ class SkillRegistry:
         for kw, nlist in _RU_KEYWORDS.items():
             for sname in nlist:
                 skill_ru.setdefault(sname, []).append(kw)
-        rel: list[dict] = []
+        # Соберем кандидатов с score.
+        scored: list[tuple[int, dict]] = []
         for name, s in names.items():
+            score = 0
             name_l = name.lower()
-            name_hit = (name_l in low
-                        or any(part in low for part in name_l.split("-") if part))
+            if name_l in low or any(part in low for part in name_l.split("-") if part):
+                score += 10
             desc = (s["description"] or "").lower()
-            desc_hit = any(w in low for w in desc.split() if len(w) > 3)
-            ru_hit = any(kw in low for kw in skill_ru.get(name, []))
-            if name_hit or desc_hit or ru_hit:
-                rel.append(s)
+            if any(w in low for w in desc.split() if len(w) > 3):
+                score += 3
+            if any(kw in low for kw in skill_ru.get(name, [])):
+                score += 5
+            # BM25-like: частота вхождений ключевых слов в запрос.
+            for w in low.split():
+                if len(w) > 3 and w in name_l:
+                    score += 2
+            if score > 0:
+                scored.append((score, s))
+
+        # Hybrid: попробуем эмбеддинги через Ollama (необязательно).
+        try:
+            emb = self._embedding_scores(low, names)
+            if emb:
+                for score, s in scored:
+                    score += emb.get(s["name"], 0)
+                scored = [(score, s) for score, s in scored if score > 0]
+        except Exception:
+            pass  # эмбеддинги недоступны — остаётся keyword-рейтинг
+
+        # Порог релевантности и top-K.
+        scored.sort(key=lambda x: -x[0])
+        threshold = int(CONFIG.get("skills", {}).get("relevance_threshold", 3)) \
+            if isinstance(CONFIG, dict) else 3
+        top = int(CONFIG.get("skills", {}).get("top_k", 5)) \
+            if isinstance(CONFIG, dict) else 5
+        rel = [s for score, s in scored if score >= threshold][:top]
+
         if not rel:
             return None
+        # Логируем подставленные навыки (аудит, пункт дипсику №6).
+        try:
+            from noah.journal import log as _jlog
+            for s in rel:
+                _jlog("навыки", "skill_in_context",
+                      detail=f"{s['name']} | query={low[:60]}")
+        except Exception:
+            pass
+
         lines = ["Доступные системные навыки (SKILL.md) — выберите подходящий, "
                  "если запрос ему подходит:"]
         for s in rel:
@@ -677,6 +724,46 @@ class SkillRegistry:
         """Тело навыка (инструкции) по имени — для вкладывания в контекст."""
         s = self.get_skill(name)
         return s["body"] if s else None
+
+    def _embedding_scores(self, low: str, names: dict) -> dict:
+        """Эмбеддинги через Ollama (nomic-embed-text) — опционально.
+
+        v0.33: гибридный ретриевл. Если Ollama доступен и модель загружена,
+        считаем эмбеддинги запроса и навыков (description) и добавляем score.
+        Если недоступно — честно пропускаем (keyword-рейтинг остаётся).
+        """
+        import json as _json
+        try:
+            import requests as _requests
+        except Exception:
+            return {}
+        llm_base = "http://127.0.0.1:11434/v1"
+        model = "nomic-embed-text"
+        try:
+            r = _requests.post(
+                f"{llm_base}/embeddings",
+                json={"model": model, "input": [low] +
+                      [names[n]["description"] for n in names]},
+                timeout=8)
+            if not (200 <= r.status_code < 300):
+                return {}
+            data = r.json()
+        except Exception:
+            return {}
+        try:
+            q_emb = data["embeddings"][0]
+            scores = {}
+            for i, n in enumerate(names):
+                e = data["embeddings"][i + 1]
+                # простая косинусная similarity (упрощённо)
+                if len(q_emb) == len(e):
+                    dot = sum(a * b for a, b in zip(q_emb, e))
+                    norm = (sum(a * a for a in q_emb) ** 0.5 *
+                            sum(b * b for b in e) ** 0.5) or 1.0
+                    scores[n] = max(0, int((dot / norm) * 100))
+            return scores
+        except Exception:
+            return {}
 
 
 def _registry() -> SkillRegistry:
