@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.3** |
+| Текущая версия | **v0.33.4** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -189,6 +189,28 @@
 (`chat.status` + `chat.assistant`) — полный цикл ядро↔шина работает.
 
 **Тесты:** 23/23.
+
+## 💬 Интеграции Telegram/Discord/Gmail (29.11.2026, v0.33.4)
+
+Фаза 8 плана: интеграции обмена сообщениями. Три новомодульные
+интеграции в `noah/actions/` по единому паттерну (реестр действий,
+уровни риска safe/confirm, DLP-страж):
+
+- **Telegram** (`noah/actions/telegram.py`): `telegram_status` (getMe),
+  `telegram_get_updates` (polling), `telegram_send_message` (confirm).
+- **Discord** (`noah/actions/discord.py`): `discord_status` (`/users/@me`),
+  `discord_get_messages` (чтение), `discord_send_message` (confirm).
+- **Gmail** (`noah/actions/gmail.py`): `gmail_status`, `gmail_list_messages`
+  (чтение входящих), `gmail_send_message` (confirm). Gmail требует OAuth —
+  токен через `gmail.access_token`/`refresh_token`.
+- **Whitelist** (`noah/supervisor.py`): хосты `api.telegram.org`,
+  `discord.com`/`api.discord.com`/`api.discordapp.com`,
+  `gmail.googleapis.com`, `oauth2.googleapis.com` — socket-guard пропускает.
+- Все «отправить» — `confirm` + DLP (секреты не уходят наружу); токены
+  маскируют; отсутствие токена — честный пропуск.
+- `config.json`: секции `telegram`/`discord`/`gmail`.
+
+**Тесты:** 30/30 (добавлен `tests/test_integrations.py`, 7 тестов).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 

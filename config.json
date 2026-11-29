@@ -180,5 +180,25 @@
     "headless": true,
     "max_steps": 15,
     "timeout": 120
+  },
+  "telegram": {
+    "bot_token": "",
+    "chat_id": "",
+    "base_url": "https://api.telegram.org",
+    "timeout": 15
+  },
+  "discord": {
+    "bot_token": "",
+    "channel_id": "",
+    "base_url": "https://discord.com/api/v10",
+    "timeout": 15
+  },
+  "gmail": {
+    "access_token": "",
+    "refresh_token": "",
+    "client_id": "",
+    "client_secret": "",
+    "user_email": "me",
+    "timeout": 15
   }
 }
