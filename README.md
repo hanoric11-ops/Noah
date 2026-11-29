@@ -1,6 +1,6 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.33.5** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.33.6** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
 > [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
 
@@ -39,7 +39,7 @@
 | 1 | Внутренняя студия (фото/видео/текст) | ⏳ Планируется | — |
 | 2 | Генератор full-stack приложений | ⏳ Планируется | — |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
-| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.5 |
+| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.6 |
 | 5 | Максимальная приватность | ✅ | supervisor.py |
 | 6 | Песочница | ⏳ Планируется | — |
 | 7 | Работа со всеми файлами | ✅ | actions/files.py |
@@ -155,6 +155,10 @@ AST-статический работает как обычно, VirusTotal пр
 
 ## 📖 История версий
 
+- **v0.33.6** — генератор приложений (требование №2): генерация
+  full-stack из описания локально (`noah/actions/appgen.py`):
+  `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,
+  `appgen_open` (окно процесса). Тесты 43/43.
 - **v0.33.5** — внутренняя студия (требование №1): фасад над ComfyUI
   (`noah/actions/studio.py`) — `studio_status`, `studio_generate_image`
   (confirm), `studio_text` (через мозг), `studio_video` (планируется);

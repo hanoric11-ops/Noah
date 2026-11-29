@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.5** |
+| Текущая версия | **v0.33.6** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -39,7 +39,7 @@
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
 | 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото) | `noah/actions/studio.py` (v0.33.5) |
-| 2 | Генератор приложений | ⏳ Планируется | — |
+| 2 | Генератор приложений | 🔶 Частично (прототипы web/python) | `noah/actions/appgen.py` (v0.33.6) |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
 | 5 | Максимальная приватность | ✅ | supervisor.py (IP-whitelist, DLP) |
@@ -228,6 +228,22 @@
 - ComfyUI — localhost, supervisor пропускает.
 
 **Тесты:** 36/36 (добавлен `tests/test_studio.py`, 6 тестов).
+
+## 🚀 Генератор приложений (29.11.2026, v0.33.6)
+
+**Требование №2** — генерация full-stack приложений из описания на
+естественном языке, локально, окно процесса:
+
+- **`noah/actions/appgen.py`**:
+  - `appgen_status` (safe) — доступность + папка `<DATA_DIR>/apps`;
+  - `appgen_generate` (confirm) — создание приложения по описанию
+    (`web` — HTML/CSS/JS прототип, `python` — консольное); slug-sanitize
+    (кириллица/латиница), XSS-экранирование, повтор — честный пропуск;
+  - `appgen_list` (safe) — список приложений;
+  - `appgen_open` (confirm) — запуск приложения (окно процесса: браузер/subprocess).
+- Папка `<DATA_DIR>/apps/<slug>/` — пути внутри data, path-traversal защищён.
+
+**Тесты:** 43/43 (добавлен `tests/test_appgen.py`, 7 тестов).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
