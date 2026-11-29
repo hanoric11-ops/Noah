@@ -18,6 +18,7 @@ v0.29.5: «import websockets» обёрнут — раньше при отсут
 """
 import argparse
 import asyncio
+import json
 import logging
 import threading
 
