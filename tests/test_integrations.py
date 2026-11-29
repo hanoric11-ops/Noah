@@ -37,29 +37,25 @@ from noah.actions import execute  # noqa: E402
 
 
 def test_integration_actions_registered():
-    names = {"telegram_status", "telegram_get_updates", "telegram_send_message",
-             "discord_status", "discord_get_messages", "discord_send_message",
-             "gmail_status", "gmail_list_messages", "gmail_send_message"}
-    for n in names:
+    for n in ("telegram", "discord", "gmail"):
         assert n in A.REGISTRY, f"не зарегистрировано действие {n}"
 
 
 def test_send_is_confirm_risk():
-    for name in ("telegram_send_message", "discord_send_message", "gmail_send_message"):
-        assert A.REGISTRY[name].risk_for({}) == "confirm"
+    for name in ("telegram", "discord", "gmail"):
+        assert A.REGISTRY[name].risk_for({"action": "send"}) == "confirm"
 
 
 def test_status_and_read_are_safe():
-    for name in ("telegram_status", "telegram_get_updates",
-                 "discord_status", "discord_get_messages",
-                 "gmail_status", "gmail_list_messages"):
-        assert A.REGISTRY[name].risk_for({}) == "safe"
+    for name in ("telegram", "discord", "gmail"):
+        assert A.REGISTRY[name].risk_for({"action": "status"}) == "safe"
+        assert A.REGISTRY[name].risk_for({"action": "messages" if name == "discord" else "updates" if name == "telegram" else "list"}) == "safe"
 
 
 def test_no_token_honest_message():
     # без токена в конфиге — честный пропуск, не ошибка
-    for name in ("telegram_status", "discord_status", "gmail_status"):
-        out = execute(name, {})
+    for name, act in (("telegram", "status"), ("discord", "status"), ("gmail", "status")):
+        out = execute(name, {"action": act})
         assert "не задан" in out or "токен" in out.lower()
 
 
@@ -81,5 +77,5 @@ def test_integration_hosts_in_whitelist():
 
 def test_send_without_token_does_not_call_network():
     # даже с секретом в тексте — отсутствие токена даёт честный пропуск
-    out = execute("telegram_send_message", {"text": "карта 4111 1111 1111 1111"})
+    out = execute("telegram", {"action": "send", "text": "карта 4111 1111 1111 1111"})
     assert "не задан" in out or "токен" in out.lower()

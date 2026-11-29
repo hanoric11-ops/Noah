@@ -140,44 +140,43 @@ def discord_send_message(text: str, channel_id: str | None = None) -> str:
     return f"Discord: ошибка отправки — {data.get('error') or data}."
 
 
-register(Action(
-    name="discord_status",
-    description="Проверить подключение Discord-бота (токен важен).",
-    parameters={"type": "object", "properties": {}, "required": []},
-    risk="safe",
-    func=discord_status,
-))
+# ---------------------------------------------------------------- единый фасад `discord` (v0.34.0)
+# Оптимизация количества: 3 действий объединены в ОДНО `discord`.
+
+def discord(action: str = "status", text: str = "", chat_id: str = "",
+                  channel_id: str = "", to: str = "", subject: str = "",
+                  limit: int = 0, max_results: int = 0) -> str:
+    """Единый фасад discord. send требует подтверждения."""
+    a = str(action or "status").strip().lower()
+    if a == "status":
+        return discord_status()
+    if a == "messages":
+        return discord_get_messages(channel_id=channel_id, limit=limit or 20)
+    if a == "send":
+        return discord_send_message(text, channel_id=channel_id)
+    return (f"discord: неизвестное под-действие «{a}». "
+            "Доступны: status, messages, send.")
+
+
+def _discord_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "")).strip().lower() == "send" else "safe"
+
 
 register(Action(
-    name="discord_get_messages",
-    description="Получить последние сообщения Discord-канала (чтение).",
+    name="discord",
+    description="discord: статус, получение и отправка. Под-действия: "
+                "status, messages, send.",
     parameters={
         "type": "object",
         "properties": {
-            "channel_id": {"type": "string", "description": "ID канала; если не указан — из конфига."},
-            "limit": {"type": "integer", "description": "Сколько сообщений (1-100).", "default": 20},
+"action": {"type": "string", "description": "status/messages/send.", "default": "status"},
+            "text": {"type": "string", "description": "Текст сообщения."},
+            "channel_id": {"type": "string", "description": "Канал (по умолчанию — из конфига)."},
+            "limit": {"type": "integer", "description": "Лимит сообщений."},
         },
         "required": [],
     },
-    risk="safe",
-    func=discord_get_messages,
-))
-
-register(Action(
-    name="discord_send_message",
-    description="Отправить текстовое сообщение в Discord-канал (требует подтверждения).",
-    parameters={
-        "type": "object",
-        "properties": {
-            "text": {"type": "string", "description": "Текст сообщения."},
-            "channel_id": {"type": "string", "description": "ID канала; если не указан — из конфига."},
-        },
-        "required": ["text"],
-    },
-    risk="confirm",
-    func=discord_send_message,
-    details_fn=lambda a: [
-        f"Текст: {str(a.get('text', ''))[:200]}",
-        f"Канал: {a.get('channel_id') or '(из конфига)'}",
-    ],
+    risk=_discord_risk,
+    func=discord,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Текст: {str(a.get('text', ''))[:200]}", f"Канал: {a.get('channel_id', '')}"],
 ))
