@@ -184,6 +184,22 @@ def test_mind_graph_stats_and_empty(tmp_path):
     assert m["ok"] is False and m["result"]["status"] == "ignored"
 
 
+def test_mind_graph_context_in_dialog(tmp_path):
+    """Граф знаний попадает в контекст диалога."""
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_link",
+                          "src": "Ноя", "dst": "Компьютер", "relation": "управляет",
+                          "origin": "panel"})
+    ctx = mind.context_block("Как Ноя управляет компьютером?")
+    assert ctx and "Граф знаний" in ctx
+    assert "Ноя" in ctx and "управляет" in ctx
+    # без ссылок на сущности — граф не подкладывается
+    ctx2 = mind.context_block("Просто привет")
+    assert ctx2 is None or "Граф знаний" not in ctx2
+
+
 def test_mind_protocol_without_mind(tmp_path):
     core = _FakeCore(None)
     bus = _FakeBus()

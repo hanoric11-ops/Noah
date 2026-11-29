@@ -177,6 +177,48 @@ class KnowledgeStore:
                 (self.profile,)).fetchone()[0]
         return {"nodes": int(nodes), "edges": int(edges)}
 
+    def graph_context(self, query: str, max_chars: int = 400) -> str | None:
+        """Граф знаний, релевантный запросу (сущности + их связи)."""
+        query = str(query or "").strip()
+        if not query:
+            return None
+        low = query.lower()
+        found = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, kind FROM graph_nodes WHERE profile = ?",
+                (self.profile,)).fetchall()
+            for node_id, name, kind in rows:
+                if str(name).lower() not in low:
+                    continue
+                edges = self._conn.execute(
+                    "SELECT e.relation, n.name FROM graph_edges e "
+                    "JOIN graph_nodes n ON n.id = e.dst "
+                    "WHERE e.profile = ? AND e.src = ?",
+                    (self.profile, node_id)).fetchall()
+                back = self._conn.execute(
+                    "SELECT e.relation, n.name FROM graph_edges e "
+                    "JOIN graph_nodes n ON n.id = e.src "
+                    "WHERE e.profile = ? AND e.dst = ?",
+                    (self.profile, node_id)).fetchall()
+                found.append({"name": name, "kind": kind,
+                              "links": [{"relation": r, "to": n} for r, n in edges],
+                              "inbound": [{"relation": r, "from": n} for r, n in back]})
+        if not found:
+            return None
+        lines = ["Граф знаний Ной (связи между сущностями):"]
+        total = len(lines[0])
+        for node in found:
+            links = ([f"→ {l['to']} ({l['relation']})" for l in node["links"]]
+                     + [f"← {l['from']} ({l['relation']})" for l in node["inbound"]])
+            line = f"- {node['name']}: " + ", ".join(links) if links else \
+                   f"- {node['name']} (связей нет)"
+            if total + len(line) > max_chars:
+                break
+            lines.append(line)
+            total += len(line)
+        return "\n".join(lines) if len(lines) > 1 else None
+
     # ------------------------------------------------------------------ заметки
     def remember(self, content: str, topic: str | None = None,
                  kind: str = "факт", importance: int = 1,
