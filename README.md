@@ -1,6 +1,6 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.34.6** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.34.7** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
 > [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
 

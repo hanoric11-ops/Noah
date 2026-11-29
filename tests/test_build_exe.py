@@ -47,3 +47,27 @@ def test_build_without_pyinstaller_is_honest():
         capture_output=True, text=True, cwd=str(ROOT))
     # либо готов (если PyInstaller установлен), либо честная причина
     assert "Сборка готова" in out.stdout or "PyInstaller не установлен" in out.stdout
+
+
+def test_prepare_release_script():
+    """v0.34.7 (пункт 7/13): скрипт подготовки релиза коммерческого продукта."""
+    from pathlib import Path as _P
+    script = _P(ROOT) / "scripts" / "prepare_release.py"
+    assert script.is_file()
+    text = script.read_text(encoding="utf-8")
+    # ключевые элементы
+    for token in ("_check_tree", "_actions_summary", "_skills_summary",
+                  "_icons_summary", "build_report", "downloads.json",
+                  "hwprobe.json"):
+        assert token in text, f"нет {token}"
+
+
+def test_prepare_release_runs_check():
+    """v0.34.7: скрипт --check запускается и проверяет чистоту."""
+    import subprocess
+    import sys
+    out = subprocess.run(
+        [sys.executable, "scripts/prepare_release.py", "--check"],
+        capture_output=True, text=True, cwd=str(ROOT), timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "Проверка личных следов" in out.stdout
