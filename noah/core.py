@@ -1894,7 +1894,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             pass
         bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
                   "ts": time.time(),
-                  "channel": message.get("channel")})
+                  "channel": message.get("channel"),
+                  "rid": message.get("rid")})
         return
 
     if msg_type == "chat.new_session":

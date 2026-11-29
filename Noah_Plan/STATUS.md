@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.16** |
+| Текущая версия | **v0.33.17** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -388,6 +388,20 @@
   при отсутствии — честный пропуск с инструкцией.
 
 **Тесты:** 93/93 (9 тестов office).
+
+## 📱 Пульт с телефона (29.11.2026, v0.33.17)
+
+Интеграция **«пульт с телефона»** (t3code из каталога):
+
+- **`noah/remote/`**: локальный HTTP-пульт (0.0.0.0, без зависимостей):
+  - mobile-страница: диалог + список действий + статус;
+  - API `/api/status`, `/api/actions`, `/api/chat`, `/api/action`;
+  - чат через шины ядра (DLP + надзиратель);
+  - confirm-gating действий; токен-аутентификация (data/noah.token);
+  - запуск: `python -m noah.remote [--port N]`.
+- `noah/core.py`: ответ `chat.assistant`回声 `rid` (пульт сопоставляет).
+
+**Тесты:** 102/102 (9 тестов remote).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
