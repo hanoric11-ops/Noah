@@ -18,3 +18,8 @@ noah.lock
 runtime/manifest.json
 crash/
 data/speech/
+# Сборка exe (scripts/build_exe.py): временные артефакты сборки
+build/
+dist/
+*.spec
+Noah.exe
