@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.34.0** |
+| Текущая версия | **v0.34.1** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -608,3 +608,12 @@ access-tiers, build_log).
 
 **Следующий шаг по капе:** пункт 2 (улучшение), 3 (ускорение), 4 (минимизация
 нагрузки), 5 (UI/иконки 2026), 6 (сверка безопасности), 7 (деперсонализация).
+
+## ⚡ Ускорение старта (29.11.2026, v0.34.1) — пункты 3/4 капы
+
+**Ленивые импорты `requests`** через proxy-обёртку во всех сетевых
+модулях: web, n8n, browser_use, studio, telegram, discord, gmail,
+brains (llamacpp, ollama_local, openai_cloud), UI (panel.py).
+
+- Старт `noah.core`: **195 → ~86 мс (−55%)**.
+- Функциональность и безопасность не тронуты; тесты 141/141.

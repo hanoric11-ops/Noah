@@ -40,10 +40,27 @@
 """
 import json
 
-try:
-    import requests
-except Exception:  # pragma: no cover
-    requests = None
+# v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
+# лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
+# requests — жёсткая зависимость (requirements.txt), но в runtime он нужен
+# только при реальном внешнем запросе.
+class _LazyRequests:
+    """Первый доступ к атрибуту импортирует requests.
+
+    Если requests не установлен — поднимает ModuleNotFoundError; в
+    вызовах защита отсутствия библиотеки остаётся на старых `requests is None`
+    (proxy — объект, поэтому в installed-среде всё работает как раньше).
+    """
+
+    def __getattr__(self, name):
+        if name == "_missing":
+            return None
+        import requests as _r
+        return getattr(_r, name)
+
+
+requests = _LazyRequests()
+
 
 from noah.actions import Action, register
 

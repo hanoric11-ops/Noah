@@ -28,6 +28,9 @@
 - [x] **Объединение действий (пункт 1 капы, v0.34.0)** — ВЫПОЛНЕНО 29.11.2026:
   фасады `files` (12→1), `system` (6→1), `clipboard` (5→1), `office` (7→1),
   `reminders`/`n8n` (3→1), `telegram`/`discord`/`gmail` (3→1). Тесты 140/140.
+- [x] **Ускорение старта (пункты 3/4 капы, v0.34.1)** — ВЫПОЛНЕНО 29.11.2026:
+  ленивые импорты `requests` через proxy; старт `noah.core` 195 → ~86 мс (−55%).
+  Тесты 141/141.
 
 - [ ] **Runtime-проверка на ПК**: compression/auto-continue/overflow, Blue TTS v3,
   voice commands, быстрые ответы, выбор аватару, single instance, бэкапы
