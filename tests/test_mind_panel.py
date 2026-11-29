@@ -48,6 +48,20 @@ def test_panel_mind_controls():
     assert "_mind_toggle_evolve" in text and "_mind_review" in text
 
 
+def test_panel_mind_graph_block():
+    """v0.33.27: блок графа знаний в панели Разум."""
+    text = _read(PANEL)
+    assert "self.mind_graph_text" in text
+    assert "self.mind_graph_v" in text
+    assert "_mind_graph_stats" in text and "_mind_graph_find" in text
+    # действия через протокол mind.action
+    assert '"action": "graph_stats"' in text
+    assert '"action": "graph_query"' in text
+    # обработка ответов разума
+    assert 'elif action == "graph_stats":' in text
+    assert 'elif action == "graph_query":' in text
+
+
 def test_core_mind_protocol():
     text = _read(CORE)
     # протокол в списке известных типов
