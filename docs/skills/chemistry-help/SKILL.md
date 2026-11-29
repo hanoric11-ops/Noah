@@ -9,5 +9,5 @@ description: Helps with chemistry: reactions, calculations, terminology. Use whe
 4. Ответ — с объяснением.
 
 Gotchas:
-• Уравнения反应 — баланс по элементам и заряду.
+• Уравнения реакций — баланс по элементам и заряду.
 • При сложных задачах — разбивайте на этапы.
