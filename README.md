@@ -1,6 +1,6 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.33.4** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.33.5** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
 > [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
 
@@ -39,7 +39,7 @@
 | 1 | Внутренняя студия (фото/видео/текст) | ⏳ Планируется | — |
 | 2 | Генератор full-stack приложений | ⏳ Планируется | — |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
-| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.4 |
+| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.5 |
 | 5 | Максимальная приватность | ✅ | supervisor.py |
 | 6 | Песочница | ⏳ Планируется | — |
 | 7 | Работа со всеми файлами | ✅ | actions/files.py |
@@ -155,6 +155,10 @@ AST-статический работает как обычно, VirusTotal пр
 
 ## 📖 История версий
 
+- **v0.33.5** — внутренняя студия (требование №1): фасад над ComfyUI
+  (`noah/actions/studio.py`) — `studio_status`, `studio_generate_image`
+  (confirm), `studio_text` (через мозг), `studio_video` (планируется);
+  секция `studio` в config.json. Тесты 36/36.
 - **v0.33.4** — интеграции Telegram/Discord/Gmail (фаза 8): три
   новомодульные интеграции в `noah/actions/` (status/get/send; send —
   confirm + DLP), whitelist надзирателя разрешает хосты интеграций,

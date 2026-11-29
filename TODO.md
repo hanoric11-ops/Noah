@@ -164,6 +164,12 @@
       whitelist надзирателя разрешает хосты интеграций; секции
       `telegram`/`discord`/`gmail` в config.json. Тесты 30/30.
       Осталось: ввести реальные токены в config.json на ПК хозяина.
+- [x] **Внутренняя студия** (требование №1, v0.33.5): фасад над ComfyUI
+      (`noah/actions/studio.py`): `studio_status`, `studio_generate_image`
+      (confirm, POST /prompt → polling /history), `studio_text` (через мозг),
+      `studio_video` (MoneyPrinterTurbo/LTX, планируется). Секция `studio`
+      в config.json. Тесты 36/36. Осталось: доработать видео-ветку
+      (MoneyPrinterTurbo/LTX) и текст/книги по запросу хозяина.
 - [ ] Разум: панель интерфейса — вкладка «Разум» (память/идеи/модули) —
       когда хозяин скажет; сейчас Разум работает голосом и фразами в чате
 

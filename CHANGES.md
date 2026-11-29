@@ -1,5 +1,25 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.33.5: внутренняя студия (требование №1)
+
+Студия генерации фото/видео/текстов — фасад над локальными сервисами
+генерации. Реализована фото-ветка через **ComfyUI** (локальный сервер,
+REST API) по паттерну действий (реестр, safe/confirm):
+
+- **`noah/actions/studio.py`**:
+  - `studio_status` (safe) — проверка доступности ComfyUI (`/system_stats`);
+  - `studio_generate_image` (confirm) — генерация фото: POST /prompt →
+    по polling /history → файл результата (честный пропуск если ComfyUI
+    не запущен);
+  - `studio_text` (safe) — генерация текста через мозг Ноя
+    (`handle_message`, честный пропуск если мозг не настроен);
+  - `studio_video` (confirm) — видео-ветка (MoneyPrinterTurbo/LTX) —
+    честный пропуск, планируется.
+- `config.json`: секция `studio` (`comfy_url`, `model`, `timeout`).
+- ComfyUI слушает localhost — supervisor пропускает (127.0.0.1 в whitelist).
+- Тесты 36/36 (добавлен `tests/test_studio.py`: 6 тестов — регистрация,
+  риск, честный пропуск, структура workflow).
+
 ## 29 ноября 2026 — v0.33.4: интеграции Telegram/Discord/Gmail (фаза 8)
 
 Интеграции обмена сообщениями — фаза 8 плана. Три новомодульные
