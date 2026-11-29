@@ -1,0 +1,62 @@
+"""v0.33.13: статическая проверка панели «Разум».
+
+PySide6 не установлен в тест-окружении, поэтому UI проверяется
+статически: наличие страницы, навигации, протокола mind.* и
+обработки сообщений в Panel. GUI-поведение проверяется вручную.
+"""
+PANEL = "noah/ui/panel.py"
+CORE = "noah/core.py"
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def test_panel_has_mind_page():
+    text = _read(PANEL)
+    assert "def _mind_page(self)" in text
+    assert "PAGE_MIND" in text
+    assert "PAGE_LABELS" in text and '"Разум"' in text
+    # страница в stack и навигация
+    assert "self.stack.addWidget(self._mind_page())" in text
+    assert "(12, \"🧠\", \"Разум\")" in text
+
+
+def test_panel_switch_page_mind():
+    text = _read(PANEL)
+    assert "elif idx == self.PAGE_MIND:" in text
+    assert "self._refresh_mind()" in text
+
+
+def test_panel_handles_mind_bus_messages():
+    text = _read(PANEL)
+    for mtype in ("mind.status", "mind.list", "mind.result"):
+        assert f"elif mtype == \"{mtype}\":" in text
+
+
+def test_panel_mind_controls():
+    text = _read(PANEL)
+    # память / идеи / модули + действия
+    assert "self.mind_notes_list" in text
+    assert "self.mind_ideas_list" in text
+    assert "self.mind_modules_list" in text
+    assert "_mind_add_note" in text and "_mind_del_note" in text
+    assert "_mind_add_idea" in text and "_mind_approve_idea" in text
+    assert "_mind_done_idea" in text and "_mind_reject_idea" in text
+    assert "_mind_run_module" in text
+    assert "_mind_toggle_evolve" in text and "_mind_review" in text
+
+
+def test_core_mind_protocol():
+    text = _read(CORE)
+    # протокол в списке известных типов
+    for mtype in ("mind.status", "mind.list", "mind.action"):
+        assert mtype in text
+    assert '"mind.status",' in text and '"mind.list",' in text
+    assert '"mind.action",' in text
+    # обработка в _process_bus_message
+    assert 'if msg_type == "mind.status":' in text
+    assert 'if msg_type == "mind.list":' in text
+    assert 'if msg_type == "mind.action":' in text
+    assert "evolve_enabled()" in text  # флаг саморазвития для панели

@@ -1,0 +1,152 @@
+"""v0.33.13: протокол «Разум» для панели (mind.* по шине).
+
+Проверяет, что _process_bus_message ядра корректно обрабатывает
+mind.status / mind.list / mind.action и отвечает в шину:
+- mind.status → mind.status (ok + данные);
+- mind.list   → mind.list   (kind: notes/ideas/reflections/modules);
+- mind.action → mind.result (remember/idea_add/forget/evolve/run_module…);
+- без Разума — честный ответ ok=False.
+"""
+class _FakeBus:
+    """Заглушка шины: перехватывает отправленные сообщения."""
+
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    def send(self, msg: dict) -> None:
+        self.sent.append(msg)
+
+
+class _FakeCore:
+    """Минимальный ядро-заглушка для _process_bus_message: только _mind."""
+
+    def __init__(self, mind):
+        self._mind = mind
+
+
+def _make_mind(tmp_path):
+    from noah.mind import Mind
+    return Mind(data_dir=tmp_path / "mind", profile="test")
+
+
+def _call_bus(core, bus, msg):
+    from noah.core import _process_bus_message
+    _process_bus_message(core, bus, msg)
+
+
+def test_mind_status_ok(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    mind.knowledge.remember("любит пиццу", topic="еда")
+    _call_bus(core, bus, {"type": "mind.status", "origin": "panel"})
+    assert len(bus.sent) == 1
+    m = bus.sent[0]
+    assert m["type"] == "mind.status" and m["ok"] is True
+    assert m["data"]["memory"]["notes"] == 1
+    assert m["data"]["evolve"] is False
+    assert "memory.db" not in str(m)  # нет чувствительных данных
+
+
+def test_mind_list_notes_and_ideas(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    mind.knowledge.remember("факт один")
+    mind.knowledge.remember("факт два")
+    mind.evolution.idea_add("идея А")
+    mind.evolution.idea_add("идея Б")
+
+    _call_bus(core, bus, {"type": "mind.list", "kind": "notes",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.list" and m["kind"] == "notes" and m["ok"] is True
+    assert len(m["items"]) == 2
+    assert m["items"][0]["content"] in ("факт один", "факт два")
+
+    _call_bus(core, bus, {"type": "mind.list", "kind": "ideas",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.list" and m["kind"] == "ideas" and m["ok"] is True
+    assert len(m["items"]) == 2
+    assert {it["status"] for it in m["items"]} == {"новая"}
+
+
+def test_mind_list_modules_and_reflections(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.list", "kind": "modules",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.list" and m["kind"] == "modules" and m["ok"] is True
+    assert isinstance(m["items"], list) and m["items"]
+
+    _call_bus(core, bus, {"type": "mind.list", "kind": "reflections",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.list" and m["kind"] == "reflections"
+    assert m["ok"] is True
+
+
+def test_mind_action_remember_and_forget(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "remember",
+                          "content": "хозяин любит кофе", "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.result" and m["action"] == "remember"
+    assert m["ok"] is True and m["result"]["status"] == "ok"
+    nid = m["result"]["id"]
+    assert nid and mind.knowledge.find(nid)
+
+    _call_bus(core, bus, {"type": "mind.action", "action": "forget",
+                          "id": nid, "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.result" and m["action"] == "forget"
+    assert m["ok"] is True
+    assert mind.knowledge.find(nid) is None
+
+
+def test_mind_action_idea_flow(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "idea_add",
+                          "title": "идея из панели", "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is True and m["result"]["status"] == "ok"
+    iid = m["result"]["id"]
+    _call_bus(core, bus, {"type": "mind.action", "action": "approve_idea",
+                          "id": iid, "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.result" and m["action"] == "approve_idea"
+    assert m["ok"] is True
+
+
+def test_mind_action_evolve_toggle(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "evolve_on",
+                          "origin": "panel"})
+    assert bus.sent[-1]["ok"] is True
+    assert bus.sent[-1]["result"]["evolve"] is True
+    _call_bus(core, bus, {"type": "mind.action", "action": "evolve_off",
+                          "origin": "panel"})
+    assert bus.sent[-1]["result"]["evolve"] is False
+
+
+def test_mind_protocol_without_mind(tmp_path):
+    core = _FakeCore(None)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.status", "origin": "panel"})
+    assert bus.sent[-1]["type"] == "mind.status" and bus.sent[-1]["ok"] is False
+    _call_bus(core, bus, {"type": "mind.list", "kind": "notes",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["type"] == "mind.list" and m["ok"] is False and m["items"] == []
+    _call_bus(core, bus, {"type": "mind.action", "action": "remember",
+                          "content": "x", "origin": "panel"})
+    assert bus.sent[-1]["type"] == "mind.result" and bus.sent[-1]["ok"] is False

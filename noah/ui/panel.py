@@ -930,10 +930,12 @@ class Panel(QMainWindow):
     PAGE_HOME, PAGE_CHAT, PAGE_REMIND, PAGE_MEMORY, PAGE_ACTIONS, PAGE_SETTINGS, PAGE_LOG = range(7)
     # v0.9.0 «Личный Ной»: новые личные разделы
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
+    # v0.33.13: «Разум» — память, идеи, модули саморазвития
+    PAGE_MIND = 12
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
                    (3, "Память"), (4, "Действия"), (5, "Настройки"), (6, "Журнал"),
                    (7, "Пользователи"), (8, "Контакты"), (9, "Навыки"),
-                   (10, "Проекты"), (11, "Проводник")]
+                   (10, "Проекты"), (11, "Проводник"), (12, "Разум")]
 
     # v0.9.4 «Говорящий Ной»: голос из аудио-потока → GUI (Qt сам переносит
     # сигнал в поток интерфейса — трогать виджеты из потока звука нельзя)
@@ -1446,7 +1448,8 @@ class Panel(QMainWindow):
             ("ИНСТРУМЕНТЫ", ((2, "⏰", "Напоминания"), (9, "🧩", "Навыки"),
                              (10, "🗂", "Проекты"), (11, "📁", "Проводник"),
                              (4, "⚡", "Действия"))),
-            ("СИСТЕМА", ((6, "▤", "Журнал"), (5, "☰", "Настройки"))),
+            ("СИСТЕМА", ((6, "▤", "Журнал"), (5, "☰", "Настройки"),
+                          (12, "🧠", "Разум"))),
         )
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
@@ -2432,6 +2435,7 @@ class Panel(QMainWindow):
         self.stack.addWidget(self._skills_page())     # 9
         self.stack.addWidget(self._projects_page())   # 10
         self.stack.addWidget(self._files_page())      # 11
+        self.stack.addWidget(self._mind_page())       # 12 «Разум»
         return self.stack
 
     def _switch_page(self, idx: int) -> None:
@@ -2464,6 +2468,8 @@ class Panel(QMainWindow):
             if self.files_search.text().strip():
                 self.bus.send({"type": "files.search",
                                "query": self.files_search.text().strip()})
+        elif idx == self.PAGE_MIND:
+            self._refresh_mind()
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -3383,6 +3389,313 @@ class Panel(QMainWindow):
             self._clear_chat()
             self._append_bubble("noah", "Память этого профиля очищена. Начнём с чистого листа!", brain="система")
             self.bus.send({"type": "stats.get"})
+
+    # ================================================================== РАЗУМ
+    def _mind_page(self) -> QWidget:
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(22, 20, 22, 20)
+        outer.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        v = QVBoxLayout(content)
+        v.setContentsMargins(0, 0, 8, 2)
+        v.setSpacing(12)
+
+        cap = QLabel("Разум")
+        cap.setObjectName("page")
+        v.addWidget(cap)
+        sub = QLabel("Разум Ной — память, идеи и модули саморазвития. Ной сам "
+                     "запоминает факты о вас, придумывает идеи и может запускать "
+                     "модули самоанализа. Всё локально, в SQLite data/mind/.")
+        sub.setObjectName("pageSub")
+        sub.setWordWrap(True)
+        v.addWidget(sub)
+
+        # ---------------- статус разума
+        status_card = self._card()
+        sv = QVBoxLayout(status_card)
+        sv.setContentsMargins(16, 14, 16, 14)
+        sv.setSpacing(6)
+        sv.addWidget(self._card_title("Состояние разума"))
+        self.mind_status_v = QLabel("Загрузка…")
+        self.mind_status_v.setObjectName("heroSub")
+        self.mind_status_v.setWordWrap(True)
+        sv.addWidget(self.mind_status_v)
+        srow = QHBoxLayout()
+        b_evolve = QPushButton("Саморазвитие: —")
+        b_evolve.setObjectName("ghost")
+        b_evolve.setCursor(Qt.PointingHandCursor)
+        b_evolve.setToolTip("Включить/выключить циклы самоанализа (раз в 30 минут)")
+        b_evolve.clicked.connect(self._mind_toggle_evolve)
+        b_review = QPushButton("Проверить себя")
+        b_review.setObjectName("ghost")
+        b_review.setCursor(Qt.PointingHandCursor)
+        b_review.setToolTip("Запустить цикл самоанализа прямо сейчас")
+        b_review.clicked.connect(self._mind_review)
+        srow.addWidget(b_evolve)
+        srow.addWidget(b_review)
+        srow.addStretch(1)
+        sv.addLayout(srow)
+        self.mind_evolve_btn = b_evolve
+        v.addWidget(status_card)
+
+        # ---------------- память (факты)
+        mem_card = self._card()
+        mv = QVBoxLayout(mem_card)
+        mv.setContentsMargins(16, 14, 16, 14)
+        mv.setSpacing(8)
+        mhead = QHBoxLayout()
+        mhead.addWidget(self._card_title("Память — факты и размышления"))
+        mhead.addStretch(1)
+        b_remember = QPushButton("＋ Запомнить факт")
+        b_remember.setObjectName("ghost")
+        b_remember.setCursor(Qt.PointingHandCursor)
+        b_remember.clicked.connect(self._mind_add_note)
+        mhead.addWidget(b_remember)
+        mv.addLayout(mhead)
+        self.mind_notes_v = QLabel("Загрузка…")
+        self.mind_notes_v.setObjectName("pageSub")
+        self.mind_notes_v.setWordWrap(True)
+        mv.addWidget(self.mind_notes_v)
+        self.mind_notes_list = QListWidget()
+        self.mind_notes_list.setObjectName("mindList")
+        mv.addWidget(self.mind_notes_list, 1)
+        mnrow = QHBoxLayout()
+        self.mind_note_text = QLineEdit()
+        self.mind_note_text.setPlaceholderText("Факт, который Ной должен запомнить…")
+        mnrow.addWidget(self.mind_note_text, 1)
+        b_note_add = QPushButton("Запомнить")
+        b_note_add.setObjectName("ghost")
+        b_note_add.setCursor(Qt.PointingHandCursor)
+        b_note_add.clicked.connect(self._mind_add_note)
+        mnrow.addWidget(b_note_add)
+        mv.addLayout(mnrow)
+        b_note_del = QPushButton("Удалить выбранный факт")
+        b_note_del.setObjectName("danger")
+        b_note_del.setCursor(Qt.PointingHandCursor)
+        b_note_del.clicked.connect(self._mind_del_note)
+        mv.addWidget(b_note_del)
+        v.addWidget(mem_card)
+
+        # ---------------- идеи
+        ide_card = self._card()
+        iv = QVBoxLayout(ide_card)
+        iv.setContentsMargins(16, 14, 16, 14)
+        iv.setSpacing(8)
+        iv.addWidget(self._card_title("Идеи — что Ной придумал"))
+        self.mind_ideas_v = QLabel("Загрузка…")
+        self.mind_ideas_v.setObjectName("pageSub")
+        self.mind_ideas_v.setWordWrap(True)
+        iv.addWidget(self.mind_ideas_v)
+        self.mind_ideas_list = QListWidget()
+        self.mind_ideas_list.setObjectName("mindList")
+        iv.addWidget(self.mind_ideas_list, 1)
+        irow = QHBoxLayout()
+        self.mind_idea_text = QLineEdit()
+        self.mind_idea_text.setPlaceholderText("Идея (Ной придумывает автоматически и по вашей просьбе)…")
+        irow.addWidget(self.mind_idea_text, 1)
+        b_idea_add = QPushButton("＋ Сказать идею")
+        b_idea_add.setObjectName("ghost")
+        b_idea_add.setCursor(Qt.PointingHandCursor)
+        b_idea_add.clicked.connect(self._mind_add_idea)
+        irow.addWidget(b_idea_add)
+        iv.addLayout(irow)
+        iroww = QHBoxLayout()
+        b_idea_approve = QPushButton("Одобрить выбранную")
+        b_idea_approve.setObjectName("ghost")
+        b_idea_approve.setCursor(Qt.PointingHandCursor)
+        b_idea_approve.clicked.connect(self._mind_approve_idea)
+        b_idea_done = QPushButton("Выполнено")
+        b_idea_done.setObjectName("ghost")
+        b_idea_done.setCursor(Qt.PointingHandCursor)
+        b_idea_done.clicked.connect(self._mind_done_idea)
+        b_idea_reject = QPushButton("Отклонить")
+        b_idea_reject.setObjectName("danger")
+        b_idea_reject.setCursor(Qt.PointingHandCursor)
+        b_idea_reject.clicked.connect(self._mind_reject_idea)
+        iroww.addWidget(b_idea_approve)
+        iroww.addWidget(b_idea_done)
+        iroww.addWidget(b_idea_reject)
+        iv.addLayout(iroww)
+        v.addWidget(ide_card)
+
+        # ---------------- модули
+        mod_card = self._card()
+        odv = QVBoxLayout(mod_card)
+        odv.setContentsMargins(16, 14, 16, 14)
+        odv.setSpacing(8)
+        odv.addWidget(self._card_title("Модули саморазвития"))
+        self.mind_modules_v = QLabel("Загрузка…")
+        self.mind_modules_v.setObjectName("pageSub")
+        self.mind_modules_v.setWordWrap(True)
+        odv.addWidget(self.mind_modules_v)
+        self.mind_modules_list = QListWidget()
+        self.mind_modules_list.setObjectName("mindList")
+        odv.addWidget(self.mind_modules_list, 1)
+        mrow = QHBoxLayout()
+        b_mod_run = QPushButton("Запустить выбранный модуль")
+        b_mod_run.setObjectName("ghost")
+        b_mod_run.setCursor(Qt.PointingHandCursor)
+        b_mod_run.clicked.connect(self._mind_run_module)
+        mrow.addWidget(b_mod_run)
+        mrow.addStretch(1)
+        odv.addLayout(mrow)
+        self.mind_mod_result = QLabel("")
+        self.mind_mod_result.setObjectName("pageSub")
+        self.mind_mod_result.setWordWrap(True)
+        odv.addWidget(self.mind_mod_result)
+        v.addWidget(mod_card)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
+        # запоминаем элементы для обновления
+        self._mind_cache = {}
+        return w
+
+    # -------------------------------------------------------------- работа разума
+    def _refresh_mind(self) -> None:
+        self.bus.send({"type": "mind.status"})
+        self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
+        self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+        self.bus.send({"type": "mind.list", "kind": "modules"})
+
+    def _fill_mind_notes(self, items: list) -> None:
+        self.mind_notes_list.clear()
+        for it in items or []:
+            nid = it.get("id")
+            topic = (it.get("topic") or "").strip()
+            text = str(it.get("content") or "").strip()
+            label = f"#{nid} · {text[:90]}" + (f"  ({topic})" if topic else "")
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, nid)
+            self.mind_notes_list.addItem(item)
+        self.mind_notes_v.setText(
+            f"Записано фактов: {len(items or [])}. "
+            "«Запомни …» в диалоге — самый быстрый способ добавить факт.")
+
+    def _fill_mind_ideas(self, items: list) -> None:
+        self.mind_ideas_list.clear()
+        for it in items or []:
+            nid = it.get("id")
+            title = str(it.get("title") or "").strip()
+            status = (it.get("status") or "new").strip()
+            label = f"#{nid} · [{status}] {title[:90]}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, nid)
+            self.mind_ideas_list.addItem(item)
+        if items:
+            states = {}
+            for it in items:
+                st = (it.get("status") or "new").strip()
+                states[st] = states.get(st, 0) + 1
+            desc = ", ".join(f"{k}: {v}" for k, v in sorted(states.items()))
+            self.mind_ideas_v.setText(f"Всего идей: {len(items)} ({desc}).")
+        else:
+            self.mind_ideas_v.setText(
+                "Идей пока нет. Ной придумывает их в циклах самоанализа — "
+                "или вы можете предложить свою.")
+
+    def _fill_mind_modules(self, items: list) -> None:
+        self.mind_modules_list.clear()
+        for it in items or []:
+            name = str(it.get("name") or "").strip()
+            desc = str(it.get("description") or "").strip()
+            item = QListWidgetItem(f"🧩 {name} — {desc[:80]}" if desc else f"🧩 {name}")
+            item.setData(Qt.UserRole, name)
+            self.mind_modules_list.addItem(item)
+        self.mind_modules_v.setText(
+            f"Модулей: {len(items or [])}. Запуск — по подтверждению; "
+            "результат появится здесь и в чате.")
+
+    def _mind_set_evolve(self, on: bool) -> None:
+        self.mind_evolve_btn.setText("Саморазвитие: вкл" if on else "Саморазвитие: выкл")
+
+    def _mind_toggle_evolve(self) -> None:
+        on = self.mind_evolve_btn.text().startswith("Саморазвитие: выкл")
+        self.bus.send({"type": "mind.action", "action": "evolve_on" if on else "evolve_off"})
+
+    def _mind_review(self) -> None:
+        self.bus.send({"type": "mind.action", "action": "review_now"})
+
+    def _mind_add_note(self) -> None:
+        text = self.mind_note_text.text().strip()
+        if not text:
+            self._toast(APP_NAME, "Сначала напишите факт для запоминания.", 4000)
+            return
+        self.bus.send({"type": "mind.action", "action": "remember", "content": text})
+        self.mind_note_text.clear()
+
+    def _mind_del_note(self) -> None:
+        item = self.mind_notes_list.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Сначала выберите факт для удаления.", 4000)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Удалить факт")
+        box.setIcon(QMessageBox.Warning)
+        box.setText("Удалить выбранный факт из памяти разума?")
+        box.setInformativeText("Факт перестанет попадать в контекст Ноя. Это необратимо.")
+        yes = box.addButton("Удалить", QMessageBox.YesRole)
+        box.addButton("Отмена", QMessageBox.NoRole)
+        box.exec()
+        if box.clickedButton() is yes:
+            self.bus.send({"type": "mind.action", "action": "forget",
+                           "id": item.data(Qt.UserRole)})
+
+    def _mind_add_idea(self) -> None:
+        text = self.mind_idea_text.text().strip()
+        if not text:
+            self._toast(APP_NAME, "Сначала напишите идею.", 4000)
+            return
+        self.bus.send({"type": "mind.action", "action": "idea_add", "title": text})
+        self.mind_idea_text.clear()
+
+    def _mind_approve_idea(self) -> None:
+        item = self.mind_ideas_list.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Сначала выберите идею.", 4000)
+            return
+        self.bus.send({"type": "mind.action", "action": "approve_idea",
+                       "id": item.data(Qt.UserRole)})
+
+    def _mind_done_idea(self) -> None:
+        item = self.mind_ideas_list.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Сначала выберите идею.", 4000)
+            return
+        self.bus.send({"type": "mind.action", "action": "done_idea",
+                       "id": item.data(Qt.UserRole)})
+
+    def _mind_reject_idea(self) -> None:
+        item = self.mind_ideas_list.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Сначала выберите идею.", 4000)
+            return
+        self.bus.send({"type": "mind.action", "action": "reject_idea",
+                       "id": item.data(Qt.UserRole)})
+
+    def _mind_run_module(self) -> None:
+        item = self.mind_modules_list.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Сначала выберите модуль.", 4000)
+            return
+        name = item.data(Qt.UserRole)
+        box = QMessageBox(self)
+        box.setWindowTitle("Запуск модуля")
+        box.setIcon(QMessageBox.Information)
+        box.setText(f"Запустить модуль «{name}»?")
+        box.setInformativeText("Модуль самоанализа запустится в фоне; результат появится "
+                               "в этом разделе и в чате.")
+        yes = box.addButton("Запустить", QMessageBox.YesRole)
+        box.addButton("Отмена", QMessageBox.NoRole)
+        box.exec()
+        if box.clickedButton() is yes:
+            self.bus.send({"type": "mind.action", "action": "run_module",
+                           "name": name, "confirmed": True})
 
     # ================================================================== ДЕЙСТВИЯ
     def _actions_page(self) -> QWidget:
@@ -5555,6 +5868,64 @@ class Panel(QMainWindow):
         elif mtype == "files.status":
             self._files_status = msg.get("status") or {}
             self._update_files_status()
+
+        # ============================================== v0.33.13 «Разум»
+        elif mtype == "mind.status":
+            if not msg.get("ok"):
+                self.mind_status_v.setText(str(msg.get("message") or "Разум недоступен"))
+                return
+            data = msg.get("data") or {}
+            _mem = data.get("memory") or {}
+            self.mind_status_v.setText(
+                f"Память: {_mem.get('notes', 0)} фактов, "
+                f"{_mem.get('reflections', 0)} размышлений; "
+                f"модулей: {len(data.get('modules') or [])}. "
+                f"{str(data.get('evolution') or '').strip()}")
+            evolve = data.get("evolve")
+            if evolve is not None:
+                self._mind_set_evolve(bool(evolve))
+        elif mtype == "mind.list":
+            kind = str(msg.get("kind", ""))
+            if not msg.get("ok"):
+                if kind == "notes":
+                    self._fill_mind_notes([])
+                elif kind == "ideas":
+                    self._fill_mind_ideas([])
+                elif kind == "modules":
+                    self._fill_mind_modules([])
+                return
+            items = msg.get("items") or []
+            if kind in ("notes", "memory"):
+                self._fill_mind_notes(items)
+            elif kind == "ideas":
+                self._fill_mind_ideas(items)
+            elif kind == "modules":
+                self._fill_mind_modules(items)
+        elif mtype == "mind.result":
+            action = str(msg.get("action", ""))
+            ok = bool(msg.get("ok"))
+            result = msg.get("result") or {}
+            note = str(result.get("message") or "")
+            if not ok:
+                self._toast(APP_NAME, f"Разум ({action}): {note or 'не выполнено'}", 6000)
+                return
+            if action in ("remember", "idea_add"):
+                # свежее состояние после добавления
+                self.bus.send({"type": "mind.status"})
+                self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
+                self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+            elif action in ("forget", "approve_idea", "done_idea", "reject_idea"):
+                self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
+                self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+            elif action == "review_now":
+                self.mind_mod_result.setText(str(result.get("text") or note))
+            elif action == "run_module":
+                self.mind_mod_result.setText(str(result.get("text") or note or
+                                                 "Модуль запущен в фоне…"))
+            elif action in ("evolve_on", "evolve_off"):
+                self._mind_set_evolve(bool(result.get("evolve")))
+            if note:
+                self._toast(APP_NAME, f"Разум ({action}): {note}", 5000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
