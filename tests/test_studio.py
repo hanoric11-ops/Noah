@@ -113,3 +113,45 @@ def test_studio_history_records_and_lists(tmp_path, monkeypatch):
     # файл истории есть
     import os
     assert os.path.isfile(_history_path())
+
+
+def test_studio_style_save_list_delete(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("studio_style_save", {
+        "name": "Кино", "prompt_suffix": "cinematic, film grain",
+        "steps": 30, "width": 1280, "height": 720, "frames": 24})
+    assert "сохранён" in out
+    out = execute("studio_style_list", {})
+    assert "Кино" in out and "cinematic" in out
+    # удаление
+    out = execute("studio_style_delete", {"name": "Кино"})
+    assert "удалён" in out
+    out = execute("studio_style_list", {})
+    assert "стилей пока нет" in out
+
+
+def test_studio_style_applied_to_workflow(tmp_path, monkeypatch):
+    """Стиль применяется к workflow: suffix + настройки."""
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    execute("studio_style_save", {"name": "Стильный", "prompt_suffix": "smooth, soft",
+                                  "steps": 15, "width": 512, "height": 512})
+    from noah.actions.studio import _apply_style, _build_workflow
+    prompt, steps, width, height, _ = _apply_style(
+        "кот", "Стильный", 20, 1024, 1024, 16)
+    assert "smooth" in prompt and "кот" in prompt
+    assert steps == 15 and width == 512 and height == 512
+    wf = _build_workflow(prompt, "sd", steps, width, height)
+    assert wf["2"]["inputs"]["text"] == prompt
+    assert wf["5"]["inputs"]["steps"] == 15
+
+
+def test_studio_style_unknown_is_noop(tmp_path, monkeypatch):
+    """Несуществующий стиль — без изменений, честно."""
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    from noah.actions.studio import _apply_style
+    prompt, steps, width, height, _ = _apply_style(
+        "кот", "нет_такого_стиля", 20, 1024, 1024, 16)
+    assert prompt == "кот" and steps == 20

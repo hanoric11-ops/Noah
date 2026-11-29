@@ -14,12 +14,18 @@
 Действия:
   studio_status         — safe   : проверить доступность студии (ComfyUI).
   studio_history        — safe   : история генерации (что/когда создано).
+  studio_style_save     — confirm: сохранить пресет стиля (настройки
+                          генерации для повторного использования).
+  studio_style_list     — safe   : список пресетов стилей.
+  studio_style_delete   — confirm: удалить пресет стиля.
   studio_generate_image — confirm: запустить генерацию фото (ComfyUI).
                           Требует подтверждение (съёмка ресурсов/моделей).
+                          style — применить сохранённый стиль.
   studio_text           — safe   : генерация текста через мозг (честный
                           пропуск, если мозг не настроен).
   studio_video          — confirm: запустить видео-генерацию
                           (MoneyPrinterTurbo) — пока планируется.
+                          style — применить сохранённый стиль.
 
 Настройки из config.json → секция "studio":
   comfy_url    — адрес ComfyUI (default http://127.0.0.1:8188);
@@ -165,6 +171,103 @@ def _history_path() -> str:
     return _history_dir() + "/history.jsonl"
 
 
+def _styles_path() -> str:
+    return _history_dir() + "/styles.json"
+
+
+def _load_styles() -> dict:
+    try:
+        with open(_styles_path(), encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _save_styles(styles: dict) -> bool:
+    try:
+        with open(_styles_path(), "w", encoding="utf-8") as f:
+            json.dump(styles, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def _style_slug(name: str) -> str:
+    import re
+    return re.sub(r"[^a-zA-Zа-яА-Я0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:40] or "style"
+
+
+def studio_style_save(name: str, prompt_suffix: str = "", steps: int = 20,
+                      width: int = 1024, height: int = 1024,
+                      frames: int = 16) -> str:
+    """Сохранить пресет стиля студии (confirm).
+
+    Стиль — настройки генерации (suffix к промпту, шаги, размер, кадры),
+    которые применяются при генерации по названию стиля. Позволяет
+    запомнить «почерк» студии и использовать его повторно.
+    """
+    name = str(name or "").strip()
+    if not name:
+        return "Студия: нужен 'name' для стиля."
+    slug = _style_slug(name)
+    styles = _load_styles()
+    styles[slug] = {
+        "name": name,
+        "prompt_suffix": str(prompt_suffix or "").strip(),
+        "steps": max(1, min(int(steps or 20), 100)),
+        "width": max(64, min(int(width or 1024), 4096)),
+        "height": max(64, min(int(height or 1024), 4096)),
+        "frames": max(2, min(int(frames or 16), 64)),
+    }
+    if not _save_styles(styles):
+        return "Студия: не удалось сохранить стиль — ошибка записи."
+    return f"Студия: стиль «{name}» сохранён ({slug}). Используйте style=«{name}» при генерации."
+
+
+def studio_style_list() -> str:
+    """Список пресетов стилей студии (safe)."""
+    styles = _load_styles()
+    if not styles:
+        return "Студия: стилей пока нет. Сохраните стиль studio_style_save."
+    rows = []
+    for slug, st in sorted(styles.items()):
+        suf = st.get("prompt_suffix", "")
+        rows.append(f"• {st.get('name', slug)} [{slug}]: "
+                    f"шаги {st.get('steps')}, {st.get('width')}x{st.get('height')}, "
+                    f"кадры {st.get('frames')}" + (f", suffix «{suf[:40]}»" if suf else ""))
+    return f"Студия: стилей: {len(styles)}:\n" + "\n".join(rows)
+
+
+def studio_style_delete(name: str) -> str:
+    """Удалить пресет стиля (confirm)."""
+    slug = _style_slug(name)
+    styles = _load_styles()
+    if slug not in styles:
+        return f"Студия: стиль «{name}» не найден."
+    del styles[slug]
+    if not _save_styles(styles):
+        return "Студия: не удалось удалить стиль — ошибка записи."
+    return f"Студия: стиль «{name}» удалён."
+
+
+def _apply_style(prompt: str, style: str, steps: int, width: int, height: int,
+                 frames: int) -> tuple[str, int, int, int, int]:
+    """Применить стиль к промпту и настройкам. Возвращает (промпт, steps,
+    width, height, frames) — настройки стиля перекрывают дефолты."""
+    style = str(style or "").strip()
+    if not style:
+        return prompt, steps, width, height, frames
+    slug = _style_slug(style)
+    st = _load_styles().get(slug)
+    if st is None:
+        return prompt, steps, width, height, frames
+    suffix = str(st.get("prompt_suffix", "") or "").strip()
+    full = (prompt + (f" {suffix}" if suffix and prompt else suffix)).strip()
+    return (full,
+            int(st.get("steps", steps)), int(st.get("width", width)),
+            int(st.get("height", height)), int(st.get("frames", frames)))
+
+
 def _record_gen(kind: str, prompt: str, prompt_id: str,
                 filename: str, subfolder: str = "") -> None:
     """Записать генерацию в историю (data/studio/history.jsonl)."""
@@ -245,11 +348,12 @@ def studio_history(limit: int = 20) -> str:
 
 
 def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
-                          height: int = 1024) -> str:
+                          height: int = 1024, style: str = "") -> str:
     """Запустить генерацию фото через ComfyUI (confirm).
 
     Отправляет workflow /prompt, ожидает выполнения, затем по history
-    получает результат. Требует подтверждения.
+    получает результат. Требует подтверждения. При указании style
+    применяется сохранённый пресет стиля (suffix к промпту + настройки).
     """
     cfg = _cfg()
     if not _is_up(cfg):
@@ -258,6 +362,9 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия: пустой промпт — ничего не сгенерировано."
+    prompt, steps, width, height, _ = _apply_style(
+        prompt, style, int(steps or 20), int(width or 1024),
+        int(height or 1024), 16)
     steps = max(1, min(int(steps or 20), 100))
     width = max(64, min(int(width or 1024), 4096))
     height = max(64, min(int(height or 1024), 4096))
@@ -304,12 +411,13 @@ def studio_text(prompt: str, max_words: int = 500) -> str:
 
 
 def studio_video(prompt: str, script: str = "", frames: int = 16,
-                 width: int = 768, height: int = 512) -> str:
+                 width: int = 768, height: int = 512, style: str = "") -> str:
     """Видео-генерация через ComfyUI (LTX-Video) (confirm).
 
     Построение LTX-Video workflow → POST /prompt → polling → файл.
     Нужен ComfyUI с LTX-Video (custom nodes). Если ComfyUI не запущен —
     честный пропуск. MoneyPrinterTurbo — отдельный путь (планируется).
+    При указании style применяется сохранённый пресет стиля.
     """
     cfg = _cfg()
     if not _is_up(cfg):
@@ -318,6 +426,9 @@ def studio_video(prompt: str, script: str = "", frames: int = 16,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия-видео: пустой промпт — ничего не сгенерировано."
+    prompt, _, width, height, frames = _apply_style(
+        prompt, style, 20, int(width or 768), int(height or 512),
+        int(frames or 16))
     frames = max(2, min(int(frames or 16), 64))
     width = max(64, min(int(width or 768), 1920))
     height = max(64, min(int(height or 512), 1080))
@@ -348,6 +459,52 @@ register(Action(
 ))
 
 register(Action(
+    name="studio_style_save",
+    description="Сохранить пресет стиля студии (повторное использование настроек генерации).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Имя стиля."},
+            "prompt_suffix": {"type": "string", "description": "Добавляемый suffix к промпту."},
+            "steps": {"type": "integer", "description": "Шаги сэмплинга (1-100).", "default": 20},
+            "width": {"type": "integer", "description": "Ширина.", "default": 1024},
+            "height": {"type": "integer", "description": "Высота.", "default": 1024},
+            "frames": {"type": "integer", "description": "Количество кадров для видео (2-64).", "default": 16},
+        },
+        "required": ["name"],
+    },
+    risk="confirm",
+    func=studio_style_save,
+    details_fn=lambda a: [
+        f"Стиль: {a.get('name')}",
+        f"Suffix: {str(a.get('prompt_suffix', ''))[:100]}",
+        f"Размер: {a.get('width', 1024)}x{a.get('height', 1024)}, шаги: {a.get('steps', 20)}",
+    ],
+))
+
+register(Action(
+    name="studio_style_list",
+    description="Список пресетов стилей студии.",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="safe",
+    func=studio_style_list,
+))
+
+register(Action(
+    name="studio_style_delete",
+    description="Удалить пресет стиля студии (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Имя стиля."},
+        },
+        "required": ["name"],
+    },
+    risk="confirm",
+    func=studio_style_delete,
+))
+
+register(Action(
     name="studio_generate_image",
     description="Сгенерировать фото через ComfyUI в студии (требует подтверждения).",
     parameters={
@@ -357,6 +514,7 @@ register(Action(
             "steps": {"type": "integer", "description": "Шаги сэмплинга (1-100).", "default": 20},
             "width": {"type": "integer", "description": "Ширина.", "default": 1024},
             "height": {"type": "integer", "description": "Высота.", "default": 1024},
+            "style": {"type": "string", "description": "Имя сохранённого стиля (пресет настроек).", "default": ""},
         },
         "required": ["prompt"],
     },
@@ -364,6 +522,7 @@ register(Action(
     func=studio_generate_image,
     details_fn=lambda a: [
         f"Промпт: {str(a.get('prompt', ''))[:200]}",
+        f"Стиль: {a.get('style', '')}",
         f"Размер: {a.get('width', 1024)}x{a.get('height', 1024)}, шаги: {a.get('steps', 20)}",
     ],
 ))
@@ -394,6 +553,7 @@ register(Action(
             "frames": {"type": "integer", "description": "Количество кадров (2-64).", "default": 16},
             "width": {"type": "integer", "description": "Ширина.", "default": 768},
             "height": {"type": "integer", "description": "Высота.", "default": 512},
+            "style": {"type": "string", "description": "Имя сохранённого стиля (пресет настроек).", "default": ""},
         },
         "required": ["prompt"],
     },
@@ -401,6 +561,7 @@ register(Action(
     func=studio_video,
     details_fn=lambda a: [
         f"Промпт: {str(a.get('prompt', ''))[:200]}",
+        f"Стиль: {a.get('style', '')}",
         f"Размер: {a.get('width', 768)}x{a.get('height', 512)}, кадров: {a.get('frames', 16)}",
     ],
 ))
