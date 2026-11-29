@@ -104,7 +104,7 @@ def test_remote_index_with_token():
         req = urllib.request.Request(f"http://127.0.0.1:{port}/?token={tok}")
         with urllib.request.urlopen(req, timeout=5) as r:
             html = r.read().decode("utf-8")
-        assert "Пульт Ной" in html and tok in html
+        assert "Ассистент Ной" in html and tok in html
     finally:
         srv.stop()
 
@@ -208,3 +208,111 @@ def test_remote_main_module_runs():
     out = subprocess.run([sys.executable, "-m", "noah.remote", "--help"],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
+
+
+def test_remote_hardware_adaptation():
+    """/api/hardware — адаптация под железо (телефон → краткий режим)."""
+    import socket
+    from urllib.parse import quote
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    try:
+        ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile"
+        code, body = _get(
+            f"http://127.0.0.1:{port}/api/hardware?token={tok}&ua={quote(ua)}&width=390",
+            tok)
+        assert code == 200 and body["ok"] is True
+        prof = body["profile"]
+        assert prof["device"] == "phone"
+        assert prof["concise"] is True
+        assert prof["max_chars"] < 2000
+        # десктоп → полный режим
+        ua2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome"
+        code, body = _get(
+            f"http://127.0.0.1:{port}/api/hardware?token={tok}&ua={quote(ua2)}&width=1920",
+            tok)
+        assert body["profile"]["device"] == "desktop"
+        assert body["profile"]["concise"] is False
+    finally:
+        srv.stop()
+
+
+def test_remote_quick_commands():
+    """/api/quick — быстрые команды ассистента."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    try:
+        code, body = _get(f"http://127.0.0.1:{port}/api/quick?token={tok}", tok)
+        assert code == 200
+        assert "напомнить" in body["quick"]
+    finally:
+        srv.stop()
+
+
+def test_remote_shared_memory():
+    """/api/memory — общая память (факты/размышления из data/mind)."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    try:
+        code, body = _get(f"http://127.0.0.1:{port}/api/memory?token={tok}", tok)
+        assert code == 200 and body["ok"] is True
+        assert "facts" in body["memory"] or "note" in body["memory"]
+    finally:
+        srv.stop()
+
+
+def test_remote_usage_tracking():
+    """/api/usage — привычки телефона → отчёт (в общую память)."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    try:
+        code, body = _post(f"http://127.0.0.1:{port}/api/usage",
+                           {"kind": "chat", "detail": "погода"}, tok)
+        assert code == 200
+        # либо уже сброшен (ok), либо в буфере — честно
+        assert body.get("ok") or "buffered" in body
+    finally:
+        srv.stop()
+
+
+def test_remote_chat_channel_is_mobile():
+    """Чат ассистента идёт с channel=mobile (ядро подставит краткий режим)."""
+    from noah.remote import _RemoteState
+    st = _RemoteState("ws://127.0.0.1:1", "t")
+    sent = []
+    st.bus.send = lambda msg: sent.append(msg) or True
+    # ask_chat без хаба — но сообщение должно уйти с channel=mobile
+    import noah.remote as remote_mod
+    old = remote_mod.CHAT_WAIT_S
+    remote_mod.CHAT_WAIT_S = 0.3
+    try:
+        st.ask_chat("привет", "r9")
+    finally:
+        remote_mod.CHAT_WAIT_S = old
+    assert sent, "сообщение не ушло"
+    assert sent[0].get("channel") == "mobile"
+
+
+def test_adaptive_device_profile():
+    """Профилировщик устройства (adaptive.py)."""
+    from noah.remote.adaptive import device_profile
+    assert device_profile("iPhone Mobile", 390)["device"] == "phone"
+    assert device_profile("iPad", 800)["device"] == "tablet"
+    assert device_profile("Windows Chrome", 1920)["device"] == "desktop"
+    phone = device_profile("iPhone", 390)
+    assert phone["concise"] and phone["voice"]

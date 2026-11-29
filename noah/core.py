@@ -795,6 +795,14 @@ class NoahCore:
                     sk = self._skills_context(str(content or ""))
                     if sk:
                         chat_msgs.insert(0, {"role": "system", "content": sk})
+                    # v0.33.18: мобильный ассистент — адаптация под телефон:
+                    # краткие ответы, учёт, что пользователь на телефону.
+                    if str(message.get("channel", "")).lower() in ("mobile", "phone"):
+                        chat_msgs.insert(0, {"role": "system", "content":
+                            "Ты ассистент Ноя, который отвечает на телeeфоне. "
+                            "Отвечай кратко и по делу (3-5 предложений, без "
+                            "воды), предложи быстрые следующие действия, если "
+                            "полезно. Пользователь на телефоне — учти это."})
 
                     response = self._do_chat(chat_msgs)
                     
@@ -1879,7 +1887,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             pass
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": "спрашиваю локальный мозг…"})
-        result = core.handle_message({"type": "chat", "content": text})
+        result = core.handle_message({"type": "chat", "content": text,
+                                      "channel": message.get("channel")})
         if isinstance(result, dict):
             answer = result.get("content", "")
         else:
