@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.10** |
+| Текущая версия | **v0.33.11** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -304,6 +304,20 @@
   лимит, блок не-temp-путей; очистка — confirm.
 
 **Тесты:** 57/57 (добавлен `tests/test_cleanup.py`, 5 тестов).
+
+## 📚 Чистка и валидация навыков (29.11.2026, v0.33.11)
+
+Требование №4 (165+ навыков). Фикс опечаток и валидация 210 навыков
+в `docs/skills/`:
+
+- Опечатки с чужими алфавитами исправлены (7 навыков): chemistry-help
+  («реакций»), pptx-presentations («Сохранение»), art-style, backup-strategy,
+  driving-plan, fitness-plan, layout-design.
+- Регрессионный тест `tests/test_skills_valid.py`: frontmatter
+  (name=folder, нижний регистр/цифры/дефисы, ≤64; description ≤1024) +
+  скан на чужие алфавиты. 210 навыков — 0 проблем.
+
+**Тесты:** 59/59 (2 теста навыков).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
