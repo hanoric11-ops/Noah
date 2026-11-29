@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.20** |
+| Текущая версия | **v0.33.21** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -38,7 +38,7 @@
 
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
-| 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото+видео LTX) | `noah/actions/studio.py` (v0.33.5/0.33.12) |
+| 1 | Внутренняя студия | ✅ Полностью (фото+видео LTX+фильмы MPT+текст+история+стили) | `noah/actions/studio.py` (v0.33.5–0.33.21) |
 | 2 | Генератор приложений | 🔶 Частично (web/fullstack/python) | `noah/actions/appgen.py` (v0.33.6/0.33.14) |
 | 3 | Карта архитектуры | ✅ (SVG-карта) | `noah/actions/archmap.py` (v0.33.7) |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
@@ -444,6 +444,17 @@
   suffix к промпту + настройки стиля (общая `_apply_style`).
 
 **Тесты:** 114/114 (+3 теста студии).
+
+## 🎬 Фильмы через MoneyPrinterTurbo (29.11.2026, v0.33.21)
+
+Закрытие **блока требования №1** (студия): фильмы.
+
+- **`noah/actions/studio.py`**: `studio_movie` (confirm) —
+  POST /api/v1/video/generate → polling задачи → готовый ролик;
+  запись в историю (`kind=фильм`); секция `studio.moneyprinter_url`
+  в config.json; `studio_status` показывает ComfyUI + MoneyPrinterTurbo.
+
+**Тесты:** 117/117 (+3 теста студии).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 

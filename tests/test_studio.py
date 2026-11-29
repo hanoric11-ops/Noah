@@ -155,3 +155,42 @@ def test_studio_style_unknown_is_noop(tmp_path, monkeypatch):
     prompt, steps, width, height, _ = _apply_style(
         "кот", "нет_такого_стиля", 20, 1024, 1024, 16)
     assert prompt == "кот" and steps == 20
+
+
+def test_studio_movie_registered_confirm():
+    from noah.actions import REGISTRY
+    assert "studio_movie" in REGISTRY
+    assert REGISTRY["studio_movie"].risk == "confirm"
+
+
+def test_studio_movie_skip_without_service(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    from noah.actions import studio as studio_mod
+    monkeypatch.setattr(studio_mod, "_mp_up", lambda cfg: False)
+    out = execute("studio_movie", {"prompt": "ролик о коте"})
+    assert "не доступен" in out or "не запущен" in out or "не доступен" in out
+
+
+def test_studio_movie_generates_and_records(tmp_path, monkeypatch):
+    """MoneyPrinterTurbo работает: задача → completed → готово + в истории."""
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    from noah.actions import studio as studio_mod
+    monkeypatch.setattr(studio_mod, "_mp_up", lambda cfg: True)
+
+    calls = {"n": 0}
+
+    def fake_mp_api(cfg, method, path, **kw):
+        if method == "post" and path.endswith("/video/generate"):
+            return True, {"task_id": "task-1"}
+        calls["n"] += 1
+        return True, {"status": "completed", "video_url": "http://x/out.mp4"}
+
+    monkeypatch.setattr(studio_mod, "_mp_api", fake_mp_api)
+    import time as _time
+    monkeypatch.setattr(_time, "sleep", lambda s: None)
+    out = execute("studio_movie", {"prompt": "ролик о коте"})
+    assert "готово" in out and "task-1" in out
+    out = execute("studio_history", {})
+    assert "фильм" in out and "ролик о коте" in out

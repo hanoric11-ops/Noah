@@ -170,6 +170,12 @@
       `studio_video` (MoneyPrinterTurbo/LTX, планируется). Секция `studio`
       в config.json. Тесты 36/36. Осталось: доработать видео-ветку
       (MoneyPrinterTurbo/LTX) и текст/книги по запросу хозяина.
+- [x] **Фильмы через MoneyPrinterTurbo** (v0.33.21, требование №1,
+      закрытие блока студии): `studio_movie` (confirm) — POST
+      /api/v1/video/generate → polling задачи → готовый ролик; запись
+      в историю студии (`kind=фильм`); `studio.moneyprinter_url`
+      в config.json; `studio_status` показывает ComfyUI + MoneyPrinterTurbo.
+      Тесты 117/117. **Требование №1 — закрыто полностью.**
 - [x] **Генератор приложений** (требование №2, v0.33.6): генерация
       full-stack из описания локально (`noah/actions/appgen.py`):
       `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,
