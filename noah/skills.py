@@ -36,6 +36,110 @@ _FRONT_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 # Имя: lowercase, digits, hyphens, ≤64, без запятых/пробелов.
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
+# русскоязычные ключевые слова → навыки. Помогает релевантности, когда
+# описание на английском (формат SKILL.md), а запрос на русском.
+_RU_KEYWORDS: dict[str, list[str]] = {
+    # документы
+    "документ": ["docx-editing", "pdf-processing", "ocr-extraction",
+                 "markdown-formatting"],
+    "pdf": ["pdf-processing"],
+    "word": ["docx-editing"],
+    "ворд": ["docx-editing"],
+    "эксел": ["spreadsheet-analysis"],
+    "таблица": ["spreadsheet-analysis"],
+    "презентация": ["pptx-presentations"],
+    "маркдаун": ["markdown-formatting"],
+    "распозна": ["ocr-extraction"],
+    "фото": ["ocr-extraction"],
+    "скрин": ["ocr-extraction"],
+    "скриншот": ["ocr-extraction"],
+    # разработка
+    "код": ["code-review", "debugging", "refactoring", "test-writing"],
+    "проверь код": ["code-review"],
+    "ревью": ["code-review"],
+    "баг": ["debugging"],
+    "ошибк": ["debugging"],
+    "тести": ["test-writing"],
+    "тест": ["test-writing"],
+    "git": ["git-workflow"],
+    "ветка": ["git-workflow"],
+    "коммит": ["git-workflow"],
+    "рефактор": ["refactoring"],
+    "sql": ["sql-queries"],
+    "база": ["sql-queries"],
+    "эндпоинт": ["api-design"],
+    "api": ["api-design"],
+    # исследование
+    "поиск": ["web-research"],
+    "найти в интернете": ["web-research"],
+    "интернет": ["web-research"],
+    "нагугли": ["web-research"],
+    "проверь факт": ["fact-checking"],
+    "истинность": ["fact-checking"],
+    "верно ли": ["fact-checking"],
+    "кратко": ["summarization"],
+    "суммари": ["summarization"],
+    "сжатие": ["summarization"],
+    "вкратце": ["summarization"],
+    "цитат": ["citation-management"],
+    "литератур": ["literature-review"],
+    "обзор": ["literature-review"],
+    # письмо
+    "напиши письм": ["email-drafting"],
+    "письм": ["email-drafting"],
+    "написать": ["writing-assistant"],
+    "написать текст": ["writing-assistant"],
+    "напиши текст": ["writing-assistant"],
+    "перевед": ["translation"],
+    "перевод": ["translation"],
+    "проверь текст": ["proofreading"],
+    "редактир": ["proofreading"],
+    "правильн": ["proofreading"],
+    "отчёт": ["report-writing"],
+    "отчет": ["report-writing"],
+    "репорт": ["report-writing"],
+    # наука
+    "математика": ["math-problems"],
+    "решить задач": ["math-problems"],
+    "математик": ["math-problems"],
+    "решить": ["math-problems"],
+    "задачу": ["math-problems"],
+    "данные": ["data-analysis"],
+    "анализ данных": ["data-analysis"],
+    "статистик": ["statistics"],
+    "физик": ["physics-help"],
+    "хим": ["chemistry-help"],
+    # система
+    "диагности": ["system-diagnostics"],
+    "почини": ["system-diagnostics"],
+    "авари": ["system-diagnostics"],
+    "безопасность": ["security-audit"],
+    "аудит": ["security-audit"],
+    "бэкап": ["backup-strategy"],
+    "оптимиз": ["performance-tuning"],
+    "скорость": ["performance-tuning"],
+    "тормоз": ["performance-tuning"],
+    # продуктивность
+    "план": ["planning"],
+    "организуй": ["planning"],
+    "заметк": ["note-taking"],
+    "отметк": ["note-taking"],
+    "расписание": ["time-management"],
+    "время": ["time-management"],
+    "совещание": ["meeting-notes"],
+    "встреча": ["meeting-notes"],
+    # креатив
+    "история": ["story-writing"],
+    "рассказ": ["story-writing"],
+    "идеи": ["brainstorming"],
+    "стих": ["poetry-help"],
+    "поэм": ["poetry-help"],
+    # финансы
+    "бюджет": ["budget-planning"],
+    "расход": ["expense-tracking"],
+    "трат": ["expense-tracking"],
+    "деньг": ["budget-planning", "expense-tracking"],
+}
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
     """Возвращает (поле, тело). frontmatter без парсера YAML — ключ: значение."""
@@ -141,16 +245,24 @@ class SkillRegistry:
         if not skills:
             return None
         low = str(user_text or "").lower()
-        # Релевантность: имя (или его части по '-') или ключевые слова
-        # description в запросе.
-        rel = []
-        for s in skills.values():
-            name = s["name"].lower()
-            name_hit = (name in low
-                        or any(part in low for part in name.split("-") if part))
+        # Релевантность: имя (или его части по '-'), ключевые слова
+        # description, и русскоязычная руги-мапа _RU_KEYWORDS.
+        # _RU_KEYWORDS: ключевое слово (русский) → список имён навыков.
+        names = {s["name"]: s for s in skills.values()}
+        # Построим обратное: навык → его русские ключевые слова.
+        skill_ru: dict[str, list[str]] = {}
+        for kw, nlist in _RU_KEYWORDS.items():
+            for sname in nlist:
+                skill_ru.setdefault(sname, []).append(kw)
+        rel: list[dict] = []
+        for name, s in names.items():
+            name_l = name.lower()
+            name_hit = (name_l in low
+                        or any(part in low for part in name_l.split("-") if part))
             desc = (s["description"] or "").lower()
             desc_hit = any(w in low for w in desc.split() if len(w) > 3)
-            if name_hit or desc_hit:
+            ru_hit = any(kw in low for kw in skill_ru.get(name, []))
+            if name_hit or desc_hit or ru_hit:
                 rel.append(s)
         if not rel:
             return None
