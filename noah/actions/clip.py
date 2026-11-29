@@ -1,7 +1,10 @@
 """Действия Ной: память буфера обмена (Фаза 4) — «помнит буфер».
 
-История копирований ведётся локально (data/cliplog.db, максимум 500 записей,
-событийно — без опроса и без нагрузки). Облаку она недоступна никогда.
+v0.34.0 «Оптимизация количества»: все операции с буфером объединены в
+ОДНО действие `clipboard` (под-действия: read / write / history /
+restore / copy). История копирований ведётся локально
+(data/cliplog.db, максимум 500 записей, событийно — без опроса и без
+нагрузки). Облаку она недоступна никогда.
 """
 import base64
 import subprocess
@@ -27,44 +30,61 @@ def _short(text: str, n: int = 80) -> str:
     return text[:n] + ("…" if len(text) > n else "")
 
 
-def copy_to_clipboard(text: str = "") -> str:
-    """Положить текст в буфер обмена (нужно для шагов навыков)."""
+def _ps_error() -> str:
+    return "Это действие доступно только на Windows (здесь другая операционная система)."
+
+
+def _ps_run(cmd: str, timeout: int = 15) -> str:
+    r = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-Command", cmd],
+        capture_output=True, timeout=timeout,
+    )
+    return r.stdout.decode("utf-8", errors="replace").strip()
+
+
+def _clipboard_read(max_chars: int = 4000) -> str:
+    """Прочитать текст из буфера обмена (переплатформенный)."""
+    try:
+        from PySide6.QtWidgets import QApplication
+        text = str(QApplication.clipboard().text() or "")
+        if text:
+            return text[:max(200, min(int(max_chars or 4000), 20000))]
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            text = _ps_run("Get-Clipboard -Format Text | Out-String")
+            text = text.strip("\r\n ")
+            if text:
+                return text[:max(200, min(int(max_chars or 4000), 20000))]
+        except Exception as e:
+            return f"Ошибка чтения буфера: {e}"
+    return "(буфер обмена пуст)"
+
+
+def _clipboard_write(text: str) -> str:
+    """Положить текст в буфер обмена (переплатформенный)."""
     text = str(text or "")
-    if not text:
-        return "Пустой текст — копировать нечего."
     try:
         from PySide6.QtWidgets import QApplication
         QApplication.clipboard().setText(text)
-        return f"Скопировано в буфер ({len(text)} знаков)."
+        return f"Текст ({len(text)} символов) помещён в буфер обмена."
     except Exception:
         pass
     try:
         if sys.platform == "win32":
-            subprocess.run("clip", input=text.encode("utf-16-le"), check=True)
+            subprocess.run("clip", input=text.encode("utf-16-le"),
+                           check=True, timeout=15)
         elif sys.platform == "darwin":
-            subprocess.run("pbcopy", input=text.encode("utf-8"), check=True)
+            subprocess.run("pbcopy", input=text.encode("utf-8"),
+                           check=True, timeout=15)
         else:
             subprocess.run(["xclip", "-selection", "clipboard"],
-                           input=text.encode("utf-8"), check=True)
-        return f"Скопировано в буфер ({len(text)} знаков)."
+                           input=text.encode("utf-8"), check=True, timeout=15)
+        return f"Текст ({len(text)} символов) помещён в буфер обмена."
     except Exception as e:
-        return f"Не удалось скопировать: {e}"
-
-
-def clipboard_history(limit: int = 10) -> str:
-    """Показать недавние копирования."""
-    items = get_store().recent(limit)
-    if not items:
-        return "История буфера пока пуста — я запоминаю то, что вы копируете (Ctrl+C), начиная с запуска панели."
-    lines = [f"Недавние копирования ({len(items)}):"]
-    for it in items:
-        when = time.strftime("%H:%M:%S", time.localtime(it["ts"]))
-        lines.append(f"  #{it['id']} · {when} · {_short(it['text'])}")
-    return "\n".join(lines)
-
-
-def clipboard_history_details(args: dict) -> list[str]:
-    return ["Чтение локальной истории буфера обмена (только на этом ПК)."]
+        return f"Не удалось положить в буфер: {e}"
 
 
 def _read_clipboard_win() -> str:
@@ -76,64 +96,71 @@ def _read_clipboard_win() -> str:
         return ""
 
 
-def restore_previous_clip() -> str:
-    """Вернуть предыдущий фрагмент в буфер («вставь предыдущее»)."""
-    if sys.platform != "win32":
-        return "Ошибка: вставка в буфер работает на Windows (здесь другая ОС)."
-    store = get_store()
-    current = _read_clipboard_win()
-    prev = store.previous(before_text=current) or store.previous()
-    if prev is None:
-        return "Предыдущего фрагмента нет — история пуста или состоит из одной записи."
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString"
-             "([Convert]::FromBase64String('"
-             + base64.b64encode(prev["text"].encode("utf-8")).decode("ascii")
-             + "')))"],
-            capture_output=True, timeout=15,
-        )
-    except Exception as e:
-        return f"Ошибка возврата в буфер: {e}"
-    return (f"Вернул в буфер фрагмент #{prev['id']} (скопирован "
-            f"{time.strftime('%H:%M:%S', time.localtime(prev['ts']))}): «{_short(prev['text'], 120)}». "
-            "Жмите Ctrl+V.")
+def clipboard(action: str = "history", text: str = "", limit: int = 10) -> str:
+    """Одно действие для всего буфера обмена.
+
+    Под-действия:
+      - read      — прочитать текущий текст буфера;
+      - write     — положить текст в буфер;
+      - copy      — то же, что write;
+      - history   — недавние копирования (локальная история);
+      - restore   — «вставь предыдущее» — вернуть в буфер прошлый фрагмент.
+    """
+    a = str(action or "history").strip().lower()
+    if a in ("read", "read_clipboard"):
+        return _clipboard_read()
+    if a in ("write", "copy", "write_clipboard", "copy_to_clipboard"):
+        return _clipboard_write(text)
+    if a == "history":
+        items = get_store().recent(max(1, min(int(limit or 10), 50)))
+        if not items:
+            return ("История буфера пока пуста — я запоминаю то, что вы "
+                    "копируете (Ctrl+C), начиная с запуска панели.")
+        lines = [f"Недавние копирования ({len(items)}):"]
+        for it in items:
+            when = time.strftime("%H:%M:%S", time.localtime(it["ts"]))
+            lines.append(f"  #{it['id']} · {when} · {_short(it['text'])}")
+        return "\n".join(lines)
+    if a in ("restore", "restore_previous_clip"):
+        if sys.platform != "win32":
+            return _ps_error()
+        store = get_store()
+        current = _read_clipboard_win()
+        prev = store.previous(before_text=current) or store.previous()
+        if prev is None:
+            return "Предыдущего фрагмента нет — история пуста или состоит из одной записи."
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString"
+                 "([Convert]::FromBase64String('"
+                 + base64.b64encode(prev["text"].encode("utf-8")).decode("ascii")
+                 + "')))"],
+                capture_output=True, timeout=15,
+            )
+        except Exception as e:
+            return f"Ошибка возврата в буфер: {e}"
+        return (f"Вернул в буфер фрагмент #{prev['id']} (скопирован "
+                f"{time.strftime('%H:%M:%S', time.localtime(prev['ts']))}): "
+                f"«{_short(prev['text'], 120)}». Жмите Ctrl+V.")
+    return (f"Буфер: неизвестное под-действие «{a}». "
+            "Доступны: read, write, copy, history, restore.")
 
 
 register(Action(
-    name="clipboard_history",
-    description="Показать недавние копирования из локальной истории буфера обмена.",
+    name="clipboard",
+    description="Буфер обмена: прочитать, положить, история копирований, возврат предыдущего.",
     parameters={
         "type": "object",
         "properties": {
-            "limit": {"type": "integer", "description": "Сколько последних записей показать (по умолчанию 10)"},
+            "action": {"type": "string", "description": "read/write/copy/history/restore.", "default": "history"},
+            "text": {"type": "string", "description": "Текст для write/copy.", "default": ""},
+            "limit": {"type": "integer", "description": "Сколько записей истории показать (1-50).", "default": 10},
         },
         "required": [],
     },
-    risk="safe",
-    func=clipboard_history,
-    details_fn=clipboard_history_details,
-))
-
-register(Action(
-    name="restore_previous_clip",
-    description="«Вставь предыдущее» — вернуть в буфер обмена предыдущий скопированный фрагмент.",
-    parameters={"type": "object", "properties": {}},
-    risk="safe",
-    func=restore_previous_clip,
-))
-
-register(Action(
-    name="copy_to_clipboard",
-    description="Положить заданный текст в буфер обмена (например, чтобы переслать).",
-    parameters={
-        "type": "object",
-        "properties": {
-            "text": {"type": "string", "description": "Текст для копирования"},
-        },
-        "required": ["text"],
-    },
-    risk="safe",
-    func=copy_to_clipboard,
+    risk=lambda a: "confirm" if str(a.get("action", "history")).lower() in ("write", "copy") else "safe",
+    func=clipboard,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'history')}",
+                          f"Текст: {str(a.get('text', ''))[:100]}"],
 ))

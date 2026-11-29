@@ -148,41 +148,43 @@ def telegram_send_message(text: str, chat_id: str | None = None) -> str:
     return f"Telegram: ошибка отправки — {data.get('error') or data}."
 
 
-register(Action(
-    name="telegram_status",
-    description="Проверить подключение Telegram-бота (токен важен).",
-    parameters={"type": "object", "properties": {}, "required": []},
-    risk="safe",
-    func=telegram_status,
-))
+# ---------------------------------------------------------------- единый фасад `telegram` (v0.34.0)
+# Оптимизация количества: 3 действий объединены в ОДНО `telegram`.
+
+def telegram(action: str = "status", text: str = "", chat_id: str = "",
+                  channel_id: str = "", to: str = "", subject: str = "",
+                  limit: int = 0, max_results: int = 0) -> str:
+    """Единый фасад telegram. send требует подтверждения."""
+    a = str(action or "status").strip().lower()
+    if a == "status":
+        return telegram_status()
+    if a == "updates":
+        return telegram_get_updates(limit=limit or 20)
+    if a == "send":
+        return telegram_send_message(text, chat_id=chat_id)
+    return (f"telegram: неизвестное под-действие «{a}». "
+            "Доступны: status, updates, send.")
+
+
+def _telegram_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "")).strip().lower() == "send" else "safe"
+
 
 register(Action(
-    name="telegram_get_updates",
-    description="Получить последние сообщения, полученные Telegram-ботом.",
-    parameters={
-        "type": "object",
-        "properties": {"limit": {"type": "integer", "description": "Сколько обновлений (1-100).", "default": 20}},
-        "required": [],
-    },
-    risk="safe",
-    func=telegram_get_updates,
-))
-
-register(Action(
-    name="telegram_send_message",
-    description="Отправить текстовое сообщение в Telegram-чат (требует подтверждения).",
+    name="telegram",
+    description="telegram: статус, получение и отправка. Под-действия: "
+                "status, updates, send.",
     parameters={
         "type": "object",
         "properties": {
+"action": {"type": "string", "description": "status/updates/send.", "default": "status"},
             "text": {"type": "string", "description": "Текст сообщения."},
-            "chat_id": {"type": "string", "description": "Чат (число или @username); если не указан — из конфига."},
+            "chat_id": {"type": "string", "description": "Чат (по умолчанию — из конфига)."},
+            "limit": {"type": "integer", "description": "Лимит списка."},
         },
-        "required": ["text"],
+        "required": [],
     },
-    risk="confirm",
-    func=telegram_send_message,
-    details_fn=lambda a: [
-        f"Текст: {str(a.get('text', ''))[:200]}",
-        f"Чат: {a.get('chat_id') or '(из конфига)'}",
-    ],
+    risk=_telegram_risk,
+    func=telegram,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Текст: {str(a.get('text', ''))[:200]}", f"Чат: {a.get('chat_id', '')}"],
 ))

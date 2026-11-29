@@ -1,0 +1,119 @@
+"""v0.34.0: единые фасады `files` / `system` / `clipboard`.
+
+Оптимизация количества: действия, объединенные по областям, должны
+выполнять все под-действия как раньше.
+"""
+import sys
+import types
+
+if "requests" not in sys.modules:
+    req = types.ModuleType("requests")
+
+    class _Exc(Exception):
+        pass
+
+    req.exceptions = types.ModuleType("requests.exceptions")
+    req.exceptions.RequestException = _Exc
+    req.exceptions.ConnectionError = _Exc
+    req.exceptions.Timeout = _Exc
+    req.get = lambda *a, **k: None
+    req.post = lambda *a, **k: None
+    req.request = lambda *a, **k: None
+    sys.modules["requests"] = req
+
+from noah.actions import REGISTRY  # noqa: E402
+
+
+def _execute(name, args):
+    return REGISTRY[name].func(**args)
+
+
+def test_unified_registration_and_risk():
+    for n in ("files", "system", "clipboard"):
+        assert n in REGISTRY
+    # read-поддействия safe, write — confirm
+    assert REGISTRY["files"].risk_for({"action": "list"}) == "safe"
+    assert REGISTRY["files"].risk_for({"action": "mkdir"}) == "confirm"
+    assert REGISTRY["files"].risk_for({"action": "delete"}) == "confirm"
+    assert REGISTRY["system"].risk_for({"action": "status"}) == "safe"
+    assert REGISTRY["clipboard"].risk_for({"action": "history"}) == "safe"
+    assert REGISTRY["clipboard"].risk_for({"action": "write"}) == "confirm"
+
+
+def test_unified_files_read_actions(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    d = tmp_path / "docs"
+    d.mkdir()
+    (d / "note.txt").write_text("текст заметки", encoding="utf-8")
+    # list
+    out = _execute("files", {"action": "list", "path": str(d)})
+    assert "note.txt" in out
+    # find
+    out = _execute("files", {"action": "find", "folder": str(d), "pattern": "*.txt"})
+    assert "note.txt" in out
+    # read
+    out = _execute("files", {"action": "read", "path": str(d / "note.txt")})
+    assert "текст заметки" in out
+    # info
+    out = _execute("files", {"action": "info", "path": str(d / "note.txt")})
+    assert "файл" in out
+    # index (без индекса — честный пропуск)
+    out = _execute("files", {"action": "index", "text": "note"})
+    assert "индекс" in out
+
+
+def test_unified_files_write_actions(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    # mkdir
+    out = _execute("files", {"action": "mkdir", "path": str(tmp_path / "new")})
+    assert "создана" in out
+    # write
+    out = _execute("files", {"action": "write", "path": str(tmp_path / "a.txt"),
+                              "content": "hello"})
+    assert "Записан" in out
+    # append
+    out = _execute("files", {"action": "write", "path": str(tmp_path / "a.txt"),
+                              "content": " world", "append": True})
+    assert "Дописано" in out
+    # rename
+    out = _execute("files", {"action": "rename", "path": str(tmp_path / "a.txt"),
+                              "new_name": "b.txt"})
+    assert "Переименовано" in out
+    # move
+    out = _execute("files", {"action": "move", "path": str(tmp_path / "b.txt"),
+                              "folder": str(tmp_path / "new")})
+    assert "Перемещено" in out
+    # copy
+    out = _execute("files", {"action": "copy", "path": str(tmp_path / "new" / "b.txt"),
+                              "folder": str(tmp_path)})
+    assert "Скопировано" in out
+
+
+def test_unified_files_unknown_action():
+    out = _execute("files", {"action": "nope"})
+    assert "неизвестное под-действие" in out
+
+
+def test_unified_system_actions():
+    out = _execute("system", {"action": "time"})
+    assert "Сейчас" in out
+    out = _execute("system", {"action": "disk"})
+    assert "Место на дисках" in out
+    out = _execute("system", {"action": "status"})
+    assert "ОС:" in out
+    out = _execute("system", {"action": "nope"})
+    assert "неизвестное под-действие" in out
+
+
+def test_unified_clipboard_actions(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = _execute("clipboard", {"action": "history"})
+    assert "История буфера" in out or "Недавние копирования" in out
+    out = _execute("clipboard", {"action": "nope"})
+    assert "неизвестное под-действие" in out
+    # write без PySide6 — честный пропуск/ошибка платформы, не падение
+    out = _execute("clipboard", {"action": "write", "text": "x"})
+    assert isinstance(out, str)

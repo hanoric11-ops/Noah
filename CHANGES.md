@@ -1,5 +1,37 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.34.0: объединение действий (пункт 1 капы)
+
+**Оптимизация количества действий**: 80 → 54 (−32%). Области объединены
+в единые фасады с под-действиями; функциональность сохранена полностью.
+
+- **`noah/actions/files.py`** — **12 → 1**: `files(action, path, folder,
+  pattern, limit, recursive, text, new_name, content, append)`. Под-действия:
+  list/find/read/info/index (safe), mkdir/write/move/copy/rename/delete/open
+  (confirm). Восстановлен `file_index_search` с отсроченной подгрузкой
+  индекса (core/fileindex.py).
+- **`noah/actions/clip.py`** — **5 → 1**: единый `clipboard`
+  (read/write/copy/history/restore), переплатформенные
+  `_clipboard_read`/`_clipboard_write` (PySide6→clip/pbcopy/xclip),
+  confirm на write/copy.
+- **`noah/actions/system.py`** — **6 → 1**: единый `system`
+  (status/disk/time/battery/network/processes); удалены старые регистрации
+  read/write_clipboard и battery/network/processes.
+- **`noah/actions/office.py`** — **7 → 1**: `office`
+  (status/docx_read/docx_create/xlsx_read/xlsx_create/pptx_create/pdf_read),
+  confirm на create.
+- **`noah/actions/reminders.py`** — **3 → 1**: `reminders` (add/list/delete).
+- **`noah/actions/n8n.py`** — **3 → 1**: `n8n` (workflows/run/executions).
+- **`noah/actions/{telegram,discord,gmail}.py`** — **3 → 1** каждый:
+  статус/чтение — safe, отправка — confirm.
+- `noah/prompts.py`, `noah/cliplog.py` — упоминания обновлены под
+  унифицированные фасады.
+- `tests/test_unified_actions.py` — новые тесты унифицированных действий
+  (read/write/risk/неизвестное под-действие); test_office/test_integrations/
+  test_remote — адаптированы под фасады.
+
+**Тесты:** 140/140. Версия 0.34.0.
+
 ## 29 ноября 2026 — v0.33.29: экспорт графа знаний
 
 Довершение графа знаний Разума: переносимая общая память.

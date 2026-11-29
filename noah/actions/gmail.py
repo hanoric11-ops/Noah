@@ -166,43 +166,44 @@ def gmail_send_message(to: str, subject: str, text: str) -> str:
     return f"Gmail: ошибка отправки — {data.get('error') or data}."
 
 
-register(Action(
-    name="gmail_status",
-    description="Проверить подключение к Gmail (OAuth-токен важен).",
-    parameters={"type": "object", "properties": {}, "required": []},
-    risk="safe",
-    func=gmail_status,
-))
+# ---------------------------------------------------------------- единый фасад `gmail` (v0.34.0)
+# Оптимизация количества: 3 действий объединены в ОДНО `gmail`.
+
+def gmail(action: str = "status", text: str = "", chat_id: str = "",
+                  channel_id: str = "", to: str = "", subject: str = "",
+                  limit: int = 0, max_results: int = 0) -> str:
+    """Единый фасад gmail. send требует подтверждения."""
+    a = str(action or "status").strip().lower()
+    if a == "status":
+        return gmail_status()
+    if a == "list":
+        return gmail_list_messages(max_results=max_results or 10)
+    if a == "send":
+        return gmail_send_message(to=to, subject=subject, text=text)
+    return (f"gmail: неизвестное под-действие «{a}». "
+            "Доступны: status, list, send.")
+
+
+def _gmail_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "")).strip().lower() == "send" else "safe"
+
 
 register(Action(
-    name="gmail_list_messages",
-    description="Список последних сообщений из Gmail-входящих (чтение).",
-    parameters={
-        "type": "object",
-        "properties": {"max_results": {"type": "integer", "description": "Сколько (1-100).", "default": 10}},
-        "required": [],
-    },
-    risk="safe",
-    func=gmail_list_messages,
-))
-
-register(Action(
-    name="gmail_send_message",
-    description="Отправить сообщение по Gmail (требует подтверждения).",
+    name="gmail",
+    description="gmail: статус, получение и отправка. Под-действия: "
+                "status, list, send.",
     parameters={
         "type": "object",
         "properties": {
-            "to": {"type": "string", "description": "Получатель (e-mail)."},
-            "subject": {"type": "string", "description": "Тема."},
-            "text": {"type": "string", "description": "Текст сообщения."},
+"action": {"type": "string", "description": "status/list/send.", "default": "status"},
+            "text": {"type": "string", "description": "Текст письма."},
+            "to": {"type": "string", "description": "Кому (по умолчанию — из конфига)."},
+            "subject": {"type": "string", "description": "Заголовок письма."},
+            "max_results": {"type": "integer", "description": "Сколько писем показать."},
         },
-        "required": ["to", "text"],
+        "required": [],
     },
-    risk="confirm",
-    func=gmail_send_message,
-    details_fn=lambda a: [
-        f"Получатель: {a.get('to')}",
-        f"Тема: {a.get('subject') or '—'}",
-        f"Текст: {str(a.get('text', ''))[:200]}",
-    ],
+    risk=_gmail_risk,
+    func=gmail,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Кому: {a.get('to', '')}", f"Заголовок: {a.get('subject', '')}"],
 ))

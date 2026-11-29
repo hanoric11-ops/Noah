@@ -187,55 +187,44 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
 
 # ----------------------------------------------------------- регистрация действий
 
+# ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0)
+# Оптимизация количества: 3 действий объединены в ОДНО `n8n`.
+
+def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
+        active: bool = True, limit: int = 5) -> str:
+    """Единый фасад n8n. run — confirm, иначе safe."""
+    a = str(action or "workflows").strip().lower()
+    if a in ("workflows", "list_workflows", "n8n_list_workflows"):
+        return list_workflows(active=active)
+    if a in ("run", "run_workflow", "n8n_run_workflow"):
+        return run_workflow(name_or_id or workflow_id)
+    if a in ("executions", "n8n_executions"):
+        return executions(workflow_id=workflow_id, limit=limit)
+    return (f"n8n: неизвестное под-действие «{a}». "
+            "Доступны: workflows, run, executions.")
+
+
+def _n8n_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "")).strip().lower() == "run" else "safe"
+
+
 register(Action(
-    name="n8n_list_workflows",
-    description="Список рабочих потоков n8n (только чтение): id, название, "
-                "активный/остановлен. Используется, чтобы узнать, какие потоки "
-                "есть и какие запустить.",
+    name="n8n",
+    description="n8n: список потоков, запуск, выполнения. Под-действия: "
+                "workflows, run, executions.",
     parameters={
         "type": "object",
         "properties": {
-            "active": {"type": "boolean",
-                       "description": "true — только активные, false — все"}
+            "action": {"type": "string", "description": "workflows/run/executions.", "default": "workflows"},
+            "name_or_id": {"type": "string", "description": "Поток для run."},
+            "workflow_id": {"type": "string", "description": "Поток для executions."},
+            "active": {"type": "boolean", "description": "Только активные потоки."},
+            "limit": {"type": "integer", "description": "Лимит результатов."},
         },
+        "required": [],
     },
-    risk="safe",
-    func=list_workflows,
-))
-
-
-def _run_risk(args: dict) -> str:
-    return "confirm"
-
-
-register(Action(
-    name="n8n_run_workflow",
-    description="Запустить рабочий поток n8n (по id или названию). Выполнение "
-                "потока может менять данные, поэтому требует подтверждение.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "name_or_id": {"type": "string",
-                           "description": "id потока (число) или его название"},
-        },
-        "required": ["name_or_id"],
-    },
-    risk=_run_risk,
-    func=run_workflow,
-    details_fn=lambda a: [f"Поток: {a.get('name_or_id', '')}"],
-))
-
-register(Action(
-    name="n8n_executions",
-    description="Последние выполнения потока n8n (результаты): статус, режим, id.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "workflow_id": {"type": "string", "description": "id потока"},
-            "limit": {"type": "integer", "description": "Сколько показать (1-50)"},
-        },
-        "required": ["workflow_id"],
-    },
-    risk="safe",
-    func=executions,
+    risk=_n8n_risk,
+    func=n8n,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'workflows')}",
+                          f"Поток: {a.get('name_or_id', '') or a.get('workflow_id', '')}"],
 ))

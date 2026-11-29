@@ -201,102 +201,54 @@ def office_pdf_read(path: str) -> str:
         return f"Office (pdf): ошибка — {type(exc).__name__}: {exc}"
 
 
-register(Action(
-    name="office_status",
-    description="Проверить доступность офис-действий Ноя (Word/Excel/PowerPoint/PDF).",
-    parameters={"type": "object", "properties": {}, "required": []},
-    risk="safe",
-    func=office_status,
-))
+# ---------------------------------------------------------------- единый фасад `office` (v0.34.0)
+# Оптимизация количества: офисные операции объединены в ОДНО действие `office`
+# (ранее — 7 отдельных). Под-действия: status / docx_read / docx_create /
+# xlsx_read / xlsx_create / pptx_create / pdf_read.
+
+def office(action: str = "status", path: str = "", title: str = "", content: str = "") -> str:
+    """Единый фасад офис-действий. read — safe, create — confirm."""
+    a = str(action or "status").strip().lower()
+    if a in ("status", "office_status"):
+        return office_status()
+    if a in ("docx_read", "office_docx_read"):
+        return office_docx_read(path)
+    if a in ("docx_create", "office_docx_create"):
+        return office_docx_create(path, title=title, content=content)
+    if a in ("xlsx_read", "office_xlsx_read"):
+        return office_xlsx_read(path)
+    if a in ("xlsx_create", "office_xlsx_create"):
+        return office_xlsx_create(path, title=title, content=content)
+    if a in ("pptx_create", "office_pptx_create"):
+        return office_pptx_create(path, title=title, content=content)
+    if a in ("pdf_read", "office_pdf_read"):
+        return office_pdf_read(path)
+    return (f"Office: неизвестное под-действие «{a}». "
+            "Доступны: status, docx_read, docx_create, xlsx_read, "
+            "xlsx_create, pptx_create, pdf_read.")
+
+
+def _office_risk(a: dict) -> str:
+    """create-поддействия требуют подтверждения."""
+    return "confirm" if str(a.get("action", "")).strip().lower().endswith("_create") else "safe"
+
 
 register(Action(
-    name="office_docx_read",
-    description="Прочитать текст Word-документа (.docx).",
-    parameters={
-        "type": "object",
-        "properties": {"path": {"type": "string", "description": "Путь к .docx."}},
-        "required": ["path"],
-    },
-    risk="safe",
-    func=office_docx_read,
-))
-
-register(Action(
-    name="office_docx_create",
-    description="Создать Word-документ (.docx) (требует подтверждения).",
-    parameters={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "Путь к .docx (или имя в data/office/)."},
-            "title": {"type": "string", "description": "Заголовок."},
-            "content": {"type": "string", "description": "Текст построчно."},
-        },
-        "required": ["path"],
-    },
-    risk="confirm",
-    func=office_docx_create,
-    details_fn=lambda a: [f"Файл: {a.get('path')}",
-                          f"Заголовок: {a.get('title', '')}",
-                          f"Текст: {str(a.get('content', ''))[:200]}"],
-))
-
-register(Action(
-    name="office_xlsx_read",
-    description="Прочитать таблицу Excel (.xlsx).",
-    parameters={
-        "type": "object",
-        "properties": {"path": {"type": "string", "description": "Путь к .xlsx."}},
-        "required": ["path"],
-    },
-    risk="safe",
-    func=office_xlsx_read,
-))
-
-register(Action(
-    name="office_xlsx_create",
-    description="Создать таблицу Excel (.xlsx) (требует подтверждения).",
+    name="office",
+    description="Office: статус, Word/Excel/PowerPoint/PDF. Под-действия: "
+                "status, docx_read/create, xlsx_read/create, pptx_create, pdf_read.",
     parameters={
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Путь к .xlsx (или имя в data/office/)."},
-            "title": {"type": "string", "description": "Имя страницы."},
-            "content": {"type": "string", "description": "Строки через | (по строкам)."},
+            "action": {"type": "string", "description": "Под-действие office.", "default": "status"},
+            "path": {"type": "string", "description": "Путь к файлу."},
+            "title": {"type": "string", "description": "Заголовок/имя страницы."},
+            "content": {"type": "string", "description": "Текст/данные."},
         },
-        "required": ["path"],
+        "required": [],
     },
-    risk="confirm",
-    func=office_xlsx_create,
-    details_fn=lambda a: [f"Файл: {a.get('path')}",
-                          f"Страница: {a.get('title', '')}",
-                          f"Данные: {str(a.get('content', ''))[:200]}"],
-))
-
-register(Action(
-    name="office_pptx_create",
-    description="Создать презентацию PowerPoint (.pptx) (требует подтверждения).",
-    parameters={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "Путь к .pptx (или имя в data/office/)."},
-            "title": {"type": "string", "description": "Заголовок (первая слайд-туза)."},
-            "content": {"type": "string", "description": "Текст построчно (по слайдам)."},
-        },
-        "required": ["path"],
-    },
-    risk="confirm",
-    func=office_pptx_create,
-    details_fn=lambda a: [f"Файл: {a.get('path')}",
-                          f"Слайды: {str(a.get('content', '')).count(chr(10)) + 1}"],
-))
-
-register(Action(
-    name="office_pdf_read",
-    description="Прочитать текст PDF (с лимитом страниц).",
-    parameters={
-        "type": "object",
-        "properties": {"path": {"type": "string", "description": "Путь к PDF."}},
-        "required": ["path"],
-    },
-    risk="safe",
-    func=office_pdf_read,
+    risk=_office_risk,
+    func=office,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}",
+                          f"Файл: {a.get('path', '')}"],
 ))

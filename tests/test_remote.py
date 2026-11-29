@@ -134,7 +134,7 @@ def test_remote_action_safe_runs():
     srv, tok = _start_server(port)
     try:
         code, body = _post(f"http://127.0.0.1:{port}/api/action",
-                           {"name": "office_status", "args": {}}, tok)
+                           {"name": "office", "args": {"action": "status"}}, tok)
         assert code == 200 and "Office-действия" in body["result"]
     finally:
         srv.stop()
