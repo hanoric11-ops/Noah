@@ -8,8 +8,8 @@
 Теги (из плана):
   - фото   — ComfyUI (SDXL/SD/Flux и т.п.) — через REST API;
   - текст  — мозг Ноя (облачный/локальный) — генерация текста/книг;
-  - видео  — MoneyPrinterTurbo / LTX-Video — планируется, пока
-             честный пропуск (нужен установленный сервис).
+  - видео  — LTX-Video (ComfyUI workflow);
+  - фильмы — MoneyPrinterTurbo (REST API: задача → polling → готово).
 
 Действия:
   studio_status         — safe   : проверить доступность студии (ComfyUI).
@@ -21,6 +21,8 @@
   studio_generate_image — confirm: запустить генерацию фото (ComfyUI).
                           Требует подтверждение (съёмка ресурсов/моделей).
                           style — применить сохранённый стиль.
+  studio_movie          — confirm: запустить генерацию фильма через
+                          MoneyPrinterTurbo (REST API + polling задачи).
   studio_text           — safe   : генерация текста через мозг (честный
                           пропуск, если мозг не настроен).
   studio_video          — confirm: запустить видео-генерацию
@@ -28,11 +30,13 @@
                           style — применить сохранённый стиль.
 
 Настройки из config.json → секция "studio":
-  comfy_url    — адрес ComfyUI (default http://127.0.0.1:8188);
-  model        — базовая модель-промпт (для шаблона workflow);
-  timeout      — тайм-аут.
+  comfy_url          — адрес ComfyUI (default http://127.0.0.1:8188);
+  model              — базовая модель-промпт (для шаблона workflow);
+  moneyprinter_url   — адрес MoneyPrinterTurbo (фильмы; пустой = вкл.);
+  timeout            — тайм-аут.
 
-Если ComfyUI не запущен — честный пропуск с инструкцией, не ошибка.
+Если ComfyUI/MoneyPrinterTurbo не запущен — честный пропуск с
+инструкцией, не ошибка.
 """
 import json
 
@@ -44,22 +48,81 @@ except Exception:  # pragma: no cover
 from noah.actions import Action, register
 
 DEFAULT_COMFY = "http://127.0.0.1:8188"
+DEFAULT_MONEYPRINTER = "http://127.0.0.1:8080"
 
 
 def _cfg() -> dict:
     from noah.config import load as _load_cfg
-    sec = (_load_cfg() or {}).get("studio") or {}
-    comfy = str(sec.get("comfy_url") or (_load_cfg() or {}).get("studio_comfy_url")
+    cfg = _load_cfg() or {}
+    sec = cfg.get("studio") or {}
+    comfy = str(sec.get("comfy_url") or cfg.get("studio_comfy_url")
                 or DEFAULT_COMFY).rstrip("/")
-    model = str(sec.get("model") or (_load_cfg() or {}).get("studio_model") or "").strip()
+    mp = str(sec.get("moneyprinter_url") or cfg.get("studio_moneyprinter_url")
+             or DEFAULT_MONEYPRINTER).rstrip("/")
+    model = str(sec.get("model") or cfg.get("studio_model") or "").strip()
     timeout = int(sec.get("timeout") or 60)
-    return {"comfy": comfy, "model": model, "timeout": timeout}
+    return {"comfy": comfy, "model": model, "timeout": timeout,
+            "moneyprinter": mp}
 
 
-def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
+def _mp_up(cfg: dict) -> bool:
+    """Проверить доступность MoneyPrinterTurbo (фильмы)."""
+    if requests is None:
+        return False
+    try:
+        r = requests.get(cfg["moneyprinter"] + "/api/v1/config",
+                         timeout=min(cfg["timeout"], 10))
+        return r.status_code < 500
+    except Exception:
+        return False
+
+
+def studio_movie(prompt: str, script: str = "") -> str:
+    """Сгенерировать фильм через MoneyPrinterTurbo (confirm).
+
+    Отправляет задачу генерации видео в MoneyPrinterTurbo (REST API:
+    POST /api/v1/video/generate → poll GET /api/v1/video/tasks/<id>),
+    ожидает готовности и получает путь к готовому ролику. Если
+    MoneyPrinterTurbo не запущен или не настроен — честный пропуск.
+    """
+    cfg = _cfg()
+    if not _mp_up(cfg):
+        return ("Студия-фильм: MoneyPrinterTurbo не доступен на "
+                f"{cfg['moneyprinter']}. Запустите MoneyPrinterTurbo для "
+                "генерации фильмов.")
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Студия-фильм: пустой промпт — ничего не сгенерировано."
+    script = str(script or "").strip()
+    payload = {"video_script": prompt, "video_material": script or prompt}
+    ok, resp = _mp_api(cfg, "post", "/api/v1/video/generate", json=payload)
+    if not ok or not isinstance(resp, dict):
+        return f"Студия-фильм: задача не создана — {resp.get('error', 'ошибка API')}."
+    task_id = resp.get("task_id") or resp.get("id") or ""
+    if not task_id:
+        return "Студия-фильм: API вернул задачу без task_id — не удаётся ждать."
+    rounds, wait_sec = min(cfg["timeout"], 60), 3
+    for _ in range(rounds):
+        ok, resp = _mp_api(cfg, "get", f"/api/v1/video/tasks/{task_id}")
+        if ok and isinstance(resp, dict):
+            status = str(resp.get("status") or resp.get("state") or "").lower()
+            if status in ("completed", "success", "done"):
+                url = resp.get("video_url") or resp.get("url") or ""
+                _record_gen("фильм", prompt, task_id,
+                            url or f"task/{task_id}", "moneyprinterturbo")
+                return (f"Студия-фильм: готово ({task_id}) — "
+                        f"{url or 'файл на сервере MoneyPrinterTurbo'}")
+            if status in ("failed", "error"):
+                return f"Студия-фильм: задача {task_id} завершилась с ошибкой."
+        import time
+        time.sleep(wait_sec)
+    return f"Студия-фильм: задача {task_id} не завершилась за {rounds * wait_sec}s."
+
+
+def _api_base(cfg: dict, base: str, method: str, path: str, **kw) -> tuple[bool, dict]:
     if requests is None:
         return False, {"error": "requests не установлен — студия недоступна."}
-    url = cfg["comfy"] + path
+    url = base + path
     try:
         r = requests.request(method, url, json=kw.get("json"),
                              params=kw.get("params"), timeout=cfg["timeout"])
@@ -74,6 +137,16 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     return True, data
 
 
+def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
+    """HTTP-вызов к ComfyUI."""
+    return _api_base(cfg, cfg["comfy"], method, path, **kw)
+
+
+def _mp_api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
+    """HTTP-вызов к MoneyPrinterTurbo."""
+    return _api_base(cfg, cfg["moneyprinter"], method, path, **kw)
+
+
 def _is_up(cfg: dict) -> bool:
     """Проверить, живой ли ComfyUI (системная статистика)."""
     ok, _ = _api(cfg, "GET", "/system_stats")
@@ -81,21 +154,25 @@ def _is_up(cfg: dict) -> bool:
 
 
 def studio_status() -> str:
-    """Проверить доступность студии (ComfyUI)."""
+    """Проверить доступность студии (ComfyUI + MoneyPrinterTurbo)."""
     cfg = _cfg()
     ok, data = _api(cfg, "GET", "/system_stats")
     if not ok:
+        mp = "MoneyPrinterTurbo " + ("доступен" if _mp_up(cfg) else "не доступен")
         return (f"Студия: ComfyUI не доступен на {cfg['comfy']}. "
                 f"Запустите ComfyUI (pip install comfyui) и укажите studio.comfy_url. "
-                f"Причина: {data.get('error', 'не отклики')}.")
+                f"{mp}. Причина: {data.get('error', 'не отклики')}.")
     try:
         devices = (data.get("devices") or [{}])[0]
         vram = devices.get("vram_total", "?")
         name = devices.get("name", "?")
     except Exception:
         vram, name = "?", "?"
+    mp = "MoneyPrinterTurbo " + (f"доступен ({cfg['moneyprinter']})"
+                                 if _mp_up(cfg) else "не доступен")
     return (f"Студия: ComfyUI жив ({cfg['comfy']}), устройство {name}, "
-            f"VRAM {vram}. Модель по умолчанию: {cfg['model'] or 'не задана'}.")
+            f"VRAM {vram}. Модель по умолчанию: {cfg['model'] or 'не задана'}. "
+            f"{mp}.")
 
 
 def _build_workflow(prompt: str, model: str, steps: int, width: int, height: int) -> dict:
@@ -502,6 +579,25 @@ register(Action(
     },
     risk="confirm",
     func=studio_style_delete,
+))
+
+register(Action(
+    name="studio_movie",
+    description="Сгенерировать фильм через MoneyPrinterTurbo в студии (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "Описание фильма/сюжета."},
+            "script": {"type": "string", "description": "Текст сценария (опционально).", "default": ""},
+        },
+        "required": ["prompt"],
+    },
+    risk="confirm",
+    func=studio_movie,
+    details_fn=lambda a: [
+        f"Сюжет: {str(a.get('prompt', ''))[:200]}",
+        f"Сценарий: {str(a.get('script', ''))[:200]}",
+    ],
 ))
 
 register(Action(
