@@ -276,6 +276,18 @@ class Mind:
                     source=str(kw.get("source", "самосовершенствование")))
                 return {"status": "ok", "id": nid} if nid else \
                     {"status": "ignored", "message": "пусто или дубликат"}
+            if a == "graph_link":
+                ok = self.knowledge.graph_link(str(kw.get("src", "")),
+                                               str(kw.get("dst", "")),
+                                               str(kw.get("relation", "связь")))
+                return {"status": "ok"} if ok else {
+                    "status": "ignored", "message": "пустая сущность — связь не создана"}
+            if a == "graph_query":
+                node = self.knowledge.graph_node(str(kw.get("name", "")))
+                return {"status": "ok", "node": node} if node else \
+                    {"status": "not_found", "message": "сущность не найдена в графе знаний"}
+            if a == "graph_stats":
+                return {"status": "ok", **self.knowledge.graph_stats()}
             if a == "review_now":
                 return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
             if a == "review_status":
