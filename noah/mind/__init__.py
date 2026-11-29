@@ -213,10 +213,17 @@ class Mind:
 
     # ------------------------------------------------------------ контекст мозга
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
-        """Блок «Память Ной» для контекста диалога (короткий, релевантный)."""
+        """Блок «Память Ной» для контекста диалога (короткий, релевантный).
+
+        Объединяет долговременную память и релевантный граф знаний.
+        """
         try:
             k = int(top_k or 6)
-            return self.knowledge.context_block(user_text, top_k=k)
+            parts = [self.knowledge.context_block(user_text, top_k=k)]
+            graph = self.knowledge.graph_context(user_text)
+            if graph:
+                parts.append(graph)
+            return "\n\n".join(p for p in parts if p)
         except Exception:
             return None
 
