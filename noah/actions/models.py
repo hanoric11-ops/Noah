@@ -22,7 +22,7 @@ def models_status() -> str:
     """Состояние моделей: установлено, выбрано, сервер (safe)."""
     from noah.modelstore import (installed_models, model,
                                  selected_model_id, status_line)
-    from noah.llama_server import find_server_binary, health
+    from noah.llama_server import health
     lines = [status_line()]
     for m in installed_models():
         spec = model(m.model_id)

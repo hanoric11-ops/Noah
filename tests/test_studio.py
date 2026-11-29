@@ -101,7 +101,6 @@ def test_studio_history_records_and_lists(tmp_path, monkeypatch):
     """Успешная генерация → попадает в историю; studio_history показывает."""
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))
-    from noah.actions import studio as studio_mod
     from noah.actions.studio import _record_gen, _history_path
 
     _record_gen("фото", "кот на диване", "pid-1", "cat.png", "out")

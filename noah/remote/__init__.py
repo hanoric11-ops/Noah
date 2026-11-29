@@ -510,7 +510,6 @@ class RemoteServer:
 
 def main() -> None:
     import argparse
-    import sys
     from noah.config import load as _load_cfg
     from noah.hub import _TOKEN
 

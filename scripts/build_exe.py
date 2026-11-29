@@ -90,7 +90,7 @@ def build(console: bool = False) -> str:
             "ProductVersion: " + _v + "\n",
             encoding="utf-8")
         cmd += ["--version-file", str(ver_file)]
-    except Exception as _exc:
+    except Exception:
         pass
     if console:
         cmd.append("--console")

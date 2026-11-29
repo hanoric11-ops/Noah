@@ -7,9 +7,9 @@
 - §7 outbox-доставка (CONFIRMED/NOT_DELIVERED/OUTCOME_UNKNOWN).
 """
 from noah.workspace import (
-    CONFIRMED, NOT_DELIVERED, OUTCOME_UNKNOWN,
+    CONFIRMED, OUTCOME_UNKNOWN,
     claim_outbox, claim_task, complete_task, list_results,
-    mark_delivered, pending_outbox, write_task, ws_root,
+    mark_delivered, pending_outbox, write_task,
 )
 from noah.access_tiers import (
     OWNER, UNVERIFIED, VERIFIED,
@@ -35,9 +35,9 @@ def test_workspace_task_flow(tmp_path):
 def test_outbox_delivery(tmp_path):
     """§7: outbox-доставка — claim → CONFIRMED."""
     root = tmp_path / "ws"
-    env = write_task(root, tier="owner", payload="x")
+    write_task(root, tier="owner", payload="x")
     claimed = claim_task(root)
-    res = complete_task(claimed, root=root, result="r")
+    complete_task(claimed, root=root, result="r")
     out = claim_outbox(root)
     assert out is not None
     md = mark_delivered(out, root=root, outcome=CONFIRMED)
@@ -48,7 +48,7 @@ def test_outbox_delivery(tmp_path):
 def test_outbox_outcome_unknown_retries(tmp_path):
     """§7: OUTCOME_UNKNOWN — результат идёт в ретраи."""
     root = tmp_path / "ws"
-    env = write_task(root, tier="owner", payload="x")
+    write_task(root, tier="owner", payload="x")
     claimed = claim_task(root)
     complete_task(claimed, root=root, result="r")
     out = claim_outbox(root)

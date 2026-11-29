@@ -50,7 +50,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.34.9** |
+| Текущая версия | **v0.35.0** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -717,7 +717,7 @@ MIT-источники Lucide/Feather, style 2026) вместо эмодзи. В
 - list_skills action отдаёт 210 навыков;
 - +1 тест консистенции MANIFEST. Тесты 146/146.
 
-## 📦 exe-инфраструктура + упаковка (29.11.2026, v0.34.7–v0.34.9)
+## 📦 exe-инфраструктура + упаковка (29.11.2026, v0.34.7–v0.35.0)
 
 - `runtime_check.py` — frozen-поддержка (is_frozen) для Noah.exe;
 - `scripts/prepare_release.py` — подготовка релиза коммерческого продукта:

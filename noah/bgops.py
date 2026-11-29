@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 
 log = logging.getLogger("noah.bgops")
 
@@ -132,11 +131,14 @@ class BackgroundServices:
 
     def report_line(self) -> str:
         r = self.report()
+        sv_state = (f"{r['supervisor']['interval']}с"
+                    if r["supervisor"]["interval"] is not None else "не запущен")
+        sw_state = (f"{r['syswatch']['interval']}с"
+                    if r["syswatch"]["interval"] is not None else "не запущен")
         return (f"Фон: режим {r['mode']} · надзиратель "
-                f"{'✓' if r['supervisor']['running'] else '—'} "
-                f"({r['supervisor']['interval']}с) · наблюдатель "
-                f"{'✓' if r['syswatch']['running'] else '—'} "
-                f"({r['syswatch']['interval']}с) · {r['loadguard']}")
+                f"{'✓' if r['supervisor']['running'] else '—'} ({sv_state}) · "
+                f"наблюдатель {'✓' if r['syswatch']['running'] else '—'} "
+                f"({sw_state}) · {r['loadguard']}")
 
 
 _bg: "BackgroundServices | None" = None

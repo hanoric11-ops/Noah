@@ -8,6 +8,7 @@
 """
 import os
 import re
+from pathlib import Path
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "skills")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -77,3 +78,40 @@ def test_skills_manifest_consistent():
         f"MANIFEST не совпадает: нет {sorted(actual - set(mnames))[:5]}, "
         f"лишние {sorted(set(mnames) - actual)[:5]}")
     assert len(mnames) >= 165
+
+
+def test_ru_keywords_no_duplicates():
+    """v0.35.0 (чекап): в _RU_KEYWORDS не должно быть дублирующих ключей.
+
+    Duplicate keys в dict-literal тайно перекрывали earlier значения
+    (последнее побеждало) — триггеры навыков терялись.
+    """
+    import ast
+    src = Path(__file__).resolve().parent.parent.joinpath(
+        "noah/skills.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    dicts = [n for n in ast.walk(tree)
+             if (isinstance(n, ast.Assign) and any(
+                 isinstance(t, ast.Name) and t.id == "_RU_KEYWORDS"
+                 for t in n.targets))
+             or (isinstance(n, ast.AnnAssign)
+                 and isinstance(n.target, ast.Name)
+                 and n.target.id == "_RU_KEYWORDS")]
+    assert dicts, "не найден _RU_KEYWORDS"
+    d = ast.literal_eval(dicts[0].value)
+    keys = list(d.keys())
+    assert len(keys) == len(set(keys)), "дублирующие ключи в _RU_KEYWORDS"
+
+
+def test_ru_keywords_skill_ids_exist():
+    """Все ID навыков в _RU_KEYWORDS — реально существуют."""
+    import noah.skills as sk
+    from noah.skills import SkillRegistry
+    reg = SkillRegistry()
+    known = {s["name"] for s in reg.list_skills()}
+    unknown = []
+    for kw, nlist in sk._RU_KEYWORDS.items():
+        for n in nlist:
+            if n not in known:
+                unknown.append((kw, n))
+    assert not unknown, f"несуществующие ID навыков: {unknown[:10]}"

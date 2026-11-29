@@ -472,7 +472,7 @@ class WakeListener:
         def close_segment() -> None:
             nonlocal seg, seg_voice, seg_silence_frames, hangover
             nonlocal cmd_audio, cmd_texts, cmd_voice_t, cmd_started_t
-            nonlocal state, cooldown, cmd_silence_frames
+            nonlocal state, cmd_silence_frames
             audio = np.concatenate(seg) if len(seg) > 1 else (seg[0] if seg else None)
             seg, seg_voice, seg_silence_frames, hangover = [], False, 0, 0
             if audio is None or len(audio) < int(16000 * 0.15):

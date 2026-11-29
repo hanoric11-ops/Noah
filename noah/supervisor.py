@@ -340,7 +340,7 @@ def inspect_outgoing_for_tier(text: str, tier: str = "owner") -> tuple[bool, str
 
     (True, "") — разрешён; (False, причина) — НЕЛЬЗЯ отправлять этому tier.
     """
-    from noah.access_tiers import tier_can_receive, tier_label
+    from noah.access_tiers import tier_can_receive
     allowed, why = tier_can_receive(tier, text)
     if not allowed:
         return False, why

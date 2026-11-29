@@ -53,7 +53,6 @@ def _model_path(explicit: str | None = None) -> Path | None:
 
 def _render_one(trimesh, scene, out: Path, size: int, cam_angle: float) -> bool:
     """Рендергнуть один кадр в PNG (прозрачный фон)."""
-    from PIL import Image
     # Для упрощённого рендера — берём первый mesh, ставим в центр
     meshes = [g for g in scene.geometry.values()] if scene.geometry else []
     if not meshes:

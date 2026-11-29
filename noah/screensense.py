@@ -97,7 +97,6 @@ class ScreenWatcher:
             self._stop.wait(self.interval)
 
     def _tick(self) -> None:
-        from PIL import Image
         thumb = self._capture_thumb()
         if thumb is None:
             return
@@ -306,7 +305,6 @@ try {
 # ------------------------------------------------------------------ утилиты
 def to_thumb(img, width: int = 320):
     """Миниатюра для сравнения: ч/б, ширина 320 px."""
-    from PIL import Image
     if img.width > width:
         h = max(1, int(img.height * width / img.width))
         img = img.resize((width, h))

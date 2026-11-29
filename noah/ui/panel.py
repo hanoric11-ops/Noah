@@ -2887,7 +2887,6 @@ class Panel(QMainWindow):
         # noah-fix-295-unbound: значения по умолчанию — при пустом профиле
         # функция падала: UnboundLocalError: local variable 'name'
         name = ""
-        city = ""
         # v0.9.3: чипы ПЕРЕИСПОЛЬЗУЮТСЯ (setText вместо deleteLater+создание):
         # раньше свежесозданные QLabel до активации раскладки рисовались
         # дефолтными 640×480 — стопка полупрозрачных плашек заливала карточку
@@ -3833,6 +3832,22 @@ class Panel(QMainWindow):
         iv.setContentsMargins(0, 0, 10, 0)
         iv.setSpacing(10)
 
+        # v0.35.0 (чекап): простой режим настроек — показываем только
+        # основное, второстепенное — за «Подробно». Чтобы раздел не
+        # захлёстнул пользователя кучей полей.
+        self._settings_extra: list = []
+        _simple_row = QHBoxLayout()
+        self.cb_settings_simple = QCheckBox("Простые настройки — только основное")
+        self.cb_settings_simple.setChecked(True)
+        self.cb_settings_simple.setToolTip(
+            "В простом режиме — мозги, маршрут, голос и безопасность. "
+            "Отключите, чтобы увидеть профили, зрение, облик, проводник, "
+            "бэкапы и whitelist host.")
+        self.cb_settings_simple.toggled.connect(self._toggle_settings_simple)
+        _simple_row.addWidget(self.cb_settings_simple)
+        _simple_row.addStretch(1)
+        iv.addLayout(_simple_row)
+
         gb_me = QGroupBox("Знакомство")
         flm = QFormLayout(gb_me)
         _prof = self.cfg.get("profiles", {})
@@ -3876,6 +3891,7 @@ class Panel(QMainWindow):
         prof_hint.setWordWrap(True)
         flp.addRow(prof_hint)
         iv.addWidget(gb_prof)
+        self._settings_extra.append(gb_prof)
 
         gb_local = QGroupBox("Локальный мозг (Ollama) — основной")
         fl = QFormLayout(gb_local)
@@ -3913,7 +3929,6 @@ class Panel(QMainWindow):
 
         self.cb_model.currentTextChanged.connect(_local_model_hint_update)
         _local_model_hint_update(self.cb_model.currentText())
-        self.ed_num_ctx = QLineEdit(str(self.cfg["brains"]["local"].get("num_ctx", 8192)))
         self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 512)))
         self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
@@ -4033,6 +4048,7 @@ class Panel(QMainWindow):
             hl.setWordWrap(True)
             fls2.addRow(hl)
             iv.addWidget(gb)
+            self._settings_extra.append(gb)
             self._spec_widgets[role] = {"enabled": cb_on, "provider": cmb,
                                         "key": ed_key, "model": ed_model,
                                         "base_url": ed_base}
@@ -4076,7 +4092,7 @@ class Panel(QMainWindow):
         hint.setWordWrap(True)
         fls.addRow(hint)
         iv.addWidget(gb_ss)
-        iv.addWidget(gb_ss)
+        self._settings_extra.append(gb_ss)
 
         # v0.30.5 «Голос и уши — полный набор»: движок речи, будилка,
         # уши и громкость — всё в одном месте, без перезапуска.
@@ -4303,6 +4319,7 @@ class Panel(QMainWindow):
             self.cb_autostart.setChecked(False)
         flu.addRow(self.cb_autostart)
         iv.addWidget(gb_ui)
+        self._settings_extra.append(gb_ui)
 
         # v0.9.0: проводник — файловый индекс
         _fcfg = self.cfg.get("files", {})
@@ -4323,6 +4340,7 @@ class Panel(QMainWindow):
         files_hint.setWordWrap(True)
         flf.addRow(files_hint)
         iv.addWidget(gb_files)
+        self._settings_extra.append(gb_files)
 
         # v0.9.5 «Надзиратель»: статус стража (правила — в коде, отключать их
         # из настроек НЕЛЬЗЯ — это и есть неприкосновенный блок)
@@ -4345,6 +4363,7 @@ class Panel(QMainWindow):
         _sv_row.addWidget(btn_sv_report, 1)
         fsv.addRow(_sv_row)
         iv.addWidget(gb_super)
+        self._settings_extra.append(gb_super)
 
         # v0.9.5 «Бэкапы»: авто-снапшот при каждом обновлении + вручную
         gb_bak = QGroupBox("Бэкапы — страховка после каждого обновления")
@@ -4377,6 +4396,7 @@ class Panel(QMainWindow):
         _bak_hint.setWordWrap(True)
         fbk.addRow(_bak_hint)
         iv.addWidget(gb_bak)
+        self._settings_extra.append(gb_bak)
 
         # v0.33 (пункт дипсику №7): панель белого списка сетевых host.
         # Базовые host — код (не обходятся правками конфига); пользователь
@@ -4418,6 +4438,7 @@ class Panel(QMainWindow):
         _h_row2.addWidget(btn_host_remove)
         fhl.addRow("Убрать host (только добавленные):", _h_row2)
         iv.addWidget(gb_hosts)
+        self._settings_extra.append(gb_hosts)
 
         save_btn = QPushButton("Сохранить настройки и применить")
         save_btn.setCursor(Qt.PointingHandCursor)
@@ -6252,6 +6273,11 @@ class Panel(QMainWindow):
                   .get("user_name", "")) or ""
         self.bus.send({"type": "supervisor.host_remove", "host": host, "who": who})
 
+    def _toggle_settings_simple(self, checked: bool) -> None:
+        """v0.35.0 (чекап): простой режим — только основное."""
+        for _w in getattr(self, "_settings_extra", []):
+            _w.setVisible(not bool(checked))
+
     def _save_settings(self) -> None:
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия
         # self.cfg затирала флаг wizard_done и прочие записи ядра (тот же
@@ -6269,6 +6295,9 @@ class Panel(QMainWindow):
         cfg["brains"]["local"]["base_url"] = self.ed_base_url.text().strip() or "http://localhost:11434"
         model = self.cb_model.currentText().strip() or "auto"
         cfg["brains"]["local"]["preferred_model"] = model
+        # v0.35.0 (чекап): llamacpp-провайдер (авто-модель без Ollama)
+        # читает local.model — сохраняем оба ключа
+        cfg["brains"]["local"]["model"] = model
         try:
             cfg["brains"]["local"]["num_ctx"] = int(self.ed_num_ctx.text())
         except ValueError:
@@ -6353,7 +6382,6 @@ class Panel(QMainWindow):
         # Применяем движок речи сразу
         try:
             if ve.ENGINE.mouth is not None:
-                _eng = _v.get("tts_engine", "kokoro")
                 # v0.30.8: оба движка (Kokoro + Blue TTS) — обновляем скорость
                 if (isinstance(ve.ENGINE.mouth, ve.KokoroMouth)
                         or (hasattr(ve, "BlueMouth")
@@ -6515,8 +6543,8 @@ class Panel(QMainWindow):
         try:
             # Grab3D выдаёт GLB по прямой ссылке (CC0, без логина)
             url = "https://grab3d.com/download/samurai.glb"
-            path = alib.download_samurai(url,
-                                          on_done=lambda k, ok, note: None)
+            alib.download_samurai(url,
+                                   on_done=lambda k, ok, note: None)
             if not alib.model_ready("samurai"):
                 self._toast(APP_NAME, "Модель не скачалась — проверьте интернет.", 7000)
                 return
