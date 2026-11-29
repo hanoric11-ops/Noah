@@ -41,6 +41,13 @@ from PySide6.QtWidgets import (
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
 )
 
+# v0.34.2 (пункт 5 капы 29.11): новые 2026-ые SVG-иконки (linear style,
+# встроенные — без внешних ресурсов). Возвращает QIcon или None.
+from noah.ui import icons as _icons
+def _qicon(name: str):
+    return _icons.qicon(name)
+
+
 # v0.34.0 (пункт 3/4): ленивый requests — UI стартует без ~60 мс
 class _LazyRequests:
     """Первый доступ к атрибуту импортирует requests."""
@@ -143,6 +150,15 @@ QPushButton#nav:checked { background: rgba(139, 92, 246, 0.16);
                           border: 1px solid @BORDER_STRONG@; color: #ffffff; }
 QPushButton#nav:checked:disabled { color: @TEXT0@; }
 QLabel#miniState { color: @TEXT2@; font-size: 11px; }
+
+/* v0.34.2: 2026-ые иконки — акцент на чипах и кнопках */
+QLabel#iconChip { background: rgba(139, 92, 246, 0.14); border: 1px solid @BORDER@;
+                   border-radius: 11px; color: @ACCENT_TEXT@; }
+QPushButton#chipBtn { background: @BG2@; color: @TEXT1@; border: 1px solid @BORDER@;
+                      border-radius: 11px; padding: 10px 8px; font-size: 13px;
+                      font-weight: 600; text-align: left; }
+QPushButton#chipBtn:hover { background: rgba(139, 92, 246, 0.16);
+                          border: 1px solid @BORDER_STRONG@; color: @TEXT0@; }
 QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
 
 /* ---------- кнопки ---------- */
@@ -570,7 +586,7 @@ class NotificationBubble(QWidget):
         bv = QVBoxLayout(body)
         bv.setContentsMargins(16, 12, 40, 26)   # справа место под крестик, снизу под хвостик
         bv.setSpacing(4)
-        self.lab_title = QLabel(f"🔔  {title}")
+        self.lab_title = QLabel(f"  {title}")
         self.lab_title.setStyleSheet(
             "color:#e9e4ff; font-weight:700; font-size:14px; background:transparent;")
         self.lab_title.setWordWrap(True)
@@ -804,7 +820,7 @@ class TitleBar(QFrame):
             if key in seen:
                 return
             seen.add(key)
-            icons = {"Диалог": "◉", "Действие": "⚡", "Раздел": "◈"}
+            icons = {"Диалог": "chat", "Действие": "zap", "Раздел": "list"}
             out.append((f"{icons.get(kind, '◈')}  {title}", kind, data))
 
         for sid, it in p._sessions.items():
@@ -1453,14 +1469,14 @@ class Panel(QMainWindow):
         # v0.9.0: новые личные разделы (Пользователи, Контакты, Навыки,
         # Проекты, Файлы) — с иконками, как в современных лаунчерах
         groups = (
-            ("НОЙ", ((0, "◈", "Командный центр"), (1, "◉", "Диалог"))),
-            ("ЛИЧНОЕ", ((7, "👥", "Пользователи"), (3, "❖", "Память"),
-                        (8, "📇", "Контакты"))),
-            ("ИНСТРУМЕНТЫ", ((2, "⏰", "Напоминания"), (9, "🧩", "Навыки"),
-                             (10, "🗂", "Проекты"), (11, "📁", "Проводник"),
-                             (4, "⚡", "Действия"))),
-            ("СИСТЕМА", ((6, "▤", "Журнал"), (5, "☰", "Настройки"),
-                          (12, "🧠", "Разум"))),
+            ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
+            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (3, "memory", "Память"),
+                        (8, "contact", "Контакты"))),
+            ("ИНСТРУМЕНТЫ", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
+                             (10, "folder", "Проекты"), (11, "folder", "Проводник"),
+                             (4, "zap", "Действия"))),
+            ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
+                          (12, "brain", "Разум"))),
         )
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
@@ -1469,7 +1485,7 @@ class Panel(QMainWindow):
             nv.addWidget(cap)
             self._nav_group_labels.append(cap)
             for idx, icon, name in items:
-                b = QPushButton(f"{icon}   {name}")
+                b = QPushButton(name)
                 b.setObjectName("nav")
                 b.setCheckable(True)
                 b.setChecked(idx == 0)
@@ -1478,6 +1494,10 @@ class Panel(QMainWindow):
                 b.setProperty("label", name)
                 b.setCursor(Qt.PointingHandCursor)
                 b.setToolTip(name)
+                _ic = _qicon(icon)
+                if _ic is not None:
+                    b.setIcon(_ic)
+                    b.setIconSize(QSize(20, 20))
                 b.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
                 nv.addWidget(b)
                 self.nav_buttons.append(b)
@@ -2503,8 +2523,13 @@ class Panel(QMainWindow):
         h = QHBoxLayout(c)
         h.setContentsMargins(16, 14, 16, 14)
         h.setSpacing(12)
-        chip = QLabel(icon)
+        chip = QLabel()
         chip.setObjectName("iconChip")
+        _ic = _qicon(icon)
+        if _ic is not None:
+            chip.setPixmap(_ic.pixmap(34, 34))
+        else:
+            chip.setText(icon)
         chip.setFixedSize(38, 38)
         chip.setAlignment(Qt.AlignCenter)
         h.addWidget(chip)
@@ -2575,10 +2600,10 @@ class Panel(QMainWindow):
         # 4 карточки статистики (v0.9.2: перестраиваются 4-в-ряд / 2×2, не прячутся)
         self._stat_grid = QGridLayout()
         self._stat_grid.setSpacing(12)
-        self.card_dialogs, self.val_dialogs = self._stat_card("💬", "диалогов", self.PAGE_CHAT)
-        self.card_messages, self.val_messages = self._stat_card("✉", "сообщений", self.PAGE_MEMORY)
-        self.card_reminders, self.val_reminders = self._stat_card("⏰", "напоминаний", self.PAGE_REMIND)
-        self.card_actions, self.val_actions = self._stat_card("⚡", "умений", self.PAGE_ACTIONS)
+        self.card_dialogs, self.val_dialogs = self._stat_card("chat", "диалогов", self.PAGE_CHAT)
+        self.card_messages, self.val_messages = self._stat_card("inbox", "сообщений", self.PAGE_MEMORY)
+        self.card_reminders, self.val_reminders = self._stat_card("clock", "напоминаний", self.PAGE_REMIND)
+        self.card_actions, self.val_actions = self._stat_card("zap", "умений", self.PAGE_ACTIONS)
         self._stat_cards = [self.card_dialogs, self.card_messages,
                             self.card_reminders, self.card_actions]
         for col, card in enumerate(self._stat_cards):
@@ -2598,7 +2623,7 @@ class Panel(QMainWindow):
         mv.setSpacing(4)
         mv.addWidget(self._card_title("Память"))
         mh = QHBoxLayout()
-        mchip = QLabel("🧠")
+        mchip = QLabel("brain")
         mchip.setObjectName("iconChip")
         mchip.setFixedSize(38, 38)
         mchip.setAlignment(Qt.AlignCenter)
@@ -2659,7 +2684,7 @@ class Panel(QMainWindow):
         vh = QHBoxLayout(vis_card)
         vh.setContentsMargins(16, 14, 16, 14)
         vh.setSpacing(12)
-        vchip = QLabel("👁")
+        vchip = QLabel("eye")
         vchip.setObjectName("iconChip")
         vchip.setFixedSize(38, 38)
         vchip.setAlignment(Qt.AlignCenter)
@@ -2823,18 +2848,22 @@ class Panel(QMainWindow):
         qav.addWidget(self._card_title("Быстрые действия"))
         qgrid = QGridLayout()
         qgrid.setSpacing(8)
-        quick = (("💬", "Новый чат", self._new_session),
-                 ("📷", "Скриншот", lambda: self.bus.send({"type": "quick.run", "name": "take_screenshot"})),
-                 ("👁", "Зрение", self._toggle_vision),
-                 ("🔒", "Блокировка", lambda: self.bus.send({"type": "quick.run", "name": "lock_screen"})),
-                 ("🌙", "Сон", self._sleep_confirm),
-                 ("🌐", "Браузер", lambda: self.bus.send({"type": "quick.run", "name": "browser_status"})),
-                 ("🔄", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n_list_workflows"})),
-                 ("▤", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
+        quick = (("chat", "Новый чат", self._new_session),
+                 ("camera", "Скриншот", lambda: self.bus.send({"type": "quick.run", "name": "take_screenshot"})),
+                 ("eye", "Зрение", self._toggle_vision),
+                 ("lock", "Блокировка", lambda: self.bus.send({"type": "quick.run", "name": "lock_screen"})),
+                 ("moon", "Сон", self._sleep_confirm),
+                 ("globe", "Браузер", lambda: self.bus.send({"type": "quick.run", "name": "browser_status"})),
+                 ("refresh", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n_list_workflows"})),
+                 ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
         for i, (icon, label, cb) in enumerate(quick):
-            b = QPushButton(f"{icon}  {label}")
+            b = QPushButton(label)
             b.setObjectName("chipBtn")
             b.setCursor(Qt.PointingHandCursor)
+            _ic = _qicon(icon)
+            if _ic is not None:
+                b.setIcon(_ic)
+                b.setIconSize(QSize(18, 18))
             b.clicked.connect(cb)
             qgrid.addWidget(b, i // 2, i % 2)
         qav.addLayout(qgrid)
@@ -2882,7 +2911,7 @@ class Panel(QMainWindow):
                  f"✨ Вкусов: {prefs_n}",
                  f"📇 Контактов: {st.get('contacts_count', 0)}",
                  f"🧩 Навыков: {st.get('skills_count', 0)}",
-                 f"🗂 Проектов: {st.get('projects_count', 0)}",
+                 f"Проектов: {st.get('projects_count', 0)}",
                  f"📄 В индексе: {st.get('files_indexed', 0)}"]
         for text in chips:
             if olds:
@@ -3194,13 +3223,16 @@ class Panel(QMainWindow):
         else:
             for r in items:
                 when = time.strftime("%d.%m.%Y %H:%M", time.localtime(r.get("due_ts", 0)))
-                row = QListWidgetItem(f"⏰ №{r['id']} · {when} — {r.get('text', '')}")
+                row = QListWidgetItem(f"№{r['id']} · {when} — {r.get('text', '')}")
+            _ic = _qicon("clock")
+            if _ic is not None:
+                row.setIcon(_ic)
                 row.setData(Qt.UserRole, r.get("id"))
                 self.remind_list.addItem(row)
             self.remind_result.setText(f"Активных напоминаний: {len(items)}.")
         near = sorted(items, key=lambda r: r.get("due_ts", 0))[:3]
         if near:
-            lines = [f"⏰ {time.strftime('%d.%m %H:%M', time.localtime(r.get('due_ts', 0)))} — {r.get('text', '')}"
+            lines = [f"{time.strftime('%d.%m %H:%M', time.localtime(r.get('due_ts', 0)))} — {r.get('text', '')}"
                      for r in near]
             self.home_remind.setText("\n".join(lines))
         else:
@@ -3217,7 +3249,10 @@ class Panel(QMainWindow):
         for n in items:
             when = time.strftime("%d.%m.%Y %H:%M", time.localtime(n.get("ts", 0)))
             who = f" · {n['profile']}" if n.get("profile") else ""
-            row = QListWidgetItem(f"🔔 {when}{who} — {n.get('text', '')}")
+            row = QListWidgetItem(f"{when}{who} — {n.get('text', '')}")
+            _ic = _qicon("clock")
+            if _ic is not None:
+                row.setIcon(_ic)
             row.setData(Qt.UserRole, n.get("id"))
             self.notify_list.addItem(row)
         self.arch_result.setText(f"Уведомлений в архиве: {len(items)} (общий для всех профилей).")
@@ -3249,9 +3284,9 @@ class Panel(QMainWindow):
 
         grid = QGridLayout()
         grid.setSpacing(12)
-        self.card_mem_d, self.val_mem_d = self._stat_card("💬", "диалогов")
-        self.card_mem_m, self.val_mem_m = self._stat_card("✉", "сообщений")
-        self.card_screen, self.val_screen = self._stat_card("👁", "заметил смен экрана")
+        self.card_mem_d, self.val_mem_d = self._stat_card("chat", "диалогов")
+        self.card_mem_m, self.val_mem_m = self._stat_card("inbox", "сообщений")
+        self.card_screen, self.val_screen = self._stat_card("eye", "заметил смен экрана")
         grid.addWidget(self.card_mem_d, 0, 0)
         grid.addWidget(self.card_mem_m, 0, 1)
         grid.addWidget(self.card_screen, 0, 2)
@@ -5086,7 +5121,10 @@ class Panel(QMainWindow):
         self.projects_list.clear()
         for p in items:
             exists = "✓" if Path(str(p.get("path", ""))).exists() else "?"
-            it = QListWidgetItem(f"🗂  {p.get('name', '?')}  —  {p.get('path', '')}  [{exists}]")
+            it = QListWidgetItem(f"  {p.get('name', '?')}  —  {p.get('path', '')}  [{exists}]")
+            _ic = _qicon("folder")
+            if _ic is not None:
+                it.setIcon(_ic)
             it.setData(Qt.UserRole, p.get("id"))
             it.setToolTip(str(p.get("note") or ""))
             self.projects_list.addItem(it)
@@ -5159,7 +5197,7 @@ class Panel(QMainWindow):
         self._fs_chips: list[QPushButton] = []
         quick = [
             ("🖥 Всё", ""), ("📄 Рабочий стол", "Desktop"),
-            ("⬇ Загрузки", "Downloads"), ("📁 Документы", "Documents"),
+            ("⬇ Загрузки", "Downloads"), ("📄 Документы", "Documents"),
             ("🖼 Картинки", "Pictures"), ("🎵 Музыка", "Music"),
             ("🎬 Видео", "Videos"),
         ]
@@ -5357,11 +5395,11 @@ class Panel(QMainWindow):
         if smart and smart_query:
             if items:
                 self.files_result.setText(
-                    f"🧠 Мозг подсказал вариант «{smart_query}» — нашлось: {len(items)}. "
+                    f"Мозг подсказал вариант «{smart_query}» — нашлось: {len(items)}. "
                     "Двойной щелчок — открыть.")
             else:
                 self.files_result.setText(
-                    "🧠 Даже мозг не нашёл похожего имени. Уточните запрос или «⟳ Индекс», "
+                    "Даже мозг не нашёл похожего имени. Уточните запрос или «⟳ Индекс», "
                     "если файл появился недавно.")
         elif not items and q:
             # v0.9.2: пусто? Мозг (локальный или облачный) подсказывает,
@@ -5773,7 +5811,10 @@ class Panel(QMainWindow):
                     and self.speaker is not None:
                 self.speaker.say(text if "напоминан" in title.lower()
                                  else f"{title}. {text}")
-            item = QListWidgetItem(f"🔔 {time.strftime('%d.%m %H:%M')} — {text}")
+            item = QListWidgetItem(f"{time.strftime('%d.%m %H:%M')} — {text}")
+            _ic = _qicon("bell") if _icons.has_icon("bell") else _qicon("info")
+            if _ic is not None:
+                item.setIcon(_ic)
             self.notify_list.insertItem(0, item)
         elif mtype == "notify.close_all":
             # v0.9.4: «закрой (это) напоминание» — голосом или в чате;
