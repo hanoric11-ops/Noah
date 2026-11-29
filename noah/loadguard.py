@@ -6,9 +6,17 @@
   • в простое — 0–3%.
 Разрешено использовать ЦП, оперативную память и видеокарту.
 
+v0.36.4 «Нагрузка — не только ЦП» (уточнение хозяина: «нагрузка не
+должна потреблять только ЦП — она может использовать и видеокарту»):
+нагрузка считается по ТРЁМ ресурсам — процессор (ЦП), память (ОЗУ) и
+видеокарта (GPU), — и цифра в журнале/панели больше не притворяется,
+что Ной живёт только на процессоре.
+
 Этот модуль — лёгкий измеритель нагрузки процесса Ной:
   • псутил, если есть (точное CPU/RAM), иначе запасной путь через
     time.process_time (CPU-время процесса);
+  • GPU — через nvidia-smi (noah/hwprobe.nvidia_load): загрузка
+    видеокарты и занятая видеопамять; нет NVIDIA — честно пропускаем;
   • периодический даемный поток-измеритель (интервал регулируется
     bgops — в простое минимальный, при активности — чаще);
   • нет новых баз, нет сетевания — только journal и in-memory значения.
@@ -34,6 +42,12 @@ _interval: float = 30.0
 # Порог «в простое»: больше — что-то фоновое дёргает система.
 # Цель пользователя: в простое 0–3% нагрузки (на процесс Ной).
 IDLE_CPU_PCT_MAX = 5.0
+# v0.36.4: потолок памяти процесса — выше 3 ГБ в простое это уже не «0–3 %».
+IDLE_MEM_GB_MAX = 3.0
+# Вклад GPU в общую нагрузку: 100 % загрузки видеокарты = 100 % по шкале.
+# В «простое» видеокарта Ноя молчит (модель речи — на процессоре), поэтому
+# всплеск GPU — это либо мозг на GPU, либо чужая программа: пишем в журнал.
+IDLE_GPU_PCT_MAX = 10.0
 
 
 def _psutil():
@@ -45,7 +59,7 @@ def _psutil():
 
 
 def sample(interval: float = 1.0) -> dict:
-    """Снять одно измерение CPU/RAM ПРОЦЕССА Ной. Не бросает.
+    """Снять одно измерение нагрузки процесса Ной. Не бросает.
 
     v0.36.3 «Нагрузка — про Ной, а не про весь компьютер»: раньше мерили
     psutil.Process() без PID, то есть ПЕРВЫЙ процесс в списке (на Windows —
@@ -53,8 +67,15 @@ def sample(interval: float = 1.0) -> dict:
     хозяина «нагрузка в простое выше цели: CPU 405.6 %» при простое.
     Теперь — os.getpid() и сумма по всем потокам процесса, делённая на
     число ядер: 100 % = одно ядро целиком.
+
+    v0.36.4 «Не только ЦП»: к ЦП добавлены ОЗУ (ГБ процесса) и видеокарта
+    (загрузка GPU и занятая видеопамять через nvidia-smi). Итоговая цифра
+    `load_pct` — доля занятых ресурсов: ЦП + память (доля от всей ОЗУ) +
+    GPU, поделённая на число измеренных ресурсов. Так журнал больше не
+    говорит «нагрузка 0 %», когда мозг реально считает на видеокарте.
     """
     ps = _psutil()
+    out: dict = {}
     if ps is not None:
         try:
             proc = ps.Process(os.getpid())
@@ -68,7 +89,7 @@ def sample(interval: float = 1.0) -> dict:
                 cores = 1
             cpu = float(cpu) / max(1, cores)
             mem = proc.memory_info().rss / (1 << 30)
-            return {
+            out = {
                 "cpu_pct": round(float(cpu), 1),
                 "mem_gb": round(float(mem), 2),
                 "cores": int(cores),
@@ -76,17 +97,59 @@ def sample(interval: float = 1.0) -> dict:
                 "ts": round(time.time(), 1),
             }
         except Exception:
-            pass
-    # запасной путь: CPU-время процесса за интервал (в % от интервала)
-    c0 = time.process_time()
-    time.sleep(interval)
-    c1 = time.process_time()
-    return {
-        "cpu_pct": round(100.0 * (c1 - c0) / max(interval, 0.05), 1),
-        "mem_gb": 0.0,
-        "source": "process_time",
-        "ts": round(time.time(), 1),
-    }
+            out = {}
+    if not out:
+        # запасной путь: CPU-время процесса за интервал (в % от интервала)
+        c0 = time.process_time()
+        time.sleep(interval)
+        c1 = time.process_time()
+        out = {
+            "cpu_pct": round(100.0 * (c1 - c0) / max(interval, 0.05), 1),
+            "mem_gb": 0.0,
+            "source": "process_time",
+            "ts": round(time.time(), 1),
+        }
+    _add_gpu(out)
+    out["load_pct"] = _weighted_load(out, ps)
+    return out
+
+
+def _add_gpu(out: dict) -> None:
+    """Дописать GPU-поля в измерение (нет NVIDIA — поля не появляются)."""
+    try:
+        from noah.hwprobe import nvidia_load
+        g = nvidia_load()
+    except Exception:
+        g = None
+    if not g:
+        return
+    out["gpu_pct"] = round(float(g.get("util_pct") or 0.0), 1)
+    out["vram_used_gb"] = round(float(g.get("vram_used_mb") or 0.0) / 1024.0, 2)
+    out["vram_total_gb"] = round(float(g.get("vram_total_mb") or 0.0) / 1024.0, 1)
+
+
+def _weighted_load(out: dict, ps=None) -> float:
+    """Общая нагрузка Ноя: среднее по измеренным ресурсам (ЦП, ОЗУ, GPU).
+
+    • ЦП — проценты процесса от всех ядер (100 % = все ядра);
+    • ОЗУ — занятая процессом память как доля от всей памяти системы;
+    • GPU — загрузка видеокарты (только если NVIDIA отвечает).
+    Не измеренный ресурс в среднем не участвует — никаких «нулей за
+    отсутствие видеокарты».
+    """
+    parts: list[float] = [float(out.get("cpu_pct") or 0.0)]
+    mem_gb = float(out.get("mem_gb") or 0.0)
+    total_ram = 0.0
+    if ps is not None:
+        try:
+            total_ram = ps.virtual_memory().total / (1 << 30)
+        except Exception:
+            total_ram = 0.0
+    if total_ram > 0.0:
+        parts.append(100.0 * mem_gb / total_ram)
+    if "gpu_pct" in out:
+        parts.append(float(out.get("gpu_pct") or 0.0))
+    return round(sum(parts) / max(1, len(parts)), 1)
 
 
 def last() -> dict:
@@ -111,6 +174,16 @@ def _run() -> None:
                 log.warning("нагрузка в простое выше цели: CPU %.1f%% "
                             "(цель 0–3%%, порог %.0f%%)",
                             s.get("cpu_pct", 0), IDLE_CPU_PCT_MAX)
+            # v0.36.4: память и видеокарта — тоже повод сказать честно
+            if s.get("mem_gb", 0.0) > IDLE_MEM_GB_MAX:
+                log.warning("память Ноя в простое %.1f ГБ (порог %.1f ГБ) — "
+                            "что-то держит модели в памяти",
+                            s.get("mem_gb", 0.0), IDLE_MEM_GB_MAX)
+            if s.get("gpu_pct", 0.0) > IDLE_GPU_PCT_MAX:
+                log.info("видеокарта занята: %.0f%% GPU, %.1f из %.1f ГБ "
+                         "видеопамяти (это может быть мозг или чужая программа)",
+                         s.get("gpu_pct", 0.0), s.get("vram_used_gb", 0.0),
+                         s.get("vram_total_gb", 0.0))
         except Exception as e:                                     # noqa: BLE001
             log.debug("loadguard sample failed: %s", e)
         _stop_evt.wait(_interval)
@@ -136,9 +209,17 @@ def stop() -> None:
 
 
 def report_line() -> str:
-    """Строка состояния для панели/журнала."""
+    """Строка состояния для панели/журнала — ЦП, ОЗУ и (если есть) GPU."""
     s = last()
     if not s:
         return "Нагрузка: измерения ещё нет"
-    return (f"Нагрузка: ЦП {s.get('cpu_pct', '?')}% · ОЗУ процесса "
-            f"{s.get('mem_gb', '?')} ГБ · источник {s.get('source', '?')}")
+    line = (f"Нагрузка: ЦП {s.get('cpu_pct', '?')}% · ОЗУ процесса "
+            f"{s.get('mem_gb', '?')} ГБ")
+    if "gpu_pct" in s:
+        line += (f" · GPU {s.get('gpu_pct', '?')}% "
+                 f"({s.get('vram_used_gb', '?')} из {s.get('vram_total_gb', '?')} ГБ "
+                 "видеопамяти)")
+    else:
+        line += " · GPU не найден (NVIDIA) — считаем ЦП и ОЗУ"
+    line += f" · всего по ресурсам {s.get('load_pct', '?')}%"
+    return line

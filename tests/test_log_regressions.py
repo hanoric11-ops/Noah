@@ -71,36 +71,45 @@ def test_loadguard_never_raises_without_psutil(monkeypatch):
 
 # ------------------------------------------------------------ прогрев голоса
 def test_voice_warm_is_single(monkeypatch):
-    """ensure_async не плодит потоки прогрева: голоса греются один раз."""
+    """ensure_async не плодит потоки прогрева: голоса греются один раз.
+
+    v0.36.4: Kokoro удалён, поэтому проверяем BlueMouth (единственный рот
+    Ной). Смысл теста прежний: повторный прогрев не запускает поток заново.
+    """
     import noah.voice_engine as ve
 
     started: list[str] = []
+    threads: list[str] = []
 
     class _FakeMouth:
         ready = False
         _failed = ""
         _warmed = False
-        voice = "sveta"
+        voice = "maya"
+        _voice = "maya"
 
         def ensure(self, voice=None):
-            started.append(voice or "sveta")
+            started.append(voice or "maya")
 
         def ensure_async(self, all_voices=True):
-            return ve.KokoroMouth.ensure_async(self, all_voices)
+            return ve.BlueMouth.ensure_async(self, all_voices)
 
-    # подменяем глобальные флаги прогрева на свежие
+    def _thread_factory(target=None, daemon=None, name=None):
+        threads.append(name or "")
+        return _RunNow(target)
+
+    # флаг прогрева — свежий для этого теста (иначе он один на процесс)
     monkeypatch.setattr(ve, "_WARM_STARTED", ve.threading.Event())
-    monkeypatch.setattr(ve, "_WARM_LOCK", ve.threading.Lock())
-    monkeypatch.setattr(ve.threading, "Thread",
-                        lambda target=None, daemon=None, name=None: _RunNow(target))
+    monkeypatch.setattr(ve.threading, "Thread", _thread_factory)
 
     fake = _FakeMouth()
     fake.ensure_async(all_voices=False)
     n_first = len(started)
     fake.ensure_async(all_voices=False)
     fake.ensure_async(all_voices=False)
+    assert n_first >= 1, "прогрев вообще не запустился"
     assert len(started) == n_first, "повторный вызов снова запустил прогрев"
-    assert n_first >= 1
+    assert len(threads) == 1, f"потоков прогрева больше одного: {threads}"
 
 
 class _RunNow:

@@ -78,7 +78,7 @@ exit /b 0
 
 :fixlibs
 rem v0.30.7: Noah needs websockets (message bus), requests (brain client) and
-rem ruaccent (Kokoro Russian G2P accents) importable by the SAME Python the
+rem ruaccent (Russian G2P accents) importable by the SAME Python the
 rem launcher runs.
 rem Different launchers pick different Pythons: the GUI needs tkinter
 rem (embedded runtime\ has none, so system Python wins), console and
@@ -138,7 +138,8 @@ if errorlevel 1 (
 )
 rem v0.30.8: optional Blue TTS v3 dependencies (blue-onnx needs Python >=3.12).
 rem Installed separately and non-fatally: on Python <3.12 pip skips it and
-rem Noah falls back to the Kokoro TTS engine. Noah itself never calls pip.
+rem Without it Noah has no voice engine (Kokoro removed, v0.36.4).
+rem Noah itself never calls pip.
 "%~1" -m pip install --disable-pip-version-check blue-onnx >nul 2>&1
 if errorlevel 1 (
     rem blue-onnx needs Python >=3.12 - skip on older Python (not fatal)

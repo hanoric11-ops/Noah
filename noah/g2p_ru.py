@@ -1,4 +1,7 @@
-"""Встроенный русскоязычный G2P для Kokoro — без внешних зависимостей.
+"""Встроенный русскоязычный G2P (текст → IPA) — без внешних зависимостей.
+
+v0.36.4: работает с единственным ртом Ной — Blue TTS v3 (text_is_phonemes).
+Раньше обслуживал Kokoro; G2P и словарь символов IPA остались те же.
 
 v0.30.7: замена скачиваемого ru_g2p.py (требовал ruaccent + phonemizer
 + espeak-ng + misaki). Без внешних пакетов.
@@ -21,7 +24,7 @@ import json
 import unicodedata
 from pathlib import Path
 
-# ── Символы pause / punct в vocab Kokoro ──────────────────────────────
+# ── Символы pause / punct в словаре синтезатора ───────────────────────
 _PUNCT = {
     ".": ".", ",": ",", "!": "!", "?": "?", ";": ";", ":": ":",
     "—": "—", "…": "…", "«": "“", "»": "”",
@@ -80,7 +83,7 @@ _VOWEL_PRETONIC = {
 
 
 class RuG2P:
-    """Текст → (IPA-строка в vocab Kokoro, множество неизвестных символов)."""
+    """Текст → (IPA-строка в словаре синтезатора, множество неизвестных)."""
 
     def __init__(self, vocab_path: str | Path | None = None):
         self.vocab: set[str] | None = None
@@ -182,7 +185,7 @@ class RuG2P:
             if ch in _VOWEL_STRESSED:
                 if stress_idx is not None and i == stress_idx:
                     # Ударная гласная — ставим stress mark ˈ перед ней
-                    # Kokoro использует ˈ (vocab 156) для ударения/просодики
+                    # ˈ (vocab 156) — знак ударения в словаре синтезатора
                     out.append("ˈ")
                     out.append(_VOWEL_STRESSED[ch])
                 elif i == 0:

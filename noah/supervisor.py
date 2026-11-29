@@ -70,9 +70,9 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
     # скачивание моделей голоса (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Kokoro / Whisper / GigaAM"),
+    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM"),
     ("hf-mirror.com", "зеркало моделей речи"),
-    ("github.com", "бинарник Kokoro / GigaAM"),
+    ("github.com", "бинарник GigaAM / обновления"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
@@ -92,8 +92,11 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # и страж честно блокировал загрузку: в журнале хозяина 30.11 —
     # «соединение к 85.13.167.211:443 запрещено надзирателем», две попытки.
     # Зеркало на GitHub-релизах — если прямой адрес недоступен.
-    ("grab3d.com", "модель аватара Самурай (CC0)"),
-    ("cdn.jsdelivr.net", "модель аватара (зеркало)"),
+    # v0.36.4 «Библиотека аватаров»: на Grab3D под CC0 лежит весь каталог
+    # моделей (samurai, android, robot, cyborg, ninja, эльф, пират…), а не
+    # один самурай — хозяин выбирает аватар в настройках.
+    ("grab3d.com", "библиотека аватаров Grab3D (CC0)"),
+    ("cdn.jsdelivr.net", "зеркало файлов аватаров"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
