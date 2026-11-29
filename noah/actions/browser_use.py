@@ -1,0 +1,202 @@
+"""Действия browser-use (решение 28.11.2026): интернет/поиск в отдельном
+браузере, БЕЗ личного браузера пользователя и без беспокойства.
+
+Интеграция с `browser-use/browser-use` — библиотека, которая управляет
+браузером через Playwright и обходит веб-сайты по задаче на естественном
+языке (прочитать страницу, найти информацию, заполнить форму).
+
+Ключевое требование хозяина: работать с интернетом **в отдельном браузере
+и не беспокоить пользователя**:
+  • браузер запускается headless (без окна на экране);
+  • используется изолированный временный профиль (temp profile) —
+    не личный профиль Chrome/Edge/Firefox пользователя;
+  • cookies и сессия пользователя не читаются;
+  •动作 в браузере ограничены задачей (максимум шагов, таймаут).
+
+Безопасность:
+  • действие `browser_search` — risk=confirm (заходит в интернет и может
+    совершать действия на сайте), поэтому требует подтверждения;
+  • supervisor разрешает localhost (браузер общается с локальным LLM);
+    внешние хосты браузера не контролируются Noah-процессом напрямую —
+    поэтому действие всегда подтверждается и логируется в журнал.
+
+Если browser-use / Playwright / браузер не установлены — честный пропуск
+с инструкцией, не ошибка. Настройки в config.json → "browser_use".
+"""
+import asyncio
+import tempfile
+
+from noah import CONFIG
+from noah.actions import Action, register
+
+try:
+    import requests
+except Exception:  # pragma: no cover
+    requests = None
+
+
+def _cfg() -> dict:
+    sec = CONFIG.get("browser_use") or {}
+    return {
+        "llm_base": str(sec.get("llm_base_url") or "http://127.0.0.1:11434/v1"),
+        "model": str(sec.get("model") or "qwen3.5:9b"),
+        "headless": bool(sec.get("headless", True)),
+        "max_steps": int(sec.get("max_steps") or 15),
+        "timeout": int(sec.get("timeout") or 120),
+    }
+
+
+def _check_deps() -> str | None:
+    """Проверка наличия browser-use и Playwright. None — всё есть."""
+    try:
+        import browser_use  # noqa: F401
+    except Exception:
+        return ("Библиотека browser-use не установлена. Установите на ПК: "
+                "`pip install browser-use playwright` и затем "
+                "`playwright install chromium`. Тогда Ной сможет работать "
+                "с интернетом в отдельном headless-браузере.")
+    try:
+        import playwright  # noqa: F401
+    except Exception:
+        return ("Playwright не установлен. Запустите: "
+                "`pip install playwright` и `playwright install chromium`.")
+    return None
+
+
+def _build_llm(cfg: dict):
+    """LLM для agent — локальный Ollama через OpenAI-совместимый интерфейс.
+
+    browser-use поддерживает ChatOpenAI-совместимые модели. Если конфиг
+    указывает облачный адрес (например, https://api.groq.com/...), тоже
+    подходит. Локальный Ollama даёт приватность и работу без ключей.
+    """
+    from browser_use.llm import ChatOpenAI
+    return ChatOpenAI(model=cfg["model"], base_url=cfg["llm_base"],
+                      api_key="local")
+
+
+def _run_async(coro, timeout: int):
+    """Запуск async-короутина с таймаутом (asyncio.wait_for)."""
+    async def _wrap():
+        return await asyncio.wait_for(coro, timeout=timeout)
+    return asyncio.run(_wrap())
+
+
+# --------------------------------------------------------------- поиск в браузере
+
+def browser_search(task: str) -> str:
+    """Веб-задача в отдельном headless-браузере (без личного браузера).
+
+    task — задача на естественном языке: «найти стоимость квартиры в ...»,
+    «прочитать новости на сайте ...», «найти, как сделать ...».
+    Браузер запускается без окна, в изолированном профиле; личный профиль
+    пользователя и cookies не тронуты.
+    """
+    problem = _check_deps()
+    if problem:
+        return problem
+
+    cfg = _cfg()
+    task = str(task or "").strip()
+    if not task:
+        return "Ошибка: пустая задача для браузера."
+
+    try:
+        from browser_use import Agent, Browser
+    except Exception as e:
+        return f"Ошибка импортирования browser-use: {e}"
+
+    llm = _build_llm(cfg)
+    profile_dir = tempfile.mkdtemp(prefix="noah_bu_")  # изолированный профиль
+
+    async def _do():
+        # headless=True — нет окна на экране (не беспокоит пользователя)
+        browser = Browser(headless=cfg["headless"],
+                          user_data_dir=profile_dir)
+        agent = Agent(
+            task=task,
+            llm=llm,
+            browser=browser,
+            max_steps=cfg["max_steps"],
+        )
+        result = await agent.run()
+        return result
+
+    try:
+        result = _run_async(_do(), cfg["timeout"])
+    except asyncio.TimeoutError:
+        return (f"Браузер не уложился в лимит {cfg['timeout']} с. "
+                "Скратите задачу или увеличите timeout в config.json → browser_use.")
+    except Exception as e:
+        return (f"Ошибка выполнения задачи в браузере: {e}. "
+                "Проверьте, что запущен локальный LLM (Ollama) с моделью "
+                f"{cfg['model']} или укажите облачный адрес в config.json.")
+
+    # Извлечем итог из результата agent (разные версии — финально)
+    final = ""
+    try:
+        if hasattr(result, "final_result"):
+            final = str(result.final_result() or "")
+    except Exception:
+        pass
+    if not final:
+        final = str(result)
+
+    return (f"Результат задачи в отдельном браузере:\n\n{final}\n\n"
+            f"(браузер был headless в изолированном профиле; личный браузер "
+            f"и cookies пользователя не тронуты — шагов: до {cfg['max_steps']})")
+
+
+def browser_available() -> str:
+    """Проверка: можно ли использовать browser-use (читать без выполнения)."""
+    problem = _check_deps()
+    if problem:
+        return f"browser-use недоступен: {problem}"
+    cfg = _cfg()
+    if requests is not None:
+        try:
+            r = requests.get(cfg["llm_base"].rstrip("/") + "/models",
+                             timeout=5)
+            ok = r.status_code < 500
+        except Exception:
+            ok = False
+        if not ok:
+            return (f"Библиотека browser-use установлена, но локальный LLM "
+                    f"не отвечает на {cfg['llm_base']}. Запустите Ollama "
+                    f"(напр., `ollama serve`) с моделью {cfg['model']}, "
+                    "или укажите другой llm_base_url в конфиге.")
+    return (f"browser-use готов. Браузер headless={cfg['headless']}, "
+            f"LLM {cfg['model']} на {cfg['llm_base']}, "
+            f"максимум шагов {cfg['max_steps']}. Личный браузер не используется.")
+
+
+# ----------------------------------------------------------- регистрация действий
+
+register(Action(
+    name="browser_search",
+    description="Работа с интернетом в отдельном headless-браузере (без "
+                "личного браузера и без беспокойства): задача на естественном "
+                "языке — поиск, чтение страницы, сбор информации. Требует "
+                "подтверждения.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task": {"type": "string",
+                     "description": "Задача на естественном языке, например: "
+                                     "«найти цены на ноутбуки Dell в Москве»"},
+        },
+        "required": ["task"],
+    },
+    risk="confirm",
+    func=browser_search,
+    details_fn=lambda a: [f"Задача: {str(a.get('task', ''))[:120]}"],
+))
+
+register(Action(
+    name="browser_status",
+    description="Проверка доступности browser-use (библиотека, Playwright, "
+                "браузер, локальный LLM) — только чтение.",
+    parameters={"type": "object", "properties": {}},
+    risk="safe",
+    func=browser_available,
+))
