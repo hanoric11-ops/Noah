@@ -752,7 +752,12 @@ class NoahCore:
         """
         msg_type = message.get("type", "")
         content = message.get("content", "")
-        
+        # v0.34.10 (пункт 2): обработка сообщения — активное взаимодействие.
+        # Фоновые службы переходят в «актив» (интенсивные интервалы), чтобы
+        # параллельно уследить за request-ом, а после — снова «прост»
+        # (цель: нагрузка в простое 0–3%).
+        self._set_bg_active(True)
+
         try:
             # Дефолтное значение для обработки ответа
             result = ""
@@ -1038,9 +1043,11 @@ class NoahCore:
                 response_text,
                 brain="main"
             )
+            self._set_bg_active(False)
             return result
 
         except Exception as exc:
+            self._set_bg_active(False)
             error_msg = f"Ошибка ядра при обработке: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
@@ -1055,6 +1062,19 @@ class NoahCore:
     # Вспомогательные методы для запросов панели (история, профиль, память,
     # напоминания, действия, файлы). Раньше эти запросы не обрабатывались
     # вовсе — интерфейс получал пустоту.
+
+    def _set_bg_active(self, active: bool) -> None:
+        """v0.34.10 (пункт 2): переключить фоновые службы в актив/прост.
+
+        Не бросает — если bgops не запущен, просто игнорируем (функция
+        не критична для обработки сообщения).
+        """
+        try:
+            from noah.bgops import get_bgops
+            get_bgops(supervisor=getattr(self, "_supervisor", None),
+                      syswatch=getattr(self, "_syswatch", None)).set_active(active)
+        except Exception:
+            pass
 
     def _profiles_known(self) -> list[str]:
         try:
@@ -2182,6 +2202,31 @@ def serve_forever(port: int) -> int:
         return 2
 
     core = NoahCore(int(port))
+    # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
+    # llama.cpp сервер запускается сам, если в настройках выбрана
+    # локальная модель (noah/llama_server.py). В фоне, без блокировки.
+    try:
+        from noah.llama_server import ensure_for_config as _ensure_llama
+        _llama_info = _ensure_llama()
+        if _llama_info.get("started"):
+            journal_log("ядро", "llama_server",
+                        detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
+                               f"(порт {_llama_info.get('port')})")
+    except Exception as _le:
+        journal_log("ядро", "llama_server_error",
+                    detail=f"{type(_le).__name__}: {_le}", level="w")
+    # v0.34.10 (пункт 2): фоновые службы (надзиратель, наблюдатель,
+    # контроль нагрузки) — в адаптивном режиме: в простое редкие опросы
+    # (цель 0–3%), при обработке запроса — интенсивные.
+    try:
+        from noah.bgops import get_bgops as _get_bgops
+        _bgops = _get_bgops(supervisor=getattr(core, "_supervisor", None),
+                            syswatch=getattr(core, "_syswatch", None))
+        _bgops.start()
+        core._bgops = _bgops
+    except Exception as _be:
+        journal_log("ядро", "bgops_error",
+                    detail=f"{type(_be).__name__}: {_be}", level="w")
     inbox: "queue.Queue[dict]" = queue.Queue()
     bus = BusClient(f"ws://127.0.0.1:{int(port)}", origin="core",
                     on_message=inbox.put)

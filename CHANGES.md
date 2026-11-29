@@ -1,5 +1,38 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.34.9: standalone exe + авто-модель + фоновые службы
+
+**Пункт 1 — standalone exe, всё внутри программы:**
+- `noah/modelstore.py` — каталог GGUF-моделей (4 модели в трёх профилях),
+  рекомендации по железу (ОЗУ/VRAM/диск), установка модели в корень программы
+  через dlman (прогресс в панели, журнал), выбор модели как основной.
+- `noah/llama_server.py` — управляемый llama.cpp сервер: поиск binary
+  (bundled в exe / bin/ / PATH), запуск с моделью, health-check, остановка,
+  авто-запуск по конфигу. **Локальная модель без Ollama — всё в одной программе.**
+- `noah/firstrun.py` — визард первого запуска: железо → рекомендации →
+  выбор → авто-загрузка модели → route-mode.
+- `noah/actions/models.py` — действия: models_status/recommend/install/
+  select/remove/set_route/wizard (безопасные/подтверждаемые).
+- `noah/config.py` — секция `firstrun`; `scripts/build_exe.py` — bundlng
+  llama-server binary в exe (--add-data bin/).
+- Настройка route_mode: local_only (только локальные) / cloud_first /
+  local_first — отказ от облачных или наоборот.
+
+**Пункт 2 — фоновые службы и нагрузка:**
+- `noah/loadguard.py` — измерение CPU/RAM процесса (psutil или запасной путь),
+  порог «в простое 0–3%».
+- `noah/bgops.py` — координатор фоновых служб с адаптивными интервалами:
+  в простое — редкие опросы (надзиратель/наблюдатель/нагрузка), при
+  обработке запроса — интенсивные.
+- `noah/supervisor.py`, `noah/systemwatch.py` — `set_interval()` для
+  регулирования; `noah/core.py` — запуск bgops + переключение актив/прост
+  в handle_message.
+- GUI, надзиратель, саморазвитие, наблюдатель, проводник, напоминания —
+  параллельно в фоне; разрешён ЦП/ОЗУ/GPU (n-gpu-layers auto).
+
+**Тесты:** 193/193 (+45: modelstore, llama_server, firstrun, bgops, actions_models).
+
+
 ## 29 ноября 2026 — v0.34.8: версионная метка exe + проверка целостности
 
 **Требование №13 (exe, финал):** `scripts/build_exe.py` — версионная метка в exe
