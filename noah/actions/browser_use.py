@@ -100,6 +100,14 @@ def browser_search(task: str) -> str:
     task = str(task or "").strip()
     if not task:
         return "Ошибка: пустая задача для браузера."
+    # v0.33.1: DLP-принуждение — секреты в задачу браузера НЕ уйдут.
+    try:
+        from noah.actions.web import _dlp_check
+        blocked = _dlp_check(task)
+        if blocked:
+            return f"Ошибка: {blocked} (надзиратель не отправляет задачу)."
+    except Exception:
+        pass
 
     try:
         from browser_use import Agent, Browser

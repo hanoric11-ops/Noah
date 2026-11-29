@@ -907,9 +907,14 @@ class NoahCore:
 
             # v0.33 (пункт дипсику №7): изменения whitelist host — через
             # надзирателя, с логированием (кто/когда/host/действие).
+            # host/who могут идти как на верхнем уровне, так и в content.
             elif msg_type in ("supervisor.host_add", "supervisor.host_remove"):
-                host = str(content.get("host", "") or "") if isinstance(content, dict) else ""
-                who = str(message.get("who", "") or "")
+                if isinstance(content, dict):
+                    host = str(content.get("host", "") or "")
+                    who = str(content.get("who", message.get("who", "")) or "")
+                else:
+                    host = str(message.get("host", "") or "")
+                    who = str(message.get("who", "") or "")
                 if self._supervisor is None:
                     result = {"status": "error", "message": "Страж недоступен"}
                 else:
