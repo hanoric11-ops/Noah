@@ -1025,6 +1025,7 @@ class Panel(QMainWindow):
         self._prefs_cache: list[dict] = []
         self._contacts_cache: list[dict] = []
         self._skills_cache: list[dict] = []
+        self._system_skills_cache: list[dict] = []
         self._projects_cache: list[dict] = []
         self._files_cache: list[dict] = []
         self._files_status: dict = {}
@@ -2452,6 +2453,7 @@ class Panel(QMainWindow):
             self.bus.send({"type": "personal.list", "kind": "contacts"})
         elif idx == self.PAGE_SKILLS:
             self.bus.send({"type": "personal.list", "kind": "skills"})
+            self._load_system_skills()
         elif idx == self.PAGE_PROJECTS:
             self.bus.send({"type": "personal.list", "kind": "projects"})
         elif idx == self.PAGE_MEMORY:
@@ -4216,6 +4218,35 @@ class Panel(QMainWindow):
         cv.addWidget(self.contacts_list, 1)
         v.addWidget(card, 1)
 
+        # v0.32.4: системные навыки SKILL.md — читаем из реестра напрямую
+        # (read-only: тело не выполняется, только показываем).
+        scard = self._card()
+        scv = QVBoxLayout(scard)
+        scv.setContentsMargins(16, 14, 16, 14)
+        scv.setSpacing(8)
+        scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
+        self.system_skills_list = QListWidget()
+        self.system_skills_list.setMinimumHeight(120)
+        scv.addWidget(self.system_skills_list, 1)
+        b_refresh = QPushButton("↻ Обновить")
+        b_refresh.setObjectName("ghost")
+        b_refresh.setCursor(Qt.PointingHandCursor)
+        b_refresh.clicked.connect(self._load_system_skills)
+        b_show = QPushButton("Показать инструкции")
+        b_show.setCursor(Qt.PointingHandCursor)
+        b_show.clicked.connect(self._show_system_skill)
+        srow = QHBoxLayout()
+        srow.addWidget(b_refresh)
+        srow.addWidget(b_show)
+        srow.addStretch(1)
+        scv.addLayout(srow)
+        self.system_skills_body = QLabel("")
+        self.system_skills_body.setObjectName("pageSub")
+        self.system_skills_body.setWordWrap(True)
+        self.system_skills_body.setVisible(False)
+        scv.addWidget(self.system_skills_body)
+        v.addWidget(scard)
+
         form = self._card()
         fv = QFormLayout(form)
         fv.setContentsMargins(16, 12, 16, 12)
@@ -4386,6 +4417,35 @@ class Panel(QMainWindow):
         cv.addLayout(row)
         v.addWidget(card, 1)
 
+        # v0.32.4: системные навыки SKILL.md — читаем из реестра напрямую
+        # (read-only: тело не выполняется, только показываем).
+        scard = self._card()
+        scv = QVBoxLayout(scard)
+        scv.setContentsMargins(16, 14, 16, 14)
+        scv.setSpacing(8)
+        scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
+        self.system_skills_list = QListWidget()
+        self.system_skills_list.setMinimumHeight(120)
+        scv.addWidget(self.system_skills_list, 1)
+        b_refresh = QPushButton("↻ Обновить")
+        b_refresh.setObjectName("ghost")
+        b_refresh.setCursor(Qt.PointingHandCursor)
+        b_refresh.clicked.connect(self._load_system_skills)
+        b_show = QPushButton("Показать инструкции")
+        b_show.setCursor(Qt.PointingHandCursor)
+        b_show.clicked.connect(self._show_system_skill)
+        srow = QHBoxLayout()
+        srow.addWidget(b_refresh)
+        srow.addWidget(b_show)
+        srow.addStretch(1)
+        scv.addLayout(srow)
+        self.system_skills_body = QLabel("")
+        self.system_skills_body.setObjectName("pageSub")
+        self.system_skills_body.setWordWrap(True)
+        self.system_skills_body.setVisible(False)
+        scv.addWidget(self.system_skills_body)
+        v.addWidget(scard)
+
         form = self._card()
         fv = QFormLayout(form)
         fv.setContentsMargins(16, 12, 16, 12)
@@ -4463,6 +4523,53 @@ class Panel(QMainWindow):
         if s:
             self.bus.send({"type": "skills.delete", "id": s.get("id")})
 
+    # ---------------- v0.32.4: системные навыки SKILL.md
+    def _load_system_skills(self) -> None:
+        """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
+        try:
+            from noah.skills import SkillRegistry
+            reg = SkillRegistry()
+            items = reg.list_skills()
+        except Exception as exc:
+            self.system_skills_list.clear()
+            self.system_skills_body.setVisible(False)
+            self.skills_result.setText(f"Системные навыки недоступны: {exc}")
+            return
+        self.system_skills_list.clear()
+        self._system_skills_cache = items
+        for s in items:
+            it = QListWidgetItem(f"📘  {s.get('name', '?')}\n     {s.get('description', '')}")
+            it.setData(Qt.UserRole, s.get("name"))
+            self.system_skills_list.addItem(it)
+        if not items:
+            self.skills_result.setText("Системных навыков (SKILL.md) нет.")
+        else:
+            self.skills_result.setText(
+                f"Системных навыков (SKILL.md): {len(items)}. "
+                "Получить инструкции — кнопка «Показать инструкции».")
+
+    def _show_system_skill(self) -> None:
+        it = self.system_skills_list.currentItem()
+        if it is None:
+            return
+        name = it.data(Qt.UserRole)
+        try:
+            from noah.skills import SkillRegistry
+            reg = SkillRegistry()
+            sk = reg.get_skill(name)
+        except Exception as exc:
+            self.system_skills_body.setText(f"Ошибка: {exc}")
+            self.system_skills_body.setVisible(True)
+            return
+        if not sk:
+            self.system_skills_body.setText(f"Навык «{name}» не найден.")
+            self.system_skills_body.setVisible(True)
+            return
+        self.system_skills_body.setText(
+            f"{sk['name']}:\n{sk['description']}\n\n"
+            f"Инструкции:\n{sk['body']}")
+        self.system_skills_body.setVisible(True)
+
     # ================================================== v0.9.0 ПРОЕКТЫ
     def _projects_page(self) -> QWidget:
         w = QWidget()
@@ -4500,6 +4607,35 @@ class Panel(QMainWindow):
         row.addStretch(1)
         cv.addLayout(row)
         v.addWidget(card, 1)
+
+        # v0.32.4: системные навыки SKILL.md — читаем из реестра напрямую
+        # (read-only: тело не выполняется, только показываем).
+        scard = self._card()
+        scv = QVBoxLayout(scard)
+        scv.setContentsMargins(16, 14, 16, 14)
+        scv.setSpacing(8)
+        scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
+        self.system_skills_list = QListWidget()
+        self.system_skills_list.setMinimumHeight(120)
+        scv.addWidget(self.system_skills_list, 1)
+        b_refresh = QPushButton("↻ Обновить")
+        b_refresh.setObjectName("ghost")
+        b_refresh.setCursor(Qt.PointingHandCursor)
+        b_refresh.clicked.connect(self._load_system_skills)
+        b_show = QPushButton("Показать инструкции")
+        b_show.setCursor(Qt.PointingHandCursor)
+        b_show.clicked.connect(self._show_system_skill)
+        srow = QHBoxLayout()
+        srow.addWidget(b_refresh)
+        srow.addWidget(b_show)
+        srow.addStretch(1)
+        scv.addLayout(srow)
+        self.system_skills_body = QLabel("")
+        self.system_skills_body.setObjectName("pageSub")
+        self.system_skills_body.setWordWrap(True)
+        self.system_skills_body.setVisible(False)
+        scv.addWidget(self.system_skills_body)
+        v.addWidget(scard)
 
         form = self._card()
         fv = QFormLayout(form)
