@@ -310,25 +310,93 @@ class NoahCore:
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
-        
+
         Аргументы:
             bind_address: IP-адрес для вебсокета (по умолчанию 127.0.0.1)
             socket_path: путь к файловому сокету WebSocket (опционально)
+
+        v0.33.3: ядро САМО подключается к шине (аудит п.1.3). Раньше
+        NoahCore.start() только сообщал порт, а обрабатывал сообщения только
+        serve_forever — если ядро запускалось через start(), handle_message()
+        никто не вызывал. Теперь start() создаёт BusClient, стартует его и
+        пускает фоновый цикл обработки сообщений (_process_bus_message),
+        так что ядро отвечает на шину независимо от способа запуска.
         """
         import os
-        
+        import threading as _threading
+
         if self._port is None:
             from noah.config import load as load_config
             cfg = load_config()
             self._port = cfg.get("websocket", {}).get("port", 8765)
-        
+
         # Подготовка пути к сокету, если указан
         if socket_path:
             os.makedirs(os.path.dirname(socket_path), exist_ok=True)
-        
+
         print(f"[NoahCore] Ядро Noah запущено. Порт: {self._port}")
         print(f"[NoahCore] Путь к WebSocket: ws://{bind_address}:{self._port}")
-    
+
+        # v0.33.3: самоподключение к шине (аудит п.1.3).
+        if getattr(self, "_bus", None) is None:
+            try:
+                from noah.bus import BusClient
+                import queue as _queue
+
+                inbox: "_queue.Queue[dict]" = _queue.Queue()
+                bus = BusClient(f"ws://{bind_address}:{self._port}",
+                                origin="core", on_message=inbox.put)
+                bus.start()
+                self._bus = bus
+                self._inbox = inbox
+                self._serve_thread = _threading.Thread(
+                    target=self._serve_loop, daemon=True, name="noah-core-serve")
+                self._serve_thread.start()
+                journal_log("ядро", "start_bus_connected",
+                            detail=f"ядро подключилось к шине ws://{bind_address}:{self._port}")
+                print(f"[NoahCore] Подключено к шине ws://{bind_address}:{self._port}")
+            except RuntimeError as _no_ws:
+                journal_log("ядро", "start_no_websockets",
+                            detail=str(_no_ws), level="e")
+                print(f"[NoahCore] {_CORE_BUS_HINT}")
+            except Exception as exc:
+                journal_log("ядро", "start_bus_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="e")
+                print(f"[NoahCore] Ошибка подключения к шине: {exc}")
+
+    def _serve_loop(self) -> None:
+        """Фоновый цикл ядра: сообщения из шины -> обработка -> ответ."""
+        import queue as _queue
+        import time as _time
+
+        bus = getattr(self, "_bus", None)
+        if bus is None:
+            return
+        last_announce = _time.time()
+        try:
+            while True:
+                message = None
+                try:
+                    message = self._inbox.get(timeout=1.0)
+                except _queue.Empty:
+                    pass
+                if message is not None:
+                    try:
+                        _process_bus_message(self, bus, message)
+                    except Exception:
+                        journal_log("ядро", "serve_message_error",
+                                    detail="ошибка обработки сообщения ядра",
+                                    level="e")
+                if _time.time() - last_announce >= 30.0:
+                    last_announce = _time.time()
+                    try:
+                        bus.send({"type": "core.info",
+                                  "local_model": _chat_model_label(self)})
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def stop(self) -> None:
         """Остановить ядро Noah."""
         import os
@@ -346,6 +414,14 @@ class NoahCore:
             except Exception:
                 pass
             self._mind = None
+        # v0.33.3: корректная остановка связи с шиной (если ядро подключилось).
+        if getattr(self, "_bus", None) is not None:
+            try:
+                self._bus.stop()
+            except Exception:
+                pass
+            self._bus = None
+            self._inbox = None
         if self._journal_file:
             journal_log("ядро", "core_stopped")
         print("[NoahCore] Ядро Noah остановлено.")

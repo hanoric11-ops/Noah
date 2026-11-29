@@ -1,6 +1,6 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.33.2** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.33.3** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
 > [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
 
@@ -39,7 +39,7 @@
 | 1 | Внутренняя студия (фото/видео/текст) | ⏳ Планируется | — |
 | 2 | Генератор full-stack приложений | ⏳ Планируется | — |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
-| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.2 |
+| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.3 |
 | 5 | Максимальная приватность | ✅ | supervisor.py |
 | 6 | Песочница | ⏳ Планируется | — |
 | 7 | Работа со всеми файлами | ✅ | actions/files.py |
@@ -155,8 +155,14 @@ AST-статический работает как обычно, VirusTotal пр
 
 ## 📖 История версий
 
+- **v0.33.3** — ядро подключается к шине (аудит п.1.3): критическое
+  исправление `noah/hub.py` — добавлен недостающий `import json` (раньше
+  auth-проверка падала `NameError` и хаб не авторизовал клиентов);
+  `NoahCore.start()` теперь сам создаёт BusClient и запускает `_serve_loop`
+  для обработки сообщений шины; `stop()` аккуратно отключает шину.
+  Полный цикл ядро↔шина проверен (chat.user → chat.assistant). Тесты 23/23.
 - **v0.33.2** — внедрение 7 пунктов из Sutando (sonichi/sutando):
-  формальная раз分层 архитектуры (`docs/architecture-layers.md`);
+  формальная разбивка архитектуры (`docs/architecture-layers.md`);
   workspace queue-протокол tasks/results + outbox-доставка
   (`noah/workspace.py`); 3-уровневая access-gating owner/verified/unverified
   (`noah/access_tiers.py` + tier-DLP в supervisor); default-deny + pre-commit

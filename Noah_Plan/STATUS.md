@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.2** |
+| Текущая версия | **v0.33.3** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -170,12 +170,32 @@
 **Тесты:** 18/18 (добавлен `tests/test_security_guards.py`: socket-guard
 блок/пропуск, DLP-принуждение, whitelist-разрешение).
 
+## 🔌 Ядро подключается к шине (29.11.2026, v0.33.3)
+
+**Аудит п.1.3.** Раньше `NoahCore.start()` только сообщал порт, а шину
+обрабатывал только `serve_forever` — при запуске через `start()`
+`handle_message()` не вызывался. Внедрён самоподключение:
+
+- **Критическое исправление `noah/hub.py`** — добавлен недостающий
+  `import json`. auth-проверка падала `NameError`, который молча поглощался
+  `except`: хаб **никогда** не авторизовал клиентов и не разсылал сообщения.
+  Это объясняет «мертвую» шину. Исправлено и проверено.
+- **`noah/core.py`**: `start()` создаёт `BusClient` (origin `core`),
+  стартует его, запускает фоновый `_serve_loop` (сообщения шины →
+  `_process_bus_message` → ответы) + 30-секундный анонс `core.info`.
+- `stop()` корректно останавливает связь с шиной (`_bus.stop()`).
+
+**Проверка:** ядро подключается к шине, получает `chat.user`, отвечает
+(`chat.status` + `chat.assistant`) — полный цикл ядро↔шина работает.
+
+**Тесты:** 23/23.
+
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
 Анализ `sonichi/sutando` (AI Stand: realtime by day, rewriting itself by night)
 — аналог Ноя (голос/экран/саморазвитие/интеграции). Внедрено 7 пунктов:
 
-1. **Формальная раз分层 архитектуры** — `docs/architecture-layers.md`:
+1. **Формальная разбивка архитектуры** — `docs/architecture-layers.md`:
    core/adapters/apps/skills + депенденси-дирекшн. Основа для требования №13
    (C++-переход в один exe).
 2. **Workspace queue-протокол** — `noah/workspace.py`: `tasks/` (входящий
