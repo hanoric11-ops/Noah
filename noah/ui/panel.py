@@ -3550,6 +3550,38 @@ class Panel(QMainWindow):
         odv.addWidget(self.mind_mod_result)
         v.addWidget(mod_card)
 
+        # ---------------- граф знаний (v0.33.27)
+        gr_card = self._card()
+        gv = QVBoxLayout(gr_card)
+        gv.setContentsMargins(16, 14, 16, 14)
+        gv.setSpacing(8)
+        ghead = QHBoxLayout()
+        ghead.addWidget(self._card_title("Граф знаний — связи между сущностями"))
+        ghead.addStretch(1)
+        b_gstat = QPushButton("Статистика")
+        b_gstat.setObjectName("ghost")
+        b_gstat.setCursor(Qt.PointingHandCursor)
+        b_gstat.clicked.connect(self._mind_graph_stats)
+        ghead.addWidget(b_gstat)
+        gv.addLayout(ghead)
+        self.mind_graph_text = QLineEdit()
+        self.mind_graph_text.setPlaceholderText("Сущность: например «Ноя»")
+        self.mind_graph_text.setFixedHeight(38)
+        gv.addWidget(self.mind_graph_text)
+        grow = QHBoxLayout()
+        b_gfind = QPushButton("Найти в графе")
+        b_gfind.setObjectName("ghost")
+        b_gfind.setCursor(Qt.PointingHandCursor)
+        b_gfind.clicked.connect(self._mind_graph_find)
+        grow.addWidget(b_gfind)
+        grow.addStretch(1)
+        gv.addLayout(grow)
+        self.mind_graph_v = QLabel("Граф знаний: вызовите статистику или поищите сущность.")
+        self.mind_graph_v.setObjectName("pageSub")
+        self.mind_graph_v.setWordWrap(True)
+        gv.addWidget(self.mind_graph_v)
+        v.addWidget(gr_card)
+
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
         # запоминаем элементы для обновления
@@ -3562,6 +3594,18 @@ class Panel(QMainWindow):
         self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
         self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
         self.bus.send({"type": "mind.list", "kind": "modules"})
+        self.bus.send({"type": "mind.list", "kind": "modules"})
+        self.bus.send({"type": "mind.action", "action": "graph_stats"})
+
+    def _mind_graph_stats(self) -> None:
+        self.bus.send({"type": "mind.action", "action": "graph_stats"})
+
+    def _mind_graph_find(self) -> None:
+        name = self.mind_graph_text.text().strip()
+        if not name:
+            return
+        self.bus.send({"type": "mind.action", "action": "graph_query",
+                       "name": name})
 
     def _fill_mind_notes(self, items: list) -> None:
         self.mind_notes_list.clear()
@@ -5924,6 +5968,20 @@ class Panel(QMainWindow):
                                                  "Модуль запущен в фоне…"))
             elif action in ("evolve_on", "evolve_off"):
                 self._mind_set_evolve(bool(result.get("evolve")))
+            elif action == "graph_stats":
+                self.mind_graph_v.setText(
+                    f"Граф знаний: вершин {result.get('nodes', 0)}, "
+                    f"связей {result.get('edges', 0)}.")
+            elif action == "graph_query":
+                node = result.get("node") or {}
+                links = [f"{l.get('relation', '?')} → {l.get('to', '?')}"
+                         for l in node.get("links", [])]
+                inbound = [f"{l.get('from', '?')} → {l.get('relation', '?')}"
+                           for l in node.get("inbound", [])]
+                lines = [f"Сущность «{node.get('name', '')}»:"]
+                lines += ["· " + l for l in links]
+                lines += ["· " + l for l in inbound]
+                self.mind_graph_v.setText("\n".join(lines))
             if note:
                 self._toast(APP_NAME, f"Разум ({action}): {note}", 5000)
 
