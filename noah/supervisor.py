@@ -324,6 +324,21 @@ def inspect_outgoing_text(text: str) -> tuple[bool, str]:
     return True, ""
 
 
+def inspect_outgoing_for_tier(text: str, tier: str = "owner") -> tuple[bool, str]:
+    """DLP + tier-ограничение: проверка текста для конкретного привилегированного
+    уровня (§3).  owner — DLP (секреты не уходят); не-owner — ещё персональный
+    контекст не отдаётся.
+
+    (True, "") — разрешён; (False, причина) — НЕЛЬЗЯ отправлять этому tier.
+    """
+    from noah.access_tiers import tier_can_receive, tier_label
+    allowed, why = tier_can_receive(tier, text)
+    if not allowed:
+        return False, why
+    # owner — стандартный DLP
+    return inspect_outgoing_text(text)
+
+
 def scan_self_copies(dirs: list[Path] | None = None) -> list[str]:
     """Поиск копий Ной там, где им быть не положено (скрыться от надзирателя).
 

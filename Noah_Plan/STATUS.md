@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.1** |
+| Текущая версия | **v0.33.2** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -169,6 +169,32 @@
 
 **Тесты:** 18/18 (добавлен `tests/test_security_guards.py`: socket-guard
 блок/пропуск, DLP-принуждение, whitelist-разрешение).
+
+## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
+
+Анализ `sonichi/sutando` (AI Stand: realtime by day, rewriting itself by night)
+— аналог Ноя (голос/экран/саморазвитие/интеграции). Внедрено 7 пунктов:
+
+1. **Формальная раз分层 архитектуры** — `docs/architecture-layers.md`:
+   core/adapters/apps/skills + депенденси-дирекшн. Основа для требования №13
+   (C++-переход в один exe).
+2. **Workspace queue-протокол** — `noah/workspace.py`: `tasks/` (входящий
+   queue, bridge → ядро), `results/` (исходящий), `state/`, `relay/`,
+   архивация. Основ для будущих bridges (Telegram/Discord/Gmail).
+3. **3-уровневая access-gating** — `noah/access_tiers.py`: owner / verified /
+   unverified, TOFU-идентификация, capabilities-мапа, default-deny.
+   Подключён tier-DLP в `supervisor.py` (секреты не уходят не-owner).
+4. **Multi-layer guard** — `scripts/check_workspace_not_tracked.sh` +
+   pre-commit-hook: workspace/data/секреты не коммитятся (gitignore +
+   pre-commit = multi-layer).
+5. **build_log.md** — `noah/build_log.py`: append-only трекер
+   done/in-flight/next; подключён в selfdev-цикл (`noah/tasks.py`).
+6. **MANIFEST.md** — `docs/skills/MANIFEST.md`: каталог 210 навыков.
+7. **Outbox-доставка** — `noah/workspace.py`: CONFIRMED / NOT_DELIVERED /
+   OUTCOME_UNKNOWN + claim/crash-recovery/retry.
+
+**Тесты:** 23/23 (добавлен `tests/test_workspace_access.py`: queue, outbox,
+access-tiers, build_log).
 
 ## 📌 Живой TODO (сверка 28.11)
 

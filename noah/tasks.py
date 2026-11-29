@@ -125,6 +125,17 @@ class TaskManager:
                                     "version": self._version,
                                     "mind": "v0.29.1 «Разум Ouroboros»"},
                                    ensure_ascii=False), encoding="utf-8")
+                    # v0.33.2: build_log — структурированный трекер саморазвития
+                    # (§5). Синхронизируем done/in-flight/next в build_log.md.
+                    try:
+                        from noah.build_log import BuildLog
+                        bl = BuildLog(self.data_dir)
+                        snap = bl.snapshot()
+                        self._selfdev_log_state = (len(snap["done"]),
+                                                   len(snap["in_flight"]),
+                                                   len(snap["next"]))
+                    except Exception:
+                        pass
             except Exception:
                 pass
             if self.mind is not None:
