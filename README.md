@@ -1,6 +1,6 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.33.1** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.33.2** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
 > [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
 
@@ -39,7 +39,7 @@
 | 1 | Внутренняя студия (фото/видео/текст) | ⏳ Планируется | — |
 | 2 | Генератор full-stack приложений | ⏳ Планируется | — |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
-| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.1 |
+| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.2 |
 | 5 | Максимальная приватность | ✅ | supervisor.py |
 | 6 | Песочница | ⏳ Планируется | — |
 | 7 | Работа со всеми файлами | ✅ | actions/files.py |
@@ -155,6 +155,14 @@ AST-статический работает как обычно, VirusTotal пр
 
 ## 📖 История версий
 
+- **v0.33.2** — внедрение 7 пунктов из Sutando (sonichi/sutando):
+  формальная раз分层 архитектуры (`docs/architecture-layers.md`);
+  workspace queue-протокол tasks/results + outbox-доставка
+  (`noah/workspace.py`); 3-уровневая access-gating owner/verified/unverified
+  (`noah/access_tiers.py` + tier-DLP в supervisor); default-deny + pre-commit
+  guard на секреты/workspace (`scripts/check_workspace_not_tracked.sh`);
+  build_log.md трекер саморазвития (`noah/build_log.py`); MANIFEST.md для
+  210 навыков. Тесты 23/23.
 - **v0.33.1** — штурм безопасности: реальное принуждение —
   socket-guard блокирует исходящие соединения к IP вне whitelist (не только
   лог); DLP-принуждение в пути отправки (web_search/get_weather/browser_search

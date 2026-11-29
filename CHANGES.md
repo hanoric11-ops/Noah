@@ -1,5 +1,24 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.33.2: внедрение 7 пунктов из Sutando
+
+Анализ `sonichi/sutando` и внедрение 7 ценных архитектурных уроков:
+
+1. **Формальная раз分层 архитектуры** — `docs/architecture-layers.md`:
+   core/adapters/apps/skills + депенденси-дирекшн (основа для §13 C++).
+2. **Workspace queue-протокол** — `noah/workspace.py`: tasks/results/state/
+   relay + архивация (основ для bridges).
+3. **3-уровневая access-gating** — `noah/access_tiers.py`: owner/verified/
+   unverified, TOFU, default-deny; tier-DLP в supervisor.
+4. **Multi-layer guard** — `scripts/check_workspace_not_tracked.sh` +
+   pre-commit-hook (workspace/секреты не коммитятся).
+5. **build_log.md** — `noah/build_log.py`: done/in-flight/next трекер;
+   подключён в selfdev-цикл.
+6. **MANIFEST.md** — каталог 210 навыков (`docs/skills/MANIFEST.md`).
+7. **Outbox-доставка** — CONFIRMED/NOT_DELIVERED/OUTCOME_UNKNOWN + retry.
+
+Тесты 23/23.
+
 ## 29 ноября 2026 — v0.33.1: штурм безопасности + чек-ап
 
 Полный чек-ап проекта (статика, запуск в песочнице, все разделы/функции) и
