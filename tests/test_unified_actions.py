@@ -168,3 +168,23 @@ def test_panel_uses_svg_icons():
     # эмодзи-иконки навигации удалены
     for emoji in ("🗂", "📁", "⚡", "💬", "🧠", "🔔", "📷", "🌐"):
         assert f'"{emoji}"' not in src.replace('"📄', '"'), f"осталось эмодзи-иконка {emoji}"
+
+
+def test_files_system_path_guard():
+    """v0.34.3 (пункт 6): запись/удаление в системные пути запрещено."""
+    from noah.actions.files import _is_forbidden_write, write_text_file, delete_to_trash
+    from pathlib import Path
+    # системные пути
+    for p in ("/etc", "/etc/passwd", "/boot", "/usr/bin",
+              "c:/windows/system32", "C:\\Windows\\System32",
+              "c:/program files", "/var/run"):
+        assert _is_forbidden_write(Path(p)), f"не заблокирован: {p}"
+    # обычные пути — разрешены
+    for p in ("/home/user/file.txt", "C:/Users/x/file.txt",
+              "/tmp/f.txt", "c:/temp/f.txt"):
+        assert not _is_forbidden_write(Path(p)), f"ложная блокировка: {p}"
+    # действия честно отказывают
+    out = write_text_file("/etc/noah_attack.txt", "x")
+    assert "Запрет" in out
+    out = delete_to_trash("/etc/noah_attack.txt")
+    assert "Запрет" in out

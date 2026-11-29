@@ -34,6 +34,9 @@
 - [x] **Новые иконки UI (пункт 5 капы, v0.34.2)** — ВЫПОЛНЕНО 29.11.2026:
   линейные SVG-иконки (Lucide/Feather, MIT, встроенные); навигация,
   быстрые действия, стат-карты, списки. Тесты 143/143.
+- [x] **Сверка защиты (пункт 6 капы, v0.34.3) — частично** 29.11.2026:
+  токен remote → header; guard системных путей в files; ExecutionPolicy
+  Bypass удалён; ya.ru → about:blank. Тесты 144/144.
 
 - [ ] **Runtime-проверка на ПК**: compression/auto-continue/overflow, Blue TTS v3,
   voice commands, быстрые ответы, выбор аватару, single instance, бэкапы

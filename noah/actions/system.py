@@ -284,11 +284,15 @@ def start_program(program: str, arguments: str = "") -> str:
         # браузера нет — открываем браузер по умолчанию, а не ругаемся
         if name in _BROWSER_NAMES:
             try:
+                # нейтральный fallback: открываем браузер на пустой странице,
+                # без привязки к какому-либо поисковому серверу (пункт 7:
+                # деперсонализация — коммерческий продукт без брендерной
+                # привязки).
                 startfile = getattr(os, "startfile", None)
                 if startfile is not None:
-                    startfile("https://ya.ru")
+                    startfile("about:blank")
                 else:
-                    webbrowser.open("https://ya.ru")
+                    webbrowser.open("about:blank")
                 return (f"«{raw}» не установлен — открыл браузер по умолчанию "
                         "(Windows сам выберет, какой у вас есть).")
             except Exception:
@@ -466,7 +470,7 @@ def run_powershell(command: str, timeout: int = 60) -> str:
     full = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + cmd
     try:
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", full],
+            ["powershell", "-NoProfile", "-Command", full],
             capture_output=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:

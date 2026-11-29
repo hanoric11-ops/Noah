@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.34.2** |
+| Текущая версия | **v0.34.3** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -628,3 +628,17 @@ MIT-источники Lucide/Feather, style 2026) вместо эмодзи. В
 - `noah/ui/panel.py`: навигация, быстрые действия, стат-карты,
   списки; новые стили чипов с hover-эффектами;
 - Тесты 143/143.
+
+## 🔒 Сверка защиты (29.11.2026, v0.34.3) — пункт 6 капы
+
+- Токен remote-ассистента → header X-Noah-Token (из URL, где читался
+  из логов/истории браузера);
+- `_is_forbidden_write` в files.py: блокировка writes/deletes в
+  системные области (защита от prompt-инженга);
+- `-ExecutionPolicy Bypass` удалён из run_powershell;
+- ya.ru-fallback → about:blank (деперсонализация);
+- whitelist supervisor (localhost + cloud-мозги + интеграции) — OK;
+- шина (hub.py) — token-auth первых сообщений, токен в data/noah.token
+  (права 600), OK.
+
+Тесты: 144/144.
