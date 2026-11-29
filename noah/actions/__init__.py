@@ -85,3 +85,4 @@ from noah.actions import web as _web  # noqa: E402,F401  (Фаза 4.6: поис
 from noah.actions import code_review as _code_review  # noqa: E402,F401  (v0.32.0: гибридный анализ кода AST+VirusTotal)
 from noah.actions import n8n as _n8n  # noqa: E402,F401  (v0.32.1: рабочие потоки n8n)
 from noah.actions import browser_use as _browser_use  # noqa: E402,F401  (v0.32.1: интернет в отдельном headless-браузере)
+from noah.skills import list_skills as _list_skills  # noqa: E402,F401  (v0.32.2: системные навыки SKILL.md)
