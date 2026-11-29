@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ассистент Ной</string>
+    <string name="title_setup">Ассистент Ной — настройка</string>
+    <string name="hint_address">Адрес ПК с Ноем (IP:порт), например 192.168.1.5:8800.\nНа ПК должен быть запущен пульт: python -m noah.remote (порт по умолчанию 8800).</string>
+    <string name="hint_token">Токен шины — файл data/noah.token на ПК (или попросите Ноя: «покажи токен пульта»).</string>
+    <string name="connect">Подключиться</string>
+    <string name="err_empty_address">Укажите адрес ПК (IP:порт)</string>
+    <string name="err_auth">Ной отклонил подключение: проверьте токен и адрес (401). Токен — data/noah.token на ПК.</string>
+    <string name="speech_prompt">Говорите — Ной слушает</string>
+    <string name="speech_unavailable">Распознавание речи недоступно на этом устройстве</string>
+    <string name="mic">Голос</string>
+</resources>
