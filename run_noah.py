@@ -452,6 +452,24 @@ def main() -> None:
     port = int(cfg.get("hub_port", 8765))
     journal.startup(_NOAH_VERSION, port)
 
+    # v0.33: проверка целостности runtime/ (манифест с SHA-256, пункт дипсику №3).
+    try:
+        from noah import runtime_check
+        _rt = runtime_check.check_runtime()
+        if _rt.get("created"):
+            journal.log("запуск", "runtime: манифEST создан (первый запуск)",
+                        detail=str(_rt))
+        elif not _rt.get("ok"):
+            journal.error("запуск", "runtime: файлы runtime не совпадают "
+                          "с манифESTом (возможны изменения/атака)",
+                          detail=f"changed={_rt.get('changed')} "
+                                 f"missing={_rt.get('missing')}")
+        else:
+            journal.log("запуск", "runtime: проверка целостности пройдена")
+    except Exception as _rt_exc:
+        journal.log("запуск", "runtime: проверка пропущена (ошибка)",
+                    detail=f"{type(_rt_exc).__name__}: {_rt_exc}")
+
     # v0.32.0: single instance — lock-файл на всех платформах
     lock_file = _acquire_single_instance()
     if lock_file is None:

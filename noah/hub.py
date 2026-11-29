@@ -40,6 +40,35 @@ CLIENTS: "dict[object, asyncio.Queue[str]]" = {}
 PER_CLIENT_QUEUE = 400
 
 
+def _token_path() -> "Path":
+    """Токен шины: data/noah.token (права 600 на Unix)."""
+    from noah import DATA_DIR
+    from pathlib import Path as _P
+    return _P(DATA_DIR) / "noah.token"
+
+
+def _load_or_create_token() -> str:
+    """v0.33: генерируем случайный токен при первом старте."""
+    import secrets as _s
+    tp = _token_path()
+    if tp.is_file():
+        tok = tp.read_text(encoding="utf-8").strip()
+        if tok:
+            return tok
+    tok = _s.token_urlsafe(32)
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    tp.write_text(tok, encoding="utf-8")
+    try:
+        import os as _os
+        _os.chmod(tp, 0o600)  # права 600, если поддерживается
+    except Exception:
+        pass
+    return tok
+
+
+_TOKEN = _load_or_create_token()
+
+
 async def _pump(ws, q: "asyncio.Queue[str]") -> None:
     """Свой отправитель на каждого клиента: не зависит от чужих скоростей."""
     while True:
@@ -48,13 +77,44 @@ async def _pump(ws, q: "asyncio.Queue[str]") -> None:
 
 
 async def _handler(ws) -> None:
+    """Обработчик подключения к шине.
+
+    v0.33 (пункт дипсику №13): шина слушает 127.0.0.1 — любой локальный
+    процесс теоретически может подключиться. Поэтому вводим токен:
+    клиент обязан первым сообщением отправить {"type": "auth", "token":
+    <токен>}, и только после проверки допускается к обмену. Токен
+    генерируется при первом старте в data/noah.token (права 600).
+    """
     q: "asyncio.Queue[str]" = asyncio.Queue(maxsize=PER_CLIENT_QUEUE)
-    CLIENTS[ws] = q
-    logging.info("Шина: подключился клиент (%s). Всего: %d",
-                 ws.remote_address, len(CLIENTS))
+    authorized = False
+    logging.info("Шина: попытка подключения (%s).", ws.remote_address)
     pump = asyncio.ensure_future(_pump(ws, q))
     try:
         async for raw in ws:
+            if not authorized:
+                # Первый сообщение — авторизация.
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    msg = {}
+                if isinstance(msg, dict) and msg.get("type") == "auth":
+                    token = str(msg.get("token") or "")
+                    if token and token == _TOKEN:
+                        authorized = True
+                        CLIENTS[ws] = q
+                        logging.info("Шина: авторизован клиент (%s). Всего: %d",
+                                     ws.remote_address, len(CLIENTS))
+                    else:
+                        logging.warning("Шина: отклонил клиент (%s) — неверный токен",
+                                        ws.remote_address)
+                        try:
+                            await ws.send(json.dumps({"type": "auth_error"}))
+                        except Exception:
+                            pass
+                        await ws.close()
+                        return
+                continue
+            # Авторизован: рассылаем сообщение всем клиентам.
             dead = []
             for client, cq in list(CLIENTS.items()):
                 if client is ws:

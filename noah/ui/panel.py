@@ -3974,6 +3974,47 @@ class Panel(QMainWindow):
         fbk.addRow(_bak_hint)
         iv.addWidget(gb_bak)
 
+        # v0.33 (пункт дипсику №7): панель белого списка сетевых host.
+        # Базовые host — код (не обходятся правками конфига); пользователь
+        # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
+        gb_hosts = QGroupBox("Белый список сетевых host — Страж")
+        fhl = QFormLayout(gb_hosts)
+        _hosts = supervisor_mod.get_allowed_hosts()
+        _base = [h for h, _w in _hosts if h in {x for x, _y in supervisor_mod.ALLOWED_HOSTS}]
+        _extra = [h for h, _w in _hosts if h not in set(_base)]
+        _hosts_txt = "\n".join(_hosts)
+        self.ed_hosts = QPlainTextEdit(_hosts_txt)
+        self.ed_hosts.setReadOnly(True)
+        self.ed_hosts.setMaximumHeight(120)
+        fhl.addRow("Текущий whitelist (просмотр, нечитаемый):", self.ed_hosts)
+        _hosts_hint = QLabel(
+            f"Адреса, куда Ной может иметь дело: {len(_base)} базовых (код, не меняются) "
+            f"+ {len(_extra)} добавлено из настроек. Любое добавление логируется в "
+            "data/supervisor.db и journal.log (кто/когда/host)."
+        )
+        _hosts_hint.setObjectName("pageSub")
+        _hosts_hint.setWordWrap(True)
+        fhl.addRow(_hosts_hint)
+        _h_row1 = QHBoxLayout()
+        self.ed_host_add = QLineEdit()
+        self.ed_host_add.setPlaceholderText("host, например: my-api.example.com")
+        btn_host_add = QPushButton("Добавить host")
+        btn_host_add.setCursor(Qt.PointingHandCursor)
+        btn_host_add.clicked.connect(self._host_add_clicked)
+        _h_row1.addWidget(self.ed_host_add, 1)
+        _h_row1.addWidget(btn_host_add)
+        fhl.addRow("Добавить host:", _h_row1)
+        _h_row2 = QHBoxLayout()
+        self.ed_host_remove = QLineEdit()
+        self.ed_host_remove.setPlaceholderText("host для удаления из добавленного")
+        btn_host_remove = QPushButton("Убрать host")
+        btn_host_remove.setCursor(Qt.PointingHandCursor)
+        btn_host_remove.clicked.connect(self._host_remove_clicked)
+        _h_row2.addWidget(self.ed_host_remove, 1)
+        _h_row2.addWidget(btn_host_remove)
+        fhl.addRow("Убрать host (только добавленные):", _h_row2)
+        iv.addWidget(gb_hosts)
+
         save_btn = QPushButton("Сохранить настройки и применить")
         save_btn.setCursor(Qt.PointingHandCursor)
         save_btn.clicked.connect(self._save_settings)
@@ -5706,6 +5747,28 @@ class Panel(QMainWindow):
             QMessageBox.information(self, "Проверка ключа", msg + fixed)
         else:
             QMessageBox.warning(self, "Проверка ключа", msg + fixed)
+
+    def _host_add_clicked(self) -> None:
+        host = (self.ed_host_add.text() or "").strip()
+        if not host:
+            return
+        who = str(((self.cfg.get("profiles", {}) or {})
+                   .get("data", {}) or {})
+                  .get(str((self.cfg.get("profiles", {}) or {})
+                           .get("active", "default")), {})
+                  .get("user_name", "")) or ""
+        self.bus.send({"type": "supervisor.host_add", "host": host, "who": who})
+
+    def _host_remove_clicked(self) -> None:
+        host = (self.ed_host_remove.text() or "").strip()
+        if not host:
+            return
+        who = str(((self.cfg.get("profiles", {}) or {})
+                   .get("data", {}) or {})
+                  .get(str((self.cfg.get("profiles", {}) or {})
+                           .get("active", "default")), {})
+                  .get("user_name", "")) or ""
+        self.bus.send({"type": "supervisor.host_remove", "host": host, "who": who})
 
     def _save_settings(self) -> None:
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия

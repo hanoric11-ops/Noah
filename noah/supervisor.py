@@ -12,6 +12,12 @@
 сможет «разрешить себе лишнее» правкой настроек. Правила меняются только
 в коде (то есть только новым обновлением, которое подтверждает хозяин).
 
+ЧЕСТНО про границы DLP (v0.33): фильтр DLP защищает от СЛУЧАЙНОЙ
+утечки личных данных и секретов в исходящем тексте. Он НЕ защищает
+от ЦЕЛЕНАПРАВЛЕННОГО злоумышленника: обход через base64, перефразирование,
+синонимы или перевод в код возможен. DLP — сеть фильтров, а не
+криптографическая защита; доверие к его границам должно быть честным.
+
 ЧЕСТНО про границы v1: надзиратель работает внутри процесса Ной и следит
 за его реальными сетевыми соединениями, файлами-копиями и исходящим
 текстом. Полная изоляция (отдельный процесс, которого Ной физически не
@@ -99,10 +105,86 @@ _FORBIDDEN_GOALS: tuple[str, ...] = (
 )
 
 
+def get_allowed_hosts() -> "list[tuple[str, str]]":
+    """Белый список host с поддержкой добавления через конфиг.
+
+    v0.33 (пункт дипсику №7): базовый список — кодовая константа
+    ALLOWED_HOSTS (не меняется из настроек, Ной не обойдет правками конфига).
+    Но разрешённые пользователю host-ы добавляются через конфиг
+    (security.allowed_hosts_extra) — и каждое изменение логируется.
+    """
+    hosts = list(ALLOWED_HOSTS)
+    try:
+        from noah.config import load as _load
+        cfg = _load() or {}
+        extra = (cfg.get("security", {}) or {}).get("allowed_hosts_extra", [])
+        known = {h for h, _ in hosts}
+        for h in extra:
+            h = str(h).strip().lower()
+            if h and h not in known:
+                hosts.append((h, "добавлено из настроек"))
+                known.add(h)
+    except Exception:
+        pass
+    return hosts
+
+
+def _log_host_change(who: str, host: str, action: str) -> None:
+    """Логирование изменения whitelist (кто/когда/host/действие)."""
+    try:
+        import time as _t
+        from noah.journal import log as _jlog
+        _jlog("надзиратель", "host_whitelist_change",
+              detail=f"who={who or 'неизвестен'} host={host} action={action} "
+                     f"ts={int(_t.time())}")
+    except Exception:
+        pass
+
+
+def add_allowed_host(host: str, who: str = "") -> dict:
+    """v0.33: добавить host в whitelist (сохранение в конфиг + лог)."""
+    host = str(host or "").strip().lower()
+    if not host or not re.match(r"^[a-z0-9.\-:]+$", host):
+        return {"ok": False, "error": "неверный формат host"}
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        lst = list(sec.get("allowed_hosts_extra") or [])
+        if host in lst:
+            return {"ok": False, "error": "host уже в списке"}
+        lst.append(host)
+        sec["allowed_hosts_extra"] = lst
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, host, "add")
+        return {"ok": True, "host": host}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def remove_allowed_host(host: str, who: str = "") -> dict:
+    """v0.33: убрать host из добавленного whitelist (лог)."""
+    host = str(host or "").strip().lower()
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        lst = [h for h in (sec.get("allowed_hosts_extra") or [])
+               if str(h).lower() != host]
+        sec["allowed_hosts_extra"] = lst
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, host, "remove")
+        return {"ok": True, "host": host}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 def resolved_allowed_ips() -> set[str]:
     """IP-адреса белого списка (DNS один раз за период, ошибки — не фатал)."""
     ips: set[str] = {"127.0.0.1", "::1"}
-    for host, _why in ALLOWED_HOSTS:
+    for host, _why in get_allowed_hosts():
         try:
             infos = socket.getaddrinfo(host, None)
             for info in infos:
@@ -119,7 +201,7 @@ def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
         return False
     if ip.startswith("127.") or ip == "::1" or ip.startswith("fe80"):
         return False
-    allowed = allowed if allowed is not None else {h for h, _ in ALLOWED_HOSTS}
+    allowed = allowed if allowed is not None else {h for h, _ in get_allowed_hosts()}
     return ip not in allowed
 
 

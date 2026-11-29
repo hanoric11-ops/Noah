@@ -64,6 +64,13 @@ class BusClient:
                 with _ws_connect(self.url, max_size=16 * 1024 * 1024, open_timeout=5) as ws:
                     self._ws = ws
                     log.info("Шина: подключено (%s)", self.url)
+                    # v0.33: шина требует авторизации токеном (пункт дипсику №13).
+                    # Отправляем auth первым сообщением.
+                    try:
+                        from noah.hub import _TOKEN
+                        ws.send(json.dumps({"type": "auth", "token": _TOKEN}))
+                    except Exception:
+                        pass
                     self._flush_outbox()
                     while self._running:
                         try:

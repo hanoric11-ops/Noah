@@ -35,6 +35,25 @@ SNAPSHOT_DATA = ("memory.db", "reminders.db", "personal.db", "cliplog.db",
                  "fileindex.db", "selfdev_notes.json", "system.db",
                  "supervisor.db")
 
+# Поля конфига, которые НЕ идут в бэкап (секреты). Если config.json содержит
+# API-ключи, бэкап сохраняет sanitized-копию (ключи сброшены в ""), чтобы
+# бэкапы не содержали секретов в открытом виде (пункт дипсику №15).
+_SECRET_KEYS = ("api_key", "apikey", "api-key", "api_token", "token",
+                "secret", "password", "passwd")
+
+
+def _sanitize_config(cfg: dict) -> dict:
+    """Сбросить секреты в config.json → замена значений ключей на ""."""
+    out = {}
+    for k, v in cfg.items():
+        if isinstance(v, dict):
+            out[k] = _sanitize_config(v)
+        elif isinstance(v, str) and any(sk in k.lower() for sk in _SECRET_KEYS):
+            out[k] = ""
+        else:
+            out[k] = v
+    return out
+
 
 def backups_dir(base: Path) -> Path:
     return Path(base) / "backups"
@@ -49,6 +68,10 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
 
     Возвращает путь к созданному zip. Не бросает исключений наружу при
     отсутствующих файлах (чего нет — того нет).
+
+    v0.33: config.json сохраняется в sanitized-версии — API-ключи и
+    тайные значения сбрасываются в "", чтобы бэкап не содержал секретов
+    в открытом виде.
     """
     base = Path(base)
     out_dir = backups_dir(base)
@@ -65,7 +88,15 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
         for rel in SNAPSHOT_TOP:
             p = base / rel
             if p.exists():
-                z.write(p, rel)
+                if rel == "config.json":
+                    try:
+                        cfg = json.loads(p.read_text(encoding="utf-8"))
+                        z.writestr(rel, json.dumps(_sanitize_config(cfg),
+                                                   ensure_ascii=False, indent=2))
+                    except Exception:
+                        z.write(p, rel)  # если конфиг нечитаем — как есть
+                else:
+                    z.write(p, rel)
         data = base / "data"
         if data.exists():
             for rel in SNAPSHOT_DATA:
@@ -74,7 +105,8 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
                     z.write(p, f"data/{rel}")
         z.writestr("backup_info.txt",
                    f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
-                   f"version: {v or '?'}\ntag: {tag or '-'}\n")
+                   f"version: {v or '?'}\ntag: {tag or '-'}\n"
+                   "config.json: sanitized (секреты сброшены)\n")
     return out
 
 
