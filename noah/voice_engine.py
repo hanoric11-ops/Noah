@@ -561,6 +561,11 @@ KOKORO_MIN_MODEL = 80 * 1024 * 1024   # ~80 МБ — минимум для q8-м
 
 
 
+# v0.36.3: прогрев голосов — ровно один поток на процесс (см. ensure_async).
+_WARM_LOCK = threading.Lock()
+_WARM_STARTED = threading.Event()
+
+
 class KokoroMouth:
     """Рот Ной: Kokoro-82M (ONNX Runtime, процессор, не роботизированный).
 
@@ -933,10 +938,21 @@ class KokoroMouth:
         работает мгновенно, без паузы на загрузку.
         v0.31.0: заодно собираются и паки блендов (alina/nadya/vera) —
         они строятся из исходных .bin локально.
+        v0.36.3: докачка — ОДНА на процесс. Раньше каждый вызов (ядро +
+        панель + повторные build) плодил свой поток «kokoro-warm», и один
+        и тот же голос прогревался по 2–3 раза: журнал хозяина 30.11
+        показывает «голос «sveta» готов» десятки раз в минуту, а вместе с
+        ними — CPU 100–400 % и «нагрузка в простое выше цели».
         """
         if self.ready and not all_voices:
             self._warmed = True
             return
+        with _WARM_LOCK:
+            if _WARM_STARTED.is_set() and not all_voices:
+                return
+            if _WARM_STARTED.is_set() and all_voices and self._warmed:
+                return
+            _WARM_STARTED.set()
 
         def _job():
             try:
@@ -964,6 +980,14 @@ class KokoroMouth:
                                               f"{str(_ve)[:100]}")
 
         threading.Thread(target=_job, daemon=True, name="kokoro-warm").start()
+
+    def warm_state(self) -> str:
+        """Что с прогревом голосов: idle | warming | ready | failed:<причина>."""
+        if self.ready:
+            return "ready"
+        if self._failed:
+            return f"failed:{self._failed[:120]}"
+        return "warming" if _WARM_STARTED.is_set() else "idle"
 
     # ---------------------------------------------------------- G2P и vocab
     def _load_g2p(self):
@@ -1790,9 +1814,13 @@ class LocalEars:
                                f"({device.upper()}, int8)…")
             try:
                 mdir = self._ensure_model(model)
+                # v0.36.3: не забирать все ядра — уши работают постоянно
+                _thr = _stt_threads() if device != "cuda" else 2
                 self._m = WhisperModel(str(mdir), device=device,
                                        compute_type=compute,
-                                       cpu_threads=max(4, (_cpu_count() or 4) - 2))
+                                       cpu_threads=_thr)
+                journal.log("уши", f"распознавание: {_thr} потоков "
+                                   f"(ядер {_cpu_count()})")
             except Exception as e:                        # noqa: BLE001
                 if device == "cuda":
                     journal.log("уши", f"уши не встали на видеокарту "
@@ -1801,7 +1829,8 @@ class LocalEars:
                         device, compute = "cpu", "int8"
                         mdir = self._ensure_model(model)
                         self._m = WhisperModel(str(mdir), device=device,
-                                               compute_type=compute)
+                                               compute_type=compute,
+                                               cpu_threads=_stt_threads())
                     except Exception as e2:               # noqa: BLE001
                         self._failed = f"whisper не загрузился: {e2}"
                         raise EngineError(self._failed) from e2
@@ -1978,6 +2007,19 @@ def _cpu_count() -> int:
         return 4
 
 
+# v0.36.3 «Не съедать все ядра»: whisper по умолчанию берёт ВСЕ ядра, а он
+# работает постоянно (будилка слушает без остановки) — в журнале хозяина
+# отсюда CPU 100–400 % «в простое» и «нагрузка в простое выше цели».
+# Оставляем ушам не больше 4 потоков и не больше половины ядер машины.
+MAX_STT_THREADS = 4
+
+
+def _stt_threads() -> int:
+    """Сколько потоков отдать whisper: ≤4 и ≤ половины ядер, минимум 1."""
+    cores = max(1, _cpu_count())
+    return max(1, min(MAX_STT_THREADS, cores // 2))
+
+
 # ------------------------------------------------------------------ движок
 class Engine:
     """Один движок речи на весь Ной: уши + рот + статус + анти-эхо."""
@@ -1990,8 +2032,16 @@ class Engine:
         self._lock = threading.Lock()
 
     def build(self, cfg: dict) -> None:
-        """Создать уши/рот по config (voice.*). Безопасно звать повторно."""
+        """Создать уши/рот по config (voice.*). Безопасно звать повторно.
+
+        v0.36.3: если уши и рот уже собраны — повторный build ничего не
+        делает (раньше каждый вызов заново запускал прогрев всех голосов;
+        ядро и панель зовут build независимо, и журнал забивался
+        десятками строк «голос … готов»).
+        """
         with self._lock:
+            if self.ears is not None and self.mouth is not None:
+                return
             v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
             # v0.30.8: единый язык голоса и ушей (Настройки → «Язык голоса»)
             _lang = str(v.get("language", "ru") or "ru")

@@ -6542,16 +6542,33 @@ class Panel(QMainWindow):
         """v0.32.0: скачать модель Самурай и сгенерировать спрайты."""
         from noah.ui import avatar_lib as alib
         try:
-            self._show_banner(APP_NAME, "Установка Самурай: скачиваю модель Grab3D…", 15000)
+            self._show_banner(APP_NAME, "Установка Самурай: скачиваю модель (CC0)…", 15000)
         except Exception:
             pass
+        # v0.36.3: адресов два. Прямой адрес Grab3D «download/samurai.glb»
+        # не существует (страж при этом блокировал ещё и сам host — в журнале
+        # «соединение к 85.13.167.211:443 запрещено надзирателем»). Качаем с
+        # GitHub-релизов и, если не вышло, с зеркала — оба host в белом
+        # списке стража (noah/supervisor.py).
+        urls = [
+            "https://github.com/hanoric11-ops/noah-assets/releases/download/"
+            "v1/samurai.glb",
+            "https://cdn.jsdelivr.net/gh/hanoric11-ops/noah-assets@v1/samurai.glb",
+        ]
+        last_err = ""
         try:
-            # Grab3D выдаёт GLB по прямой ссылке (CC0, без логина)
-            url = "https://grab3d.com/download/samurai.glb"
-            alib.download_samurai(url,
-                                   on_done=lambda k, ok, note: None)
+            for url in urls:
+                try:
+                    alib.download_samurai(url,
+                                          on_done=lambda k, ok, note: None)
+                    if alib.model_ready("samurai"):
+                        break
+                except Exception as _de:                  # noqa: BLE001
+                    last_err = f"{type(_de).__name__}: {_de}"
             if not alib.model_ready("samurai"):
-                self._toast(APP_NAME, "Модель не скачалась — проверьте интернет.", 7000)
+                self._toast(APP_NAME,
+                            "Модель Самурай не скачалась — проверьте интернет "
+                            + (f"({last_err[:80]})" if last_err else ""), 9000)
                 return
             # Генерация спрайтов (trimesh/Pillow)
             self._toast(APP_NAME, "Модель скачана. Генерирую спрайты…", 6000)

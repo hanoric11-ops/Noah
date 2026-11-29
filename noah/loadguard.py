@@ -19,6 +19,7 @@ bgops, как регулировать интервалы фоновых опр�
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 
@@ -44,17 +45,33 @@ def _psutil():
 
 
 def sample(interval: float = 1.0) -> dict:
-    """Снять одно измерение CPU/RAM процесса. Не бросает."""
+    """Снять одно измерение CPU/RAM ПРОЦЕССА Ной. Не бросает.
+
+    v0.36.3 «Нагрузка — про Ной, а не про весь компьютер»: раньше мерили
+    psutil.Process() без PID, то есть ПЕРВЫЙ процесс в списке (на Windows —
+    «System Idle Process»/подсистема), и цифры не имели смысла: в журнале
+    хозяина «нагрузка в простое выше цели: CPU 405.6 %» при простое.
+    Теперь — os.getpid() и сумма по всем потокам процесса, делённая на
+    число ядер: 100 % = одно ядро целиком.
+    """
     ps = _psutil()
     if ps is not None:
         try:
-            proc = ps.Process()
-            proc.cpu_percent(interval=interval)          # первый — baseline
-            cpu = proc.cpu_percent(interval=interval)
+            proc = ps.Process(os.getpid())
+            # первый замер — baseline (сам интервал не блокируем дважды)
+            proc.cpu_percent(interval=None)
+            time.sleep(min(1.0, max(0.2, interval / 2)))
+            cpu = proc.cpu_percent(interval=None)
+            try:
+                cores = ps.cpu_count(logical=True) or 1
+            except Exception:
+                cores = 1
+            cpu = float(cpu) / max(1, cores)
             mem = proc.memory_info().rss / (1 << 30)
             return {
                 "cpu_pct": round(float(cpu), 1),
                 "mem_gb": round(float(mem), 2),
+                "cores": int(cores),
                 "source": "psutil",
                 "ts": round(time.time(), 1),
             }
