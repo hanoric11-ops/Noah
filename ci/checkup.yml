@@ -1,0 +1,92 @@
+# Полный чекап проекта Ной: синтаксис всех модулей, pyflakes (F821),
+# весь pytest-набор, самопроверка Разума (mind selftest) и диагностика
+# голоса (без микрофона). Запускается на каждый пуш в ветку и вручную:
+# Actions → «Noah Checkup» → Run workflow. Отчёты — в артефактах и в
+# reports/ci/ ветки (коммит с [skip ci], чтобы не зациклить проверку).
+name: Noah Checkup (полная проверка)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['arena/07b37283-noah', 'main']
+    paths-ignore: ['**.md', 'reports/**', 'docs/**', 'assets/**']
+
+permissions:
+  contents: write
+
+jobs:
+  checkup:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      NOAH_DATA_DIR: ${{ runner.temp }}\noah-data
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: "Зависимости (Windows-бегун: pycaw/comtypes встают как у хозяина)"
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install pytest pyflakes
+
+      - name: 1. Синтаксис всех модулей (compileall)
+        shell: bash
+        run: python -m compileall -q noah tests run_noah.py check_voice.py fix_voice.py fix_panel.py
+
+      - name: 2. Статический анализ (pyflakes, неопределённые имена F821)
+        shell: bash
+        run: |
+          python -m pyflakes noah tests > pyflakes.log || true
+          if grep -E "undefined name" pyflakes.log; then
+            echo "::warning::Найдены неопределённые имена (F821) — см. pyflakes.log"
+          else
+            echo "F821: чисто"
+          fi
+
+      - name: 3. Полный тест-набор (pytest)
+        shell: bash
+        run: |
+          python -m pytest tests/ -q --tb=short 2>&1 | tee pytest_out.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: 4. Самопроверка Разума (mind selftest)
+        shell: bash
+        run: python -m noah.mind.selftest --report noah_report.txt
+
+      - name: 5. Диагностика голоса (без микрофона)
+        shell: bash
+        run: python check_voice.py --no-mic
+
+      - name: Отчёты — артефакт
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: noah-checkup-report
+          path: |
+            pytest_out.txt
+            pyflakes.log
+            noah_report.txt
+            voice_report.txt
+          if-no-files-found: ignore
+
+      - name: "Отчёты — коммит в reports/ci (без триггера: [skip ci])"
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p reports/ci
+          STAMP=$(date +%Y-%m-%d_%H-%M)
+          mkdir -p "reports/ci/$STAMP"
+          for f in pytest_out.txt pyflakes.log noah_report.txt voice_report.txt; do
+            [ -f "$f" ] && cp "$f" "reports/ci/$STAMP/" || true
+          done
+          git config user.name "noah-ci"
+          git config user.email "actions@users.noreply.github.com"
+          git add reports/ci 2>/dev/null || true
+          git commit -m "CI-отчёт чекапа $STAMP [skip ci]" || echo "нечего коммитить"
+          git push || echo "не удалось запушить отчёт (защита ветки?)"
