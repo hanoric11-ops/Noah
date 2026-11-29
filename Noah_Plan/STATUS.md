@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.15** |
+| Текущая версия | **v0.33.16** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -373,6 +373,21 @@
 - **`.gitignore`**: временные артефакты сборки исключены.
 
 **Тесты:** 84/84 (4 теста build-скрипта).
+
+## 📄 Office-действия (29.11.2026, v0.33.16)
+
+Дополнительный модуль плана — работа с офисными файлами из действий:
+
+- **`noah/actions/office.py`**:
+  - `office_status` (safe) — доступность библиотек;
+  - Word: `office_docx_read` (safe) / `office_docx_create` (confirm);
+  - Excel: `office_xlsx_read` (safe) / `office_xlsx_create` (confirm);
+  - PowerPoint: `office_pptx_create` (confirm);
+  - PDF: `office_pdf_read` (safe, лимит 200 страниц).
+- Опциональные библиотеки (python-docx, openpyxl, python-pptx, pypdf):
+  при отсутствии — честный пропуск с инструкцией.
+
+**Тесты:** 93/93 (9 тестов office).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
