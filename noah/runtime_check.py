@@ -2,11 +2,11 @@
 
 runtime/ — встроенный Python (~35 ГБ при распаковке). Если его заменить
 злоумышленником, вся программа попадает под контроль. Поэтому runtime
-имеет манифEST с SHA-256 ключевых файлов, и при старте Noah проверяет,
+имеет манифест с SHA-256 ключевых файлов, и при старте Noah проверяет,
 что они не изменились.
 
 Манифест: runtime/manifest.json — {"files": {"путь": "sha256"}}.
-Если манифEST отсутствует — создаём его (первый запуск), проверка пропускается
+Если манифест отсутствует — создаём его (первый запуск), проверка пропускается
 с честным сообщением. Если хэши не совпадают — предупреждение в журнал
 (проверка не блокирует запуск, но честно сообщает о возможной атаке).
 """
@@ -51,7 +51,11 @@ def _manifest_path() -> Path:
 
 
 def build_manifest(force: bool = False) -> Path:
-    """Создать/пересоздать манифEST хэшей runtime-файлов."""
+    """Создать/пересоздать манифест хэшей runtime-файлов.
+
+    force оставлен для совместимости (scripts/build_exe.py вызывает
+    build_manifest(force=True)); пересоздание и так происходит всегда.
+    """
     mpath = _manifest_path()
     rd = runtime_dir()
     files: dict[str, str] = {}
@@ -79,20 +83,20 @@ def check_runtime() -> dict:
                 "missing": [], "error": "runtime/ не найдена — проверка N/A"}
 
     if not mpath.is_file():
-        # Первый запуск: создаём манифEST и пропускаем проверку.
+        # Первый запуск: создаём манифест и пропускаем проверку.
         try:
             build_manifest()
             return {"ok": True, "created": True, "changed": [],
                     "missing": [], "error": None}
         except Exception as e:
             return {"ok": False, "created": False, "changed": [],
-                    "missing": [], "error": f"не удалось создать манифEST: {e}"}
+                    "missing": [], "error": f"не удалось создать манифест: {e}"}
 
     try:
         data = json.loads(mpath.read_text(encoding="utf-8"))
     except Exception as e:
         return {"ok": False, "created": False, "changed": [],
-                "missing": [], "error": f"не удалось прочитать манифEST: {e}"}
+                "missing": [], "error": f"не удалось прочитать манифест: {e}"}
 
     files = data.get("files", {})
     changed, missing = [], []
