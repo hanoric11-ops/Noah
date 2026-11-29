@@ -10,6 +10,8 @@
   sandbox_status — safe   : доступность песочницы.
   sandbox_run   — confirm: выполнить команду в песочнице (тайм-аут, захват
                   вывода, изолированный рабочий каталог).
+  sandbox_python — confirm: запустить Python-код в песочнице (отработка/
+                  тестирование ИИ-вывода до применения на ПК).
   sandbox_list  — safe   : список последних запусков песочницы.
 
 Запуск: команда как список аргументов (без shell) — безопаснее, чем
@@ -19,6 +21,7 @@
 import json
 import os
 import subprocess
+import sys
 import time
 
 from noah.actions import Action, register
@@ -111,6 +114,56 @@ def sandbox_run(command, timeout: int = 0) -> str:
         return f"Песочница: ошибка выполнения — {type(exc).__name__}: {exc}"
 
 
+def sandbox_python(code: str, timeout: int = 0) -> str:
+    """Запустить Python-код в песочнице (confirm).
+
+    Основное назначение «клетки» — отработка и тестирование ИИ-вывода
+    ДО применения на ПК: код кладётся в свежую временную директорию
+    в data/sandbox/, выполняется её интерпретатором с тайм-аутом, вывод
+    захватывается и обрезается. Запуск — confirm.
+    """
+    src = str(code or "").strip()
+    if not src:
+        return "Песочница: пустой код — ничего не выполнено."
+    to = max(1, min(int(timeout or TIMEOUT_S), 300))
+    tmp = os.path.join(_sandbox_dir(), f"code_{int(time.time() * 1000)}")
+    try:
+        os.makedirs(tmp, exist_ok=True)
+    except Exception as exc:
+        return f"Песочница: не удалось создать каталог — {exc}"
+    py_file = os.path.join(tmp, "run.py")
+    try:
+        with open(py_file, "w", encoding="utf-8") as f:
+            f.write(src)
+    except Exception as exc:
+        return f"Песочница: не удалось записать код — {exc}"
+    argv = [sys.executable, py_file]
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            argv, cwd=tmp, capture_output=True, text=True,
+            timeout=to, shell=False,
+        )
+        elapsed = round(time.time() - started, 2)
+        out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+        out = out[:LIMIT_CHARS]
+        _record({"cmd": argv, "ok": proc.returncode == 0,
+                 "rc": proc.returncode, "elapsed": elapsed, "ts": started,
+                 "kind": "python"})
+        verdict = "OK" if proc.returncode == 0 else f"код {proc.returncode}"
+        return (f"Песочница: код выполнен ({verdict}, {elapsed} с). "
+                f"Вывод:\n{out if out.strip() else '(пуст)'}")
+    except subprocess.TimeoutExpired:
+        elapsed = round(time.time() - started, 2)
+        _record({"cmd": argv, "ok": False, "rc": None, "elapsed": elapsed,
+                 "ts": started, "error": "timeout", "kind": "python"})
+        return f"Песочница: код не завершился за {to} с — прервано."
+    except Exception as exc:
+        _record({"cmd": argv, "ok": False, "rc": None, "ts": started,
+                 "error": type(exc).__name__, "kind": "python"})
+        return f"Песочница: ошибка выполнения — {type(exc).__name__}: {exc}"
+
+
 def sandbox_list(limit: int = 10) -> str:
     """Последние запуски песочницы (safe)."""
     path = _runs_path()
@@ -155,6 +208,22 @@ register(Action(
     risk="confirm",
     func=sandbox_run,
     details_fn=lambda a: [f"Команда: {' '.join(a.get('command', []))[:200]}"],
+))
+
+register(Action(
+    name="sandbox_python",
+    description="Запустить Python-код в песочнице (клетки) Ноя — для отработки и тестирования (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "description": "Python-код для выполнения в песочнице."},
+            "timeout": {"type": "integer", "description": "Тайм-аут в секундах (1-300).", "default": TIMEOUT_S},
+        },
+        "required": ["code"],
+    },
+    risk="confirm",
+    func=sandbox_python,
+    details_fn=lambda a: [f"Код: {str(a.get('code', ''))[:200]}"],
 ))
 
 register(Action(

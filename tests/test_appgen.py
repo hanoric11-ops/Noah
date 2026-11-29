@@ -91,3 +91,71 @@ def test_path_traversal_blocked(tmp_path, monkeypatch):
     # ничего не создано за пределами data/apps
     assert not os.path.exists(os.path.join(str(tmp_path), "evil"))
     assert not os.path.exists(os.path.join(str(tmp_path), "..", "evil"))
+
+
+def test_fullstack_app_generate(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("appgen_generate", {"name": "Список задач", "description": "todo",
+                                      "kind": "fullstack"})
+    assert "готово" in out
+    d = os.path.join(str(tmp_path), "apps", "список-задач")
+    for fname in ("index.html", "style.css", "app.js", "server.py"):
+        assert os.path.isfile(os.path.join(d, fname)), f"нет {fname}"
+    listing = execute("appgen_list", {})
+    assert "fullstack" in listing
+
+
+def test_fullstack_server_starts_and_api(tmp_path, monkeypatch):
+    """Сервер fullstack-приложения реально работает (API + static)."""
+    import json
+    import socket
+    import subprocess
+    import time
+
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    execute("appgen_generate", {"name": "api-app", "kind": "fullstack"})
+    d = os.path.join(str(tmp_path), "apps", "api-app")
+    # свободный порт
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    proc = subprocess.Popen([sys.executable, "server.py", str(port)],
+                            cwd=d, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(20):
+            time.sleep(0.3)
+            try:
+                import urllib.request
+                urllib.request.urlopen(base + "/api/items", timeout=1)
+                break
+            except Exception:
+                pass
+        # static
+        import urllib.request
+        html = urllib.request.urlopen(base + "/", timeout=2).read().decode("utf-8")
+        assert "api-app" in html
+        # POST
+        req = urllib.request.Request(base + "/api/items",
+                                     data=json.dumps({"title": "задача", "body": "x"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+        data = json.loads(urllib.request.urlopen(base + "/api/items", timeout=2).read())
+        assert len(data["items"]) == 1 and data["items"][0]["title"] == "задача"
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_fullstack_xss_escaped_in_html(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    execute("appgen_generate", {"name": "Safe", "description": "<script>alert(1)</script>",
+                                "kind": "fullstack"})
+    d = os.path.join(str(tmp_path), "apps", "safe")
+    html = open(os.path.join(d, "index.html"), encoding="utf-8").read()
+    assert "<script>alert" not in html  # экранировано
+    assert "&lt;script&gt;" in html
