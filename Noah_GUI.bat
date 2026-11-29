@@ -28,7 +28,14 @@ echo.>>"%BOOTLOG%"
 echo [%date% %time%] === Noah_GUI.bat start ===>>"%BOOTLOG%"
 echo [%date% %time%] folder: %~dp0>>"%BOOTLOG%"
 set "NOAH_VER=unknown"
-if exist "VERSION.txt" set /p NOAH_VER=<"VERSION.txt"
+rem v0.36.1: VERSION.txt now holds ONLY the number (one line). The old
+rem file started with "# -*- coding: utf-8 -*-", and "set /p" read THAT
+rem line - the window printed "Noah version: # -*- coding: utf-8 -*-".
+rem Read the first line that starts with a digit.
+if exist "VERSION.txt" for /f "usebackq delims=" %%V in (`findstr /r /c:"^[0-9]" "VERSION.txt"`) do if "%NOAH_VER%"=="unknown" set "NOAH_VER=%%V"
+rem Fallback: no usable line in VERSION.txt - take it from the code.
+if "%NOAH_VER%"=="unknown" for /f "tokens=3" %%V in ('findstr /c:"__version__ =" noah\__init__.py') do set "NOAH_VER=%%~V"
+if "%NOAH_VER%"=="unknown" set "NOAH_VER=?"
 echo Noah folder: %~dp0
 echo Noah version: %NOAH_VER%
 echo [%date% %time%] version: %NOAH_VER%>>"%BOOTLOG%"

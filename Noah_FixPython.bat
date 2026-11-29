@@ -102,9 +102,14 @@ exit /b 0
 rem %1 = Python command. Ensure pip, then install websockets and requests.
 set "FIXED_ONE=1"
 echo Checking libraries in %~1 ...
-"%~1" -c "import websockets, requests, ruaccent" >nul 2>&1
+rem v0.36.1: OK means the REQUIRED pair is there. ruaccent is OPTIONAL
+rem (Russian stress accents for the voice): it pulls numpy, onnxruntime,
+rem transformers, huggingface_hub... A failure there used to fail this
+rem whole check, so the window shouted "INSTALL FAILED ... Noah needs
+rem websockets, requests and ruaccent" while websockets/requests were fine.
+"%~1" -c "import websockets, requests" >nul 2>&1
 if not errorlevel 1 (
-    echo Libraries OK in %~1 - websockets, requests, ruaccent importable.
+    echo Libraries OK in %~1 - websockets, requests importable.
     exit /b 0
 )
 echo Libraries missing in %~1 - installing (internet needed once)...
@@ -114,13 +119,22 @@ if not "%PIPOK%"=="1" (
     echo Install them manually: "%~1" -m pip install websockets requests
     exit /b 0
 )
-"%~1" -m pip install --disable-pip-version-check websockets requests ruaccent
-"%~1" -c "import websockets, requests, ruaccent" >nul 2>&1
+rem Required packages first, each in its own step: a heavy optional package
+rem failing must not drag websockets/requests down with it.
+"%~1" -m pip install --disable-pip-version-check websockets requests
+"%~1" -m pip install --disable-pip-version-check ruaccent >nul 2>&1
+"%~1" -c "import websockets, requests" >nul 2>&1
 if errorlevel 1 (
-    echo INSTALL FAILED in %~1 - check the internet. Noah needs websockets,
-    echo requests and ruaccent to answer questions. Send this window text to Noah.
+    echo INSTALL FAILED in %~1 - websockets/requests are NOT importable.
+    echo Check the internet and run this file again. Noah needs them to
+    echo answer questions. Send this window text to Noah.
 ) else (
-    echo Libraries installed OK in %~1.
+    echo Libraries installed OK in %~1 - websockets, requests importable.
+)
+"%~1" -c "import ruaccent" >nul 2>&1
+if errorlevel 1 (
+    echo Note: ruaccent (Russian stress accents for voice) is missing in %~1.
+    echo Voice still works - stresses fall back to a built-in guess. Not fatal.
 )
 rem v0.30.8: optional Blue TTS v3 dependencies (blue-onnx needs Python >=3.12).
 rem Installed separately and non-fatally: on Python <3.12 pip skips it and
