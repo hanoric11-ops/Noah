@@ -200,6 +200,32 @@ def test_mind_graph_context_in_dialog(tmp_path):
     assert ctx2 is None or "Граф знаний" not in ctx2
 
 
+def test_mind_graph_export_import(tmp_path):
+    """Граф знаний экспортируется и импортируется (общая память)."""
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_link",
+                          "src": "Ноя", "dst": "Компьютер", "relation": "управляет",
+                          "origin": "panel"})
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_export",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is True
+    graph = m["result"]["graph"]
+    assert any(n["name"] == "Ноя" for n in graph["nodes"])
+    assert any(e["relation"] == "управляет" for e in graph["edges"])
+    # импорт в пустой граф другого профиля/разума
+    mind2 = _make_mind(tmp_path / "second")
+    added = mind2.knowledge.graph_import(graph)
+    assert added >= 2
+    node = mind2.knowledge.graph_node("Компьютер")
+    assert node and any(l["relation"] == "управляет" for l in node["inbound"])
+    # исходящая связь для «Ноя»
+    node2 = mind2.knowledge.graph_node("Ноя")
+    assert node2 and any(l["to"] == "Компьютер" for l in node2["links"])
+
+
 def test_mind_protocol_without_mind(tmp_path):
     core = _FakeCore(None)
     bus = _FakeBus()

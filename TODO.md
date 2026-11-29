@@ -180,6 +180,10 @@
       `graph_edges` в `KnowledgeStore`; `graph_add_node`, `graph_link`,
       `graph_node`, `graph_stats`; действия `graph_link`/`graph_query`/
       `graph_stats` через протокол `mind.*`. Тесты 119/119.
+- [x] **Экспорт/импорт графа знаний** (v0.33.29): `graph_export()` —
+      JSON графа; `graph_import(data)` — объединение без дубликатов;
+      действия `graph_export`/`graph_import` через `mind.*`.
+      Тесты 133/133.
 - [x] **Запуск full-stack приложений** (v0.33.23, требование №2,
       закрытие блока генератора): `appgen_open` запускает full-stack
       приложения через локальный dev-сервер (http.server) в окне
