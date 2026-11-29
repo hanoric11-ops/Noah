@@ -259,6 +259,23 @@ class Mind:
             if a == "reflections":
                 return {"status": "ok",
                         "items": self.knowledge.reflections(int(kw.get("limit", 10)))}
+            if a == "reflection_add":
+                nid = self.knowledge.add_reflection(
+                    str(kw.get("kind", "mobile_usage")),
+                    str(kw.get("title", "отчёт")),
+                    str(kw.get("body", "")),
+                    profile=self.profile)
+                return {"status": "ok", "id": nid} if nid else \
+                    {"status": "ignored", "message": "пустой размышление"}
+            if a == "remember_mobile":
+                # привычки телефонного использования → общая память
+                nid = self.knowledge.remember(
+                    str(kw.get("content", "")),
+                    topic=kw.get("topic"), kind=kw.get("kind", "привычка"),
+                    importance=int(kw.get("importance", 2)),
+                    source=str(kw.get("source", "самосовершенствование")))
+                return {"status": "ok", "id": nid} if nid else \
+                    {"status": "ignored", "message": "пусто или дубликат"}
             if a == "review_now":
                 return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
             if a == "review_status":
