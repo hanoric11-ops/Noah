@@ -117,3 +117,30 @@ def test_unified_clipboard_actions(tmp_path, monkeypatch):
     # write без PySide6 — честный пропуск/ошибка платформы, не падение
     out = _execute("clipboard", {"action": "write", "text": "x"})
     assert isinstance(out, str)
+
+
+def test_lazy_requests_proxy_does_not_import_at_module_level():
+    """v0.34.0 (пункт 3/4): requests не импортируется при старте.
+
+    Модули держат proxy; сам requests в sys.modules не появляется до
+    первого фактического внешнего запроса.
+    """
+    import importlib
+    import sys
+
+    # удалим requests и перезагрузим модуль web — импорт не должен его
+    # вернуть в sys.modules
+    saved = sys.modules.pop("requests", None)
+    try:
+        import noah.actions.web as webmod
+        importlib.reload(webmod)
+        assert "requests" not in sys.modules, \
+            "requests импортируется на уровне модуля (старый путь)"
+        # proxy существует и работает: доступ к атрибуту грузит requests
+        assert webmod.requests is not None
+        _ = webmod.requests.get
+        assert "requests" in sys.modules, "proxy не грузит requests"
+    finally:
+        sys.modules.pop("requests", None)
+        if saved is not None:
+            sys.modules["requests"] = saved

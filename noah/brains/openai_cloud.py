@@ -30,7 +30,20 @@ import logging
 import re
 import time
 
-import requests
+# v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
+# лениво через proxy — без него цепочка старта noah.core экономит ~60 мс.
+class _LazyRequests:
+    """Первый доступ к атрибуту импортирует requests."""
+
+    def __getattr__(self, name):
+        if name == "_missing":
+            return None
+        import requests as _r
+        return getattr(_r, name)
+
+
+requests = _LazyRequests()
+
 
 try:  # мягкий импорт: старые сборки без strip_think продолжают работать
     from noah.brains.ollama_local import strip_think, FallbackNeeded

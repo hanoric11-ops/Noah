@@ -41,7 +41,18 @@ from PySide6.QtWidgets import (
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
 )
 
-import requests
+# v0.34.0 (пункт 3/4): ленивый requests — UI стартует без ~60 мс
+class _LazyRequests:
+    """Первый доступ к атрибуту импортирует requests."""
+
+    def __getattr__(self, name):
+        if name == "_missing":
+            return None
+        import requests as _r
+        return getattr(_r, name)
+
+
+requests = _LazyRequests()
 import psutil
 from noah import APP_NAME, BASE_DIR, __version__
 from noah import config as cfgmod
