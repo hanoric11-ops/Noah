@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.19** |
+| Текущая версия | **v0.33.20** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -433,6 +433,17 @@
   последних генерации (что и когда создано).
 
 **Тесты:** 111/111 (+3 теста студии).
+
+## 🎨 Пресеты стилей студии (29.11.2026, v0.33.20)
+
+Доработка **требования №1**:
+
+- **`noah/actions/studio.py`**: `data/studio/styles.json` — пресеты
+  стиля (`studio_style_save/list/delete`, confirm/safe);
+  `studio_generate_image` / `studio_video` принимают `style` —
+  suffix к промпту + настройки стиля (общая `_apply_style`).
+
+**Тесты:** 114/114 (+3 теста студии).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
