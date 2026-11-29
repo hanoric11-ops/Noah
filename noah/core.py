@@ -38,6 +38,12 @@ try:
 except Exception:                                       # pragma: no cover
     Mind = None                                         # type: ignore[assignment]
 
+# v0.32.2: системные навыки SKILL.md (требование №4).
+try:
+    from noah.skills import SkillRegistry
+except Exception:                                       # pragma: no cover
+    SkillRegistry = None                                # type: ignore[assignment]
+
 
 def _migrate_mind_db(data_dir) -> None:
     """v0.30.0: Разум — в data/mind/memory.db, память диалогов — в
@@ -220,6 +226,17 @@ class NoahCore:
         # и через msg_type "mind" {action: ...}.
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
+
+        # v0.32.2: системные навыки SKILL.md (требование №4).
+        self._skills = None
+        if SkillRegistry is not None:
+            try:
+                self._skills = SkillRegistry()
+            except Exception as exc:
+                if self._journal_file:
+                    journal_log("ядро", "skills_init_error",
+                                detail=f"{type(exc).__name__}: {exc}", level="e")
+                self._skills = None
 
         # v0.29.8 «Руки подключены»: реестр действий noah.actions
         # (напоминания, файлы, система, поиск, погода, буфер, зрение)
@@ -621,6 +638,20 @@ class NoahCore:
         except Exception:
             return None
 
+    def _skills_context(self, text: str) -> str | None:
+        """Блок системных навыков SKILL.md для контекста мозга.
+
+        v0.32.2: релевантные навыки подкладываются в диалог как
+        system-сообщение, чтобы мозг знал, что есть, и мог вызвать
+        list_skills для полных инструкций.
+        """
+        if SkillRegistry is None or self._skills is None:
+            return None
+        try:
+            return self._skills.context_block(text)
+        except Exception:
+            return None
+
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
         if self._mind is None:
@@ -682,7 +713,13 @@ class NoahCore:
                     kn = self._mind_context(str(content or ""))
                     if kn:
                         chat_msgs.insert(0, {"role": "system", "content": kn})
-                    
+                    # v0.32.2: релевантные системные навыки SKILL.md — в
+                    # контекст, чтобы мозг знал, чем помочь и мог вызвать
+                    # list_skills для полных инструкций.
+                    sk = self._skills_context(str(content or ""))
+                    if sk:
+                        chat_msgs.insert(0, {"role": "system", "content": sk})
+
                     response = self._do_chat(chat_msgs)
                     
                     if isinstance(response, str):

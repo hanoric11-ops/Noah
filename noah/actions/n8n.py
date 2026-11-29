@@ -27,7 +27,7 @@ try:
 except Exception:  # pragma: no cover
     requests = None
 
-from noah import CONFIG
+from noah.config import load as _load_cfg
 from noah.actions import Action, register
 
 DEFAULT_BASE = "http://127.0.0.1:5678"
@@ -35,9 +35,9 @@ DEFAULT_BASE = "http://127.0.0.1:5678"
 
 def _cfg() -> dict:
     """Настройки n8n из конфига (section 'n8n' или верхние ключи)."""
-    sec = CONFIG.get("n8n") or {}
-    base = str(sec.get("base_url") or CONFIG.get("n8n_base_url") or DEFAULT_BASE)
-    key = str(sec.get("api_key") or CONFIG.get("n8n_api_key") or "")
+    sec = (_load_cfg() or {}).get("n8n") or {}
+    base = str(sec.get("base_url") or (_load_cfg() or {}).get("n8n_base_url") or DEFAULT_BASE)
+    key = str(sec.get("api_key") or (_load_cfg() or {}).get("n8n_api_key") or "")
     timeout = int(sec.get("timeout") or 30)
     return {"base": base.rstrip("/"), "key": key, "timeout": timeout}
 

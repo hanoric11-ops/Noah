@@ -1,0 +1,232 @@
+"""Системные навыки Ной по формату SKILL.md (требование №4, v0.32.2).
+
+SKILL.md — портативный формат навыков (Agent Skills open specification):
+справочник с YAML-frontmatter (name, description) + Markdown-тело с
+инструкциями. Ной загружает навыки из папки, показывает список и
+подкладывает релевантные инструкции в контекст мозга — как блок памяти,
+но для «как делать X».
+
+Где ищет:
+  • data/skills/<название>/SKILL.md   — навыки пользователя;
+  • docs/skills/<название>/SKILL.md   — навыки из документации;
+  • config skills.dir — переопределение.
+
+Формат (frontmatter обязательный: name, description):
+    ---
+    name: pdf-processing
+    description: Extracts text from PDF files. Use when working with PDFs.
+    ---
+    Step-by-step instructions in Markdown...
+
+Безопасность: чтение и парсинг локальных файлов; ни одно действие
+не выполняет команду из тела навыка — тело только подкладывается в
+контекст мозга как инструкция. Это безопасно (read-only).
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from noah.config import load as _load_cfg
+from noah import BASE_DIR
+
+# frontmatter: --- ... ---
+_FRONT_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
+
+# Имя: lowercase, digits, hyphens, ≤64, без запятых/пробелов.
+_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _parse_frontmatter(text: str) -> tuple[dict, str]:
+    """Возвращает (поле, тело). frontmatter без парсера YAML — ключ: значение."""
+    m = _FRONT_RE.match(text.lstrip())
+    if not m:
+        return {}, text
+    fm = m.group(1)
+    body = m.group(2)
+    fields: dict[str, str] = {}
+    for line in fm.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, _, val = line.partition(":")
+        fields[key.strip().lower()] = val.strip().strip('"').strip("'")
+    return fields, body
+
+
+def _valid_name(name: str) -> bool:
+    return bool(name) and bool(_NAME_RE.match(name)) and len(name) <= 64
+
+
+class SkillRegistry:
+    """Реестр системных навыков SKILL.md."""
+
+    def __init__(self, skills_dir: str | Path | None = None):
+        cfg = (_load_cfg() or {}).get("skills") or {}
+        if skills_dir is None:
+            skills_dir = cfg.get("dir") if isinstance(cfg, dict) else None
+        if skills_dir:
+            self.dirs = [Path(skills_dir)]
+        else:
+            # data/skills (пользовательские) + docs/skills (системные)
+            self.dirs = [
+                BASE_DIR / "data" / "skills",
+                BASE_DIR / "docs" / "skills",
+            ]
+        self._cache: dict[str, dict] = {}
+        self._loaded = False
+
+    # ------------------------------------------------------------- загрузка
+    def _scan(self) -> dict[str, dict]:
+        found: dict[str, dict] = {}
+        for d in self.dirs:
+            d = Path(d)
+            if not d.is_dir():
+                continue
+            for sub in d.iterdir():
+                if not sub.is_dir():
+                    continue
+                f = sub / "SKILL.md"
+                if not f.is_file():
+                    continue
+                try:
+                    text = f.read_text(encoding="utf-8")
+                except Exception:
+                    continue
+                fields, body = _parse_frontmatter(text)
+                name = fields.get("name") or sub.name
+                desc = fields.get("description", "")
+                if not _valid_name(name):
+                    continue
+                if name not in found:  # первый совпавший приоритетен
+                    found[name] = {
+                        "name": name,
+                        "description": desc,
+                        "body": body.strip(),
+                        "path": str(f),
+                        "dir": str(sub),
+                    }
+        return found
+
+    def _ensure(self) -> dict[str, dict]:
+        if not self._loaded:
+            self._cache = self._scan()
+            self._loaded = True
+        return self._cache
+
+    def reload(self) -> None:
+        self._loaded = False
+        self._cache = {}
+
+    # ------------------------------------------------------------- API
+    def list_skills(self) -> list[dict]:
+        """Список навыков: name + description (без тела — дешевле)."""
+        return [{"name": s["name"], "description": s["description"]}
+                for s in self._ensure().values()]
+
+    def get_skill(self, name: str) -> dict | None:
+        """Полный навык (с телом) по имени."""
+        s = self._ensure().get(str(name or "").strip().lower())
+        if s is None:
+            return None
+        return dict(s)
+
+    def context_block(self, user_text: str) -> str | None:
+        """Блок навыков для контекста: релевантные description (без тел).
+
+        Подкладывается в диалог как system-сообщение «Доступные навыки»,
+        чтобы мозг знал, что есть, и мог запросить полное тело.
+        """
+        skills = self._ensure()
+        if not skills:
+            return None
+        low = str(user_text or "").lower()
+        # Релевантность: имя (или его части по '-') или ключевые слова
+        # description в запросе.
+        rel = []
+        for s in skills.values():
+            name = s["name"].lower()
+            name_hit = (name in low
+                        or any(part in low for part in name.split("-") if part))
+            desc = (s["description"] or "").lower()
+            desc_hit = any(w in low for w in desc.split() if len(w) > 3)
+            if name_hit or desc_hit:
+                rel.append(s)
+        if not rel:
+            return None
+        lines = ["Доступные системные навыки (SKILL.md) — выберите подходящий, "
+                 "если запрос ему подходит:"]
+        for s in rel:
+            lines.append(f"- {s['name']}: {s['description']}")
+        return "\n".join(lines)
+
+    def skill_body(self, name: str) -> str | None:
+        """Тело навыка (инструкции) по имени — для вкладывания в контекст."""
+        s = self.get_skill(name)
+        return s["body"] if s else None
+
+
+def _registry() -> SkillRegistry:
+    """Единый реестр (кеш экземпляра)."""
+    global _REG
+    if _REG is None:
+        _REG = SkillRegistry()
+    return _REG
+
+
+_REG: SkillRegistry | None = None
+
+
+# ----------------------------------------------------------- действие (safe)
+
+def list_skills(name_query: str = "") -> str:
+    """Список системных навыков SKILL.md (только чтение).
+
+    Возвращает name + description; если указан name_query — подробности
+    (тело) для конкретного навыка.
+    """
+    reg = _registry()
+    skills = reg.list_skills()
+    if not skills:
+        return ("Системные навыки (SKILL.md) не найдены. Добавьте папку "
+                "data/skills/<название>/SKILL.md с frontmatter "
+                "(name, description) — Ной их загрузит.")
+    q = str(name_query or "").strip().lower()
+    if q:
+        sk = reg.get_skill(q)
+        if not sk:
+            # частичное совпадение
+            for s in skills:
+                if q in s["name"]:
+                    sk = reg.get_skill(s["name"])
+                    break
+        if sk:
+            return (f"Навык «{sk['name']}»:\n"
+                    f"{sk['description']}\n\n"
+                    f"Инструкции:\n{sk['body']}")
+        return f"Навык «{q}» не найден. Доступные: {', '.join(s['name'] for s in skills)}"
+    lines = [f"Системные навыки ({len(skills)}):"]
+    for s in skills:
+        lines.append(f"- {s['name']}: {s['description']}")
+    lines.append("")
+    lines.append("Чтобы получить инструкции — action skills с name_query="
+                 "<имя>.")
+    return "\n".join(lines)
+
+
+from noah.actions import Action, register
+
+register(Action(
+    name="list_skills",
+    description="Список системных навыков SKILL.md: name + описание. "
+                "С name_query возвращает полные инструкции конкретного навыка.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "name_query": {"type": "string",
+                           "description": "Имя навыка для подробностей (необязательно)"},
+        },
+    },
+    risk="safe",
+    func=list_skills,
+))

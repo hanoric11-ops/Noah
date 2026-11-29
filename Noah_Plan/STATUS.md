@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.32.1** |
+| Текущая версия | **v0.32.2** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -71,7 +71,7 @@
 - **Разум (Ouroboros)**: память SQLite, саморазвитие (evolution.py),
   модули по запросу (modules.py), быстрые фразы, самопроверка (34/34)
 - **Действия**: system (процессы, PowerShell, громкость), files, web (поиск/погода),
-  vision (зрение экрана), reminders, clip, **code_review** (гибридный анализ
+  vision (зрение экрана), reminders, clip, **code_review**, **skills** (гибридный анализ
   кода: AST + VirusTotal + open-code-review-вердикт), **n8n** (рабочие
   потоки: список/запуск/выполнения), **browser_use** (интернет/поиск в
   отдельном headless-браузере, без личного браузера и без беспокойства)

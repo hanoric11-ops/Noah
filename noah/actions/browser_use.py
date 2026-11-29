@@ -26,7 +26,7 @@
 import asyncio
 import tempfile
 
-from noah import CONFIG
+from noah.config import load as _load_cfg
 from noah.actions import Action, register
 
 try:
@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover
 
 
 def _cfg() -> dict:
-    sec = CONFIG.get("browser_use") or {}
+    sec = (_load_cfg() or {}).get("browser_use") or {}
     return {
         "llm_base": str(sec.get("llm_base_url") or "http://127.0.0.1:11434/v1"),
         "model": str(sec.get("model") or "qwen3.5:9b"),
