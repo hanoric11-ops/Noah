@@ -101,7 +101,9 @@ async def _handler(ws) -> None:
                     msg = {}
                 if isinstance(msg, dict) and msg.get("type") == "auth":
                     token = str(msg.get("token") or "")
-                    if token and token == _TOKEN:
+                    # hmac.compare_digest — защита от timing-attack (пункт 6)
+                    import hmac as _hmac
+                    if token and _hmac.compare_digest(token, _TOKEN):
                         authorized = True
                         CLIENTS[ws] = q
                         logging.info("Шина: авторизован клиент (%s). Всего: %d",

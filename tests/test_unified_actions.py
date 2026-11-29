@@ -188,3 +188,11 @@ def test_files_system_path_guard():
     assert "Запрет" in out
     out = delete_to_trash("/etc/noah_attack.txt")
     assert "Запрет" in out
+
+
+def test_remote_token_uses_compare_digest():
+    """v0.34.4 (пункт 6): сравнение токенов — hmac.compare_digest."""
+    src = open("noah/remote/__init__.py", encoding="utf-8").read()
+    assert "hmac.compare_digest" in src
+    hub = open("noah/hub.py", encoding="utf-8").read()
+    assert "_hmac.compare_digest" in hub

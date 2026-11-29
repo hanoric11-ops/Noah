@@ -337,11 +337,15 @@ class _Handler(BaseHTTPRequestHandler):
     state: _RemoteState = None  # type: ignore[assignment]
 
     def _token_ok(self, parsed) -> bool:
+        # hmac.compare_digest — защита от timing-attack (пункт 6: сверка
+        # защиты). Токен из header приоритетнее (URL — для обратной
+        # совместимости, но deprecated).
+        import hmac
         tok = self.headers.get("X-Noah-Token") or ""
         if tok:
-            return tok == self.state._token
+            return hmac.compare_digest(tok, self.state._token)
         q = parse_qs(parsed.query)
-        return q.get("token", [""])[0] == self.state._token
+        return hmac.compare_digest(q.get("token", [""])[0], self.state._token)
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
