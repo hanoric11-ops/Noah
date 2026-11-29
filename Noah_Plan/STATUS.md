@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.24** |
+| Текущая версия | **v0.33.25** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -488,6 +488,20 @@ full-stack-приложения через локальный dev-сервер
   релевантный граф знаний для контекста мозга.
 
 **Тесты:** 121/121 (+1 тест протокола Разума).
+
+## 🧠 Адаптивный мозг (29.11.2026, v0.33.25)
+
+Закрытие **блока §6 «Оптимизация модели»**: выбор модели по типу
+задачи.
+
+- **`noah/brains/__init__.py`**: `Router.routes` (brains.routes),
+  `classify_task` (code/complex/simple), `model_for_task`,
+  `route_task` (переключение модели); `info()` отдаёт routes.
+- **`noah/actions/brain.py`**: `brain_route` (safe), `brain_info`
+  (safe).
+
+**Тесты:** 127/127 (+6 тестов адаптивного мозга). **Блок §6
+«Оптимизация модели» — закрыт.**
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 

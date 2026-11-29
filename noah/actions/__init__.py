@@ -95,3 +95,4 @@ from noah.actions import archmap as _archmap  # noqa: E402,F401  (v0.33.6: тр�
 from noah.actions import sandbox as _sandbox  # noqa: E402,F401  (v0.33.7: требование №6 — песочница)
 from noah.actions import cleanup as _cleanup  # noqa: E402,F401  (v0.33.9: фаза 7 — аналитика и чистка)
 from noah.actions import office as _office  # noqa: E402,F401  (v0.33.16: офис-файлы Word/Excel/PowerPoint/PDF)
+from noah.actions import brain as _brain  # noqa: E402,F401  (v0.33.25: адаптивный мозг — оптимизация §6)

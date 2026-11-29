@@ -188,6 +188,11 @@
       `graph_context(query)` — сущности из запроса + связи;
       `context_block` подкладывает память и граф в контекст мозга.
       Тесты 121/121.
+- [x] **Адаптивный мозг (§6 оптимизация модели)** (v0.33.25):
+      `Router.classify_task`/`model_for_task`/`route_task` — выбор
+      модели по задаче (code→llama3, complex→qwen, simple→glm) через
+      `brains.routes`; действия `brain_route`/`brain_info`. Тесты
+      127/127. **Блок §6 — закрыт.**
 - [x] **Генератор приложений** (требование №2, v0.33.6): генерация
       full-stack из описания локально (`noah/actions/appgen.py`):
       `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,
