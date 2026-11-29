@@ -90,3 +90,4 @@ from noah.actions import telegram as _telegram  # noqa: E402,F401  (v0.33.3: ф�
 from noah.actions import discord as _discord  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Discord)
 from noah.actions import gmail as _gmail  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Gmail)
 from noah.actions import studio as _studio  # noqa: E402,F401  (v0.33.4: требование №1 — внутренняя студия)
+from noah.actions import appgen as _appgen  # noqa: E402,F401  (v0.33.5: требование №2 — генератор приложений)
