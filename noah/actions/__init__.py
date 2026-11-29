@@ -86,3 +86,6 @@ from noah.actions import code_review as _code_review  # noqa: E402,F401  (v0.32.
 from noah.actions import n8n as _n8n  # noqa: E402,F401  (v0.32.1: рабочие потоки n8n)
 from noah.actions import browser_use as _browser_use  # noqa: E402,F401  (v0.32.1: интернет в отдельном headless-браузере)
 from noah.skills import list_skills as _list_skills  # noqa: E402,F401  (v0.32.2: системные навыки SKILL.md)
+from noah.actions import telegram as _telegram  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Telegram)
+from noah.actions import discord as _discord  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Discord)
+from noah.actions import gmail as _gmail  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Gmail)

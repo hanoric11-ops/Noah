@@ -79,6 +79,15 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
     ("www.virustotal.com", "VirusTotal — анализ кода"),
     ("virustotal.com", "VirusTotal — анализ кода"),
+    # v0.33.3: интеграции обмена сообщениями (фаза 8). Telegram Bot API.
+    ("api.telegram.org", "Telegram Bot API (отправка/получение сообщений)"),
+    # Discord Bot API (Discord может отдавать несколько CNAME — оба резолвятся).
+    ("discord.com", "Discord Bot API (отправка сообщений)"),
+    ("api.discord.com", "Discord Bot API (отправка сообщений)"),
+    ("api.discordapp.com", "Discord Bot API (отправка сообщений)"),
+    # Gmail API (Google API; без OAuth — через API-ключ при настройке).
+    ("gmail.googleapis.com", "Gmail API (почта)"),
+    ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.

@@ -1,5 +1,31 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.33.4: интеграции Telegram/Discord/Gmail (фаза 8)
+
+Интеграции обмена сообщениями — фаза 8 плана. Три новомодульные
+интеграции в `noah/actions/` по единому паттерну (реестр действий,
+safe/confirm, DLP-страж):
+
+- **Telegram** (`noah/actions/telegram.py`): `telegram_status` (safe,
+  getMe), `telegram_get_updates` (safe, polling), `telegram_send_message`
+  (confirm, отправка в чат). Токен через `config.json` → `telegram.bot_token`.
+- **Discord** (`noah/actions/discord.py`): `discord_status` (safe,
+  `/users/@me`), `discord_get_messages` (safe, чтение канала),
+  `discord_send_message` (confirm). Токен → `discord.bot_token`.
+- **Gmail** (`noah/actions/gmail.py`): `gmail_status`, `gmail_list_messages`
+  (safe, чтение входящих), `gmail_send_message` (confirm). Gmail требует
+  OAuth — токен через `gmail.access_token` (или refresh_token + client).
+- **Whitelist надзирателя** (`noah/supervisor.py`): добавлены хосты
+  `api.telegram.org`, `discord.com`/`api.discord.com`/`api.discordapp.com`,
+  `gmail.googleapis.com`, `oauth2.googleapis.com` — socket-guard пропускает
+  трафик интеграций.
+- **Безопасность**: все «отправить» — `confirm` (подтверждение пользователя)
+  + DLP-проверка: секреты (карты/ключи) в тексте НЕ уходят наружу.
+  Токены маскируют в отчётах. Отсутствие токена — честный пропуск, не ошибка.
+- `config.json`: секции `telegram`/`discord`/`gmail` (токены по умолчанию пусты).
+- Тесты 30/30 (добавлен `tests/test_integrations.py`: 7 тестов — регистрация,
+  риск, честный пропуск без токена, DLP-блок, whitelist-хосты).
+
 ## 29 ноября 2026 — v0.33.3: ядро подключается к шине (аудит п.1.3)
 
 - **Критическое исправление шины** (`noah/hub.py`): добавлен недостающий
