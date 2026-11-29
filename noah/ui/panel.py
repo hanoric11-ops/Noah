@@ -2808,6 +2808,8 @@ class Panel(QMainWindow):
                  ("👁", "Зрение", self._toggle_vision),
                  ("🔒", "Блокировка", lambda: self.bus.send({"type": "quick.run", "name": "lock_screen"})),
                  ("🌙", "Сон", self._sleep_confirm),
+                 ("🌐", "Браузер", lambda: self.bus.send({"type": "quick.run", "name": "browser_status"})),
+                 ("🔄", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n_list_workflows"})),
                  ("▤", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(f"{icon}  {label}")
