@@ -37,6 +37,11 @@
 - [x] **Сверка защиты (пункт 6 капы, v0.34.3) — частично** 29.11.2026:
   токен remote → header; guard системных путей в files; ExecutionPolicy
   Bypass удалён; ya.ru → about:blank. Тесты 144/144.
+- [x] **compare_digest для токенов (пункт 6, v0.34.4)** 29.11.2026:
+  remote-сервер и шина — защита от timing-attack. Тесты 145/145.
+- [x] **Деперсонализация (пункт 7 капы, v0.34.5)** 29.11.2026:
+  user-facing «хозяин» → «пользователь»; runtime-следы исключены из git;
+  примеры/комментарии очищены. Тесты 145/145.
 
 - [ ] **Runtime-проверка на ПК**: compression/auto-continue/overflow, Blue TTS v3,
   voice commands, быстрые ответы, выбор аватару, single instance, бэкапы

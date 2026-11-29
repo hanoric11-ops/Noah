@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.34.4** |
+| Текущая версия | **v0.34.5** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -647,3 +647,12 @@ MIT-источники Lucide/Feather, style 2026) вместо эмодзи. В
 
 Сравнение токенов (remote-сервер + шина) через `hmac.compare_digest` —
 защита от timing-attack. Тесты 145/145.
+
+## 🧑‍💻 Деперсонализация → коммерческий продукт (29.11.2026, v0.34.5) — пункт 7
+
+- User-facing «хозяин» → «пользователь» (prompts/panel/README);
+- downloads.json/hwprobe.json (runtime-следы ПК) исключены из git;
+- примеры визитатора и комментарии с личными именами очищены;
+- config.json обобщён (без ключей, без user_name/user_city).
+
+Тесты: 145/145.
