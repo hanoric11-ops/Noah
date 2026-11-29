@@ -82,3 +82,4 @@ from noah.actions import reminders as _reminders  # noqa: E402,F401  (Фаза 2
 from noah.actions import vision as _vision  # noqa: E402,F401  (Фаза 4: зрение — «что на экране»)
 from noah.actions import clip as _clip  # noqa: E402,F401  (Фаза 4: память буфера обмена)
 from noah.actions import web as _web  # noqa: E402,F401  (Фаза 4.6: поиск в интернете)
+from noah.actions import code_review as _code_review  # noqa: E402,F401  (v0.32.0: гибридный анализ кода AST+VirusTotal)
