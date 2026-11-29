@@ -144,3 +144,27 @@ def test_lazy_requests_proxy_does_not_import_at_module_level():
         sys.modules.pop("requests", None)
         if saved is not None:
             sys.modules["requests"] = saved
+
+
+def test_ui_icons_svg_valid():
+    """v0.34.2 (пункт 5): все иконки UI — корректные SVG."""
+    import xml.etree.ElementTree as ET
+    from noah.ui.icons import svg, icon_names, has_icon
+    names = icon_names()
+    assert len(names) >= 35
+    for n in names:
+        ET.fromstring(svg(n))
+    # цвет через currentColor
+    assert "currentColor" in svg("brain")
+    assert has_icon("brain") and not has_icon("nonexistent-xyz")
+
+
+def test_panel_uses_svg_icons():
+    """v0.34.2: панель использует имена SVG-иконок (без эмодзи-иколок)."""
+    src = open("noah/ui/panel.py", encoding="utf-8").read()
+    assert "from noah.ui import icons as _icons" in src
+    assert "(12, \"brain\", \"Разум\")" in src
+    assert "_qicon(" in src
+    # эмодзи-иконки навигации удалены
+    for emoji in ("🗂", "📁", "⚡", "💬", "🧠", "🔔", "📷", "🌐"):
+        assert f'"{emoji}"' not in src.replace('"📄', '"'), f"осталось эмодзи-иконка {emoji}"

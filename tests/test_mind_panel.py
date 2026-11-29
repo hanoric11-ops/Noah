@@ -20,7 +20,7 @@ def test_panel_has_mind_page():
     assert "PAGE_LABELS" in text and '"Разум"' in text
     # страница в stack и навигация
     assert "self.stack.addWidget(self._mind_page())" in text
-    assert "(12, \"🧠\", \"Разум\")" in text
+    assert "(12, \"brain\", \"Разум\")" in text
 
 
 def test_panel_switch_page_mind():
