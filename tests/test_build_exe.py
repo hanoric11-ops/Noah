@@ -28,6 +28,10 @@ def test_build_script_structure():
     assert "build_manifest" in text  # runtime-манифест
     assert "PyInstaller" in text
     assert "--clean" in text
+    # v0.34.8: версионная метка + проверка целостности
+    assert "--version-file" in text
+    assert "целостность" in text
+    assert "ProductVersion" in text
     assert "--console" in text
 
 

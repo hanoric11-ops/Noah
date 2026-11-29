@@ -76,6 +76,22 @@ def build(console: bool = False) -> str:
         "--onefile", "--name", "Noah",
         "--noconfirm", "--clean",
     ]
+    # v0.34.8 (требование №13, финал): версионная метка в exe —
+    # VERSION-файл для PyInstaller, чтобы в свойствах exe была версия
+    # Ноя (и проверка целостности знала, какой релиз запущен).
+    ver_file = ROOT / "build" / "noah_version.txt"
+    try:
+        from noah import __version__ as _v
+        ver_file.parent.mkdir(parents=True, exist_ok=True)
+        ver_file.write_text(
+            "CompanyName: Noah Assistant\n"
+            "ProductName: Noah\n"
+            "FileVersion: " + _v + "\n"
+            "ProductVersion: " + _v + "\n",
+            encoding="utf-8")
+        cmd += ["--version-file", str(ver_file)]
+    except Exception as _exc:
+        pass
     if console:
         cmd.append("--console")
     for hidden in (
@@ -109,7 +125,24 @@ def build(console: bool = False) -> str:
         runtime_note = f"Манифест runtime не построен: {exc}"
 
     size_mb = exe.stat().st_size / (1024 * 1024) if exe.exists() else 0
+    # проверка целостности: exe существует, не пустой, читается
+    integrity = "✅"
+    if not exe.exists():
+        integrity = "❌ exe не создан"
+    elif size_mb < 1:
+        integrity = "❌ exe слишком мал (возможно, повреждён)"
+    try:
+        if exe.exists() and exe.stat().st_size > 0:
+            exe.read_bytes()[0:1]  # чтение — честная проверка
+    except OSError as _e:
+        integrity = f"❌ exe не читается: {_e}"
+    try:
+        from noah import __version__ as _v
+        version_note = f"Версия: v{_v}"
+    except Exception:
+        version_note = "Версия: не определена"
     return (f"Сборка готова: {exe} ({size_mb:.1f} МБ).\n"
+            f"{version_note} · целостность: {integrity}\n"
             f"{runtime_note}\n"
             f"Запуск: Noah.exe (или python run_noah.py в исходниках).")
 
