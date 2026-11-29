@@ -1825,6 +1825,8 @@ _KNOWN_TYPES = frozenset((
     "profile.switch", "profiles.edit", "profiles.delete",
     "quick.run", "files.open", "files.search", "files.smart_search",
     "files.rescan", "files.status", "clip.copied",
+    # v0.33.13: панель «Разум» (память/идеи/модули)
+    "mind.status", "mind.list", "mind.action",
 ))
 
 
@@ -2067,6 +2069,56 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     ClipStore(str(core._cliplog_path)).add(txt)
                 except Exception:
                     pass
+            return
+
+        # ---- v0.33.13: панель «Разум» — память/идеи/модули ----
+        if msg_type == "mind.status":
+            if core._mind is None:
+                bus.send({"type": "mind.status", "ok": False,
+                          "message": "Разум недоступен"})
+            else:
+                _r = core._mind.mind_action("status")
+                # явный флаг саморазвития — для переключателя на панели
+                try:
+                    _r["evolve"] = bool(core._mind.evolution.evolve_enabled())
+                except Exception:
+                    _r["evolve"] = False
+                bus.send({"type": "mind.status", "ok": True, "data": _r})
+            return
+        if msg_type == "mind.list":
+            kind = str(message.get("kind", "") or "").lower()
+            if core._mind is None:
+                bus.send({"type": "mind.list", "kind": kind, "ok": False,
+                          "items": [], "message": "Разум недоступен"})
+            else:
+                _r = core._mind.mind_action("status")
+                _items = []
+                if kind in ("notes", "memory"):
+                    _items = core._mind.knowledge.notes(limit=int(message.get("limit", 100)))
+                elif kind == "ideas":
+                    _items = core._mind.evolution.ideas(
+                        status=message.get("status"),
+                        limit=int(message.get("limit", 50)))
+                elif kind == "reflections":
+                    _items = core._mind.knowledge.reflections(
+                        limit=int(message.get("limit", 10)))
+                elif kind == "modules":
+                    _items = core._mind.modules.list_modules()
+                bus.send({"type": "mind.list", "kind": kind, "ok": True,
+                          "items": _items, "summary": _r})
+            return
+        if msg_type == "mind.action":
+            action = str(message.get("action", "") or "").lower()
+            if core._mind is None:
+                bus.send({"type": "mind.result", "action": action, "ok": False,
+                          "message": "Разум недоступен"})
+            else:
+                # передаём аргументы Разума (без action/type/origin/kind)
+                kw = {k: v for k, v in message.items()
+                      if k not in ("type", "origin", "action")}
+                _r = core._mind.mind_action(action, **kw)
+                bus.send({"type": "mind.result", "action": action,
+                          "ok": _r.get("status") == "ok", "result": _r})
             return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
