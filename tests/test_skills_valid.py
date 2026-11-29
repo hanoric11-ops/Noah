@@ -64,3 +64,16 @@ def test_skills_no_foreign_scripts():
             problems.append(f"{folder}: строка {text[:m.start()].count(chr(10))+1} "
                             f"— '{m.group()}'")
     assert not problems, "чужие алфавиты в навыках:\n" + "\n".join(problems)
+
+
+def test_skills_manifest_consistent():
+    """Требование №4 (финал): MANIFEST.md совпадает с реальным каталогом."""
+    import os
+    import re as _re
+    manifest = open(os.path.join(ROOT, "MANIFEST.md"), encoding="utf-8").read()
+    mnames = _re.findall(r"^- \*\*([a-z0-9\-]+)\*\*", manifest, _re.M)
+    actual = {d for d, _ in _skill_files()}
+    assert set(mnames) == actual, (
+        f"MANIFEST не совпадает: нет {sorted(actual - set(mnames))[:5]}, "
+        f"лишние {sorted(set(mnames) - actual)[:5]}")
+    assert len(mnames) >= 165
