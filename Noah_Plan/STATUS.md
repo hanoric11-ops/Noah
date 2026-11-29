@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.21** |
+| Текущая версия | **v0.33.22** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -455,6 +455,18 @@
   в config.json; `studio_status` показывает ComfyUI + MoneyPrinterTurbo.
 
 **Тесты:** 117/117 (+3 теста студии).
+
+## 🧠 Граф знаний в Разум (29.11.2026, v0.33.22)
+
+Развитие блока «Живой ИИ»: граф знаний.
+
+- **`noah/mind/memory.py`**: таблицы `graph_nodes`/`graph_edges`;
+  `graph_add_node`, `graph_link`, `graph_node` (с выходными и входными
+  связями), `graph_stats`.
+- **`noah/mind/__init__.py`**: действия `graph_link`, `graph_query`,
+  `graph_stats` через `mind.*`.
+
+**Тесты:** 119/119 (+2 теста протокола Разума).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 

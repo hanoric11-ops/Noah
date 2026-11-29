@@ -176,6 +176,10 @@
       в историю студии (`kind=фильм`); `studio.moneyprinter_url`
       в config.json; `studio_status` показывает ComfyUI + MoneyPrinterTurbo.
       Тесты 117/117. **Требование №1 — закрыто полностью.**
+- [x] **Граф знаний в Разум** (v0.33.22): таблицы `graph_nodes`/
+      `graph_edges` в `KnowledgeStore`; `graph_add_node`, `graph_link`,
+      `graph_node`, `graph_stats`; действия `graph_link`/`graph_query`/
+      `graph_stats` через протокол `mind.*`. Тесты 119/119.
 - [x] **Генератор приложений** (требование №2, v0.33.6): генерация
       full-stack из описания локально (`noah/actions/appgen.py`):
       `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,

@@ -138,6 +138,52 @@ def test_mind_action_evolve_toggle(tmp_path):
     assert bus.sent[-1]["result"]["evolve"] is False
 
 
+def test_mind_graph_link_and_query(tmp_path):
+    """Граф знаний: связь создаётся, сущность находит свои связи."""
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_link",
+                          "src": "Ноя", "dst": "Компьютер", "relation": "управляет",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is True and m["result"]["status"] == "ok"
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_query",
+                          "name": "Ноя", "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is True and m["result"]["status"] == "ok"
+    node = m["result"]["node"]
+    assert node["name"] == "Ноя"
+    assert any(l["to"] == "Компьютер" and l["relation"] == "управляет"
+               for l in node["links"])
+    # обратная связь
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_query",
+                          "name": "Компьютер", "origin": "panel"})
+    node = bus.sent[-1]["result"]["node"]
+    assert any(l["from"] == "Ноя" for l in node["inbound"])
+
+
+def test_mind_graph_stats_and_empty(tmp_path):
+    mind = _make_mind(tmp_path)
+    core = _FakeCore(mind)
+    bus = _FakeBus()
+    # пустой граф
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_stats",
+                          "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is True and m["result"]["nodes"] == 0 and m["result"]["edges"] == 0
+    # неизвестная сущность — не_найден (ядро ставит ok=False)
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_query",
+                          "name": "Неизвестное", "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is False and m["result"]["status"] == "not_found"
+    # связь с пустым именем — игнор (ok=False)
+    _call_bus(core, bus, {"type": "mind.action", "action": "graph_link",
+                          "src": "", "dst": "Компьютер", "origin": "panel"})
+    m = bus.sent[-1]
+    assert m["ok"] is False and m["result"]["status"] == "ignored"
+
+
 def test_mind_protocol_without_mind(tmp_path):
     core = _FakeCore(None)
     bus = _FakeBus()
