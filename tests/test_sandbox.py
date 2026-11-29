@@ -88,6 +88,36 @@ def test_sandbox_run_missing_command(tmp_path):
     assert "не найдена" in out
 
 
+def test_sandbox_files_actions(tmp_path, monkeypatch):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("sandbox_files", {"action": "list"})
+    assert "файлов в клетке пока нет" in out
+    # запись
+    out = execute("sandbox_files", {"action": "write", "filename": "test.txt",
+                                    "content": "привет пескочинке"})
+    assert "записан" in out
+    out = execute("sandbox_files", {"action": "list"})
+    assert "test.txt" in out
+    # недопустимое имя (path traversal)
+    out = execute("sandbox_files", {"action": "write", "filename": "../evil.txt",
+                                    "content": "x"})
+    assert "недопустимо" in out
+    # очистка
+    out = execute("sandbox_files", {"action": "clean"})
+    assert "очищено" in out
+    out = execute("sandbox_files", {"action": "list"})
+    assert "файлов в клетке пока нет" in out
+
+
+def test_sandbox_files_risk_levels():
+    from noah.actions import REGISTRY
+    act = REGISTRY["sandbox_files"]
+    assert act.risk_for({"action": "list"}) == "safe"
+    assert act.risk_for({"action": "write"}) == "confirm"
+    assert act.risk_for({"action": "clean"}) == "confirm"
+
+
 def test_sandbox_journal(tmp_path):
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))

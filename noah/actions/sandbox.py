@@ -9,14 +9,16 @@
 Действия:
   sandbox_status — safe   : доступность песочницы.
   sandbox_run   — confirm: выполнить команду в песочнице (тайм-аут, захват
-                  вывода, изолированный рабочий каталог).
+                  вывода, изолированный рабочий каталог, лимит памяти).
   sandbox_python — confirm: запустить Python-код в песочнице (отработка/
                   тестирование ИИ-вывода до применения на ПК).
+  sandbox_files — safe   : файлы в песочнице (запись/просмотр/очистка).
   sandbox_list  — safe   : список последних запусков песочницы.
 
 Запуск: команда как список аргументов (без shell) — безопаснее, чем
-синтаксис командной строки. Тайм-аут по умолчанию 20 с. Вывод (stdout/stderr)
-обрезается до LIMIT_CHARS.
+синтаксис командной строки. Тайм-аут по умолчанию 20 с. Вывод
+(stdout/stderr) обрезается до LIMIT_CHARS. На POSIX применяется
+лимит памяти (MEM_LIMIT_MB) — песочница не может потреблять все ресурсы.
 """
 import json
 import os
@@ -29,6 +31,7 @@ from noah.paths import app_data_dir
 
 TIMEOUT_S = 20
 LIMIT_CHARS = 4000
+MEM_LIMIT_MB = 512
 RUNS_FILE = "runs.jsonl"
 
 
@@ -51,6 +54,28 @@ def _record(entry: dict) -> None:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
+
+
+def _mem_limit():
+    """Pre-exec: лимит памяти для процесса песочницы (POSIX)."""
+    import resource
+
+    def _limit():
+        try:
+            limit = MEM_LIMIT_MB * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        except Exception:
+            pass
+    return _limit
+
+
+def _new_workdir() -> str:
+    tmp = os.path.join(_sandbox_dir(), f"run_{int(time.time() * 1000)}")
+    try:
+        os.makedirs(tmp, exist_ok=True)
+    except Exception as exc:
+        raise RuntimeError(f"не удалось создать каталог — {exc}")
+    return tmp
 
 
 def sandbox_status() -> str:
@@ -81,16 +106,16 @@ def sandbox_run(command, timeout: int = 0) -> str:
     if not argv:
         return "Песочница: пустая команда — ничего не выполнено."
     to = max(1, min(int(timeout or TIMEOUT_S), 300))
-    tmp = os.path.join(_sandbox_dir(), f"run_{int(time.time() * 1000)}")
     try:
-        os.makedirs(tmp, exist_ok=True)
+        tmp = _new_workdir()
     except Exception as exc:
-        return f"Песочница: не удалось создать каталог — {exc}"
+        return f"Песочница: {exc}"
     started = time.time()
     try:
         proc = subprocess.run(
             argv, cwd=tmp, capture_output=True, text=True,
             timeout=to, shell=False,
+            preexec_fn=_mem_limit() if os.name == "posix" else None,
         )
         elapsed = round(time.time() - started, 2)
         out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
@@ -126,11 +151,10 @@ def sandbox_python(code: str, timeout: int = 0) -> str:
     if not src:
         return "Песочница: пустой код — ничего не выполнено."
     to = max(1, min(int(timeout or TIMEOUT_S), 300))
-    tmp = os.path.join(_sandbox_dir(), f"code_{int(time.time() * 1000)}")
     try:
-        os.makedirs(tmp, exist_ok=True)
+        tmp = _new_workdir()
     except Exception as exc:
-        return f"Песочница: не удалось создать каталог — {exc}"
+        return f"Песочница: {exc}"
     py_file = os.path.join(tmp, "run.py")
     try:
         with open(py_file, "w", encoding="utf-8") as f:
@@ -143,6 +167,7 @@ def sandbox_python(code: str, timeout: int = 0) -> str:
         proc = subprocess.run(
             argv, cwd=tmp, capture_output=True, text=True,
             timeout=to, shell=False,
+            preexec_fn=_mem_limit() if os.name == "posix" else None,
         )
         elapsed = round(time.time() - started, 2)
         out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
@@ -186,6 +211,68 @@ def sandbox_list(limit: int = 10) -> str:
     return f"Песочница: {len(rows)} последних запусков:\n" + "\n".join(rows)
 
 
+def _sandbox_workdir() -> str:
+    """Постоянный каталог файлов песочницы (отделен от запусков)."""
+    d = os.path.join(_sandbox_dir(), "files")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def sandbox_files(action: str = "list", filename: str = "",
+                  content: str = "") -> str:
+    """Файлы песочницы (запись/просмотр/очистка).
+
+    - list   — safe: файлы в каталоге песочницы;
+    - write  — запись файла в песочницу (проверяется перед применением
+      на ПК: содержимое stays в «клетке»);
+    - clean  — удаление файлов песочницы.
+    """
+    a = str(action or "list").strip().lower()
+    workdir = _sandbox_workdir()
+    if a == "write":
+        name = str(filename or "").strip()
+        # имя файла: только простое имя, без пути
+        name = os.path.basename(name)
+        if not name or not content:
+            return "Песочница: нужны filename и content для записи."
+        if os.path.isabs(str(filename or "")) or ".." in str(filename or ""):
+            return "Песочница: недопустимое имя файла."
+        path = os.path.join(workdir, name)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(str(content)[:100000])
+        except Exception as exc:
+            return f"Песочница: не удалось записать файл — {exc}"
+        return f"Песочница: файл «{name}» записан в клетку ({len(str(content))} симв.)."
+    if a == "clean":
+        removed = 0
+        try:
+            for name in os.listdir(workdir):
+                p = os.path.join(workdir, name)
+                if os.path.isfile(p):
+                    os.remove(p)
+                    removed += 1
+        except Exception as exc:
+            return f"Песочница: ошибка очистки — {exc}"
+        return f"Песочница: очищено файлов: {removed}."
+    # list
+    try:
+        names = sorted(os.listdir(workdir))
+    except Exception as exc:
+        return f"Песочница: ошибка чтения каталога — {exc}"
+    files = [n for n in names if os.path.isfile(os.path.join(workdir, n))]
+    if not files:
+        return "Песочница: файлов в клетке пока нет."
+    rows = []
+    for n in files:
+        size = os.path.getsize(os.path.join(workdir, n))
+        rows.append(f"• {n} ({size} байт)")
+    return f"Песочница: файлов в клетке: {len(files)}:\n" + "\n".join(rows)
+
+
 register(Action(
     name="sandbox_status",
     description="Проверить доступность песочницы (клетки) Ноя.",
@@ -224,6 +311,24 @@ register(Action(
     risk="confirm",
     func=sandbox_python,
     details_fn=lambda a: [f"Код: {str(a.get('code', ''))[:200]}"],
+))
+
+register(Action(
+    name="sandbox_files",
+    description="Файлы песочницы: просмотр, запись в «клетку», очистка.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "list/write/clean.", "default": "list"},
+            "filename": {"type": "string", "description": "Имя файла (без пути).", "default": ""},
+            "content": {"type": "string", "description": "Содержимое для записи.", "default": ""},
+        },
+        "required": [],
+    },
+    risk=lambda a: "confirm" if str(a.get("action", "list")).lower() in ("write", "clean") else "safe",
+    func=sandbox_files,
+    details_fn=lambda a: [f"Действие: {a.get('action', 'list')}",
+                          f"Файл: {a.get('filename', '')}"],
 ))
 
 register(Action(
