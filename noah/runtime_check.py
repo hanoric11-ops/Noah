@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 # Ключевые runtime-файлы для проверки (бинарные + основные).
@@ -38,6 +39,11 @@ def _sha256(path: Path) -> str:
 def runtime_dir() -> Path:
     from noah import BASE_DIR
     return BASE_DIR / "runtime"
+
+
+def is_frozen() -> bool:
+    """Запущена ли программа собранным exe (PyInstaller)."""
+    return bool(getattr(sys, "frozen", False))
 
 
 def _manifest_path() -> Path:
