@@ -26,11 +26,43 @@ from noah.actions import execute  # noqa: E402
 
 
 def test_sandbox_actions_registered():
-    for n in ("sandbox_status", "sandbox_run", "sandbox_list"):
+    for n in ("sandbox_status", "sandbox_run", "sandbox_python", "sandbox_list"):
         assert n in A.REGISTRY, f"не зарегистрировано {n}"
     assert A.REGISTRY["sandbox_status"].risk_for({}) == "safe"
     assert A.REGISTRY["sandbox_run"].risk_for({}) == "confirm"
+    assert A.REGISTRY["sandbox_python"].risk_for({}) == "confirm"
     assert A.REGISTRY["sandbox_list"].risk_for({}) == "safe"
+
+
+def test_sandbox_python_runs_code(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("sandbox_python", {"code": "print(2+2)", "timeout": 10})
+    assert "OK" in out
+    assert "4" in out
+
+
+def test_sandbox_python_captures_error(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("sandbox_python", {"code": "raise ValueError('бычок')"})
+    assert "код 1" in out
+    assert "бычок" in out
+
+
+def test_sandbox_python_empty_code(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("sandbox_python", {"code": "  "})
+    assert "пустой код" in out
+
+
+def test_sandbox_python_timeout(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("sandbox_python", {"code": "import time; time.sleep(30)",
+                                     "timeout": 1})
+    assert "прервано" in out
 
 
 def test_sandbox_run_captures_output(tmp_path):

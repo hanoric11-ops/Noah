@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.13** |
+| Текущая версия | **v0.33.14** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -39,7 +39,7 @@
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
 | 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото+видео LTX) | `noah/actions/studio.py` (v0.33.5/0.33.12) |
-| 2 | Генератор приложений | 🔶 Частично (прототипы web/python) | `noah/actions/appgen.py` (v0.33.6) |
+| 2 | Генератор приложений | 🔶 Частично (web/fullstack/python) | `noah/actions/appgen.py` (v0.33.6/0.33.14) |
 | 3 | Карта архитектуры | ✅ (SVG-карта) | `noah/actions/archmap.py` (v0.33.7) |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
 | 5 | Максимальная приватность | ✅ | supervisor.py (IP-whitelist, DLP) |
@@ -347,6 +347,20 @@
 раньше (голос, фразы в чате), панель — визуально.
 
 **Тесты:** 73/73 (`test_mind_protocol` 7, `test_mind_panel` 5).
+
+## 📦 Full-stack-генератор и код в песочнице (29.11.2026, v0.33.14)
+
+Доработка требований **№2** и **№6**.
+
+- **Генератор приложений** (`noah/actions/appgen.py`): новый тип
+  **`fullstack`** — веб-приложение (form + table, HTML/CSS/JS) +
+  Python-сервер (`server.py`, без зависимостей): JSON-API
+  `/api/items` (GET/POST/DELETE), хранение в data.json.
+- **Песочница** (`noah/actions/sandbox.py`): действие **`sandbox_python`**
+  (confirm) — запуск Python-кода в клетке (временная директория,
+  тайм-аут, захват вывода, журнал).
+
+**Тесты:** 80/80 (fullstack-генерация + живой сервер, песочница-python).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
