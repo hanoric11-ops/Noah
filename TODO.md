@@ -193,6 +193,9 @@
       модели по задаче (code→llama3, complex→qwen, simple→glm) через
       `brains.routes`; действия `brain_route`/`brain_info`. Тесты
       127/127. **Блок §6 — закрыт.**
+- [x] **Адаптивный мозг в чате** (v0.33.26): `_do_chat` вызывает
+      `route_task(last_user)` перед каждым ответом мозга (routes
+      задан) — модель переключается под задачу. Тесты 129/129.
 - [x] **Генератор приложений** (требование №2, v0.33.6): генерация
       full-stack из описания локально (`noah/actions/appgen.py`):
       `appgen_status`, `appgen_generate` (web/python, confirm), `appgen_list`,

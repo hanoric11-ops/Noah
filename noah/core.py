@@ -578,6 +578,14 @@ class NoahCore:
 
         try:
             tools = self._tools_schema or None
+            # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
+            # routes, переключаем модель под задачу (код→llama3,
+            # сложное→qwen, простое→glm). Без routes — без изменений.
+            if getattr(self._router, "routes", None):
+                try:
+                    self._router.route_task(last_user)
+                except Exception:
+                    pass
             response = self._router.chat(
                 messages=messages,
                 tools=tools,
