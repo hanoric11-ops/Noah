@@ -92,3 +92,4 @@ from noah.actions import gmail as _gmail  # noqa: E402,F401  (v0.33.3: фаза 
 from noah.actions import studio as _studio  # noqa: E402,F401  (v0.33.4: требование №1 — внутренняя студия)
 from noah.actions import appgen as _appgen  # noqa: E402,F401  (v0.33.5: требование №2 — генератор приложений)
 from noah.actions import archmap as _archmap  # noqa: E402,F401  (v0.33.6: требование №3 — карта архитектуры)
+from noah.actions import sandbox as _sandbox  # noqa: E402,F401  (v0.33.7: требование №6 — песочница)
