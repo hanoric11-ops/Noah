@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.11** |
+| Текущая версия | **v0.33.12** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -38,7 +38,7 @@
 
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
-| 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото) | `noah/actions/studio.py` (v0.33.5) |
+| 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото+видео LTX) | `noah/actions/studio.py` (v0.33.5/0.33.12) |
 | 2 | Генератор приложений | 🔶 Частично (прототипы web/python) | `noah/actions/appgen.py` (v0.33.6) |
 | 3 | Карта архитектуры | ✅ (SVG-карта) | `noah/actions/archmap.py` (v0.33.7) |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
@@ -318,6 +318,18 @@
   скан на чужие алфавиты. 210 навыков — 0 проблем.
 
 **Тесты:** 59/59 (2 теста навыков).
+
+## 🎬 Видео-ветка студии (29.11.2026, v0.33.12)
+
+Завершение **требования №1**: видео-генерация через ComfyUI (LTX-Video).
+
+- **`noah/actions/studio.py`**: общая логика `_run_workflow`
+  (POST /prompt → polling /history → файл) для фото и видео.
+- `studio_video` (confirm) — LTX-Video workflow (`EmptyLTXVLatentVideo` +
+  KSampler + `SaveAnimatedWEBP`), параметры frames/width/height; честный
+  пропуск без ComfyUI+LTX. MoneyPrinterTurbo — отдельный путь (планируется).
+
+**Тесты:** 61/61.
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 

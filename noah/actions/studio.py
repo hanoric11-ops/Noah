@@ -118,12 +118,74 @@ def _build_workflow(prompt: str, model: str, steps: int, width: int, height: int
     }
 
 
+def _build_video_workflow(prompt: str, model: str, frames: int,
+                          width: int, height: int) -> dict:
+    """Построить ComfyUI-workflow для видео (LTX-Video).
+
+    Базовый граф: checkpoint → LTX зум/текст → KSampler → VAE Decode →
+    SaveAnimatedWEBP/PNG (по帧). Модель и узлы LTX зависят от installed
+     custom-nodes; если нода не найдена, ComfyUI честно отклонит workflow.
+    """
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple",
+              "inputs": {"ckpt_name": model or "ltx-video-2b-v0.9.safetensors"}},
+        "2": {"class_type": "CLIPTextEncode",
+              "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode",
+              "inputs": {"text": ", cinematic, smooth motion", "clip": ["1", 1]}},
+        "4": {"class_type": "LTXVConditioning",
+              "inputs": {"positive_prompt": ["2", 0], "negative_prompt": ["3", 0]}},
+        "5": {"class_type": "EmptyLTXVLatentVideo",
+              "inputs": {"width": width, "height": height, "length": frames}},
+        "6": {"class_type": "KSampler",
+              "inputs": {"model": ["1", 0], "positive": ["4", 0],
+                         "negative": ["4", 1], "latent_image": ["5", 0],
+                         "seed": 0, "steps": 20, "cfg": 7.0,
+                         "sampler_name": "euler", "scheduler": "normal"}},
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+        "8": {"class_type": "SaveAnimatedWEBP",
+              "inputs": {"images": ["7", 0], "filename_prefix": "noah_video",
+                         "fps": 16}},
+    }
+
+
+def _run_workflow(cfg: dict, workflow: dict, label: str,
+                  wait_rounds: int = 30, wait_sec: int = 3) -> str:
+    """Запустить workflow в ComfyUI и дождаться результата (общая логика).
+
+    POST /prompt → polling /history/{prompt_id}. Возвращает человекочитаемый
+    отчёт. `label` — что генерируется (для отчёта).
+    """
+    import time as _time
+    ok, data = _api(cfg, "POST", "/prompt", json={"prompt": workflow})
+    if not ok:
+        return f"Студия: ComfyUI отклонил workflow — {data.get('error') or data}."
+    prompt_id = data.get("prompt_id") or "?"
+    for _ in range(wait_rounds):
+        _time.sleep(wait_sec)
+        ok2, hist = _api(cfg, "GET", f"/history/{prompt_id}")
+        if ok2 and hist.get(prompt_id):
+            outputs = (hist[prompt_id].get("outputs") or {})
+            files = []
+            for node, o in outputs.items():
+                for img in (o.get("images") or []):
+                    files.append((img.get("filename"), img.get("subfolder", "")))
+            if files:
+                fn, sub = files[0]
+                return (f"Студия: {label} готово (prompt_id={prompt_id}). "
+                        f"Файл: {fn} (подпапка {sub or 'root'}). "
+                        f"Загрузите через /view?filename=...")
+            return f"Студия: выполнение {prompt_id} завершено, но файл не найден."
+    return (f"Студия: генерация {prompt_id} не завершилась за "
+            f"{wait_rounds * wait_sec} с — проверьте /queue в ComfyUI.")
+
+
 def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
                           height: int = 1024) -> str:
     """Запустить генерацию фото через ComfyUI (confirm).
 
-    Отправляет workflow /prompt, ожидает выполнения (пока есть /queue),
-    затем по history получает результат. Требует подтверждения.
+    Отправляет workflow /prompt, ожидает выполнения, затем по history
+    получает результат. Требует подтверждения.
     """
     cfg = _cfg()
     if not _is_up(cfg):
@@ -136,26 +198,7 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     width = max(64, min(int(width or 1024), 4096))
     height = max(64, min(int(height or 1024), 4096))
     workflow = _build_workflow(prompt, cfg["model"], steps, width, height)
-    ok, data = _api(cfg, "POST", "/prompt", json={"prompt": workflow})
-    if not ok:
-        return f"Студия: ComfyUI отклонил workflow — {data.get('error') or data}."
-    prompt_id = data.get("prompt_id") or "?"
-    # Ждём completion: опрашиваем /history/{id}, пока не появится результат.
-    import time as _time
-    for _ in range(30):
-        _time.sleep(2)
-        ok2, hist = _api(cfg, "GET", f"/history/{prompt_id}")
-        if ok2 and hist.get(prompt_id):
-            outputs = (hist[prompt_id].get("outputs") or {})
-            for node, o in outputs.items():
-                for img in (o.get("images") or []):
-                    fn = img.get("filename")
-                    sub = img.get("subfolder", "")
-                    return (f"Студия: фото готово (prompt_id={prompt_id}, "
-                            f"промпт: «{prompt[:60]}»). Файл: {fn} "
-                            f"(подпапка {sub or 'root'}). Загрузите через /view.")
-            return f"Студия: выполнение {prompt_id} завершено, но изображение не найдено."
-    return f"Студия: генерация {prompt_id} не завершилась за 60 с — проверьте /queue в ComfyUI."
+    return _run_workflow(cfg, workflow, "фото")
 
 
 def studio_text(prompt: str, max_words: int = 500) -> str:
@@ -196,20 +239,26 @@ def studio_text(prompt: str, max_words: int = 500) -> str:
         return f"Студия-текст: мозг недоступен — {type(exc).__name__}: {exc}"
 
 
-def studio_video(prompt: str, script: str = "") -> str:
-    """Видео-генерация (MoneyPrinterTurbo/LTX-Video) — планируется (confirm).
+def studio_video(prompt: str, script: str = "", frames: int = 16,
+                 width: int = 768, height: int = 512) -> str:
+    """Видео-генерация через ComfyUI (LTX-Video) (confirm).
 
-    Пока честный пропуск: нужен установленный и запущенный сервис.
+    Построение LTX-Video workflow → POST /prompt → polling → файл.
+    Нужен ComfyUI с LTX-Video (custom nodes). Если ComfyUI не запущен —
+    честный пропуск. MoneyPrinterTurbo — отдельный путь (планируется).
     """
     cfg = _cfg()
-    # MoneyPrinterTurbo обычно слушает локально; проверим ComfyUI-видео
-    # (LTX-Video) — если ComfyUI жив, это возможно.
-    if _is_up(cfg):
-        return (f"Студия-видео: ComfyUI доступен ({cfg['comfy']}). Video-ветка "
-                "(LTX-Video) пока в разработке — используйте studio_generate_image "
-                "для кадров, видео — по нажатию хозяина после доработки.")
-    return ("Студия-видео: сервис генерации видео (MoneyPrinterTurbo/LTX) "
-            "не запущен. Запустите MoneyPrinterTurbo для генерации видео.")
+    if not _is_up(cfg):
+        return ("Студия-видео: ComfyUI не доступен на "
+                f"{cfg['comfy']}. Запустите ComfyUI с LTX-Video для генерации видео.")
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Студия-видео: пустой промпт — ничего не сгенерировано."
+    frames = max(2, min(int(frames or 16), 64))
+    width = max(64, min(int(width or 768), 1920))
+    height = max(64, min(int(height or 512), 1080))
+    workflow = _build_video_workflow(prompt, cfg["model"], frames, width, height)
+    return _run_workflow(cfg, workflow, "видео", wait_rounds=60, wait_sec=5)
 
 
 register(Action(
@@ -258,15 +307,22 @@ register(Action(
 
 register(Action(
     name="studio_video",
-    description="Запустить генерацию видео в студии (требует подтверждения).",
+    description="Запустить генерацию видео в студии через ComfyUI (LTX-Video, требует подтверждения).",
     parameters={
         "type": "object",
         "properties": {
             "prompt": {"type": "string", "description": "Описание видео."},
             "script": {"type": "string", "description": "Текст/сценарий (опционально)."},
+            "frames": {"type": "integer", "description": "Количество кадров (2-64).", "default": 16},
+            "width": {"type": "integer", "description": "Ширина.", "default": 768},
+            "height": {"type": "integer", "description": "Высота.", "default": 512},
         },
         "required": ["prompt"],
     },
     risk="confirm",
     func=studio_video,
+    details_fn=lambda a: [
+        f"Промпт: {str(a.get('prompt', ''))[:200]}",
+        f"Размер: {a.get('width', 768)}x{a.get('height', 512)}, кадров: {a.get('frames', 16)}",
+    ],
 ))

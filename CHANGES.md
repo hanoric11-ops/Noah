@@ -1,5 +1,21 @@
 # Исправления в проекте Noah
 
+## 29 ноября 2026 — v0.33.12: видео-ветка студии (LTX-Video)
+
+Завершение **требования №1** (внутренняя студия): реализована видео-ветка
+через ComfyUI (LTX-Video).
+
+- **`noah/actions/studio.py`**:
+  - вынесена общая логика `_run_workflow` (POST /prompt → polling /history →
+    файл) — используется и для фото, и для видео;
+  - `studio_video` (confirm) теперь строит LTX-Video workflow
+    (`EmptyLTXVLatentVideo` + KSampler + `SaveAnimatedWEBP`) и запускает его
+    в ComfyUI; параметры frames/width/height; честный пропуск если ComfyUI
+    без LTX-Video не запущен;
+  - `studio_generate_image` переведён на `_run_workflow` (без потери поведения).
+- MoneyPrinterTurbo — отдельный путь (планируется по запросу хозяина).
+- Тесты 61/61 (добавлены тесты видео-workflow и пропуска видео).
+
 ## 29 ноября 2026 — v0.33.11: чистка и валидация навыков SKILL.md
 
 Требование №4 (165+ навыков). Фикс опечаток и регрессионная валидация
