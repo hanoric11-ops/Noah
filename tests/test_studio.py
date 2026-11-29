@@ -82,3 +82,34 @@ def test_video_workflow_builder():
 def test_studio_video_skip_when_comfy_down():
     out = execute("studio_video", {"prompt": "ролик"})
     assert "не доступен" in out or "ComfyUI" in out
+
+
+def test_studio_history_registered_safe():
+    import noah.actions as A
+    assert "studio_history" in A.REGISTRY
+    assert A.REGISTRY["studio_history"].risk_for({}) == "safe"
+
+
+def test_studio_history_empty(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("studio_history", {})
+    assert "генераций пока нет" in out
+
+
+def test_studio_history_records_and_lists(tmp_path, monkeypatch):
+    """Успешная генерация → попадает в историю; studio_history показывает."""
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    from noah.actions import studio as studio_mod
+    from noah.actions.studio import _record_gen, _history_path
+
+    _record_gen("фото", "кот на диване", "pid-1", "cat.png", "out")
+    _record_gen("видео", "ролик", "pid-2", "clip.webp", "")
+    out = execute("studio_history", {})
+    assert "2 генерации" in out
+    assert "кот на диване" in out and "cat.png" in out
+    assert "ролик" in out and "clip.webp" in out
+    # файл истории есть
+    import os
+    assert os.path.isfile(_history_path())
