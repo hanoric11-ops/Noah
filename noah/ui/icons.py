@@ -119,47 +119,67 @@ def has_icon(name: str) -> bool:
 
 
 # ---------------------------------------------- рендер в Qt (PySide6)
-def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
-    """Сконструировать QIcon из встроенной SVG.
+# v0.36.1 «Панель снова открывается»: раньше пустой холст под иконку
+# заливался четырьмя нулевыми байтами через QByteArray. Свежий PySide6
+# (Qt 6.7+) убрал у QPixmap.fill перегрузку с QByteArray — остались только
+# QColor/QRgba64/Qt.GlobalColor/int/str. Вызов падал ValueError прямо в
+# _build_sidebar, и панель умирала на старте («ФАТАЛЬНО: запуск Ной.exe —
+# ValueError: 'PySide6.QtGui.QPixmap.fill' called with wrong argument
+# values»). Qt.transparent понимают и старый, и новый PySide6: это цвет с
+# alpha = 0, то есть тот же прозрачный холст.
+def _blank_pixmap(size: int):
+    """Прозрачный QPixmap size×size — совместимо со всеми PySide6 6.x."""
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtGui import QColor as _QColor, QPixmap as _QPixmap
 
-    Возвращает None, если PySide6/QtSvg недоступны (тест-окружение).
-    """
+    pixmap = _QPixmap(size, size)
+    try:
+        pixmap.fill(_Qt.transparent)
+    except Exception:                     # экзотические сборки Qt
+        pixmap.fill(_QColor(0, 0, 0, 0))
+    return pixmap
+
+
+def _render(name: str, size: int, color: str):
+    """Общая часть qicon/qpixmap: SVG → QPixmap. None без Qt/QtSvg."""
     try:
         from PySide6.QtCore import QByteArray
-        from PySide6.QtGui import QIcon, QPixmap
+        from PySide6.QtGui import QPainter
         from PySide6.QtSvg import QSvgRenderer
     except Exception:
         return None
-    renderer = QSvgRenderer(QByteArray(svg(name, size, color).encode("utf-8")))
-    if not renderer.isValid():
-        return None
-    pixmap = QPixmap(size, size)
-    pixmap.fill(QByteArray(b"\x00\x00\x00\x00"))
-    from PySide6.QtGui import QPainter
-    painter = QPainter(pixmap)
     try:
-        renderer.render(painter)
-    finally:
-        painter.end()
-    return QIcon(pixmap)
+        renderer = QSvgRenderer(QByteArray(svg(name, size, color).encode("utf-8")))
+        if not renderer.isValid():
+            return None
+        pixmap = _blank_pixmap(size)
+        painter = QPainter(pixmap)
+        try:
+            renderer.render(painter)
+        finally:
+            painter.end()
+        return pixmap
+    except Exception:
+        # иконка — украшение: она НЕ имеет права валить запуск панели
+        return None
+
+
+def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
+    """Сконструировать QIcon из встроенной SVG.
+
+    Возвращает None, если PySide6/QtSvg недоступны (тест-окружение) или
+    рендер иконки не удался: панель тогда просто живёт без картинки.
+    """
+    pixmap = _render(name, size, color)
+    if pixmap is None:
+        return None
+    try:
+        from PySide6.QtGui import QIcon
+        return QIcon(pixmap)
+    except Exception:
+        return None
 
 
 def qpixmap(name: str, size: int = 22, color: str = "#cfd2ff"):
     """QPixmap из встроенной SVG (None без PySide6)."""
-    try:
-        from PySide6.QtCore import QByteArray
-        from PySide6.QtGui import QPixmap, QPainter
-        from PySide6.QtSvg import QSvgRenderer
-    except Exception:
-        return None
-    renderer = QSvgRenderer(QByteArray(svg(name, size, color).encode("utf-8")))
-    if not renderer.isValid():
-        return None
-    pixmap = QPixmap(size, size)
-    pixmap.fill(QByteArray(b"\x00\x00\x00\x00"))
-    painter = QPainter(pixmap)
-    try:
-        renderer.render(painter)
-    finally:
-        painter.end()
-    return pixmap
+    return _render(name, size, color)

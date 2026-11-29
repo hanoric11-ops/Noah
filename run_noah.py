@@ -198,13 +198,11 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     except Exception:
         tail = ""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    boot_log_txt = BASE_DIR / "data" / "boot_log.txt"
     report_path = None
     try:
         d = BASE_DIR / "data" / "crash"
         d.mkdir(parents=True, exist_ok=True)
         report_path = d / f"crash_{stamp}.log"
-        crash_dir = str("data/crash/")
         blocks = [
             "ОТЧЁТ: ЧАСТЬ НОЙ НЕ СМОГЛА ЗАПУСТИТЬСЯ",
             "=" * 62,
@@ -413,7 +411,7 @@ def _acquire_single_instance() -> "_Path | None":
                       "или закройте панель.")
         if sys.platform == "win32":
             try:
-                _show_popup("Ной уже запущен", "Уже работает другой экземпляр Ноя.\n\n"
+                journal._popup("Ной уже запущен", "Уже работает другой экземпляр Ноя.\n\n"
                             f"PID: {owner_pid or '?'}\nЗакройте первый, чтобы запустить новый.")
             except Exception:
                 pass

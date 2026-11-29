@@ -34,6 +34,57 @@ _WS_HINT = ("Библиотека websockets недоступна — шина �
             "пакетов (pip install -r requirements.txt) или запустите "
             "Noah_FixPython.bat.")
 
+# v0.36.1 «Тишина в консоли»: лаунчер и служба ядра проверяют «шина уже
+# слушает?» обычным TCP-коннектом, без HTTP-запроса. Для websockets это
+# оборванное рукопожатие, и он печатал в консоль простыню
+#     opening handshake failed ...
+#     EOFError: connection closed while reading HTTP request line
+#     websockets.exceptions.InvalidMessage: did not receive a valid HTTP request
+# Хозяин видел эти трейсбеки при КАЖДОМ запуске (ещё до строки «шина
+# запущена») и думал, что шина сломалась. На самом деле это была лишь
+# успешная проверка порта. Теперь у шины свой журнал, где всё, что
+# websockets пишет о внутренностях соединений (в т.ч. неудачные
+# рукопожатия), уходит в DEBUG: без отладки — тишина, с отладкой —
+# подробности. Настоящие проблемы (нет библиотеки, порт занят) модуль
+# пишет сам через noah.journal и обычный logging с уровнем ERROR.
+class _QuietLibraryLogger(logging.Logger):
+    """Журнал для websockets: любые его сообщения — только в DEBUG."""
+
+    def _log(self, level, msg, args, exc_info=None, extra=None, **kw):  # noqa: D102
+        return super()._log(logging.DEBUG, msg, args, exc_info, extra, **kw)
+
+
+class _NullHandler(logging.Handler):
+    """Ничего не печатает: библиотека не должна шуметь в консоль хозяина."""
+
+    def emit(self, record):  # noqa: D102 — стандартный интерфейс logging
+        return None
+
+
+def _serve_logger() -> logging.Logger:
+    """Тихий журнал для websockets (свой, чтобы не трогать корневой)."""
+    logger = _QuietLibraryLogger("noah.hub.serve")
+    logger.addHandler(_NullHandler())
+    logger.propagate = False
+    return logger
+
+
+_SERVE_LOG = _serve_logger()
+
+
+async def _serve(port: int):
+    """Поднять шину на 127.0.0.1:port. Возвращает сервер websockets."""
+    if websockets is None:
+        raise RuntimeError(_WS_HINT)
+    try:
+        return await websockets.serve(_handler, "127.0.0.1", port,
+                                      max_size=16 * 1024 * 1024,
+                                      logger=_SERVE_LOG)
+    except TypeError:              # очень старый websockets: без параметра logger
+        return await websockets.serve(_handler, "127.0.0.1", port,
+                                      max_size=16 * 1024 * 1024)
+
+
 # клиент → его личная очередь исходящих
 CLIENTS: "dict[object, asyncio.Queue[str]]" = {}
 
@@ -101,9 +152,19 @@ async def _handler(ws) -> None:
                     msg = {}
                 if isinstance(msg, dict) and msg.get("type") == "auth":
                     token = str(msg.get("token") or "")
-                    # hmac.compare_digest — защита от timing-attack (пункт 6)
+                    # hmac.compare_digest — защита от timing-attack (пункт 6).
+                    # v0.36.1: сравниваем БАЙТЫ: compare_digest у строк падает
+                    # TypeError на любом не-ASCII символе, и шина закрывала
+                    # соединение без ответа вообще (клиент не понимал, что
+                    # токен неверный, — молчаливое зависание).
                     import hmac as _hmac
-                    if token and _hmac.compare_digest(token, _TOKEN):
+                    _tok_ok = False
+                    try:
+                        _tok_ok = bool(token) and _hmac.compare_digest(
+                            token.encode("utf-8"), _TOKEN.encode("utf-8"))
+                    except Exception:
+                        _tok_ok = False
+                    if _tok_ok:
                         authorized = True
                         CLIENTS[ws] = q
                         logging.info("Шина: авторизован клиент (%s). Всего: %d",
@@ -145,8 +206,9 @@ async def _handler(ws) -> None:
                     await d.close()
                 except Exception:
                     pass
-    except websockets.ConnectionClosed:
-        pass
+    except Exception as _exc:       # нормальное закрытие соединения — не сбой
+        logging.debug("Шина: соединение закрыто (%s: %s)",
+                      type(_exc).__name__, _exc)
     finally:
         pump.cancel()
         CLIENTS.pop(ws, None)
@@ -154,9 +216,7 @@ async def _handler(ws) -> None:
 
 
 async def _main(port: int) -> None:
-    if websockets is None:
-        raise RuntimeError(_WS_HINT)
-    async with websockets.serve(_handler, "127.0.0.1", port, max_size=16 * 1024 * 1024):
+    async with await _serve(port):
         logging.info("Шина Ной запущена: ws://127.0.0.1:%d", port)
         await asyncio.Future()
 
@@ -166,20 +226,31 @@ def start_in_thread(port: int):
     loop = asyncio.new_event_loop()
     stop_evt = asyncio.Event()
 
-    async def _serve():
-        if websockets is None:
-            raise RuntimeError(_WS_HINT)
-        async with websockets.serve(_handler, "127.0.0.1", port, max_size=16 * 1024 * 1024):
+    async def _serve_loop():
+        async with await _serve(port):
+            logging.info("Шина Ной слушает: ws://127.0.0.1:%d", port)
             await stop_evt.wait()
 
     def _run():
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(_serve())
-        except Exception:
+            loop.run_until_complete(_serve_loop())
+        except Exception as exc:
             # раньше здесь был молчаливый pass: поток шины умирал без следа
-            # в журнале, а панель бесконечно ждала подключения
-            logging.exception("Шина Ной не смогла стартовать. %s", _WS_HINT)
+            # в журнале, а панель бесконечно ждала подключения.
+            # v0.36.1: честная причина вместо подсказки про библиотеку —
+            # чаще всего порт занят другим экземпляром (Errno 98/10048).
+            hint = _WS_HINT if websockets is None else (
+                "порт %d занят другой программой или вторым экземпляром Ноя"
+                % int(port))
+            logging.error("Шина Ной не смогла стартовать: %s: %s. %s",
+                          type(exc).__name__, exc, hint)
+            try:
+                import noah.journal as _journal
+                _journal.error("шина", "не смогла стартовать",
+                               detail=f"{type(exc).__name__}: {exc}")
+            except Exception:
+                pass
 
     th = threading.Thread(target=_run, daemon=True, name="noah-hub")
     th.start()
