@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.9** |
+| Текущая версия | **v0.33.10** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -289,6 +289,21 @@
 - Регрессионный тест `tests/test_no_undefined_names.py` (pyflakes).
 
 **Тесты:** 53/53.
+
+## 🧹 Аналитика и чистка ПК (29.11.2026, v0.33.10)
+
+Фаза 7 плана: слежение за ПК, очистка временных, фоновые задачи.
+
+- **`noah/actions/cleanup.py`**:
+  - `cleanup_status` (safe) — здоровье (диск, временные, crash);
+  - `cleanup_report` (safe) — что можно очистить (без удаления);
+  - `cleanup_temp` (confirm) — удаление устаревших временных файлов
+    (только файлы, старше N суток, в known temp, с лимитом);
+  - `cleanup_crash` (confirm) — ротация crash-отчётов (лимит).
+- Защита: удаление только файлов в известных temp-каталогах, порог возраста,
+  лимит, блок не-temp-путей; очистка — confirm.
+
+**Тесты:** 57/57 (добавлен `tests/test_cleanup.py`, 5 тестов).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
