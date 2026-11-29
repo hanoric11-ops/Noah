@@ -58,6 +58,10 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         r = requests.request(method, url, headers=_headers(cfg),
                              json=kw.get("json"), params=kw.get("params"),
                              timeout=cfg["timeout"])
+        if r.status_code == 0:
+            return 0, (f"не удалось достучаться до n8n на {cfg['base']} — "
+                       f"запустите n8n (напр., `n8n start`) или проверьте адрес "
+                       f"в config.json → n8n.base_url.")
         return r.status_code, r.text
     except requests.exceptions.ConnectionError:
         return 0, (f"не удалось соединиться с n8n на {cfg['base']} — "
