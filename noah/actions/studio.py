@@ -13,6 +13,7 @@
 
 Действия:
   studio_status         — safe   : проверить доступность студии (ComfyUI).
+  studio_history        — safe   : история генерации (что/когда создано).
   studio_generate_image — confirm: запустить генерацию фото (ComfyUI).
                           Требует подтверждение (съёмка ресурсов/моделей).
   studio_text           — safe   : генерация текста через мозг (честный
@@ -149,14 +150,47 @@ def _build_video_workflow(prompt: str, model: str, frames: int,
     }
 
 
+def _history_dir() -> str:
+    import os
+    from noah.paths import app_data_dir
+    d = os.path.join(str(app_data_dir()), "studio")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def _history_path() -> str:
+    return _history_dir() + "/history.jsonl"
+
+
+def _record_gen(kind: str, prompt: str, prompt_id: str,
+                filename: str, subfolder: str = "") -> None:
+    """Записать генерацию в историю (data/studio/history.jsonl)."""
+    import time
+    entry = {"kind": kind, "prompt": str(prompt or "")[:200],
+             "prompt_id": str(prompt_id), "file": filename,
+             "subfolder": subfolder, "ts": time.time()}
+    try:
+        with open(_history_path(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _run_workflow(cfg: dict, workflow: dict, label: str,
                   wait_rounds: int = 30, wait_sec: int = 3) -> str:
     """Запустить workflow в ComfyUI и дождаться результата (общая логика).
 
     POST /prompt → polling /history/{prompt_id}. Возвращает человекочитаемый
-    отчёт. `label` — что генерируется (для отчёта).
+    отчёт. `label` — что генерается (для отчёта). При успехе — запись
+    в историю генерации (studio_history).
     """
     import time as _time
+    # промпт из workflow (CLIPTextEncode, узел "2")
+    prompt_text = (workflow.get("2", {}).get("inputs", {}).get("text", "")
+                   if isinstance(workflow.get("2"), dict) else "")
     ok, data = _api(cfg, "POST", "/prompt", json={"prompt": workflow})
     if not ok:
         return f"Студия: ComfyUI отклонил workflow — {data.get('error') or data}."
@@ -172,12 +206,42 @@ def _run_workflow(cfg: dict, workflow: dict, label: str,
                     files.append((img.get("filename"), img.get("subfolder", "")))
             if files:
                 fn, sub = files[0]
+                _record_gen(label, prompt_text, prompt_id, fn, sub)
                 return (f"Студия: {label} готово (prompt_id={prompt_id}). "
                         f"Файл: {fn} (подпапка {sub or 'root'}). "
                         f"Загрузите через /view?filename=...")
             return f"Студия: выполнение {prompt_id} завершено, но файл не найден."
     return (f"Студия: генерация {prompt_id} не завершилась за "
             f"{wait_rounds * wait_sec} с — проверьте /queue в ComfyUI.")
+
+
+def studio_history(limit: int = 20) -> str:
+    """История генерации студии (safe): что и когда было создано.
+
+    Список последних фото/видео генерации ComfyUI — для отслеживания,
+    что создалось и где файлы.
+    """
+    import os as _os
+    import time as _time
+    path = _history_path()
+    if not _os.path.isfile(path):
+        return "Студия: генераций пока нет. Запустите studio_generate_image / studio_video."
+    limit = max(1, min(int(limit or 20), 100))
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [ln for ln in f.readlines() if ln.strip()][-limit:]
+    except Exception as exc:
+        return f"Студия: ошибка чтения истории — {exc}"
+    rows = []
+    for ln in lines:
+        try:
+            e = json.loads(ln)
+            ts = _time.strftime("%H:%M", _time.localtime(e.get("ts", 0)))
+            rows.append(f"• {ts} {e.get('kind', '?')} «{str(e.get('prompt', ''))[:50]}»"
+                        f" → {e.get('file', '?')}")
+        except Exception:
+            pass
+    return f"Студия: последних {len(rows)} генерации:\n" + "\n".join(rows)
 
 
 def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
@@ -267,6 +331,20 @@ register(Action(
     parameters={"type": "object", "properties": {}, "required": []},
     risk="safe",
     func=studio_status,
+))
+
+register(Action(
+    name="studio_history",
+    description="История генерации студии (что и когда создано).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "limit": {"type": "integer", "description": "Сколько последних (1-100).", "default": 20},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=studio_history,
 ))
 
 register(Action(
