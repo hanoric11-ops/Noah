@@ -4403,10 +4403,15 @@ class Panel(QMainWindow):
         # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
         gb_hosts = QGroupBox("Белый список сетевых host — Страж")
         fhl = QFormLayout(gb_hosts)
+        # v0.36.2: get_allowed_hosts() отдаёт пары (host, «зачем разрешён»).
+        # Здесь стоял "\n".join(_hosts) — склейка КОРТЕЖЕЙ вместо строк:
+        # TypeError: sequence item 0: expected str instance, tuple found,
+        # и панель падала на странице НАСТРОЙКИ — окно не открывалось.
         _hosts = supervisor_mod.get_allowed_hosts()
-        _base = [h for h, _w in _hosts if h in {x for x, _y in supervisor_mod.ALLOWED_HOSTS}]
-        _extra = [h for h, _w in _hosts if h not in set(_base)]
-        _hosts_txt = "\n".join(_hosts)
+        _base_names = {x for x, _y in supervisor_mod.ALLOWED_HOSTS}
+        _base = [h for h, _w in _hosts if h in _base_names]
+        _extra = [h for h, _w in _hosts if h not in _base_names]
+        _hosts_txt = "\n".join(f"{h} — {w}" if w else h for h, w in _hosts)
         self.ed_hosts = QPlainTextEdit(_hosts_txt)
         self.ed_hosts.setReadOnly(True)
         self.ed_hosts.setMaximumHeight(120)
@@ -6645,7 +6650,24 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         app.setWindowIcon(QIcon(str(__import__("pathlib").Path(__file__).resolve().parent.parent.parent / "Noah.png")))
     except Exception:
         pass
-    panel = Panel(port)
+    try:
+        panel = Panel(port)
+    except Exception as _exc:            # v0.36.2: окно не собралось
+        # Два раза подряд (иконки, whitelist host) панель падала ВНУТРИ
+        # конструктора — хозяин видел только «ФАТАЛЬНО: запуск Ной.exe»
+        # с трейсбеком без объяснения. Теперь причина названа человеческим
+        # языком, а Ной честно продолжает работать в консольном режиме
+        # (ядро и голос уже подняты) — вместо полного отказа запуска.
+        detail = f"{type(_exc).__name__}: {_exc}"
+        try:
+            journal.error("панель", "интерфейс не собрался", detail=detail,
+                          exc=_exc)
+        except Exception:
+            pass
+        print("Панель не открылась: " + detail)
+        print("Ной продолжает работать в консольном режиме. Пришлите "
+              "этот текст в чат — файл data\\crash\\crash_*.log уже создан.")
+        return 2
     if start_hidden:
         panel.hide()
     else:
