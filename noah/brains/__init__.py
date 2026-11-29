@@ -96,6 +96,58 @@ class Router:
                 except Exception:
                     log.exception("Специалист %s не создан", role)
 
+        # v0.33.25 «Оптимизация модели» (план §6): выбор модели по
+        # типу задачи — простой→glm, сложный→qwen, код→llama3.
+        # Конфиг: brains.routes = {simple: model, complex: model, code: model}.
+        self.routes: dict[str, str] = {
+            str(k).lower(): str(v or "").strip()
+            for k, v in ((brains_cfg or {}).get("routes") or {}).items()
+            if str(v or "").strip()
+        }
+
+    # ---------- оптимизация: выбор модели по задаче ----------
+    @staticmethod
+    def classify_task(text: str) -> str:
+        """Классификация задачи: 'code' / 'complex' / 'simple'."""
+        t = str(text or "").lower()
+        code_kw = ("код", "программ", "алгоритм", "функция", "class",
+                   "def ", "python", "javascript", "провер", "рефактор",
+                   "ошибк", "compile", "bug", "test", "git", "pu кодер")
+        complex_kw = ("объясн", "посмотр", "анализ", "проект", "систем",
+                      "архитектур", "архитектуру", "архитектуру", "сравн",
+                      "разработк", "дизайн", "план", "исслед")
+        if any(k in t for k in code_kw):
+            return "code"
+        if any(k in t for k in complex_kw):
+            return "complex"
+        return "simple"
+
+    def model_for_task(self, text: str) -> dict:
+        """Адаптивный выбор модели для задачи (план §6).
+
+        Возвращает {task, model, source}: model — имя модели из
+        routes (или текущей локальной, если routes не задан),
+        source — 'routes' | 'local'.
+        """
+        task = self.classify_task(text)
+        model = self.routes.get(task, "")
+        if model:
+            return {"task": task, "model": model, "source": "routes"}
+        base_model = self._model_of(self.local) or ""
+        return {"task": task, "model": base_model, "source": "local"}
+
+    def route_task(self, text: str) -> str:
+        """Преобразовать задачу: переключить локальную модель, если
+        routes заданы и отличаются от текущей. Возвращает описание."""
+        sel = self.model_for_task(text)
+        if sel["source"] != "routes":
+            return f"Ротация: задача {sel['task']}, модель {sel['model']} (локальная)."
+        cur = self._model_of(self.local) or ""
+        if sel["model"] and sel["model"] != cur:
+            self.reapply_model(sel["model"])
+        return (f"Ротация: задача {sel['task']} → модель "
+                f"{sel['model']} (адаптивная оптимизация §6).")
+
     # ---------- информация для UI ----------
     def providers(self) -> list:
         return [p for p in (self.local, self.cloud) if p is not None]
@@ -118,6 +170,7 @@ class Router:
             # v0.27.0: какая модель реально отвечает в чате (роль main)
             "chat_model": self._model_of(self._local_for_role("main")),
             "roles": {role: model for role, model in self.role_models.items()},
+            "routes": dict(self.routes),
             "cloud_enabled": self.cloud is not None,
             "cloud_model": self.cloud.model if self.cloud else None,
             "specialists": {role: (p.model if p else None)
