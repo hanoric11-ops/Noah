@@ -104,6 +104,15 @@ def build(console: bool = False) -> str:
         p = ROOT / res
         if p.exists():
             cmd += ["--add-data", f"{res}{os.pathsep}."]
+    # v0.34.9 (пункт 1: standalone exe): llama.cpp сервер как часть программы
+    # — если binary есть в bin/, кладём в exe (PyInstaller распакует в
+    # _MEIPASS/bin/, и noah/llama_server.py его найдёт сам). Без него
+    # exe работает, но локальная модель без Ollama не запустится.
+    for bname in ("llama-server.exe", "llama-server"):
+        bpath = ROOT / "bin" / bname
+        if bpath.exists():
+            cmd += ["--add-data", f"bin/{bname}{os.pathsep}bin"]
+            break
     cmd.append(str(launcher))
 
     import subprocess
