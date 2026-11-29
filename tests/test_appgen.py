@@ -11,7 +11,6 @@
 import os
 import sys
 import types
-import tempfile
 
 if "requests" not in sys.modules:
     req = types.ModuleType("requests")

@@ -6,8 +6,6 @@
 - DLP-guard блокирует секреты в web_search / get_weather.
 """
 import socket
-import tempfile
-from pathlib import Path
 
 from noah.supervisor import (
     Supervisor,

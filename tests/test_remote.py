@@ -10,7 +10,6 @@
 """
 import json
 import sys
-import threading
 import types
 import urllib.request
 
@@ -180,7 +179,6 @@ def test_remote_unknown_action():
 def test_remote_ask_chat_without_hub():
     """Без запущенного хаба — честный ответ (не зависает)."""
     import socket
-    from noah.remote import _RemoteState
 
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

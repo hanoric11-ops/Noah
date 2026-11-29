@@ -46,7 +46,6 @@ def _psutil():
 def sample(interval: float = 1.0) -> dict:
     """Снять одно измерение CPU/RAM процесса. Не бросает."""
     ps = _psutil()
-    t0 = time.time()
     if ps is not None:
         try:
             proc = ps.Process()

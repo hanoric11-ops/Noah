@@ -46,7 +46,6 @@ def _hz2mel(f):
 
 
 def _mel2hz(m):
-    import numpy as np
     return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
 
 

@@ -1,6 +1,4 @@
 """Пункт дипсику №9: single instance (защищён от двойного запуска)."""
-import os
-import sys
 
 import run_noah
 

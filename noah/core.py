@@ -296,7 +296,6 @@ class NoahCore:
         # ScreenWatcher запускается и подхватывается действиями зрения.
         try:
             from noah.screensense import ScreenWatcher
-            _sc_cfg = dict(self._config.get("screensense") or {})
             self._screenwatcher = ScreenWatcher(
                 cfg=self._config,
                 data_dir=_data_dir,
@@ -399,8 +398,6 @@ class NoahCore:
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
-        import os
-        journal_file = app_data_dir() / "journal.log"
         for _store in (getattr(self, "_personal", None),
                        getattr(self, "_reminders", None)):
             if _store is not None:
@@ -1334,7 +1331,6 @@ class NoahCore:
 
     def _reopen_stores(self, profile: str) -> None:
         """Переоткрыть memory/personal/reminders под новым профилем."""
-        old = self._profile
         self._profile = str(profile or "default")
         try:
             self._memory.profile = self._profile
