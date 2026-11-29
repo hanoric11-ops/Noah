@@ -18,9 +18,18 @@ if "requests" not in sys.modules:
 
     req.exceptions = types.ModuleType("requests.exceptions")
     req.exceptions.RequestException = _Exc
-    req.get = lambda *a, **k: None
-    req.post = lambda *a, **k: None
-    req.request = lambda *a, **k: None
+
+    class _ConnErr(_Exc):
+        pass
+
+    req.exceptions.ConnectionError = _ConnErr
+
+    def _boom(*a, **k):
+        raise _ConnErr("connection refused")
+
+    req.get = _boom
+    req.post = _boom
+    req.request = _boom
     sys.modules["requests"] = req
 
 import noah.actions as A  # noqa: E402

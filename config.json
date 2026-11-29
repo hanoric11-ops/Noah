@@ -200,5 +200,10 @@
     "client_secret": "",
     "user_email": "me",
     "timeout": 15
+  },
+  "studio": {
+    "comfy_url": "http://127.0.0.1:8188",
+    "model": "",
+    "timeout": 60
   }
 }

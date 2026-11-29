@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.4** |
+| Текущая версия | **v0.33.5** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -38,7 +38,7 @@
 
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
-| 1 | Внутренняя студия | ⏳ Планируется | — |
+| 1 | Внутренняя студия | 🔶 Частично (ComfyUI: фото) | `noah/actions/studio.py` (v0.33.5) |
 | 2 | Генератор приложений | ⏳ Планируется | — |
 | 3 | Карта архитектуры | ⏳ Планируется | — |
 | 4 | 165+ навыков | ⏳ Прототип SKILL.md готов | — |
@@ -211,6 +211,23 @@
 - `config.json`: секции `telegram`/`discord`/`gmail`.
 
 **Тесты:** 30/30 (добавлен `tests/test_integrations.py`, 7 тестов).
+
+## 🎬 Внутренняя студия (29.11.2026, v0.33.5)
+
+**Требование №1** — генерация фото/видео/текстов. Студия — фасад над
+локальными сервисами генерации. Реализована фото-ветка через ComfyUI:
+
+- **`noah/actions/studio.py`**:
+  - `studio_status` (safe) — проверка ComfyUI (`/system_stats`);
+  - `studio_generate_image` (confirm) — POST /prompt → polling /history →
+    файл; честный пропуск если ComfyUI не запущен;
+  - `studio_text` (safe) — через мозг (`handle_message`), честный пропуск
+    без мозга;
+  - `studio_video` (confirm) — MoneyPrinterTurbo/LTX, планируется.
+- `config.json`: секция `studio` (`comfy_url`, `model`, `timeout`).
+- ComfyUI — localhost, supervisor пропускает.
+
+**Тесты:** 36/36 (добавлен `tests/test_studio.py`, 6 тестов).
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
