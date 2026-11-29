@@ -295,6 +295,11 @@ class Mind:
                     {"status": "not_found", "message": "сущность не найдена в графе знаний"}
             if a == "graph_stats":
                 return {"status": "ok", **self.knowledge.graph_stats()}
+            if a == "graph_export":
+                return {"status": "ok", "graph": self.knowledge.graph_export()}
+            if a == "graph_import":
+                added = self.knowledge.graph_import(kw.get("graph") or {})
+                return {"status": "ok", "added": added}
             if a == "review_now":
                 return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
             if a == "review_status":
