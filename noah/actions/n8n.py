@@ -1,0 +1,237 @@
+"""Действия n8n (решение 28.11.2026): запуск рабочих потоков (workflows).
+
+Интеграция с `n8n-io/n8n` — локальным автоматоризационным сервером.
+n8n слушает локально (обычно http://127.0.0.1:5678) и управляет
+рабочими потоками через REST API (https://n8n-io-n8n.mintlify.app/api/workflows):
+
+  GET  /api/v1/workflows            — список потоков (active/inactive);
+  GET  /api/v1/workflows/{id}       — один поток;
+  POST /api/v1/workflows/{id}/run   — выполнить поток;
+  GET  /api/v1/executions?workflowId={id}&limit=5 — последние выполнения.
+
+Безопасность:
+  • n8n — локальный сервис (localhost), трафик уходит только в локальную
+    сеть, supervisor его пропускает (127.0.0.1 в whitelist).
+  • `n8n_list_workflows` — safe (только чтение);
+  • `n8n_run_workflow`    — confirm (запускает поток, который может менять
+    данные), поэтому требует подтверждение пользователя.
+
+Если n8n не установлен/не запущен — честный пропуск с инструкцией,
+не ошибка. API-ключ и адрес читаются из config.json → "n8n".
+"""
+import json
+import socket
+
+try:
+    import requests
+except Exception:  # pragma: no cover
+    requests = None
+
+from noah import CONFIG
+from noah.actions import Action, register
+
+DEFAULT_BASE = "http://127.0.0.1:5678"
+
+
+def _cfg() -> dict:
+    """Настройки n8n из конфига (section 'n8n' или верхние ключи)."""
+    sec = CONFIG.get("n8n") or {}
+    base = str(sec.get("base_url") or CONFIG.get("n8n_base_url") or DEFAULT_BASE)
+    key = str(sec.get("api_key") or CONFIG.get("n8n_api_key") or "")
+    timeout = int(sec.get("timeout") or 30)
+    return {"base": base.rstrip("/"), "key": key, "timeout": timeout}
+
+
+def _headers(cfg: dict) -> dict:
+    h = {"Accept": "application/json"}
+    if cfg["key"]:
+        h["X-N8N-API-KEY"] = cfg["key"]
+    return h
+
+
+def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
+    """Низкоуровневый запрос к API n8n. Возвращает (status, text)."""
+    if requests is None:
+        return 0, "requests не установлен — действие недоступно в этом окружении."
+    url = cfg["base"] + path
+    try:
+        r = requests.request(method, url, headers=_headers(cfg),
+                             json=kw.get("json"), params=kw.get("params"),
+                             timeout=cfg["timeout"])
+        return r.status_code, r.text
+    except requests.exceptions.ConnectionError:
+        return 0, (f"не удалось соединиться с n8n на {cfg['base']} — "
+                   f"запустите n8n (напр., `n8n start`) или проверьте адрес в "
+                   f"config.json → n8n.base_url.")
+    except requests.exceptions.Timeout:
+        return 0, f"таймаут при обращении к n8n ({cfg['timeout']} с). Проверьте поток."
+    except Exception as e:
+        return 0, f"ошибка обращения к n8n: {e}"
+
+
+def _ping(cfg: dict) -> bool:
+    """Проверка, что n8n жив (ответ на корневой или API-адрес)."""
+    code, _ = _api(cfg, "/")
+    return code != 0 and code < 500
+
+
+# --------------------------------------------------------------- список потоков
+
+def list_workflows(active: bool = True) -> str:
+    """Список рабочих потоков n8n (только чтение)."""
+    cfg = _cfg()
+    code, text = _api(cfg, "/api/v1/workflows",
+                      params={"active": str(bool(active)).lower(), "limit": 100})
+    if code == 0:
+        return text  # честное сообщение об ошибке соединения/библиотеки
+    try:
+        data = json.loads(text)
+    except Exception:
+        return f"n8n ответил (HTTP {code}), но не прислал JSON. Текст: {text[:200]}"
+    items = data.get("data") or data.get("workflows") or (
+        data if isinstance(data, list) else [])
+    if not items:
+        return "n8n отвечает, но потоков нет (или не заданы права для списка)."
+    lines = [f"Рабочие потоки n8n ({len(items)}):"]
+    for w in items:
+        wid = w.get("id", "?")
+        name = w.get("name", ("не назван" if wid == "?" else str(wid)))
+        act = "активный" if w.get("active") else "остановлен"
+        lines.append(f"  • {wid} — {name} [{act}]")
+    lines.append("")
+    lines.append("Запустить поток: действие n8n_run_workflow с его id или названием.")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------- выполнение потока
+
+def _find_workflow_id(cfg: dict, name_or_id: str) -> str | None:
+    """По id или названию потока возвращаем id."""
+    val = str(name_or_id or "").strip()
+    if not val:
+        return None
+    if val.isdigit():
+        return val
+    code, text = _api(cfg, "/api/v1/workflows", params={"limit": 100})
+    if code == 0:
+        return None
+    try:
+        items = json.loads(text).get("data") or json.loads(text).get("workflows") or []
+    except Exception:
+        return None
+    low = val.lower()
+    for w in items:
+        if (str(w.get("name", "")).strip().lower() == low
+                or str(w.get("id", "")) == val):
+            return str(w.get("id"))
+    return None
+
+
+def run_workflow(name_or_id: str) -> str:
+    """Запустить рабочий поток n8n. Требует подтверждение (confirm)."""
+    cfg = _cfg()
+    wid = _find_workflow_id(cfg, name_or_id)
+    if not wid:
+        return (f"Поток «{name_or_id}» не найден. Сначала `n8n_list_workflows` — "
+                "взгляните на действительные id/названия.")
+    code, text = _api(cfg, f"/api/v1/workflows/{wid}/run", method="POST",
+                      json={"startNodes": [], "runData": {}})
+    if code == 0:
+        return text  # честное сообщение об ошибке соединения/библиотеки
+    if 200 <= code < 300:
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict) and "executionId" in data:
+                return (f"Поток {wid} запущен — executionId {data['executionId']}. "
+                        "Ход можно проверить в интерфейсе n8n или через "
+                        f"`n8n_executions` для id {wid}.")
+        except Exception:
+            pass
+        return f"Поток {wid} запущен (HTTP {code})."
+    try:
+        detail = json.loads(text)
+    except Exception:
+        detail = text[:200]
+    return f"Ошибка при запуске потока {wid} (HTTP {code}): {detail}"
+
+
+def executions(workflow_id: str = "", limit: int = 5) -> str:
+    """Последние выполнения потока (для проверки результата запуска)."""
+    cfg = _cfg()
+    wid = str(workflow_id or "").strip()
+    if not wid:
+        return "Ошибка: не задан id потока."
+    code, text = _api(cfg, "/api/v1/executions",
+                      params={"workflowId": wid, "limit": max(1, min(int(limit or 5), 50))})
+    if code == 0:
+        return text
+    try:
+        data = json.loads(text)
+    except Exception:
+        return f"n8n ответил (HTTP {code}), но не прислал JSON."
+    items = data.get("data") or (data if isinstance(data, list) else [])
+    if not items:
+        return f"Поток {wid}: нет выполнений."
+    lines = [f"Последние выполнения потока {wid} ({len(items)}):"]
+    for e in items:
+        eid = e.get("id", "?")
+        st = e.get("status", "?")
+        mode = e.get("mode", "?")
+        lines.append(f"  • {eid} — {mode} — {st}")
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------- регистрация действий
+
+register(Action(
+    name="n8n_list_workflows",
+    description="Список рабочих потоков n8n (только чтение): id, название, "
+                "активный/остановлен. Используется, чтобы узнать, какие потоки "
+                "есть и какие запустить.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "active": {"type": "boolean",
+                       "description": "true — только активные, false — все"}
+        },
+    },
+    risk="safe",
+    func=list_workflows,
+))
+
+
+def _run_risk(args: dict) -> str:
+    return "confirm"
+
+
+register(Action(
+    name="n8n_run_workflow",
+    description="Запустить рабочий поток n8n (по id или названию). Выполнение "
+                "потока может менять данные, поэтому требует подтверждение.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "name_or_id": {"type": "string",
+                           "description": "id потока (число) или его название"},
+        },
+        "required": ["name_or_id"],
+    },
+    risk=_run_risk,
+    func=run_workflow,
+    details_fn=lambda a: [f"Поток: {a.get('name_or_id', '')}"],
+))
+
+register(Action(
+    name="n8n_executions",
+    description="Последние выполнения потока n8n (результаты): статус, режим, id.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "workflow_id": {"type": "string", "description": "id потока"},
+            "limit": {"type": "integer", "description": "Сколько показать (1-50)"},
+        },
+        "required": ["workflow_id"],
+    },
+    risk="safe",
+    func=executions,
+))

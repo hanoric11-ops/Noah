@@ -168,5 +168,17 @@
       "api_key": "",
       "enabled": false
     }
+  },
+  "n8n": {
+    "base_url": "http://127.0.0.1:5678",
+    "api_key": "",
+    "timeout": 30
+  },
+  "browser_use": {
+    "llm_base_url": "http://127.0.0.1:11434/v1",
+    "model": "qwen3.5:9b",
+    "headless": true,
+    "max_steps": 15,
+    "timeout": 120
   }
 }
