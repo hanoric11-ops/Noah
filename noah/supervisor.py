@@ -70,6 +70,9 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
+    # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
+    ("www.virustotal.com", "VirusTotal — анализ кода"),
+    ("virustotal.com", "VirusTotal — анализ кода"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
