@@ -53,6 +53,7 @@ from noah import voice as voicemod
 from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
 from noah import hardware as hwmod
 from noah import journal  # v0.9.17: чёрный ящик — панель тоже пишет шаги
+from noah import supervisor as supervisor_mod  # v0.33: белый список host в настройках
 from noah.supervisor import ALLOWED_HOSTS
 from noah.bus import BusClient
 from noah.personal import PREF_CATEGORIES, WIZARD_STEPS
