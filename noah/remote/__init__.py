@@ -213,7 +213,7 @@ const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8
 let profile = {{device: 'desktop'}};
 
 async function api(path, body) {{
-  const r = await fetch(path + '?token=' + TOKEN, {{
+  const r = await fetch(path, {{
     method: 'POST',
     headers: {{'Content-Type': 'application/json', 'X-Noah-Token': TOKEN}},
     body: JSON.stringify(body || {{}})
@@ -268,7 +268,8 @@ if (SR) {{
 (async function() {{
   const ua = navigator.userAgent;
   const w = window.innerWidth;
-  const r = await fetch('/api/hardware?token=' + TOKEN + '&ua=' + encodeURIComponent(ua) + '&width=' + w);
+  const r = await fetch('/api/hardware?ua=' + encodeURIComponent(ua) + '&width=' + w,
+      {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
   profile = d.profile || profile;
   document.getElementById('status').textContent =
@@ -277,7 +278,7 @@ if (SR) {{
 
 // быстрые команды
 (async function() {{
-  const r = await fetch('/api/quick?token=' + TOKEN);
+  const r = await fetch('/api/quick', {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
   const box = document.getElementById('quick');
   (d.quick || []).forEach(q => {{
@@ -290,7 +291,7 @@ if (SR) {{
 
 // общая память (факты Ноя — одна база для ПК и телефона)
 (async function() {{
-  const r = await fetch('/api/memory?token=' + TOKEN);
+  const r = await fetch('/api/memory', {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
   const mem = d.memory || {{}};
   document.getElementById('memory').textContent =
@@ -300,7 +301,7 @@ if (SR) {{
 
 // действия
 (async function() {{
-  const r = await fetch('/api/actions?token=' + TOKEN);
+  const r = await fetch('/api/actions', {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
   const box = document.getElementById('actions');
   box.innerHTML = '';

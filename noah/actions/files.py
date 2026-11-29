@@ -35,6 +35,36 @@ def _norm(path: str) -> Path:
     return p
 
 
+# v0.34.3 (пункт 6 капы: защита от атак): запись/удаление в критичные
+# системные пути запрещено — даже если ИИ попытается «попросить» через
+# action (prompt-инженг). Чтение остаётся открытым (локальный асистент).
+_SYSTEM_FORBIDDEN = (
+    # Linux/macOS
+    "/etc", "/boot", "/proc", "/sys", "/dev", "/var/run",
+    "/usr/bin", "/usr/sbin", "/sbin", "/bin",
+    # Windows
+    r"c:\windows", r"c:\windows\system32", r"c:\windows\syswow64",
+    r"c:\program files", r"c:\program files (x86)",
+)
+_SYSTEM_FILE_FORBIDDEN = (
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers",
+    r"c:\windows\system32\config",
+)
+
+
+def _is_forbidden_write(p: Path) -> bool:
+    """Проверить путь на принадлежность к критичным системным файлам."""
+    s = str(p).replace("\\", "/").lower()
+    for forbidden in _SYSTEM_FORBIDDEN:
+        f = forbidden.replace("\\", "/").lower()
+        if s == f or s.startswith(f + "/"):
+            return True
+    for forbidden in _SYSTEM_FILE_FORBIDDEN:
+        if s == forbidden.lower():
+            return True
+    return False
+
+
 def _fmt_size(n: float) -> str:
     for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
         if n < 1024 or unit == "ТБ":
@@ -201,6 +231,8 @@ def system_info() -> str:
 
 def create_folder(path: str) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: создание в защищённой системной области — {p}"
     if p.exists():
         return f"Уже существует: {p}"
     p.mkdir(parents=True, exist_ok=False)
@@ -215,6 +247,8 @@ def _no_overwrite(p: Path) -> str | None:
 
 def move_file(src: str, dst: str) -> str:
     s, d = _norm(src), _norm(dst)
+    if _is_forbidden_write(d):
+        return f"Запрет: перемещение в защищённую системную область — {d}"
     if not s.exists():
         return f"Источник не найден: {s}"
     if d.is_dir():
@@ -229,6 +263,8 @@ def move_file(src: str, dst: str) -> str:
 
 def copy_file(src: str, dst: str) -> str:
     s, d = _norm(src), _norm(dst)
+    if _is_forbidden_write(d):
+        return f"Запрет: копирование в защищённую системную область — {d}"
     if not s.exists():
         return f"Источник не найден: {s}"
     if d.is_dir():
@@ -246,6 +282,8 @@ def copy_file(src: str, dst: str) -> str:
 
 def rename_file(path: str, new_name: str) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: системная область не подлежит переименованию — {p}"
     if not p.exists():
         return f"Не найдено: {p}"
     target = p.with_name(new_name)
@@ -260,6 +298,8 @@ def rename_file(path: str, new_name: str) -> str:
 
 def write_text_file(path: str, content: str, append: bool = False) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: запись в защищённую системную область — {p}"
     if p.exists() and not append:
         return f"Файл уже существует, перезапись запрещена. Используйте append=true или другое имя: {p}"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -271,11 +311,13 @@ def write_text_file(path: str, content: str, append: bool = False) -> str:
 
 
 def delete_to_trash(path: str) -> str:
+    p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: удаление из защищённой системной области — {p}"
     if send2trash is None:
         return ("Библиотека send2trash недоступна — удаление в корзину отключено. "
                 "В собранном Ной.exe библиотеки зашиты; из исходников поставьте "
                 "библиотеки из requirements.txt вашим менеджером пакетов.")
-    p = _norm(path)
     if not p.exists():
         return f"Не найдено: {p}"
     try:

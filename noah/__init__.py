@@ -23,4 +23,4 @@ for _d in (DATA_DIR, LOG_DIR):
 
 APP_NAME = "Noah"
 __all__ = ("BASE_DIR", "LOG_DIR", "DATA_DIR", "__version__", "APP_NAME")
-__version__ = "0.34.2"
+__version__ = "0.34.3"
