@@ -68,3 +68,17 @@ def test_workflow_builder_shape():
     assert wf["2"]["inputs"]["text"] == "кот"
     assert wf["4"]["inputs"]["width"] == 1024
     assert wf["5"]["class_type"] == "KSampler"
+
+
+def test_video_workflow_builder():
+    from noah.actions.studio import _build_video_workflow
+    wf = _build_video_workflow("ролик", "ltx", 16, 768, 512)
+    assert "1" in wf and "6" in wf and "8" in wf
+    assert wf["5"]["class_type"] == "EmptyLTXVLatentVideo"
+    assert wf["5"]["inputs"]["length"] == 16
+    assert any("SaveAnimated" in v.get("class_type", "") for v in wf.values())
+
+
+def test_studio_video_skip_when_comfy_down():
+    out = execute("studio_video", {"prompt": "ролик"})
+    assert "не доступен" in out or "ComfyUI" in out
