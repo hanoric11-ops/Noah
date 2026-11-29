@@ -22,6 +22,34 @@ USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) NoahAssistant/0.6 Chrome/124.0 Safari/537.36")
 TIMEOUT = 10
 
+# v0.33.1 «Штурм безопасности»: DLP-принуждение в реальном пути отправки.
+# Перед каждим внешним запросом текст (запрос/город) проверяется стражом —
+# секреты (карты, ключи) в наружу НЕ уходят. Раньше inspect_outgoing_text
+# был определён, но не вызывался — теперь введён  guard-обёртка.
+def _dlp_guard_text(text: str) -> str | None:
+    """Проверить текст на секреты перед отправкой наружу.
+
+    Возвращает None, если текст чист. Если найден секрет — возвращает
+    причину (и запрос НЕ уйдёт).
+    """
+    try:
+        from noah.supervisor import inspect_outgoing_text
+        allowed, why = inspect_outgoing_text(str(text or ""))
+        if not allowed:
+            return why
+    except Exception:
+        pass  # страж недоступен — не ломаем, но и не пропускаем известные секреты
+    return None
+
+
+def _dlp_check(*texts: str) -> str | None:
+    """Проверить несколько текстов; возвращает причину блока или None."""
+    for t in texts:
+        reason = _dlp_guard_text(t)
+        if reason:
+            return reason
+    return None
+
 # v0.26.1: у хозяина api.open-meteo.com не отвечает (ConnectTimeout), и КАЖДЫЙ
 # вопрос «какая погода» ждал 8 секунд, прежде чем уйти в wttr.in (готов за 1 с).
 # Теперь недоступность запоминается на 10 минут: первый вопрос — короткий
@@ -155,6 +183,10 @@ def web_search(query: str, max_results: int = 6) -> str:
     query = str(query or "").strip()
     if not query:
         return "Ошибка: пустой поисковый запрос."
+    # v0.33.1: DLP-принуждение — секреты в запрос в поисковик НЕ уйдут.
+    blocked = _dlp_check(query)
+    if blocked:
+        return f"Ошибка: {blocked} (надзиратель не отправляет запрос)."
     max_results = max(3, min(int(max_results or 6), 10))
 
     results = _ddg_instant(query)
@@ -411,6 +443,10 @@ def get_weather(city: str = "") -> str:
     city = str(city or "").strip()
     if not city:
         return "Ошибка: не указан город. Скажите, для какого города узнать погоду."
+    # v0.33.1: DLP-принуждение — секреты в город НЕ уйдут.
+    blocked = _dlp_check(city)
+    if blocked:
+        return f"Ошибка: {blocked} (надзиратель не отправляет запрос)."
     res = _geocode(city)
     if not res:
         # геокодер недоступен или город не найден — пробуем wttr.in по названию

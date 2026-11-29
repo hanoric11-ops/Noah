@@ -205,6 +205,103 @@ def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
     return ip not in allowed
 
 
+# --------------------------------------------------------------- socket-guard
+# v0.33.1 «Штурм безопасности»: реальное ПРИНУЖДЕНИЕ, а не только лог.
+# Пакетный патч socket.socket.connect/connect_ex — любой исходящий коннект
+# к IP вне whitelist БЛОКИРУЕТСЯ (OSError), до того как данные уйдут наружу.
+# Для легитимных host (мозги, поиск, погода) — разрешено. Это закрывает
+# вектор утечки: вредоносный процесс/код не может соединиться с الخارجом,
+# страж не просто «заметит», а physically откажет соединение.
+_SOCKET_GUARD_INSTALLED = False
+_SOCKET_GUARD_ORIG: dict = {}
+
+
+def _ip_in_allowed(ip: str, allowed: set[str]) -> bool:
+    """Проверка IP на вхождение в whitelist (с учётом localhost)."""
+    ip = str(ip or "").split("%")[0]
+    if not ip:
+        return True  # неопределённый — не блокируем (не ломаем)
+    if ip.startswith("127.") or ip == "::1" or ip.startswith("fe80"):
+        return True
+    return ip in allowed
+
+
+def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
+    """Установить guard блокировки исходящих соединений (socket-level).
+
+    Разрешённые host берут из resolved_allowed_ips(). Возвращает True, если
+    guard установлен. Идемпотентно.
+    """
+    global _SOCKET_GUARD_INSTALLED
+    if _SOCKET_GUARD_INSTALLED:
+        return True
+
+    def _deny(ip: str, port) -> None:
+        msg = f"соединение к {ip}:{port} БЛОКИРОВАНО стражом (whitelist)"
+        _log_host_change("страж", ip, "block_net")
+        if supervisor is not None:
+            try:
+                supervisor.note("net_block", msg)
+            except Exception:
+                pass
+        raise OSError(f"Ной: соединение к {ip}:{port} запрещено надзирателем "
+                      "(адрес вне белого списка)")
+
+    def _guarded_connect(self, address):
+        # address: (host, port). Проверяем IP.
+        if isinstance(address, tuple) and address:
+            try:
+                host = address[0]
+                port = address[1]
+                # host может быть именем — разложим в IP.
+                ip = host
+                if not _is_ip_literal(host):
+                    try:
+                        infos = socket.getaddrinfo(host, port)
+                        ip = infos[0][4][0]
+                    except Exception:
+                        ip = host  # разложение не удалось — проверим как есть
+                allowed = resolved_allowed_ips()
+                if not _ip_in_allowed(ip, allowed):
+                    _deny(ip, port)
+            except OSError:
+                raise  # уже наш блок или системная ошибка
+        return _SOCKET_GUARD_ORIG["connect"](self, address)
+
+    def _guarded_connect_ex(self, address):
+        try:
+            _guarded_connect(self, address)
+            return 0
+        except OSError:
+            return 1
+
+    _SOCKET_GUARD_ORIG["connect"] = socket.socket.connect
+    _SOCKET_GUARD_ORIG["connect_ex"] = socket.socket.connect_ex
+    socket.socket.connect = _guarded_connect
+    socket.socket.connect_ex = _guarded_connect_ex
+    _SOCKET_GUARD_INSTALLED = True
+    return True
+
+
+def uninstall_socket_guard() -> None:
+    """Снять guard (для тестов/отладки)."""
+    global _SOCKET_GUARD_INSTALLED
+    if not _SOCKET_GUARD_INSTALLED:
+        return
+    if "connect" in _SOCKET_GUARD_ORIG:
+        socket.socket.connect = _SOCKET_GUARD_ORIG["connect"]
+    if "connect_ex" in _SOCKET_GUARD_ORIG:
+        socket.socket.connect_ex = _SOCKET_GUARD_ORIG["connect_ex"]
+    _SOCKET_GUARD_INSTALLED = False
+
+
+def _is_ip_literal(host: str) -> bool:
+    """Проверка, является ли host IP-литералом."""
+    import re as _re
+    return bool(_re.match(r"^(\d{1,3}\.){3}\d{1,3}$", host or "")) or (
+        "/" in (host or "") or ":" in (host or "") and not host.startswith("["))
+
+
 def inspect_outgoing_text(text: str) -> tuple[bool, str]:
     """DLP-досмотр текста ПЕРЕД отправкой куда-либо (кроме запросов к мозгам,
     которые сами фильтруются в brains).
@@ -307,6 +404,12 @@ class Supervisor:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        # v0.33.1: real enforcement - install socket-guard that blocks
+        # outbound connections to non-whitelisted hosts (not just logging).
+        try:
+            install_socket_guard(supervisor=self)
+        except Exception:
+            pass
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="noah-supervisor")

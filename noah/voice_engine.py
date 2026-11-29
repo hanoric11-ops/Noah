@@ -139,8 +139,19 @@ log = logging.getLogger("noah.voice_engine")
 
 from noah import journal  # noqa: E402
 
-import faster_whisper
-import numpy as np
+# v0.33.0: опциональные voice-зависимости обёрнуты — без faster_whisper/numpy
+# модуль НЕ должен ломать запуск (panel.py импортит voice_engine eagerly).
+# При отсутствии — честное degradation, ENGINE=None, озвучка недоступна.
+try:
+    import faster_whisper
+except Exception:  # noqa: BLE001 — опционально, не обязательное dep
+    faster_whisper = None
+
+try:
+    import numpy as np
+except Exception:  # noqa: BLE001
+    np = None
+
 import os
 
 
