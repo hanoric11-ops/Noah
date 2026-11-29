@@ -23,3 +23,5 @@ build/
 dist/
 *.spec
 Noah.exe
+downloads.json
+hwprobe.json

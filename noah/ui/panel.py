@@ -1991,7 +1991,7 @@ class Panel(QMainWindow):
         else:
             _vdict = ve.KOKORO_VOICES
         label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
-        self.speaker.say(f"Привет! Голос {label} на связи, хозяин. "
+        self.speaker.say(f"Привет! Голос {label} на связи, пользователь. "
                          f"Служу верно — напоминания скажу точно в срок.",
                          force=True)
 
@@ -4224,7 +4224,7 @@ class Panel(QMainWindow):
         self.cb_voice_rem = QCheckBox("Озвучивать напоминания голосом (локальный синтез речи, без интернета)")
         self.cb_voice_rem.setChecked(bool(self.cfg.get("ui", {}).get("voice_reminders", True)))
         self.cb_voice_rem.setToolTip("Сработавшее напоминание Ной произнесёт вслух голосом Voicebox "
-                                     "(Chatterbox — включая клонированный голос хозяина) — "
+                                     "(Chatterbox — включая клонированный голос пользователя) — "
                                      "работает даже когда панель свёрнута в трей.")
         flu.addRow(self.cb_voice_rem)
         self.cb_voice_in = QCheckBox("Голосовой ввод — кнопка «Говорить» (Whisper в Voicebox)")

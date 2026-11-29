@@ -49,9 +49,9 @@ def data_root() -> Path:
     """Корень общих данных: %PROGRAMDATA%\\Noah (Windows) или data/ (прочие).
 
     v0.22.0: %LOCALAPPDATA% → %PROGRAMDATA% (C:\\ProgramData\\Noah).
-    Причина: путь без кириллицы и без личной папки хозяина — Kokoro
-    (espeak-ng-data) падал с 0xC0000409 на путях вида
-    C:\\Users\\Илья\\… (журнал хозяина 30–31.10). ProgramData один
+    Причина: путь без кириллицы и без личной папки пользователя — Kokoro
+    (espeak-ng-data) падал с 0xC0000409 на путях, содержащих кириллицу.
+    ProgramData один для всех способов запуска, имя всегда ASCII.
     для всех способов запуска, имя всегда ASCII.
     """
     env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
