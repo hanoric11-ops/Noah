@@ -516,7 +516,8 @@ class OllamaProvider:
                 "ollama pull qwen2.5:3b — и выберите её в Настройках.")
         self._garbage_streak = 0
 
-    def _post_stream(self, payload: dict, on_delta) -> tuple[str, list[dict]]:
+    def _post_stream(self, payload: dict, on_delta,
+                     _no_continue: bool = False) -> tuple[str, list[dict]]:
         """Потоковый вызов: каждый кусочек ответа сразу уходит в панель.
 
         Если модель решит вызвать действие (tool_calls) — все накопленные

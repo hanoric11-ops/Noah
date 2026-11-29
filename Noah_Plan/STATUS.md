@@ -12,7 +12,7 @@
 | Репозиторий | github.com/hanoric11-ops/Noah |
 | Ветка (работа) | `arena/07b37283-noah` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.33.8** |
+| Текущая версия | **v0.33.9** |
 | Python-файлов | 56 |
 | Строок кода (noah/) | ~24 500 |
 | Внешние зависимости | requests, websockets, PySide6, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
@@ -273,6 +273,22 @@
 - Рабочий каталог — временная директория в `<DATA_DIR>/sandbox/`.
 
 **Тесты:** 52/52 (добавлен `tests/test_sandbox.py`, 5 тестов).
+
+## 🐛 Фикс критического сбоя запуска (29.11.2026, v0.33.9)
+
+Сбой при запуске Ной.exe: `NameError: name 'supervisor_mod' is not defined`
+(панель → настройки → whitelist host).
+
+- **`noah/ui/panel.py`**: добавлен импорт `from noah import supervisor as
+  supervisor_mod` (раньше использовался без импорта — панель падала).
+- **`noah/brains/ollama_local.py`**: фикс бага-кластера автопродолжения в
+  потоковом пути — `_no_continue` не был параметром `_post_stream`
+  (NameError при обрыве по лимиту токенов) + вызван с несуществующим
+  аргументом; теперь `_post_stream` принимает `_no_continue=False`.
+- **`noah/hub.py`**: `from pathlib import Path` (аннотация корректна).
+- Регрессионный тест `tests/test_no_undefined_names.py` (pyflakes).
+
+**Тесты:** 53/53.
 
 ## 🌟 Внедрение 7 пунктов из Sutando (29.11.2026, v0.33.2)
 
