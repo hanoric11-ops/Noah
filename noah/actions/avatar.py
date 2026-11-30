@@ -1,0 +1,164 @@
+"""Действия Ной: управление аватарам (v0.36.3 — свои модели).
+
+v0.36.3: возможность использовать СВОИ модели аватаров:
+  • avatar_add_file    — загрузить локальный файл модели (glb/gltf/obj/fbx);
+  • avatar_add_folder  — найти модели в папке и добавить все;
+  • avatar_list        — библиотека + свои модели со статусом;
+  • avatar_select      — активировать модель (библиотека или свою);
+  • avatar_remove      — удалить свою модель;
+  • avatar_render      — сгенерировать спрайты для модели.
+
+Свои модели — в дополнение к библиотеке (android встроенный, самурай
+с Grab3D, CC0): пользователь может поставить любой 3D-файл локально.
+"""
+from noah.actions import Action, register
+
+
+def avatar_list() -> str:
+    """Библиотека и свои модели аватаров (safe)."""
+    from noah.ui import avatar_lib as alib
+    lines = ["Библиотека аватаров:"]
+    for m in alib.list_models():
+        style = m["style"]
+        ready = "✓ готов" if alib.sprites_ready(style) else "требует установки"
+        lines.append(f"  · {m['name']} ({style}) — {ready}")
+    custom = alib.list_custom()
+    if custom:
+        lines.append("Свои модели:")
+        for style, info in sorted(custom.items()):
+            tag = "✓ готов" if info.get("ready") else "спрайты не готовы"
+            lines.append(f"  · {style} ({info['format']}, "
+                         f"{info['size'] // 1024} КБ) — {tag}")
+    else:
+        lines.append("Свои модели: не добавлены (загрузите файл или укажите папку)")
+    return "\n".join(lines)
+
+
+def avatar_add_file(path: str) -> str:
+    """Загрузить локальную модель аватара из файла (confirm)."""
+    from noah.ui import avatar_lib as alib
+    try:
+        entry = alib.register_custom(path)
+    except RuntimeError as e:
+        return f"Не удалось добавить модель: {e}"
+    return (f"Модель {entry['style']} ({entry['format']}, "
+            f"{entry['size'] // 1024} КБ) добавлена. "
+            f"Сгенерируйте спрайты (avatar_render) и активируйте (avatar_select).")
+
+
+def avatar_add_folder(folder: str) -> str:
+    """Найти модели в папке и добавить все (confirm)."""
+    from noah.ui import avatar_lib as alib
+    try:
+        added = alib.scan_folder(folder)
+    except RuntimeError as e:
+        return f"Не удалось добавить модели: {e}"
+    if not added:
+        return f"В папке {folder} моделей (glb/gltf/obj/fbx) не найдено"
+    names = ", ".join(a["style"] for a in added)
+    return f"Добавлено моделей: {names}. Активируйте нужную (avatar_select)."
+
+
+def avatar_select(style: str) -> str:
+    """Активировать модель аватара (confirm)."""
+    from noah.ui import avatar_lib as alib
+    if not alib.set_active(style):
+        return (f"Не удалось активировать «{style}» — модель или спрайты "
+                "ещё не готовы (сначала avatar_render).")
+    return f"Аватар «{style}» активирован."
+
+
+def avatar_remove(style: str) -> str:
+    """Удалить свою модель (confirm)."""
+    from noah.ui import avatar_lib as alib
+    if not alib.remove_custom(style):
+        return f"Модель «{style}» не найдена среди своих моделей"
+    return f"Модель «{style}» удалена."
+
+
+def avatar_render(style: str) -> str:
+    """Сгенерировать спрайты для модели (confirm — тяжёлая операция)."""
+    from noah.ui import avatar_lib as alib
+    if style == "samurai":
+        # Самурай — шаблон библиотеки: render по умолчанию
+        from noah.ui import render_sprites
+        created = render_sprites.render(style=style)
+        ok = alib.sprites_ready(style)
+        return (f"Готово: {len(created)} спрайтов" if ok
+                else "Спрайты не созданы — нужны trimesh/Pillow")
+    if alib.custom_path(style) is None:
+        return f"Модель «{style}» не зарегистрирована"
+    if alib.render_custom(style):
+        return f"Спрайты для «{style}» готовы — можно активировать."
+    return (f"Спрайты для «{style}» не созданы — нужны trimesh/Pillow "
+            "(pip install trimesh Pillow) или модель некорректна.")
+
+
+register(Action(
+    name="avatar_list",
+    description="Список аватаров: библиотека и свои модели.",
+    parameters={"type": "object", "properties": {}},
+    risk="safe",
+    func=avatar_list,
+))
+
+register(Action(
+    name="avatar_add_file",
+    description="Загрузить локальный файл модели аватара.",
+    parameters={
+        "type": "object",
+        "properties": {"path": {"type": "string",
+                                "description": "Путь к файлу (glb/gltf/obj/fbx)."}},
+        "required": ["path"],
+    },
+    risk="confirm",
+    func=avatar_add_file,
+))
+
+register(Action(
+    name="avatar_add_folder",
+    description="Найти модели аватаров в папке и добавить все.",
+    parameters={
+        "type": "object",
+        "properties": {"folder": {"type": "string", "description": "Путь к папке."}},
+        "required": ["folder"],
+    },
+    risk="confirm",
+    func=avatar_add_folder,
+))
+
+register(Action(
+    name="avatar_select",
+    description="Активировать модель аватара (библиотека или свою).",
+    parameters={
+        "type": "object",
+        "properties": {"style": {"type": "string", "description": "Имя стиля."}},
+        "required": ["style"],
+    },
+    risk="confirm",
+    func=avatar_select,
+))
+
+register(Action(
+    name="avatar_remove",
+    description="Удалить свою модель аватара.",
+    parameters={
+        "type": "object",
+        "properties": {"style": {"type": "string", "description": "Имя стиля."}},
+        "required": ["style"],
+    },
+    risk="confirm",
+    func=avatar_remove,
+))
+
+register(Action(
+    name="avatar_render",
+    description="Сгенерировать спрайты для модели аватара.",
+    parameters={
+        "type": "object",
+        "properties": {"style": {"type": "string", "description": "Имя стиля."}},
+        "required": ["style"],
+    },
+    risk="confirm",
+    func=avatar_render,
+))

@@ -252,6 +252,167 @@ def set_active(style: str, variant: str = "") -> bool:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# v0.36.3: СВОИ модели аватаров (локальные файлы + поиск в папке)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Поддерживаемые форматы 3D-моделей
+CUSTOM_FORMATS = ("glb", "gltf", "obj", "fbx")
+CUSTOM_MIN_SIZE = 10_000   # 10 КБ — ниже — не модель, а ошибочный файл
+
+
+def _custom_dir() -> Path:
+    """Папка с файлами пользовательских моделей (копии для безопасности)."""
+    d = AVATARS_DIR / "custom"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _normalize_name(name: str) -> str:
+    """Имя стиля из имени файла: без расширения, нижний регистр, безопасный.
+
+    Пробелы и не-латинские символы — через «-»: стиль — идентификатор
+    папки спрайтов, лучше без пробелов.
+    """
+    n = str(name or "").strip().lower()
+    n = n.rsplit(".", 1)[0] if "." in n else n
+    n = "".join(c if (c.isalnum() or c in "-_") else "-" for c in n)
+    n = "-".join(filter(None, (part for part in n.split("-"))))
+    return (n or "custom")[:40]
+
+
+def _valid_model_file(path: Path) -> str | None:
+    """Проверить файл как 3D-модель: расширение + размер. Возвращает fmt."""
+    ext = path.suffix.lower().lstrip(".")
+    if ext not in CUSTOM_FORMATS:
+        return None
+    if not path.exists() or path.stat().st_size < CUSTOM_MIN_SIZE:
+        return None
+    return ext
+
+
+def register_custom(path: str | Path, name: str | None = None) -> dict:
+    """Зарегистрировать локальную модель как свой аватар.
+
+    Файл копируется в data/avatars/custom/ (оригинал не трогается),
+    записывается в манифест. Имя стиля — из имени файла (или явно).
+    Возвращает запись манифеста; RuntimeError — если файл не модель.
+    """
+    src = Path(path)
+    fmt = _valid_model_file(src)
+    if fmt is None:
+        raise RuntimeError(
+            f"неверный файл модели: {src.name} — нужен "
+            + "/".join("." + f for f in CUSTOM_FORMATS)
+            + f" (минимум {CUSTOM_MIN_SIZE // 1024} КБ)")
+    style = _normalize_name(name or src.stem)
+    dst = _custom_dir() / f"{style}.{fmt}"
+    try:
+        import shutil
+        if dst.exists():
+            dst.unlink()
+        shutil.copy2(src, dst)
+    except Exception as e:
+        raise RuntimeError(f"не скопировал файл модели в папку аватаров: {e}")
+    data = load_manifest()
+    custom = data.setdefault("custom", {})
+    custom[style] = {"format": fmt, "source": str(src), "size": dst.stat().st_size}
+    data.setdefault("history", []).append(style)
+    save_manifest(data)
+    return {"style": style, "format": fmt, "path": str(dst),
+            "size": dst.stat().st_size}
+
+
+def scan_folder(folder: str | Path) -> list[dict]:
+    """Найти модели в папке и зарегистрировать каждую. Возвращает добавленные."""
+    root = Path(folder)
+    if not root.is_dir():
+        raise RuntimeError(f"папка не существует: {root}")
+    added: list[dict] = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and _valid_model_file(p):
+            try:
+                added.append(register_custom(p))
+            except RuntimeError:
+                continue
+    return added
+
+
+def custom_path(style: str) -> Path | None:
+    """Путь к зарегистрированной пользовательской модели."""
+    data = load_manifest()
+    entry = (data.get("custom") or {}).get(style)
+    if not entry:
+        return None
+    for fmt in CUSTOM_FORMATS:
+        p = _custom_dir() / f"{style}.{fmt}"
+        if p.exists():
+            return p
+    return None
+
+
+def list_custom() -> dict[str, dict]:
+    """Все зарегистрированные пользовательские модели (то, что на диске)."""
+    data = load_manifest()
+    out: dict[str, dict] = {}
+    for style, entry in (data.get("custom") or {}).items():
+        p = custom_path(style)
+        if p is not None:
+            out[style] = {
+                "format": entry.get("format", p.suffix.lower().lstrip(".")),
+                "source": entry.get("source", ""),
+                "size": p.stat().st_size,
+                "ready": sprites_ready(style),
+            }
+    return out
+
+
+def remove_custom(style: str) -> bool:
+    """Удалить регистрацию (и файл) пользовательской модели."""
+    data = load_manifest()
+    custom = data.get("custom") or {}
+    if style not in custom:
+        return False
+    p = custom_path(style)
+    if p is not None:
+        try:
+            p.unlink(missing_ok=True)
+        except Exception:
+            pass
+    # и спрайты этого стиля
+    sd = sprite_dir(style)
+    try:
+        for f in sd.glob("*.png"):
+            f.unlink(missing_ok=True)
+    except Exception:
+        pass
+    custom.pop(style, None)
+    data["custom"] = custom
+    save_manifest(data)
+    return True
+
+
+def render_custom(style: str, size: int = 150) -> bool:
+    """Сгенерировать спрайты для пользовательской модели (trimesh/Pillow).
+
+    Запускает render_sprites в subprocess (как для Самурай) — тяжёлый
+    процесс не блокирует интерфейс. Возвращает True, если спрайты готовы.
+    """
+    p = custom_path(style)
+    if p is None:
+        return False
+    import subprocess
+    import sys
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "noah.ui.render_sprites",
+             "--model", str(p), "--style", style, "--size", str(size)],
+            capture_output=True, text=True, timeout=300)
+        return r.returncode == 0 and sprites_ready(style)
+    except Exception:
+        return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Проверка готовности
 # ─────────────────────────────────────────────────────────────────────────────
 
