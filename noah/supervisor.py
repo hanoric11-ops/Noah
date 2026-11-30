@@ -88,6 +88,15 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # Gmail API (Google API; без OAuth — через API-ключ при настройке).
     ("gmail.googleapis.com", "Gmail API (почта)"),
     ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
+    # v0.36.3: исключение для всех ссылок, уже используемых в функциях,
+    # навыках и модулях проекта — для полноценной работы Ной.
+    ("z.ai", "консоль Z.ai (облачный мозг)"),
+    ("console.groq.com", "консоль Groq (облачный мозг)"),
+    ("core.telegram.org", "Telegram Core (Telegram-интеграция)"),
+    ("developers.google.com", "Gmail интеграция (документация Google)"),
+    ("n8n-io-n8n.mintlify.app", "n8n интеграция (документация n8n)"),
+    ("grab3d.com", "аватар Самурай (Grab3D, CC0)"),
+    ("www.w3.org", "SVG-иконки UI (namespace W3C, не сетевой запрос)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.

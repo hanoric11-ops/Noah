@@ -97,3 +97,4 @@ from noah.actions import cleanup as _cleanup  # noqa: E402,F401  (v0.33.9: фа�
 from noah.actions import office as _office  # noqa: E402,F401  (v0.33.16: офис-файлы Word/Excel/PowerPoint/PDF)
 from noah.actions import brain as _brain  # noqa: E402,F401  (v0.33.25: адаптивный мозг — оптимизация §6)
 from noah.actions import models as _models  # noqa: E402,F401  (v0.34.9: пункт 1 — standalone exe + локальные модели)
+from noah.actions import avatar as _avatar  # noqa: E402,F401  (v0.36.3: свои модели аватаров)

@@ -1,5 +1,39 @@
 # Исправления в проекте Noah
 
+## 30 ноября 2026 — v0.36.3: новая поставка (этап, аватары, whitelist, чекап)
+
+**1. Этап и структура проекта — `docs/PROJECT_STAGE.md`.**
+- Документ: фаза коммерциализации, готовность по 13 требованиям, вехи
+  v0.33–v0.36, полная структура проекта, архитектура и состояние чекапов.
+- Что осталось на ПК: runtime-проверка, финальная exe-сборка, упаковка.
+
+**2. Свои модели аватаров (в дополнение к библиотеке).**
+- `noah/ui/avatar_lib.py`: `register_custom` (загрузка локального файла,
+  glb/gltf/obj/fbx — копия в `data/avatars/custom/`), `scan_folder`
+  (поиск в папке), `list_custom`, `custom_path`, `remove_custom`,
+  `render_custom` (спрайты в subprocess). Manifest-поддержка `custom`.
+- `noah/ui/render_sprites.py::render()` параметризован по стилю
+  (раньше hardcoded «samurai»); CLI `--style`.
+- `noah/actions/avatar.py` — 6 действий: avatar_add_file, avatar_add_folder,
+  avatar_list, avatar_select, avatar_remove, avatar_render.
+- `noah/ui/panel.py` — отдельный раздел «Свои модели аватаров»: список,
+  кнопки загрузить файл / найти в папке / активировать / спрайты / удалить.
+- Документация: `docs/AVATARS.md`.
+- Тесты: `tests/test_avatar_custom.py` (12).
+
+**3. Whitelist исключений для всех ссылок проекта.**
+- `noah/supervisor.py::ALLOWED_HOSTS` — 6 новых хостов, используемых в
+  функциях/навыках/модулях: `z.ai`, `console.groq.com`, `core.telegram.org`,
+  `developers.google.com`, `n8n-io-n8n.mintlify.app`, `grab3d.com`,
+  `www.w3.org` (v0.36.3).
+- `tests/test_supervisor_whitelist.py` — regression: все хосты проекта
+  (noah/scripts/docs/skills, .py/.md) должны быть в whitelist.
+
+**4. Полный чекап функций, умений, навыков, модулей.**
+- pyflakes: чист (остались только intentional availability-probes).
+- compileall: все модули без ошибок.
+- Тесты: 212+ ✅.
+
 ## 30 ноября 2026 — v0.36.1: панель открывается снова (иконки) + честный FixPython
 
 **Причина сбоя хозяина (отчёт `crash_20261130_003442.log`):** окно

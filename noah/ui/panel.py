@@ -4221,6 +4221,62 @@ class Panel(QMainWindow):
         self.btn_samurai.clicked.connect(self._samurai_install)
         _samurai_row.addWidget(self.btn_samurai, 1)
         flu.addRow("Самурай:", _samurai_row)
+        # v0.36.2: СВОИ модели аватаров — в дополнение к библиотеке.
+        # Отдельный раздел: загрузка локальных файлов + поиск в папке.
+        gb_avatar_custom = QGroupBox("Аватары — свои модели (локальные файлы / папка)")
+        flc_av = QFormLayout(gb_avatar_custom)
+        self.lst_custom_avatar = QListWidget()
+        self.lst_custom_avatar.setMaximumHeight(150)
+        flc_av.addRow("Свои модели:", self.lst_custom_avatar)
+        _av_row1 = QHBoxLayout()
+        self.btn_avatar_file = QPushButton("Загрузить файл…")
+        self.btn_avatar_file.setObjectName("ghost")
+        self.btn_avatar_file.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_file.setToolTip(
+            "Выбрать локальный файл модели: .glb, .gltf, .obj, .fbx")
+        self.btn_avatar_file.clicked.connect(self._avatar_add_file_clicked)
+        self.btn_avatar_folder = QPushButton("Найти в папке…")
+        self.btn_avatar_folder.setObjectName("ghost")
+        self.btn_avatar_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_folder.setToolTip(
+            "Найти модели в папке — все подходящие файлы будут добавлены")
+        self.btn_avatar_folder.clicked.connect(self._avatar_add_folder_clicked)
+        _av_row1.addWidget(self.btn_avatar_file, 1)
+        _av_row1.addWidget(self.btn_avatar_folder, 1)
+        flc_av.addRow(_av_row1)
+        _av_row2 = QHBoxLayout()
+        self.btn_avatar_activate = QPushButton("Активировать")
+        self.btn_avatar_activate.setObjectName("ghost")
+        self.btn_avatar_activate.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_activate.setToolTip(
+            "Включить выбранную модель как активный аватар")
+        self.btn_avatar_activate.clicked.connect(self._avatar_activate_clicked)
+        self.btn_avatar_render = QPushButton("Спрайты")
+        self.btn_avatar_render.setObjectName("ghost")
+        self.btn_avatar_render.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_render.setToolTip(
+            "Сгенерировать спрайты для выбранной модели (нужны trimesh/Pillow)")
+        self.btn_avatar_render.clicked.connect(self._avatar_render_clicked)
+        self.btn_avatar_remove = QPushButton("Удалить")
+        self.btn_avatar_remove.setObjectName("ghost")
+        self.btn_avatar_remove.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_remove.setToolTip("Удалить выбранную модель и её спрайты")
+        self.btn_avatar_remove.clicked.connect(self._avatar_remove_clicked)
+        _av_row2.addWidget(self.btn_avatar_activate, 1)
+        _av_row2.addWidget(self.btn_avatar_render, 1)
+        _av_row2.addWidget(self.btn_avatar_remove, 1)
+        flc_av.addRow(_av_row2)
+        _av_hint = QLabel(
+            "Свои модели — в дополнение к библиотеке (Андроид встроен, Самурай "
+            "с Grab3D). Файл копируется в data/avatars/custom/, оригинал не "
+            "трогается. После добавления — «Спрайты», потом «Активировать». "
+            "Форматы: .glb, .gltf, .obj, .fbx.")
+        _av_hint.setObjectName("pageSub")
+        _av_hint.setWordWrap(True)
+        flc_av.addRow(_av_hint)
+        iv.addWidget(gb_avatar_custom)
+        self._settings_extra.append(gb_avatar_custom)
+        self._avatar_custom_refresh()
         self.cb_frameless = QCheckBox("Шапка окна в стиле Киры (без системной рамки)")
         self.cb_frameless.setChecked(bool(self.cfg.get("ui", {}).get("frameless", True)))
         flu.addRow(self.cb_frameless)
@@ -6532,6 +6588,110 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
+
+    # v0.36.2: Свои модели аватаров — загрузка файла / поиск в папке
+
+    def _avatar_custom_refresh(self) -> None:
+        """Обновить список своих моделей в настройках."""
+        try:
+            from noah.ui import avatar_lib as alib
+            custom = alib.list_custom()
+            self.lst_custom_avatar.clear()
+            for style, info in sorted(custom.items()):
+                tag = "✓ готов" if info.get("ready") else "без спрайтов"
+                self.lst_custom_avatar.addItem(
+                    f"{style} ({info['format']}, {info['size'] // 1024} КБ) — {tag}")
+            if not custom:
+                self.lst_custom_avatar.addItem("своих моделей пока нет")
+        except Exception:
+            pass
+
+    def _avatar_add_file_clicked(self) -> None:
+        """Загрузить локальный файл модели аватара."""
+        from noah.ui import avatar_lib as alib
+        path, _f = QFileDialog.getOpenFileName(
+            self, "Модель аватара", "",
+            "3D-модели (*.glb *.gltf *.obj *.fbx);;Все файлы (*)")
+        if not path:
+            return
+        try:
+            entry = alib.register_custom(path)
+            self._toast(APP_NAME,
+                        f"Модель {entry['style']} добавлена — нажмите "
+                        "«Спрайты», затем «Активировать».", 9000)
+        except Exception as e:
+            self._toast(APP_NAME, f"Не удалось добавить модель: {e}", 9000)
+        self._avatar_custom_refresh()
+
+    def _avatar_add_folder_clicked(self) -> None:
+        """Найти модели в папке и добавить все."""
+        from noah.ui import avatar_lib as alib
+        folder = QFileDialog.getExistingDirectory(self, "Папка с моделями")
+        if not folder:
+            return
+        try:
+            added = alib.scan_folder(folder)
+            if added:
+                names = ", ".join(a["style"] for a in added)
+                self._toast(APP_NAME, f"Добавлено моделей: {names}", 9000)
+            else:
+                self._toast(APP_NAME,
+                            "В папке моделей (glb/gltf/obj/fbx) не найдено", 8000)
+        except Exception as e:
+            self._toast(APP_NAME, f"Не удалось добавить модели: {e}", 9000)
+        self._avatar_custom_refresh()
+
+    def _avatar_activate_clicked(self) -> None:
+        """Активировать выбранную модель."""
+        from noah.ui import avatar_lib as alib
+        item = self.lst_custom_avatar.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Выберите модель в списке", 6000)
+            return
+        style = item.text().split(" ")[0]
+        if alib.set_active(style):
+            self._toast(APP_NAME, f"Аватар «{style}» активирован", 8000)
+            self._avatar_style_changed()
+        else:
+            self._toast(APP_NAME,
+                        f"«{style}» ещё не готов — сначала «Спрайты»", 8000)
+
+    def _avatar_remove_clicked(self) -> None:
+        """Удалить выбранную модель."""
+        from noah.ui import avatar_lib as alib
+        item = self.lst_custom_avatar.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Выберите модель в списке", 6000)
+            return
+        style = item.text().split(" ")[0]
+        if alib.remove_custom(style):
+            self._toast(APP_NAME, f"Модель «{style}» удалена", 8000)
+        self._avatar_custom_refresh()
+
+    def _avatar_render_clicked(self) -> None:
+        """Сгенерировать спрайты для выбранной модели (в фоне)."""
+        from noah.ui import avatar_lib as alib
+        item = self.lst_custom_avatar.currentItem()
+        if item is None:
+            self._toast(APP_NAME, "Выберите модель в списке", 6000)
+            return
+        style = item.text().split(" ")[0]
+        self._toast(APP_NAME, f"Генерирую спрайты для «{style}»…", 4000)
+
+        def _work():
+            try:
+                ok = alib.render_custom(style)
+                self._toast(APP_NAME,
+                            f"Спрайты «{style}» готовы — активируйте"
+                            if ok else
+                            "Спрайты не созданы — нужны trimesh/Pillow",
+                            9000)
+            except Exception as e:
+                self._toast(APP_NAME, f"Сбой спрайтов: {e}", 9000)
+            finally:
+                self._avatar_custom_refresh()
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def _samurai_install(self) -> None:
         """v0.32.0: скачать модель Самурай и сгенерировать спрайты."""

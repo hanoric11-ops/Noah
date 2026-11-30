@@ -80,22 +80,28 @@ def _render_one(trimesh, scene, out: Path, size: int, cam_angle: float) -> bool:
         return False
 
 
-def render(model: Path | None = None, size: int = 150) -> list[Path]:
-    """Сгенерировать все спрайты. Возвращает список созданных PNG."""
+def render(model: Path | None = None, size: int = 150,
+           style: str = "samurai") -> list[Path]:
+    """Сгенерировать все спрайты. Возвращает список созданных PNG.
+
+    v0.36.3: стиль параметризован — работает и для Самурай (библиотека)
+    и для пользовательских моделей (register_custom в avatar_lib).
+    """
     trimesh, ok = _import_trimesh()
     if not ok:
         return []
     model = model or _model_path()
     if not model:
-        print("[render_sprites] Модель не найдена — скачайте Самурай в "
-              "Grab3D.com (CC0) в data/avatars/samurai.glb или укажите --model")
+        print(f"[render_sprites] Модель не найдена — укажите --model "
+              f"(стиль «{style}»), либо скачайте Самурай (Grab3D, CC0) "
+              f"в data/avatars/samurai.glb")
         return []
     try:
         scene = trimesh.load(str(model), force="scene")
     except Exception as e:
         print(f"[render_sprites] Не удалось загрузить модель: {e}")
         return []
-    out_dir = alib.sprite_dir("samurai")
+    out_dir = alib.sprite_dir(style)
     # Углы для разных состояний (иллюзия поз/движения)
     angles = {"idle": 0.0, "thinking": 12.0, "acting": -10.0,
               "waiting_confirm": 6.0, "error": -18.0}
@@ -111,14 +117,17 @@ def render(model: Path | None = None, size: int = 150) -> list[Path]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Спрайты аватара Самурай")
-    parser.add_argument("--model", default=None, help="Путь к GLB/FBX")
+    parser = argparse.ArgumentParser(description="Спрайты аватара (Самурай или своя модель)")
+    parser.add_argument("--model", default=None, help="Путь к GLB/FBX/OBJ")
+    parser.add_argument("--style", default="samurai",
+                        help="Стиль-имя (самурай или пользовательская модель)")
     parser.add_argument("--size", type=int, default=150, help="Размер PNG")
     args = parser.parse_args()
-    created = render(Path(args.model) if args.model else None, args.size)
+    created = render(Path(args.model) if args.model else None,
+                     args.size, style=args.style)
     if created:
         print(f"[render_sprites] Готово: {len(created)} спрайтов в "
-              f"{alib.sprite_dir('samurai')}")
+              f"{alib.sprite_dir(args.style)}")
         return 0
     print("[render_sprites] Спрайты не созданы — аватар останется android-стилем")
     return 2
