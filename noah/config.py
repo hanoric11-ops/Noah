@@ -341,11 +341,11 @@ def load() -> dict:
         _eng = str(_v.get("tts_engine", "bluetts") or "bluetts").strip().lower()
         if _eng not in ("bluetts", "blue", "bluev3"):
             _v["tts_engine"] = "bluetts"
-        _blue = {"maya", "noa", "lily", "tamar", "shira", "yael", "emma",
-                 "sara", "adam", "daniel", "david", "jonathan", "ethan",
-                 "michael", "ariel"}
+        # голоса Blue TTS берём из единственного реестра (voice_engine),
+        # чтобы список не разъезжался с движком
+        from noah.voice_engine import BLUE_VOICES
         _voice = str(_v.get("tts_voice", "maya") or "maya").strip().lower()
-        if _voice not in _blue:
+        if _voice not in BLUE_VOICES:
             _v["tts_voice"] = "maya"
     except Exception:
         pass
