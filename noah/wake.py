@@ -137,6 +137,18 @@ class WakeListener:
         self._ever_voiced = False
         self._t_start = 0.0
         self._t_diag = 0.0
+        # v0.36.3 «Журнал без спама»: фрагменты и громкие звуки считаем и
+        # пишем одной строкой раз в минуту. Раньше каждая секунда тишины
+        # давала строку «фрагмент … текст пуст (nsp 0.0, alp 0.0)» — за
+        # 4 минуты журнал хозяина вырос на сотню бесполезных строк, а
+        # причина («речь есть, текста нет») в них тонула.
+        self._empty_frags = 0
+        self._empty_frag_s = 0.0
+        self._nsp_seen: list[float] = []
+        self._alp_seen: list[float] = []
+        self._loud_n = 0
+        self._t_loud_log = 0.0
+        self._t_empty_log = 0.0
 
     # --------------------------------------------------------------- API
     @property
@@ -443,6 +455,38 @@ class WakeListener:
             return False
         return True
 
+    def _flush_empty_frags(self) -> None:
+        """Одна честная строка про «фрагменты без текста» (v0.36.3).
+
+        Пишем не «фрагмент пуст» на каждую секунду тишины, а сводку:
+        сколько фрагментов, их суммарная длина и средняя уверенность
+        распознавания. Именно эта строка объясняет, ПОЧЕМУ Ной не слышит:
+          • nsp высокий (≈0.6+)  — в микрофон идёт тишина/шум;
+          • nsp ~0, alp ≈ 0.0    — аудио есть, но распознавание пустое
+                                   (тихий микрофон, не тот язык модели).
+        """
+        if not self._empty_frags:
+            self._t_empty_log = time.time()
+            return
+        n = self._empty_frags
+        nsp = (sum(self._nsp_seen) / len(self._nsp_seen)) if self._nsp_seen else 0.0
+        alp = (sum(self._alp_seen) / len(self._alp_seen)) if self._alp_seen else 0.0
+        hint = ""
+        if nsp >= 0.6:
+            hint = " — похоже, в микрофон идёт тишина/шум"
+        elif abs(alp) < 0.2:
+            hint = (" — звук есть, а текста нет: микрофон тихий или модель "
+                    "слушает не тот язык (Настройки → язык голоса «ru»)")
+        journal.log("будилка",
+                    f"фрагменты без текста: {n} за минуту, "
+                    f"суммарно {self._empty_frag_s:.1f} с, "
+                    f"nsp {nsp:.2f}, alp {alp:.2f}{hint}")
+        self._empty_frags = 0
+        self._empty_frag_s = 0.0
+        self._nsp_seen = []
+        self._alp_seen = []
+        self._t_empty_log = time.time()
+
     def _run(self) -> None:
         import numpy as np
         frame_bytes = None
@@ -492,10 +536,16 @@ class WakeListener:
                                            f"alp {meta.get('avg_logprob')}, "
                                            f"{len(audio) / 16000.0:.1f} с)")
                 elif not text:
-                    journal.log("будилка", f"фрагмент {len(audio) / 16000.0:.1f} с "
-                                           f"— текст пуст (nsp "
-                                           f"{meta.get('no_speech_prob')}, alp "
-                                           f"{meta.get('avg_logprob')})")
+                    # v0.36.3: копим и пишем сводкой раз в минуту
+                    self._empty_frags += 1
+                    self._empty_frag_s += len(audio) / 16000.0
+                    try:
+                        self._nsp_seen.append(float(meta.get("no_speech_prob") or 0.0))
+                        self._alp_seen.append(float(meta.get("avg_logprob") or 0.0))
+                    except Exception:                          # noqa: BLE001
+                        pass
+                    if time.time() - self._t_empty_log > 60.0:
+                        self._flush_empty_frags()
             if state == "idle":
                 # v0.26.0: страховка имени вторым движком (voice.stt_fallback):
                 # уверенная КОРОТКАЯ речь, где имени нет, — один проход whisper
@@ -706,9 +756,14 @@ class WakeListener:
                 self._rms_peak = rms
             if rms > 800.0 and time.time() - self._t_loud > 10.0:
                 self._t_loud = time.time()
-                journal.log("будилка", f"громкий звук: rms {rms:.0f} "
-                                       f"(порог {thr_launch:.0f}, "
-                                       f"шум {noise:.0f})")
+                self._loud_n += 1
+                if time.time() - self._t_loud_log > 60.0:
+                    self._t_loud_log = time.time()
+                    journal.log("будилка", f"громкие звуки: {self._loud_n} за "
+                                           f"минуту, последний rms {rms:.0f} "
+                                           f"(порог {thr_launch:.0f}, "
+                                           f"шум {noise:.0f})")
+                    self._loud_n = 0
             if not voiced and not seg_voice:
                 noise = noise * 0.95 + min(rms, noise) * 0.05
                 # --- автогейн: тянем услышанный шум к цели ~100 ед. ---
@@ -735,6 +790,7 @@ class WakeListener:
                              f"порог {thr_launch:.0f}, гейн ×{self._gain:.1f}, "
                              f"{state}, {heard}, пик {self._rms_peak:.0f}")
                 self._rms_peak = 0.0
+                self._flush_empty_frags()
             if voiced:
                 hangover = 6              # 180 мс мостик через микропаузы
                 if state == "command":

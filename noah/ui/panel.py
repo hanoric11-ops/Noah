@@ -65,9 +65,10 @@ from noah import APP_NAME, BASE_DIR, __version__
 from noah import config as cfgmod
 from noah import backup as backupmod
 from noah import voice as voicemod
-# v0.20.0 «Дыхание»: голос Ной — свой движок: Kokoro-82M (рот, процессор) +
-# faster-whisper (уши). Сервер Voicebox выведен из тракта — модуль не
-# импортируется, сервер сам не поднимается, видеопамять — только мозгу.
+# v0.36.4: голос Ной — свой движок: Blue TTS v3 (рот, процессор, студийное
+# качество) + GigaAM-v3 (уши, ONNX; whisper — честный запасной). Сервер
+# Voicebox выведен из тракта — модуль не импортируется, сервер сам не
+# поднимается, видеопамять — только мозгу.
 from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
 from noah import hardware as hwmod
 from noah import journal  # v0.9.17: чёрный ящик — панель тоже пишет шаги
@@ -76,6 +77,7 @@ from noah.supervisor import ALLOWED_HOSTS
 from noah.bus import BusClient
 from noah.personal import PREF_CATEGORIES, WIZARD_STEPS
 from .avatar import Avatar
+from . import avatar_lib as alib
 
 # ФИКС (ночной чек-ап pyflakes): раньше в трёх except-блоках звали log,
 # которого в модуле нет — обработчик ошибок сам падал с NameError
@@ -1012,8 +1014,8 @@ class Panel(QMainWindow):
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
-        # ответов/напоминаний, уши для «Говорить»); докачка Kokoro идёт
-        # в том же фоне — панель не ждёт ни секунды
+        # ответов/напоминаний, уши для «Говорить»); докачка Blue TTS и
+        # ушей GigaAM идёт в том же фоне — панель не ждёт ни секунды
         threading.Thread(target=lambda: ve.ENGINE.build(self.cfg),
                          daemon=True, name="noah-engine-build").start()
         self._dl_last = 0.0        # троттлинг прогресс-событий загрузок
@@ -1870,24 +1872,20 @@ class Panel(QMainWindow):
             self._dl_hide_timer.start(12000)
 
     # ------------------------------------------------ v0.20.0: голос Ной
-    # Рот — Kokoro (процессор, ONNX, не роботизированный), уши —
-    # faster-whisper. Сервер Voicebox выведен из тракта: ни установки,
-    # ни прогрева, ни клонов — четыре готовых русских голоса.
+    # Рот — Blue TTS v3 (процессор, ONNX, студийное качество), уши —
+    # GigaAM-v3 (быстрые) + faster-whisper (запасной). Сервер Voicebox
+    # выведен из тракта: ни установки, ни прогрева, ни клонов.
 
     def _fill_voice_combo(self) -> None:
-        """Голоса выбранного движка озвучки.
+        """Голоса рта Ной — Blue TTS v3 (v0.36.4: движок один).
 
-        v0.30.8: два движка — Kokoro (Света/Маша/Дима) и Blue TTS v3
-        (15 голосов). Выбор движка влияет на список голосов.
+        Kokoro удалён из проекта полностью, поэтому список голосов больше
+        не зависит от «движка»: всегда 15 голосов Blue TTS v3. Старый
+        голос Kokoro в config.json (sveta/dima/…) просто не находится в
+        списке — панель честно встаёт на голос по умолчанию.
         """
-        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "kokoro")
-                   or "kokoro").strip().lower()
-        if _eng == "bluetts":
-            voices = getattr(ve, "BLUE_VOICES", ve.KOKORO_VOICES)
-            default = "maya"
-        else:
-            voices = ve.KOKORO_VOICES
-            default = "sveta"
+        voices = getattr(ve, "BLUE_VOICES", {})
+        default = str(getattr(ve, "DEFAULT_BLUE_VOICE", "maya") or "maya")
         self._voice_ids = []
         self.cmb_voice.blockSignals(True)
         self.cmb_voice.clear()
@@ -1945,16 +1943,9 @@ class Panel(QMainWindow):
             line = "движок речи ещё не собран"
         _is_blue = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.BlueMouth)
                     if hasattr(ve, "BlueMouth") else False)
-        _is_kokoro = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.KokoroMouth)
-                      if hasattr(ve, "KokoroMouth") else False)
         if _is_blue:
             extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime, 44.1 кГц): "
                      "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
-        elif _is_kokoro:
-            extra = ("Kokoro работает на процессоре (ONNX Runtime): видеопамять остаётся мозгу. "
-                     "Голос применяется к следующим фразам." if _is_kokoro else
-                     "Kokoro работает на процессоре: видеопамять остаётся мозгу. "
-                     "Голос применяется к следующим фразам.")
         else:
             extra = "Голос применяется к следующим фразам."
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
@@ -1980,16 +1971,12 @@ class Panel(QMainWindow):
         """«Послушать» — тестовая фраза выбранным голосом."""
         ids = getattr(self, "_voice_ids", [])
         idx = self.cmb_voice.currentIndex()
-        vid = ids[idx] if 0 <= idx < len(ids) else "sveta"
+        vid = ids[idx] if 0 <= idx < len(ids) else str(
+            getattr(ve, "DEFAULT_BLUE_VOICE", "maya") or "maya")
         self.speaker.voice_name = vid
         if hasattr(self, "cmb_audio_out"):
             self.speaker.output_device = self._selected_output_device()
-        _eng = str(self.cfg.get("voice", {}).get("tts_engine", "kokoro")
-                   or "kokoro").strip().lower()
-        if _eng == "bluetts":
-            _vdict = getattr(ve, "BLUE_VOICES", ve.KOKORO_VOICES)
-        else:
-            _vdict = ve.KOKORO_VOICES
+        _vdict = getattr(ve, "BLUE_VOICES", {})
         label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
         self.speaker.say(f"Привет! Голос {label} на связи, пользователь. "
                          f"Служу верно — напоминания скажу точно в срок.",
@@ -4099,24 +4086,17 @@ class Panel(QMainWindow):
         vcfg = self.cfg.get("voice", {})
         gb_voice = QGroupBox("Голос и уши (рот + будилка + распознавание)")
         flv = QFormLayout(gb_voice)
-        # Движок речи: Kokoro-82M / Blue TTS v3 (v0.30.6: Пайпер удалён)
-        self.cmb_tts_engine = QComboBox()
-        self.cmb_tts_engine.addItems(["kokoro", "bluetts"])
-        _no_wheel(self.cmb_tts_engine)
-        self.cmb_tts_engine.setToolTip(
-            "Kokoro-82M — ONNX Runtime, процессор, не роботизированный.\n"
-            "Blue TTS v3 — 99M параметров, 44.1 кГц, MOS 4.43/5, более\n"
-            "естественный звук. Оба работают локально на процессоре.")
-        _eng_saved = str(vcfg.get("tts_engine", "kokoro") or "kokoro").strip().lower()
-        if _eng_saved in ("kokoro", "bluetts"):
-            self.cmb_tts_engine.setCurrentText(_eng_saved)
-        flv.addRow("Движок речи:", self.cmb_tts_engine)
-        # v0.30.8: смена движка → перезаполнение списка голосов
-        try:
-            self.cmb_tts_engine.currentTextChanged.connect(
-                lambda _t: self._fill_voice_combo())
-        except Exception:
-            pass
+        # Движок речи (v0.36.4): ОДИН — Blue TTS v3, студийное качество.
+        # Kokoro удалён из проекта полностью (требование хозяина), поэтому
+        # выбора движка больше нет: вместо выпадающего списка — честная
+        # надпись, что именно говорит, и кнопка «Послушать» ниже.
+        self.cmb_tts_engine = None            # совместимость: старый код панели
+        self.lbl_tts_engine = QLabel(
+            "Blue TTS v3 — студийное качество (99M, 44.1 кГц, MOS 4.43/5).\n"
+            "Работает локально на процессоре: видеопамять остаётся мозгу.\n"
+            "Это единственный движок речи — Kokoro удалён из проекта.")
+        self.lbl_tts_engine.setWordWrap(True)
+        flv.addRow("Движок речи:", self.lbl_tts_engine)
         # Будилка
         self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
         self.cb_wake.setChecked(bool(vcfg.get("wake_enabled", True)))
@@ -4176,8 +4156,8 @@ class Panel(QMainWindow):
         self.ed_voice_speed.setToolTip(
             "Скорость речи Ноя (0.8–1.3).\n"
             "1.0 — естественный темп. 0.8 — slower, спокойнее;\n"
-            "1.2–1.3 — быстрее, бодро. Kokoro читает с естественной\n"
-            "интонацией и паузами — эта настройка тонко регулирует темп.")
+            "1.2–1.3 — быстрее, бодро. Blue TTS v3 говорит с живой\n"
+            "интонацией; эта настройка тонко регулирует темп.")
         flv.addRow("Скорость речи:", self.ed_voice_speed)
         iv.addWidget(gb_voice)
 
@@ -4199,84 +4179,45 @@ class Panel(QMainWindow):
         self.cb_avatar_pin = QCheckBox("Эмблема запоминает своё место на экране")
         self.cb_avatar_pin.setChecked(bool(self.cfg.get("ui", {}).get("avatar_pin_pos", True)))
         flu.addRow(self.cb_avatar_pin)
-        # v0.32.0: выбор стиля аватару (android / samurai-библиотека)
+        # v0.36.4 «Библиотека аватаров»: не один самурай, а ВЫБОР из
+        # каталога Grab3D (CC0 1.0) — с ним хоть самурай, хоть андроид,
+        # хоть рыцарь, эльф, пират, робот… Список строится по
+        # noah/ui/avatar_lib.py; выбор помнится в ui.avatar_style и в
+        # манифесте библиотеки (data/avatars/manifest.json).
         self.cmb_avatar_style = QComboBox()
-        self.cmb_avatar_style.addItem("Андроид (встроено)", "android")
-        self.cmb_avatar_style.addItem("Самурай (Grab3D, CC0)", "samurai")
+        _no_wheel(self.cmb_avatar_style)
+        self.cmb_avatar_style.setMaxVisibleItems(18)
+        for _m in alib.list_models():
+            _mark = "" if _m.get("ready") else " — не установлен"
+            self.cmb_avatar_style.addItem(f"{_m['name']}{_mark}", _m["style"])
         _style = str(self.cfg.get("ui", {}).get("avatar_style", "android"))
         _idx = self.cmb_avatar_style.findData(_style)
         if _idx >= 0:
             self.cmb_avatar_style.setCurrentIndex(_idx)
         self.cmb_avatar_style.currentIndexChanged.connect(self._avatar_style_changed)
-        flu.addRow("Стиль аватара:", self.cmb_avatar_style)
+        flu.addRow("Аватар (библиотека):", self.cmb_avatar_style)
         self.cmb_avatar_style.setToolTip(
-            "Самурай — 3D-модель из библиотеки Grab3D (CC0). Нужна модель и "
-            "спрайты: нажмите «Установить Самурай»"
-        )
-        # v0.32.0: кнопка установки модели Самурай + генерации спрайтов
-        _samurai_row = QHBoxLayout()
-        self.btn_samurai = QPushButton("Установить Самурай (скачать + спрайты)")
-        self.btn_samurai.setObjectName("ghost")
-        self.btn_samurai.setCursor(Qt.PointingHandCursor)
-        self.btn_samurai.clicked.connect(self._samurai_install)
-        _samurai_row.addWidget(self.btn_samurai, 1)
-        flu.addRow("Самурай:", _samurai_row)
-        # v0.36.2: СВОИ модели аватаров — в дополнение к библиотеке.
-        # Отдельный раздел: загрузка локальных файлов + поиск в папке.
-        gb_avatar_custom = QGroupBox("Аватары — свои модели (локальные файлы / папка)")
-        flc_av = QFormLayout(gb_avatar_custom)
-        self.lst_custom_avatar = QListWidget()
-        self.lst_custom_avatar.setMaximumHeight(150)
-        flc_av.addRow("Свои модели:", self.lst_custom_avatar)
-        _av_row1 = QHBoxLayout()
-        self.btn_avatar_file = QPushButton("Загрузить файл…")
-        self.btn_avatar_file.setObjectName("ghost")
-        self.btn_avatar_file.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_file.setToolTip(
-            "Выбрать локальный файл модели: .glb, .gltf, .obj, .fbx")
-        self.btn_avatar_file.clicked.connect(self._avatar_add_file_clicked)
-        self.btn_avatar_folder = QPushButton("Найти в папке…")
-        self.btn_avatar_folder.setObjectName("ghost")
-        self.btn_avatar_folder.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_folder.setToolTip(
-            "Найти модели в папке — все подходящие файлы будут добавлены")
-        self.btn_avatar_folder.clicked.connect(self._avatar_add_folder_clicked)
-        _av_row1.addWidget(self.btn_avatar_file, 1)
-        _av_row1.addWidget(self.btn_avatar_folder, 1)
-        flc_av.addRow(_av_row1)
-        _av_row2 = QHBoxLayout()
-        self.btn_avatar_activate = QPushButton("Активировать")
-        self.btn_avatar_activate.setObjectName("ghost")
-        self.btn_avatar_activate.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_activate.setToolTip(
-            "Включить выбранную модель как активный аватар")
-        self.btn_avatar_activate.clicked.connect(self._avatar_activate_clicked)
-        self.btn_avatar_render = QPushButton("Спрайты")
-        self.btn_avatar_render.setObjectName("ghost")
-        self.btn_avatar_render.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_render.setToolTip(
-            "Сгенерировать спрайты для выбранной модели (нужны trimesh/Pillow)")
-        self.btn_avatar_render.clicked.connect(self._avatar_render_clicked)
-        self.btn_avatar_remove = QPushButton("Удалить")
-        self.btn_avatar_remove.setObjectName("ghost")
-        self.btn_avatar_remove.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_remove.setToolTip("Удалить выбранную модель и её спрайты")
-        self.btn_avatar_remove.clicked.connect(self._avatar_remove_clicked)
-        _av_row2.addWidget(self.btn_avatar_activate, 1)
-        _av_row2.addWidget(self.btn_avatar_render, 1)
-        _av_row2.addWidget(self.btn_avatar_remove, 1)
-        flc_av.addRow(_av_row2)
-        _av_hint = QLabel(
-            "Свои модели — в дополнение к библиотеке (Андроид встроен, Самурай "
-            "с Grab3D). Файл копируется в data/avatars/custom/, оригинал не "
-            "трогается. После добавления — «Спрайты», потом «Активировать». "
-            "Форматы: .glb, .gltf, .obj, .fbx.")
-        _av_hint.setObjectName("pageSub")
-        _av_hint.setWordWrap(True)
-        flc_av.addRow(_av_hint)
-        iv.addWidget(gb_avatar_custom)
-        self._settings_extra.append(gb_avatar_custom)
-        self._avatar_custom_refresh()
+            "Библиотека Grab3D — 3D-модели персонажей под CC0 1.0 "
+            "(общественное достояние, без регистрации и без указания автора). "
+            "Выбрали модель — нажмите «Установить выбранный аватар»: Ной "
+            "скачает портрет (мгновенно) и модель GLB (12–29 МБ) для спрайтов.")
+        self.lbl_avatar_lib = QLabel("")
+        self.lbl_avatar_lib.setWordWrap(True)
+        flu.addRow("", self.lbl_avatar_lib)
+        _avatar_row = QHBoxLayout()
+        self.btn_avatar_install = QPushButton("Установить выбранный аватар")
+        self.btn_avatar_install.setObjectName("ghost")
+        self.btn_avatar_install.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_install.clicked.connect(self._avatar_install)
+        _avatar_row.addWidget(self.btn_avatar_install, 1)
+        flu.addRow("Библиотека:", _avatar_row)
+        # совместимость со старым кодом/тестами: кнопка «Самурай» — это
+        # установка выбранной модели (раньше проект знал только самурая)
+        self.btn_samurai = self.btn_avatar_install
+        try:
+            self._update_avatar_lib_label()
+        except Exception:
+            pass
         self.cb_frameless = QCheckBox("Шапка окна в стиле Киры (без системной рамки)")
         self.cb_frameless.setChecked(bool(self.cfg.get("ui", {}).get("frameless", True)))
         flu.addRow(self.cb_frameless)
@@ -4305,15 +4246,14 @@ class Panel(QMainWindow):
                                     "Распознавание локальное (Whisper на сервере Voicebox). "
                                     "«Закрой это напоминание» закрывает облачко без клавиатуры.")
         flu.addRow(self.cb_voice_in)
-        # v0.30.3 «Голос живой»: голос — Kokoro (3 русских голоса, процессор),
-        # уши — faster-whisper. Установка не нужна: всё докачается само
-        # при старте (бинарник ~21 МБ + голос ~63 МБ, один раз).
+        # v0.36.4 «Студийный голос»: рот — Blue TTS v3 (15 голосов,
+        # процессор), уши — GigaAM-v3 (быстрые) + whisper (запасной).
+        # Установка не нужна: модели докачиваются сами (один раз).
         _vrow = QHBoxLayout()
         self.cmb_voice = QComboBox()
         _no_wheel(self.cmb_voice)
-        self.cmb_voice.setToolTip("Голос Ной (ONNX Runtime, локально,\n"
-                                  "не роботизированный). Зависит от движка:\n"
-                                  "Kokoro — Света/Маша/Дима; Blue TTS — 15 голосов.\n"
+        self.cmb_voice.setToolTip("Голос Ной — Blue TTS v3 (ONNX Runtime,\n"
+                                  "локально, 44.1 кГц, 15 голосов).\n"
                                   "Смена — с следующей фразы.")
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
@@ -4459,10 +4399,15 @@ class Panel(QMainWindow):
         # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
         gb_hosts = QGroupBox("Белый список сетевых host — Страж")
         fhl = QFormLayout(gb_hosts)
+        # v0.36.2: get_allowed_hosts() отдаёт пары (host, «зачем разрешён»).
+        # Здесь стоял "\n".join(_hosts) — склейка КОРТЕЖЕЙ вместо строк:
+        # TypeError: sequence item 0: expected str instance, tuple found,
+        # и панель падала на странице НАСТРОЙКИ — окно не открывалось.
         _hosts = supervisor_mod.get_allowed_hosts()
-        _base = [h for h, _w in _hosts if h in {x for x, _y in supervisor_mod.ALLOWED_HOSTS}]
-        _extra = [h for h, _w in _hosts if h not in set(_base)]
-        _hosts_txt = "\n".join(_hosts)
+        _base_names = {x for x, _y in supervisor_mod.ALLOWED_HOSTS}
+        _base = [h for h, _w in _hosts if h in _base_names]
+        _extra = [h for h, _w in _hosts if h not in _base_names]
+        _hosts_txt = "\n".join(f"{h} — {w}" if w else h for h, w in _hosts)
         self.ed_hosts = QPlainTextEdit(_hosts_txt)
         self.ed_hosts.setReadOnly(True)
         self.ed_hosts.setMaximumHeight(120)
@@ -6403,7 +6348,9 @@ class Panel(QMainWindow):
         cfg["ui"]["voice_input"] = self.cb_voice_in.isChecked()
         # v0.30.5: полный набор настроек голоса и ушей
         _v = cfg.setdefault("voice", {})
-        _v["tts_engine"] = self.cmb_tts_engine.currentText().strip() or "kokoro"
+        # v0.36.4: движок один — всегда bluetts (в config.json больше не
+        # остаётся «kokoro», даже если он был сохранён раньше)
+        _v["tts_engine"] = "bluetts"
         _v["wake_enabled"] = self.cb_wake.isChecked()
         _v["wake_word"] = self.ed_wake_word.text().strip() or "ной"
         try:
@@ -6438,14 +6385,12 @@ class Panel(QMainWindow):
         # Применяем движок речи сразу
         try:
             if ve.ENGINE.mouth is not None:
-                # v0.30.8: оба движка (Kokoro + Blue TTS) — обновляем скорость
-                if (isinstance(ve.ENGINE.mouth, ve.KokoroMouth)
-                        or (hasattr(ve, "BlueMouth")
-                            and isinstance(ve.ENGINE.mouth, ve.BlueMouth))):
+                # v0.36.4: рот один (Blue TTS v3) — обновляем скорость сразу
+                if hasattr(ve.ENGINE.mouth, "set_speed"):
                     ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
         except Exception:
             pass
-        # v0.30.3: выбранный голос — id голоса Kokoro (voice.tts_voice)
+        # v0.36.4: выбранный голос — id голоса Blue TTS (voice.tts_voice)
         try:
             idx = self.cmb_voice.currentIndex()
             ids = getattr(self, "_voice_ids", [])
@@ -6575,152 +6520,169 @@ class Panel(QMainWindow):
         return None
 
     def _avatar_style_changed(self, _idx: int) -> None:
-        """v0.32.0: сменить стиль аватару в реальности (через библиотеку)."""
+        """v0.36.4: выбрать аватар из библиотеки Grab3D в реальности.
+
+        Выбранная модель без файлов не притворяется рабочей: аватар
+        остаётся прежним, а панель честно говорит «нажмите Установить».
+        """
         style = str(self.cmb_avatar_style.currentData() or "android")
+        self.cfg.setdefault("ui", {})["avatar_style"] = style
+        if style != "android" and not alib.style_ready(style):
+            name = alib.MODELS.get(style, {}).get("name", style)
+            self._toast(APP_NAME,
+                        f"Модель «{name}» ещё не скачана — нажмите "
+                        "«Установить выбранный аватар». Пока показываю прежний.",
+                        8000)
+            self._update_avatar_lib_label()
+            return
+        try:
+            alib.set_active(style)
+        except Exception:
+            pass
         if self.avatar is not None:
             if not self.avatar.set_style(style):
                 self._toast(APP_NAME,
-                            f"Стиль «{style}» не готов — нужны спрайты. "
-                            "Скачайте модель и запустите render_sprites.", 8000)
+                            f"Аватар «{style}» не готов — нужны спрайты или "
+                            "портрет. Нажмите «Установить выбранный аватар».", 8000)
                 _cur = str(self.avatar._style)
                 _idx2 = self.cmb_avatar_style.findData(_cur)
                 if _idx2 >= 0:
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
+        self._update_avatar_lib_label()
 
-    # v0.36.2: Свои модели аватаров — загрузка файла / поиск в папке
-
-    def _avatar_custom_refresh(self) -> None:
-        """Обновить список своих моделей в настройках."""
+    def _update_avatar_lib_label(self) -> None:
+        """Строка о библиотеке: сколько моделей, что у выбранной есть."""
         try:
-            from noah.ui import avatar_lib as alib
-            custom = alib.list_custom()
-            self.lst_custom_avatar.clear()
-            for style, info in sorted(custom.items()):
-                tag = "✓ готов" if info.get("ready") else "без спрайтов"
-                self.lst_custom_avatar.addItem(
-                    f"{style} ({info['format']}, {info['size'] // 1024} КБ) — {tag}")
-            if not custom:
-                self.lst_custom_avatar.addItem("своих моделей пока нет")
+            style = str(self.cmb_avatar_style.currentData() or "android")
+            ready, total = alib.installed_count()
+            if style == "android":
+                self.lbl_avatar_lib.setText(
+                    f"Библиотека Grab3D: {total} моделей, готово {ready}. "
+                    "Встроенный андроид рисуется кодом — файлы не нужны.")
+                return
+            m = alib.MODELS.get(style, {})
+            parts = [f"{m.get('name', style)} — {m.get('desc', '')}".strip()]
+            have = []
+            if alib.portrait_ready(style):
+                have.append("портрет")
+            if alib.model_ready(style):
+                have.append("модель GLB")
+            if alib.sprites_ready(style):
+                have.append("спрайты состояний")
+            parts.append("установлено: " + (", ".join(have) if have else "ничего"))
+            parts.append(f"лицензия {m.get('license', 'CC0 1.0')}")
+            parts.append(f"в библиотеке {total} моделей, готово {ready}")
+            self.lbl_avatar_lib.setText(". ".join(parts) + ".")
         except Exception:
             pass
 
-    def _avatar_add_file_clicked(self) -> None:
-        """Загрузить локальный файл модели аватара."""
-        from noah.ui import avatar_lib as alib
-        path, _f = QFileDialog.getOpenFileName(
-            self, "Модель аватара", "",
-            "3D-модели (*.glb *.gltf *.obj *.fbx);;Все файлы (*)")
-        if not path:
+    def _avatar_install(self) -> None:
+        """v0.36.4: скачать выбранную модель библиотеки Grab3D (CC0).
+
+        Сначала портрет (превью, ~30 КБ) — аватар меняется сразу, даже
+        без trimesh/Pillow. Потом GLB (12–29 МБ) и, если есть trimesh +
+        Pillow, спрайты состояний. Любая неудача — честный тост с причиной,
+        прежний аватар остаётся на месте.
+        """
+        style = str(self.cmb_avatar_style.currentData() or "android")
+        if style == "android":
+            self._toast(APP_NAME, "Встроенный андроид уже готов — файлы не нужны.",
+                        5000)
             return
+        if style not in alib.GRAB3D_MODELS:
+            self._toast(APP_NAME, f"Модели «{style}» нет в каталоге Grab3D.", 6000)
+            return
+        name = alib.MODELS[style]["name"]
+        self.btn_avatar_install.setEnabled(False)
+        self.btn_avatar_install.setText("Скачиваю…")
         try:
-            entry = alib.register_custom(path)
-            self._toast(APP_NAME,
-                        f"Модель {entry['style']} добавлена — нажмите "
-                        "«Спрайты», затем «Активировать».", 9000)
-        except Exception as e:
-            self._toast(APP_NAME, f"Не удалось добавить модель: {e}", 9000)
-        self._avatar_custom_refresh()
+            self._show_banner(APP_NAME,
+                              f"Аватар «{name}»: скачиваю портрет (CC0)…", 15000)
+        except Exception:
+            pass
 
-    def _avatar_add_folder_clicked(self) -> None:
-        """Найти модели в папке и добавить все."""
-        from noah.ui import avatar_lib as alib
-        folder = QFileDialog.getExistingDirectory(self, "Папка с моделями")
-        if not folder:
-            return
-        try:
-            added = alib.scan_folder(folder)
-            if added:
-                names = ", ".join(a["style"] for a in added)
-                self._toast(APP_NAME, f"Добавлено моделей: {names}", 9000)
-            else:
-                self._toast(APP_NAME,
-                            "В папке моделей (glb/gltf/obj/fbx) не найдено", 8000)
-        except Exception as e:
-            self._toast(APP_NAME, f"Не удалось добавить модели: {e}", 9000)
-        self._avatar_custom_refresh()
-
-    def _avatar_activate_clicked(self) -> None:
-        """Активировать выбранную модель."""
-        from noah.ui import avatar_lib as alib
-        item = self.lst_custom_avatar.currentItem()
-        if item is None:
-            self._toast(APP_NAME, "Выберите модель в списке", 6000)
-            return
-        style = item.text().split(" ")[0]
-        if alib.set_active(style):
-            self._toast(APP_NAME, f"Аватар «{style}» активирован", 8000)
-            self._avatar_style_changed()
-        else:
-            self._toast(APP_NAME,
-                        f"«{style}» ещё не готов — сначала «Спрайты»", 8000)
-
-    def _avatar_remove_clicked(self) -> None:
-        """Удалить выбранную модель."""
-        from noah.ui import avatar_lib as alib
-        item = self.lst_custom_avatar.currentItem()
-        if item is None:
-            self._toast(APP_NAME, "Выберите модель в списке", 6000)
-            return
-        style = item.text().split(" ")[0]
-        if alib.remove_custom(style):
-            self._toast(APP_NAME, f"Модель «{style}» удалена", 8000)
-        self._avatar_custom_refresh()
-
-    def _avatar_render_clicked(self) -> None:
-        """Сгенерировать спрайты для выбранной модели (в фоне)."""
-        from noah.ui import avatar_lib as alib
-        item = self.lst_custom_avatar.currentItem()
-        if item is None:
-            self._toast(APP_NAME, "Выберите модель в списке", 6000)
-            return
-        style = item.text().split(" ")[0]
-        self._toast(APP_NAME, f"Генерирую спрайты для «{style}»…", 4000)
-
-        def _work():
+        def _worker() -> None:
+            portrait_ok = False
+            model_ok = False
+            last_err = ""
             try:
-                ok = alib.render_custom(style)
-                self._toast(APP_NAME,
-                            f"Спрайты «{style}» готовы — активируйте"
-                            if ok else
-                            "Спрайты не созданы — нужны trimesh/Pillow",
-                            9000)
-            except Exception as e:
-                self._toast(APP_NAME, f"Сбой спрайтов: {e}", 9000)
-            finally:
-                self._avatar_custom_refresh()
+                try:
+                    alib.download_portrait(style)
+                    portrait_ok = alib.portrait_ready(style)
+                except Exception as _pe:                  # noqa: BLE001
+                    last_err = f"{type(_pe).__name__}: {_pe}"
+                # Полная модель (29 МБ) — если лёгкая уже есть, не качаем
+                if not alib.model_ready(style):
+                    for variant in ("light", "glb", "rigged"):
+                        try:
+                            alib.download_model(style, variant,
+                                                on_done=lambda k, ok, note: None)
+                            if alib.model_ready(style):
+                                model_ok = True
+                                break
+                        except Exception as _me:          # noqa: BLE001
+                            last_err = f"{type(_me).__name__}: {_me}"
+                else:
+                    model_ok = True
+            except Exception as e:                        # noqa: BLE001
+                last_err = f"{type(e).__name__}: {e}"
+            self._avatar_install_done(style, name, portrait_ok, model_ok,
+                                      last_err)
 
-        threading.Thread(target=_work, daemon=True).start()
+        threading.Thread(target=_worker, daemon=True,
+                         name="avatar-install").start()
+
+    def _avatar_install_done(self, style: str, name: str, portrait_ok: bool,
+                             model_ok: bool, last_err: str) -> None:
+        """Итог установки аватара — в интерфейсе и в манифесте библиотеки."""
+        try:
+            self.btn_avatar_install.setEnabled(True)
+            self.btn_avatar_install.setText("Установить выбранный аватар")
+        except Exception:
+            pass
+        if not (portrait_ok or model_ok):
+            self._toast(APP_NAME,
+                        f"Модель «{name}» не скачалась — проверьте интернет "
+                        + (f"({last_err[:90]})" if last_err else ""), 9000)
+            return
+        # спрайты состояний — только если есть trimesh + Pillow
+        sprites_ok = False
+        if model_ok:
+            try:
+                import subprocess
+                import sys
+                r = subprocess.run(
+                    [sys.executable, "-m", "noah.ui.render_sprites",
+                     "--style", style],
+                    capture_output=True, text=True, timeout=300)
+                sprites_ok = (r.returncode == 0 and alib.sprites_ready(style))
+            except Exception:
+                sprites_ok = False
+        try:
+            alib.set_active(style)
+        except Exception:
+            pass
+        self.cfg.setdefault("ui", {})["avatar_style"] = style
+        if self.avatar is not None:
+            self.avatar.set_style(style)
+        self._update_avatar_lib_label()
+        if sprites_ok:
+            self._toast(APP_NAME,
+                        f"Аватар «{name}» готов полностью: портрет, модель и "
+                        "спрайты состояний (CC0).", 9000)
+        else:
+            why = ("портрет (мгновенный) и модель GLB" if portrait_ok
+                   else "модель GLB")
+            self._toast(APP_NAME,
+                        f"Аватар «{name}» установлен: {why}. Спрайты "
+                        "состояний не сделаны — нужны trimesh и Pillow "
+                        "(pip install trimesh Pillow).", 11000)
 
     def _samurai_install(self) -> None:
-        """v0.32.0: скачать модель Самурай и сгенерировать спрайты."""
-        from noah.ui import avatar_lib as alib
-        try:
-            self._show_banner(APP_NAME, "Установка Самурай: скачиваю модель Grab3D…", 15000)
-        except Exception:
-            pass
-        try:
-            # Grab3D выдаёт GLB по прямой ссылке (CC0, без логина)
-            url = "https://grab3d.com/download/samurai.glb"
-            alib.download_samurai(url,
-                                   on_done=lambda k, ok, note: None)
-            if not alib.model_ready("samurai"):
-                self._toast(APP_NAME, "Модель не скачалась — проверьте интернет.", 7000)
-                return
-            # Генерация спрайтов (trimesh/Pillow)
-            self._toast(APP_NAME, "Модель скачана. Генерирую спрайты…", 6000)
-            import subprocess, sys
-            r = subprocess.run([sys.executable, "-m", "noah.ui.render_sprites"],
-                               capture_output=True, text=True, timeout=300)
-            if r.returncode == 0 and alib.sprites_ready("samurai"):
-                self._toast(APP_NAME, "Самурай готов! Выбирайте стиль в настройках.", 8000)
-            else:
-                self._toast(APP_NAME,
-                            "Спрайты не созданы — нужно trimesh/Pillow. "
-                            "pip install trimesh Pillow", 9000)
-        except Exception as e:
-            self._toast(APP_NAME, f"Установка Самурай не удалось: {e}", 9000)
+        """Совместимость: старое имя кнопки — установка выбранной модели."""
+        self._avatar_install()
 
     def _show_avatar(self, show: bool) -> None:
         if show and self.avatar is None:
@@ -6736,8 +6698,9 @@ class Panel(QMainWindow):
                     try:
                         from noah import journal
                         journal.log("аватар",
-                                    f"стиль «{_cfg_style}» в конфиге, но спрайтов нет — "
-                                    "оставляю android")
+                                    f"аватар «{_cfg_style}» в конфиге, но файлов "
+                                    "нет (ни портрета, ни спрайтов) — оставляю "
+                                    "встроенного андроида")
                     except Exception:
                         pass
             self.avatar.openPanelRequested.connect(self._raise_panel)
@@ -6805,7 +6768,24 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         app.setWindowIcon(QIcon(str(__import__("pathlib").Path(__file__).resolve().parent.parent.parent / "Noah.png")))
     except Exception:
         pass
-    panel = Panel(port)
+    try:
+        panel = Panel(port)
+    except Exception as _exc:            # v0.36.2: окно не собралось
+        # Два раза подряд (иконки, whitelist host) панель падала ВНУТРИ
+        # конструктора — хозяин видел только «ФАТАЛЬНО: запуск Ной.exe»
+        # с трейсбеком без объяснения. Теперь причина названа человеческим
+        # языком, а Ной честно продолжает работать в консольном режиме
+        # (ядро и голос уже подняты) — вместо полного отказа запуска.
+        detail = f"{type(_exc).__name__}: {_exc}"
+        try:
+            journal.error("панель", "интерфейс не собрался", detail=detail,
+                          exc=_exc)
+        except Exception:
+            pass
+        print("Панель не открылась: " + detail)
+        print("Ной продолжает работать в консольном режиме. Пришлите "
+              "этот текст в чат — файл data\\crash\\crash_*.log уже создан.")
+        return 2
     if start_hidden:
         panel.hide()
     else:

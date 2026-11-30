@@ -70,9 +70,9 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
     # скачивание моделей голоса (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Kokoro / Whisper / GigaAM"),
+    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM"),
     ("hf-mirror.com", "зеркало моделей речи"),
-    ("github.com", "бинарник Kokoro / GigaAM"),
+    ("github.com", "бинарник GigaAM / обновления"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
@@ -88,15 +88,15 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # Gmail API (Google API; без OAuth — через API-ключ при настройке).
     ("gmail.googleapis.com", "Gmail API (почта)"),
     ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
-    # v0.36.3: исключение для всех ссылок, уже используемых в функциях,
-    # навыках и модулях проекта — для полноценной работы Ной.
-    ("z.ai", "консоль Z.ai (облачный мозг)"),
-    ("console.groq.com", "консоль Groq (облачный мозг)"),
-    ("core.telegram.org", "Telegram Core (Telegram-интеграция)"),
-    ("developers.google.com", "Gmail интеграция (документация Google)"),
-    ("n8n-io-n8n.mintlify.app", "n8n интеграция (документация n8n)"),
-    ("grab3d.com", "аватар Самурай (Grab3D, CC0)"),
-    ("www.w3.org", "SVG-иконки UI (namespace W3C, не сетевой запрос)"),
+    # v0.36.3: модель аватара «Самурай» (CC0). Раньше host не был разрешён,
+    # и страж честно блокировал загрузку: в журнале хозяина 30.11 —
+    # «соединение к 85.13.167.211:443 запрещено надзирателем», две попытки.
+    # Зеркало на GitHub-релизах — если прямой адрес недоступен.
+    # v0.36.4 «Библиотека аватаров»: на Grab3D под CC0 лежит весь каталог
+    # моделей (samurai, android, robot, cyborg, ninja, эльф, пират…), а не
+    # один самурай — хозяин выбирает аватар в настройках.
+    ("grab3d.com", "библиотека аватаров Grab3D (CC0)"),
+    ("cdn.jsdelivr.net", "зеркало файлов аватаров"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
