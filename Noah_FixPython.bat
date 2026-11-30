@@ -77,8 +77,9 @@ findstr /x /l /c:".." "runtime\python312._pth" >nul 2>&1 && goto pth_done
 exit /b 0
 
 :fixlibs
-rem v0.29.7: Noah answers only when websockets (message bus) and requests
-rem (brain client) are importable by the SAME Python the launcher runs.
+rem v0.30.7: Noah needs websockets (message bus), requests (brain client) and
+rem ruaccent (Russian G2P accents) importable by the SAME Python the
+rem launcher runs.
 rem Different launchers pick different Pythons: the GUI needs tkinter
 rem (embedded runtime\ has none, so system Python wins), console and
 rem selftest take the first Python that loads at all. The old fixlibs
@@ -101,9 +102,14 @@ exit /b 0
 rem %1 = Python command. Ensure pip, then install websockets and requests.
 set "FIXED_ONE=1"
 echo Checking libraries in %~1 ...
+rem v0.36.1: OK means the REQUIRED pair is there. ruaccent is OPTIONAL
+rem (Russian stress accents for the voice): it pulls numpy, onnxruntime,
+rem transformers, huggingface_hub... A failure there used to fail this
+rem whole check, so the window shouted "INSTALL FAILED ... Noah needs
+rem websockets, requests and ruaccent" while websockets/requests were fine.
 "%~1" -c "import websockets, requests" >nul 2>&1
 if not errorlevel 1 (
-    echo Libraries OK in %~1 - websockets and requests are importable.
+    echo Libraries OK in %~1 - websockets, requests importable.
     exit /b 0
 )
 echo Libraries missing in %~1 - installing (internet needed once)...
@@ -113,13 +119,43 @@ if not "%PIPOK%"=="1" (
     echo Install them manually: "%~1" -m pip install websockets requests
     exit /b 0
 )
+rem Required packages first, each in its own step: a heavy optional package
+rem failing must not drag websockets/requests down with it.
 "%~1" -m pip install --disable-pip-version-check websockets requests
+"%~1" -m pip install --disable-pip-version-check ruaccent >nul 2>&1
 "%~1" -c "import websockets, requests" >nul 2>&1
 if errorlevel 1 (
-    echo INSTALL FAILED in %~1 - check the internet. Noah needs websockets
-    echo and requests to answer questions. Send this window text to Noah.
+    echo INSTALL FAILED in %~1 - websockets/requests are NOT importable.
+    echo Check the internet and run this file again. Noah needs them to
+    echo answer questions. Send this window text to Noah.
 ) else (
-    echo Libraries installed OK in %~1.
+    echo Libraries installed OK in %~1 - websockets, requests importable.
+)
+"%~1" -c "import ruaccent" >nul 2>&1
+if errorlevel 1 (
+    echo Note: ruaccent (Russian stress accents for voice) is missing in %~1.
+    echo Voice still works - stresses fall back to a built-in guess. Not fatal.
+)
+rem v0.36.4: onnxruntime is REQUIRED for the voice now - GigaAM ears (main)
+rem and Blue TTS mouth both run on ONNX Runtime. Kokoro is gone, so there is
+rem no fallback engine; without onnxruntime Noah can only use whisper ears.
+"%~1" -m pip install --disable-pip-version-check onnxruntime >nul 2>&1
+"%~1" -c "import onnxruntime" >nul 2>&1
+if errorlevel 1 (
+    echo WARNING: onnxruntime is missing in %~1 - GigaAM ears and Blue TTS
+    echo voice will NOT work. Check the internet and run this file again.
+) else (
+    echo ONNX Runtime OK in %~1 - GigaAM ears ready.
+)
+rem v0.30.8/0.36.4: Blue TTS v3 voice engine (blue-onnx needs Python >=3.12).
+rem The ONLY mouth of Noah now; without it Noah has no voice at all.
+rem Noah itself never calls pip.
+"%~1" -m pip install --disable-pip-version-check blue-onnx >nul 2>&1
+if errorlevel 1 (
+    echo WARNING: blue-onnx (Blue TTS v3 voice) is missing in %~1.
+    echo It needs Python 3.12+; Noah will have no voice until it is installed.
+) else (
+    echo Blue TTS v3 voice engine installed in %~1.
 )
 exit /b 0
 

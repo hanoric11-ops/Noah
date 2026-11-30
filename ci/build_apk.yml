@@ -1,0 +1,46 @@
+# Сборка NoahMobile.apk — Android-ассистент Ной (обёртка мобильной
+# страницы noah/remote: чат с Ноем, быстрые команды, общая память с ПК,
+# действия, голосовой ввод). Сборка Gradle без внешних зависимостей.
+# Запуск: Actions → «Build NoahMobile.apk (Android)» → Run workflow.
+# Готовый APK — в артефактах job'а; на теге v* — прикрепляется к релизу
+# (прямая ссылка в README: releases/latest/download/NoahMobile.apk).
+name: Build NoahMobile.apk (Android)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Сборка APK (Gradle, android/)
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Артефакт NoahMobile.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoahMobile-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Приложить к релизу (на теге v*)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

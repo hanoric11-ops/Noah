@@ -11,3 +11,17 @@ __pycache__/
 data/
 noah_report.txt
 panel_patch_report.txt
+journal.log
+noah.lock
+# runtime-интегритет: манифEST runtime/ генерируется при первом запуске
+# (noah/runtime_check.py), не коммитится
+runtime/manifest.json
+crash/
+data/speech/
+# Сборка exe (scripts/build_exe.py): временные артефакты сборки
+build/
+dist/
+*.spec
+Noah.exe
+downloads.json
+hwprobe.json

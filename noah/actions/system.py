@@ -284,11 +284,15 @@ def start_program(program: str, arguments: str = "") -> str:
         # браузера нет — открываем браузер по умолчанию, а не ругаемся
         if name in _BROWSER_NAMES:
             try:
+                # нейтральный fallback: открываем браузер на пустой странице,
+                # без привязки к какому-либо поисковому серверу (пункт 7:
+                # деперсонализация — коммерческий продукт без брендерной
+                # привязки).
                 startfile = getattr(os, "startfile", None)
                 if startfile is not None:
-                    startfile("https://ya.ru")
+                    startfile("about:blank")
                 else:
-                    webbrowser.open("https://ya.ru")
+                    webbrowser.open("about:blank")
                 return (f"«{raw}» не установлен — открыл браузер по умолчанию "
                         "(Windows сам выберет, какой у вас есть).")
             except Exception:
@@ -466,7 +470,7 @@ def run_powershell(command: str, timeout: int = 60) -> str:
     full = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + cmd
     try:
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", full],
+            ["powershell", "-NoProfile", "-Command", full],
             capture_output=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -561,37 +565,6 @@ def _ps_run(cmd: str, timeout: int = 20) -> str:
         capture_output=True, timeout=timeout,
     )
     return r.stdout.decode("utf-8", errors="replace").strip()
-
-
-def read_clipboard(max_chars: int = 4000) -> str:
-    """Прочитать текст из буфера обмена."""
-    if not _is_windows():
-        return _ps_error()
-    try:
-        text = _ps_run("Get-Clipboard -Format Text | Out-String")
-        text = text.strip("\r\n ")
-        if not text:
-            return "(буфер обмена пуст)"
-        return text[:max(200, min(int(max_chars or 4000), 20000))]
-    except Exception as e:
-        return f"Ошибка чтения буфера: {e}"
-
-
-def write_clipboard(text: str) -> str:
-    """Положить текст в буфер обмена."""
-    if not _is_windows():
-        return _ps_error()
-    safe = str(text or "").replace("'", "''")
-    try:
-        _ps_run(f"Set-Clipboard -Value '{safe}'")
-        return f"Текст ({len(str(text or ''))} символов) помещён в буфер обмена."
-    except Exception as e:
-        return f"Ошибка записи в буфер: {e}"
-
-
-def write_clipboard_details(args: dict) -> list[str]:
-    t = str(args.get("text", ""))
-    return [f"В буфер обмена будет помещено: «{t[:200]}»"]
 
 
 # ---------------------------------------------------------------- громкость и система
@@ -761,17 +734,54 @@ register(Action(
     details_fn=start_program_details,
 ))
 
+# ---------------------------------------------------------------- единый фасад `system` (v0.34.0)
+# v0.34.0 «Оптимизация количества»: системная информация объединена в
+# ОДНО действие `system` (ранее — 6 отдельных: system_info, disk_space,
+# current_time, battery_status, network_info, list_processes).
+
+def system(action: str = "status", limit: int = 0) -> str:
+    """Единый фасад системной информации (под-действия, все safe).
+
+      status   — сведения о системе (ОС, процессор, память);
+      disk     — свободное место на дисках;
+      time     — текущие дата и время;
+      battery  — заряд батареи;
+      network  — активные сетевые соединения;
+      processes— список процессов (по limit).
+    """
+    from noah.actions.files import disk_space, current_time, system_info
+    a = str(action or "status").strip().lower()
+    if a in ("status", "system_info"):
+        return system_info()
+    if a == "disk":
+        return disk_space()
+    if a in ("time", "current_time"):
+        return current_time()
+    if a == "battery":
+        return battery_status()
+    if a == "network":
+        return network_info()
+    if a in ("processes", "list_processes"):
+        return list_processes(limit=limit or 20)
+    return (f"Система: неизвестное под-действие «{a}». "
+            "Доступны: status, disk, time, battery, network, processes.")
+
+
 register(Action(
-    name="list_processes",
-    description="Показать запущенные процессы (PID, имя, память) — самые прожорливые.",
+    name="system",
+    description="Системная информация: сведения, место на дисках, время, "
+                "батарея, сеть, процессы.",
     parameters={
         "type": "object",
         "properties": {
-            "limit": {"type": "integer", "description": "Сколько показать (по умолчанию 25)"},
+            "action": {"type": "string", "description": "status/disk/time/battery/network/processes.", "default": "status"},
+            "limit": {"type": "integer", "description": "Лимит процессов."},
         },
+        "required": [],
     },
     risk="safe",
-    func=list_processes,
+    func=system,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}"],
 ))
 
 register(Action(
@@ -844,45 +854,6 @@ register(Action(
     },
     risk="safe",
     func=set_volume,
-))
-
-register(Action(
-    name="read_clipboard",
-    description="Прочитать текст из буфера обмена.",
-    parameters={"type": "object", "properties": {}},
-    risk="safe",
-    func=read_clipboard,
-))
-
-register(Action(
-    name="write_clipboard",
-    description="Поместить текст в буфер обмена.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "text": {"type": "string", "description": "Текст для буфера"},
-        },
-        "required": ["text"],
-    },
-    risk="confirm",
-    func=write_clipboard,
-    details_fn=write_clipboard_details,
-))
-
-register(Action(
-    name="battery_status",
-    description="Узнать заряд батареи и источник питания.",
-    parameters={"type": "object", "properties": {}},
-    risk="safe",
-    func=battery_status,
-))
-
-register(Action(
-    name="network_info",
-    description="Имя компьютера, IP-адреса, сетевые интерфейсы и трафик.",
-    parameters={"type": "object", "properties": {}},
-    risk="safe",
-    func=network_info,
 ))
 
 register(Action(

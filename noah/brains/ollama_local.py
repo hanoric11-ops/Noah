@@ -16,7 +16,20 @@ import threading
 import time
 from collections import Counter
 
-import requests
+# v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
+# лениво через proxy — без него цепочка старта noah.core экономит ~60 мс.
+class _LazyRequests:
+    """Первый доступ к атрибуту импортирует requests."""
+
+    def __getattr__(self, name):
+        if name == "_missing":
+            return None
+        import requests as _r
+        return getattr(_r, name)
+
+
+requests = _LazyRequests()
+
 
 log = logging.getLogger("noah.brain.ollama")
 
@@ -68,6 +81,60 @@ def looks_like_garbage(text: str) -> bool:
 
 def strip_think(text: str) -> str:
     return _THINK_RE.sub("", text or "").strip()
+
+
+# v0.30.7: qwen3 с think:false выдаёт рассуждения как обычный текст
+# (без ных тегов): «Хорошо, пользователь спрашивает…», «Нужно перечислить…».
+# Strip таких мета-ответов — оставляем только реальный ответ.
+#
+# Стратегия: убираем начальные предложения, содержащие маркеры рассуждения,
+# пока не встретится предложение, которое выглядит как прямой ответ.
+
+_REASONING_MARKERS = (
+    "Хорошо,", "Хорошо.", "Нужно", "Сначала", "Посмотрю", "Посмотрим",
+    "Проверим", "Я должен", "Пользователь", "Итак", "Давайте",
+    "Учитывая", "Поскольку", "Так как", "Пользователь спрашивает",
+    "Нужно перечислить", "Посмотрим на", "Проверим",
+)
+
+
+def strip_reasoning(text: str) -> str:
+    """Удалить мета-рассуждения модели из ответа (v0.30.7).
+
+    qwen3 с think:false иногда выдаёт рассуждения как обычный текст —
+    без ных тегов: «Хорошо, пользователь спрашивает…», «Нужно перечислить…».
+    Strip таких фраз, оставляя только реальный ответ.
+
+    Если ВСЕ предложения — рассуждения (результат пуст), оставляем
+    последнее предложение: иногда в нём есть заключение-ответ.
+    """
+    t = (text or "").strip()
+    if not t:
+        return t
+
+    sentences = re.split(r'(?<=[.!?])\s+', t)
+    if not sentences:
+        return t
+
+    kept = []
+    stripping = True
+    for sent in sentences:
+        sent_lower = sent.lower()
+        if stripping and any(mk.lower() in sent_lower for mk in _REASONING_MARKERS):
+            continue
+        if stripping and len(sent.strip()) < 8:
+            continue
+        stripping = False
+        kept.append(sent)
+
+    result = " ".join(kept).strip()
+    if result:
+        return result
+
+    # ВСЕ предложения — рассуждения. Оставляем последнее (может быть заключением).
+    if sentences:
+        return sentences[-1].strip()
+    return t
 
 
 class FallbackNeeded(Exception):
@@ -336,12 +403,26 @@ class OllamaProvider:
                        stream: bool) -> dict:
         if self._resolved_model is None:
             self.resolve_model()
-        # fast-режим: короткий контекст и ответ — главный выигрыш по времени
-        num_ctx = min(self.num_ctx, 4096) if self.fast else self.num_ctx
+        # v0.30.7: контекст — ровно то, что пользователь поставил в настройках.
+        # Не ограничиваем 4096 — если хозяин ставит 16384, контекст должен
+        # быть 16384. Только проверяем, что контекст ≥ num_predict, иначе
+        # Ollama не выдаст больше токенов ответа, чем контекст window.
+        num_ctx = self.num_ctx
+        if self.fast and self.num_predict > num_ctx:
+            num_ctx = self.num_predict + 4096
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
         if self.num_predict > 0:
-            options["num_predict"] = min(self.num_predict, 384) if self.fast \
-                else self.num_predict
+            # v0.30.7: точное значение из настроек — без перехлёста.
+            # v0.36.3: но ответ ОБЯЗАН влезать в окно. Дефолт «окно 4096 /
+            # ответ 16384» — это «контекст переполнен» на любом длинном
+            # ответе (модель упирается в окно и обрывается). Держим ответ
+            # не больше 3/4 окна: остальное — сам вопрос и история.
+            limit = max(256, int(options["num_ctx"] * 0.75))
+            options["num_predict"] = min(self.num_predict, limit)
+        # v0.32.0: stop-токены УБРАННЫ — «\n\n» обрёзки обрывают ответ
+        # на первом абзаце (жалобы: «ответ всегда неполный, прерывается»).
+        # Модель и так заканчивает на точке естественно; ограничивает ответ
+        # num_predict, а не стоп-токены.
         conv = self._convert_messages(messages)
         # qwen3: мягкое отключение размышлений (/no_think в system) — модель
         # перестаёт писать скрытый <think>…</think> (десятки секунд впустую)
@@ -383,7 +464,7 @@ class OllamaProvider:
             log.info("Прогрев не удался (не страшно): %s", e)
 
     def _parse_msg(self, msg: dict) -> tuple[str, list[dict]]:
-        content = strip_think(msg.get("content") or "")
+        content = strip_reasoning(strip_think(msg.get("content") or ""))
         tcs = []
         for i, tc in enumerate(msg.get("tool_calls") or []):
             fn = tc.get("function", {})
@@ -453,7 +534,8 @@ class OllamaProvider:
                 "ollama pull qwen2.5:3b — и выберите её в Настройках.")
         self._garbage_streak = 0
 
-    def _post_stream(self, payload: dict, on_delta) -> tuple[str, list[dict]]:
+    def _post_stream(self, payload: dict, on_delta,
+                     _no_continue: bool = False) -> tuple[str, list[dict]]:
         """Потоковый вызов: каждый кусочек ответа сразу уходит в панель.
 
         Если модель решит вызвать действие (tool_calls) — все накопленные
@@ -461,12 +543,12 @@ class OllamaProvider:
         """
         try:
             r = requests.post(f"{self.base_url}/api/chat", json=payload,
-                              stream=True, timeout=(10, 600))
+                              stream=True, timeout=(10, 300))
         except requests.exceptions.ConnectionError:
             if _try_boot_ollama(self.base_url):
                 try:                                      # одна повторная попытка
                     r = requests.post(f"{self.base_url}/api/chat", json=payload,
-                                      stream=True, timeout=(10, 600))
+                                      stream=True, timeout=(10, 300))
                 except requests.exceptions.ConnectionError:
                     raise FallbackNeeded(
                         f"Ollama не запущена ({self.base_url})")
@@ -480,6 +562,7 @@ class OllamaProvider:
         content_parts: list[str] = []
         tcs: list[dict] = []
         cancelled = False
+        done_reason = ""
         try:
             for line in r.iter_lines():
                 if not line:
@@ -503,10 +586,16 @@ class OllamaProvider:
                 if piece:
                     content_parts.append(piece)
                     if not cancelled:
+                        # v0.30.4: передаём только НОВЫЙ кусок (инкремент),
+                        # а не полный накопленный текст. Раньше на каждый
+                        # токлен срабатывал _flush_chat в панели, который
+                        # пересобирает ВСЕ HTML-пузырьки диалога — для
+                        # длинного ответа это O(n²) и тормозит поток.
                         try:
-                            on_delta(strip_think("".join(content_parts)))
+                            on_delta(piece)
                         except Exception:
                             pass
+                done_reason = chunk.get("done_reason") or done_reason
                 if chunk.get("done"):
                     break
         finally:
@@ -514,7 +603,7 @@ class OllamaProvider:
                 r.close()
             except Exception:
                 pass
-        content = strip_think("".join(content_parts))
+        content = strip_reasoning(strip_think("".join(content_parts)))
         if not tcs and content:
             # v0.26.1: тот же JSON-вызов, но пришедший в потоке: в чате он уже
             # начал печататься — отменяем дельты и превращаем его в действие.
@@ -529,7 +618,62 @@ class OllamaProvider:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         if not tcs:
             self._check_garbage(content, tcs)
+        # v0.32.0: автопродолжение — если обрыв по лимиту токенов (done_reason
+        # == "length"), продолжаем ответ, пока модель не закончит или не
+        # достигнет предела продолжений. Длинные задачи (книги, код,
+        # саморазвитие) не обрываются на полуслове.
+        if not tcs and done_reason == "length" and not _no_continue:
+            content, _continued = self._continue_truncated(
+                content, payload, on_delta, cancelled)
+            if not _continued:
+                raise FallbackNeeded(
+                    "Контекст переполнен — автопродолжение не удалось. "
+                    "Увеличьте num_ctx в настройках мозга.")
         return content, tcs
+
+    def _continue_truncated(self, content: str, payload: dict,
+                            on_delta, cancelled: bool) -> tuple[str, bool]:
+        """Автопродолжение ответа, обрывшегося по лимиту токенов.
+
+        v0.32.0: когда модель достигает num_predict, Ollama отдаёт
+        done_reason=length и ответ обрывается. Здесь посылаем серию
+        продолжений: передаём моделью накопленный текст и просим
+        «продолжить ответ с того места, где оборвалось». Максимум
+        CONTINUE_MAX_ROUNDS попыток, чтобы не зациклиться.
+
+        Возвращает (content, continued) — continued=False, если
+        продолжение не удалось (контекст переполнен или модель
+        отказалась продолжать). Ядро показывает пользователю
+        причину и рекомендации.
+        """
+        max_rounds = getattr(self, "_continue_max", 4)
+        continued = False
+        for _ in range(max_rounds):
+            cont_payload = dict(payload)
+            cont_payload["stream"] = True
+            cont_payload.pop("tools", None)   # продолжение — без вызовов действий
+            cont_payload.pop("think", None)
+            # передаём накопленный текст как assistant, просим продолжить
+            cont_payload["messages"] = [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
+            ]
+            try:
+                sub_content, sub_tcs = self._post_stream(
+                    cont_payload, on_delta, _no_continue=True)
+            except FallbackNeeded:
+                break
+            if not sub_tcs and not sub_content:
+                break
+            if not sub_tcs:
+                content = content + sub_content
+                continued = True
+                # если sub_content пустой или короткий — model закончила
+                if len(sub_content) < 10:
+                    break
+            else:
+                break  # model вызвала tool — не продолжаем
+        return content, continued
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
              on_delta=None) -> tuple[str, list[dict]]:
@@ -573,9 +717,23 @@ class OllamaProvider:
                 raise FallbackNeeded(f"Ollama: HTTP {r.status_code}: {body}")
         elif use_tools:
             self._tools_ok = True
-        msg = r.json().get("message", {})
+        resp = r.json()
+        msg = resp.get("message", {})
+        done_reason = resp.get("done_reason", "")
         content, tcs = self._parse_msg(msg)
         if not content and not tcs:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         self._check_garbage(content, tcs)
+        # v0.32.0: автопродолжение — обрыв по лимиту токенов (нестриминг)
+        if not tcs and done_reason == "length":
+            payload["messages"] = [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
+            ]
+            content, _continued = self._continue_truncated(
+                content, payload, None, False)
+            if not _continued:
+                raise FallbackNeeded(
+                    "Контекст переполнен — автопродолжение не удалось. "
+                    "Увеличьте num_ctx в настройках мозга.")
         return content, tcs

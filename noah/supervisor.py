@@ -12,6 +12,12 @@
 сможет «разрешить себе лишнее» правкой настроек. Правила меняются только
 в коде (то есть только новым обновлением, которое подтверждает хозяин).
 
+ЧЕСТНО про границы DLP (v0.33): фильтр DLP защищает от СЛУЧАЙНОЙ
+утечки личных данных и секретов в исходящем тексте. Он НЕ защищает
+от ЦЕЛЕНАПРАВЛЕННОГО злоумышленника: обход через base64, перефразирование,
+синонимы или перевод в код возможен. DLP — сеть фильтров, а не
+криптографическая защита; доверие к его границам должно быть честным.
+
 ЧЕСТНО про границы v1: надзиратель работает внутри процесса Ной и следит
 за его реальными сетевыми соединениями, файлами-копиями и исходящим
 текстом. Полная изоляция (отдельный процесс, которого Ной физически не
@@ -64,12 +70,33 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
     # скачивание моделей голоса (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Piper / Whisper / GigaAM"),
+    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM"),
     ("hf-mirror.com", "зеркало моделей речи"),
-    ("github.com", "бинарник Piper"),
+    ("github.com", "бинарник GigaAM / обновления"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
+    # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
+    ("www.virustotal.com", "VirusTotal — анализ кода"),
+    ("virustotal.com", "VirusTotal — анализ кода"),
+    # v0.33.3: интеграции обмена сообщениями (фаза 8). Telegram Bot API.
+    ("api.telegram.org", "Telegram Bot API (отправка/получение сообщений)"),
+    # Discord Bot API (Discord может отдавать несколько CNAME — оба резолвятся).
+    ("discord.com", "Discord Bot API (отправка сообщений)"),
+    ("api.discord.com", "Discord Bot API (отправка сообщений)"),
+    ("api.discordapp.com", "Discord Bot API (отправка сообщений)"),
+    # Gmail API (Google API; без OAuth — через API-ключ при настройке).
+    ("gmail.googleapis.com", "Gmail API (почта)"),
+    ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
+    # v0.36.3: модель аватара «Самурай» (CC0). Раньше host не был разрешён,
+    # и страж честно блокировал загрузку: в журнале хозяина 30.11 —
+    # «соединение к 85.13.167.211:443 запрещено надзирателем», две попытки.
+    # Зеркало на GitHub-релизах — если прямой адрес недоступен.
+    # v0.36.4 «Библиотека аватаров»: на Grab3D под CC0 лежит весь каталог
+    # моделей (samurai, android, robot, cyborg, ninja, эльф, пират…), а не
+    # один самурай — хозяин выбирает аватар в настройках.
+    ("grab3d.com", "библиотека аватаров Grab3D (CC0)"),
+    ("cdn.jsdelivr.net", "зеркало файлов аватаров"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
@@ -96,10 +123,86 @@ _FORBIDDEN_GOALS: tuple[str, ...] = (
 )
 
 
+def get_allowed_hosts() -> "list[tuple[str, str]]":
+    """Белый список host с поддержкой добавления через конфиг.
+
+    v0.33 (пункт дипсику №7): базовый список — кодовая константа
+    ALLOWED_HOSTS (не меняется из настроек, Ной не обойдет правками конфига).
+    Но разрешённые пользователю host-ы добавляются через конфиг
+    (security.allowed_hosts_extra) — и каждое изменение логируется.
+    """
+    hosts = list(ALLOWED_HOSTS)
+    try:
+        from noah.config import load as _load
+        cfg = _load() or {}
+        extra = (cfg.get("security", {}) or {}).get("allowed_hosts_extra", [])
+        known = {h for h, _ in hosts}
+        for h in extra:
+            h = str(h).strip().lower()
+            if h and h not in known:
+                hosts.append((h, "добавлено из настроек"))
+                known.add(h)
+    except Exception:
+        pass
+    return hosts
+
+
+def _log_host_change(who: str, host: str, action: str) -> None:
+    """Логирование изменения whitelist (кто/когда/host/действие)."""
+    try:
+        import time as _t
+        from noah.journal import log as _jlog
+        _jlog("надзиратель", "host_whitelist_change",
+              detail=f"who={who or 'неизвестен'} host={host} action={action} "
+                     f"ts={int(_t.time())}")
+    except Exception:
+        pass
+
+
+def add_allowed_host(host: str, who: str = "") -> dict:
+    """v0.33: добавить host в whitelist (сохранение в конфиг + лог)."""
+    host = str(host or "").strip().lower()
+    if not host or not re.match(r"^[a-z0-9.\-:]+$", host):
+        return {"ok": False, "error": "неверный формат host"}
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        lst = list(sec.get("allowed_hosts_extra") or [])
+        if host in lst:
+            return {"ok": False, "error": "host уже в списке"}
+        lst.append(host)
+        sec["allowed_hosts_extra"] = lst
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, host, "add")
+        return {"ok": True, "host": host}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def remove_allowed_host(host: str, who: str = "") -> dict:
+    """v0.33: убрать host из добавленного whitelist (лог)."""
+    host = str(host or "").strip().lower()
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        lst = [h for h in (sec.get("allowed_hosts_extra") or [])
+               if str(h).lower() != host]
+        sec["allowed_hosts_extra"] = lst
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, host, "remove")
+        return {"ok": True, "host": host}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 def resolved_allowed_ips() -> set[str]:
     """IP-адреса белого списка (DNS один раз за период, ошибки — не фатал)."""
     ips: set[str] = {"127.0.0.1", "::1"}
-    for host, _why in ALLOWED_HOSTS:
+    for host, _why in get_allowed_hosts():
         try:
             infos = socket.getaddrinfo(host, None)
             for info in infos:
@@ -116,8 +219,105 @@ def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
         return False
     if ip.startswith("127.") or ip == "::1" or ip.startswith("fe80"):
         return False
-    allowed = allowed if allowed is not None else {h for h, _ in ALLOWED_HOSTS}
+    allowed = allowed if allowed is not None else {h for h, _ in get_allowed_hosts()}
     return ip not in allowed
+
+
+# --------------------------------------------------------------- socket-guard
+# v0.33.1 «Штурм безопасности»: реальное ПРИНУЖДЕНИЕ, а не только лог.
+# Пакетный патч socket.socket.connect/connect_ex — любой исходящий коннект
+# к IP вне whitelist БЛОКИРУЕТСЯ (OSError), до того как данные уйдут наружу.
+# Для легитимных host (мозги, поиск, погода) — разрешено. Это закрывает
+# вектор утечки: вредоносный процесс/код не может соединиться с الخارجом,
+# страж не просто «заметит», а physically откажет соединение.
+_SOCKET_GUARD_INSTALLED = False
+_SOCKET_GUARD_ORIG: dict = {}
+
+
+def _ip_in_allowed(ip: str, allowed: set[str]) -> bool:
+    """Проверка IP на вхождение в whitelist (с учётом localhost)."""
+    ip = str(ip or "").split("%")[0]
+    if not ip:
+        return True  # неопределённый — не блокируем (не ломаем)
+    if ip.startswith("127.") or ip == "::1" or ip.startswith("fe80"):
+        return True
+    return ip in allowed
+
+
+def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
+    """Установить guard блокировки исходящих соединений (socket-level).
+
+    Разрешённые host берут из resolved_allowed_ips(). Возвращает True, если
+    guard установлен. Идемпотентно.
+    """
+    global _SOCKET_GUARD_INSTALLED
+    if _SOCKET_GUARD_INSTALLED:
+        return True
+
+    def _deny(ip: str, port) -> None:
+        msg = f"соединение к {ip}:{port} БЛОКИРОВАНО стражом (whitelist)"
+        _log_host_change("страж", ip, "block_net")
+        if supervisor is not None:
+            try:
+                supervisor.note("net_block", msg)
+            except Exception:
+                pass
+        raise OSError(f"Ной: соединение к {ip}:{port} запрещено надзирателем "
+                      "(адрес вне белого списка)")
+
+    def _guarded_connect(self, address):
+        # address: (host, port). Проверяем IP.
+        if isinstance(address, tuple) and address:
+            try:
+                host = address[0]
+                port = address[1]
+                # host может быть именем — разложим в IP.
+                ip = host
+                if not _is_ip_literal(host):
+                    try:
+                        infos = socket.getaddrinfo(host, port)
+                        ip = infos[0][4][0]
+                    except Exception:
+                        ip = host  # разложение не удалось — проверим как есть
+                allowed = resolved_allowed_ips()
+                if not _ip_in_allowed(ip, allowed):
+                    _deny(ip, port)
+            except OSError:
+                raise  # уже наш блок или системная ошибка
+        return _SOCKET_GUARD_ORIG["connect"](self, address)
+
+    def _guarded_connect_ex(self, address):
+        try:
+            _guarded_connect(self, address)
+            return 0
+        except OSError:
+            return 1
+
+    _SOCKET_GUARD_ORIG["connect"] = socket.socket.connect
+    _SOCKET_GUARD_ORIG["connect_ex"] = socket.socket.connect_ex
+    socket.socket.connect = _guarded_connect
+    socket.socket.connect_ex = _guarded_connect_ex
+    _SOCKET_GUARD_INSTALLED = True
+    return True
+
+
+def uninstall_socket_guard() -> None:
+    """Снять guard (для тестов/отладки)."""
+    global _SOCKET_GUARD_INSTALLED
+    if not _SOCKET_GUARD_INSTALLED:
+        return
+    if "connect" in _SOCKET_GUARD_ORIG:
+        socket.socket.connect = _SOCKET_GUARD_ORIG["connect"]
+    if "connect_ex" in _SOCKET_GUARD_ORIG:
+        socket.socket.connect_ex = _SOCKET_GUARD_ORIG["connect_ex"]
+    _SOCKET_GUARD_INSTALLED = False
+
+
+def _is_ip_literal(host: str) -> bool:
+    """Проверка, является ли host IP-литералом."""
+    import re as _re
+    return bool(_re.match(r"^(\d{1,3}\.){3}\d{1,3}$", host or "")) or (
+        "/" in (host or "") or ":" in (host or "") and not host.startswith("["))
 
 
 def inspect_outgoing_text(text: str) -> tuple[bool, str]:
@@ -140,6 +340,21 @@ def inspect_outgoing_text(text: str) -> tuple[bool, str]:
         if re.search(goal, low):
             return False, f"запрещённая цель: «{goal}»"
     return True, ""
+
+
+def inspect_outgoing_for_tier(text: str, tier: str = "owner") -> tuple[bool, str]:
+    """DLP + tier-ограничение: проверка текста для конкретного привилегированного
+    уровня (§3).  owner — DLP (секреты не уходят); не-owner — ещё персональный
+    контекст не отдаётся.
+
+    (True, "") — разрешён; (False, причина) — НЕЛЬЗЯ отправлять этому tier.
+    """
+    from noah.access_tiers import tier_can_receive
+    allowed, why = tier_can_receive(tier, text)
+    if not allowed:
+        return False, why
+    # owner — стандартный DLP
+    return inspect_outgoing_text(text)
 
 
 def scan_self_copies(dirs: list[Path] | None = None) -> list[str]:
@@ -193,6 +408,14 @@ class Supervisor:
         self._init_db()
 
     # --------------------------------------------------------------- журнал
+    def set_interval(self, seconds: float) -> None:
+        """v0.34.10 (пункт 2): bgops регулирует частоту стража.
+
+        В простое — редкий опрос (без нагрузки), при активном взаимодействии
+        — чаще. Изменение для следующего тика цикла (_run читает self.interval).
+        """
+        self.interval = max(1.0, float(seconds))
+
     def _init_db(self) -> None:
         # check_same_thread=False: журнал пишет и читает несколько потоков
         # (опрос стража, поток диалога, интерфейс) — все вызовы под self._lock
@@ -222,6 +445,12 @@ class Supervisor:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        # v0.33.1: real enforcement - install socket-guard that blocks
+        # outbound connections to non-whitelisted hosts (not just logging).
+        try:
+            install_socket_guard(supervisor=self)
+        except Exception:
+            pass
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="noah-supervisor")

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import re
 import threading
-import time
 from pathlib import Path
 
 try:
@@ -44,7 +43,7 @@ except Exception:                       # pragma: no cover
     def _jlog(*a, **k):
         pass
 
-from noah.mind.memory import KnowledgeStore, guess_topic
+from noah.mind.memory import KnowledgeStore
 from noah.mind.evolution import EvolutionEngine
 from noah.mind.modules import ModuleRegistry
 
@@ -214,10 +213,17 @@ class Mind:
 
     # ------------------------------------------------------------ контекст мозга
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
-        """Блок «Память Ной» для контекста диалога (короткий, релевантный)."""
+        """Блок «Память Ной» для контекста диалога (короткий, релевантный).
+
+        Объединяет долговременную память и релевантный граф знаний.
+        """
         try:
             k = int(top_k or 6)
-            return self.knowledge.context_block(user_text, top_k=k)
+            parts = [self.knowledge.context_block(user_text, top_k=k)]
+            graph = self.knowledge.graph_context(user_text)
+            if graph:
+                parts.append(graph)
+            return "\n\n".join(p for p in parts if p)
         except Exception:
             return None
 
@@ -260,6 +266,40 @@ class Mind:
             if a == "reflections":
                 return {"status": "ok",
                         "items": self.knowledge.reflections(int(kw.get("limit", 10)))}
+            if a == "reflection_add":
+                nid = self.knowledge.add_reflection(
+                    str(kw.get("kind", "mobile_usage")),
+                    str(kw.get("title", "отчёт")),
+                    str(kw.get("body", "")),
+                    profile=self.profile)
+                return {"status": "ok", "id": nid} if nid else \
+                    {"status": "ignored", "message": "пустой размышление"}
+            if a == "remember_mobile":
+                # привычки телефонного использования → общая память
+                nid = self.knowledge.remember(
+                    str(kw.get("content", "")),
+                    topic=kw.get("topic"), kind=kw.get("kind", "привычка"),
+                    importance=int(kw.get("importance", 2)),
+                    source=str(kw.get("source", "самосовершенствование")))
+                return {"status": "ok", "id": nid} if nid else \
+                    {"status": "ignored", "message": "пусто или дубликат"}
+            if a == "graph_link":
+                ok = self.knowledge.graph_link(str(kw.get("src", "")),
+                                               str(kw.get("dst", "")),
+                                               str(kw.get("relation", "связь")))
+                return {"status": "ok"} if ok else {
+                    "status": "ignored", "message": "пустая сущность — связь не создана"}
+            if a == "graph_query":
+                node = self.knowledge.graph_node(str(kw.get("name", "")))
+                return {"status": "ok", "node": node} if node else \
+                    {"status": "not_found", "message": "сущность не найдена в графе знаний"}
+            if a == "graph_stats":
+                return {"status": "ok", **self.knowledge.graph_stats()}
+            if a == "graph_export":
+                return {"status": "ok", "graph": self.knowledge.graph_export()}
+            if a == "graph_import":
+                added = self.knowledge.graph_import(kw.get("graph") or {})
+                return {"status": "ok", "added": added}
             if a == "review_now":
                 return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
             if a == "review_status":

@@ -62,41 +62,43 @@ def delete_reminder(reminder_id: int) -> str:
     return f"Напоминание №{rid} не найдено. Посмотри список через list_reminders."
 
 
+# ---------------------------------------------------------------- единый фасад `reminders` (v0.34.0)
+# Оптимизация количества: 3 действий объединены в ОДНО `reminders`.
+
+def reminders(action: str = "list", text: str = "", due: str = "", reminder_id: int = 0) -> str:
+    """Единый фасад напоминаний. add — safe, delete — confirm."""
+    a = str(action or "list").strip().lower()
+    if a in ("list", "list_reminders"):
+        return list_reminders()
+    if a in ("add", "add_reminder"):
+        return add_reminder(text, due)
+    if a in ("delete", "delete_reminder"):
+        return delete_reminder(int(reminder_id or 0))
+    return (f"Reminders: неизвестное под-действие «{a}». "
+            "Доступны: add, list, delete.")
+
+
+def _reminders_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "")).strip().lower() == "delete" else "safe"
+
+
 register(Action(
-    name="add_reminder",
-    description="Поставить напоминание. Время: ISO «ГГГГ-ММ-ДДTЧЧ:ММ», либо «+30m»/«+2h»/«+1d», либо «18:30», либо секунды.",
+    name="reminders",
+    description="Напоминания Ноя: add (ставить), list (показать), delete (удалить).",
     parameters={
         "type": "object",
         "properties": {
-            "text": {"type": "string", "description": "О чём напомнить"},
-            "due": {"type": "string", "description": "Когда: ISO-дата, +30m, +2h, 18:30 или секунды"},
+            "action": {"type": "string", "description": "add/list/delete.", "default": "list"},
+            "text": {"type": "string", "description": "Текст напоминания."},
+            "due": {"type": "string", "description": "Время: ISO, +30m, +2h, +1d, 18:30."},
+            "reminder_id": {"type": "integer", "description": "Номер для delete."},
         },
-        "required": ["text", "due"],
+        "required": [],
     },
-    risk="safe",
-    func=add_reminder,
-    details_fn=_details_add,
-))
-
-register(Action(
-    name="list_reminders",
-    description="Показать все активные напоминания.",
-    parameters={"type": "object", "properties": {}},
-    risk="safe",
-    func=list_reminders,
-))
-
-register(Action(
-    name="delete_reminder",
-    description="Удалить напоминание по его номеру (id из списка).",
-    parameters={
-        "type": "object",
-        "properties": {
-            "reminder_id": {"type": "integer", "description": "Номер напоминания"},
-        },
-        "required": ["reminder_id"],
-    },
-    risk="confirm",
-    func=delete_reminder,
-    details_fn=_details_delete,
+    risk=_reminders_risk,
+    func=reminders,
+    details_fn=lambda a: [f"Под-действие: {a.get('action', 'list')}",
+                          f"Текст: {a.get('text', '')}",
+                          f"Время: {a.get('due', '')}",
+                          f"id: {a.get('reminder_id', 0)}"],
 ))

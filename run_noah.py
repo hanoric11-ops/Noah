@@ -198,13 +198,11 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     except Exception:
         tail = ""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    boot_log_txt = BASE_DIR / "data" / "boot_log.txt"
     report_path = None
     try:
         d = BASE_DIR / "data" / "crash"
         d.mkdir(parents=True, exist_ok=True)
         report_path = d / f"crash_{stamp}.log"
-        crash_dir = str("data/crash/")
         blocks = [
             "ОТЧЁТ: ЧАСТЬ НОЙ НЕ СМОГЛА ЗАПУСТИТЬСЯ",
             "=" * 62,
@@ -369,11 +367,85 @@ def _run_single_process(port: int, console: bool, hidden: bool) -> int:
             else:
                 code = run_app(port, start_hidden=hidden) or 0
                 journal.log("запуск", "интерфейс закрыт", f"код {code}")
+                if code == 2:
+                    # v0.36.2: окно не собралось (внутри Panel.__init__).
+                    # Раньше это был фатал всего запуска: хозяин видел только
+                    # «ФАТАЛЬНО: запуск Ной.exe» и трейсбек. Ядро, шина и
+                    # голос уже работают — продолжаем в консольном режиме,
+                    # чтобы Ной оставался на связи и мог рассказать причину.
+                    journal.log("запуск",
+                                "панель не собралась — консольный режим")
+                    from noah.console import run_console
+                    run_console(port)
     finally:
         # служба ядра (даемный поток) чистит себя сама в своем finally;
         # остановка шины ниже завершает все сокеты процесса.
         stop_hub()
     return code
+
+
+def _lock_path() -> "_Path":
+    """Путь к lock-файлу для защиты от повторного запуска."""
+    return _Path(BASE_DIR) / "data" / "noah.lock"
+
+
+def _acquire_single_instance() -> "_Path | None":
+    """v0.32.0: защита от повторного запуска на любом платформе.
+
+    Требование №10: Ной должен работать как single instance.
+    В Windows уже есть _kill_bus_holders (netstat + taskkill), но на
+    Linux/macOS порт может быть занят чужой программой — тогда шина
+    не поднимется. Lock-файл наделяет лаунчер unique-ID процесса:
+    если файл существует и владеет его другой процесс — выходим
+    с понятным сообщением, не запуская второй экземпляр.
+    """
+    lp = _lock_path()
+    try:
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        # Пытаемся создать файл exclusively (atomic create).
+        # Если уже есть — читаем PID владельца для сообщения.
+        fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return lp
+    except FileExistsError:
+        # Уже запущен другой экземпляр
+        owner_pid = ""
+        try:
+            owner_pid = lp.read_text(encoding="utf-8").strip()
+        except Exception:
+            pass
+        journal.error("запуск",
+                      f"Ной уже запущен (PID {owner_pid or '?'}) — "
+                      "второй экземпляр не запускается. Остановите первый "
+                      "или закройте панель.")
+        if sys.platform == "win32":
+            try:
+                journal._popup("Ной уже запущен", "Уже работает другой экземпляр Ноя.\n\n"
+                            f"PID: {owner_pid or '?'}\nЗакройте первый, чтобы запустить новый.")
+            except Exception:
+                pass
+        return None
+    except OSError:
+        # Не можем создать lock — пропускаем (например, read-only fs)
+        return None
+
+
+def _release_single_instance(lp: "_Path | None") -> None:
+    """Удалить lock-файл при выходе."""
+    if lp is None:
+        return
+    try:
+        # Только если мы владеем (PID совпадает) — не трогаем чужой
+        if lp.exists():
+            try:
+                owner = lp.read_text(encoding="utf-8").strip()
+                if owner == str(os.getpid()):
+                    lp.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def main() -> None:
@@ -388,6 +460,37 @@ def main() -> None:
     port = int(cfg.get("hub_port", 8765))
     journal.startup(_NOAH_VERSION, port)
 
+    # v0.33: проверка целостности runtime/ (манифест с SHA-256, пункт дипсику №3).
+    try:
+        from noah import runtime_check
+        _rt = runtime_check.check_runtime()
+        if _rt.get("created"):
+            journal.log("запуск", "runtime: манифEST создан (первый запуск)",
+                        detail=str(_rt))
+        elif not _rt.get("ok"):
+            journal.error("запуск", "runtime: файлы runtime не совпадают "
+                          "с манифESTом (возможны изменения/атака)",
+                          detail=f"changed={_rt.get('changed')} "
+                                 f"missing={_rt.get('missing')}")
+        else:
+            journal.log("запуск", "runtime: проверка целостности пройдена")
+    except Exception as _rt_exc:
+        journal.log("запуск", "runtime: проверка пропущена (ошибка)",
+                    detail=f"{type(_rt_exc).__name__}: {_rt_exc}")
+
+    # v0.32.0: single instance — lock-файл на всех платформах
+    lock_file = _acquire_single_instance()
+    if lock_file is None:
+        sys.exit(4)
+
+    try:
+        _run_main(port, args, lock_file)
+    finally:
+        _release_single_instance(lock_file)
+
+
+def _run_main(port: int, args, lock_file: "_Path | None") -> None:
+    """Основная логика запуска (вынесена для try/finally с lock-файлом)."""
     if getattr(sys, "frozen", False) or _is_packaged():
         # Собранный .exe или установленный через установщик: один процесс.
         # v0.9.17: фатальный сбой запуска → отчёт + ОКНО с его путём

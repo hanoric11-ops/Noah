@@ -1,45 +1,49 @@
-"""Собственный голосовой движок Ной (v0.27.0 «Уши без галлюцинаций») — уши и рот.
+"""Собственный голосовой движок Ной (v0.36.4) — уши и рот.
 
 Зачем (история): сервер Voicebox (чужой бинарник) на видеокарте падал
 при загрузке моделей, а Chatterbox в нашем процессе занимал ~10,5 ГБ из
-11 ГБ видеопамяти. v0.20.0 развёл голос по двум лёгким движкам:
+11 ГБ видеопамяти. Поэтому голос живёт в двух лёгких локальных движках:
 
-  • УШИ — faster-whisper (CTranslate2), int8, язык жёстко «ru», БЕЗ
-    переноса контекста (condition_on_previous_text=False) и без Silero-VAD
-    (свой энергетический VAD в будилке). По умолчанию считается на
-    ПРОЦЕССОРЕ: короткая команда распознаётся за 1–3 с, а видеопамять
-    остаётся мозгу (бюджет хозяина: ≤5–6 ГБ на всё). Модель качается
-    НАПРЯМУЮ (без huggingface-хаба) с зеркалом на случай блокировки.
-  • РОТ — Пайпер (piper.exe, официальный open-source, MIT): синтез на
-    процессоре В РЕАЛЬНОМ ВРЕМЕНИ (фраза 5 с озвучивается за ~0,3 с),
-    ноль видеопамяти. Четыре русских голоса (Дмитрий, Ирина, Руслан,
-    Денис). Паузы выверены по замерам песочницы (scripts/piper_pause_probe.py):
-    у дефолтных настроек между словами до 237 мс тишины («отдышка»,
-    жалоба хозяина 30.10); голос Дмитрий + length_scale 0.95 + тишина
-    между предложениями 0.12 с — самая «жидкая» связка (16% тишины
-    против 26% у дефолта).
+  • УШИ — GigaAM-v3 (Сбер, ONNX int8, MIT) — ОСНОВНЫЕ уши для русского:
+    команда разбирается за 0,07–0,16 с против 2–3 с у whisper. Файлы
+    (speech/gigaam/v3_ctc.int8.onnx + v3_vocab.txt, ~225 МБ) качаются
+    САМИ при первой сборке движка (v0.36.4), с зеркалом hf-mirror.com.
+    faster-whisper (CTranslate2, int8) — честный запасной: английский
+    язык или пока файлы GigaAM не скачались. Всё на процессоре —
+    видеопамять остаётся мозгу (бюджет хозяина: ≤5–6 ГБ на всё).
+  • РОТ — Blue TTS v3 (BlueV3-onnx, ONNX Runtime, процессор, 44,1 кГц,
+    99M параметров, MOS 4.43/5) — «студийное качество», 15 голосов.
+    G2P — встроенный noah/g2p_ru.py + text_is_phonemes=True, поэтому
+    polyg2p (которого нет на PyPI для Windows) не нужен.
+    v0.36.4: Kokoro-82M удалён ИЗ ПРОЕКТА ПОЛНОСТЬЮ по требованию
+    хозяина («Кокоро полностью убери, и оставь студио качество») —
+    остался один рот, одна модель, один набор голосов.
 
 v0.27.0 «Уши без галлюцинаций» (команда хозяина: «делай голос, и уши что
 б были без галлюцинаций и всё было как у станций Алиса, Салют, Сири»):
 
   • ЕДИНЫЙ ВАЛИДАТОР ТЕКСТА validate_text() — прежде чем хоть слово
-    уйдёт в мозг, оно проходит проверку: не выдумка ли Whisper из тишины
-    («Продолжение следует», «Субтитры сделал…», «Подписывайтесь на
+    уйдёт в мозг, оно проходит проверку: не выдумка ли распознавание из
+    тишины («Продолжение следует», «Субтитры сделал…», «Подписывайтесь на
     канал»), не дребезг ли («Ной. Ной. Ной. …»), не латиница ли вместо
-    русской речи, не «слишком много текста из короткого аудио» ли
-    (залипание декодера). Не прошло — в мозг не уходит, причина
-    честно пишется в журнал.
+    русской речи, не «слишком много текста из короткого аудио» ли.
+    Не прошло — в мозг не уходит, причина честно пишется в журнал.
   • МЕТА-РАСПОЗНАВАНИЕ transcribe_pcm_meta()/transcribe_wav_meta() —
     контракт noah/wake.py: текст + уверенность (no_speech_prob,
     avg_logprob). Раньше будилка звала метод, которого в репозитории
     не было (AttributeError → «распознавание недоступно» → глухие уши).
-  • БЫСТРЫЕ УШИ GigaAM-v3 (Сбер, ONNX int8, MIT): команда разбирается
-    за 0,1–0,2 с против 2–3 с у whisper (замер 09.11). Whisper остаётся
-    запасным движком с подсказкой «Ной.». Файлы GigaAM лежат в
-    speech/gigaam/ (v3_ctc.int8.onnx + v3_vocab.txt); их нет — Ной
-    честно работает на whisper, молчаливых отказов нет.
   • ТЕЛЕМЕТРИЯ: счётчик EARS_STATS (принято/отброшено и по каким
     причинам) — видно в check_voice.py и в журнале.
+
+v0.30.8 «Говорит одним языком» (просьба хозяина: «голос чистый русский
+или другой язык, который использует пользователь — это можно настроить
+в Настройках, чтобы не было никаких смен языка»):
+
+  • ЕДИНЫЙ ЯЗЫК voice.language (ru | en) из Настроек: уши слушают, рот
+    говорит и валидатор проверяет — ВСЁ на одном языке, никаких
+    автопереключений. GigaAM (русская модель) — только для ru.
+  • ЛАТИНИЦА В РЕЧИ: слова вроде «Wi-Fi» и «Windows» читаются русскими
+    буквами (noah/voice_human.py), иероглифы убираются.
 
 Приватность: всё считается локально, ни байта звука и текста наружу.
 Порядок pip-элиминации не нарушен: движок НИКОГДА не вызывает pip —
@@ -50,20 +54,29 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 import threading
 import time
 import uuid
 import wave
-import zipfile
 from pathlib import Path
 
 log = logging.getLogger("noah.voice_engine")
 
 from noah import journal  # noqa: E402
 
-import faster_whisper
-import numpy as np
+# v0.33.0: опциональные voice-зависимости обёрнуты — без faster_whisper/numpy
+# модуль НЕ должен ломать запуск (panel.py импортит voice_engine eagerly).
+# При отсутствии — честное degradation, ENGINE=None, озвучка недоступна.
+try:
+    import faster_whisper
+except Exception:  # noqa: BLE001 — опционально, не обязательное dep
+    faster_whisper = None
+
+try:
+    import numpy as np
+except Exception:  # noqa: BLE001
+    np = None
+
 import os
 
 
@@ -125,12 +138,13 @@ def _ears_stat(reason: str | None) -> None:
 
 
 def validate_text(text: str, meta: dict | None = None,
-                  min_chars: int = 2) -> tuple:
+                  min_chars: int = 2,
+                  language: str = "ru") -> tuple:
     """ВОРОТА ПЕРЕД МОЗГОМ: (ok, причина, чистый текст).
 
-    Всё, что не похоже на живую русскую речь, отбрасывается ЧЕСТНО —
-    с причиной в журнал, как у Алисы/Салют/Сири: лучше «не расслышал»,
-    чем выдуманный ответ из тишины.
+    Всё, что не похоже на живую речь выбранного языка, отбрасывается
+    ЧЕСТНО — с причиной в журнал, как у Алисы/Салют/Сири: лучше
+    «не расслышал», чем выдуманный ответ из тишины.
 
     Проверки (по порядку):
       1. пусто / одна-две буквы               → «слишком коротко»
@@ -138,7 +152,8 @@ def validate_text(text: str, meta: dict | None = None,
          следует», «Субтитры сделал…»)         → «галлюцинация тишины»
       3. «[Музыка] (аплодисменты)» без слов    → «метка звука вместо речи»
       4. дребезг/эхо: «Ной. Ной. Ной.»         → «дребезг»
-      5. латиница вместо русской речи          → «не русская речь»
+      5. не тот язык (v0.30.8: ru — без
+         кириллицы, en — без латиницы)         → «не русская/английская речь»
       6. слишком много текста из короткого
          аудио (залипание декодера)            → «текст длиннее аудио»
       7. низкая уверенность (если есть мета:
@@ -167,11 +182,18 @@ def validate_text(text: str, meta: dict | None = None,
         if top / len(words) >= 0.6:
             _ears_stat("дребезг/эхо")
             return False, "дребезг/эхо", ""
-    # латиница вместо русской речи: ни одного кириллического слова
-    cyr = cyr_re.findall(t)
-    if not cyr:
-        _ears_stat("не русская речь")
-        return False, "не русская речь", ""
+    # v0.30.8: единый язык пользователя (Настройки → «Язык голоса»):
+    # ru — ждём кириллицу, en — латиницу. Никаких автопереключений языка.
+    _lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+    if _lang == "en":
+        if not re.search(r"[a-z]", t.lower()):
+            _ears_stat("не английская речь")
+            return False, "не английская речь", ""
+    else:
+        cyr = cyr_re.findall(t)
+        if not cyr:
+            _ears_stat("не русская речь")
+            return False, "не русская речь", ""
     m = meta if isinstance(meta, dict) else None
     if m:
         secs = float(m.get("seconds") or 0.0)
@@ -190,13 +212,6 @@ def validate_text(text: str, meta: dict | None = None,
             return False, "не похоже на речь (низкая уверенность)", ""
     _ears_stat(None)
     return True, "", t
-
-
-def reject_message(reason: str) -> str:
-    """Честная фраза хозяину вместо выдумки (как у Алисы — «повторите»)."""
-    return ("Не расслышал — повторите, пожалуйста."
-            if reason == "слишком коротко"
-            else "Речь не распознал — повторите чуть громче.")
 
 
 def split_sentences(text: str, limit: int = 240) -> list[str]:
@@ -224,79 +239,244 @@ def split_sentences(text: str, limit: int = 240) -> list[str]:
     return out or [t]
 
 
-# ----------------------------------------------------------------- Пайпер
-# Официальные открытые модели rhasspy/piper-voices (MIT). Размер: ~63 МБ.
-PIPER_VOICES: dict[str, dict] = {
-    "dmitri": {"label": "Дмитрий — спокойный мужской (по умолчанию)",
-               "path": "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"},
-    "irina": {"label": "Ирина — женский",
-              "path": "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx"},
-    "ruslan": {"label": "Руслан — мужской, выразительный",
-               "path": "ru/ru_RU/ruslan/medium/ru_RU-ruslan-medium.onnx"},
-    "denis": {"label": "Денис — мужской, молодой",
-              "path": "ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx"},
+# ------------------------------------------------------------ число → слово
+_NUM_WORDS_UNITS = {
+    0: "ноль", 1: "один", 2: "два", 3: "три", 4: "четыре", 5: "пять",
+    6: "шесть", 7: "семь", 8: "восемь", 9: "девять",
+    10: "десять", 11: "одиннадцать", 12: "двенадцать", 13: "тринадцать",
+    14: "четырнадцать", 15: "пятнадцать", 16: "шестнадцать",
+    17: "семнадцать", 18: "восемнадцать", 19: "девятнадцать",
 }
-PIPER_HF = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
-PIPER_HF_MIRROR = "https://hf-mirror.com/rhasspy/piper-voices/resolve/main/"
-# Официальный бинарник piper 2023.11.14-2 (Windows, ~21 МБ, MIT):
-PIPER_BIN_URL = ("https://github.com/rhasspy/piper/releases/download/"
-                 "2023.11.14-2/piper_windows_amd64.zip")
-PIPER_BIN_KEY = "piper.bin.win64"
-PIPER_BIN_MIN = 20 * 1024 * 1024          # 21 МБ по факту
+_NUM_WORDS_TENS = {
+    20: "двадцать", 30: "тридцать", 40: "сорок", 50: "пятьдесят",
+    60: "шестьдесят", 70: "семьдесят", 80: "восемьдесят", 90: "девяносто",
+}
+_NUM_WORDS_HUNDREDS = {
+    1: "сто", 2: "двести", 3: "триста", 4: "четыреста",
+    5: "пятьсот", 6: "шестьсот", 7: "семьсот", 8: "восемьсот",
+    9: "девятьсот",
+}
+
+# Суффиксные единицы с родом и формами.
+# «тысяча» — жёнский род: одна тысяча, две тысячи, пять тысяч.
+# «миллион/миллиард/триллион» — мужской род: один миллион, два миллиона, пять миллионов.
+# Формы: [1-form, 2-4 form, 5+ form]
+_BIG_UNITS = [
+    # (разряд, [1, 2-4, 5+], род: 'f'=ж / 'm'=м)
+    (10**12, ("триллион", "триллиона", "триллионов"), "m"),
+    (10**9,  ("миллиард", "миллиарда", "миллиардов"), "m"),
+    (10**6,  ("миллион", "миллиона", "миллионов"), "m"),
+    (10**3,  ("тысяча", "тысячи", "тысяч"), "f"),
+]
 
 
-def _clean_tts_text(text: str) -> str:
-    """Чистка текста для синтеза: markdown/символы → чистая речь."""
-    t = str(text or "")
-    t = t.replace("…", ".")                           # многоточие-символ
-    t = re.sub(r"[*_`#>~\[\]{}|]+", " ", t)          # markdown-мусор
-    t = re.sub(r"https?://\S+", " ссылка в чате ", t)  # URL не читаем
-    t = re.sub(r"\s*\.{3,}\s*", ". ", t)              # «...» → точка
-    t = re.sub(r"[ \t]+", " ", t)
-    t = re.sub(r"\s*\n+\s*", ". ", t)
-    t = re.sub(r"\s+([,.!?;:])", r"\1", t)
-    return t.strip(" .,-") or str(text or "").strip()
+def _num_word_small(n: int, gender: str = "m") -> str:
+    """Число 0–999 → слово на русском. gender='f' для жёнского рода
+    (согласование последней цифры: 1→одна, 2→две)."""
+    if n < 20:
+        w = _NUM_WORDS_UNITS.get(n, str(n))
+        # 1/2 согласуются с родом единицы
+        if n == 1 and gender == "f":
+            return "одна"
+        if n == 2 and gender == "f":
+            return "две"
+        return w
+    if n < 100:
+        tens = (n // 10) * 10
+        ones = n % 10
+        if tens in _NUM_WORDS_TENS:
+            w = _NUM_WORDS_TENS[tens]
+            if ones:
+                w += " " + _num_word_small(ones, gender)
+            return w
+        return str(n)
+    # 100–999
+    hundreds = n // 100
+    rest = n % 100
+    hw = _NUM_WORDS_HUNDREDS.get(hundreds)
+    if hw:
+        if rest:
+            return hw + " " + _num_word_small(rest, gender)
+        return hw
+    return str(n)
 
 
-class PiperMouth:
-    """Рот Ной: официальный синтезатор Пайпер на процессоре.
+def _unit_form(n: int, forms: tuple[str, str, str]) -> str:
+    """Форма единицы по ПОСЛЕДНЕЙ цифре: 1 / 2–4 / 5+.
 
-    speak_wav(text, voice) → путь к WAV 22050 Гц моно (играет Speaker).
-    Файлы качаются ОДИН раз: бинарник ~21 МБ + голос ~63 МБ (с зеркалом).
-    Паузы: voice.piper_length_scale (0.85 — бодрее, паузы между словами
-    заметно короче) и voice.piper_sentence_silence (0.05 с между
-    предложениями). v0.23.0 «Монолит»: паузы выправлены по просьбе
-    хозяина — промежутки между словами у dmitri/irina на дефолтных
-    настройках звучали «отдышкой»; конвейер в Speaker убирает и паузы
-    на синтез между предложениями.
+    «21 тысяча» (оканчивается на 1), «22 тысячи» (на 2), «234 миллиона»
+    (на 4), «250 тысяч» (на 0 → 5+). Последняя цифра определяет форму.
+    """
+    last = n % 10
+    if last == 1:
+        return forms[0]
+    if last in (2, 3, 4):
+        return forms[1]
+    return forms[2]
+
+
+def _num_word(n: int) -> str:
+    """Число → слово на русском (для чтения TTS). Без ограничений:
+    единицы, десятки, сотни, тысячи, миллионы, миллиарды, триллионы.
+
+    «2026» → «две тысячи двадцать шесть»
+    «1 000 000» → «один миллион»
+    «2 500 000» → «два миллиона пятьсот тысяч»
+    «3 000 000 000» → «три миллиарда»
+    """
+    if n < 0:
+        return str(n)
+    if n < 1000:
+        return _num_word_small(n)
+
+    parts: list[str] = []
+    for place, forms, gender in _BIG_UNITS:
+        if n >= place:
+            coeff = n // place
+            n %= place
+            if coeff == 0:
+                continue
+            # цифровая часть коэффициента с согласованием по роду
+            coeff_word = _num_word_small(coeff, gender)
+            unit = _unit_form(coeff, forms)
+            parts.append(f"{coeff_word} {unit}")
+
+    # Остаток (ниже тысяч)
+    if n > 0:
+        parts.append(_num_word_small(n))
+
+    return " ".join(parts)
+
+
+# ── Движок речи: ОДИН, студийное качество (v0.36.4) ──────────────────
+# Хозяин: «Кокоро полностью убери, и оставь студийное качество». Поэтому
+# в проекте остался ровно один рот — Blue TTS v3. Список TTS_ENGINES
+# нужен только для честной проверки старого значения в config.json
+# (там у хозяина могло сохраниться «kokoro»): неизвестное значение не
+# ломает запуск, а даёт одну строку в журнал и Blue TTS.
+TTS_ENGINES: tuple[str, ...] = ("bluetts",)
+DEFAULT_BLUE_VOICE = "maya"
+
+# v0.36.3/0.36.4: прогрев рта — ровно один поток на процесс. Ядро и панель
+# зовут ENGINE.build() независимо, а build() зовёт mouth.ensure_async():
+# без этого флага журнал забивался десятками строк «голос … готов», а
+# процессор грелся на повторных докачках одного и того же.
+_WARM_LOCK = threading.Lock()
+_WARM_STARTED = threading.Event()
+
+
+def voice_label(v: str) -> str:
+    """Человекочитаемое имя голоса Blue TTS (статус, панель, журнал)."""
+    m = BLUE_VOICES.get(str(v or "").strip().lower())
+    return str(m["label"]) if m and m.get("label") else str(v or "")
+
+
+# ── Blue TTS v3 (BlueV3-onnx): пути загрузки и параметры ───────────
+# Репозиторий: https://huggingface.co/notmax123/BlueV3-onnx
+# Bundle revision (sha256-pinned, see pins.json из addon-bluetts)
+BLUE_REPO = "notmax123/BlueV3-onnx"
+BLUE_REVISION = "39c4843019442bbf67e3980242549504b8583f2c"
+BLUE_HF = f"https://huggingface.co/{BLUE_REPO}/resolve/{BLUE_REVISION}/"
+BLUE_HF_MIRROR = f"https://hf-mirror.com/{BLUE_REPO}/resolve/{BLUE_REVISION}/"
+
+# Файлы core-группы bundle (onnx + конфигурация). frontend/polyg2p_data
+# НЕ качаем — G2P обходится через text_is_phonemes=True + noah/g2p_ru.py.
+# (path, min_size_bytes) — dlman проверяет размер и усыновляет существующие.
+BLUE_CORE_FILES: list[tuple[str, int]] = [
+    ("onnx/duration_predictor_style.onnx", 1_000_000),
+    ("onnx/text_encoder.onnx", 20_000_000),
+    ("onnx/vector_estimator.onnx", 200_000_000),
+    ("onnx/vocoder.onnx", 80_000_000),
+    ("onnx/tts.json", 1000),
+    ("onnx/vocab.json", 1000),
+    ("onnx/stats.npz", 1000),
+    ("onnx/uncond.npz", 10_000),
+]
+
+# Голоса Blue TTS v3: id → {label: человекочитаемое имя}
+BLUE_VOICES: dict[str, dict[str, str]] = {
+    "maya":    {"label": "Майя"},
+    "noa":     {"label": "Ноа"},
+    "lily":    {"label": "Лили"},
+    "tamar":   {"label": "Тамар"},
+    "shira":   {"label": "Шира"},
+    "yael":    {"label": "Яэль"},
+    "emma":    {"label": "Эмма"},
+    "sara":    {"label": "Сара"},
+    "adam":    {"label": "Адам"},
+    "daniel":  {"label": "Дэниел"},
+    "david":   {"label": "Дэвид"},
+    "jonathan":{"label": "Джонатан"},
+    "ethan":   {"label": "Итан"},
+    "michael": {"label": "Михаэль"},
+    "ariel":   {"label": "Ариэль"},
+}
+
+
+class BlueMouth:
+    """Рот Ной: Blue TTS v3 (BlueV3-onnx, ONNX Runtime, процессор).
+
+    v0.30.8 «Blue TTS»: второй движок озвучки с более естественным
+    звуком. 99M параметров, 44.1 кГц, MOS 4.43/5. v0.36.4 — ЕДИНСТВЕННЫЙ
+    рот Ной: Kokoro удалён из проекта полностью (требование хозяина).
+
+    G2P: обходится без polyg2p (которого нет на PyPI для Windows) —
+    текст преобразуется в IPA через встроенный noah/g2p_ru.py, а
+    IPA подаётся в Blue TTS с text_is_phonemes=True. Совместимость
+    vocab проверена: все символы IPA из g2p_ru.py есть в vocab.json
+    Blue V3.
+
+    Файлы качаются ОДИН раз: 4 ONNX-графы (~388 МБ) + tts.json +
+    vocab.json + 15 voice JSON (~4.3 МБ). polyg2p_data НЕ качается.
+    Синтез на ONNX Runtime — torch НЕ нужен.
     """
 
-    def __init__(self, voice: str = "dmitri", length_scale: float = 0.85,
-                 sentence_silence: float = 0.05):
-        self._voice = str(voice or "dmitri").strip().lower()
-        if self._voice not in PIPER_VOICES:
-            self._voice = "dmitri"
-        self._ls = max(0.5, min(1.5, float(length_scale or 0.85)))
-        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.05)))
+    # Максимальная длина чанка для Speaker (одна интонационная фраза)
+    chunk_limit = 240
+
+    # Blue TTS operating point (из docs: 8 Euler steps, CFG 4.0)
+    _DEFAULT_STEPS = 8
+    _DEFAULT_CFG = 4.0
+    _DEFAULT_SILENCE = 0.1  # с паузы между чанками
+
+    def __init__(self, voice: str = "maya", length_scale: float = 0.95,
+                 sentence_silence: float = 0.12, speed: float = 1.0):
+        self._voice = str(voice or "maya").strip().lower()
+        if self._voice not in BLUE_VOICES:
+            self._voice = "maya"
+        self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
+        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
+        self._speed = max(0.6, min(1.6, float(speed or 1.0)))
         self._lock = threading.Lock()
         self._failed: str | None = None
         self._warmed = False
+        self._tts = None            # TextToSpeech (лениво)
+        self._style = None          # Style голоса (лениво)
+        self._g2p = None            # RuG2P (лениво)
 
     # ------------------------------------------------------------- статус
     @property
     def voice(self) -> str:
         return self._voice
 
+    @property
+    def speed(self) -> float:
+        return self._speed
+
     def set_voice(self, voice: str) -> None:
         """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
         v = str(voice or "").strip().lower()
-        if v in PIPER_VOICES:
+        if v in BLUE_VOICES:
             self._voice = v
+
+    def set_speed(self, speed: float) -> None:
+        """Сменить скорость речи (0.6–1.6)."""
+        self._speed = max(0.6, min(1.6, float(speed)))
 
     @property
     def ready(self) -> bool:
         try:
-            return self._exe().is_file() and self._voice_onnx().is_file()
+            return (self._onnx_dir() / "vector_estimator.onnx").is_file()
         except Exception:                                 # noqa: BLE001
             return False
 
@@ -304,31 +484,20 @@ class PiperMouth:
     def failed(self) -> str | None:
         return self._failed
 
-    @staticmethod
-    def voices_list() -> list[dict]:
-        """Список голосов для панели: [{id, label}]."""
-        return [{"id": k, "label": v["label"]}
-                for k, v in PIPER_VOICES.items()]
-
     # ------------------------------------------------------------- файлы
     def _root(self) -> Path:
         from noah.paths import speech_root
         return speech_root()
 
-    def _piper_dir(self) -> Path:
-        return self._root() / "piper"
+    def _blue_dir(self) -> Path:
+        return self._root() / "bluev3"
 
-    def _exe(self) -> Path:
-        name = "piper.exe" if os.name == "nt" else "piper"
-        return self._piper_dir() / name
+    def _onnx_dir(self) -> Path:
+        return self._blue_dir() / "onnx"
 
-    def _voice_onnx(self, voice: str | None = None) -> Path:
+    def _voice_path(self, voice: str | None = None) -> Path:
         v = (voice or self._voice).lower()
-        return self._root() / "voices" / f"ru_RU-{v}-medium.onnx"
-
-    def _voice_json(self, voice: str | None = None) -> Path:
-        v = (voice or self._voice).lower()
-        return self._root() / "voices" / f"ru_RU-{v}-medium.onnx.json"
+        return self._blue_dir() / "voices" / f"{v}.json"
 
     # ---------------------------------------------------------- установка
     def _log_progress(self, tag: str):
@@ -336,143 +505,286 @@ class PiperMouth:
             journal.log(tag, f"{int(frac * 100)}%: {str(note)[:120]}")
         return _p
 
+    def _ensure_bundle(self, dlman) -> None:
+        """Скачать core-группу bundle (onnx + конфигурация)."""
+        for rel, min_size in BLUE_CORE_FILES:
+            dst = self._blue_dir() / rel
+            if dst.is_file() and dst.stat().st_size >= min_size:
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                dlman.download(f"bluev3.{rel}", BLUE_HF + rel, dst,
+                               min_size=min_size,
+                               progress=self._log_progress("bluetts"))
+            except Exception as _hf:                      # noqa: BLE001
+                journal.log("bluetts", f"huggingface недоступен "
+                                      f"({str(_hf)[:90]}) — пробую зеркало")
+                dlman.download(f"bluev3.{rel}.mirror", BLUE_HF_MIRROR + rel, dst,
+                               min_size=min_size,
+                               progress=self._log_progress("bluetts"))
+
+    def _ensure_voice_json(self, dlman, voice: str) -> None:
+        """Скачать JSON голоса (стиль-вектор)."""
+        dst = self._voice_path(voice)
+        if dst.is_file():
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        rel = f"voices/{voice}.json"
+        try:
+            dlman.download(f"bluev3.voice.{voice}", BLUE_HF + rel, dst,
+                           min_size=10_000,
+                           progress=self._log_progress("bluetts"))
+        except Exception as _hf:                          # noqa: BLE001
+            journal.log("bluetts", f"huggingface недоступен "
+                                  f"({str(_hf)[:90]}) — пробую зеркало")
+            dlman.download(f"bluev3.voice.{voice}.mirror",
+                           BLUE_HF_MIRROR + rel, dst,
+                           min_size=10_000,
+                           progress=self._log_progress("bluetts"))
+
     def ensure(self, voice: str | None = None) -> None:
-        """Проверить/докачать бинарник и голос (блокирует, один раз)."""
+        """Проверить/докачать bundle и голос (блокирует, один раз)."""
         v = (voice or self._voice).lower()
-        if v not in PIPER_VOICES:
+        if v not in BLUE_VOICES:
             v = self._voice
         from noah import dlman
-        exe = self._exe()
-        if not exe.is_file():
-            self._ensure_binary(dlman)
-        if not self._voice_onnx(v).is_file():
-            self._ensure_voice(dlman, v)
-        if not self._voice_json(v).is_file():
-            self._ensure_voice(dlman, v)          # json докачается там же
-        if not exe.is_file():
-            self._failed = "Пайпер не установился — подробности в журнале"
+        try:
+            self._ensure_bundle(dlman)
+            try:
+                if not self._voice_path(v).is_file():
+                    self._ensure_voice_json(dlman, v)
+            except Exception as _ve:                       # noqa: BLE001
+                journal.log("bluetts", f"голос «{v}» недоступен "
+                                      f"({str(_ve)[:100]}) — ищу готовый")
+                for _k in BLUE_VOICES:
+                    if self._voice_path(_k).is_file():
+                        v = _k
+                        self._voice = v
+                        journal.log("bluetts", f"использую голос «{v}» из готовых")
+                        break
+                else:
+                    self._failed = f"Нет ни одного голоса Blue TTS на диске: {str(_ve)[:120]}"
+                    raise EngineError(self._failed)
+        except EngineError:
+            raise
+        except Exception as _ke:                          # noqa: BLE001
+            self._failed = f"Blue TTS недоступен: {str(_ke)[:150]}"
+            raise EngineError(self._failed)
+        if not (self._onnx_dir() / "vector_estimator.onnx").is_file():
+            self._failed = "Blue TTS-модель не скачалась — подробности в журнале"
             raise EngineError(self._failed)
 
-    def ensure_async(self) -> None:
-        """Фоновая докачка при старте — первая фраза не ждёт загрузки."""
-        if self.ready:
+    def ensure_async(self, all_voices: bool = True) -> None:
+        """Фоновая докачка при старте — первая фраза не ждёт загрузки.
+
+        v0.36.4: один прогрев на процесс (как было у Kokoro до удаления):
+        повторные вызовы из ядра и панели ничего не запускают.
+        """
+        if self.ready and not all_voices:
             self._warmed = True
+            return
+        if not _WARM_STARTED.is_set():
+            with _WARM_LOCK:
+                if not _WARM_STARTED.is_set():
+                    _WARM_STARTED.set()
+                else:
+                    return
+        else:
             return
 
         def _job():
             try:
                 self.ensure()
                 self._warmed = True
-                journal.log("пайпер", f"голос «{self._voice}» готов "
-                                      "(синтез на процессоре)")
+                journal.log("bluetts", f"голос «{self._voice}» готов "
+                                      "(Blue TTS v3, ONNX, процессор)")
             except Exception as e:                        # noqa: BLE001
                 self._failed = str(e)[:200]
-                journal.log("пайпер", f"не готов (не критично): {self._failed}")
-
-        threading.Thread(target=_job, daemon=True, name="piper-warm").start()
-
-    def _ensure_binary(self, dlman) -> None:
-        zdst = self._root() / "piper.zip"
-        journal.log("пайпер", "скачиваю синтезатор Пайпер (~21 МБ, один раз)…")
-        dlman.download(PIPER_BIN_KEY, PIPER_BIN_URL, zdst,
-                       min_size=PIPER_BIN_MIN, progress=self._log_progress("пайпер"))
-        pdir = self._piper_dir()
-        if not self._exe().is_file():
-            journal.log("пайпер", "распаковываю синтезатор…")
-            with zipfile.ZipFile(zdst) as z:
-                z.extractall(pdir)
-        # в архиве корень piper/ — если распаковалось вложенно, поднимаем
-        if not self._exe().is_file():
-            inner = pdir / "piper"
-            if (inner / ("piper.exe" if os.name == "nt" else "piper")).is_file():
-                for it in inner.iterdir():
-                    tgt = pdir / it.name
-                    if tgt.exists():
+                journal.log("bluetts", f"не готов (не критично): {self._failed}")
+            if all_voices:
+                from noah import dlman as _dl
+                for v in BLUE_VOICES:
+                    if v == self._voice:
                         continue
                     try:
-                        it.rename(tgt)
-                    except Exception:                 # noqa: BLE001
-                        pass
-        if not self._exe().is_file():
-            self._failed = "в архиве Пайпера не нашёлся исполняемый файл"
+                        if not self._voice_path(v).is_file():
+                            self._ensure_voice_json(_dl, v)
+                        journal.log("bluetts", f"голос «{v}» готов")
+                    except Exception as _ve:               # noqa: BLE001
+                        journal.log("bluetts", f"голос «{v}» недоступен: "
+                                              f"{str(_ve)[:100]}")
+
+        threading.Thread(target=_job, daemon=True, name="bluetts-warm").start()
+
+    # ---------------------------------------------------------- G2P
+    def _load_g2p(self):
+        """Загрузить встроенный RuG2P (noah/g2p_ru.py)."""
+        if self._g2p is not None:
+            return
+        try:
+            from noah.g2p_ru import RuG2P
+            self._g2p = RuG2P()
+        except ImportError as _ie:
+            self._failed = f"G2P модуль не найден: {str(_ie)[:80]}"
+            raise EngineError(self._failed)
+
+    # ---------------------------------------------------------- загрузка модели
+    def _load_tts(self):
+        """Загрузить TextToSpeech (ONNX sessions, лениво, один раз).
+
+        v0.30.8: конструируем TextToSpeech ручками — PyPI blue_onnx 0.2.4
+        ищет duration_predictor.onnx, а bundle shipит duration_predictor_style.onnx.
+        Также передаём g2p=None — G2P обходится через text_is_phonemes=True.
+        """
+        if self._tts is not None:
+            return
+        od = self._onnx_dir()
+        if not od.is_dir():
+            self._failed = "Blue TTS onnx-папка не скачана"
             raise EngineError(self._failed)
         try:
-            zdst.unlink(missing_ok=True)
-        except Exception:                                 # noqa: BLE001
-            pass
-        journal.log("пайпер", f"синтезатор готов: {self._exe().name}")
-
-    def _ensure_voice(self, dlman, voice: str) -> None:
-        info = PIPER_VOICES.get(voice) or PIPER_VOICES["dmitri"]
-        rel = info["path"]
-        onnx, js = self._voice_onnx(voice), self._voice_json(voice)
-        label = info["label"].split(" — ")[0]
-        journal.log("пайпер", f"качаю голос «{label}» (~63 МБ, один раз)…")
+            import blue_onnx as blt
+            import onnxruntime as ort
+        except ImportError as _ie:
+            self._failed = f"blue_onnx не установлен: {str(_ie)[:80]}"
+            raise EngineError(self._failed)
         try:
-            dlman.download(f"piper.voice.{voice}", PIPER_HF + rel, onnx,
-                           min_size=60 * 1024 * 1024,
-                           progress=self._log_progress("пайпер"))
-            dlman.download(f"piper.voice.{voice}.json", PIPER_HF + rel + ".json",
-                           js, min_size=2000)
-        except Exception as _hf:                          # noqa: BLE001
-            # зеркало — на случай недоступности huggingface.co
-            journal.log("пайпер", f"huggingface недоступен "
-                                  f"({str(_hf)[:90]}) — пробую зеркало")
-            dlman.download(f"piper.voice.{voice}.mirror",
-                           PIPER_HF_MIRROR + rel, onnx,
-                           min_size=60 * 1024 * 1024,
-                           progress=self._log_progress("пайпер"))
-            dlman.download(f"piper.voice.{voice}.mirror.json",
-                           PIPER_HF_MIRROR + rel + ".json", js, min_size=2000)
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            n_threads = int(__import__("os").environ.get(
+                "ORT_NUM_THREADS", min(8, __import__("os").cpu_count() or 1)))
+            opts.intra_op_num_threads = n_threads
+            opts.inter_op_num_threads = 1
+            providers = ["CPUExecutionProvider"]
+            # duration_predictor_style.onnx (bundle) или duration_predictor.onnx (fallback)
+            dp_path = od / "duration_predictor_style.onnx"
+            if not dp_path.is_file():
+                dp_path = od / "duration_predictor.onnx"
+            dp_ort = blt.load_onnx(str(dp_path), opts, providers)
+            text_enc_ort = blt.load_onnx(str(od / "text_encoder.onnx"), opts, providers)
+            vector_est_ort = blt.load_onnx(str(od / "vector_estimator.onnx"), opts, providers)
+            vocoder_ort = blt.load_onnx(str(od / "vocoder.onnx"), opts, providers)
+            cfgs = blt.load_cfgs(str(od))
+            text_processor = blt.UnicodeProcessor(str(od / "vocab.json"))
+            self._tts = blt.TextToSpeech(
+                cfgs, text_processor, dp_ort, text_enc_ort,
+                vector_est_ort, vocoder_ort, g2p=None)
+        except EngineError:
+            raise
+        except Exception as _le:
+            self._failed = f"Загрузка Blue TTS модели: {str(_le)[:150]}"
+            raise EngineError(self._failed)
+
+    def _load_style(self, voice: str | None = None):
+        """Загрузить стиль-вектор голоса (лениво)."""
+        if self._style is not None:
+            return
+        vp = self._voice_path(voice or self._voice)
+        if not vp.is_file():
+            self._failed = f"Голос «{self._voice}» не скачан"
+            raise EngineError(self._failed)
+        try:
+            import blue_onnx as blt
+            self._style = blt.load_voice_style([str(vp)])
+        except Exception as _se:
+            self._failed = f"Загрузка голоса Blue TTS: {str(_se)[:120]}"
+            raise EngineError(self._failed)
+
+    # ------------------------------------------------------------ предобработка
+    def _prepare_text(self, text: str) -> str:
+        """Подготовить текст для синтеза: числа, даты, ударения.
+
+        Тот же конвейер, что был у прежнего рта: clean_for_speech →
+        _num_word → apply_accents. G2P (IPA) — уже в speak_wav().
+        """
+        try:
+            from noah.voice import clean_for_speech as _clean_tts_text
+        except Exception:
+            _clean_tts_text = None
+        if _clean_tts_text:
+            t = _clean_tts_text(text)
+        else:
+            t = str(text or "")
+            t = re.sub(r"[*_`#>~\[\]]+", " ", t)
+            t = re.sub(r"\s{2,}", " ", t).strip()
+        if not t:
+            return t
+        # Раскрываем числа (полные тысячи/миллионы)
+        t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
+        # Омографы: добавляем ударение
+        try:
+            from noah.accents import apply_accents
+            t = apply_accents(t)
+        except Exception:
+            pass
+        return t
 
     # ------------------------------------------------------------ синтез
     def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
-        """Синтезировать WAV (22050 Гц моно). Блокирующий, из потока Speaker."""
-        text = _clean_tts_text(text)
+        """Синтезировать WAV (44100 Гц моно). Блокирующий, из потока Speaker.
+
+        Текст → предобработка → IPA (g2p_ru) → Blue TTS synthesize
+        (text_is_phonemes=True) → аудио float32 → WAV.
+        """
+        text = self._prepare_text(text)
         if not text:
             raise EngineError("Пустой текст — озвучивать нечего.")
         v = str(voice_name or "").strip().lower()
-        if v not in PIPER_VOICES:
+        if v not in BLUE_VOICES:
             v = self._voice
         with self._lock:
-            self.ensure(v)
-            out = (self._root() / f"noah_piper_{uuid.uuid4().hex[:10]}.wav")
-            cmd = [str(self._exe()),
-                   "--model", str(self._voice_onnx(v)),
-                   "--config", str(self._voice_json(v)),
-                   "--output_file", str(out),
-                   "--length_scale", f"{self._ls:g}",
-                   "--sentence_silence", f"{self._ss:g}"]
-            t0 = time.time()
             try:
-                kwargs = {}
-                if os.name == "nt":
-                    kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
-                # v0.23.0: espeak-ng-data указываем ЯВНО и из ASCII-пути —
-                # класс падений 0xC0000409 на кириллических путях закрыт дважды
-                env = None
-                esp = self._piper_dir() / "espeak-ng-data"
-                if esp.is_dir():
-                    env = dict(os.environ)
-                    env["ESPEAK_DATA_PATH"] = str(esp)
-                proc = subprocess.run(
-                    cmd, input=text.encode("utf-8"), cwd=str(self._piper_dir()),
-                    capture_output=True, timeout=120, env=env, **kwargs)
-            except subprocess.TimeoutExpired as e:
-                raise EngineError("Пайпер не ответил за 120 с") from e
-            except FileNotFoundError as e:
-                self._failed = "файл Пайпера пропал — скачаю при следующей фразе"
-                raise EngineError(self._failed) from e
-            if proc.returncode != 0 or not out.is_file() \
-                    or out.stat().st_size < 2000:
-                err = (proc.stderr or b"").decode("utf-8", "ignore")[:200]
-                self._failed = f"Пайпер вернул ошибку: {err or proc.returncode}"
-                raise EngineError(self._failed)
+                self.ensure(v)
+            except EngineError:
+                dv = "maya"
+                if (dv != v and self._voice_path(dv).is_file()):
+                    v = dv
+                    self._voice = dv
+                    journal.log("bluetts", "перехожу на голос «maya»")
+                else:
+                    raise
+            try:
+                self._load_g2p()
+                self._load_tts()
+                self._load_style(v)
+            except EngineError:
+                raise
+            # G2P: текст → IPA (без polyg2p)
+            ipa, oov = self._g2p(text)
+            if oov:
+                journal.log("bluetts", f"неизвестные символы в тексте: {oov[:50]}")
+            if not ipa:
+                raise EngineError("G2P вернул пустой телефонный список")
+            # Blue TTS synthesize с text_is_phonemes=True
+            speed = float(max(0.5, min(2.0, self._speed / self._ls)))
+            t0 = time.time()
+            audio, sr = self._tts(
+                ipa, lang="en", style=self._style,
+                total_step=self._DEFAULT_STEPS,
+                speed=speed, cfg_scale=self._DEFAULT_CFG,
+                silence_duration=self._DEFAULT_SILENCE,
+                text_is_phonemes=True)
+            # peak limit до 0.95 (как в addon engine.py)
+            try:
+                import numpy as _np
+                peak = float(_np.max(_np.abs(audio))) if _np.size(audio) else 0.0
+                if peak > 0.95:
+                    audio = audio * (0.95 / peak)
+            except Exception:
+                pass
+            audio = audio.reshape(-1).astype(__import__("numpy").float32)
+            out = (self._root() / f"noah_bluetts_{uuid.uuid4().hex[:10]}.wav")
+            import wave as _wave
+            with _wave.open(str(out), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(int(sr))
+                w.writeframes((audio * 32767).astype(__import__("numpy").int16).tobytes())
             dt = time.time() - t0
-            with wave.open(str(out), "rb") as w:
-                secs = w.getnframes() / float(w.getframerate() or 1)
-            log.info("пайпер: %.1f с аудио за %.1f с (голос %s)",
-                     secs, dt, v)
+            secs = len(audio) / float(sr)
+            log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",
+                     secs, dt, v, speed)
             return out
 
 
@@ -494,14 +806,62 @@ STT_MIN_BIN = {"tiny": 30 * 1024 * 1024,
                "medium": 1 * 1024 * 1024 * 1024,
                "large-v3": 2 * 1024 * 1024 * 1024}
 
-# Быстрые уши GigaAM-v3 (Сбер): файлы в speech/gigaam/, качает панель/
-# скрипт обновления; их нет — Ной работает на whisper (не молчит).
+# Быстрые уши GigaAM-v3 (Сбер) — ОСНОВНЫЕ уши Ной (v0.36.4).
+# Файлы в speech/gigaam/, качаются сами при первом слушании
+# (LocalEars._ensure_gigaam), зеркало — hf-mirror.com. Модель MIT,
+# ONNX-конверсия MIT (istupakov). Whisper остаётся честным запасным:
+# GigaAM понимает только русский, и если её файлов нет — Ной слушает
+# whisper, а не молчит (причина пишется в журнал).
+GIGAAM_REPO = "istupakov/gigaam-v3-onnx"
+GIGAAM_HF = f"https://huggingface.co/{GIGAAM_REPO}/resolve/main/"
+GIGAAM_HF_MIRROR = f"https://hf-mirror.com/{GIGAAM_REPO}/resolve/main/"
 GIGAAM_DIR_NAME = "gigaam"
 GIGAAM_MODEL = "v3_ctc.int8.onnx"
 GIGAAM_VOCAB = "v3_vocab.txt"
+# v0.36.4: сколько скачивать и с каким минимумом считать файл целым.
+GIGAAM_FILES: list[tuple[str, int]] = [
+    (GIGAAM_VOCAB, 100),                       # 198 байт — словарь CTC
+    (GIGAAM_MODEL, 200 * 1024 * 1024),         # 225 МБ — сама сеть (int8)
+]
+GIGAAM_TOTAL_MB = 225
 
 _NO_META = {"text": "", "no_speech_prob": 1.0, "avg_logprob": -9.0,
             "seconds": 0.0, "engine": "none"}
+
+# v0.36.4: прогрев ушей GigaAM — один поток на процесс (скачивание 225 МБ
+# не должно ни дублироваться, ни задерживать первый ответ).
+_GIGAAM_WARM_LOCK = threading.Lock()
+_GIGAAM_WARM_STARTED = threading.Event()
+
+
+def _bg_start_gigaam_warm(ears: "LocalEars | None" = None) -> bool:
+    """Докачать уши GigaAM в фоне (один раз за процесс). True — поток пошёл."""
+    if _GIGAAM_WARM_STARTED.is_set():
+        return False
+    with _GIGAAM_WARM_LOCK:
+        if _GIGAAM_WARM_STARTED.is_set():
+            return False
+        _GIGAAM_WARM_STARTED.set()
+
+    target = ears
+
+    def _job() -> None:
+        try:
+            e = target
+            if e is None:
+                return
+            ok = e._ensure_gigaam()
+            if ok:
+                # сразу загрузить сеть в память: первая фраза не ждёт 1–2 с
+                g = e._gigaam_obj()
+                if g is not None:
+                    journal.log("уши", "GigaAM загружена в память — "
+                                       "слушаю на быстрых ушах")
+        except Exception as exc:                          # noqa: BLE001
+            journal.log("уши", f"прогрев GigaAM не удался: {str(exc)[:140]}")
+
+    threading.Thread(target=_job, daemon=True, name="gigaam-warm").start()
+    return True
 
 
 class LocalEars:
@@ -511,23 +871,23 @@ class LocalEars:
     и transcribe_wav_meta() → {text, no_speech_prob, avg_logprob, seconds,
     engine}. Раньше будилка звала transcribe_pcm_meta, которого в
     репозитории не было — уши молчали целиком (AttributeError гасился
-    как «распознавание недоступно»).
-
-    Порядок выбора:
-      • GigaAM-v3 CTC int8 (ONNX Runtime, процессор, 0,07–0,16 с) — если
-        файлы модели на диске и voice.stt_gigaam не выключен;
-      • faster-whisper-small int8 (процессор, 1–3 с) — запасной и для
-        «страховки имени» (подсказка «Ной.»).
-    Всё на процессоре: видеопамять остаётся мозгу. Модель whisper лежит
-    в speech/stt/<модель>/ и качается напрямую (с зеркалом).
+    как «распознавание недоступно»). Порядок выбора:
+      • GigaAM-v3 CTC int8 (ONNX Runtime, процессор, 0,07–0,16 с) —
+        ОСНОВНЫЕ уши для русского; файлы качаются сами (v0.36.4);
+      • faster-whisper-small int8 (процессор, 1–3 с) — честный запасной
+        (английский язык или пока GigaAM не скачалась).
+    Всё на процессоре: видеопамять остаётся мозгу.
     """
 
     def __init__(self, model: str = "auto", device: str = "cpu",
-                 ram_gb: float = 0.0, use_gigaam: bool = True):
+                 ram_gb: float = 0.0, use_gigaam: bool = True,
+                 language: str = "ru"):
         self._lock = threading.Lock()
         self._model_name = model
         self._device = device
         self._ram_gb = float(ram_gb or 0.0)
+        # v0.30.8: единый язык ушей (ru | en) — Настройки → «Язык голоса»
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
         self._m = None                # WhisperModel
         self._ready = False
         self._failed: str | None = None
@@ -543,6 +903,10 @@ class LocalEars:
     @property
     def failed(self) -> str | None:
         return self._failed
+
+    def set_language(self, language: str) -> None:
+        """Сменить язык ушей на лету (панель → Настройки). ru | en."""
+        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
 
     def resolve(self) -> tuple[str, str]:
         """(модель, устройство): small при ≥8 ГБ ОЗУ, иначе base; CPU по умолчанию."""
@@ -576,8 +940,20 @@ class LocalEars:
             return False
 
     def _use_gigaam(self) -> bool:
-        """Быстрые уши включены и возможны? (звал wake.py — теперь есть)"""
+        """Быстрые уши включены и возможны? (звал wake.py — теперь есть)
+
+        v0.36.4: GigaAM — ОСНОВНЫЕ уши. Раньше здесь стояло только
+        `gigaam_present()`, а скачивать модель было некому: файлов нет —
+        и Ной всю жизнь слушал медленный whisper, хотя галочка
+        «Быстрые уши GigaAM» в настройках стояла. Теперь модель
+        докачивается сама (см. _ensure_gigaam), а решение принимается
+        по факту: файлы на диске или уже загруженная сеть.
+        """
         if not self._use_gigaam_enabled:
+            return False
+        # v0.30.8: GigaAM понимает только русский — при языке ушей «en»
+        # работаем на whisper с явным языком
+        if self._lang != "ru":
             return False
         if self._gigaam is not None:
             return True
@@ -585,10 +961,53 @@ class LocalEars:
             return False
         return self.gigaam_present()
 
+    def _ensure_gigaam(self) -> bool:
+        """Скачать файлы GigaAM один раз (с зеркалом). True — файлы на диске.
+
+        v0.36.4: раньше эти файлы не качал НИКТО — ни панель, ни скрипт
+        обновления, ни сам Ной. Отсюда и «GigaAM как будто нет»: уши
+        всегда падали на whisper. Качаем тем же dlman (атомарно,
+        с прогрессом в журнал), сначала huggingface.co, затем зеркало.
+        """
+        if self.gigaam_present():
+            return True
+        from noah import dlman
+        d = self._gigaam_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        journal.log("уши", f"качаю уши GigaAM-v3 (Сбер, ~{GIGAAM_TOTAL_MB} МБ, "
+                           "один раз) — потом распознавание в 16–30 раз "
+                           "быстрее whisper…")
+        last_err = ""
+        for base, suffix in ((GIGAAM_HF, ""), (GIGAAM_HF_MIRROR, ".mirror")):
+            try:
+                for fname, min_size in GIGAAM_FILES:
+                    dst = d / fname
+                    if dst.is_file() and dst.stat().st_size >= min_size:
+                        continue
+                    dlman.download(f"stt.gigaam.{fname}{suffix}",
+                                   base + fname, dst, min_size=min_size,
+                                   progress=self._log_progress("уши"))
+                if self.gigaam_present():
+                    journal.log("уши", "уши GigaAM-v3 готовы: распознавание "
+                                       "0.07–0.16 с на процессоре")
+                    return True
+            except Exception as e:                        # noqa: BLE001
+                last_err = f"{type(e).__name__}: {e}"
+                if base == GIGAAM_HF:
+                    journal.log("уши", "huggingface недоступен "
+                                       f"({str(e)[:90]}) — пробую зеркало")
+        self._gigaam_failed = (f"GigaAM не скачалась ({last_err[:140]}) — "
+                               "слушаю whisper, пока файлы не появятся")
+        journal.log("уши", self._gigaam_failed)
+        return False
+
     def _gigaam_obj(self):
         """GigaAMEars лениво; нет модели/библиотеки — None и честная причина."""
         if self._gigaam is not None:
             return self._gigaam
+        # v0.36.4: если файлов нет — сначала докачать их (один раз)
+        if not self.gigaam_present() and not self._ensure_gigaam():
+            return None
         try:
             from noah.stt_gigaam import GigaAMEars
             g = GigaAMEars(self._gigaam_dir(),
@@ -661,9 +1080,13 @@ class LocalEars:
                                f"({device.upper()}, int8)…")
             try:
                 mdir = self._ensure_model(model)
+                # v0.36.3: не забирать все ядра — уши работают постоянно
+                _thr = _stt_threads() if device != "cuda" else 2
                 self._m = WhisperModel(str(mdir), device=device,
                                        compute_type=compute,
-                                       cpu_threads=max(4, (_cpu_count() or 4) - 2))
+                                       cpu_threads=_thr)
+                journal.log("уши", f"распознавание: {_thr} потоков "
+                                   f"(ядер {_cpu_count()})")
             except Exception as e:                        # noqa: BLE001
                 if device == "cuda":
                     journal.log("уши", f"уши не встали на видеокарту "
@@ -672,7 +1095,8 @@ class LocalEars:
                         device, compute = "cpu", "int8"
                         mdir = self._ensure_model(model)
                         self._m = WhisperModel(str(mdir), device=device,
-                                               compute_type=compute)
+                                               compute_type=compute,
+                                               cpu_threads=_stt_threads())
                     except Exception as e2:               # noqa: BLE001
                         self._failed = f"whisper не загрузился: {e2}"
                         raise EngineError(self._failed) from e2
@@ -686,23 +1110,21 @@ class LocalEars:
             self._device = device
             return self._m
 
-    def unload(self) -> None:
-        with self._lock:
-            self._m = None
-            self._ready = False
-
     # --------------------------------------------------- whisper с метой
     def _whisper_meta(self, audio16k, prompt: str = "") -> dict:
         """whisper → {text, no_speech_prob, avg_logprob, seconds, engine}.
 
         Уверенность агрегируется по сегментам (вес — длительность), поэтому
         один тихий сегмент не портит картину целой фразы.
+        v0.30.8: язык распознавания — из Настроек (voice.language), без
+        автопереключений: ru — «ru», en — «en».
         """
         m = self._get()
         with self._lock:            # одна транскрипция за раз
             try:
                 segments, _info = m.transcribe(
-                    audio16k, language="ru", beam_size=1,
+                    audio16k, language=getattr(self, "_lang", "ru"),
+                    beam_size=1,
                     temperature=0.0,
                     condition_on_previous_text=False,
                     vad_filter=False,        # свой VAD в будилке;
@@ -777,7 +1199,14 @@ class LocalEars:
         # короткий писк/клик — не речь, честная мета «пусто»
         if len(a) < int(16000 * 0.15):
             return dict(_NO_META, seconds=secs)
-        # 1) быстрые уши
+        # 1) быстрые уши (только для русского — см. _use_gigaam).
+        #    v0.36.4: GigaAM — основные уши: если модель ещё не на диске,
+        #    она докачивается здесь же (один раз), а на время скачивания
+        #    Ной не молчит — отвечает whisper по уже готовым файлам.
+        if be in ("auto", "gigaam") and self._use_gigaam_enabled \
+                and self._lang == "ru" and not self._gigaam \
+                and not self.gigaam_present():
+            _bg_start_gigaam_warm(self)
         if be in ("auto", "gigaam") and self._use_gigaam():
             try:
                 return self._gigaam_meta(a)
@@ -801,7 +1230,8 @@ class LocalEars:
     def _emit(self, meta: dict, source: str) -> str:
         """Общий выход: валидатор + телеметрия. Пусто → причина в журнал."""
         text = str(meta.get("text") or "").strip()
-        ok, reason, clean = validate_text(text, meta, min_chars=2)
+        ok, reason, clean = validate_text(text, meta, min_chars=2,
+                                          language=getattr(self, "_lang", "ru"))
         if ok:
             return clean
         journal.log("уши", f"{source}: отброшено ({reason}): "
@@ -833,16 +1263,15 @@ class LocalEars:
             a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
         return a
 
-    def transcribe_wav(self, path: Path, language: str = "ru") -> str:
-        """Распознать WAV-файл (кнопка «Говорить»): валидация внутри."""
+    def transcribe_wav(self, path: Path, language: str = "") -> str:
+        """Распознать WAV-файл (кнопка «Говорить»): валидация внутри.
+
+        v0.30.8: язык берётся из настроек ушей (voice.language); параметр
+        language оставлен для совместимости и больше не переопределяет
+        настройку — никаких смен языка без ведома хозяина.
+        """
         meta = self.transcribe_wav_meta(path)
         return self._emit(meta, "кнопка")
-
-    def transcribe_pcm(self, pcm, rate: int = 16000) -> str:
-        """Моно PCM (будилка, легаси): валидация внутри."""
-        meta = self.transcribe_pcm_meta(pcm, rate=rate)
-        return self._emit(meta, "будилка")
-
 
 def _cpu_count() -> int:
     try:
@@ -851,21 +1280,44 @@ def _cpu_count() -> int:
         return 4
 
 
+# v0.36.3 «Не съедать все ядра»: whisper по умолчанию берёт ВСЕ ядра, а он
+# работает постоянно (будилка слушает без остановки) — в журнале хозяина
+# отсюда CPU 100–400 % «в простое» и «нагрузка в простое выше цели».
+# Оставляем ушам не больше 4 потоков и не больше половины ядер машины.
+MAX_STT_THREADS = 4
+
+
+def _stt_threads() -> int:
+    """Сколько потоков отдать whisper: ≤4 и ≤ половины ядер, минимум 1."""
+    cores = max(1, _cpu_count())
+    return max(1, min(MAX_STT_THREADS, cores // 2))
+
+
 # ------------------------------------------------------------------ движок
 class Engine:
     """Один движок речи на весь Ной: уши + рот + статус + анти-эхо."""
 
     def __init__(self) -> None:
         self.ears: LocalEars | None = None
-        self.mouth: PiperMouth | None = None
+        self.mouth: BlueMouth | None = None
         self.mouth_busy = threading.Event()   # рот говорит → будилка молчит
         self._built = False
         self._lock = threading.Lock()
 
     def build(self, cfg: dict) -> None:
-        """Создать уши/рот по config (voice.*). Безопасно звать повторно."""
+        """Создать уши/рот по config (voice.*). Безопасно звать повторно.
+
+        v0.36.3: если уши и рот уже собраны — повторный build ничего не
+        делает (раньше каждый вызов заново запускал прогрев всех голосов;
+        ядро и панель зовут build независимо, и журнал забивался
+        десятками строк «голос … готов»).
+        """
         with self._lock:
+            if self.ears is not None and self.mouth is not None:
+                return
             v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+            # v0.30.8: единый язык голоса и ушей (Настройки → «Язык голоса»)
+            _lang = str(v.get("language", "ru") or "ru")
             if self.ears is None:
                 try:
                     from noah import hardware as hw
@@ -876,13 +1328,37 @@ class Engine:
                     model=str(v.get("stt_model", "auto")),
                     device=str(v.get("stt_device", "cpu")),
                     ram_gb=float(prof.get("ram_gb") or 0.0),
-                    use_gigaam=bool(v.get("stt_gigaam", True)))
+                    use_gigaam=bool(v.get("stt_gigaam", True)),
+                    language=_lang)
+                # v0.36.4: уши GigaAM — основные. Докачиваем файлы и греем
+                # сеть в фоне сразу при сборке (один раз за процесс), чтобы
+                # первая же фраза распознавалась за 0.1 с, а не за 2–3 с.
+                if self.ears._lang == "ru" and self.ears._use_gigaam_enabled:
+                    _bg_start_gigaam_warm(self.ears)
             if self.mouth is None:
-                self.mouth = PiperMouth(
-                    voice=str(v.get("tts_voice", "dmitri")),
-                    length_scale=float(v.get("piper_length_scale", 0.85)),
-                    sentence_silence=float(v.get("piper_sentence_silence", 0.05)))
-            # докачка голоса в фоне — первая фраза не ждёт 63 МБ
+                # v0.36.4: рот ОДИН — Blue TTS v3 (99M ONNX, 44.1 кГц,
+                # MOS 4.43/5, студийное качество). Kokoro удалён из проекта
+                # полностью: старое значение voice.tts_engine ("kokoro")
+                # в config.json больше ничего не включает — рот всё равно
+                # Blue TTS, а в журнал уходит одна честная строка.
+                engine = str(v.get("tts_engine", "bluetts") or "bluetts").strip().lower()
+                if engine not in TTS_ENGINES:
+                    journal.log("bluetts", f"движок речи «{engine}» удалён из "
+                                           "проекта — остаётся Blue TTS v3 "
+                                           "(студийное качество)")
+                _blue_voice = str(v.get("tts_voice", DEFAULT_BLUE_VOICE))
+                if _blue_voice not in BLUE_VOICES:
+                    # в config.json мог остаться голос Kokoro (sveta/dima…)
+                    journal.log("bluetts", f"голос «{_blue_voice}» не из Blue TTS "
+                                           f"— беру «{DEFAULT_BLUE_VOICE}»")
+                    _blue_voice = DEFAULT_BLUE_VOICE
+                # G2P через text_is_phonemes=True + noah/g2p_ru.py.
+                self.mouth = BlueMouth(
+                    voice=_blue_voice,
+                    length_scale=float(v.get("voice_length_scale", 0.95)),
+                    sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
+                    speed=float(v.get("voice_speed", 1.0)))
+            # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
     def status_line(self) -> str:
@@ -895,12 +1371,11 @@ class Engine:
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
                                               else "загрузятся при первом слушании")))
         if self.mouth:
-            vname = {"dmitri": "Дмитрий", "irina": "Ирина",
-                     "ruslan": "Руслан", "denis": "Денис"}.get(
-                self.mouth.voice, self.mouth.voice)
-            parts.append("рот: " + ("Пайпер «%s» готов" % vname if self.mouth.ready
+            vname = voice_label(self.mouth.voice)
+            eng_name = "Blue TTS v3"
+            parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
-                                          else f"Пайпер «{vname}» (докачается при старте)")))
+                                          else f"{eng_name} «{vname}» (докачается при старте)")))
         return " · ".join(parts) if parts else "движок не собран"
 
 

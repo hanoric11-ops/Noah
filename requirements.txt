@@ -19,10 +19,21 @@ PySide6>=6.6
 sounddevice>=0.4.6
 numpy>=1.24
 
+# Голос: Blue TTS v3 (рот, ONNX, студийное качество) + GigaAM-v3 (основные
+# уши, ONNX) — onnxruntime уже в сборке; ruaccent — ударения для русского G2P
+onnxruntime>=1.16
+ruaccent>=1.0
+
+# v0.36.4 «Blue TTS v3» — ЕДИНСТВЕННЫЙ движок озвучки (99M, 44.1 кГц, MOS 4.43/5)
+# blue-onnx требует Python >=3.12; устанавливается на этапе setup
+# (Noah_FixPython.bat). Kokoro удалён из проекта — запасного рта больше нет.
+# G2P обходится через text_is_phonemes=True + noah/g2p_ru.py (polyg2p не нужен).
+blue-onnx>=0.2.4
 # v0.20.0 «Дыхание» — голос Ной ПОЛНОСТЬЮ СВОЙ, лёгкий и без VRAM:
-#   рот  = Пайпер (piper.exe, официальный open-source MIT) — качает сам
-#          Ной один раз (~21 МБ бинарник + ~63 МБ голос); pip НЕ нужен.
-#   уши  = faster-whisper (CTranslate2, int8, процессор). Колёса едут
+#   рот  = Blue TTS v3 (ONNX Runtime) — качает сам Ной один раз;
+#   уши  = GigaAM-v3 (ONNX, ~225 МБ) — качает сам Ной при первом старте;
+#          запасные уши — faster-whisper (CTranslate2, int8, процессор).
+#          Колёса faster-whisper едут
 #          В КОМПЛЕКТЕ обновления (папка wheels/, распаковывает
 #          «Обновить_до_v0.20.0.bat» без pip и без интернета) —
 #          поэтому в этом списке их нет: установка не может «не удаться».

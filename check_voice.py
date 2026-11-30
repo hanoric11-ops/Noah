@@ -10,7 +10,7 @@
   python check_voice.py --play     — прослушать проверочную фразу рта вслух
 
 Проверки: окружение → библиотеки → config.json → папки данных → модели
-(whisper / GigaAM / Пайпер) → микрофоны → запись 3 с (шум/пик) → логика
+(GigaAM / whisper / Blue TTS) → микрофоны → запись 3 с (шум/пик) → логика
 будилки (имя/дребезг) → валидатор ушей (галлюцинации) → живой тест ушей
 (тишина НЕ превращается в слова) → рот (синтез) → хвост журнала.
 
@@ -135,7 +135,7 @@ def check_data_dirs(r: Reporter) -> None:
         dr, sr = data_root(), speech_root()
         r.ok(f"данные: {dr}")
         r.ok(f"голос: {sr}")
-        for sub in ("stt", "gigaam", "piper", "voices"):
+        for sub in ("stt", "gigaam", "bluev3", "voices"):
             d = sr / sub
             r.ok(f"{sub}/: {'есть' if d.is_dir() else 'появится при скачивании'}")
     except Exception as e:                                # noqa: BLE001
@@ -165,17 +165,18 @@ def check_models(r: Reporter) -> None:
         onnx, vocab = g / "v3_ctc.int8.onnx", g / "v3_vocab.txt"
         if onnx.is_file() and vocab.is_file():
             r.ok(f"быстрые уши GigaAM-v3: {onnx.stat().st_size // (1024*1024)} МБ "
-                 "(распознавание за 0,1–0,2 с)")
+                 "(основные уши, распознавание за 0,1–0,2 с)")
         else:
-            r.warn("GigaAM нет на диске — уши будут на whisper (медленнее, но работает)")
-        # пайпер
-        exe = sr / "piper" / ("piper.exe" if sys.platform == "win32" else "piper")
-        voices = sr / "voices"
-        r.ok("рот Пайпер: бинарник есть" if exe.is_file()
-             else "рот Пайпер: скачается при первом запуске")
-        if voices.is_dir():
-            vs = [p.name for p in voices.glob("*.onnx")]
-            r.ok(f"голоса рта: {', '.join(vs) if vs else 'появятся при скачивании'}")
+            r.warn("GigaAM ещё не скачана — Ной докачает её сам при старте "
+                   "(225 МБ), пока уши на whisper (медленнее, но работает)")
+        # v0.36.4: рот ОДИН — Blue TTS v3 (Kokoro удалён из проекта)
+        blue = sr / "bluev3" / "onnx" / "vector_estimator.onnx"
+        blue_voices = sr / "bluev3" / "voices"
+        r.ok("рот Blue TTS v3: ONNX-модель есть (студийное качество)" if blue.is_file()
+             else "рот Blue TTS v3: скачается при первом запуске")
+        if blue_voices.is_dir():
+            bvs = sorted(p.stem for p in blue_voices.glob("*.json"))
+            r.ok(f"голоса Blue TTS: {', '.join(bvs) if bvs else 'появятся при скачивании'}")
     except Exception as e:                                # noqa: BLE001
         r.bad(f"проверка моделей не удалась: {e}")
 
@@ -359,12 +360,13 @@ def check_ears_live(r: Reporter) -> None:
 
 
 def check_mouth(r: Reporter, play: bool = False) -> None:
-    r.title("11. Рот (Пайпер): синтез проверочной фразы")
+    r.title("11. Рот (Blue TTS v3): синтез проверочной фразы")
     try:
         from noah import voice_engine as ve
-        mouth = ve.PiperMouth()
+        # v0.36.4: рот один — Blue TTS v3 (Kokoro удалён из проекта)
+        mouth = ve.BlueMouth()
         if not mouth.ready:
-            r.warn("Пайпер ещё не скачан — Ной скачает при первом запуске")
+            r.warn("Голос ещё не скачан — Ной скачает при первом запуске")
             return
         t0 = time.time()
         wav = mouth.speak_wav("Проверка голоса. Уши и рот готовы.")
@@ -398,7 +400,7 @@ def check_journal_tail(r: Reporter, lines_n: int = 15) -> None:
             return
         lines = jp.read_text(encoding="utf-8", errors="ignore").splitlines()
         tail = [ln for ln in lines[-200:] if any(
-            k in ln for k in ("будилка", "уши", "пайпер", "голос", "Запуск Ной"))]
+            k in ln for k in ("будилка", "уши", "bluetts", "голос", "Запуск Ной"))]
         for ln in tail[-lines_n:]:
             r.line(f"  {ln[-150:]}")
         r.ok(f"журнал: {jp} ({len(lines)} строк)")

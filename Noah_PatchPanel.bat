@@ -1,16 +1,21 @@
 @echo off
-title Noah - panel quick fix (v0.29.5)
-rem ASCII-only launcher. Fixes the GUI crash "UnboundLocalError: local
-rem variable 'name' referenced before assignment" in noah\ui\panel.py
-rem (function _update_know_chips, near line 2679) which happens when the
-rem user name in the profile is empty. fix_panel.py inserts safe default
-rem values, makes a backup panel.py.bak_..., checks the result by
-rem compiling and rolls back automatically on any failure.
+title Noah - panel quick fix (v0.36.2)
+rem ASCII-only launcher. Fixes the two GUI crashes on startup:
+rem   1) ValueError: 'PySide6.QtGui.QPixmap.fill' called with wrong argument
+rem      values ... noah\ui\icons.py, line 137, in qicon
+rem      (Qt 6.7+ dropped QPixmap.fill(QByteArray));
+rem   2) TypeError: sequence item 0: expected str instance, tuple found
+rem      ... noah\ui\panel.py, line 4409, in _settings_page
+rem      (host whitelist tuples were joined as strings).
+rem Both killed the panel inside Panel.__init__, so the window never opened
+rem and the owner saw only "FATAL: Noah.exe startup". fix_panel.py fixes
+rem both places (only the ones still old), backs them up as *.bak_...
+rem checks the result by compiling and rolls back on any failure.
 rem Run this bat ONCE, then start Noah_GUI.bat as usual.
 set "PYTHONHOME="
 set "PYTHONPATH="
 cd /d "%~dp0"
-if not exist "noah\ui\panel.py" goto nofile
+if not exist "noah\ui\icons.py" goto nofile
 set "PYEXE="
 call :pick_basic
 if defined PYEXE goto run
@@ -26,7 +31,7 @@ exit /b 1
 
 :run
 echo Python: %PYEXE%
-echo Patching noah\ui\panel.py (backup + compile check + auto-rollback)...
+echo Patching noah\ui\icons.py and noah\ui\panel.py (backup + compile check + rollback)...
 "%PYEXE%" fix_panel.py
 echo.
 if exist "panel_patch_report.txt" start "" notepad "panel_patch_report.txt"
@@ -35,9 +40,9 @@ pause
 exit /b 0
 
 :nofile
-echo ERROR: noah\ui\panel.py not found next to this bat.
+echo ERROR: noah\ui\icons.py not found next to this bat.
 echo Copy ALL files from the fix package into the Noah folder
-echo (the folder that contains noah\ui\panel.py and Noah_GUI.bat),
+echo (the folder that contains noah\ui\icons.py and Noah_GUI.bat),
 echo then run this bat again.
 pause
 exit /b 1

@@ -8,11 +8,11 @@
       "enabled": true,
       "provider": "ollama",
       "base_url": "http://127.0.0.1:11434",
-      "model": "qwen3.5:9b",
-      "num_ctx": 64000,
-      "num_predict": 64000,
+      "model": "qwen3:4b",
+      "num_ctx": 4096,
+      "num_predict": 16384,
       "temperature": 0.7,
-      "keep_alive": "1h",
+      "keep_alive": "10m",
       "fast": true,
       "preferred_model": "auto"
     },
@@ -118,16 +118,20 @@
     "volume": 1.0,
     "stt_model": "auto",
     "stt_device": "cpu",
-    "tts_voice": "dmitri",
-    "tts_engine": "auto",
+    "tts_voice": "maya",
+    "language": "ru",
+    "tts_engine": "bluetts",
     "silero_model": "v5",
     "silero_voice": "eugene",
     "silero_rate": "medium",
     "silero_pause": 0.25,
     "accents": {},
-    "piper_length_scale": 0.85,
-    "piper_sentence_silence": 0.05,
-    "tts_idle_unload_min": 0
+    "tts_idle_unload_min": 0,
+    "voice_length_scale": 0.95,
+    "voice_sentence_silence": 0.12,
+    "voice_speed": 1.0,
+    "voice_dsp": true,
+    "experimental_voices": false
   },
   "supervisor": {
     "sample_interval": 20
@@ -158,5 +162,48 @@
   "web_search": {
     "enabled": true,
     "max_results": 6
+  },
+  "security": {
+    "virustotal": {
+      "api_key": "",
+      "enabled": false
+    }
+  },
+  "n8n": {
+    "base_url": "http://127.0.0.1:5678",
+    "api_key": "",
+    "timeout": 30
+  },
+  "browser_use": {
+    "llm_base_url": "http://127.0.0.1:11434/v1",
+    "model": "qwen3.5:9b",
+    "headless": true,
+    "max_steps": 15,
+    "timeout": 120
+  },
+  "telegram": {
+    "bot_token": "",
+    "chat_id": "",
+    "base_url": "https://api.telegram.org",
+    "timeout": 15
+  },
+  "discord": {
+    "bot_token": "",
+    "channel_id": "",
+    "base_url": "https://discord.com/api/v10",
+    "timeout": 15
+  },
+  "gmail": {
+    "access_token": "",
+    "refresh_token": "",
+    "client_id": "",
+    "client_secret": "",
+    "user_email": "me",
+    "timeout": 15
+  },
+  "studio": {
+    "comfy_url": "http://127.0.0.1:8188",
+    "model": "",
+    "timeout": 60
   }
 }

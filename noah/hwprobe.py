@@ -72,6 +72,37 @@ def _nvidia_gpu() -> tuple[str | None, float]:
     return name, vram_gb
 
 
+def nvidia_load() -> dict | None:
+    """Текущая нагрузка видеокарты: {util_pct, vram_used_mb, vram_total_mb}.
+
+    v0.36.4 «Нагрузка — не только ЦП»: хозяин сказал, что Ной может
+    использовать и видеокарту, поэтому и мерить надо ВСЁ, чем он занят.
+    Читаем nvidia-smi (быстро, тихо, без исключений); нет NVIDIA/утилиты —
+    None, и тогда нагрузка честно считается по ЦП и ОЗУ.
+    """
+    exe = shutil.which("nvidia-smi") or r"C:\Windows\System32\nvidia-smi.exe"
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        r = subprocess.run(
+            [exe, "--query-gpu=utilization.gpu,memory.used,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=4, creationflags=flags)
+    except Exception:
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    try:
+        util, used, total = [x.strip().strip('"') for x in lines[0].split(",")]
+        return {"util_pct": float(util),
+                "vram_used_mb": float(used),
+                "vram_total_mb": float(total)}
+    except Exception:
+        return None
+
+
 def _ram_gb() -> float:
     try:
         import psutil  # noqa: PLC0415

@@ -28,11 +28,12 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QPoint, Signal
-from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion
+from PySide6.QtCore import Qt, QTimer, QPoint, QRectF, Signal
+from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion, QPixmap
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
+from noah.ui import avatar_lib as alib
 
 POS_FILE = Path(DATA_DIR) / "avatar_pos.json"
 
@@ -64,6 +65,12 @@ class Avatar(QWidget):
         self._dragging = False
         self._moved = False
 
+        # v0.32.0: стиль аватару (android по умолчанию, samuarа — спрайты)
+        self._style = "android"
+        self._sprites: dict[str, QPixmap] = {}
+        self._portrait: QPixmap | None = None
+        self._load_style()
+
         self._apply_click_through()
 
         self._timer = QTimer(self)
@@ -94,6 +101,67 @@ class Avatar(QWidget):
         }.get(self._state, 0.9)
         self._rot = (self._rot + speed) % 360
         self.update()
+
+    # ------------------------------------------------------------ стиль
+    def _load_style(self) -> None:
+        """v0.36.4: выбрать стиль аватару из библиотеки Grab3D.
+
+        android — QPainter (встроено, без файлов).
+        любая модель каталога — PNG-спрайты состояний (если их отрендерили
+        из GLB), иначе портрет модели (превью Grab3D, ~30 КБ).
+        Нет ни того, ни другого — честно падаем на android и пишем причину
+        в журнал (не молчим).
+        """
+        style = alib.active_style()
+        self._style = style
+        self._portrait = None
+        if style != "android":
+            d = alib.sprite_dir(style)
+            for state in alib.STATES:
+                p = d / f"{state}.png"
+                if p.exists():
+                    try:
+                        pm = QPixmap(str(p))
+                        if not pm.isNull():
+                            self._sprites[state] = pm
+                    except Exception:
+                        pass
+            if len(self._sprites) < 3:
+                self._sprites = {}
+                pp = alib.portrait_path(style)
+                if pp is not None:
+                    try:
+                        pm = QPixmap(str(pp))
+                        if not pm.isNull():
+                            self._portrait = pm
+                    except Exception:
+                        self._portrait = None
+            if not self._sprites and self._portrait is None:
+                try:
+                    from noah import journal
+                    journal.log("аватар", f"модель «{style}» не готова — "
+                                         "нет ни спрайтов, ни портрета, "
+                                         "показываю встроенного андроида")
+                except Exception:
+                    pass
+                self._style = "android"
+
+    def set_style(self, style: str) -> bool:
+        """Сменить стиль аватару (через UI/настройки)."""
+        if style == "android":
+            self._style = "android"
+            self._sprites = {}
+            self._portrait = None
+            self.update()
+            return True
+        if not alib.style_ready(style):
+            return False
+        self._style = style
+        self._sprites = {}
+        self._portrait = None
+        self._load_style()
+        self.update()
+        return self._style == style
 
     def set_state(self, state: str) -> None:
         if state in STATE_COLORS:
@@ -160,6 +228,53 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ отрисовка
     def paintEvent(self, _event) -> None:
+        # v0.32.0: samuarа-стиль — спрайт по состоянию
+        if self._style != "android" and self._sprites:
+            pm = self._sprites.get(self._state) or self._sprites.get("idle")
+            if pm is not None:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                p.drawPixmap(0, 0, self.width(), self.height(), pm)
+                p.end()
+                return
+        # v0.36.4: библиотека Grab3D без спрайтов — портрет модели.
+        # Живость даёт не картинка, а рамка/свечение цвета состояния.
+        if self._style != "android" and self._portrait is not None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            w, h = self.width(), self.height()
+            color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+            t = time.time() - self._t0
+            pulse = 0.35 + 0.20 * math.sin(t * 2.2)
+            ring = QRadialGradient(w / 2, h / 2, w * 0.52)
+            rc = QColor(color)
+            rc.setAlphaF(pulse)
+            r0 = QColor(color)
+            r0.setAlphaF(0.0)
+            ring.setColorAt(0.72, rc)
+            ring.setColorAt(1.0, r0)
+            p.setBrush(QBrush(ring))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(self.rect())
+            # сам портрет — вписан в круг, чуть «дышит» по вертикали
+            bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
+            pad = max(2.0, w * 0.045)
+            target = QRectF(pad, pad + bob, w - 2 * pad, h - 2 * pad)
+            path = QPainterPath()
+            path.addEllipse(target)
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(target, self._portrait,
+                         QRectF(self._portrait.rect()))
+            p.restore()
+            pen = QPen(color, max(1.6, w * 0.012))
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(target)
+            p.end()
+            return
+
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()

@@ -1,0 +1,190 @@
+"""Дым-тест панели БЕЗ Qt: проверка, что вызываемый код v0.36.4 собран верно.
+
+Qt в headless-песочнице не грузится (нет libGL), поэтому настоящий
+tests/test_panel_smoke.py здесь пропускается. А панель хозяин открывает
+каждый день — значит, ошибка «x is not defined» в обработчике настроек
+или в конструкторе окна должна ловиться и здесь.
+
+Приём: подсовываем пустышку PySide6 в sys.modules, импортируем
+noah.ui.panel (он весь на классах и импортах верхнего уровня — код
+внутри методов не исполняется) и проверяем:
+  • в методах панели и аватара нет обращений к необъявленным именам
+    (pyflakes по исходникам — реальная проверка «NameError при клике»);
+  • новые обработчики v0.36.4 (установка аватара, библиотека, голоса)
+    существуют и вызывают то, что должны.
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import io
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read(rel: str) -> str:
+    return io.open(ROOT / rel, encoding="utf-8", newline="").read()
+
+
+class _Anything:
+    """Пустышка: любой вызов/атрибут/индексация — снова пустышка."""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __call__(self, *a, **k):
+        return _Anything()
+
+    def __getattr__(self, name):
+        return _Anything()
+
+    def __setattr__(self, name, value):
+        pass
+
+    def __getitem__(self, item):
+        return _Anything()
+
+    def __iter__(self):
+        return iter(())
+
+
+def _install_fake_qt() -> None:
+    """Минимальные заглушки PySide6, чтобы импорт noah.ui.panel прошёл."""
+    if "PySide6" in sys.modules:
+        return
+    qt = types.ModuleType("PySide6")
+    for name in ("QtCore", "QtGui", "QtWidgets", "QtSvg", "QtNetwork"):
+        mod = types.ModuleType(f"PySide6.{name}")
+        mod.__getattr__ = lambda _name: _Anything          # type: ignore
+        setattr(qt, name, mod)
+        sys.modules[f"PySide6.{name}"] = mod
+    sys.modules["PySide6"] = qt
+
+
+def test_panel_module_has_no_undefined_names():
+    pytest.importorskip("pyflakes")
+    from pyflakes.api import checkPath
+    from pyflakes.reporter import Reporter
+
+    class _Collect:
+        def __init__(self):
+            self.bad: list[str] = []
+
+        def unexpectedError(self, filename, msg):
+            self.bad.append(f"{filename}: {msg}")
+
+        def syntaxError(self, filename, msg, lineno, offset, text):
+            self.bad.append(f"{filename}:{lineno}: {msg}")
+
+        def flake(self, message):
+            if "undefined name" in str(message) or "is not defined" in str(message):
+                self.bad.append(str(message))
+
+    out = io.StringIO()
+    Reporter(out, out)          # поток отчёта не нужен — собираем сами
+    collector = _Collect()
+    for rel in ("noah/ui/panel.py", "noah/ui/avatar.py",
+                "noah/ui/avatar_lib.py", "noah/voice_engine.py",
+                "noah/loadguard.py"):
+        checkPath(str(ROOT / rel), collector)
+    assert not collector.bad, "неопределённые имена (NameError при клике):\n" + \
+        "\n".join(collector.bad)
+
+
+def test_panel_class_defines_v0364_handlers():
+    tree = ast.parse(_read("noah/ui/panel.py"))
+    methods: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            methods.add(node.name)
+    for need in ("_fill_voice_combo", "_voice_test", "_update_voice_status",
+                 "_avatar_style_changed", "_avatar_install",
+                 "_avatar_install_done", "_update_avatar_lib_label",
+                 "_samurai_install"):
+        assert need in methods, f"пропал обработчик панели: {need}"
+    src = _read("noah/ui/panel.py")
+    # выбор движка речи убран — только честная надпись Blue TTS
+    assert "cmb_tts_engine = None" in src
+    assert '"kokoro"' not in src
+    # библиотека аватаров: список моделей, а не два фиксированных стиля
+    assert "alib.list_models()" in src
+    assert "alib.download_portrait" in src
+
+
+def test_avatar_and_lib_import_without_qt(monkeypatch, tmp_path):
+    """avatar_lib не зависит от Qt; «не готовый» стиль честно даёт android."""
+    import noah.ui.avatar_lib as alib
+    monkeypatch.setattr(alib, "AVATARS_DIR", tmp_path / "avatars")
+    monkeypatch.setattr(alib, "MANIFEST_FILE", tmp_path / "manifest.json")
+    assert alib.active_style() == "android"
+    assert alib.style_ready("android")
+    assert not alib.style_ready("samurai")
+
+
+def test_panel_module_imports_with_stub_qt():
+    """Модуль панели импортируется целиком (ловит ошибки уровня класса).
+
+    Qt-тесты у хозяина строят настоящее окно; здесь нужна дешёвая проверка,
+    что noah/ui/panel.py импортируется без NameError/ImportError — именно
+    такие ошибки ломали запуск в v0.36.1–v0.36.2.
+    """
+    class _Meta(type):
+        def __getattr__(cls, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return _Any()
+
+    class _Base(metaclass=_Meta):
+        def __init__(self, *a, **k):
+            pass
+
+        def __getattr__(self, name):
+            return _Any()
+
+    class _Any:
+        def __init__(self, *a, **k):
+            pass
+
+        def __call__(self, *a, **k):
+            return _Any()
+
+        def __getattr__(self, name):
+            return _Any()
+
+        def __getitem__(self, key):
+            return _Any()
+
+        def __iter__(self):
+            return iter(())
+
+    def _factory(*a, **k):
+        return _Any()
+
+    fake = types.ModuleType("PySide6")
+    for name in ("QtCore", "QtGui", "QtWidgets", "QtSvg"):
+        mod = types.ModuleType(f"PySide6.{name}")
+
+        def _get(name, _base=_Base, _sig=_factory):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return _base if name[:1].isupper() else _sig
+
+        mod.__getattr__ = _get
+        setattr(fake, name, mod)
+        sys.modules[f"PySide6.{name}"] = mod
+    sys.modules["PySide6"] = fake
+    sys.modules.pop("noah.ui.panel", None)
+    mod = importlib.import_module("noah.ui.panel")
+    assert hasattr(mod, "Panel")
+
+
+def test_settings_page_source_mentions_blue_only():
+    src = _read("noah/ui/panel.py")
+    assert "Это единственный движок речи" in src
+    # кнопка установки аватара подписана по-новому
+    assert "Установить выбранный аватар" in src

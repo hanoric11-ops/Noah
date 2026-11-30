@@ -35,6 +35,36 @@ def _norm(path: str) -> Path:
     return p
 
 
+# v0.34.3 (пункт 6 капы: защита от атак): запись/удаление в критичные
+# системные пути запрещено — даже если ИИ попытается «попросить» через
+# action (prompt-инженг). Чтение остаётся открытым (локальный асистент).
+_SYSTEM_FORBIDDEN = (
+    # Linux/macOS
+    "/etc", "/boot", "/proc", "/sys", "/dev", "/var/run",
+    "/usr/bin", "/usr/sbin", "/sbin", "/bin",
+    # Windows
+    r"c:\windows", r"c:\windows\system32", r"c:\windows\syswow64",
+    r"c:\program files", r"c:\program files (x86)",
+)
+_SYSTEM_FILE_FORBIDDEN = (
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers",
+    r"c:\windows\system32\config",
+)
+
+
+def _is_forbidden_write(p: Path) -> bool:
+    """Проверить путь на принадлежность к критичным системным файлам."""
+    s = str(p).replace("\\", "/").lower()
+    for forbidden in _SYSTEM_FORBIDDEN:
+        f = forbidden.replace("\\", "/").lower()
+        if s == f or s.startswith(f + "/"):
+            return True
+    for forbidden in _SYSTEM_FILE_FORBIDDEN:
+        if s == forbidden.lower():
+            return True
+    return False
+
+
 def _fmt_size(n: float) -> str:
     for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
         if n < 1024 or unit == "ТБ":
@@ -201,6 +231,8 @@ def system_info() -> str:
 
 def create_folder(path: str) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: создание в защищённой системной области — {p}"
     if p.exists():
         return f"Уже существует: {p}"
     p.mkdir(parents=True, exist_ok=False)
@@ -215,6 +247,8 @@ def _no_overwrite(p: Path) -> str | None:
 
 def move_file(src: str, dst: str) -> str:
     s, d = _norm(src), _norm(dst)
+    if _is_forbidden_write(d):
+        return f"Запрет: перемещение в защищённую системную область — {d}"
     if not s.exists():
         return f"Источник не найден: {s}"
     if d.is_dir():
@@ -229,6 +263,8 @@ def move_file(src: str, dst: str) -> str:
 
 def copy_file(src: str, dst: str) -> str:
     s, d = _norm(src), _norm(dst)
+    if _is_forbidden_write(d):
+        return f"Запрет: копирование в защищённую системную область — {d}"
     if not s.exists():
         return f"Источник не найден: {s}"
     if d.is_dir():
@@ -246,6 +282,8 @@ def copy_file(src: str, dst: str) -> str:
 
 def rename_file(path: str, new_name: str) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: системная область не подлежит переименованию — {p}"
     if not p.exists():
         return f"Не найдено: {p}"
     target = p.with_name(new_name)
@@ -260,6 +298,8 @@ def rename_file(path: str, new_name: str) -> str:
 
 def write_text_file(path: str, content: str, append: bool = False) -> str:
     p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: запись в защищённую системную область — {p}"
     if p.exists() and not append:
         return f"Файл уже существует, перезапись запрещена. Используйте append=true или другое имя: {p}"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -271,11 +311,13 @@ def write_text_file(path: str, content: str, append: bool = False) -> str:
 
 
 def delete_to_trash(path: str) -> str:
+    p = _norm(path)
+    if _is_forbidden_write(p):
+        return f"Запрет: удаление из защищённой системной области — {p}"
     if send2trash is None:
         return ("Библиотека send2trash недоступна — удаление в корзину отключено. "
                 "В собранном Ной.exe библиотеки зашиты; из исходников поставьте "
                 "библиотеки из requirements.txt вашим менеджером пакетов.")
-    p = _norm(path)
     if not p.exists():
         return f"Не найдено: {p}"
     try:
@@ -318,111 +360,74 @@ def _d_write(args: dict) -> list[str]:
             f"Содержимое: {preview}{'…' if len(str(args.get('content', ''))) > 300 else ''}"]
 
 
+# ---------------------------------------------------------------- единый фасад `files` (v0.34.0)
+# v0.34.0 «Оптимизация количества»: все операции с файлами объединены в
+# ОДНО действие `files` (под-действия). Ранее было 12 отдельных действий —
+# функциональность сохранена целиком.
+
+def files(action: str = "list", path: str = "", folder: str = "",
+          pattern: str = "*", limit: int = 0, recursive: bool = True,
+          text: str = "", new_name: str = "", content: str = "",
+          append: bool = False) -> str:
+    """Единый фасад для работы с файлами (под-действия).
+
+    read-actions (safe):
+      list    — список файлов и папок в каталоге;
+      find    — поиск файлов по маске (поиск по имени);
+      read    — прочитать текстовый файл;
+      info    — информация о файле/папке;
+      index   — мгновенный поиск по фоновому индексу.
+    write-actions (confirm):
+      mkdir   — создать папку;
+      write   — записать текстовый файл (append — дописать);
+      move    — переместить;
+      copy    — скопировать;
+      rename  — переименовать;
+      delete  — удалить в корзину (восстановимо);
+      open    — открыть в проводнике.
+    """
+    a = str(action or "list").strip().lower()
+    kw = {"path": path, "folder": folder, "pattern": pattern,
+          "limit": limit, "recursive": recursive, "text": text,
+          "new_name": new_name, "content": content, "append": append}
+    if a in ("list", "list_files"):
+        return list_files(path=kw["path"], pattern=kw["pattern"],
+                          limit=kw["limit"] or 200)
+    if a in ("find", "find_files"):
+        return find_files(folder=kw["folder"] or kw["path"],
+                          pattern=kw["pattern"], recursive=kw["recursive"],
+                          limit=kw["limit"] or 50)
+    if a == "read":
+        return read_text_file(kw["path"])
+    if a in ("info", "file_info"):
+        return file_info(kw["path"])
+    if a in ("index", "file_index_search"):
+        return file_index_search(query=kw["text"] or kw["path"])
+    if a == "mkdir":
+        return create_folder(kw["path"])
+    if a == "write":
+        return write_text_file(kw["path"], kw["content"], append=kw["append"])
+    if a == "move":
+        return move_file(kw["path"], kw["folder"])
+    if a == "copy":
+        return copy_file(kw["path"], kw["folder"])
+    if a == "rename":
+        return rename_file(kw["path"], kw["new_name"])
+    if a == "delete":
+        return delete_to_trash(kw["path"])
+    if a == "open":
+        return open_path(kw["path"])
+    return (f"Файлы: неизвестное под-действие «{a}». "
+            "Доступны: list, find, read, info, index, mkdir, write, "
+            "move, copy, rename, delete, open.")
+
+
 # ---------------------------------------------------------------- регистрация
 
-register(Action("list_files", "показать файлы и папки в каталоге", {
-    "type": "object",
-    "properties": {
-        "path": {"type": "string", "description": "Путь к папке, например C:/Users/Имя/Desktop или ~"},
-        "pattern": {"type": "string", "description": "Маска, по умолчанию *"},
-        "limit": {"type": "integer", "description": "Максимум объектов (по умолчанию 200)"},
-    },
-    "required": [],
-}, "safe", list_files))
-
-register(Action("find_files", "найти файлы по маске", {
-    "type": "object",
-    "properties": {
-        "folder": {"type": "string", "description": "Где искать"},
-        "pattern": {"type": "string", "description": "Маска: *.pdf, отчёт*, *.jpg"},
-        "recursive": {"type": "boolean", "description": "Искать в подпапках (по умолчанию да)"},
-        "limit": {"type": "integer", "description": "Максимум результатов (по умолчанию 50)"},
-    },
-    "required": ["pattern"],
-}, "safe", find_files))
-
-register(Action("read_text_file", "прочитать текстовый файл", {
-    "type": "object",
-    "properties": {
-        "path": {"type": "string", "description": "Путь к файлу"},
-        "max_chars": {"type": "integer", "description": "Максимум символов (по умолчанию 6000)"},
-    },
-    "required": ["path"],
-}, "safe", read_text_file))
-
-register(Action("file_info", "информация о файле или папке", {
-    "type": "object",
-    "properties": {"path": {"type": "string", "description": "Путь"}},
-    "required": ["path"],
-}, "safe", file_info))
-
-register(Action("disk_space", "свободное место на дисках", {
-    "type": "object", "properties": {}, "required": [],
-}, "safe", disk_space))
-
-register(Action("current_time", "текущие дата и время", {
-    "type": "object", "properties": {}, "required": [],
-}, "safe", current_time))
-
-register(Action("system_info", "сведения о системе", {
-    "type": "object", "properties": {}, "required": [],
-}, "safe", system_info))
-
-register(Action("create_folder", "создать папку", {
-    "type": "object",
-    "properties": {"path": {"type": "string", "description": "Путь новой папки"}},
-    "required": ["path"],
-}, "confirm", create_folder))
-
-register(Action("move_file", "переместить файл или папку", {
-    "type": "object",
-    "properties": {
-        "src": {"type": "string", "description": "Что переместить"},
-        "dst": {"type": "string", "description": "Куда (папка или новый путь)"},
-    },
-    "required": ["src", "dst"],
-}, "confirm", move_file, _d_move))
-
-register(Action("copy_file", "скопировать файл или папку", {
-    "type": "object",
-    "properties": {
-        "src": {"type": "string", "description": "Что скопировать"},
-        "dst": {"type": "string", "description": "Куда"},
-    },
-    "required": ["src", "dst"],
-}, "confirm", copy_file, _d_move))
-
-register(Action("rename_file", "переименовать файл или папку", {
-    "type": "object",
-    "properties": {
-        "path": {"type": "string", "description": "Что переименовать"},
-        "new_name": {"type": "string", "description": "Новое имя (без слэшей)"},
-    },
-    "required": ["path", "new_name"],
-}, "confirm", rename_file))
-
-register(Action("write_text_file", "создать текстовый файл / заметку", {
-    "type": "object",
-    "properties": {
-        "path": {"type": "string", "description": "Путь к файлу"},
-        "content": {"type": "string", "description": "Текст"},
-        "append": {"type": "boolean", "description": "true — дописать в конец существующего"},
-    },
-    "required": ["path", "content"],
-}, "confirm", write_text_file, _d_write))
-
-register(Action("delete_to_trash", "удалить в корзину (восстановимо)", {
-    "type": "object",
-    "properties": {"path": {"type": "string", "description": "Что удалить"}},
-    "required": ["path"],
-}, "confirm", delete_to_trash, _d_delete))
-
-register(Action("open_path", "открыть файл или папку в Проводнике", {
-    "type": "object",
-    "properties": {"path": {"type": "string", "description": "Путь"}},
-    "required": ["path"],
-}, "confirm", open_path))
-
+# ---------------------------------------------------------------- регистрация (v0.34.0)
+# Единый фасад `files`: все операции с файлами в одном действии
+# (ранее — 12 отдельных действий; функциональность сохранена).
+# read-поддействия — safe, write-поддействия — confirm.
 
 # ------------------------------------------------ v0.9.0 «Проводник»: индекс
 
@@ -436,8 +441,18 @@ def set_file_index(idx) -> None:
 
 def file_index_search(query: str = "", limit: int = 12) -> str:
     """Мгновенный поиск файлов по индексу (без обхода диска, без мозга)."""
-    if _INDEX is None:
-        return "Файловый индекс ещё не готов — попробуйте через минуту."
+    idx = _INDEX
+    if idx is None:
+        # v0.34.0: отсроченная подгрузка — ядро (fileindex.py) создаёт индекс
+        # в фоне; если действие вызвано через REGISTRY напрямую — подгрузим из базы.
+        try:
+            from pathlib import Path as _Path
+            from noah.fileindex import FileIndex
+            from noah.paths import app_data_dir
+            idx = FileIndex(_Path(app_data_dir()) / "fileindex.db")
+            set_file_index(idx)
+        except Exception:
+            return "Файловый индекс ещё не готов — попробуйте через минуту."
     q = str(query or "").strip()
     if not q:
         return "Пустой запрос."
@@ -453,11 +468,38 @@ def file_index_search(query: str = "", limit: int = 12) -> str:
     return f"Найдено по «{q}» ({len(items)}):\n" + "\n".join(rows)
 
 
-register(Action("file_index_search", "мгновенно найти файл по имени (по индексу)", {
-    "type": "object",
-    "properties": {
-        "query": {"type": "string", "description": "Часть имени файла, например «отчёт» или «game.exe»"},
-        "limit": {"type": "integer", "description": "Сколько результатов (по умолчанию 12)"},
+def _files_risk(a: dict) -> str:
+    return "confirm" if str(a.get("action", "list")).lower() in (
+        "mkdir", "write", "move", "copy", "rename", "delete", "open"
+    ) else "safe"
+
+
+register(Action(
+    name="files",
+    description="Файлы и папки: список, поиск, чтение, информация, индекс, "
+                "создание, перемещение, копирование, переименование, удаление, открытие.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "list/find/read/info/index/mkdir/write/move/copy/rename/delete/open.", "default": "list"},
+            "path": {"type": "string", "description": "Путь (файла, папки или нового пути)."},
+            "folder": {"type": "string", "description": "Путь-цель (move/copy) или каталог (find)."},
+            "pattern": {"type": "string", "description": "Маска для list/find (по умолчанию *)."},
+            "limit": {"type": "integer", "description": "Лимит объектов/результатов."},
+            "recursive": {"type": "boolean", "description": "find: искать в подпапках."},
+            "text": {"type": "string", "description": "Запрос для index (или текст для write)."},
+            "new_name": {"type": "string", "description": "Новое имя для rename."},
+            "content": {"type": "string", "description": "Содержимое для write."},
+            "append": {"type": "boolean", "description": "write: дописать в конец."},
+        },
+        "required": [],
     },
-    "required": ["query"],
-}, "safe", file_index_search))
+    risk=_files_risk,
+    func=files,
+    details_fn=lambda a: [
+        f"Под-действие: {a.get('action', 'list')}",
+        f"Путь: {a.get('path', '')}",
+        f"Папка/цель: {a.get('folder', '')}",
+        f"Маска: {a.get('pattern', '')}",
+    ],
+))

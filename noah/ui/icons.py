@@ -1,0 +1,185 @@
+"""Иконки UI Ной (v0.34.2, пункт 5 капы 29.11.2026).
+
+Новые интуитивные 2026-ые иконки — линейный стиль (thin stroke),
+введённый в 2026 году в современных интерфейсах (designbookmark.com и
+открытые источники: Lucide/Feather icons, MIT-лицензия).
+
+Внешние ресурсы в интерфейсе НЕ используются: все иконки — встроенные
+SVG-стрики, которые рендерятся через PySide6.QtSvg.QSvgRenderer в
+QPixmap. Без PySide6 модуль импортируется безбоязненно (иконки
+доступны как SVG-текст).
+
+Преимущества линейных иконок 2026:
+  • чёткие на любом масштабе (SVG — вектор);
+  • интуитивно узнаваемые (акцент на форму, не на деталь);
+  • одинаковые вес и визуальный ритм по всему интерфейсу;
+  • адаптивны к цвету фона (stroke = currentColor).
+"""
+
+# ---------------------------------------------- набор иконок (24×24, stroke)
+# stroke="currentColor" — иконка адаптируется под цвет текста UI.
+_ICONS = {
+    # ── навигация
+    "home": ('<path d="M3 9.5 12 3l9 6.5"/><path d="M5 10v10h14V10"/>'
+             '<path d="M9.5 20v-6h5v6"/>'),
+    "chat": ('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z"/>'),
+    "bell": ('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>'
+             '<path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
+    "zap": ('<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>'),
+    "clock": ('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    "users": ('<circle cx="9" cy="8" r="3.5"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0"/>'
+              '<path d="M16 5.5a3 3 0 0 1 0 5.8"/><path d="M17 14.5a5.5 5.5 0 0 1 3.5 5.1"/>'),
+    "memory": ('<rect x="4" y="5" width="16" height="15" rx="2"/>'
+               '<path d="M8 3v4M16 3v4M4 10h16"/><path d="M8 14.5h.01M12 14.5h.01"/>'),
+    "contact": ('<rect x="4" y="3" width="16" height="18" rx="2"/>'
+                '<circle cx="12" cy="10" r="3"/><path d="M8.5 17a3.5 3.5 0 0 1 7 0"/>'),
+    "puzzle": ('<path d="M9 4a2 2 0 1 1 4 0v2h3a1 1 0 0 1 1 1v3h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1h-3v-2a2 2 0 1 0-4 0v2H6a1 1 0 0 1-1-1v-3H3a2 2 0 1 1 0-4h2V7a1 1 0 0 1 1-1h3V4Z"/>'),
+    "folder": ('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>'),
+    "monitor": ('<rect x="3" y="4" width="18" height="13" rx="2"/>'
+                '<path d="M8 21h8M12 17v4"/>'),
+    "journal": ('<path d="M6 3h9a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/>'
+                '<path d="M17 3v18M8 8h7M8 12h7"/>'),
+    "settings": ('<circle cx="12" cy="12" r="3"/>'
+                 '<path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/>'),
+    "brain": ('<path d="M9.5 4a2.5 2.5 0 0 0-2.5 2.5A2.5 2.5 0 0 0 5 9a2.5 2.5 0 0 0 .5 4.5A2.5 2.5 0 0 0 9 18a2 2 0 0 0 3-1.7V5.7A2 2 0 0 0 9.5 4Z"/>'
+              '<path d="M14.5 4A2.5 2.5 0 0 1 17 6.5 2.5 2.5 0 0 1 19 9a2.5 2.5 0 0 1-.5 4.5A2.5 2.5 0 0 1 15 18a2 2 0 0 1-3-1.7V5.7A2 2 0 0 1 14.5 4Z"/>'),
+    # ── быстрые действия
+    "message": ('<path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 21l2-5.5A8.5 8.5 0 1 1 21 11.5Z"/>'),
+    "camera": ('<path d="M3 8a2 2 0 0 1 2-2h2.5l1.5-2.5h6L15.5 6H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>'
+               '<circle cx="12" cy="12.5" r="3.5"/>'),
+    "eye": ('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>'
+            '<circle cx="12" cy="12" r="3"/>'),
+    "lock": ('<rect x="4.5" y="10" width="15" height="10" rx="2"/>'
+             '<path d="M8 10V7a4 4 0 0 1 8 0v3"/>'),
+    "moon": ('<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/>'),
+    "globe": ('<circle cx="12" cy="12" r="9"/>'
+              '<path d="M3.5 9.5h17M3.5 14.5h17M12 3c2.5 2.5 3.8 5.6 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3Z"/>'),
+    "refresh": ('<path d="M20 11a8 8 0 0 0-13.7-4.7L4 8"/><path d="M4 4v4h4"/>'
+                '<path d="M4 13a8 8 0 0 0 13.7 4.7L20 16"/><path d="M20 20v-4h-4"/>'),
+    "list": ('<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'),
+    "send": ('<path d="M21 3 10.5 13.5M21 3l-7 18-3.5-7.5L3 9.5Z"/>'),
+    "paperclip": ('<path d="M20.5 11.5 12 20a4.5 4.5 0 0 1-6.4-6.4l8-8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1-2.2-2.2l7.3-7.3"/>'),
+    "sparkle": ('<path d="M12 3.5 13.7 9 19 10.7 13.7 12.4 12 18l-1.7-5.6L5 10.7 10.3 9 12 3.5Z"/>'
+                '<path d="M18.5 16.5 19 18l1.5.5L19 19l-.5 1.5L18 19l-1.5-.5L18 18l.5-1.5Z"/>'),
+    "database": ('<ellipse cx="12" cy="5.5" rx="7.5" ry="3"/>'
+                 '<path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13"/>'
+                 '<path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>'),
+    "image": ('<rect x="3" y="4" width="18" height="16" rx="2"/>'
+              '<circle cx="8.5" cy="9.5" r="1.8"/><path d="M4 17.5 9.5 13l3.5 3 3-3 4 4"/>'),
+    "film": ('<rect x="3" y="4" width="18" height="16" rx="2"/>'
+             '<path d="M7 4v16M17 4v16M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/>'),
+    "search": ('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+    "check": ('<path d="m5 12.5 4.5 4.5L19 7"/>'),
+    "warning": ('<path d="M12 3.5 22 20H2L12 3.5Z"/><path d="M12 10v4.5M12 17.5h.01"/>'),
+    "info": ('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
+    "shield": ('<path d="M12 3 4.5 6v6c0 4.5 3.2 7.7 7.5 9 4.3-1.3 7.5-4.5 7.5-9V6L12 3Z"/>'
+               '<path d="m9 12 2 2 4-4"/>'),
+    "terminal": ('<rect x="3" y="4" width="18" height="16" rx="2"/>'
+                 '<path d="m7 9 3 3-3 3M13 15h4"/>'),
+    "cloud": ('<path d="M17.5 18a4 4 0 0 0 0-8 6 6 0 0 0-11.6 1.6A3.8 3.8 0 0 0 6.5 18h11Z"/>'),
+    "wand": ('<path d="M15 4V2M15 10V8M9.5 4h-1.5M19.5 4h-1.5"/>'
+             '<path d="M5 19 15 9M14.5 4.5 19.5 9.5"/>'),
+    "code": ('<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>'),
+    "inbox": ('<path d="M3 12.5h5l1 2.5h6l1-2.5h5"/>'
+              '<path d="M5.5 5.5 3 12.5v6h18v-6l-2.5-7a2 2 0 0 0-1.9-1.4H7.4a2 2 0 0 0-1.9 1.4Z"/>'),
+    "star": ('<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8L3.5 9.7l5.9-.9L12 3.5Z"/>'),
+    "play": ('<path d="M8 5.5v13l11-6.5-11-6.5Z"/>'),
+    "arrow-right": ('<path d="M5 12h14M13 6l6 6-6 6"/>'),
+}
+
+
+def svg(name: str, size: int = 24, color: str = "currentColor") -> str:
+    """Вернуть SVG-строку иконки `name` размером size×size."""
+    paths = _ICONS.get(name)
+    if paths is None:
+        # unknown icon — прозрачный placeholder, чтобы UI не сломался
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" '
+                f'height="{size}" viewBox="0 0 24 24" fill="none">'
+                f'<circle cx="12" cy="12" r="9" stroke="{color}" '
+                f'stroke-width="1.6" stroke-dasharray="3 3"/></svg>')
+    # добавляем stroke-атрибуты к каждому тегу (stroke=currentColor,
+    # thin 1.7 — линейный стиль 2026)
+    import re as _re
+    body = _re.sub(
+        r"<(path|circle|rect|ellipse|line)\b",
+        lambda m: (f'<{m.group(1)} stroke="{color}" stroke-width="1.7" '
+                   'stroke-linecap="round" stroke-linejoin="round" fill="none"'),
+        paths)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" '
+            f'height="{size}" viewBox="0 0 24 24" fill="none">{body}</svg>')
+
+
+def icon_names() -> list[str]:
+    """Список доступных иконок."""
+    return sorted(_ICONS)
+
+
+def has_icon(name: str) -> bool:
+    return name in _ICONS
+
+
+# ---------------------------------------------- рендер в Qt (PySide6)
+# v0.36.1 «Панель снова открывается»: раньше пустой холст под иконку
+# заливался четырьмя нулевыми байтами через QByteArray. Свежий PySide6
+# (Qt 6.7+) убрал у QPixmap.fill перегрузку с QByteArray — остались только
+# QColor/QRgba64/Qt.GlobalColor/int/str. Вызов падал ValueError прямо в
+# _build_sidebar, и панель умирала на старте («ФАТАЛЬНО: запуск Ной.exe —
+# ValueError: 'PySide6.QtGui.QPixmap.fill' called with wrong argument
+# values»). Qt.transparent понимают и старый, и новый PySide6: это цвет с
+# alpha = 0, то есть тот же прозрачный холст.
+def _blank_pixmap(size: int):
+    """Прозрачный QPixmap size×size — совместимо со всеми PySide6 6.x."""
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtGui import QColor as _QColor, QPixmap as _QPixmap
+
+    pixmap = _QPixmap(size, size)
+    try:
+        pixmap.fill(_Qt.transparent)
+    except Exception:                     # экзотические сборки Qt
+        pixmap.fill(_QColor(0, 0, 0, 0))
+    return pixmap
+
+
+def _render(name: str, size: int, color: str):
+    """Общая часть qicon/qpixmap: SVG → QPixmap. None без Qt/QtSvg."""
+    try:
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtGui import QPainter
+        from PySide6.QtSvg import QSvgRenderer
+    except Exception:
+        return None
+    try:
+        renderer = QSvgRenderer(QByteArray(svg(name, size, color).encode("utf-8")))
+        if not renderer.isValid():
+            return None
+        pixmap = _blank_pixmap(size)
+        painter = QPainter(pixmap)
+        try:
+            renderer.render(painter)
+        finally:
+            painter.end()
+        return pixmap
+    except Exception:
+        # иконка — украшение: она НЕ имеет права валить запуск панели
+        return None
+
+
+def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
+    """Сконструировать QIcon из встроенной SVG.
+
+    Возвращает None, если PySide6/QtSvg недоступны (тест-окружение) или
+    рендер иконки не удался: панель тогда просто живёт без картинки.
+    """
+    pixmap = _render(name, size, color)
+    if pixmap is None:
+        return None
+    try:
+        from PySide6.QtGui import QIcon
+        return QIcon(pixmap)
+    except Exception:
+        return None
+
+
+def qpixmap(name: str, size: int = 22, color: str = "#cfd2ff"):
+    """QPixmap из встроенной SVG (None без PySide6)."""
+    return _render(name, size, color)

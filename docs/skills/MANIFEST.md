@@ -1,0 +1,225 @@
+# MANIFEST системных навыков Ноя (SKILL.md)
+
+> Auto-generated from the skill registry. Всего навыков: **210**.
+> Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
+> Акция `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
+
+## Каталог
+
+- **3d-modeling** — Guides 3D modeling: tools, workflow, export. Use when the user wants to create 3D models.
+- **api-design** — Designs REST and RPC APIs: endpoints, payloads, errors, auth. Use when the user asks to design or document an API.
+- **art-style** — Explores and develops art styles: techniques, mood, references. Use when the user wants to explore an art style or technique.
+- **audio-editing** — Guides audio editing: cleanup, levels, effects. Use when the user needs to edit audio.
+- **backup-strategy** — Designs a backup strategy: what, where, how often, how to restore. Use when the user asks about backups.
+- **baking-guide** — Guides baking: recipes, techniques, troubleshooting. Use when the user wants to bake.
+- **biology-help** — Explains biology: cells, organisms, processes. Use when the user asks about biology.
+- **blog-writing** — Writes blog posts: topics, structure, SEO, engagement. Use when the user needs blog content.
+- **book-recommendation** — Recommends books: genre, level, mood. Use when the user wants book recommendations.
+- **brainstorming** — Generates ideas and solutions on a topic. Use when the user asks for ideas, options or a creative dump.
+- **budget-planning** — Plans a personal budget: income, expenses, savings. Use when the user asks to plan or optimize a budget.
+- **budget-tracking** — Tracks budget: income, expenses, categories. Use when the user needs to track spending.
+- **business-customer-retention** — Plans customer retention: engagement, feedback, loyalty. Use when the user needs to retain customers.
+- **business-financial-plan** — Creates a business financial plan: revenue, costs, break-even. Use when the user needs a business finance plan.
+- **business-marketing-plan** — Creates a marketing plan for business: audience, channels, funnel. Use when the user needs a marketing plan.
+- **business-model-canvas** — Builds a business model canvas: value, segments, channels, revenue. Use when the user plans a business.
+- **business-ops-plan** — Creates a business operations plan: processes, resources, efficiency. Use when the user needs an ops plan.
+- **business-product-roadmap** — Builds a product roadmap: features, milestones, priorities. Use when the user needs a product roadmap.
+- **business-sales-funnel** — Builds a sales funnel: stages, conversion, tactics. Use when the user needs a sales funnel.
+- **business-strategy** — Develops a business strategy: vision, positioning, differentiation. Use when the user needs a business strategy.
+- **car-maintenance** — Tracks car maintenance: services, mileage, reminders. Use when the user asks about car care or service.
+- **card-writing** — Writes greeting cards and messages: tone, wording, warmth. Use when the user needs a card or note.
+- **career-planning** — Plans career development: goals, skills, milestones. Use when the user wants to develop a career.
+- **character-design** — Designs characters: appearance, personality, style. Use when the user needs to create a character.
+- **chemistry-help** — Helps with chemistry: reactions, calculations, terminology. Use when the user asks a chemistry question.
+- **child-routine** — Builds routines for children: schedule, activities, sleep. Use when the user needs a child routine.
+- **citation-management** — Formats citations and references in academic styles (APA, GB, MLA). Use when the user asks to format or add references.
+- **cloud-sync** — Configures cloud storage and synchronization: files, backup, sharing. Use when the user needs to sync or store data in the cloud.
+- **code-review** — Reviews code for bugs, security and quality, with concrete fixes. Use when the user asks to review, check, or improve code.
+- **color-palette** — Creates color palettes for projects: harmony, contrast, accessibility. Use when the user needs colors for a design.
+- **coloring-guide** — Guides coloring and illustration: technique, tools, progression. Use when the user wants to color or illustrate.
+- **comic-drawing** — Creates comics and sequential art: panels, story, style. Use when the user wants to make a comic.
+- **communication-skills** — Improves communication: clarity, active listening, feedback. Use when the user wants to communicate better.
+- **conflict-resolution** — Handles conflicts: approach, dialogue, resolution. Use when the user needs to resolve a conflict.
+- **content-creation** — Creates content for blogs, videos, posts: ideas, outlines, drafts. Use when the user asks to create content.
+- **contract-review** — Reviews contract terms: obligations, risks, unclear points. Use when the user wants to review a contract.
+- **cooking-recipe** — Creates and adapts recipes: ingredients, steps, tips. Use when the user wants a recipe or cooking help.
+- **craft-guide** — Guides crafts and DIY: materials, steps, safety. Use when the user wants to do a craft or DIY project.
+- **crypto-basics** — Explains cryptocurrency basics: concepts, risks, terminology. Use when the user asks about crypto.
+- **customer-support** — Handles customer support: responses, solutions, escalation. Use when the user needs to reply to customers.
+- **dance-practice** — Guides dance practice: moves, rhythm, progression. Use when the user wants to learn dancing.
+- **data-analysis** — Analyzes data and produces insights: statistics, trends, visualizations. Use when the user asks to analyze data or find patterns.
+- **database-admin** — Manages databases: backup, queries, performance. Use when the user needs database administration.
+- **debt-management** — Guides debt management: plan, prioritization, negotiation. Use when the user needs to manage debts.
+- **debugging** — Finds and fixes software bugs systematically. Use when the user asks to fix an error, crash, or unexpected behavior.
+- **decision-making** — Guides decision-making: criteria, options, evaluation. Use when the user needs to make a decision.
+- **design-system** — Creates a design system: colors, typography, components. Use when the user wants to build or unify a design system.
+- **device-troubleshoot** — Diagnoses and fixes device problems: printers, monitors, peripherals. Use when the user reports a device issue.
+- **digital-art** — Guides digital art: tools, workflow, techniques. Use when the user wants to create digital art.
+- **document-organization** — Organizes documents and files: folders, naming, archives. Use when the user needs to organize files.
+- **docx-editing** — Edits and creates Word documents: structure, headings, tables, formatting. Use when the user asks to create, rewrite, or edit a .docx file.
+- **driving-plan** — Plans a driving route: stops, fuel, timing. Use when the user needs a road trip plan.
+- **email-drafting** — Drafts emails: formal, business, personal. Use when the user asks to write an email or message.
+- **email-organization** — Organizes email: inbox, folders, rules, efficiency. Use when the user needs to manage email.
+- **email-template** — Creates email templates: structure, tone, reuse. Use when the user needs email templates.
+- **essay-writing** — Writes and structures essays: thesis, arguments, conclusion. Use when the user needs an essay or structured academic writing.
+- **event-planning** — Plans events: guest list, schedule, logistics. Use when the user wants to organize an event.
+- **event-recap** — Summarizes events and experiences: highlights, lessons. Use when the user wants to summarize an event.
+- **exam-prep** — Prepares for exams: topics, plan, revision. Use when the user needs to prepare for an exam.
+- **expense-tracking** — Tracks and analyzes expenses: categories, trends, reports. Use when the user asks to track or analyze spending.
+- **fact-checking** — Verifies facts and claims against sources, flagging uncertainty. Use when the user asks to check if something is true.
+- **fact-vs-opinion** — Distinguishes facts from opinion and helps evaluate claims. Use when the user wants to evaluate a claim.
+- **fiction-writing** — Writes fiction: plot, characters, scenes, dialogue. Use when the user wants to write a story.
+- **finance-budget-builder** — Builds a structured budget: categories, limits, savings. Use when the user needs a budget.
+- **finance-debt-plan** — Creates a debt repayment plan: priorities, amounts, negotiation. Use when the user needs to handle debts.
+- **finance-expense-analyzer** — Analyzes expenses: categories, biggest costs, trends. Use when the user wants to analyze spending.
+- **finance-investment-plan** — Creates an investment plan: goals, risk, diversification, horizon. Use when the user wants to plan investments.
+- **finance-invoice-tracker** — Tracks invoices and payments: due dates, amounts, status. Use when the user manages invoices.
+- **finance-overview** — Creates a complete personal finance overview: income, expenses, net, trends. Use when the user wants a full finance picture.
+- **finance-savings-optimizer** — Optimizes savings: goals, strategies, automation. Use when the user wants to save more.
+- **finance-tax-prep** — Prepares for taxes: deductions, documents, deadlines. Use when the user prepares for taxes.
+- **fitness-plan** — Creates a fitness plan: exercises, schedule, progression. Use when the user wants to train or improve fitness.
+- **flashcards** — Builds flashcard sets for memorization: terms, definitions, questions. Use when the user wants to memorize facts or vocabulary.
+- **focus-work** — Improves focus and deep work: techniques, environment, breaks. Use when the user needs to concentrate.
+- **form-filling** — Guides form filling: documents, fields, accuracy. Use when the user needs to fill forms.
+- **game-recommendation** — Recommends games: genre, platform, difficulty. Use when the user wants game recommendations.
+- **gardening-guide** — Guides gardening and plant care: soil, watering, schedule. Use when the user wants to garden or care for plants.
+- **geography-help** — Explains geography: places, maps, regions. Use when the user asks about geography.
+- **gift-guide** — Suggests and organizes gifts: ideas, budget, occasion. Use when the user needs to choose a gift.
+- **gift-wrapping** — Guides gift wrapping and presentation: techniques, materials. Use when the user needs to wrap a gift.
+- **git-workflow** — Performs Git operations: branching, commits, merges, rebase, diff. Use when the user asks to work with a Git repository.
+- **goal-setting** — Sets and breaks down goals: SMART, milestones, tracking. Use when the user wants to set or achieve a goal.
+- **grocery-organization** — Organizes groceries: storage, rotation, inventory. Use when the user wants to organize food at home.
+- **habit-building** — Builds habits: routines, triggers, tracking. Use when the user wants to build or change a habit.
+- **health-record** — Organizes health records: symptoms, medications, appointments. Use when the user asks to track health or medical info.
+- **history-research** — Researches a historical topic: events, sources, timeline. Use when the user asks about history.
+- **holiday-planning** — Plans holidays and special days: traditions, gifts, food. Use when the user needs to plan a holiday.
+- **home-decoration** — Suggests home decoration: style, layout, accents. Use when the user wants to decorate a space.
+- **home-inventory** — Organizes home inventory: items, locations, maintenance. Use when the user wants to inventory household items.
+- **household-management** — Manages household tasks: chores, schedule, organization. Use when the user needs to organize the household.
+- **icon-design** — Designs icons and visual elements: style, size, consistency. Use when the user needs icons or graphics.
+- **image-prompt** — Writes effective image prompts for generative AI: subject, style, details. Use when the user needs a prompt for image generation.
+- **interview-prep** — Prepares for job interviews: questions, answers, practice. Use when the user wants to prepare for an interview.
+- **investment-basics** — Explains investment basics: asset types, risks, diversification. Use when the user asks about investing.
+- **invitation-draft** — Drafts invitations and messages for events: wording, tone. Use when the user needs to invite someone.
+- **knitting-guide** — Guides knitting and needlework: patterns, techniques, troubleshooting. Use when the user wants to knit.
+- **language-exchange** — Plans language exchange practice: partners, topics, sessions. Use when the user wants language exchange.
+- **language-learning** — Guides language learning: methods, schedule, practice. Use when the user wants to learn a language.
+- **layout-design** — Designs layouts: grid, spacing, structure. Use when the user needs to arrange content or a page.
+- **learning-plan** — Creates a personalized study plan: topics, schedule, resources. Use when the user wants to learn a subject and needs a plan.
+- **legal-guide** — Explains general legal concepts and documents: contracts, rights, procedures. Use when the user asks about law or documents.
+- **literature-review** — Conducts a structured literature review on a topic. Use when the user asks to research a topic or review literature.
+- **markdown-formatting** — Formats and converts Markdown: headings, lists, tables, code blocks. Use when the user asks to format text as Markdown or convert a document.
+- **marketing-plan** — Creates a marketing plan: audience, channels, goals, tactics. Use when the user asks to plan marketing.
+- **math-problems** — Solves math problems step by step: arithmetic, algebra, geometry. Use when the user asks to solve a math problem.
+- **meal-planning** — Plans meals for a week: variety, budget, nutrition. Use when the user wants to plan meals.
+- **meeting-facilitation** — Facilitates meetings: agenda, engagement, outcomes. Use when the user needs to run a meeting.
+- **meeting-notes** — Takes meeting notes: agenda, decisions, actions. Use when the user asks to record a meeting or discussion.
+- **memory-technique** — Improves memory: techniques, mnemonics, review. Use when the user wants to improve memory.
+- **mindfulness-practice** — Guides mindfulness and meditation: techniques, routines. Use when the user wants to practice mindfulness.
+- **movie-recommendation** — Recommends movies and shows: genre, mood, ratings. Use when the user wants film recommendations.
+- **music-practice** — Guides music practice: schedule, exercises, progress. Use when the user wants to practice music.
+- **music-theory** — Explains music theory: notes, scales, chords. Use when the user asks about music theory.
+- **network-setup** — Sets up networks: Wi-Fi, routers, ports, VPN. Use when the user needs to configure a network.
+- **networking** — Builds professional networks: strategies, outreach, relationships. Use when the user wants to build connections.
+- **news-summary** — Summarizes news and current events: key points, sources. Use when the user wants a news summary.
+- **noah-data-management** — Manages Noah's data: databases, backups, memory, files. Use when the user manages Noah's data.
+- **noah-integrations-work** — Works with Noah's integrations: n8n workflows, browser-use, code review, web. Use when the user uses or configures integrations.
+- **noah-mind-work** — Works with Noah's mind: memory, evolution, modules. Use when the user interacts with the mind/self-development.
+- **noah-multifunction-use** — Uses Noah's full feature set for diverse tasks: combine actions, skills, web, vision, voice. Use when the task needs multi-capability.
+- **noah-security-audit** — Audits and hardens Noah's own security: supervisor, whitelist, DLP, self-copies. Use when checking Noah's security.
+- **noah-self-management** — Manages Noah itself: configuration, modules, skills, evolution. Use when the user or Noah needs to manage its own capabilities.
+- **noah-speed-optimization** — Optimizes Noah for speed: quick paths, caching, model roles, context. Use when speed or responsiveness is needed.
+- **noah-structure** — Knows and explains Noah's internal structure: modules, actions, data, for self-management and answering questions. Use when working with or explaining Noah.
+- **noah-voice-work** — Works with Noah's voice system: ears, mouth, diagnostics. Use when the user asks about or works with voice.
+- **note-taking** — Organizes notes: structure, tags, summaries. Use when the user asks to take or organize notes.
+- **nutrition-tracking** — Tracks nutrition: meals, calories, macros. Use when the user wants to monitor diet or nutrition.
+- **ocr-extraction** — Extracts text from images of documents (screenshots, photos) using vision or OCR. Use when the user provides a document image and asks to read it.
+- **packing-list** — Creates a packing list for a trip: categories, essentials. Use when the user asks what to pack.
+- **password-manager** — Manages passwords and credentials: generation, storage, rotation. Use when the user wants to manage or secure passwords.
+- **pc-automation-routines** — Automates repetitive PC routines: steps, scripts, schedules. Use when the user wants to automate a recurring task.
+- **pc-battery-power** — Manages PC power and battery: status, power settings. Use when the user asks about battery or power.
+- **pc-clipboard-work** — Works with clipboard: read, write, history, restore. Use when the user needs clipboard operations.
+- **pc-disk-maintenance** — Maintains disk space: cleanup, recycle bin, space analysis. Use when the user needs to free disk space.
+- **pc-file-management** — Works with files and folders on the PC: search, read, organize, move. Use when the user asks to find, open, organize or manage files.
+- **pc-network-monitor** — Monitors PC network: connections, traffic, status. Use when the user asks about network activity.
+- **pc-startup-management** — Manages PC startup and auto-start: programs, boot items. Use when the user wants to control what starts with the PC.
+- **pc-system-control** — Controls the PC: processes, programs, power, screen, volume. Use when the user asks to manage the computer.
+- **pdf-processing** — Extracts text and tables from PDF files, fills PDF forms. Use when working with PDF documents or document extraction.
+- **performance-tuning** — Optimizes system and application performance: CPU, memory, startup. Use when the user asks to speed up or optimize.
+- **pet-care** — Guides pet care: feeding, exercise, health. Use when the user needs pet care advice.
+- **photo-editing** — Guides photo editing: tools, adjustments, workflow. Use when the user wants to edit photos.
+- **photo-organization** — Organizes photo collections: sorting, naming, backup. Use when the user needs to organize photos.
+- **photography-guide** — Guides photography: composition, lighting, technique. Use when the user wants to improve photography.
+- **physics-help** — Helps with physics problems: mechanics, thermodynamics, electricity. Use when the user asks to solve a physics problem.
+- **plan-daily** — Plans a day: priorities, schedule, tasks. Use when the user wants to plan the day.
+- **plan-life-goals** — Plans long-term life goals: vision, steps, milestones. Use when the user wants to plan life goals.
+- **plan-meeting** — Plans and runs a meeting: agenda, participants, outcomes. Use when the user needs to organize a meeting.
+- **plan-monthly** — Plans a month: goals, milestones, budget. Use when the user wants to plan the month.
+- **plan-project** — Plans a project: scope, tasks, milestones, risks. Use when the user needs a project plan.
+- **plan-task-breakdown** — Breaks down big tasks into steps: structure, dependencies, time. Use when the user needs to split a task.
+- **plan-weekly** — Plans a week: goals, tasks, review. Use when the user wants to plan the week.
+- **planning** — Plans tasks and projects: breakdown, priorities, timeline. Use when the user asks to plan, organize or structure work.
+- **plant-care** — Guides plant care: watering, light, soil, pests. Use when the user needs to care for plants.
+- **playlist-curation** — Creates playlists for occasions: mood, theme, activity. Use when the user wants a playlist.
+- **poetry-editing** — Edits and improves poetry: rhythm, imagery, word choice. Use when the user needs poem editing.
+- **poetry-help** — Writes and improves poetry: rhyme, rhythm, imagery. Use when the user asks to write a poem or verse.
+- **pptx-presentations** — Creates and edits PowerPoint presentations: slides, layout, text, images. Use when the user asks to build a presentation or slides.
+- **presentation-speech** — Writes a speech for a presentation: structure, timing, delivery tips. Use when the user needs to speak publicly.
+- **project-planning** — Plans projects: scope, milestones, risks, tasks. Use when the user asks to plan a project.
+- **proofreading** — Proofreads and edits text for grammar, spelling and consistency. Use when the user asks to check or correct a text.
+- **public-speaking** — Prepares for public speaking: structure, delivery, confidence. Use when the user needs to speak in public.
+- **quick-meal** — Suggests quick meals: ingredients, time, simplicity. Use when the user wants a fast meal.
+- **reading-plan** — Creates a reading plan: books, schedule, notes. Use when the user wants to read more.
+- **refactoring** — Improves code structure without changing behavior: naming, duplication, readability. Use when the user asks to clean up or refactor code.
+- **repair-guide** — Guides minor home repairs and fixes: diagnosis, steps, tools. Use when the user asks how to fix something at home.
+- **report-writing** — Writes structured reports: findings, analysis, recommendations. Use when the user asks to write a report.
+- **resume-writing** — Writes and improves resumes: structure, achievements, format. Use when the user needs a resume or CV.
+- **risk-assessment** — Assesses risks: identification, evaluation, mitigation. Use when the user needs a risk assessment.
+- **running-plan** — Creates a running plan: distance, pace, progression. Use when the user wants to start or improve running.
+- **sales-pitch** — Drafts a sales pitch or offer: value, objections, closing. Use when the user needs to sell or pitch.
+- **savings-plan** — Creates a savings plan: goals, amounts, automation. Use when the user wants to save money.
+- **science-fair** — Plans a science project or experiment: hypothesis, method, analysis. Use when the user needs a science project.
+- **script-writing** — Writes scripts for film, video, theater: structure, dialogue, scenes. Use when the user needs a script.
+- **seasonal-prep** — Plans seasonal preparations: home, garden, supplies. Use when the user needs to prepare for a season.
+- **security-audit** — Auditing security: vulnerabilities, permissions, exposed data. Use when the user asks to check security or audit.
+- **security-hardening** — Hardens system security: permissions, updates, audit. Use when the user needs to improve security.
+- **server-setup** — Sets up servers and infrastructure: OS, services, security. Use when the user needs to deploy a server.
+- **shopping-list** — Builds a shopping list: categories, quantities, budget. Use when the user wants to organize a purchase.
+- **sketch-practice** — Guides sketching practice: exercises, progression. Use when the user wants to practice drawing.
+- **social-media** — Manages social media content: posts, scheduling, engagement. Use when the user wants to plan or improve social media.
+- **songwriting** — Writes and develops songs: lyrics, melody, structure. Use when the user wants to write a song.
+- **sport-training** — Plans sports training: program, progression, recovery. Use when the user wants to train in a sport.
+- **spreadsheet-analysis** — Analyzes spreadsheets (xlsx, csv): formulas, pivots, charts, data cleaning. Use when the user asks to process, analyze or clean table data.
+- **sql-queries** — Writes and optimizes SQL queries: joins, aggregation, indexes. Use when the user asks to query or analyze a database with SQL.
+- **statistics** — Applies statistics: distributions, hypotheses, regression. Use when the user asks to do a statistical analysis.
+- **stock-watch** — Tracks and summarizes stock and market movements: prices, trends. Use when the user wants market info.
+- **story-writing** — Writes stories: plot, characters, scenes. Use when the user asks to write a story or fiction.
+- **stress-management** — Guides stress management: techniques, routines, support. Use when the user feels stressed or overwhelmed.
+- **study-scheduling** — Schedules study sessions: topics, frequency, review. Use when the user needs a study schedule.
+- **summarization** — Summarizes long texts: articles, reports, books. Use when the user asks to summarize or shorten text.
+- **system-diagnostics** — Diagnoses computer problems: performance, processes, errors. Use when the user asks to diagnose, troubleshoot or check the system.
+- **task-management** — Organizes tasks: priorities, tools, review. Use when the user needs to manage tasks.
+- **tax-basics** — Explains tax basics: types, deductions, deadlines. Use when the user asks about taxes.
+- **tech-setup** — Sets up and configures software and devices: installation, settings, troubleshooting. Use when the user needs to set up or configure technology.
+- **test-writing** — Writes unit and integration tests: coverage, edge cases, fixtures. Use when the user asks to write or improve tests.
+- **time-blocking** — Organizes time with time-blocking: priorities, focus, buffers. Use when the user wants to organize their day.
+- **time-management** — Helps organize time: priorities, schedule, focus. Use when the user asks to manage time or plan a day.
+- **translation** — Translates text between languages, preserving meaning and style. Use when the user asks to translate.
+- **travel-documents** — Manages travel documents: visas, passports, checklists. Use when the user travels and needs documents.
+- **travel-research** — Researches destinations: attractions, transport, tips. Use when the user asks about a place to visit.
+- **trip-planning** — Plans a trip: destinations, itinerary, budget, packing. Use when the user asks to plan a journey or vacation.
+- **typography** — Chooses and applies typography: fonts, sizes, hierarchy. Use when the user needs font or text styling.
+- **video-editing** — Guides video editing: cuts, transitions, effects. Use when the user needs to edit video.
+- **video-script** — Writes a video script: hook, structure, timing, CTA. Use when the user wants to script a video.
+- **vocabulary-practice** — Builds vocabulary practice: word lists, flashcards, context. Use when the user wants to expand vocabulary.
+- **voice-practice** — Guides voice and speech practice: exercises, tone, clarity. Use when the user wants to improve voice.
+- **web-research** — Research a topic on the web: gather sources, cross-check facts, and summarize. Use when the user asks to research or find information online.
+- **woodworking-guide** — Guides woodworking and carpentry: tools, materials, safety. Use when the user wants to work with wood.
+- **writing-assistant** — Writes and rewrites text: essays, articles, notes. Use when the user asks to write, rewrite, or improve text.
+
+## Подключение
+
+- Реестр: `noah/skills.py` — `SkillRegistry` (YAML frontmatter `name`/`description`).
+- Сканирование: `docs/skills/` и `data/skills/`.
+- Релевантность: `context_block()` — имя + ключевые слова description + русские ключевые слова `_RU_KEYWORDS`.
+- Действие: `list_skills` (safe) — список навыков в контекст мозга.

@@ -1,0 +1,190 @@
+"""Действия Ной: управление локальными моделями (пункт 1: standalone exe).
+
+Сценарий пользователя (29.11.2026, пункт 1):
+  • `models_recommend` — сверка с железом + рекомендации моделей;
+  • `models_install`   — скачать модель в корень программы (confirm,
+                          прогресс по закону dlman в панели);
+  • `models_select`    — выбрать модель как основную локальную (confirm);
+  • `models_set_route` — route-mode: local_only / cloud_first / local_first
+                          (отказ от облачных или наоборот);
+  • `models_status`    — состояние: что установлено, что выбрано,
+                          работает ли llama.cpp сервер;
+  • `models_wizard`    — запустить визард первого запуска.
+
+Примечание: скачивание модели — тяжёлая сетевая операция; по
+зону ДПИ это не отправка данных, а приём — но по правилам actions
+ипотека confirm (изменяет систему и потребляет ресурсы).
+"""
+from noah.actions import Action, register
+
+
+def models_status() -> str:
+    """Состояние моделей: установлено, выбрано, сервер (safe)."""
+    from noah.modelstore import (installed_models, model,
+                                 selected_model_id, status_line)
+    from noah.llama_server import health
+    lines = [status_line()]
+    for m in installed_models():
+        spec = model(m.model_id)
+        lines.append(f"  · {spec.name}: {m.size_gb:.1f} ГБ "
+                     f"{'(выбрана)' if m.selected else '(не выбрана)'}")
+    if selected_model_id():
+        h = health()
+        lines.append(f"llama.cpp сервер: binary={h['binary'] or 'не найден'} · "
+                     f"работает={'да' if h['running'] else 'нет'} · порт {h['port']}")
+    else:
+        lines.append("llama.cpp сервер: локальная модель не выбрана")
+    return "\n".join(lines)
+
+
+def models_recommend() -> str:
+    """Рекомендации моделей по железу (safe)."""
+    from noah.modelstore import hardware_line, recommend
+    plan = {
+        "hardware_line": hardware_line(),
+        "recommendations": [
+            (spec.name, reason, spec.size_gb) for spec, reason in recommend()
+        ],
+    }
+    lines = [f"Железо: {plan['hardware_line']}"]
+    for i, (name, reason, size) in enumerate(plan["recommendations"], 1):
+        lines.append(f"{i}. {name} ({size:.1f} ГБ) — {reason}")
+    if not plan["recommendations"]:
+        lines.append("Модели не подходят по железу — используйте облачные мозги.")
+    return "\n".join(lines)
+
+
+def models_install(model_id: str) -> str:
+    """Скачать модель в корень программы (confirm)."""
+    from noah.modelstore import install, model
+    spec = model(model_id)
+    if spec is None:
+        return f"Нет такой модели в каталоге: {model_id}"
+    path = install(model_id)
+    return (f"Модель {spec.name} скачана в корень программы: "
+            f"{path} ({path.stat().st_size / (1 << 30):.1f} ГБ)")
+
+
+def models_select(model_id: str, route_mode: str = "local_first") -> str:
+    """Выбрать модель как основную локальную (confirm)."""
+    from noah.modelstore import is_installed, model, select
+    spec = model(model_id)
+    if spec is None:
+        return f"Нет такой модели в каталоге: {model_id}"
+    if not is_installed(model_id):
+        return f"Модель {spec.name} ещё не установлена — сначала скачайте"
+    return select(model_id, route_mode=route_mode)
+
+
+def models_remove(model_id: str) -> str:
+    """Удалить модель с диска (confirm)."""
+    from noah.modelstore import model, remove
+    spec = model(model_id)
+    if spec is None:
+        return f"Нет такой модели в каталоге: {model_id}"
+    return remove(model_id)
+
+
+def models_set_route(mode: str) -> str:
+    """Переключить маршрут мозгов (confirm): local_only / cloud_first / local_first."""
+    from noah.config import load as _load_cfg, save as _save_cfg
+    valid = ("local_only", "cloud_first", "local_first")
+    if mode not in valid:
+        return f"Неверный режим: {mode} — нужен один из {valid}"
+    cfg = _load_cfg()
+    brains = cfg.setdefault("brains", {})
+    brains["route_mode"] = mode
+    _save_cfg(cfg)
+    label = {
+        "local_only": "только локальные модели (облачные выключены)",
+        "cloud_first": "сначала облако, локальное в резерве",
+        "local_first": "сначала локально, облако в резерве",
+    }[mode]
+    return f"Маршрут мозгов: {mode} — {label}"
+
+
+def models_wizard() -> str:
+    """Запустить визард первого запуска (confirm)."""
+    from noah.firstrun import run_wizard
+    plan = run_wizard()
+    return plan["message"]
+
+
+register(Action(
+    name="models_status",
+    description="Состояние локальных моделей и llama.cpp сервера.",
+    parameters={"type": "object", "properties": {}},
+    risk="safe",
+    func=models_status,
+))
+
+register(Action(
+    name="models_recommend",
+    description="Рекомендации локальных моделей по железу пользователя.",
+    parameters={"type": "object", "properties": {}},
+    risk="safe",
+    func=models_recommend,
+))
+
+register(Action(
+    name="models_install",
+    description="Скачать локальную модель в корень программы.",
+    parameters={
+        "type": "object",
+        "properties": {"model_id": {"type": "string",
+                                    "description": "ID модели из каталога."}},
+        "required": ["model_id"],
+    },
+    risk="confirm",
+    func=models_install,
+))
+
+register(Action(
+    name="models_select",
+    description="Выбрать локальную модель как основную (без Ollama).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "model_id": {"type": "string", "description": "ID модели."},
+            "route_mode": {"type": "string",
+                           "description": "local_first / cloud_first / local_only.",
+                           "default": "local_first"},
+        },
+        "required": ["model_id"],
+    },
+    risk="confirm",
+    func=models_select,
+))
+
+register(Action(
+    name="models_remove",
+    description="Удалить локальную модель с диска.",
+    parameters={
+        "type": "object",
+        "properties": {"model_id": {"type": "string", "description": "ID модели."}},
+        "required": ["model_id"],
+    },
+    risk="confirm",
+    func=models_remove,
+))
+
+register(Action(
+    name="models_set_route",
+    description="Маршрут мозгов: только локальные / только облачные.",
+    parameters={
+        "type": "object",
+        "properties": {"mode": {"type": "string",
+                                "description": "local_only / cloud_first / local_first."}},
+        "required": ["mode"],
+    },
+    risk="confirm",
+    func=models_set_route,
+))
+
+register(Action(
+    name="models_wizard",
+    description="Визард первого запуска: железо → модель → установка.",
+    parameters={"type": "object", "properties": {}},
+    risk="confirm",
+    func=models_wizard,
+))

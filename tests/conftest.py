@@ -1,0 +1,27 @@
+"""Конфтест для pytest: стуль stubs, если нет внешних зависимостей.
+
+Ной использует requests (интернет) и websockets (шина) — в CI/песочнице
+они могут не быть установлены. Тесты, не связанные с этими модулями,
+должны работать на pure-stdlib: поэтому здесь подменяем `requests`
+заглушкой, чтобы импорт noah.* не падал.
+"""
+import sys
+import types
+
+if "requests" not in sys.modules:
+    try:
+        import requests  # noqa: F401
+    except Exception:
+        req = types.ModuleType("requests")
+        req.get = lambda *a, **k: None
+        req.post = lambda *a, **k: None
+        req.request = lambda *a, **k: None
+        req.exceptions = types.ModuleType("requests.exceptions")
+
+        class _ReqErr(Exception):
+            pass
+
+        req.exceptions.RequestException = _ReqErr
+        req.exceptions.ConnectionError = _ReqErr
+        req.exceptions.Timeout = _ReqErr
+        sys.modules["requests"] = req

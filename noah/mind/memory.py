@@ -83,7 +83,197 @@ class KnowledgeStore:
                 body TEXT NOT NULL DEFAULT '',
                 ts REAL NOT NULL
             )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS graph_nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'сущность',
+                created REAL NOT NULL,
+                UNIQUE(profile, name)
+            )""")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS graph_edges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile TEXT NOT NULL DEFAULT 'default',
+                src INTEGER NOT NULL,
+                dst INTEGER NOT NULL,
+                relation TEXT NOT NULL,
+                created REAL NOT NULL
+            )""")
         c.commit()
+
+
+    # ------------------------------------------------------------------ граф знаний
+    def graph_add_node(self, name: str, kind: str = "сущность") -> int:
+        """Добавить вершину графа знаний (сущность). Возвращает id."""
+        name = str(name or "").strip()[:80]
+        if not name:
+            return 0
+        kind = str(kind or "сущность")[:40]
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM graph_nodes WHERE profile = ? AND name = ?",
+                (self.profile, name)).fetchone()
+            if row:
+                return int(row[0])
+            cur = self._conn.execute(
+                "INSERT INTO graph_nodes (profile, name, kind, created) "
+                "VALUES (?, ?, ?, ?)",
+                (self.profile, name, kind, time.time()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def graph_link(self, src: str, dst: str, relation: str) -> bool:
+        """Создать связь (edge) между двумя сущностями."""
+        src_id = self.graph_add_node(src)
+        dst_id = self.graph_add_node(dst)
+        relation = str(relation or "связь").strip()[:60]
+        if not src_id or not dst_id:
+            return False
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO graph_edges (profile, src, dst, relation, created) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (self.profile, src_id, dst_id, relation, time.time()))
+            self._conn.commit()
+        return True
+
+    def graph_node(self, name: str) -> dict | None:
+        """Сущность + её связи (обоих направлений)."""
+        name = str(name or "").strip()
+        if not name:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, name, kind FROM graph_nodes "
+                "WHERE profile = ? AND name = ?",
+                (self.profile, name)).fetchone()
+            if not row:
+                return None
+            node_id = int(row[0])
+            edges = self._conn.execute(
+                "SELECT e.relation, n.name FROM graph_edges e "
+                "JOIN graph_nodes n ON n.id = e.dst "
+                "WHERE e.profile = ? AND e.src = ?",
+                (self.profile, node_id)).fetchall()
+            back = self._conn.execute(
+                "SELECT e.relation, n.name FROM graph_edges e "
+                "JOIN graph_nodes n ON n.id = e.src "
+                "WHERE e.profile = ? AND e.dst = ?",
+                (self.profile, node_id)).fetchall()
+        return {"id": node_id, "name": row[1], "kind": row[2],
+                "links": [{"relation": r, "to": n} for r, n in edges],
+                "inbound": [{"relation": r, "from": n} for r, n in back]}
+
+    def graph_stats(self) -> dict:
+        """Статистика графа знаний."""
+        with self._lock:
+            nodes = self._conn.execute(
+                "SELECT COUNT(*) FROM graph_nodes WHERE profile = ?",
+                (self.profile,)).fetchone()[0]
+            edges = self._conn.execute(
+                "SELECT COUNT(*) FROM graph_edges WHERE profile = ?",
+                (self.profile,)).fetchone()[0]
+        return {"nodes": int(nodes), "edges": int(edges)}
+
+    def graph_export(self) -> dict:
+        """Экспорт графа знаний (общая память — переносимый JSON)."""
+        with self._lock:
+            nodes = self._conn.execute(
+                "SELECT id, name, kind FROM graph_nodes WHERE profile = ?",
+                (self.profile,)).fetchall()
+            edges = self._conn.execute(
+                "SELECT src, dst, relation FROM graph_edges WHERE profile = ?",
+                (self.profile,)).fetchall()
+        by_id = {int(n[0]): n[1] for n in nodes}
+        return {
+            "nodes": [{"name": n[1], "kind": n[2]} for n in nodes],
+            "edges": [{"src": by_id.get(int(e[0]), ""),
+                       "dst": by_id.get(int(e[1]), ""),
+                       "relation": e[2]} for e in edges],
+        }
+
+    def graph_import(self, data: dict) -> int:
+        """Импорт графа знаний (объединение, без дубликатов)."""
+        try:
+            nodes = (data or {}).get("nodes") or []
+            edges = (data or {}).get("edges") or []
+        except AttributeError:
+            return 0
+        added = 0
+        with self._lock:
+            for n in nodes:
+                name = str((n or {}).get("name", "")).strip()[:80]
+                if not name:
+                    continue
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO graph_nodes "
+                    "(profile, name, kind, created) VALUES (?, ?, ?, ?)",
+                    (self.profile, name,
+                     str((n or {}).get("kind", "сущность"))[:40], time.time()))
+                if cur.rowcount:
+                    added += 1
+            name_by_id = {n[1]: n[0] for n in
+                          self._conn.execute(
+                              "SELECT id, name FROM graph_nodes WHERE profile = ?",
+                              (self.profile,)).fetchall()}
+            for e in edges:
+                src = str((e or {}).get("src", "")).strip()[:80]
+                dst = str((e or {}).get("dst", "")).strip()[:80]
+                relation = str((e or {}).get("relation", "связь")).strip()[:60]
+                s_id = name_by_id.get(src)
+                d_id = name_by_id.get(dst)
+                if not s_id or not d_id:
+                    continue
+                self._conn.execute(
+                    "INSERT INTO graph_edges "
+                    "(profile, src, dst, relation, created) VALUES (?, ?, ?, ?, ?)",
+                    (self.profile, s_id, d_id, relation, time.time()))
+            self._conn.commit()
+        return added
+
+    def graph_context(self, query: str, max_chars: int = 400) -> str | None:
+        """Граф знаний, релевантный запросу (сущности + их связи)."""
+        query = str(query or "").strip()
+        if not query:
+            return None
+        low = query.lower()
+        found = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, kind FROM graph_nodes WHERE profile = ?",
+                (self.profile,)).fetchall()
+            for node_id, name, kind in rows:
+                if str(name).lower() not in low:
+                    continue
+                edges = self._conn.execute(
+                    "SELECT e.relation, n.name FROM graph_edges e "
+                    "JOIN graph_nodes n ON n.id = e.dst "
+                    "WHERE e.profile = ? AND e.src = ?",
+                    (self.profile, node_id)).fetchall()
+                back = self._conn.execute(
+                    "SELECT e.relation, n.name FROM graph_edges e "
+                    "JOIN graph_nodes n ON n.id = e.src "
+                    "WHERE e.profile = ? AND e.dst = ?",
+                    (self.profile, node_id)).fetchall()
+                found.append({"name": name, "kind": kind,
+                              "links": [{"relation": r, "to": n} for r, n in edges],
+                              "inbound": [{"relation": r, "from": n} for r, n in back]})
+        if not found:
+            return None
+        lines = ["Граф знаний Ной (связи между сущностями):"]
+        total = len(lines[0])
+        for node in found:
+            links = ([f"→ {l['to']} ({l['relation']})" for l in node["links"]]
+                     + [f"← {l['from']} ({l['relation']})" for l in node["inbound"]])
+            line = f"- {node['name']}: " + ", ".join(links) if links else \
+                   f"- {node['name']} (связей нет)"
+            if total + len(line) > max_chars:
+                break
+            lines.append(line)
+            total += len(line)
+        return "\n".join(lines) if len(lines) > 1 else None
 
     # ------------------------------------------------------------------ заметки
     def remember(self, content: str, topic: str | None = None,
