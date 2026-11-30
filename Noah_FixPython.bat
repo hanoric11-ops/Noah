@@ -136,15 +136,26 @@ if errorlevel 1 (
     echo Note: ruaccent (Russian stress accents for voice) is missing in %~1.
     echo Voice still works - stresses fall back to a built-in guess. Not fatal.
 )
-rem v0.30.8: optional Blue TTS v3 dependencies (blue-onnx needs Python >=3.12).
-rem Installed separately and non-fatally: on Python <3.12 pip skips it and
-rem Without it Noah has no voice engine (Kokoro removed, v0.36.4).
+rem v0.36.4: onnxruntime is REQUIRED for the voice now - GigaAM ears (main)
+rem and Blue TTS mouth both run on ONNX Runtime. Kokoro is gone, so there is
+rem no fallback engine; without onnxruntime Noah can only use whisper ears.
+"%~1" -m pip install --disable-pip-version-check onnxruntime >nul 2>&1
+"%~1" -c "import onnxruntime" >nul 2>&1
+if errorlevel 1 (
+    echo WARNING: onnxruntime is missing in %~1 - GigaAM ears and Blue TTS
+    echo voice will NOT work. Check the internet and run this file again.
+) else (
+    echo ONNX Runtime OK in %~1 - GigaAM ears ready.
+)
+rem v0.30.8/0.36.4: Blue TTS v3 voice engine (blue-onnx needs Python >=3.12).
+rem The ONLY mouth of Noah now; without it Noah has no voice at all.
 rem Noah itself never calls pip.
 "%~1" -m pip install --disable-pip-version-check blue-onnx >nul 2>&1
 if errorlevel 1 (
-    rem blue-onnx needs Python >=3.12 - skip on older Python (not fatal)
+    echo WARNING: blue-onnx (Blue TTS v3 voice) is missing in %~1.
+    echo It needs Python 3.12+; Noah will have no voice until it is installed.
 ) else (
-    echo Blue TTS v3 dependencies installed in %~1.
+    echo Blue TTS v3 voice engine installed in %~1.
 )
 exit /b 0
 
