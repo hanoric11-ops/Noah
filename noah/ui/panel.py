@@ -6177,6 +6177,23 @@ class Panel(QMainWindow):
         elif mtype == "mcp.list":
             if msg.get("ok"):
                 self._toast(APP_NAME, str(msg.get("summary") or "MCP готов"), 4000)
+        elif mtype == "core.result":
+            rtype = str(msg.get("request_type", ""))
+            res = msg.get("result") or {}
+            if rtype in ("supervisor.host_add", "supervisor.host_remove") and isinstance(res, dict):
+                ok = (res.get("status") == "ok")
+                host = str(res.get("host") or "")
+                if ok:
+                    if rtype == "supervisor.host_add" and hasattr(self, "ed_host_add"):
+                        self.ed_host_add.clear()
+                    elif rtype == "supervisor.host_remove" and hasattr(self, "ed_host_remove"):
+                        self.ed_host_remove.clear()
+                    note = (f"Хост «{host}» добавлен в белый список."
+                            if rtype == "supervisor.host_add"
+                            else f"Хост «{host}» удалён из белого списка.")
+                else:
+                    note = str(res.get("message") or "Операция над списком хостов не выполнена.")
+                self._toast(APP_NAME, note, 5000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))

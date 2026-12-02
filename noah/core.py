@@ -1391,6 +1391,19 @@ class NoahCore:
                     str(message.get("path", "")), profile=self._profile)
                 return {"ok": n > 0, "kind": "contacts",
                         "message": f"Импортировано контактов: {n}."}
+            if action == "contacts.export":
+                fmt = str(message.get("format", "vcf") or "vcf").strip().lower()
+                if fmt not in ("vcf", "json"):
+                    fmt = "vcf"
+                exp_dir = app_data_dir() / "exports"
+                exp_dir.mkdir(parents=True, exist_ok=True)
+                target = exp_dir / f"contacts_{self._profile}.{fmt}"
+                if fmt == "json":
+                    n, out_p = self._personal.contacts_export_json(target, profile=self._profile)
+                else:
+                    n, out_p = self._personal.contacts_export_vcf(target, profile=self._profile)
+                return {"ok": True, "kind": "contacts", "path": str(out_p),
+                        "message": f"Экспортировано контактов: {n} → {out_p}"}
             if action == "skills.add":
                 self._personal.skills_add(str(message.get("name", "")),
                                           self._parse_steps(message.get("steps")),
@@ -2060,7 +2073,7 @@ _KNOWN_TYPES = frozenset((
     "memory.session.delete", "memory.clear",
     "wizard.save", "actions.list",
     "personal.list", "prefs.add", "prefs.delete",
-    "contacts.add", "contacts.delete", "contacts.import",
+    "contacts.add", "contacts.delete", "contacts.import", "contacts.export",
     "skills.add", "skills.delete", "skills.run",
     "projects.add", "projects.delete", "projects.open",
     "reminders.list", "reminders.add", "reminders.remove",
@@ -2068,6 +2081,7 @@ _KNOWN_TYPES = frozenset((
     "profile.switch", "profiles.edit", "profiles.delete",
     "quick.run", "files.open", "files.search", "files.smart_search",
     "files.rescan", "files.status", "clip.copied",
+    "supervisor.host_add", "supervisor.host_remove",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
     # Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост
@@ -2259,6 +2273,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type in ("prefs.add", "prefs.delete",
                         "contacts.add", "contacts.delete", "contacts.import",
+                        "contacts.export",
                         "skills.add", "skills.delete", "skills.run",
                         "projects.add", "projects.delete", "projects.open"):
             _r = core._personal_mutate(msg_type, message)

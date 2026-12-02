@@ -446,6 +446,9 @@ def _process_alive(pid: int) -> bool:
         return True
 
 
+_HELD_LOCKS: set[str] = set()
+
+
 def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
     """v0.32.0: защита от повторного запуска на любой платформе.
 
@@ -467,11 +470,13 @@ def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
     """
     lp = _lock_path()
     try:
+        lp.parent.mkdir(parents=True, exist_ok=True)
         # Пытаемся создать файл exclusively (atomic create).
         # Если уже есть — читаем PID владельца для сообщения.
         fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.write(fd, str(os.getpid()).encode())
         os.close(fd)
+        _HELD_LOCKS.add(str(lp))
         return lp
     except FileExistsError:
         owner_pid = ""
@@ -498,7 +503,8 @@ def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
                     opid = int(owner_pid)
                 except Exception:
                     opid = 0
-        stale = opid <= 0 or opid == os.getpid() or not _process_alive(opid)
+        held_here = (str(lp) in _HELD_LOCKS and opid == os.getpid())
+        stale = (not held_here) and (opid <= 0 or opid == os.getpid() or not _process_alive(opid))
         if stale and attempts > 1:
             journal.log("запуск",
                         f"lock-файл устарел (владелец PID {owner_pid or '?'} "
@@ -552,6 +558,7 @@ def _release_single_instance(lp: "_Path | None") -> None:
     """Удалить lock-файл при выходе."""
     if lp is None:
         return
+    _HELD_LOCKS.discard(str(lp))
     try:
         # Только если мы владеем (PID совпадает) — не трогаем чужой
         if lp.exists():

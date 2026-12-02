@@ -316,3 +316,48 @@ def test_stage3_actions_registered_and_tier_isolated():
     assert "joy" not in prep.lower()
     assert "adam" not in prep.lower()
     assert "привет" in prep.lower()
+
+
+def test_panel_bus_contacts_export_and_supervisor_hosts(tmp_path, monkeypatch):
+    """Регрессия UI->Core: contacts.export и supervisor.host_add/remove проходят _KNOWN_TYPES."""
+    from noah import config as cfgmod
+    from noah.core import NoahCore, _process_bus_message
+
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cfgmod, "CONFIG_PATH", cfg_file)
+    monkeypatch.setattr("noah.paths.app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("noah.core.app_data_dir", lambda: tmp_path)
+
+    sent = []
+
+    class _FakeBus:
+        def send(self, msg):
+            sent.append(msg)
+
+    core = NoahCore(port=0)
+    try:
+        # Добавляем контакт и экспортируем его в vcf и json через шину панели
+        _process_bus_message(core, _FakeBus(), {
+            "type": "contacts.add", "name": "Иван", "phone": "+79990001122",
+        })
+        _process_bus_message(core, _FakeBus(), {"type": "contacts.export", "format": "vcf"})
+        _process_bus_message(core, _FakeBus(), {"type": "contacts.export", "format": "json"})
+
+        res_msgs = [m for m in sent if m.get("type") == "personal.result" and m.get("path")]
+        assert len(res_msgs) == 2
+        for m in res_msgs:
+            assert m["ok"] is True and Path(m["path"]).is_file()
+
+        # supervisor.host_add / supervisor.host_remove через шину панели
+        _process_bus_message(core, _FakeBus(), {
+            "type": "supervisor.host_add", "host": "check.example.org", "who": "tester",
+        })
+        _process_bus_message(core, _FakeBus(), {
+            "type": "supervisor.host_remove", "host": "check.example.org", "who": "tester",
+        })
+        core_res = [m for m in sent if m.get("type") == "core.result"]
+        assert any(m.get("request_type") == "supervisor.host_add" and m["result"]["status"] == "ok" for m in core_res)
+        assert any(m.get("request_type") == "supervisor.host_remove" and m["result"]["status"] == "ok" for m in core_res)
+    finally:
+        core.stop()
