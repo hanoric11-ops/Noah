@@ -44,6 +44,7 @@ except Exception:                       # pragma: no cover
         pass
 
 from noah.mind.memory import KnowledgeStore
+from noah.mind.knowledge import SemanticLayer
 from noah.mind.evolution import EvolutionEngine
 from noah.mind.modules import ModuleRegistry
 
@@ -61,6 +62,7 @@ class Mind:
         self.dir = root
         self.profile = str(profile or "default")
         self.knowledge = KnowledgeStore(root / "memory.db", profile=self.profile)
+        self.semantic = SemanticLayer(self.knowledge, profile=self.profile)
         self.evolution = EvolutionEngine(
             root, knowledge=self.knowledge, brain=self._ask_brain,
             cfg=mcfg, version=version, base_dir=BASE_DIR)
@@ -215,15 +217,33 @@ class Mind:
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
         """Блок «Память Ной» для контекста диалога (короткий, релевантный).
 
-        Объединяет долговременную память и релевантный граф знаний.
+        Объединяет семантический поиск по долговременной памяти (cognee-слой)
+        и multi-hop граф знаний.
         """
         try:
             k = int(top_k or 6)
+            sem = self.semantic.context_block(user_text, top_k=k)
+            if sem:
+                return sem
             parts = [self.knowledge.context_block(user_text, top_k=k)]
             graph = self.knowledge.graph_context(user_text)
             if graph:
                 parts.append(graph)
-            return "\n\n".join(p for p in parts if p)
+            return "\n\n".join(p for p in parts if p) or None
+        except Exception:
+            return None
+
+    def cognify_turn(self, user_text: str) -> dict | None:
+        """Авто-извлечение триплетов/фактов из реплики пользователя (если явные)."""
+        try:
+            from noah.mind.knowledge import extract_knowledge_triplets
+            txt = str(user_text or "").strip()
+            if len(txt) < 10:
+                return None
+            triplets = extract_knowledge_triplets(txt)
+            if not triplets:
+                return None
+            return self.semantic.cognify(txt, source="диалог", store_note=True)
         except Exception:
             return None
 
@@ -241,13 +261,42 @@ class Mind:
         a = str(action or "status").lower()
         try:
             if a == "remember":
-                nid = self.knowledge.remember(str(kw.get("content", "")),
+                txt = str(kw.get("content", ""))
+                nid = self.knowledge.remember(txt,
                                               topic=kw.get("topic"),
                                               kind=kw.get("kind", "факт"),
                                               importance=int(kw.get("importance", 1)),
                                               source=str(kw.get("source", "ядро")))
+                if nid:
+                    self.semantic.index_note(nid, txt, source=str(kw.get("source", "ядро")))
+                    self.semantic.cognify(txt, source=str(kw.get("source", "ядро")), store_note=False)
                 return {"status": "ok", "id": nid} if nid else \
                     {"status": "ignored", "message": "пусто или дубликат"}
+            if a == "cognify":
+                return self.semantic.cognify(
+                    str(kw.get("text", "")),
+                    source=str(kw.get("source", "диалог")),
+                    topic=kw.get("topic"),
+                    importance=int(kw.get("importance", 1)),
+                    store_note=bool(kw.get("store_note", True)),
+                )
+            if a == "semantic_search":
+                res = self.semantic.retrieve(
+                    str(kw.get("query", "")),
+                    top_k=int(kw.get("top_k", 6)),
+                    hops=int(kw.get("hops", 2)),
+                )
+                return {"status": "ok", **res}
+            if a == "graph_traverse":
+                seeds = kw.get("seeds") or [str(kw.get("name", ""))]
+                if isinstance(seeds, str):
+                    seeds = [seeds]
+                paths = self.semantic.traverse_graph(
+                    [str(s) for s in seeds if str(s).strip()],
+                    hops=int(kw.get("hops", 2)),
+                    max_paths=int(kw.get("max_paths", 12)),
+                )
+                return {"status": "ok", "paths": paths}
             if a == "search":
                 return {"status": "ok",
                         "items": self.knowledge.search(str(kw.get("query", "")),

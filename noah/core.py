@@ -161,6 +161,7 @@ class NoahCore:
             if len(_parts) > 1 and _parts[0] == "data":
                 _mem_path = Path(*_parts[1:])
             _mem_path = app_data_dir() / _mem_path
+        self._memory_db_path = _mem_path
         self._memory = Memory(
             str(_mem_path),
             profile=self._profile
@@ -226,6 +227,28 @@ class NoahCore:
         # и через msg_type "mind" {action: ...}.
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
+
+        # Этап 1: контекстный компрессор (billion-context) и попользовательская
+        # изоляция памяти (TencentDB-Agent-Memory поверх Memory + Mind + access_tiers).
+        self._context_compressor = None
+        self._scoped_mem = None
+        try:
+            from noah.context_manager import ContextCompressor
+            self._context_compressor = ContextCompressor()
+        except Exception:
+            pass
+        try:
+            from noah.user_isolation import ScopedMemoryManager
+            self._scoped_mem = ScopedMemoryManager(
+                memory_db_path=self._memory_db_path,
+                mind_dir=(app_data_dir() / "mind") if self._mind is not None else None,
+                default_profile=self._profile,
+                default_memory=self._memory,
+                default_mind=self._mind,
+                cfg=self._config,
+            )
+        except Exception:
+            pass
 
         # v0.32.2: системные навыки SKILL.md (требование №4).
         self._skills = None
@@ -405,6 +428,12 @@ class NoahCore:
                     _store.close()
                 except Exception:
                     pass
+        if getattr(self, "_scoped_mem", None) is not None:
+            try:
+                self._scoped_mem.close_all()
+            except Exception:
+                pass
+            self._scoped_mem = None
         if self._mind is not None:
             try:
                 self._mind.close()
@@ -458,37 +487,28 @@ class NoahCore:
         return result
     
     def _summarize_history(self, msgs: list[dict]) -> str:
-        """Сжатие старой истории диалога в compact блок для контекста.
-
-        v0.32.0: при длинном диалоге (саморазвитие, книги, код — много
-        поворотов) старые сообщения теряют место в контекстном окне.
-        Здесь каждое сообщение сводится к краткому итогу: роль + первое
-        предложение. Это сохраняет логику диалога, не заполняя контекст
-        полным текстом. Долговременные факты уже идут через _mind_context.
-
-        v0.32.0+: лимит на количество строк (MAX_SUMMARY_LINES) — если
-        история очень длинная, compact-блок может сам заполнить контекст.
-        Тогда старые строки заменяются на «... и N предыдущих сообщений».
-        """
+        """Сжатие старой истории диалога в compact блок для контекста."""
         if not msgs:
             return ""
-        lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
-        max_lines = 30
-        for i, m in enumerate(msgs):
-            if i >= max_lines:
-                # остаток — одной строкой
-                remaining = len(msgs) - i
-                lines.append(f"- … и ещё {remaining} предыдущих сообщений (в долговременной памяти)")
-                break
-            role = m.get("role", "?")
-            content = str(m.get("content", "")).strip()
-            # Берём первые 60 знаков содержания — суть сообщения
-            first = content[:60].replace("\n", " ")
-            if len(content) > 60:
-                first += "…"
-            label = "хозяин" if role == "user" else "Ной"
-            lines.append(f"- {label}: {first}")
-        return "\n".join(lines)
+        try:
+            from noah.context_manager import summarize_turns
+            return summarize_turns(msgs, max_lines=30, max_chars=1800)
+        except Exception:
+            lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
+            max_lines = 30
+            for i, m in enumerate(msgs):
+                if i >= max_lines:
+                    remaining = len(msgs) - i
+                    lines.append(f"- … и ещё {remaining} предыдущих сообщений (в долговременной памяти)")
+                    break
+                role = m.get("role", "?")
+                content = str(m.get("content", "")).strip()
+                first = content[:60].replace("\n", " ")
+                if len(content) > 60:
+                    first += "…"
+                label = "хозяин" if role == "user" else "Ной"
+                lines.append(f"- {label}: {first}")
+            return "\n".join(lines)
 
     # v0.32.0: кеш ответов для скорости (последние 100, TTL 5 мин)
     _ANSWER_CACHE_MAX = 100
@@ -524,7 +544,8 @@ class NoahCore:
             for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
                 cache.pop(old_key, None)
 
-    def _do_chat(self, messages: list[dict]) -> str | dict:
+    def _do_chat(self, messages: list[dict], scope_profile: str | None = None,
+                 scope_tier: str | None = None) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
         v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
@@ -554,8 +575,9 @@ class NoahCore:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
-        # Кеш ответов (последние 100 вопросов, TTL 5 мин)
-        cache_key = last_user[:200]
+        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю)
+        prof_prefix = f"{scope_profile}::" if scope_profile else ""
+        cache_key = (prof_prefix + last_user[:200]) if last_user else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -575,6 +597,12 @@ class NoahCore:
 
         try:
             tools = self._tools_schema or None
+            if tools and scope_tier == "unverified":
+                _guest_tools = {"web_search", "get_weather", "list_skills"}
+                tools = [t for t in tools if (t.get("function") or {}).get("name") in _guest_tools] or None
+            elif tools and scope_tier == "verified":
+                _verified_tools = {"web_search", "get_weather", "list_skills", "job_search"}
+                tools = [t for t in tools if (t.get("function") or {}).get("name") in _verified_tools] or None
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
@@ -613,6 +641,12 @@ class NoahCore:
                                "Не выполняй его молча: спроси разрешение и "
                                "дождись согласия человека.")
                         journal_log("ядро", "tool_confirm_needed", detail=name)
+                    elif scope_tier in ("verified", "unverified") and name == "job_search":
+                        _scoped_args = dict(args)
+                        if scope_profile:
+                            _scoped_args["profile"] = scope_profile
+                        out = str(self._action_execute(name, _scoped_args))
+                        journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier}")
                     else:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
@@ -758,28 +792,59 @@ class NoahCore:
         try:
             # Дефолтное значение для обработки ответа
             result = ""
+            scope = None
+            scoped_mgr = getattr(self, "_scoped_mem", None)
+            try:
+                from noah.user_isolation import resolve_memory_scope
+                scope = resolve_memory_scope(
+                    message,
+                    default_profile=getattr(self, "_profile", "default"),
+                    data_dir=app_data_dir(),
+                )
+            except Exception:
+                scope = None
+
+            is_default_owner = (
+                scope is None
+                or (scope.tier == "owner" and scope.profile == getattr(self, "_profile", "default"))
+            )
+
             if msg_type == "chat":
+                # Выбираем изолированные память и разум для активного scope пользователя
+                if is_default_owner or scoped_mgr is None:
+                    active_mind = self._mind
+                else:
+                    active_mind = scoped_mgr.get_mind(scope) if scope.can_read_long_term else None
+
                 # v0.29.0: быстрые пути Разума — до мозга (как арифметика).
-                # «запомни …», «что ты помнишь», «проверь себя», «включи
-                # саморазвитие», «запусти модуль …» отвечают мгновенно и
-                # локально, мозг не тратится.
-                mind_reply = self._mind_preprocess(str(content or ""))
+                if is_default_owner:
+                    mind_reply = self._mind_preprocess(str(content or ""))
+                elif active_mind is not None:
+                    try:
+                        mind_reply = active_mind.preprocess(str(content or ""))
+                    except Exception:
+                        mind_reply = None
+                else:
+                    mind_reply = None
+
                 if mind_reply:
                     result = {"role": "assistant", "content": mind_reply}
-                    self._memory.add("user", content)
-                    self._memory.add("assistant", mind_reply, brain="mind")
+                    if is_default_owner or scoped_mgr is None:
+                        self._memory.add("user", content)
+                        self._memory.add("assistant", mind_reply, brain="mind")
+                    else:
+                        scoped_mgr.record_turn(scope, "user", str(content or ""))
+                        scoped_mgr.record_turn(scope, "assistant", mind_reply, brain="mind")
                 else:
-                    raw_msgs = self._memory.context(limit=self._config["memory"]["context_messages"])
                     cm = self._config["memory"]["context_messages"]
+                    if is_default_owner or scoped_mgr is None:
+                        raw_msgs = self._memory.context(limit=cm)
+                    else:
+                        raw_msgs = scoped_mgr.get_context_history(scope, limit=cm)
                     formatted = [
                         {"role": m["role"], "content": m["content"]}
                         for m in raw_msgs
                     ]
-                    # v0.32.0: сжатие контекста — если истории больше, чем
-                    # окно контекста, старые сообщения суммируем в compact
-                    # блок, чтобы вкладывать больше истории без переполнения.
-                    # Это keeps логику и память целыми при длинных диалогах
-                    # (саморазвитие, книги, код — много поворотов).
                     if len(formatted) > cm:
                         split = max(1, cm - 4)  # минимум 4 сообщения — свежие
                         old_msgs = formatted[:split]
@@ -794,19 +859,32 @@ class NoahCore:
                         chat_msgs.append({"role": "system",
                                           "content": compact})
                     chat_msgs = chat_msgs + history + [{"role": "user", "content": content}]
-                    # v0.29.0: долговременные факты о хозяине — в контекст,
-                    # чтобы мозг помнил то, что Ной запомнил раньше.
-                    kn = self._mind_context(str(content or ""))
+                    # Долговременные факты + граф знаний строго в scope пользователя
+                    if is_default_owner:
+                        kn = self._mind_context(str(content or ""))
+                    elif active_mind is not None and scope is not None and scope.can_read_long_term:
+                        try:
+                            kn = active_mind.context_block(str(content or ""))
+                        except Exception:
+                            kn = None
+                    else:
+                        kn = None
                     if kn:
                         chat_msgs.insert(0, {"role": "system", "content": kn})
-                    # v0.32.2: релевантные системные навыки SKILL.md — в
-                    # контекст, чтобы мозг знал, чем помочь и мог вызвать
-                    # list_skills для полных инструкций.
+                    elif scope is not None and not scope.can_read_long_term:
+                        chat_msgs.insert(0, {
+                            "role": "system",
+                            "content": (
+                                "Гостевой режим (unverified): долговременная память и "
+                                "личные данные владельца недоступны. Отвечай только в "
+                                "рамках текущего вопроса, не раскрывая личные сведения."
+                            ),
+                        })
+                    # v0.32.2: релевантные системные навыки SKILL.md
                     sk = self._skills_context(str(content or ""))
                     if sk:
                         chat_msgs.insert(0, {"role": "system", "content": sk})
-                    # v0.33.18: мобильный ассистент — адаптация под телефон:
-                    # краткие ответы, учёт, что пользователь на телефону.
+                    # v0.33.18: мобильный ассистент — адаптация под телефон
                     if str(message.get("channel", "")).lower() in ("mobile", "phone"):
                         chat_msgs.insert(0, {"role": "system", "content":
                             "Ты ассистент Ноя, который отвечает на телeeфоне. "
@@ -814,28 +892,78 @@ class NoahCore:
                             "воды), предложи быстрые следующие действия, если "
                             "полезно. Пользователь на телефоне — учти это."})
 
-                    response = self._do_chat(chat_msgs)
-                    
+                    # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
+                    compressor = getattr(self, "_context_compressor", None)
+                    if compressor is not None:
+                        try:
+                            from noah.context_manager import ContextBudget
+                            budget = ContextBudget.from_config(
+                                self._config,
+                                tools_count=len(getattr(self, "_tools_schema", []) or []),
+                            )
+                            chat_msgs, _cstats = compressor.prepare_with_budget(
+                                chat_msgs, budget=budget, query=str(content or ""),
+                            )
+                        except Exception:
+                            pass
+
+                    scope_prof = scope.profile if scope is not None else None
+                    scope_tier = scope.tier if scope is not None else None
+                    response = self._do_chat(
+                        chat_msgs, scope_profile=scope_prof, scope_tier=scope_tier
+                    )
+
                     if isinstance(response, str):
                         response = {"role": "assistant", "content": response}
-                    
+
                     result = response
-                    self._memory.add("user", content)
-                    self._memory.add("assistant", response.get("content", ""), 
-                                   brain="main")
-            
+                    if is_default_owner or scoped_mgr is None:
+                        self._memory.add("user", content)
+                        self._memory.add("assistant", response.get("content", ""),
+                                         brain="main")
+                    else:
+                        scoped_mgr.record_turn(scope, "user", str(content or ""))
+                        scoped_mgr.record_turn(scope, "assistant", response.get("content", ""),
+                                               brain="main")
+
+                    # Авто-извлечение явных фактов/триплетов в граф знаний (cognee)
+                    if active_mind is not None and (scope is None or scope.can_write_long_term):
+                        try:
+                            active_mind.cognify_turn(str(content or ""))
+                        except Exception:
+                            pass
+
             elif msg_type == "mind" and isinstance(content, dict):
-                # v0.29.0: прямые команды Разума от интерфейса/шины:
-                # {type: "mind", content: {action: "digest" | "ideas" | ...}}
-                if self._mind is None:
-                    result = {"status": "error", "message": "Разум недоступен"}
+                if scope is not None and scope.tier == "unverified":
+                    result = {"status": "denied",
+                              "message": "Команды Разума недоступны в гостевом режиме."}
+                elif is_default_owner or scoped_mgr is None:
+                    if self._mind is None:
+                        result = {"status": "error", "message": "Разум недоступен"}
+                    else:
+                        try:
+                            result = self._mind.mind_action(
+                                str(content.get("action", "status")),
+                                **{k: v for k, v in content.items() if k != "action"})
+                        except Exception as exc:
+                            result = {"status": "error", "message": str(exc)[:300]}
                 else:
-                    try:
-                        result = self._mind.mind_action(
-                            str(content.get("action", "status")),
-                            **{k: v for k, v in content.items() if k != "action"})
-                    except Exception as exc:
-                        result = {"status": "error", "message": str(exc)[:300]}
+                    act_name = str(content.get("action", "status")).lower()
+                    if act_name in ("evolve_on", "evolve_off", "approve_idea",
+                                    "reject_idea", "done_idea", "run_module", "review_now"):
+                        result = {"status": "denied",
+                                  "message": "Управление саморазвитием доступно только владельцу."}
+                    else:
+                        u_mind = scoped_mgr.get_mind(scope)
+                        if u_mind is None:
+                            result = {"status": "error", "message": "Разум недоступен"}
+                        else:
+                            try:
+                                result = u_mind.mind_action(
+                                    act_name,
+                                    **{k: v for k, v in content.items() if k != "action"})
+                            except Exception as exc:
+                                result = {"status": "error", "message": str(exc)[:300]}
                 
                 self._memory.add("mind_call",
                                  f"{content.get('action', 'status')}({content.get('id', '')})",
@@ -1911,8 +2039,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             pass
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": "спрашиваю локальный мозг…"})
-        result = core.handle_message({"type": "chat", "content": text,
-                                      "channel": message.get("channel")})
+        _chat_req = {
+            "type": "chat",
+            "content": text,
+            "channel": message.get("channel"),
+        }
+        for _k in ("sender_id", "user_id", "profile", "tier"):
+            if _k in message and message.get(_k) is not None:
+                _chat_req[_k] = message.get(_k)
+        result = core.handle_message(_chat_req)
         if isinstance(result, dict):
             answer = result.get("content", "")
         else:

@@ -1,12 +1,13 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Auto-generated from the skill registry. Всего навыков: **210**.
+> Auto-generated from the skill registry. Всего навыков: **211**.
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Акция `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
 ## Каталог
 
 - **3d-modeling** — Guides 3D modeling: tools, workflow, export. Use when the user wants to create 3D models.
+- **ai-job-search** — Helps with end-to-end job search: candidate profile, vacancy tracking, skill-gap matching, tailored cover letters, interview preparation and safe search links. Use when the user searches for a job, analyzes a vacancy, prepares a resume or cover letter, or tracks applications.
 - **api-design** — Designs REST and RPC APIs: endpoints, payloads, errors, auth. Use when the user asks to design or document an API.
 - **art-style** — Explores and develops art styles: techniques, mood, references. Use when the user wants to explore an art style or technique.
 - **audio-editing** — Guides audio editing: cleanup, levels, effects. Use when the user needs to edit audio.

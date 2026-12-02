@@ -97,6 +97,17 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # один самурай — хозяин выбирает аватар в настройках.
     ("grab3d.com", "библиотека аватаров Grab3D (CC0)"),
     ("cdn.jsdelivr.net", "зеркало файлов аватаров"),
+    # Документация, порталы API-ключей и SVG-пространство имён (v0.36.3)
+    ("z.ai", "портал API-ключей GLM (Z.ai)"),
+    ("console.groq.com", "консоль API-ключей Groq"),
+    ("core.telegram.org", "документация Telegram Bot API"),
+    ("developers.google.com", "документация Google / Gmail API"),
+    ("n8n-io-n8n.mintlify.app", "документация n8n"),
+    ("www.w3.org", "XML/SVG namespace и стандарты W3C"),
+    # Порталы поиска вакансий для навыка ai-job-search (Этап 1)
+    ("hh.ru", "поиск вакансий HeadHunter"),
+    ("career.habr.com", "поиск вакансий Хабр Карьера"),
+    ("superjob.ru", "поиск вакансий SuperJob"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
