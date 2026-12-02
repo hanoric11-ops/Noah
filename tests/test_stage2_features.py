@@ -274,12 +274,17 @@ def test_agent_pool_human_in_the_loop_and_cancel(tmp_path):
     t_guest = pool.run_task("проверь память", tier="unverified", use_llm=False)
     assert t_guest.status == "error" and "гостевом" in t_guest.final_answer
 
-    # Проверка защиты от циклов в плане
-    from noah.agents import _has_cycle
+    # Проверка защиты от циклов и топологической сортировки DAG
+    from noah.agents import _has_cycle, _topo_sort_steps
     assert _has_cycle([
         AgentStep("a", "researcher", "1", depends_on=["b"]),
         AgentStep("b", "reviewer", "2", depends_on=["a"]),
     ]) is True
+    ordered = _topo_sort_steps([
+        AgentStep("b", "reviewer", "2", depends_on=["a"]),
+        AgentStep("a", "researcher", "1", depends_on=[]),
+    ])
+    assert [s.step_id for s in ordered] == ["a", "b"]
 
 
 # ─────────────────────────────────────────────────────────── 5. Шина ядра + UI «Пул агентов»

@@ -276,7 +276,7 @@ class Mind:
                                               source=str(kw.get("source", "ядро")))
                 if nid:
                     self.semantic.index_note(nid, txt, source=str(kw.get("source", "ядро")))
-                    self.semantic.cognify(txt, source=str(kw.get("source", "ядро")), store_note=False)
+                    self.semantic.cognify(txt, source=str(kw.get("source", "ядро")), store_note=False, note_id=nid)
                 return {"status": "ok", "id": nid} if nid else \
                     {"status": "ignored", "message": "пусто или дубликат"}
             if a == "cognify":
@@ -314,9 +314,12 @@ class Mind:
                 return {"status": "ok" if self.knowledge.forget(int(kw["id"]))
                         else "not_found"}
             if a == "edit":
-                return {"status": "ok" if self.knowledge.edit(int(kw["id"]),
-                                                              str(kw.get("content", "")))
-                        else "not_found"}
+                nid = int(kw["id"])
+                new_txt = str(kw.get("content", ""))
+                ok = self.knowledge.edit(nid, new_txt)
+                if ok and new_txt.strip():
+                    self.semantic.index_note(nid, new_txt, source=str(kw.get("source", "правка")))
+                return {"status": "ok" if ok else "not_found"}
             if a == "history":
                 return {"status": "ok", "items": self.knowledge.history(int(kw["id"]))}
             if a == "reflections":

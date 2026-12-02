@@ -190,6 +190,26 @@ def _has_cycle(steps: list[AgentStep]) -> bool:
     return any(dfs(s.step_id) for s in steps)
 
 
+def _topo_sort_steps(steps: list[AgentStep]) -> list[AgentStep]:
+    """Топологическая сортировка шагов DAG с сохранением исходного порядка."""
+    by_id = {s.step_id: s for s in steps}
+    ordered: list[AgentStep] = []
+    visited: set[str] = set()
+
+    def visit(step: AgentStep) -> None:
+        if step.step_id in visited:
+            return
+        visited.add(step.step_id)
+        for dep in step.depends_on:
+            if dep in by_id:
+                visit(by_id[dep])
+        ordered.append(step)
+
+    for st in steps:
+        visit(st)
+    return ordered
+
+
 class Planner:
     """Планировщик декомпозиции задач (роль ``planner`` в Router + эвристика)."""
 
@@ -256,12 +276,14 @@ class AgentPool:
         mind=None,
         mcp_bridge=None,
         code_executor=None,
+        scoped_mem=None,
         max_history: int = 30,
     ):
         self._router = router
         self._mind = mind
         self._mcp = mcp_bridge
         self._code_exec = code_executor
+        self._scoped_mem = scoped_mem
         self._planner = Planner(router=router)
         self._lock = threading.Lock()
         self._tasks: dict[str, AgentTask] = {}
@@ -269,7 +291,8 @@ class AgentPool:
         self._cancel_flags: dict[str, threading.Event] = {}
         self._max_history = max(5, int(max_history))
 
-    def bind(self, *, router=None, mind=None, mcp_bridge=None, code_executor=None) -> None:
+    def bind(self, *, router=None, mind=None, mcp_bridge=None,
+             code_executor=None, scoped_mem=None) -> None:
         with self._lock:
             if router is not None:
                 self._router = router
@@ -280,6 +303,8 @@ class AgentPool:
                 self._mcp = mcp_bridge
             if code_executor is not None:
                 self._code_exec = code_executor
+            if scoped_mem is not None:
+                self._scoped_mem = scoped_mem
 
     def _get_mcp(self):
         if self._mcp is not None:
@@ -346,10 +371,31 @@ class AgentPool:
 
     def _run_researcher(self, step: AgentStep, task: AgentTask) -> str:
         notes: list[str] = []
-        if task.tier == "owner" or (task.tier == "verified"):
-            if self._mind is not None and task.tier == "owner":
+        if task.tier in ("owner", "verified"):
+            target_mind = self._mind
+            if (
+                self._scoped_mem is not None
+                and task.profile
+                and (target_mind is None or getattr(target_mind, "profile", "default") != task.profile)
+            ):
                 try:
-                    ctx = self._mind.context_block(step.goal, top_k=4)
+                    from noah.user_isolation import MemoryScope
+                    sc = MemoryScope(
+                        profile=task.profile,
+                        tier=task.tier,
+                        can_read_long_term=True,
+                        can_write_long_term=True,
+                        can_access_owner_data=(task.tier == "owner"),
+                        ephemeral=False,
+                    )
+                    target_mind = self._scoped_mem.get_mind(sc)
+                except Exception:
+                    target_mind = None
+            elif task.tier != "owner" and getattr(target_mind, "profile", "default") != task.profile:
+                target_mind = None
+            if target_mind is not None:
+                try:
+                    ctx = target_mind.context_block(step.goal, top_k=4)
                     if ctx:
                         notes.append(ctx)
                 except Exception:
@@ -476,7 +522,7 @@ class AgentPool:
         outputs: list[tuple[str, str]] = []
         waiting_confirm = False
 
-        for step in task.steps[:b.max_steps]:
+        for step in _topo_sort_steps(task.steps[:b.max_steps]):
             if cancel_evt is not None and cancel_evt.is_set():
                 task.status = "cancelled"
                 break

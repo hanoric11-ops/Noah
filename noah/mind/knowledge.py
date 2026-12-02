@@ -226,7 +226,7 @@ class SemanticLayer:
 
     def cognify(self, text: str, source: str = "диалог",
                 topic: str | None = None, importance: int = 1,
-                store_note: bool = True) -> dict:
+                store_note: bool = True, note_id: int | None = None) -> dict:
         """Cognee-пайплайн: текст → заметка + граф-триплеты + семантический индекс."""
         clean = str(text or "").strip()[:4000]
         if not clean:
@@ -238,9 +238,9 @@ class SemanticLayer:
             if self.store.graph_link(src, dst, rel):
                 linked += 1
 
-        note_id = 0
+        nid = int(note_id or 0)
         if store_note:
-            note_id = self.store.remember(
+            nid = self.store.remember(
                 clean[:2000],
                 topic=topic or guess_topic(clean),
                 kind="факт",
@@ -251,15 +251,15 @@ class SemanticLayer:
 
         chunks_added = 0
         for part in [p.strip() for p in re.split(r"\n{2,}|(?<=[.!?])\s+", clean) if len(p.strip()) >= 8]:
-            if self.index_note(note_id, part, source=source):
+            if self.index_note(nid, part, source=source):
                 chunks_added += 1
         if not chunks_added and clean:
-            if self.index_note(note_id, clean[:2000], source=source):
+            if self.index_note(nid, clean[:2000], source=source):
                 chunks_added += 1
 
         return {
             "status": "ok",
-            "note_id": note_id,
+            "note_id": nid,
             "triplets": linked,
             "chunks": chunks_added,
         }

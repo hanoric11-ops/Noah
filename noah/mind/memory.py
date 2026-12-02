@@ -320,6 +320,13 @@ class KnowledgeStore:
                 "UPDATE notes SET content = ?, version = ?, updated = ? "
                 "WHERE id = ?",
                 (new_content, int(row[1]) + 1, time.time(), int(note_id)))
+            has_sem = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+            ).fetchone()
+            if has_sem:
+                self._conn.execute(
+                    "DELETE FROM semantic_chunks WHERE note_id = ? AND profile = ?",
+                    (int(note_id), self.profile))
             self._conn.commit()
         return True
 
@@ -331,6 +338,13 @@ class KnowledgeStore:
             if cur.rowcount:
                 self._conn.execute(
                     "DELETE FROM note_versions WHERE note_id = ?", (int(note_id),))
+                has_sem = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+                ).fetchone()
+                if has_sem:
+                    self._conn.execute(
+                        "DELETE FROM semantic_chunks WHERE note_id = ? AND profile = ?",
+                        (int(note_id), self.profile))
             self._conn.commit()
         return bool(cur.rowcount)
 

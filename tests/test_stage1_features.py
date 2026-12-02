@@ -125,6 +125,16 @@ def test_semantic_cognify_and_multihop(tmp_path):
     edges = {(p["src"], p["dst"], p["hop"]) for p in tr["paths"]}
     assert ("Ной", "llama.cpp", 1) in edges
     assert ("llama.cpp", "CUDA", 2) in edges
+
+    # Правка и удаление заметки очищают устаревшие семантические чанки
+    rem = mind.mind_action("remember", content="временный пароль 7788", topic="тест")
+    rid = rem["id"]
+    assert mind.semantic.retrieve("7788")["notes"]
+    mind.mind_action("edit", id=rid, content="новый токен 9999")
+    assert not mind.semantic.retrieve("7788")["notes"]
+    assert mind.semantic.retrieve("9999")["notes"]
+    mind.mind_action("forget", id=rid)
+    assert not mind.semantic.retrieve("9999")["notes"]
     mind.close()
 
 

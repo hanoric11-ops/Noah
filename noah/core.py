@@ -265,6 +265,7 @@ class NoahCore:
                 router=self._router,
                 mind=self._mind,
                 mcp_bridge=self._mcp_bridge,
+                scoped_mem=self._scoped_mem,
             )
         except Exception:
             pass
