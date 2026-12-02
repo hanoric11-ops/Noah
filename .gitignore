@@ -11,6 +11,8 @@ __pycache__/
 data/
 noah_report.txt
 panel_patch_report.txt
+voice_report.txt
+voice_patch_report.txt
 journal.log
 noah.lock
 # runtime-интегритет: манифEST runtime/ генерируется при первом запуске
