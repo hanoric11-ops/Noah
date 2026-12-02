@@ -274,7 +274,10 @@ def test_user_isolation_scopes_and_core(tmp_path, monkeypatch):
         after_notes = core._memory.context(limit=50)
         assert len(after_notes) == len(before_notes)
 
-        # Команды Разума гостю запрещены
+        # Команды Разума гостю запрещены и не засоряют профиль владельца в memory.db
+        before_owner = core._memory._conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE profile = ?", ("default",)
+        ).fetchone()[0]
         denied = core.handle_message({
             "type": "mind",
             "content": {"action": "digest"},
@@ -282,5 +285,57 @@ def test_user_isolation_scopes_and_core(tmp_path, monkeypatch):
             "channel": "telegram",
         })
         assert denied["status"] == "denied"
+        # Прямой вызов tool гостю/verified ограничен
+        tool_denied = core.handle_message({
+            "type": "tool",
+            "content": {"name": "files", "arguments": {"action": "list", "path": "."}},
+            "sender_id": "tg:stranger",
+            "channel": "telegram",
+        })
+        assert tool_denied["status"] == "denied"
+        tool_denied_v = core.handle_message({
+            "type": "tool",
+            "content": {"name": "files", "arguments": {"action": "list", "path": "."}},
+            "sender_id": "tg:friend1",
+            "channel": "telegram",
+        })
+        assert tool_denied_v["status"] == "denied"
+        file_denied = core.handle_message({
+            "type": "file",
+            "content": {"action": "read", "path": "config.json"},
+            "sender_id": "tg:friend1",
+            "channel": "telegram",
+        })
+        assert file_denied["status"] == "denied"
+        after_owner = core._memory._conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE profile = ?", ("default",)
+        ).fetchone()[0]
+        guest_rows = core._memory._conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE profile LIKE 'guest_%'"
+        ).fetchone()[0]
+        assert after_owner == before_owner
+        assert guest_rows == 0
+
+        # Переключение профиля обновляет Mind.semantic.profile
+        core._mind.set_profile("work_alt")
+        assert core._mind.knowledge.profile == "work_alt"
+        assert core._mind.semantic.profile == "work_alt"
+        core._mind.set_profile("default")
     finally:
         core.stop()
+
+
+def test_job_search_handles_bad_numeric_args(tmp_path):
+    _set_tmp_data(tmp_path)
+    from noah.actions.job_search import job_search
+    out = job_search(
+        action="profile_set",
+        profile="safe_num",
+        role="QA",
+        skills="python, pytest",
+        experience_years="abc",
+        salary_min="",
+    )
+    assert "Профиль соискателя (safe_num) сохранён" in out
+    assert "Навыки" in job_search(action="profile_get", profile="safe_num")
+    assert "Сохранённых вакансий" in job_search(action="vacancy_list", profile="safe_num", limit="xyz")

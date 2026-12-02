@@ -224,6 +224,16 @@ class ScopedMemoryManager:
         if mem is not None:
             mem.add(role, str(content or ""), brain=brain)
 
+    def set_default_profile(self, profile: str, default_memory: Memory | None = None,
+                            default_mind=None) -> None:
+        prof = sanitize_profile_id(profile, default="default")
+        with self._lock:
+            self.default_profile = prof
+            if default_memory is not None:
+                self._memories[prof] = default_memory
+            if default_mind is not None:
+                self._minds[prof] = default_mind
+
     def close_all(self) -> None:
         with self._lock:
             for prof, mem in list(self._memories.items()):
@@ -237,7 +247,10 @@ class ScopedMemoryManager:
                 if prof == self.default_profile:
                     continue
                 try:
-                    m.knowledge.close()
+                    if hasattr(m, "close"):
+                        m.close()
+                    else:
+                        m.knowledge.close()
                 except Exception:
                     pass
             self._memories.clear()

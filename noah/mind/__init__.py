@@ -74,6 +74,13 @@ class Mind:
         self._router = None
         self._pending_confirm: str | None = None
 
+    def set_profile(self, profile: str) -> None:
+        """Переключить активный профиль Разума (KnowledgeStore + SemanticLayer)."""
+        prof = str(profile or "default")
+        self.profile = prof
+        self.knowledge.profile = prof
+        self.semantic.profile = prof
+
     # ------------------------------------------------------------ мозг (роль selfdev)
     def _ask_brain(self, system: str, user: str) -> str | None:
         """Вызов мозга Ной ролью selfdev; при недоступности — None, не падаем."""

@@ -597,12 +597,13 @@ class NoahCore:
 
         try:
             tools = self._tools_schema or None
-            if tools and scope_tier == "unverified":
-                _guest_tools = {"web_search", "get_weather", "list_skills"}
-                tools = [t for t in tools if (t.get("function") or {}).get("name") in _guest_tools] or None
-            elif tools and scope_tier == "verified":
-                _verified_tools = {"web_search", "get_weather", "list_skills", "job_search"}
-                tools = [t for t in tools if (t.get("function") or {}).get("name") in _verified_tools] or None
+            _allowed_names = None
+            if scope_tier == "unverified":
+                _allowed_names = {"web_search", "get_weather", "list_skills"}
+            elif scope_tier == "verified":
+                _allowed_names = {"web_search", "get_weather", "list_skills", "job_search"}
+            if tools and _allowed_names is not None:
+                tools = [t for t in tools if (t.get("function") or {}).get("name") in _allowed_names] or None
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
@@ -630,6 +631,15 @@ class NoahCore:
                     args = tc.get("args") or {}
                     if not name:
                         continue
+                    if _allowed_names is not None and name not in _allowed_names:
+                        out = f"Инструмент «{name}» недоступен для уровня «{scope_tier}»."
+                        journal_log("ядро", "tool_denied", detail=f"{name}:{scope_tier}")
+                        tool_results.append({
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or "call_0"),
+                            "content": out,
+                        })
+                        continue
                     try:
                         from noah.actions import REGISTRY
                         act = REGISTRY.get(name)
@@ -641,12 +651,12 @@ class NoahCore:
                                "Не выполняй его молча: спроси разрешение и "
                                "дождись согласия человека.")
                         journal_log("ядро", "tool_confirm_needed", detail=name)
-                    elif scope_tier in ("verified", "unverified") and name == "job_search":
+                    elif name == "job_search" and scope_profile:
                         _scoped_args = dict(args)
-                        if scope_profile:
+                        if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
                             _scoped_args["profile"] = scope_profile
                         out = str(self._action_execute(name, _scoped_args))
-                        journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier}")
+                        journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier or 'owner'}")
                     else:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
@@ -788,12 +798,13 @@ class NoahCore:
         # параллельно уследить за request-ом, а после — снова «прост»
         # (цель: нагрузка в простое 0–3%).
         self._set_bg_active(True)
+        scope = None
+        scoped_mgr = getattr(self, "_scoped_mem", None)
+        is_default_owner = True
 
         try:
             # Дефолтное значение для обработки ответа
             result = ""
-            scope = None
-            scoped_mgr = getattr(self, "_scoped_mem", None)
             try:
                 from noah.user_isolation import resolve_memory_scope
                 scope = resolve_memory_scope(
@@ -893,13 +904,21 @@ class NoahCore:
                             "полезно. Пользователь на телефоне — учти это."})
 
                     # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
+                    scope_prof = scope.profile if scope is not None else None
+                    scope_tier = scope.tier if scope is not None else None
                     compressor = getattr(self, "_context_compressor", None)
                     if compressor is not None:
                         try:
                             from noah.context_manager import ContextBudget
+                            if scope_tier == "unverified":
+                                _t_cnt = 3
+                            elif scope_tier == "verified":
+                                _t_cnt = 4
+                            else:
+                                _t_cnt = len(getattr(self, "_tools_schema", []) or [])
                             budget = ContextBudget.from_config(
                                 self._config,
-                                tools_count=len(getattr(self, "_tools_schema", []) or []),
+                                tools_count=_t_cnt,
                             )
                             chat_msgs, _cstats = compressor.prepare_with_budget(
                                 chat_msgs, budget=budget, query=str(content or ""),
@@ -907,8 +926,6 @@ class NoahCore:
                         except Exception:
                             pass
 
-                    scope_prof = scope.profile if scope is not None else None
-                    scope_tier = scope.tier if scope is not None else None
                     response = self._do_chat(
                         chat_msgs, scope_profile=scope_prof, scope_tier=scope_tier
                     )
@@ -965,35 +982,66 @@ class NoahCore:
                             except Exception as exc:
                                 result = {"status": "error", "message": str(exc)[:300]}
                 
-                self._memory.add("mind_call",
-                                 f"{content.get('action', 'status')}({content.get('id', '')})",
-                                 brain="mind")
+                if is_default_owner or scoped_mgr is None:
+                    self._memory.add("mind_call",
+                                     f"{content.get('action', 'status')}({content.get('id', '')})",
+                                     brain="mind")
+                elif scope is not None and scope.can_write_long_term:
+                    scoped_mgr.record_turn(
+                        scope, "mind_call",
+                        f"{content.get('action', 'status')}({content.get('id', '')})",
+                        brain="mind",
+                    )
             
             elif msg_type == "tool" and isinstance(content, dict):
-                tool_name = content.get("name", "")
-                tool_args = content.get("arguments", {})
-                
-                if tool_name in self._handlers:
-                    result = self._handlers[tool_name](**tool_args)
-                elif self._action_execute is not None:
-                    # v0.29.8: прямые tool-запросы шины (панель) идут в
-                    # реестр действий — раньше всё падало в «Неизвестный
-                    # инструмент», и панель не могла выполнить НИЧЕГО.
-                    out = str(self._action_execute(tool_name, tool_args))
-                    if out.startswith("Неизвестное действие"):
-                        result = {"status": "error", "message": out}
+                tool_name = str(content.get("name", "") or "")
+                tool_args = dict(content.get("arguments", {}) or {})
+                _denied_tool = False
+                if scope is not None and scope.tier == "unverified":
+                    if tool_name not in {"web_search", "get_weather", "list_skills"}:
+                        _denied_tool = True
+                        result = {"status": "denied",
+                                  "message": "Инструмент недоступен в гостевом режиме."}
+                elif scope is not None and scope.tier == "verified":
+                    if tool_name not in {"web_search", "get_weather", "list_skills", "job_search"}:
+                        _denied_tool = True
+                        result = {"status": "denied",
+                                  "message": "Инструмент доступен только владельцу."}
+                    elif tool_name == "job_search":
+                        tool_args["profile"] = scope.profile
+
+                if not _denied_tool:
+                    if tool_name == "job_search" and scope is not None and not tool_args.get("profile"):
+                        tool_args["profile"] = scope.profile
+                    if tool_name in self._handlers:
+                        result = self._handlers[tool_name](**tool_args)
+                    elif self._action_execute is not None:
+                        # v0.29.8: прямые tool-запросы шины (панель) идут в
+                        # реестр действий — раньше всё падало в «Неизвестный
+                        # инструмент», и панель не могла выполнить НИЧЕГО.
+                        out = str(self._action_execute(tool_name, tool_args))
+                        if out.startswith("Неизвестное действие"):
+                            result = {"status": "error", "message": out}
+                        else:
+                            result = {"status": "ok", "result": out}
                     else:
-                        result = {"status": "ok", "result": out}
-                else:
-                    result = {"status": "error", "message": f"Неизвестный инструмент: {tool_name}"}
-                
-                self._memory.add(
-                    "tool_call",
-                    f"{tool_name}(arguments={tool_args})",
-                    brain="main"
-                )
-                self._memory.add("tool_response", str(result), brain="main")
+                        result = {"status": "error", "message": f"Неизвестный инструмент: {tool_name}"}
+
+                if is_default_owner or scoped_mgr is None:
+                    self._memory.add(
+                        "tool_call",
+                        f"{tool_name}(arguments={tool_args})",
+                        brain="main"
+                    )
+                    self._memory.add("tool_response", str(result), brain="main")
+                elif scope is not None and scope.can_write_long_term:
+                    scoped_mgr.record_turn(scope, "tool_call", f"{tool_name}(arguments={tool_args})", brain="main")
+                    scoped_mgr.record_turn(scope, "tool_response", str(result), brain="main")
             
+            elif msg_type in ("vision", "file", "clipboard", "supervisor.host_add", "supervisor.host_remove") and scope is not None and scope.tier != "owner":
+                result = {"status": "denied",
+                          "message": f"Операция «{msg_type}» доступна только владельцу."}
+
             elif msg_type == "vision":
                 image_path = content.get("image_path", "")
                 prompt_vision = content.get("prompt", "")
@@ -1163,11 +1211,14 @@ class NoahCore:
             
             response = result if isinstance(result, dict) else {"status": "unknown"}
             response_text = response.get("content", str(result)) if isinstance(response, dict) else str(result)
-            self._memory.add(
-                "response",
-                response_text,
-                brain="main"
-            )
+            if is_default_owner or scoped_mgr is None:
+                self._memory.add(
+                    "response",
+                    response_text,
+                    brain="main"
+                )
+            elif scope is not None and scope.can_write_long_term:
+                scoped_mgr.record_turn(scope, "response", response_text, brain="main")
             self._set_bg_active(False)
             return result
 
@@ -1178,9 +1229,9 @@ class NoahCore:
                 journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
             result = {"role": "assistant", 
                       "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
-            
-            self._memory.add("user", message.get("content", ""))
-            self._memory.add("assistant", result["content"], brain="main")
+            if is_default_owner or scoped_mgr is None:
+                self._memory.add("user", message.get("content", ""))
+                self._memory.add("assistant", result["content"], brain="main")
             return result
     
     # ========================================== v0.30.1 «Интерфейс работает»
@@ -1480,7 +1531,19 @@ class NoahCore:
             pass
         if self._mind is not None:
             try:
-                self._mind.profile = self._profile
+                if hasattr(self._mind, "set_profile"):
+                    self._mind.set_profile(self._profile)
+                else:
+                    self._mind.profile = self._profile
+            except Exception:
+                pass
+        if getattr(self, "_scoped_mem", None) is not None:
+            try:
+                self._scoped_mem.set_default_profile(
+                    self._profile,
+                    default_memory=self._memory,
+                    default_mind=self._mind,
+                )
             except Exception:
                 pass
 

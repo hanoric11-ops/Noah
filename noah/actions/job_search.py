@@ -294,8 +294,18 @@ def _profile_set(prof: str, role: str = "", skills: str | list[str] | None = Non
             new_skills = merged
         else:
             new_skills = cur["skills"]
-        new_exp = float(experience_years) if experience_years is not None else cur["experience_years"]
-        new_sal = int(salary_min) if salary_min is not None else cur["salary_min"]
+        new_exp = cur["experience_years"]
+        if experience_years is not None and str(experience_years).strip() != "":
+            try:
+                new_exp = float(experience_years)
+            except (TypeError, ValueError):
+                pass
+        new_sal = cur["salary_min"]
+        if salary_min is not None and str(salary_min).strip() != "":
+            try:
+                new_sal = int(float(salary_min))
+            except (TypeError, ValueError):
+                pass
         wf = str(work_format or cur["work_format"] or "any").strip().lower()
         if wf not in VALID_FORMATS:
             wf = "any"
@@ -399,7 +409,11 @@ def _vacancy_list(prof: str, status: str = "", limit: int = 30) -> str:
             q += " AND status = ?"
             args.append(status)
         q += " ORDER BY updated DESC LIMIT ?"
-        args.append(max(1, min(100, int(limit or 30))))
+        try:
+            lim = max(1, min(100, int(limit or 30)))
+        except (TypeError, ValueError):
+            lim = 30
+        args.append(lim)
         rows = conn.execute(q, args).fetchall()
     finally:
         conn.close()
@@ -451,14 +465,18 @@ def _vacancy_update(prof: str, vacancy_id: int, status: str = "",
 
 
 def _get_vacancy_row(prof: str, vacancy_id: int | None) -> dict | None:
-    if not vacancy_id:
+    if vacancy_id is None or str(vacancy_id).strip() == "":
+        return None
+    try:
+        vid = int(vacancy_id)
+    except (TypeError, ValueError):
         return None
     conn = _connect()
     try:
         r = conn.execute(
             "SELECT id, title, company, url, salary, work_format, requirements, status, notes "
             "FROM vacancies WHERE id = ? AND profile = ?",
-            (int(vacancy_id), prof),
+            (vid, prof),
         ).fetchone()
     finally:
         conn.close()
@@ -725,10 +743,14 @@ def job_search(action: str = "status", **kwargs) -> str:
             notes=str(kwargs.get("notes", "")),
         )
     if act == "vacancy_list":
+        try:
+            _lim = int(kwargs.get("limit", 30) or 30)
+        except (TypeError, ValueError):
+            _lim = 30
         return _vacancy_list(
             prof,
             status=str(kwargs.get("status", "")),
-            limit=int(kwargs.get("limit", 30) or 30),
+            limit=_lim,
         )
     if act == "vacancy_update":
         return _vacancy_update(
