@@ -128,42 +128,64 @@
 - [x] Убраны смешанные латинско-кириллические строки «манифEST» в
       журнале запуска (источник путаницы в логах).
 - [x] **Чек-ап «факт vs планы» (02.12) — подтверждено кодом main:**
-      шина 8765 (`hub.py`, config hub_port), гибридный мозг (`brains/`:
-      ollama_local 40 КБ, openai_cloud, llamacpp; роли), надзиратель
-      (`supervisor.py`: whitelist в коде, DLP карт/паспорта/секретов/
-      кода, запрещённые цели, socket-guard, скан самокопий, SQLite
-      событий), access_tiers (owner/verified/unverified + tier-DLP),
-      память профилей (`memory.py`, SQLite, пин сессии), Разум Ouroboros
-      (`mind/` память/эволюция/модули/selftest; `noah_report.txt` —
-      34/34 при v0.29.2), навыки SKILL.md (`skills.py`: реестр,
-      top-K + русская карта ключей + эмбеддинги Ollama), remote 8800
-      (`X-Noah-Token`, hmac.compare_digest, мобильная страница),
-      studio/appgen/archmap/sandbox/cleanup/office/code_review/n8n/
-      browser_use/telegram/discord/gmail/avatar в реестре действий,
-      android/ (gradle + app), runtime_check (SHA-256 манифест),
-      journal («чёрный ящик»), CI-скрипты (`build_exe.py`,
-      `prepare_release.py`), tests/ (36 файлов).
+      шина 8765 (`hub.py`, config hub_port, токен `data/noah.token`,
+      hmac по байтам v0.36.1), гибридный мозг (`brains/`:
+      ollama_local 40 КБ, openai_cloud, llamacpp; роли),
+      надзиратель (`supervisor.py`: whitelist в коде, DLP карт/
+      паспорта/секретов/кода, запрещённые цели, socket-guard, скан
+      самокопий, SQLite событий), access_tiers (owner/verified/
+      unverified + tier-DLP), память профилей (`memory.py`, SQLite,
+      пин сессии), Разум Ouroboros (`mind/` память/эволюция/модули/
+      selftest; `noah_report.txt` — 34/34 при v0.29.2), навыки SKILL.md
+      (`skills.py`: реестр, top-K + русская карта ключей + эмбеддинги
+      Ollama), studio (`studio.py` — все 9 заявленных действий
+      studio_status/history/style_*/movie/generate_image/text/video
+      найдены и зарегистрированы), appgen (`appgen.py`: web/fullstack/
+      python, 4 действия), remote 8800 (`X-Noah-Token`,
+      hmac.compare_digest, мобильная страница), бэкапы (`backup.py`:
+      MAX_AUTO_KEEP=5, sanitized-конфиг без секретов, restore с защитой
+      от zip-slip), действия в реестре (21 модуль: files/system/
+      reminders/vision/clip/web/code_review/n8n/browser_use/skills/
+      telegram/discord/gmail/studio/appgen/archmap/sandbox/cleanup/
+      office/brain/models/avatar), android/, runtime_check (SHA-256
+      манифест), journal («чёрный ящик»), CI-скрипты (`build_exe.py`,
+      `prepare_release.py`), tests/ (36 файлов), GigaAM-v3 (`stt_gigaam.py`:
+      ONNX int8, 225 МБ, CTC-декодер без torch), речь (`speech_synthesis.py`
+      v0.36.4 «рот один — Blue TTS v3»; config.py: реестр BLUE_VOICES,
+      15 голосов).
 - [x] **Расхождения, найденные чек-апом 02.12** (внесены в план):
-      - в `docs/skills/` фактически 209 папок навыков + MANIFEST
-        (заявлено «210») — сверить при проверке на ПК, не критично;
-      - `config.json`: `backup.keep = 10` при заявленном «лимит 5» —
-        лимит в коде 5 (требование №9), конфиг переопределяет; в
-        документах уточнено «лимит 5 по умолчанию, настраивается»;
-      - в `config.json` нет ключа `studio.moneyprinter_url` (заявлен
-        в v0.33.21) — по-видимому, дефолт берётся из `config.py`;
-        проверить на ПК;
+      - навыки: `docs/skills/` пересчитан 02.12 — ровно 210 папок
+        (+ MANIFEST.md); заявление «210 навыков» ПОДТВЕРЖДЕНО
+        (первая оценка «209» была ошибкой счёта — исправлено);
+      - `config.json`: `backup.keep = 10` при кодовом дефолте
+        `MAX_AUTO_KEEP = 5` — конфиг переопределяет код (это штатно,
+        но доку уточнили: «лимит 5 по умолчанию, настраивается»);
+      - ключ `studio.moneyprinter_url` в repo config.json не задан —
+        НЕ регрессия: `studio.py::_cfg()` читает его с дефолтом
+        `http://127.0.0.1:8080` (проверено кодом); в config.json просто
+        опущен;
+      - `config.py` DEFAULTS: `num_predict = 3072` при `num_ctx 4096`
+        (фикс обрывов v0.36.3), а `config.json` хозяина всё ещё держит
+        устаревшее `num_predict = 16384` — из-за него длинные ответы
+        могут обрываться; обновить config.json на ПК при git pull;
       - «Персонализация ОС»: README — ✅, план — ⏳ «планируется» —
         расхождение документов друг с другом; действия `system.py`
-        есть, финальный вердикт — после проверки на ПК;
+        (43 КБ) есть, построчная сверка в этом прогоне не выполнялась —
+        финальный вердикт после проверки на ПК;
       - «67 действий» и «212+ тестов» статически не пересчитаны
         (механизм подтверждён; фактическое число — `len(REGISTRY)`
-        и pytest в рантайме).
+        и pytest в рантайме);
+      - стек GUI в плане был «PySide6 + Qt3D» — фактически панель на
+        tkinter (`Noah_GUI.bat` пробует `import tkinter`, лаунчер
+        ловит ImportError) — строка стека в плане исправлена.
 - [ ] **На ПК хозяина:** 1) `git pull` на main → `Noah_GUI.bat`
       (устаревший lock теперь снимется сам; если окно «уже запущен»
       появится снова — в нём PID и инструкция, владелец жив);
       2) запустить `Noah_FixPython.bat` — восстановит встроенный
-      Питон в runtime/; 3) после правки `noah/ui/panel.py`/
-      `avatar_lib.py` на ПК — закоммитить (см. раздел v0.36.5 выше).
+      Питон в runtime/; 3) обновить `config.json`:
+      `num_predict` 16384 → 3072 (фикс обрывов ответов);
+      4) после правки `noah/ui/panel.py`/`avatar_lib.py` на ПК —
+      закоммитить (см. раздел v0.36.5 выше).
 
 ### 🗺️ Дорожная карта v0.37 (решения хозяина 01.12.2026)
 
@@ -357,7 +379,7 @@ unverified). Бракуем ТОЛЬКО дубли-хуже и то, что у�
 - [x] Требование №9 — бэкапы: лимит 5 шт., удаление старейшего, ручная загрузка
       ✅ СДЕЛАНО (v0.32.0, `ed7d363`). Осталось: проверить на ПК.
       (Чек-ап 02.12: в `config.json` `backup.keep = 10` — конфиг
-      переопределяет кодовый лимит 5; так задумано, но в доке уточнено.)
+      переопределяет кодовый лимит 5; так задумано, в доке уточнено.)
 - [x] Команды для ПК из аудита (п.5 отчёта): `git rm --cached` живых файлов
       времени выполнения (journal.log, базы, crash, __pycache__) — ✅ СДЕЛАНО
       (`ed7d363`)
@@ -378,11 +400,12 @@ unverified). Бракуем ТОЛЬКО дубли-хуже и то, что у�
 - [x] **Фильмы через MoneyPrinterTurbo** (v0.33.21, требование №1,
       закрытие блока студии): `studio_movie` (confirm) — POST
       /api/v1/video/generate → polling задачи → готовый ролик; запись
-      в историю студии (`kind=фильм`); `studio.moneyprinter_url`
-      в config.json; `studio_status` показывает ComfyUI + MoneyPrinterTurbo.
-      Тесты 117/117. **Требование №1 — закрыто полностью.**
-      (Чек-ап 02.12: ключа `studio.moneyprinter_url` в репо-config.json
-      НЕТ — по-видимому, дефолт в `config.py`; проверить на ПК.)
+      в историю студии (`kind=фильм`); ключ `studio.moneyprinter_url`
+      поддерживается конфигом (дефолт `http://127.0.0.1:8080` в
+      `studio.py::_cfg()` — сверено кодом 02.12; в repo config.json
+      ключ опущен — не регрессия); `studio_status` показывает
+      ComfyUI + MoneyPrinterTurbo. Тесты 117/117.
+      **Требование №1 — закрыто полностью.**
 - [x] **Граф знаний в Разум** (v0.33.22): таблицы `graph_nodes`/
       `graph_edges` в `KnowledgeStore`; `graph_add_node`, `graph_link`,
       `graph_node`, `graph_stats`; действия `graph_link`/`graph_query`/
