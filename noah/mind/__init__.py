@@ -215,7 +215,8 @@ class Mind:
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
         """Блок «Память Ной» для контекста диалога (короткий, релевантный).
 
-        Объединяет долговременную память и релевантный граф знаний.
+        Объединяет долговременную память, релевантный граф знаний и
+        активную карточку-личность (v0.37.0, №30 SillyTavern).
         """
         try:
             k = int(top_k or 6)
@@ -223,6 +224,15 @@ class Mind:
             graph = self.knowledge.graph_context(user_text)
             if graph:
                 parts.append(graph)
+            # v0.37.0: активная карточка-личность — в тот же блок контекста;
+            # карточки нет — блок не меняется ни на символ.
+            try:
+                from noah import personas as _personas
+                persona = _personas.persona_block()
+                if persona:
+                    parts.append(persona)
+            except Exception:
+                pass
             return "\n\n".join(p for p in parts if p)
         except Exception:
             return None
