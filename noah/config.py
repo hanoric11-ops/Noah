@@ -39,7 +39,9 @@ DEFAULTS: dict = {
         "roles": {
             "main": "",                  # разговор, действия, навыки — «главный мозг»
             "selfdev": "",               # отчёты о развитии, самоанализ
+            "planner": "",               # декомпозиция сложных задач и пул под-агентов (Этап 2)
         },
+        "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "cloud": {
             "enabled": True,
             "provider": "groq",          # groq | openrouter | glm | glm_bigmodel
@@ -322,8 +324,9 @@ def load() -> dict:
     # значения (роль = основная модель), файл не перезаписывается молча.
     try:
         roles = cfg.setdefault("brains", {}).setdefault("roles", {})
-        for _role in ("main", "selfdev"):
+        for _role in ("main", "selfdev", "planner"):
             roles.setdefault(_role, "")
+        cfg["brains"].setdefault("vram_budget_gb", 5.5)
     except Exception:
         pass
     # v0.29.0: секция Разума — старый конфиг без неё получает значения

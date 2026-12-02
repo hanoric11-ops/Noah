@@ -14,6 +14,7 @@ OpenAI-совместимые мозги по ролям:
 """
 import logging
 import re
+import time
 
 from noah.brains.ollama_local import OllamaProvider, FallbackNeeded
 from noah.brains.llamacpp import LlamaCppProvider
@@ -24,7 +25,7 @@ log = logging.getLogger("noah.router")
 # 13–19 цифр, допускаются пробелы и дефисы между группами
 _CARD_RE = re.compile(r"(?:\d[ -]?){13,19}\d")
 
-ROLES = ("search", "selfdev")
+ROLES = ("search", "selfdev", "planner")
 
 
 class BrainError(Exception):
@@ -104,6 +105,10 @@ class Router:
             for k, v in ((brains_cfg or {}).get("routes") or {}).items()
             if str(v or "").strip()
         }
+        try:
+            self.vram_budget_gb = float((brains_cfg or {}).get("vram_budget_gb", 5.5) or 5.5)
+        except Exception:
+            self.vram_budget_gb = 5.5
 
     # ---------- оптимизация: выбор модели по задаче ----------
     @staticmethod
@@ -123,28 +128,37 @@ class Router:
         return "simple"
 
     def model_for_task(self, text: str) -> dict:
-        """Адаптивный выбор модели для задачи (план §6).
-
-        Возвращает {task, model, source}: model — имя модели из
-        routes (или текущей локальной, если routes не задан),
-        source — 'routes' | 'local'.
-        """
+        """Адаптивный выбор модели для задачи с контролем бюджета VRAM 5–6 ГБ (IPW)."""
         task = self.classify_task(text)
+        base_model = self._model_of(self.local) or ""
+        try:
+            from noah.ipw import get_tracker
+            rec = get_tracker().recommend_model(
+                task_type=task,
+                routes=self.routes,
+                local_model=base_model,
+                budget_gb=getattr(self, "vram_budget_gb", 5.5),
+            )
+            if rec.get("source") == "ipw_vram_guard":
+                return rec
+        except Exception:
+            pass
         model = self.routes.get(task, "")
         if model:
             return {"task": task, "model": model, "source": "routes"}
-        base_model = self._model_of(self.local) or ""
         return {"task": task, "model": base_model, "source": "local"}
 
     def route_task(self, text: str) -> str:
-        """Преобразовать задачу: переключить локальную модель, если
-        routes заданы и отличаются от текущей. Возвращает описание."""
+        """Преобразовать задачу: переключить локальную модель с учётом routes и VRAM."""
         sel = self.model_for_task(text)
-        if sel["source"] != "routes":
+        if sel["source"] not in ("routes", "ipw_vram_guard"):
             return f"Ротация: задача {sel['task']}, модель {sel['model']} (локальная)."
         cur = self._model_of(self.local) or ""
         if sel["model"] and sel["model"] != cur:
             self.reapply_model(sel["model"])
+        if sel["source"] == "ipw_vram_guard":
+            return (f"Ротация (VRAM-защита): задача {sel['task']} → лёгкая модель "
+                    f"{sel['model']} (вместо {sel.get('downgraded_from', '?')}).")
         return (f"Ротация: задача {sel['task']} → модель "
                 f"{sel['model']} (адаптивная оптимизация §6).")
 
@@ -164,6 +178,12 @@ class Router:
         return m() if callable(m) else str(m)
 
     def info(self) -> dict:
+        ipw_summary = {}
+        try:
+            from noah.ipw import get_tracker
+            ipw_summary = get_tracker().summary(budget_gb=getattr(self, "vram_budget_gb", 5.5))
+        except Exception:
+            ipw_summary = {}
         return {
             "route_mode": self.route_mode,
             "local_model": self._model_of(self.local),
@@ -171,6 +191,8 @@ class Router:
             "chat_model": self._model_of(self._local_for_role("main")),
             "roles": {role: model for role, model in self.role_models.items()},
             "routes": dict(self.routes),
+            "vram_budget_gb": getattr(self, "vram_budget_gb", 5.5),
+            "ipw": ipw_summary,
             "cloud_enabled": self.cloud is not None,
             "cloud_model": self.cloud.model if self.cloud else None,
             "specialists": {role: (p.model if p else None)
@@ -258,6 +280,7 @@ class Router:
             )
         errors = []
         for provider in order:
+            t0 = time.monotonic()
             try:
                 # стримим токены только с локальным мозгом (облако — цельным ответом)
                 # и только если провайдер поддерживает on_delta
@@ -271,6 +294,22 @@ class Router:
                         content, tcs = provider.chat(messages, tools)
                 else:
                     content, tcs = provider.chat(messages, tools)
+                lat_s = time.monotonic() - t0
+                try:
+                    from noah.ipw import estimate_messages_tokens, _estimate_tokens, get_tracker
+                    ptok = estimate_messages_tokens(messages)
+                    ctok = _estimate_tokens(content) + (len(tcs or []) * 18)
+                    get_tracker().record_inference(
+                        provider=provider.label(),
+                        model=str(self._model_of(provider) or "?"),
+                        role=role,
+                        task_type=self.classify_task(user_text),
+                        prompt_tokens=ptok,
+                        completion_tokens=ctok,
+                        latency_s=lat_s,
+                    )
+                except Exception:
+                    pass
                 log.info("Ответ от %s", provider.label())
                 return content, tcs, provider.label()
             except FallbackNeeded as e:

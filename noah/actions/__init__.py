@@ -99,4 +99,7 @@ from noah.actions import brain as _brain  # noqa: E402,F401  (v0.33.25: адап
 from noah.actions import models as _models  # noqa: E402,F401  (v0.34.9: пункт 1 — standalone exe + локальные модели)
 from noah.actions import avatar as _avatar  # noqa: E402,F401  (v0.36.3: свои модели аватаров)
 from noah.actions import job_search as _job_search  # noqa: E402,F401  (Этап 1: ai-job-search)
+from noah.actions import code_action as _code_action  # noqa: E402,F401  (Этап 2: Code-as-action)
+from noah.actions import mcp as _mcp  # noqa: E402,F401  (Этап 2: MCP-слой)
+from noah.actions import agents as _agents  # noqa: E402,F401  (Этап 2: планировщик и пул под-агентов)
 from noah import personas as _personas  # noqa: E402,F401  (v0.37.0: карточки персонажей №30 SillyTavern)

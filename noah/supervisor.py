@@ -158,6 +158,20 @@ def get_allowed_hosts() -> "list[tuple[str, str]]":
     return hosts
 
 
+def is_host_allowed(host: str) -> bool:
+    """Проверить, входит ли host (или его родительский домен) в ALLOWED_HOSTS."""
+    h = str(host or "").strip().lower().lstrip(".")
+    if not h:
+        return False
+    for allowed, _desc in get_allowed_hosts():
+        a = str(allowed or "").strip().lower()
+        if not a:
+            continue
+        if h == a or h.endswith("." + a):
+            return True
+    return False
+
+
 def _log_host_change(who: str, host: str, action: str) -> None:
     """Логирование изменения whitelist (кто/когда/host/действие)."""
     try:

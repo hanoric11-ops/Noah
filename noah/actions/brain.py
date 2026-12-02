@@ -44,7 +44,24 @@ def brain_info() -> str:
     if info["roles"]:
         lines.append("роли: " + ", ".join(
             f"{k}→{v}" for k, v in sorted(info["roles"].items())))
+    try:
+        from noah.ipw import get_tracker
+        lines.append(get_tracker().format_report(budget_gb=info.get("vram_budget_gb", 5.5)))
+    except Exception:
+        pass
     return "\n".join(lines)
+
+
+def brain_ipw() -> str:
+    """Сводка IPW (скорость, энергия и запас VRAM 5–6 ГБ)."""
+    try:
+        from noah.config import load as load_cfg
+        from noah.ipw import get_tracker
+        cfg = load_cfg()
+        budget = float(((cfg.get("brains") or {}).get("vram_budget_gb")) or 5.5)
+        return get_tracker().format_report(budget_gb=budget)
+    except Exception as exc:
+        return f"IPW недоступен: {exc}"
 
 
 register(Action(
@@ -64,8 +81,16 @@ register(Action(
 
 register(Action(
     name="brain_info",
-    description="Информация о мозге: модель, роли, адаптивные routes.",
+    description="Информация о мозге: модель, роли, адаптивные routes, IPW и VRAM.",
     parameters={"type": "object", "properties": {}, "required": []},
     risk="safe",
     func=brain_info,
+))
+
+register(Action(
+    name="brain_ipw",
+    description="Метрики IPW (tok/s, энергия, задержка) и проверка бюджета VRAM 5–6 ГБ.",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="safe",
+    func=brain_ipw,
 ))

@@ -3614,6 +3614,51 @@ class Panel(QMainWindow):
         gv.addWidget(self.mind_graph_v)
         v.addWidget(gr_card)
 
+        # ---------------- пул агентов, IPW и MCP (Мозг v2, Этап 2)
+        ag_card = self._card()
+        agv = QVBoxLayout(ag_card)
+        agv.setContentsMargins(16, 14, 16, 14)
+        agv.setSpacing(8)
+        ahead = QHBoxLayout()
+        ahead.addWidget(self._card_title("Пул агентов, IPW и MCP (Мозг v2)"))
+        ahead.addStretch(1)
+        b_ag_ref = QPushButton("↻ Обновить пул")
+        b_ag_ref.setObjectName("ghost")
+        b_ag_ref.setCursor(Qt.PointingHandCursor)
+        b_ag_ref.clicked.connect(self._refresh_agents_pool)
+        ahead.addWidget(b_ag_ref)
+        agv.addLayout(ahead)
+        self.mind_agents_v = QLabel("Пул агентов: загрузка статуса, IPW и MCP…")
+        self.mind_agents_v.setObjectName("pageSub")
+        self.mind_agents_v.setWordWrap(True)
+        agv.addWidget(self.mind_agents_v)
+        self.mind_agents_list = QListWidget()
+        self.mind_agents_list.setObjectName("mindList")
+        agv.addWidget(self.mind_agents_list, 1)
+        self.mind_agent_goal = QLineEdit()
+        self.mind_agent_goal.setPlaceholderText("Сложная задача для планировщика и под-агентов…")
+        self.mind_agent_goal.setFixedHeight(38)
+        agv.addWidget(self.mind_agent_goal)
+        agrow = QHBoxLayout()
+        b_ag_plan = QPushButton("Составить план")
+        b_ag_plan.setObjectName("ghost")
+        b_ag_plan.setCursor(Qt.PointingHandCursor)
+        b_ag_plan.clicked.connect(self._agents_plan_clicked)
+        b_ag_run = QPushButton("▶ Запустить пул")
+        b_ag_run.setObjectName("ghost")
+        b_ag_run.setCursor(Qt.PointingHandCursor)
+        b_ag_run.clicked.connect(self._agents_run_clicked)
+        b_ag_cancel = QPushButton("Отменить задачу")
+        b_ag_cancel.setObjectName("danger")
+        b_ag_cancel.setCursor(Qt.PointingHandCursor)
+        b_ag_cancel.clicked.connect(self._agents_cancel_clicked)
+        agrow.addWidget(b_ag_plan)
+        agrow.addWidget(b_ag_run)
+        agrow.addWidget(b_ag_cancel)
+        agrow.addStretch(1)
+        agv.addLayout(agrow)
+        v.addWidget(ag_card)
+
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
         # запоминаем элементы для обновления
@@ -3628,6 +3673,58 @@ class Panel(QMainWindow):
         self.bus.send({"type": "mind.list", "kind": "modules"})
         self.bus.send({"type": "mind.list", "kind": "modules"})
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
+        self.bus.send({"type": "agents.status"})
+
+    def _refresh_agents_pool(self) -> None:
+        self.bus.send({"type": "agents.status"})
+
+    def _agents_plan_clicked(self) -> None:
+        goal = self.mind_agent_goal.text().strip()
+        if not goal:
+            self._toast(APP_NAME, "Сначала введите цель задачи для планировщика.", 4000)
+            return
+        self.bus.send({"type": "agents.plan", "goal": goal})
+
+    def _agents_run_clicked(self) -> None:
+        goal = self.mind_agent_goal.text().strip()
+        if not goal:
+            self._toast(APP_NAME, "Сначала введите цель задачи для пула агентов.", 4000)
+            return
+        self.bus.send({"type": "agents.run", "goal": goal})
+
+    def _agents_cancel_clicked(self) -> None:
+        it = self.mind_agents_list.currentItem()
+        tid = str(it.data(Qt.UserRole) or "") if it else ""
+        if not tid:
+            self._toast(APP_NAME, "Выберите задачу в списке пула агентов.", 4000)
+            return
+        self.bus.send({"type": "agents.cancel", "task_id": tid})
+
+    def _fill_agents_pool(self, pool: dict, ipw: dict | None = None, mcp: dict | None = None) -> None:
+        counts = (pool or {}).get("counts") or {}
+        ipw_d = ipw or {}
+        vram = ipw_d.get("vram") or {}
+        mcp_d = mcp or {}
+        vram_txt = (
+            f"{vram.get('used_gb', 0)}/{vram.get('budget_gb', 5.5)} ГБ ({vram.get('status', '?')})"
+            if vram.get("gpu_present") else f"лимит {vram.get('budget_gb', 5.5)} ГБ (CPU/облако)"
+        )
+        self.mind_agents_v.setText(
+            f"Задач: {counts.get('total', 0)} (в работе: {counts.get('running', 0)}, "
+            f"подтв.: {counts.get('waiting_confirm', 0)}, готово: {counts.get('done', 0)}) · "
+            f"IPW: {ipw_d.get('avg_tps', 0)} tok/с (индекс {ipw_d.get('avg_ipw', 0)}) · "
+            f"VRAM: {vram_txt} · MCP: {mcp_d.get('tools_count', 0)} инстр."
+        )
+        self.mind_agents_list.clear()
+        for t in (pool or {}).get("tasks") or []:
+            tid = str(t.get("task_id") or "?")
+            st = str(t.get("status") or "?")
+            goal = str(t.get("goal") or "")[:75]
+            steps = t.get("steps") or []
+            roles = " → ".join(str(s.get("role") or "?") for s in steps)
+            item = QListWidgetItem(f"{tid} [{st}] {goal}  ({roles})")
+            item.setData(Qt.UserRole, tid)
+            self.mind_agents_list.addItem(item)
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
@@ -6058,6 +6155,28 @@ class Panel(QMainWindow):
                 self.mind_graph_v.setText("\n".join(lines))
             if note:
                 self._toast(APP_NAME, f"Разум ({action}): {note}", 5000)
+        elif mtype == "agents.status":
+            if msg.get("ok"):
+                self._fill_agents_pool(
+                    msg.get("pool") or {},
+                    msg.get("ipw") or {},
+                    msg.get("mcp") or {},
+                )
+        elif mtype == "agents.result":
+            action = str(msg.get("action", ""))
+            if not msg.get("ok"):
+                self._toast(APP_NAME, f"Пул агентов ({action}): {msg.get('message') or 'ошибка'}", 6000)
+            else:
+                task = msg.get("task") or {}
+                tid = task.get("task_id", "?")
+                self._toast(APP_NAME, f"Пул агентов ({action}): {tid} [{task.get('status', '?')}]", 5000)
+                self.bus.send({"type": "agents.status"})
+        elif mtype == "ipw.status":
+            if msg.get("ok"):
+                self.mind_agents_v.setText(str(msg.get("report") or ""))
+        elif mtype == "mcp.list":
+            if msg.get("ok"):
+                self._toast(APP_NAME, str(msg.get("summary") or "MCP готов"), 4000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
