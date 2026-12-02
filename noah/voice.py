@@ -97,8 +97,13 @@ _WS_RE = re.compile(r"\s{2,}")
 
 
 def clean_for_speech(text: str) -> str:
-    """Текст для рта: без эмодзи/разметки/служебных скобок, с паузами."""
+    """Текст для рта: без эмодзи/разметки/служебных скобок и тегов эмоций."""
     t = str(text or "")
+    try:
+        from noah.voice_director import strip_voice_markers
+        t = strip_voice_markers(t)
+    except Exception:
+        pass
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
     t = _MD_RE.sub(" ", t)
@@ -669,14 +674,52 @@ class Speaker:
         """Поставить фразу в очередь (force — даже если та же, что прошлой)."""
         if not self.enabled:
             return
-        t = clean_for_speech(text)
+        raw = str(text or "")
+        t = clean_for_speech(raw)
         if not t:
             return
         if not force and t == self._last_text:
             return
         self._last_text = t
-        self._q.put((t, bool(force)))
+        # Если есть эмоциональные или спикерные маркеры — передаём исходник в _speak_text
+        try:
+            from noah.voice_director import strip_voice_markers
+            has_markers = (strip_voice_markers(raw).strip() != raw.strip())
+        except Exception:
+            has_markers = False
+        payload = raw if has_markers else t
+        self._q.put((payload, bool(force)))
         self._wakeup.set()
+
+    def say_dialogue(self, script: str, speaker_map: dict[str, str] | None = None,
+                     force: bool = True) -> None:
+        """Озвучить двухголосовую/многоголосую сцену на базе Blue TTS v3."""
+        if not self.enabled:
+            return
+        raw = str(script or "").strip()
+        if not raw or not clean_for_speech(raw):
+            return
+        try:
+            from noah.voice_director import parse_speech_script
+            segs = parse_speech_script(
+                raw,
+                default_voice=self.voice_name or "maya",
+                dialogue_mode=True,
+                speaker_map=speaker_map,
+            )
+            if segs:
+                tagged = "\n".join(
+                    f"[speaker: {s.voice}] [{s.emotion}] "
+                    + (f"[pause={s.pause_before_s}] " if s.pause_before_s > 0 else "")
+                    + s.text
+                    for s in segs
+                )
+                self._q.put((tagged, bool(force)))
+                self._wakeup.set()
+                return
+        except Exception:
+            pass
+        self.say(raw, force=force)
 
     def stop(self, wait_ms: int = 0) -> None:
         """Перебить текущую фразу и вычистить очередь."""
@@ -747,16 +790,42 @@ class Speaker:
         if mouth is None:
             self._fail("движок речи не собран — перезапустите Ной")
             return
-        # v0.28.0: у живого голоса куски длиннее (400 символов) — интонация
-        # связная внутри абзаца, а не рваная по коротким фразам
-        chunks = split_sentences(clean_for_speech(text),
-                                 limit=int(getattr(mouth, "chunk_limit", 240)))
-        if not chunks:
+        limit = int(getattr(mouth, "chunk_limit", 240))
+        plan_items: list[tuple[str, str, float, float | None, float | None, float]] = []
+        try:
+            from noah.voice_director import parse_speech_script
+            segs = parse_speech_script(text, default_voice=self.voice_name or "maya")
+        except Exception:
+            segs = []
+
+        if segs and any(
+            s.emotion != "neutral" or s.speaker_label or s.pause_before_s > 0
+            for s in segs
+        ):
+            for idx, seg in enumerate(segs):
+                seg_clean = clean_for_speech(seg.text)
+                if not seg_clean:
+                    continue
+                for c_idx, ch in enumerate(split_sentences(seg_clean, limit=limit)):
+                    pause_s = seg.pause_before_s if c_idx == 0 else 0.0
+                    plan_items.append((
+                        ch,
+                        seg.voice or self.voice_name,
+                        seg.speed_mul,
+                        seg.cfg_scale,
+                        seg.silence_s,
+                        pause_s,
+                    ))
+        else:
+            for ch in split_sentences(clean_for_speech(text), limit=limit):
+                plan_items.append((ch, self.voice_name, 1.0, None, None, 0.0))
+
+        if not plan_items:
             return
         # анти-эхо на всём пути озвучки: будилка глухая, пока Ной говорит сам
         eng.mouth_busy.set()
         self._abort.clear()           # новый сеанс озвучки — перебоя нет
-        synth_q: "queue.Queue[tuple[str, Path] | None]" = queue.Queue(maxsize=2)
+        synth_q: "queue.Queue[tuple[str, Path, float] | None]" = queue.Queue(maxsize=2)
         synth_fail: list[str] = []
 
         def _put(item) -> None:
@@ -770,11 +839,19 @@ class Speaker:
 
         def _produce() -> None:
             try:
-                for ch in chunks:
+                for ch, v_name, spd_mul, cfg_sc, sil_s, pause_s in plan_items:
                     if self._abort.is_set() or synth_fail:
                         break
-                    wav = mouth.speak_wav(ch, self.voice_name)
-                    _put((ch, wav))
+                    try:
+                        wav = mouth.speak_wav(
+                            ch, v_name,
+                            speed_mul=spd_mul,
+                            cfg_scale=cfg_sc,
+                            silence_duration=sil_s,
+                        )
+                    except TypeError:
+                        wav = mouth.speak_wav(ch, v_name)
+                    _put((ch, wav, pause_s))
             except Exception as e:                        # noqa: BLE001
                 synth_fail.append(str(e)[:220])
             finally:
@@ -791,6 +868,9 @@ class Speaker:
                 if item is None:
                     break
                 wav = item[1]
+                pause_s = float(item[2] or 0.0)
+                if pause_s > 0 and not self._abort.is_set():
+                    time.sleep(min(2.0, pause_s))
                 self._play(wav)
                 try:
                     wav.unlink(missing_ok=True)

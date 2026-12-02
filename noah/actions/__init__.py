@@ -102,4 +102,8 @@ from noah.actions import job_search as _job_search  # noqa: E402,F401  (Этап
 from noah.actions import code_action as _code_action  # noqa: E402,F401  (Этап 2: Code-as-action)
 from noah.actions import mcp as _mcp  # noqa: E402,F401  (Этап 2: MCP-слой)
 from noah.actions import agents as _agents  # noqa: E402,F401  (Этап 2: планировщик и пул под-агентов)
+from noah.actions import cli_hands as _cli_hands  # noqa: E402,F401  (Этап 3: CLI-адаптер cli-anything)
+from noah.actions import gui_agent as _gui_agent  # noqa: E402,F401  (Этап 3: GUI-агент UI-TARS-desktop)
+from noah.actions import skill_forge as _skill_forge  # noqa: E402,F401  (Этап 3: автосоздание навыков hermes-agent)
+from noah.actions import voice_studio as _voice_studio  # noqa: E402,F401  (Этап 3: эмоции, диалоги, Qwen3-TTS)
 from noah import personas as _personas  # noqa: E402,F401  (v0.37.0: карточки персонажей №30 SillyTavern)

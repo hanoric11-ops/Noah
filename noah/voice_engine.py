@@ -452,6 +452,7 @@ class BlueMouth:
         self._warmed = False
         self._tts = None            # TextToSpeech (лениво)
         self._style = None          # Style голоса (лениво)
+        self._loaded_voice: str | None = None
         self._g2p = None            # RuG2P (лениво)
 
     # ------------------------------------------------------------- статус
@@ -677,35 +678,45 @@ class BlueMouth:
             raise EngineError(self._failed)
 
     def _load_style(self, voice: str | None = None):
-        """Загрузить стиль-вектор голоса (лениво)."""
-        if self._style is not None:
+        """Загрузить стиль-вектор голоса (лениво; при смене голоса обновляет стиль)."""
+        target = str(voice or self._voice).strip().lower()
+        if target not in BLUE_VOICES:
+            target = self._voice
+        if self._style is not None and self._loaded_voice == target:
             return
-        vp = self._voice_path(voice or self._voice)
+        vp = self._voice_path(target)
         if not vp.is_file():
-            self._failed = f"Голос «{self._voice}» не скачан"
+            self._failed = f"Голос «{target}» не скачан"
             raise EngineError(self._failed)
         try:
             import blue_onnx as blt
             self._style = blt.load_voice_style([str(vp)])
+            self._loaded_voice = target
         except Exception as _se:
             self._failed = f"Загрузка голоса Blue TTS: {str(_se)[:120]}"
             raise EngineError(self._failed)
 
     # ------------------------------------------------------------ предобработка
     def _prepare_text(self, text: str) -> str:
-        """Подготовить текст для синтеза: числа, даты, ударения.
+        """Подготовить текст для синтеза: маркеры эмоций, числа, даты, ударения.
 
-        Тот же конвейер, что был у прежнего рта: clean_for_speech →
-        _num_word → apply_accents. G2P (IPA) — уже в speak_wav().
+        Тот же конвейер, что был у прежнего рта: strip_voice_markers →
+        clean_for_speech → _num_word → apply_accents. G2P (IPA) — уже в speak_wav().
         """
+        raw = str(text or "")
+        try:
+            from noah.voice_director import strip_voice_markers
+            raw = strip_voice_markers(raw)
+        except Exception:
+            pass
         try:
             from noah.voice import clean_for_speech as _clean_tts_text
         except Exception:
             _clean_tts_text = None
         if _clean_tts_text:
-            t = _clean_tts_text(text)
+            t = _clean_tts_text(raw)
         else:
-            t = str(text or "")
+            t = raw
             t = re.sub(r"[*_`#>~\[\]]+", " ", t)
             t = re.sub(r"\s{2,}", " ", t).strip()
         if not t:
@@ -721,7 +732,15 @@ class BlueMouth:
         return t
 
     # ------------------------------------------------------------ синтез
-    def speak_wav(self, text: str, voice_name: str | None = None) -> Path:
+    def speak_wav(
+        self,
+        text: str,
+        voice_name: str | None = None,
+        *,
+        speed_mul: float = 1.0,
+        cfg_scale: float | None = None,
+        silence_duration: float | None = None,
+    ) -> Path:
         """Синтезировать WAV (44100 Гц моно). Блокирующий, из потока Speaker.
 
         Текст → предобработка → IPA (g2p_ru) → Blue TTS synthesize
@@ -757,13 +776,19 @@ class BlueMouth:
             if not ipa:
                 raise EngineError("G2P вернул пустой телефонный список")
             # Blue TTS synthesize с text_is_phonemes=True
-            speed = float(max(0.5, min(2.0, self._speed / self._ls)))
+            try:
+                _smul = max(0.75, min(1.35, float(speed_mul or 1.0)))
+            except (TypeError, ValueError):
+                _smul = 1.0
+            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _smul)))
+            _cfg = self._DEFAULT_CFG if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
+            _sil = self._DEFAULT_SILENCE if silence_duration is None else max(0.0, min(0.8, float(silence_duration)))
             t0 = time.time()
             audio, sr = self._tts(
                 ipa, lang="en", style=self._style,
                 total_step=self._DEFAULT_STEPS,
-                speed=speed, cfg_scale=self._DEFAULT_CFG,
-                silence_duration=self._DEFAULT_SILENCE,
+                speed=speed, cfg_scale=_cfg,
+                silence_duration=_sil,
                 text_is_phonemes=True)
             # peak limit до 0.95 (как в addon engine.py)
             try:
