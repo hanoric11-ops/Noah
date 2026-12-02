@@ -37,6 +37,18 @@ data/boot/hub.log и data/boot/core.log, после старта проверя�
 жив ли ребёнок и слушает ли шина свой порт; если ребёнок упал — пишется
 отчёт data/crash/crash_*.log с хвостом его лога, строка-след в
 data/boot_log.txt, печатается подсказка и показывается окно.
+
+v0.36.6 «Устаревший lock»: сбой хозяина 02.12 — запуск отказывался с
+окном «Ной уже запущен (PID 11696)», хотя Ной никто не запускал: прошлый
+запуск завершился аварийно и оставил data/noah.lock, а проверка слепо
+верила файлу. Теперь лаунчер проверяет, жив ли владелец lock (Windows:
+OpenProcess + GetExitCodeProcess, POSIX: os.kill(pid, 0)); мёртв —
+устаревший lock снимается, и Ной стартует. Живой владелец по-прежнему
+честно блокирует второй запуск — но в окне объясняется, что делать,
+включая случай фонового тестового запуска из python. Заодно сообщение
+«runtime не совпадает с манифестом» разделено: отсутствующие файлы
+(обычно антивирус/чистка диска) — подсказка Noah_FixPython.bat,
+изменённые — прежнее предупреждение о возможной атаке.
 """
 import argparse
 import os
@@ -389,8 +401,53 @@ def _lock_path() -> "_Path":
     return _Path(BASE_DIR) / "data" / "noah.lock"
 
 
-def _acquire_single_instance() -> "_Path | None":
-    """v0.32.0: защита от повторного запуска на любом платформе.
+def _process_alive(pid: int) -> bool:
+    """v0.36.6: жив ли процесс с таким PID (для проверки lock-файла).
+
+    Windows: os.kill(pid, 0) НЕ поддерживает «сигнал-проверку» — на
+    Windows os.kill с обычным сигналом безусловно УБИВАЕТ процесс,
+    поэтому только kernel32: OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)
+    + GetExitCodeProcess (у живого процесса код STILL_ACTIVE = 259).
+    POSIX: os.kill(pid, 0) — классическая проверка без сигнала.
+    В случае сомнения считаем процесс живым: чужой/неясный lock не трогаем.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes  # noqa: PLC0415
+            k32 = ctypes.windll.kernel32
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False            # процесса с таким PID нет
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return True         # не смогли спросить — считаем живым
+                return code.value == STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return True                 # в сомнении ничего не трогаем
+    try:
+        os.kill(pid, 0)                 # POSIX: проверка без сигнала
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                     # жив, но под другим пользователем
+    except OSError:
+        return True
+
+
+def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
+    """v0.32.0: защита от повторного запуска на любой платформе.
 
     Требование №10: Ной должен работать как single instance.
     В Windows уже есть _kill_bus_holders (netstat + taskkill), но на
@@ -398,10 +455,18 @@ def _acquire_single_instance() -> "_Path | None":
     не поднимется. Lock-файл наделяет лаунчер unique-ID процесса:
     если файл существует и владеет его другой процесс — выходим
     с понятным сообщением, не запуская второй экземпляр.
+
+    v0.36.6 «Устаревший lock» (сбой хозяина 02.12: окно «Ной уже запущен,
+    PID 11696» при неработающем Ное): lock мог остаться от аварийно
+    завершённого прошлого запуска (закрыли консоль, kill, сбой питания) —
+    тогда владелец мёртв, и верить файлу нельзя, иначе Ной на этой машине
+    больше НИКОГДА не стартует. Теперь проверяем, жив ли владелец:
+    мёртв → снимаем устаревший lock и запускаемся; жив → честно
+    отказываем, но в окне объясняем, что делать (включая случай
+    фонового тестового запуска из python).
     """
     lp = _lock_path()
     try:
-        lp.parent.mkdir(parents=True, exist_ok=True)
         # Пытаемся создать файл exclusively (atomic create).
         # Если уже есть — читаем PID владельца для сообщения.
         fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -409,20 +474,72 @@ def _acquire_single_instance() -> "_Path | None":
         os.close(fd)
         return lp
     except FileExistsError:
-        # Уже запущен другой экземпляр
         owner_pid = ""
         try:
             owner_pid = lp.read_text(encoding="utf-8").strip()
         except Exception:
             pass
+        try:
+            opid = int(owner_pid)
+        except ValueError:
+            opid = 0
+        if opid <= 0:
+            # Пусто или мусор: либо битый lock, либо другой Ной создаёт его
+            # прямо сейчас (окно между open и write). Файл свежий — чуть
+            # подождём и перечитаем; старый пустой файл — устаревший.
+            try:
+                age = time.time() - lp.stat().st_mtime
+            except Exception:
+                age = 999.0
+            if age < 5.0:
+                time.sleep(0.5)
+                try:
+                    owner_pid = lp.read_text(encoding="utf-8").strip()
+                    opid = int(owner_pid)
+                except Exception:
+                    opid = 0
+        stale = opid <= 0 or opid == os.getpid() or not _process_alive(opid)
+        if stale and attempts > 1:
+            journal.log("запуск",
+                        f"lock-файл устарел (владелец PID {owner_pid or '?'} "
+                        "не работает) — снимаю и запускаюсь")
+            try:
+                lp.unlink()
+            except Exception:
+                pass
+            return _acquire_single_instance(attempts - 1)
+        if stale:
+            journal.error("запуск",
+                          "устаревший lock-файл не удалось снять — "
+                          f"удалите файл {lp} вручную и запустите Ной снова")
+            if sys.platform == "win32":
+                try:
+                    journal._popup(
+                        "Ной — устаревший lock",
+                        "Прошлый запуск Ноя завершился аварийно и оставил "
+                        "блокирующий файл.\n\nНе удалось снять его "
+                        "автоматически:\n" + str(lp) + "\n\n"
+                        "Удалите этот файл вручную и запустите Ной снова.")
+                except Exception:
+                    pass
+            return None
         journal.error("запуск",
                       f"Ной уже запущен (PID {owner_pid or '?'}) — "
                       "второй экземпляр не запускается. Остановите первый "
                       "или закройте панель.")
         if sys.platform == "win32":
             try:
-                journal._popup("Ной уже запущен", "Уже работает другой экземпляр Ноя.\n\n"
-                            f"PID: {owner_pid or '?'}\nЗакройте первый, чтобы запустить новый.")
+                journal._popup(
+                    "Ной уже запущен",
+                    "Уже работает другой экземпляр Ноя.\n\n"
+                    f"PID: {owner_pid or '?'}\n\n"
+                    "Что делать:\n"
+                    "— закройте панель/трей работающего Ноя, или\n"
+                    "— если это ваш фоновый тестовый запуск из python — "
+                    "остановите его, или\n"
+                    "— если этот PID вам не знаком, закройте зависший "
+                    "процесс python/pythonw в Диспетчере задач и запустите "
+                    "Ной снова.")
             except Exception:
                 pass
         return None
@@ -461,17 +578,31 @@ def main() -> None:
     journal.startup(_NOAH_VERSION, port)
 
     # v0.33: проверка целостности runtime/ (манифест с SHA-256, пункт дипсику №3).
+    # v0.36.6: сообщение разделено — «файлы ИЗМЕНИЛИСЬ» (возможна атака) и
+    # «файлы ОТСУТСТВУЮТ» (обычно антивирус или чистка диска удалила
+    # встроенный Питон): во втором случае подсказка — Noah_FixPython.bat,
+    # чтобы страшное «возможна атака» не пугало при пустой папке runtime.
     try:
         from noah import runtime_check
         _rt = runtime_check.check_runtime()
         if _rt.get("created"):
-            journal.log("запуск", "runtime: манифEST создан (первый запуск)",
+            journal.log("запуск", "runtime: манифест создан (первый запуск)",
                         detail=str(_rt))
         elif not _rt.get("ok"):
-            journal.error("запуск", "runtime: файлы runtime не совпадают "
-                          "с манифESTом (возможны изменения/атака)",
-                          detail=f"changed={_rt.get('changed')} "
-                                 f"missing={_rt.get('missing')}")
+            _missing = _rt.get("missing") or []
+            _changed = _rt.get("changed") or []
+            if _missing and not _changed:
+                journal.error("запуск",
+                              "runtime: часть встроенного Питона отсутствует "
+                              f"(missing={_missing}) — обычно так удаляет "
+                              "антивирус или чистка диска. Ной продолжит "
+                              "работу на системном Питоне; встроенный "
+                              "вернёт Noah_FixPython.bat")
+            else:
+                journal.error("запуск", "runtime: файлы runtime не совпадают "
+                              "с манифестом (возможны изменения/атака)",
+                              detail=f"changed={_changed} "
+                                     f"missing={_missing}")
         else:
             journal.log("запуск", "runtime: проверка целостности пройдена")
     except Exception as _rt_exc:
@@ -479,6 +610,7 @@ def main() -> None:
                     detail=f"{type(_rt_exc).__name__}: {_rt_exc}")
 
     # v0.32.0: single instance — lock-файл на всех платформах
+    # v0.36.6: устаревший lock (владелец мёртв) снимается автоматически
     lock_file = _acquire_single_instance()
     if lock_file is None:
         sys.exit(4)
