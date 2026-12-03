@@ -43,11 +43,84 @@ def _make_core(tmp_path: Path, monkeypatch):
     return core, bus, cfgmod
 
 
-def test_blue_shim_and_check_voice_fallback():
+def test_blue_shim_and_check_voice_fallback(tmp_path):
     from noah import _blue_shim as bs
     for attr in ("Style", "load_onnx", "load_cfgs", "UnicodeProcessor",
                  "load_voice_style", "TextToSpeech"):
         assert hasattr(bs, attr)
+
+    # Формат BlueV3 vocab.json с вложенным ключом "vocab" и доп. dict-метаданными
+    od = tmp_path / "bluev3"
+    od.mkdir()
+    (od / "vocab.json").write_text(json.dumps({
+        "vocab": {"<pad>": 0, " ": 1, "p": 2, "ɾ": 3, "ʲ": 4, "ˈ": 156, "i": 5},
+        "lang2id": {"en": 0, "ru": 1},
+        "config": {"nested_dict": True},
+    }, ensure_ascii=False), encoding="utf-8")
+    (od / "tts.json").write_text(json.dumps({
+        "ae": {"sample_rate": 44100, "base_chunk_size": 512, "ldim": 24, "extra": {"a": 1}},
+        "ttl": {"chunk_compress_factor": 6, "extra": {"b": 2}},
+    }), encoding="utf-8")
+    np.savez(od / "uncond.npz",
+             style_ttl=np.zeros((1, 2, 4), dtype=np.float32),
+             text_emb=np.zeros((1, 4, 2), dtype=np.float32))
+    vp = od / "maya.json"
+    vp.write_text(json.dumps({
+        "style_ttl": {"dims": [1, 2, 4], "data": [0.1] * 8},
+        "style_dp": {"dims": [1, 2, 4], "data": [0.2] * 8},
+    }), encoding="utf-8")
+
+    cfgs = bs.load_cfgs(od)
+    up = bs.UnicodeProcessor(od / "vocab.json")
+    tids, tmask = up(["pɾʲˈi"], ["en"])
+    assert tids.tolist() == [[2, 3, 4, 156, 5]]
+    assert tmask.shape == (1, 1, 5)
+    st = bs.load_voice_style([str(vp)])
+    assert st.ttl.shape == (1, 2, 4) and st.dp.shape == (1, 2, 4)
+
+    class _Inp:
+        def __init__(self, name, typ, shape):
+            self.name = name
+            self.type = typ
+            self.shape = shape
+
+    class _MockSess:
+        def __init__(self, inputs, fn):
+            self._inputs = [_Inp(*x) for x in inputs]
+            self._fn = fn
+
+        def get_inputs(self):
+            return self._inputs
+
+        def run(self, _out, feed):
+            for inp in self._inputs:
+                assert inp.name in feed
+            return [self._fn(feed)]
+
+    tts = bs.TextToSpeech(
+        cfgs, up,
+        _MockSess([("text_ids", "tensor(int64)", [1, -1]),
+                   ("style_dp", "tensor(float)", [1, 2, 4]),
+                   ("text_mask", "tensor(float)", [1, 1, -1]),
+                   ("lang_id", "tensor(int64)", [1])],
+                  lambda _f: np.array([0.4], dtype=np.float32)),
+        _MockSess([("text_ids", "tensor(int64)", [1, -1]),
+                   ("style_ttl", "tensor(float)", [1, 2, 4]),
+                   ("text_mask", "tensor(float)", [1, 1, -1])],
+                  lambda f: np.zeros((1, 4, f["text_ids"].shape[1]), dtype=np.float32)),
+        _MockSess([("noisy_latent", "tensor(float)", [1, 144, -1]),
+                   ("text_emb", "tensor(float)", [1, 4, -1]),
+                   ("style_ttl", "tensor(float)", [1, 2, 4]),
+                   ("latent_mask", "tensor(float)", [1, 1, -1]),
+                   ("text_mask", "tensor(float)", [1, 1, -1]),
+                   ("current_step", "tensor(float)", [1]),
+                   ("total_step", "tensor(float)", [1])],
+                  lambda f: f["noisy_latent"] * 0.5),
+        _MockSess([("latent", "tensor(float)", [1, 144, -1])],
+                  lambda _f: np.zeros((1, 18000), dtype=np.float32)),
+    )
+    wav, sr = tts("pɾʲˈi", lang="en", style=st, total_step=2, silence_duration=0.05)
+    assert sr == 44100 and wav.ndim == 1 and wav.size > 1000
 
     import check_voice
     rep = check_voice.Reporter()

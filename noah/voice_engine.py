@@ -678,6 +678,7 @@ class BlueMouth:
         except EngineError:
             raise
         except Exception as _le:
+            journal.error("bluetts", "ошибка загрузки Blue TTS", exc=_le)
             self._failed = f"Загрузка Blue TTS модели: {str(_le)[:150]}"
             raise EngineError(self._failed)
 
