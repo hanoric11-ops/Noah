@@ -420,14 +420,14 @@ class BlueMouth:
     звуком. 99M параметров, 44.1 кГц, MOS 4.43/5. v0.36.4 — ЕДИНСТВЕННЫЙ
     рот Ной: Kokoro удалён из проекта полностью (требование хозяина).
 
-    G2P: обходится без polyg2p (которого нет на PyPI для Windows) —
-    текст преобразуется в IPA через встроенный noah/g2p_ru.py, а
-    IPA подаётся в Blue TTS с text_is_phonemes=True. Совместимость
-    vocab проверена: все символы IPA из g2p_ru.py есть в vocab.json
-    Blue V3.
+    G2P: по умолчанию использует встроенный BlueV3-совместимый
+    ``noah/g2p_ru.py`` (IPA → ``text_is_phonemes=True``); при наличии
+    пакета ``polyg2p`` и словарей ``frontend/polyg2p_data`` автоматически
+    переключается на ``polyg2p``. Совместимость vocab проверена по
+    ``vocab.json`` BlueV3.
 
     Файлы качаются ОДИН раз: 4 ONNX-графы (~388 МБ) + tts.json +
-    vocab.json + 15 voice JSON (~4.3 МБ). polyg2p_data НЕ качается.
+    vocab.json + 15 voice JSON (~4.3 МБ).
     Синтез на ONNX Runtime — torch НЕ нужен.
     """
 
@@ -453,7 +453,8 @@ class BlueMouth:
         self._tts = None            # TextToSpeech (лениво)
         self._style = None          # Style голоса (лениво)
         self._loaded_voice: str | None = None
-        self._g2p = None            # RuG2P (лениво)
+        self._g2p = None            # RuG2P / polyg2p (лениво)
+        self._g2p_is_poly = False
 
     # ------------------------------------------------------------- статус
     @property
@@ -618,13 +619,43 @@ class BlueMouth:
         threading.Thread(target=_job, daemon=True, name="bluetts-warm").start()
 
     # ---------------------------------------------------------- G2P
+    def _find_polyg2p_data(self) -> Path | None:
+        env = os.environ.get("POLYG2P_DATA", "").strip()
+        if env and Path(env).is_dir():
+            return Path(env)
+        for cand in (
+            self._onnx_dir().parent / "frontend" / "polyg2p_data",
+            self._speech_dir() / "frontend" / "polyg2p_data",
+            self._speech_dir() / "polyg2p_data",
+        ):
+            if cand.is_dir() and (cand / "ru_accents.lex").is_file():
+                return cand
+        return None
+
     def _load_g2p(self):
-        """Загрузить встроенный RuG2P (noah/g2p_ru.py)."""
+        """Загрузить G2P: polyg2p с русским словарём (если установлен и есть
+        polyg2p_data), иначе встроенный BlueV3-совместимый RuG2P (noah/g2p_ru.py).
+        """
         if self._g2p is not None:
             return
+        vp = self._onnx_dir() / "vocab.json"
+        vocab_arg = str(vp) if vp.is_file() else None
+        # Если установлен polyg2p И скачана папка словарей (ru_accents.lex) — приоритет ему
+        poly_data = self._find_polyg2p_data()
+        if poly_data is not None:
+            try:
+                from polyg2p import Phonemizer  # type: ignore
+                _p = Phonemizer(data_dir=str(poly_data))
+                self._g2p = lambda t, _ph=_p: (_ph.phonemize(str(t or "").replace("+", ""), "ru"), set())
+                self._g2p_is_poly = True
+                journal.log("bluetts", f"G2P: polyg2p + словари ({poly_data})")
+                return
+            except Exception as _pe:
+                journal.log("bluetts", f"polyg2p недоступен ({str(_pe)[:80]}) — использую встроенный RuG2P")
         try:
             from noah.g2p_ru import RuG2P
-            self._g2p = RuG2P()
+            self._g2p = RuG2P(vocab_arg)
+            self._g2p_is_poly = False
         except ImportError as _ie:
             self._failed = f"G2P модуль не найден: {str(_ie)[:80]}"
             raise EngineError(self._failed)
@@ -706,10 +737,8 @@ class BlueMouth:
 
     # ------------------------------------------------------------ предобработка
     def _prepare_text(self, text: str) -> str:
-        """Подготовить текст для синтеза: маркеры эмоций, числа, даты, ударения.
-
-        Тот же конвейер, что был у прежнего рта: strip_voice_markers →
-        clean_for_speech → _num_word → apply_accents. G2P (IPA) — уже в speak_wav().
+        """Подготовить текст для синтеза: маркеры эмоций, транслитерация
+        латиницы, живая пунктуация, числа и ударения.
         """
         raw = str(text or "")
         try:
@@ -729,6 +758,15 @@ class BlueMouth:
             t = re.sub(r"\s{2,}", " ", t).strip()
         if not t:
             return t
+        # Переводим латинские слова (Wi-Fi, Windows, GitHub) и чистим тире/скобки
+        try:
+            from noah.voice_human import ensure_one_language, humanize_punctuation
+            t = ensure_one_language(t, "ru")
+            t = humanize_punctuation(t)
+        except Exception:
+            pass
+        # Время вроде 15:30 читаем через паузу («пятнадцать тридцать»)
+        t = re.sub(r'\b(\d{1,2}):(\d{2})\b', r'\1 \2', t)
         # Раскрываем числа (полные тысячи/миллионы)
         t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
         # Омографы: добавляем ударение
@@ -777,10 +815,10 @@ class BlueMouth:
                 self._load_style(v)
             except EngineError:
                 raise
-            # G2P: текст → IPA (без polyg2p)
+            # G2P: текст → IPA
             ipa, oov = self._g2p(text)
             if oov:
-                journal.log("bluetts", f"неизвестные символы в тексте: {oov[:50]}")
+                journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
             if not ipa:
                 raise EngineError("G2P вернул пустой телефонный список")
             # Blue TTS synthesize с text_is_phonemes=True
@@ -788,15 +826,24 @@ class BlueMouth:
                 _smul = max(0.75, min(1.35, float(speed_mul or 1.0)))
             except (TypeError, ValueError):
                 _smul = 1.0
-            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _smul)))
-            _cfg = self._DEFAULT_CFG if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
+            _tts_cfgs = getattr(self._tts, "cfgs", None)
+            _rel = (_tts_cfgs.get("blue_release") or {}) if isinstance(_tts_cfgs, dict) else {}
+            _inf = (_rel.get("inference") or {}) if isinstance(_rel, dict) else {}
+            # Для BlueV3 с откалиброванным speed_scale не накручиваем старое 5%-ускорение 0.95
+            _eff_ls = 1.0 if (_rel and 0.94 <= self._ls <= 0.96) else self._ls
+            speed = float(max(0.5, min(2.0, (self._speed / _eff_ls) * _smul)))
+            _steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
+            _default_cfg = float(_inf.get("cfg_scale", self._DEFAULT_CFG)) if isinstance(_inf, dict) else self._DEFAULT_CFG
+            _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
             _sil = self._DEFAULT_SILENCE if silence_duration is None else max(0.0, min(0.8, float(silence_duration)))
             t0 = time.time()
-            _tts_cfgs = getattr(self._tts, "cfgs", None)
-            _lang_arg = "ru" if isinstance(_tts_cfgs, dict) and _tts_cfgs.get("blue_release") else "en"
+            _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
+            if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
+                _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
+            _lang_arg = "ru" if _has_ru else "en"
             audio, sr = self._tts(
                 ipa, lang=_lang_arg, style=self._style,
-                total_step=self._DEFAULT_STEPS,
+                total_step=max(1, _steps),
                 speed=speed, cfg_scale=_cfg,
                 silence_duration=_sil,
                 text_is_phonemes=True)

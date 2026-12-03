@@ -25,9 +25,9 @@ onnxruntime>=1.16
 ruaccent>=1.0
 
 # v0.36.4 «Blue TTS v3» — ЕДИНСТВЕННЫЙ движок озвучки (99M, 44.1 кГц, MOS 4.43/5)
-# blue-onnx требует Python >=3.12; устанавливается на этапе setup
-# (Noah_FixPython.bat). Kokoro удалён из проекта — запасного рта больше нет.
-# G2P обходится через text_is_phonemes=True + noah/g2p_ru.py (polyg2p не нужен).
+# blue-onnx требует Python >=3.12; на 3.10/3.11 работает встроенный noah/_blue_shim.py.
+# Kokoro удалён из проекта — запасного рта больше нет.
+# G2P: встроенный BlueV3-совместимый noah/g2p_ru.py (+ опционально polyg2p с polyg2p_data).
 blue-onnx>=0.2.4
 # v0.20.0 «Дыхание» — голос Ной ПОЛНОСТЬЮ СВОЙ, лёгкий и без VRAM:
 #   рот  = Blue TTS v3 (ONNX Runtime) — качает сам Ной один раз;
