@@ -440,13 +440,16 @@ class BlueMouth:
     _DEFAULT_SILENCE = 0.08  # с паузы между чанками
 
     def __init__(self, voice: str = "maya", length_scale: float = 0.95,
-                 sentence_silence: float = 0.12, speed: float = 1.0):
+                 sentence_silence: float = 0.12, speed: float = 1.0,
+                 device: str = "auto"):
         self._voice = str(voice or "maya").strip().lower()
         if self._voice not in BLUE_VOICES:
             self._voice = "maya"
         self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
         self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
         self._speed = max(0.6, min(1.6, float(speed or 1.0)))
+        self._device = str(device or "auto").strip().lower()
+        self._active_provider = "CPUExecutionProvider"
         self._lock = threading.Lock()
         self._failed: str | None = None
         self._warmed = False
@@ -598,7 +601,7 @@ class BlueMouth:
             try:
                 self.ensure()
                 self._warmed = True
-                # Тихий предпрогрев ONNX-сессий (вкл. int8) в фоне до первой фразы
+                # Тихий предпрогрев ONNX-сессий (GPU / CPU int8) в фоне до первой фразы
                 if getattr(self, "ready", False) and hasattr(self, "_load_tts"):
                     with self._lock:
                         try:
@@ -607,8 +610,10 @@ class BlueMouth:
                             self._load_style()
                         except Exception:
                             pass
+                prov = getattr(self, "_active_provider", "CPUExecutionProvider")
+                dev_note = "GPU " + prov if prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else "процессор, int8"
                 journal.log("bluetts", f"голос «{self._voice}» готов "
-                                      "(Blue TTS v3, ONNX, процессор)")
+                                      f"(Blue TTS v3, ONNX, {dev_note})")
             except Exception as e:                        # noqa: BLE001
                 self._failed = str(e)[:200]
                 journal.log("bluetts", f"не готов (не критично): {self._failed}")
@@ -694,6 +699,13 @@ class BlueMouth:
             from noah import _blue_shim as blt
             journal.log("bluetts", "blue_onnx не установлен — использую встроенный ONNX-адаптер")
         try:
+            from noah._blue_shim import select_ort_providers, resolve_vector_estimator_path
+            providers = select_ort_providers(self._device)
+        except Exception:
+            providers = ["CPUExecutionProvider"]
+            resolve_vector_estimator_path = None
+
+        def _build_sessions(provs: list[str]):
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
@@ -701,22 +713,48 @@ class BlueMouth:
                 "ORT_NUM_THREADS", min(8, __import__("os").cpu_count() or 1)))
             opts.intra_op_num_threads = n_threads
             opts.inter_op_num_threads = 1
-            providers = ["CPUExecutionProvider"]
-            # duration_predictor_style.onnx (bundle) или duration_predictor.onnx (fallback)
+            if "DmlExecutionProvider" in provs:
+                try:
+                    opts.enable_mem_pattern = False
+                except Exception:
+                    pass
             dp_path = od / "duration_predictor_style.onnx"
             if not dp_path.is_file():
                 dp_path = od / "duration_predictor.onnx"
-            dp_ort = blt.load_onnx(str(dp_path), opts, providers)
-            text_enc_ort = blt.load_onnx(str(od / "text_encoder.onnx"), opts, providers)
-            ve_path = (
-                blt.resolve_vector_estimator_path(od)
-                if hasattr(blt, "resolve_vector_estimator_path")
-                else (od / "vector_estimator.onnx")
-            )
-            if Path(ve_path).name == "vector_estimator.int8.onnx":
-                journal.log("bluetts", "использую ускоренный int8 vector_estimator")
-            vector_est_ort = blt.load_onnx(str(ve_path), opts, providers)
-            vocoder_ort = blt.load_onnx(str(od / "vocoder.onnx"), opts, providers)
+            dp_ort = blt.load_onnx(str(dp_path), opts, provs)
+            text_enc_ort = blt.load_onnx(str(od / "text_encoder.onnx"), opts, provs)
+            if resolve_vector_estimator_path is not None:
+                ve_path = resolve_vector_estimator_path(od, providers=provs)
+            elif hasattr(blt, "resolve_vector_estimator_path"):
+                ve_path = blt.resolve_vector_estimator_path(od)
+            else:
+                ve_path = od / "vector_estimator.onnx"
+            vector_est_ort = blt.load_onnx(str(ve_path), opts, provs)
+            vocoder_ort = blt.load_onnx(str(od / "vocoder.onnx"), opts, provs)
+            return dp_ort, text_enc_ort, vector_est_ort, vocoder_ort, ve_path
+
+        try:
+            try:
+                dp_ort, text_enc_ort, vector_est_ort, vocoder_ort, ve_path = _build_sessions(providers)
+            except Exception as _gpu_err:
+                if providers != ["CPUExecutionProvider"]:
+                    journal.log("bluetts", f"GPU ONNX ({providers[0]}) недоступен ({str(_gpu_err)[:90]}) — переход на CPU int8")
+                    providers = ["CPUExecutionProvider"]
+                    dp_ort, text_enc_ort, vector_est_ort, vocoder_ort, ve_path = _build_sessions(providers)
+                else:
+                    raise
+            used_prov = "CPUExecutionProvider"
+            try:
+                used = vector_est_ort.get_providers()
+                if used:
+                    used_prov = used[0]
+            except Exception:
+                used_prov = providers[0]
+            self._active_provider = used_prov
+            if used_prov in ("CUDAExecutionProvider", "DmlExecutionProvider"):
+                journal.log("bluetts", f"ускорение речи на GPU ({used_prov})")
+            elif Path(ve_path).name == "vector_estimator.int8.onnx":
+                journal.log("bluetts", "использую ускоренный CPU int8 vector_estimator")
             cfgs = blt.load_cfgs(str(od))
             text_processor = blt.UnicodeProcessor(str(od / "vocab.json"))
             self._tts = blt.TextToSpeech(
@@ -988,7 +1026,7 @@ class LocalEars:
     Всё на процессоре: видеопамять остаётся мозгу.
     """
 
-    def __init__(self, model: str = "auto", device: str = "cpu",
+    def __init__(self, model: str = "auto", device: str = "auto",
                  ram_gb: float = 0.0, use_gigaam: bool = True,
                  language: str = "ru"):
         self._lock = threading.Lock()
@@ -1018,13 +1056,18 @@ class LocalEars:
         self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
 
     def resolve(self) -> tuple[str, str]:
-        """(модель, устройство): small при ≥8 ГБ ОЗУ, иначе base; CPU по умолчанию."""
+        """(модель, устройство): small при ≥8 ГБ ОЗУ; при auto берёт CUDA если доступна."""
         model = str(self._model_name or "auto").strip().lower()
-        device = str(self._device or "cpu").strip().lower()
-        # v0.20.0: cuda ТОЛЬКО если хозяин попросил явно (voice.stt_device:
-        # cuda) — на GPU ctranslate2 нужны cuDNN-библиотеки, а бюджет
-        # видеопамяти отдаём мозгу. auto/cpu → процессор.
-        if device not in ("cpu", "cuda"):
+        device = str(self._device or "auto").strip().lower()
+        if device == "auto":
+            has_cuda = False
+            try:
+                import ctranslate2
+                has_cuda = int(ctranslate2.get_cuda_device_count() or 0) > 0
+            except Exception:
+                has_cuda = False
+            device = "cuda" if has_cuda else "cpu"
+        elif device not in ("cpu", "cuda"):
             device = "cpu"
         if model == "auto":
             model = "small" if self._ram_gb >= 8 else "base"
@@ -1120,7 +1163,8 @@ class LocalEars:
         try:
             from noah.stt_gigaam import GigaAMEars
             g = GigaAMEars(self._gigaam_dir(),
-                           threads=max(4, (_cpu_count() or 4) - 2))
+                           threads=max(4, (_cpu_count() or 4) - 2),
+                           device=self._device)
             if not g.present():
                 self._gigaam_failed = ("файлы GigaAM не найдены в "
                                        f"{self._gigaam_dir()}")
@@ -1435,7 +1479,7 @@ class Engine:
                     prof = {}
                 self.ears = LocalEars(
                     model=str(v.get("stt_model", "auto")),
-                    device=str(v.get("stt_device", "cpu")),
+                    device=str(v.get("stt_device", "auto")),
                     ram_gb=float(prof.get("ram_gb") or 0.0),
                     use_gigaam=bool(v.get("stt_gigaam", True)),
                     language=_lang)
@@ -1466,7 +1510,8 @@ class Engine:
                     voice=_blue_voice,
                     length_scale=float(v.get("voice_length_scale", 0.95)),
                     sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
-                    speed=float(v.get("voice_speed", 1.0)))
+                    speed=float(v.get("voice_speed", 1.0)),
+                    device=str(v.get("tts_device", "auto")))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 

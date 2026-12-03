@@ -30,7 +30,8 @@ DEFAULTS: dict = {
             # на каждом длинном ответе (жалоба хозяина 30.11, 02:03).
             "num_predict": 3072,
             "temperature": 0.7,
-            "keep_alive": "10m",
+            "keep_alive": "15m",
+            "num_gpu": -1,
             "fast": True
         },
         # v0.27.0 «Модели по ролям»: какую ЛОКАЛЬНУЮ модель брать для какой
@@ -157,7 +158,8 @@ DEFAULTS: dict = {
         "vad_noise_factor": 2.4,   # речь = громче шума комнаты во столько раз
         "volume": 1.0,             # громкость голоса Ноя (0.0–1.0)
         "stt_model": "auto",      # запасные уши whisper: auto = small ≥8 ГБ ОЗУ / base
-        "stt_device": "cpu",      # v0.20.0: cpu (по умолчанию — бережём VRAM) | auto | cuda
+        "stt_device": "auto",     # auto (CUDA если доступна, иначе CPU) | cpu | cuda | dml
+        "tts_device": "auto",     # auto (CUDA/DirectML GPU если доступны, иначе CPU int8) | cpu | cuda | dml
         # v0.36.4: быстрые уши GigaAM-v3 (Сбер) — включены по умолчанию,
         # как и должно было быть с самого начала: файлы качает сам Ной.
         "stt_gigaam": True,

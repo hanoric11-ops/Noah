@@ -108,9 +108,10 @@ class GigaAMEars:
     MODEL_NAME = "v3_ctc.int8.onnx"
     VOCAB_NAME = "v3_vocab.txt"
 
-    def __init__(self, model_dir: "str | Path", threads: int = 0) -> None:
+    def __init__(self, model_dir: "str | Path", threads: int = 0, device: str = "auto") -> None:
         self._dir = Path(model_dir)
         self._threads = int(threads or 0)
+        self._device = str(device or "auto").strip().lower()
         self._lock = threading.Lock()      # одна транскрипция за раз
         self._sess = None
         self._vocab: list[str] | None = None
@@ -118,6 +119,7 @@ class GigaAMEars:
         self._failed: str | None = None
         self._ready = False
         self._load_s = 0.0
+        self._provider = "CPUExecutionProvider"
 
     # ------------------------------------------------------------- статус
     @property
@@ -167,13 +169,40 @@ class GigaAMEars:
                 raise GigaAMError(self._failed)
             t0 = time.time()
             so = ort.SessionOptions()
-            # int8-свёртки на CPU: 4 потока — оптимум на Ryzen 5 3600
+            # int8-свёртки на CPU: 4 потока — оптимум; на GPU — выбранный провайдер
             so.intra_op_num_threads = self._threads or 4
             so.inter_op_num_threads = 1
             try:
-                self._sess = ort.InferenceSession(
-                    str(self._dir / self.MODEL_NAME), sess_options=so,
-                    providers=["CPUExecutionProvider"])
+                from noah._blue_shim import select_ort_providers
+                provs = select_ort_providers(self._device)
+            except Exception:
+                provs = ["CPUExecutionProvider"]
+            if "DmlExecutionProvider" in provs:
+                try:
+                    so.enable_mem_pattern = False
+                except Exception:
+                    pass
+            try:
+                try:
+                    self._sess = ort.InferenceSession(
+                        str(self._dir / self.MODEL_NAME), sess_options=so,
+                        providers=provs)
+                except Exception:
+                    if provs != ["CPUExecutionProvider"]:
+                        so_cpu = ort.SessionOptions()
+                        so_cpu.intra_op_num_threads = self._threads or 4
+                        so_cpu.inter_op_num_threads = 1
+                        self._sess = ort.InferenceSession(
+                            str(self._dir / self.MODEL_NAME), sess_options=so_cpu,
+                            providers=["CPUExecutionProvider"])
+                    else:
+                        raise
+                try:
+                    used = self._sess.get_providers()
+                    if used:
+                        self._provider = used[0]
+                except Exception:
+                    pass
                 self._vocab, self._blank = self._load_vocab()
             except Exception as e:                        # noqa: BLE001
                 self._failed = f"GigaAM не загрузилась: {e}"

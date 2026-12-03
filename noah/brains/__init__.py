@@ -67,9 +67,10 @@ class Router:
                     model=local_cfg.get("preferred_model", "auto"),
                     num_ctx=local_cfg.get("num_ctx", 8192),
                     temperature=local_cfg.get("temperature", 0.7),
-                    keep_alive=local_cfg.get("keep_alive", "10m"),
+                    keep_alive=local_cfg.get("keep_alive", "15m"),
                     num_predict=local_cfg.get("num_predict", 512),
                     fast=bool(local_cfg.get("fast", True)),
+                    num_gpu=local_cfg.get("num_gpu"),
                 )
         self.cloud: OpenAICompatProvider | None = None
         if cloud_cfg.get("enabled", False):

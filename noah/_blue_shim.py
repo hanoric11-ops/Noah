@@ -112,13 +112,50 @@ def _int8_beneficial() -> bool:
     return machine in ("aarch64", "arm64") and system != "darwin"
 
 
-def resolve_vector_estimator_path(onnx_dir: str | Path) -> Path:
-    """Путь к ``vector_estimator``: на x86/ARM64 CPU использует (или 1 раз
-    создаёт) dynamic-int8 копию ``vector_estimator.int8.onnx`` (~2x быстрее
-    на каждом шаге flow-matching), при невозможности — fallback на fp32.
+def select_ort_providers(device: str = "auto") -> list[str]:
+    """Выбрать оптимальный список ONNX Runtime провайдеров (GPU → CPU fallback).
+
+    Порядок для `device="auto"`:
+      1. `CUDAExecutionProvider` (если доступен в onnxruntime и устройство auto/cuda);
+      2. `DmlExecutionProvider` (DirectML на Windows для NVIDIA/AMD/Intel);
+      3. `CPUExecutionProvider`.
+    """
+    dev = str(device or "auto").strip().lower()
+    if dev == "cpu":
+        return ["CPUExecutionProvider"]
+    try:
+        import onnxruntime as ort
+        avail = set(ort.get_available_providers())
+    except Exception:
+        avail = set()
+    if dev == "cuda":
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
+    if dev in ("dml", "directml"):
+        return ["DmlExecutionProvider", "CPUExecutionProvider"] if "DmlExecutionProvider" in avail else ["CPUExecutionProvider"]
+    # auto
+    if "CUDAExecutionProvider" in avail:
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    if "DmlExecutionProvider" in avail:
+        return ["DmlExecutionProvider", "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
+
+
+def _uses_gpu_provider(providers: list[str] | None) -> bool:
+    return bool(providers) and any(
+        p in ("CUDAExecutionProvider", "DmlExecutionProvider", "ROCMExecutionProvider", "CoreMLExecutionProvider")
+        for p in providers
+    )
+
+
+def resolve_vector_estimator_path(onnx_dir: str | Path, providers: list[str] | None = None) -> Path:
+    """Путь к ``vector_estimator``: на GPU оставляет fp32 (dynamic-int8 граф
+    ориентирован на CPU), на x86/ARM64 CPU использует (или 1 раз создаёт)
+    dynamic-int8 копию ``vector_estimator.int8.onnx`` (~2x быстрее на CPU).
     """
     od = Path(onnx_dir)
     fp32 = od / "vector_estimator.onnx"
+    if _uses_gpu_provider(providers):
+        return fp32
     prec = (os.environ.get("BLUE_ONNX_PRECISION") or "auto").strip().lower()
     if prec == "fp32" or (prec == "auto" and not _int8_beneficial()):
         return fp32
@@ -156,11 +193,22 @@ def resolve_vector_estimator_path(onnx_dir: str | Path) -> Path:
 def load_onnx(path: str, opts=None, providers: list[str] | None = None):
     import onnxruntime as ort
 
-    return ort.InferenceSession(
-        str(path),
-        sess_options=opts,
-        providers=providers or ["CPUExecutionProvider"],
-    )
+    provs = list(providers or ["CPUExecutionProvider"])
+    sess_opts = opts
+    if "DmlExecutionProvider" in provs:
+        # DirectML в ONNX Runtime требует отключённый mem_pattern
+        if sess_opts is None:
+            sess_opts = ort.SessionOptions()
+        try:
+            sess_opts.enable_mem_pattern = False
+        except Exception:
+            pass
+    try:
+        return ort.InferenceSession(str(path), sess_options=sess_opts, providers=provs)
+    except Exception:
+        if provs != ["CPUExecutionProvider"]:
+            return ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+        raise
 
 
 def load_cfgs(onnx_dir: str | Path) -> dict:

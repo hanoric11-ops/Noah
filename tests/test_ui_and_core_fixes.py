@@ -700,4 +700,165 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     assert bm.speak_wav("Привет").is_file()
 
 
+def test_ru_g2p_morphological_stress_standard_and_slang():
+    """Морфолого-суффиксальные ударения и авто-ё для стандартной и обсценной/разговорной лексики."""
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+
+    g = RuG2P()
+
+    def _stress_pos(word: str) -> int | None:
+        w = _restore_yo(word.lower())
+        if w in _STRESS_WORDS:
+            return _STRESS_WORDS[w]
+        for i, c in enumerate(w):
+            if c == "ё":
+                return i
+        return _guess_stress_smart(w, list(w))
+
+    expected_vowels = [
+        # Приставка вы- (сов. vs несов. вид)
+        ("выбросить", 1),
+        ("выкидывать", 3),
+        ("выебать", 1),
+        ("выебываться", 2),
+        # Глагольные суффиксы (-ива-/-ыва-, -ировать, -ануть, -ашить/-ячить, -еть/-ел, 2-сл.)
+        ("показываешь", 3),
+        ("заёбывает", 2),
+        ("оптимизировать", 7),
+        ("ебануть", 4),
+        ("пизданулся", 6),
+        ("хуярить", 2),
+        ("херачу", 3),
+        ("ебашит", 2),
+        ("офигел", 4),
+        ("напиздел", 6),
+        ("служу", 4),
+        ("заебись", 4),
+        ("наебались", 4),
+        ("улыбнулась", 5),
+        # Именные и оценочные суффиксы + падежи + сленг/мат
+        ("мудака", 5),
+        ("писюн", 3),
+        ("писюна", 5),
+        ("движуха", 4),
+        ("бродяга", 4),
+        ("компьютерик", 5),
+        ("пидорас", 5),
+        ("уёбище", 1),
+        ("чудовище", 3),
+        ("охуенно", 3),
+        ("пиздато", 4),
+        ("пиздатее", 4),
+        ("быстрее", 5),
+        ("херово", 3),
+        ("топовый", 1),
+        ("похуистический", 9),
+        # Автовосстановление ё
+        ("отчет", 3),
+        ("пошел", 3),
+        ("пиздеж", 4),
+        ("долбоеб", 5),
+        ("хуевый", 2),
+        ("ебнутый", 0),
+    ]
+    for word, exp_idx in expected_vowels:
+        got = _stress_pos(word)
+        assert got == exp_idx, f"{word}: got stress idx {got}, expected {exp_idx}"
+
+    # Полная фраза _voice_test: Служу -> sɫʊʐˈu (ударное у), пользователь, точно в срок
+    phrase = "Привет! Голос Шира на связи, пользователь. Служу верно — напоминания скажу точно в срок."
+    ipa, oov = g.phonemize(phrase)
+    assert not oov
+    assert "sɫʊʐˈu" in ipa, ipa
+    assert "pˈolʲzəvətʲɪlʲ" in ipa, ipa
+    assert "f srˈok" in ipa, ipa
+
+
+def test_gpu_acceleration_and_streaming_tts(tmp_path, monkeypatch):
+    """GPU ORT-провайдеры + fallback на CPU, CUDA для LocalEars, num_gpu, wake hint и поток речи."""
+    import sys as _sys
+    import types as _types
+    from noah import _blue_shim as bs
+    from noah.brains.ollama_local import OllamaProvider
+    from noah.stt_gigaam import GigaAMEars
+    from noah.voice_engine import LocalEars
+    from noah.wake import WakeListener
+
+    # 1. _blue_shim.select_ort_providers + resolve_vector_estimator_path(GPU fp32 vs CPU int8)
+    onnx_d = tmp_path / "gpu_test"
+    onnx_d.mkdir()
+    fp32_f = onnx_d / "vector_estimator.onnx"
+    fp32_f.write_bytes(b"0" * 16)
+    int8_f = onnx_d / "vector_estimator.int8.onnx"
+    int8_f.write_bytes(b"1" * 1_100_000)
+
+    class _FakeSessOpts:
+        def __init__(self):
+            self.enable_mem_pattern = True
+
+    sess_calls = []
+
+    class _FakeOrt:
+        SessionOptions = _FakeSessOpts
+
+        @staticmethod
+        def get_available_providers():
+            return ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+
+        @staticmethod
+        def InferenceSession(path, sess_options=None, providers=None):
+            sess_calls.append((path, getattr(sess_options, "enable_mem_pattern", True), list(providers or [])))
+            if providers and providers[0] != "CPUExecutionProvider":
+                raise RuntimeError("simulated GPU init error")
+            return object()
+
+    monkeypatch.setitem(_sys.modules, "onnxruntime", _FakeOrt())
+    assert bs.select_ort_providers("auto") == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert bs.select_ort_providers("dml") == ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert bs.select_ort_providers("cpu") == ["CPUExecutionProvider"]
+
+    # На GPU оставляем fp32; на CPU берём int8
+    assert bs.resolve_vector_estimator_path(onnx_d, providers=["CUDAExecutionProvider", "CPUExecutionProvider"]) == fp32_f
+    assert bs.resolve_vector_estimator_path(onnx_d, providers=["CPUExecutionProvider"]) == int8_f
+
+    # load_onnx: при падении DML автоматически отключает mem_pattern и откатывается на CPU
+    sess = bs.load_onnx(str(fp32_f), providers=["DmlExecutionProvider", "CPUExecutionProvider"])
+    assert sess is not None
+    assert sess_calls[0][1] is False and sess_calls[0][2] == ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert sess_calls[1][2] == ["CPUExecutionProvider"]
+
+    # 2. GigaAMEars с GPU fallback
+    g_dir = tmp_path / "gigaam"
+    g_dir.mkdir()
+    (g_dir / GigaAMEars.MODEL_NAME).write_bytes(b"0" * 32)
+    (g_dir / GigaAMEars.VOCAB_NAME).write_text("▁ 0\nа 1\n<blk> 2\n", encoding="utf-8")
+    g = GigaAMEars(g_dir, threads=2, device="auto")
+    g._ensure()
+    assert g.ready is True
+
+    # 3. LocalEars.resolve() при auto выбирает CUDA если доступно
+    monkeypatch.setitem(_sys.modules, "ctranslate2", _types.SimpleNamespace(get_cuda_device_count=lambda: 1))
+    assert LocalEars(device="auto").resolve()[1] == "cuda"
+    monkeypatch.setitem(_sys.modules, "ctranslate2", _types.SimpleNamespace(get_cuda_device_count=lambda: 0))
+    assert LocalEars(device="auto").resolve()[1] == "cpu"
+
+    # 4. OllamaProvider: num_gpu передаётся в options
+    prov = OllamaProvider("http://127.0.0.1:11434", "qwen3:4b", num_gpu=99)
+    pl = prov._build_payload([{"role": "user", "content": "привет"}], tools=None, stream=True)
+    assert pl["options"]["num_gpu"] == 99
+
+    # 5. WakeListener.has_wake_hint
+    assert WakeListener.has_wake_hint("мой поставь таймер на пять минут", "ной") is True
+    assert WakeListener.has_wake_hint("проверка системы работает вполне отлично", "ной") is False
+    assert WakeListener.has_wake_hint("время", "ной") is True
+
+    # 6. Потоковая озвучка предложений в panel.py (проверка контракта кода)
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "_pump_voice_stream" in panel_src
+    assert "_voice_stream_active" in panel_src
+    assert "self._pump_voice_stream()" in panel_src
+    assert "self.speaker.stop()" in panel_src
+
+
+
 

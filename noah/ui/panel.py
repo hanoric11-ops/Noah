@@ -1061,6 +1061,8 @@ class Panel(QMainWindow):
         self._bubbles: list[str] = []        # html-пузыри текущего диалога
         self._stream_text: str | None = None # печатаемый сейчас ответ
         self._await_stream = False           # ждём ли стриминг после отправки
+        self._voice_stream_active = False    # потоковая озвучка по предложениям
+        self._voice_stream_pos = 0           # сколько символов уже отдано в рот
         self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
         # Фаза 5 «Профили»: кто сейчас за компьютером
@@ -5876,6 +5878,8 @@ class Panel(QMainWindow):
         self._bubbles = []
         self._stream_text = None
         self._await_stream = False
+        self._voice_stream_active = False
+        self._voice_stream_pos = 0
         self._flush_pending = False
         self.chat_view.clear()
 
@@ -5886,6 +5890,8 @@ class Panel(QMainWindow):
         self.input.clear()
         self._append_bubble("user", text, ts=time.time())
         self._await_stream = True
+        self._voice_stream_active = (str(channel or "") == "voice")
+        self._voice_stream_pos = 0
         self._set_status("thinking", "отправлен запрос…")
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
@@ -5898,6 +5904,8 @@ class Panel(QMainWindow):
     def _cancel_chat(self) -> None:
         self._await_stream = False
         self._stream_text = None
+        self._voice_stream_active = False
+        self._voice_stream_pos = 0
         self._flush_pending = False
         self.bus.send({"type": "chat.cancel"})
         self._set_status("idle")
@@ -6019,26 +6027,81 @@ class Panel(QMainWindow):
         for wdg in (self.sessions_list, self.recent_list, self.home_recent):
             wdg.blockSignals(False)
 
+    def _pump_voice_stream(self) -> None:
+        """Отправлять в Speaker законченные предложения прямо во время стриминга LLM."""
+        if not getattr(self, "_voice_stream_active", False):
+            return
+        if self.speaker is None or str(self.cfg.get("voice", {}).get("engine", "auto")) == "off":
+            return
+        buf = self._stream_text or ""
+        if self._voice_stream_pos >= len(buf):
+            return
+        head = buf.lstrip()
+        if head.startswith(("{", "[")) or "```" in buf[self._voice_stream_pos:]:
+            return
+        while True:
+            rem = buf[self._voice_stream_pos:]
+            if len(rem.strip()) < 14:
+                break
+            m = re.search(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})", rem)
+            if not m:
+                break
+            end = m.end()
+            # Ждём хотя бы пробел/перенос после знака препинания (не резать «3.14» или «т.д.»)
+            if end >= len(rem) and not rem.endswith(("\n", "!", "?", "…")):
+                break
+            chunk = rem[:end].strip()
+            if len(chunk) < 12:
+                # Короткий огрызок вроде «Да.» — приклеиваем к следующему предложению
+                next_m = re.search(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})", rem[end:])
+                if not next_m:
+                    break
+                end = end + next_m.end()
+                chunk = rem[:end].strip()
+            self._voice_stream_pos += end
+            while self._voice_stream_pos < len(buf) and buf[self._voice_stream_pos] in " \t\n\r":
+                self._voice_stream_pos += 1
+            if chunk:
+                self.speaker.say(chunk, force=True)
+
     # ================================================================== ШИНА
     def _on_bus(self, msg: dict) -> None:
         mtype = msg.get("type")
         if mtype == "chat.assistant":
+            final_text = str(msg.get("text", "") or "")
+            prev_stream = self._stream_text or ""
+            streamed_pos = int(getattr(self, "_voice_stream_pos", 0) or 0)
+            was_voice_stream = bool(getattr(self, "_voice_stream_active", False))
             self._stream_text = None
             self._await_stream = False
+            self._voice_stream_active = False
+            self._voice_stream_pos = 0
             self._flush_pending = False
-            self._append_bubble("noah", msg.get("text", ""), msg.get("brain", ""),
+            self._append_bubble("noah", final_text, msg.get("brain", ""),
                                ts=msg.get("ts"))
             self._set_status("idle")
             self._sessions_refresh.start()
             # v0.17.0 канальность: голосовые запросы — озвучиваем; чат — только
-            # текст. v0.20.0: врата voicebox.enabled заменены на voice.engine
-            # (Voicebox из тракта выведен).
+            # текст. При потоковой озвучке дочитываем только оставшийся хвост.
             if str(msg.get("channel") or "") == "voice" and self.speaker is not None \
                     and str(self.cfg.get("voice", {}).get("engine", "auto")) != "off":
-                self.speaker.say(msg.get("text", ""), force=True)
+                prefix_ok = (
+                    was_voice_stream
+                    and 0 < streamed_pos <= len(final_text)
+                    and prev_stream[:min(24, streamed_pos)] == final_text[:min(24, streamed_pos)]
+                )
+                if prefix_ok:
+                    tail = final_text[streamed_pos:].strip()
+                    if tail:
+                        self.speaker.say(tail, force=True)
+                else:
+                    self.speaker.say(final_text, force=True)
         elif mtype == "chat.user_echo":
-            # v0.17.0: голосовая команда будилки — показать в диалоге как реплику хозяина
+            # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
             self._append_bubble("user", str(msg.get("text", "")))
+            self._await_stream = True
+            self._voice_stream_active = True
+            self._voice_stream_pos = 0
         elif mtype == "voice.wake_status":
             # статус будилки: в журнал панели и в подсказку поля ввода
             txt = str(msg.get("text", ""))
@@ -6073,9 +6136,13 @@ class Panel(QMainWindow):
                 return
             if msg.get("reset"):
                 self._stream_text = ""
+                if self._voice_stream_pos > 0 and self.speaker is not None:
+                    self.speaker.stop()
+                self._voice_stream_pos = 0
             else:
                 delta = str(msg.get("text", ""))
                 self._stream_text = (self._stream_text or "") + delta
+                self._pump_voice_stream()
             if not getattr(self, "_flush_pending", False):
                 self._flush_pending = True
                 QTimer.singleShot(80, self._flush_chat_now)

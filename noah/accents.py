@@ -82,7 +82,7 @@ ACCENT_FIX: dict[str, str] = {
 }
 
 # слово целым: буквы (включая ё) и дефисные сложения («кто-то»)
-_WORD = re.compile(r"[А-Яа-яё]+(?:-[А-Яа-яё]+)*")
+_WORD = re.compile(r"[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*")
 
 
 def _fix_case(word: str, ref: str) -> str:
