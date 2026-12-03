@@ -597,7 +597,7 @@ class WakeListener:
                     self._on_partial("")
                 elif text and time.time() >= self._followup_from \
                         and time.time() < self._followup_until \
-                        and confident(meta, 0.60, -1.1) \
+                        and confident(meta, 0.55, -0.95) \
                         and not self.is_dribble(text) \
                         and (len(re.findall(r"[а-яёa-z0-9]+", text.lower())) >= 2
                              or len(audio) >= int(16000 * 1.2)):
@@ -613,7 +613,7 @@ class WakeListener:
                 return
             # ---- state == command: фрагмент команды
             cmd_audio.append(audio)
-            if text and confident(meta, 0.70, -1.2):
+            if text and confident(meta, 0.60, -1.0):
                 cmd_texts.append(text)
                 joined = " ".join(cmd_texts)
                 self._on_partial(joined[:200])
@@ -670,7 +670,7 @@ class WakeListener:
             if text:
                 try:
                     from noah import voice_engine as _ve
-                    _ok, _reason, _clean = _ve.validate_text(text, min_chars=1)
+                    _ok, _reason, _clean = _ve.validate_text(text, min_chars=2)
                     if not _ok:
                         journal.log("будилка",
                                     f"команда отброшена валидатором: {_reason}: "

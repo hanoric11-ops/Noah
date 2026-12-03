@@ -180,6 +180,11 @@ QPushButton#ghost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1
 QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
                           background: rgba(139, 92, 246, 0.08); }
 QPushButton#ghost:pressed { background: rgba(139, 92, 246, 0.16); }
+QPushButton#miniGhost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@;
+                        border-radius: 8px; padding: 3px 10px; font-size: 12px;
+                        font-weight: 600; }
+QPushButton#miniGhost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
+                              background: rgba(139, 92, 246, 0.10); }
 QPushButton#danger { background: rgba(239, 68, 68, 0.12);
                      border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5;
                      border-radius: 10px; }
@@ -217,11 +222,14 @@ QProgressBar::chunk { border-radius: 6px;
                       stop:0 @ACCENT@, stop:1 @ACCENT_LIGHT@); }
 
 /* ---------- поля ввода и списки ---------- */
-QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox {
+QTextBrowser, QPlainTextEdit {
     background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
     padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
-
-    }
+}
+QLineEdit, QComboBox {
+    background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
+    padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
+}
 
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
@@ -234,6 +242,13 @@ QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
 
 QListWidget::item:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@; }
 QListWidget::item:selected { background: rgba(139, 92, 246, 0.20); color: #ffffff; }
+QTreeView { background: @BG2@; alternate-background-color: rgba(255, 255, 255, 0.03);
+            border: 1px solid @BORDER@; border-radius: 10px; color: @TEXT0@; }
+QTreeView::item { padding: 4px 6px; }
+QTreeView::item:hover { background: rgba(139, 92, 246, 0.12); color: @TEXT0@; }
+QTreeView::item:selected { background: rgba(139, 92, 246, 0.24); color: #ffffff; }
+QHeaderView::section { background: @BG3@; color: @TEXT1@; border: none;
+                       border-right: 1px solid @BORDER@; padding: 5px 8px; }
 
 /* ---------- настройки ---------- */
 QGroupBox { background: rgba(26, 26, 46, 0.75); border: 1px solid @BORDER@;
@@ -1559,9 +1574,9 @@ class Panel(QMainWindow):
 
         # v0.9.0: переключатель «телефонного режима» — сворачивание сайдбара
         collapse = QPushButton("◂")
-        collapse.setObjectName("ghost")
+        collapse.setObjectName("miniGhost")
         collapse.setCursor(Qt.PointingHandCursor)
-        collapse.setFixedHeight(26)
+        collapse.setFixedHeight(28)
         collapse.setToolTip("Свернуть меню (узкий режим) — кнопки останутся иконками")
         collapse.clicked.connect(self._toggle_sidebar)
         self._side_collapse_btn = collapse
@@ -2480,7 +2495,8 @@ class Panel(QMainWindow):
             self.bus.send({"type": "files.status"})
             if self.files_search.text().strip():
                 self.bus.send({"type": "files.search",
-                               "query": self.files_search.text().strip()})
+                               "query": self.files_search.text().strip(),
+                               "current_dir": self.fs_address.text().strip()})
         elif idx == self.PAGE_MIND:
             self._refresh_mind()
 
@@ -2656,12 +2672,12 @@ class Panel(QMainWindow):
             return val
 
         self.sys_cpu = sys_block("⚙", "0%", "CPU")
-        self.sys_ram_lab = QLabel("—")
-        self.sys_ram_lab.setObjectName("statLabel")
-        self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
-        srow.addWidget(self.sys_ram_lab)
         self.sys_uptime = sys_block("◷", "0 ч", "аптайм")
         sv.addLayout(srow)
+        self.sys_ram_lab = QLabel("RAM: —")
+        self.sys_ram_lab.setObjectName("statLabel")
+        self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        sv.addWidget(self.sys_ram_lab)
         row2.addWidget(sys_card, 0, 1)
         self._row2_cards = [mem_card, sys_card]
         cv.addLayout(row2)
@@ -2710,7 +2726,7 @@ class Panel(QMainWindow):
         khead = FlowLayout(spacing=8)
         khead.addWidget(self._card_title("Что Ной о тебе знает"))
         edit_btn = QPushButton("Изменить  →")
-        edit_btn.setObjectName("ghost")
+        edit_btn.setObjectName("miniGhost")
         edit_btn.setCursor(Qt.PointingHandCursor)
         edit_btn.setFixedHeight(30)
         edit_btn.clicked.connect(lambda: self._switch_page(self.PAGE_MEMORY))
@@ -2735,8 +2751,9 @@ class Panel(QMainWindow):
         dhead.addWidget(self._card_title("Диалоги"))
         dhead.addStretch(1)
         all_btn = QPushButton("Все  →")
-        all_btn.setObjectName("ghost")
-        all_btn.setFixedHeight(26)
+        all_btn.setObjectName("miniGhost")
+        all_btn.setCursor(Qt.PointingHandCursor)
+        all_btn.setFixedHeight(28)
         all_btn.clicked.connect(lambda: self._switch_page(self.PAGE_CHAT))
         dhead.addWidget(all_btn)
         dv.addLayout(dhead)
@@ -2765,8 +2782,9 @@ class Panel(QMainWindow):
         ahead.addWidget(self._card_title("Действия"))
         ahead.addStretch(1)
         aj = QPushButton("Журнал  →")
-        aj.setObjectName("ghost")
-        aj.setFixedHeight(26)
+        aj.setObjectName("miniGhost")
+        aj.setCursor(Qt.PointingHandCursor)
+        aj.setFixedHeight(28)
         aj.clicked.connect(lambda: self._switch_page(self.PAGE_LOG))
         ahead.addWidget(aj)
         av2.addLayout(ahead)
@@ -2803,13 +2821,17 @@ class Panel(QMainWindow):
         scroll.setMinimumWidth(320)
         outer.addWidget(scroll, 1)
 
-        # ---------------- правая колонка (v0.9.2: не прячется; v0.9.3:
-        # сжимается до 240 px и тянется обратно до 300)
+        # ---------------- правая колонка (в прокрутке: на низком окне
+        # кнопки «Быстрые действия» не сжимаются и не обрезаются)
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(240)
+        right_scroll.setMaximumWidth(300)
         right = QWidget()
-        right.setMinimumWidth(240)
-        right.setMaximumWidth(300)
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setContentsMargins(0, 0, 2, 0)
         rv.setSpacing(12)
 
         st_card = self._card()
@@ -2851,6 +2873,7 @@ class Panel(QMainWindow):
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
             b.setObjectName("chipBtn")
+            b.setMinimumHeight(34)
             b.setCursor(Qt.PointingHandCursor)
             _ic = _qicon(icon)
             if _ic is not None:
@@ -2867,12 +2890,14 @@ class Panel(QMainWindow):
         recv.setSpacing(6)
         recv.addWidget(self._card_title("Недавние диалоги"))
         self.recent_list = QListWidget()
+        self.recent_list.setMinimumHeight(110)
         self.recent_list.itemClicked.connect(self._on_recent_clicked)
         recv.addWidget(self.recent_list, 1)
         rv.addWidget(rec_card, 1)
 
-        outer.addWidget(right)          # ширина плавает 232–300, сама не прячется
-        self._home_right = right
+        right_scroll.setWidget(right)
+        outer.addWidget(right_scroll)   # ширина плавает 240–300, сама не прячется
+        self._home_right = right_scroll
         return w
 
     def _update_know_chips(self) -> None:
@@ -3508,6 +3533,8 @@ class Panel(QMainWindow):
         mv.addWidget(self.mind_notes_v)
         self.mind_notes_list = QListWidget()
         self.mind_notes_list.setObjectName("mindList")
+        self.mind_notes_list.setWordWrap(True)
+        self.mind_notes_list.setMinimumHeight(140)
         mv.addWidget(self.mind_notes_list, 1)
         mnrow = QHBoxLayout()
         self.mind_note_text = QLineEdit()
@@ -3538,6 +3565,8 @@ class Panel(QMainWindow):
         iv.addWidget(self.mind_ideas_v)
         self.mind_ideas_list = QListWidget()
         self.mind_ideas_list.setObjectName("mindList")
+        self.mind_ideas_list.setWordWrap(True)
+        self.mind_ideas_list.setMinimumHeight(120)
         iv.addWidget(self.mind_ideas_list, 1)
         irow = QHBoxLayout()
         self.mind_idea_text = QLineEdit()
@@ -3610,7 +3639,7 @@ class Panel(QMainWindow):
         ghead.addWidget(b_gstat)
         gv.addLayout(ghead)
         self.mind_graph_text = QLineEdit()
-        self.mind_graph_text.setPlaceholderText("Сущность: например «Ноя»")
+        self.mind_graph_text.setPlaceholderText("Сущность: например «Пользователь» или «Ной»")
         self.mind_graph_text.setFixedHeight(38)
         gv.addWidget(self.mind_graph_text)
         grow = QHBoxLayout()
@@ -3754,7 +3783,7 @@ class Panel(QMainWindow):
             nid = it.get("id")
             topic = (it.get("topic") or "").strip()
             text = str(it.get("content") or "").strip()
-            label = f"#{nid} · {text[:90]}" + (f"  ({topic})" if topic else "")
+            label = f"#{nid} · {text[:240]}" + (f"  ({topic})" if topic else "")
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, nid)
             self.mind_notes_list.addItem(item)
@@ -3768,7 +3797,7 @@ class Panel(QMainWindow):
             nid = it.get("id")
             title = str(it.get("title") or "").strip()
             status = (it.get("status") or "new").strip()
-            label = f"#{nid} · [{status}] {title[:90]}"
+            label = f"#{nid} · [{status}] {title[:240]}"
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, nid)
             self.mind_ideas_list.addItem(item)
@@ -3804,6 +3833,7 @@ class Panel(QMainWindow):
         self.bus.send({"type": "mind.action", "action": "evolve_on" if on else "evolve_off"})
 
     def _mind_review(self) -> None:
+        self.mind_mod_result.setText("Провожу самоанализ… подождите несколько секунд.")
         self.bus.send({"type": "mind.action", "action": "review_now"})
 
     def _mind_add_note(self) -> None:
@@ -3879,6 +3909,7 @@ class Panel(QMainWindow):
         box.addButton("Отмена", QMessageBox.NoRole)
         box.exec()
         if box.clickedButton() is yes:
+            self.mind_mod_result.setText(f"Выполняю модуль «{name}»… подождите.")
             self.bus.send({"type": "mind.action", "action": "run_module",
                            "name": name, "confirmed": True})
 
@@ -5091,7 +5122,9 @@ class Panel(QMainWindow):
         scv.setSpacing(8)
         scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
         self.system_skills_list = QListWidget()
-        self.system_skills_list.setMinimumHeight(120)
+        self.system_skills_list.setMinimumHeight(180)
+        self.system_skills_list.setWordWrap(True)
+        self.system_skills_list.setUniformItemSizes(False)
         scv.addWidget(self.system_skills_list, 1)
         b_refresh = QPushButton("↻ Обновить")
         b_refresh.setObjectName("ghost")
@@ -5105,6 +5138,10 @@ class Panel(QMainWindow):
         srow.addWidget(b_show)
         srow.addStretch(1)
         scv.addLayout(srow)
+        self.system_skills_status = QLabel("")
+        self.system_skills_status.setObjectName("pageSub")
+        self.system_skills_status.setWordWrap(True)
+        scv.addWidget(self.system_skills_status)
         self.system_skills_body = QLabel("")
         self.system_skills_body.setObjectName("pageSub")
         self.system_skills_body.setWordWrap(True)
@@ -5122,9 +5159,7 @@ class Panel(QMainWindow):
             "По одной строке на шаг:\n"
             "открыть: C:\\Games\nоткрыть: хром\nсказать: Доброе утро!\n"
             "поиск: новости сегодня\nнапомнить: выпить таблетки | 18:30")
-        # v0.9.3: 96 вместо 120 — страница Навыков помещается в минимальное
-        # окно по высоте (560px) и ничего не сжимается
-        self.sk_steps.setFixedHeight(96)
+        self.sk_steps.setFixedHeight(132)
         fv.addRow("Имя:", self.sk_name)
         fv.addRow("Шаги:", self.sk_steps)
         row2 = QHBoxLayout()
@@ -5139,6 +5174,7 @@ class Panel(QMainWindow):
         self.skills_result.setObjectName("pageSub")
         self.skills_result.setWordWrap(True)
         v.addWidget(self.skills_result)
+        QTimer.singleShot(0, self._load_system_skills)
         # v0.9.3: страница в прокрутке — на невысоком окне ничего не сжимается
         return self._scroll_page(w)
 
@@ -5192,6 +5228,7 @@ class Panel(QMainWindow):
     # ---------------- v0.32.4: системные навыки SKILL.md
     def _load_system_skills(self) -> None:
         """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
+        status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
         try:
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
@@ -5199,7 +5236,7 @@ class Panel(QMainWindow):
         except Exception as exc:
             self.system_skills_list.clear()
             self.system_skills_body.setVisible(False)
-            self.skills_result.setText(f"Системные навыки недоступны: {exc}")
+            status_lbl.setText(f"Системные навыки недоступны: {exc}")
             return
         self.system_skills_list.clear()
         self._system_skills_cache = items
@@ -5208,9 +5245,9 @@ class Panel(QMainWindow):
             it.setData(Qt.UserRole, s.get("name"))
             self.system_skills_list.addItem(it)
         if not items:
-            self.skills_result.setText("Системных навыков (SKILL.md) нет.")
+            status_lbl.setText("Системных навыков (SKILL.md) нет.")
         else:
-            self.skills_result.setText(
+            status_lbl.setText(
                 f"Системных навыков (SKILL.md): {len(items)}. "
                 "Получить инструкции — кнопка «Показать инструкции».")
 
@@ -5395,7 +5432,7 @@ class Panel(QMainWindow):
         ]
         for label, kind in quick:
             b = QPushButton(label)
-            b.setObjectName("ghost")
+            b.setObjectName("miniGhost")
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(30)
             b.clicked.connect(lambda _=False, k=kind: self._fs_goto(k))
@@ -5416,7 +5453,7 @@ class Panel(QMainWindow):
         self.files_search = QLineEdit()
         self.files_search.setPlaceholderText(
             "Поиск по индексу: «отчёт», «паспорт»… Enter")
-        self.files_search.setFixedHeight(36)
+        self.files_search.setFixedHeight(38)
         self.files_search.setClearButtonEnabled(True)
         self.files_search.returnPressed.connect(self._files_search_clicked)
         lv.addWidget(self.files_search)
@@ -5436,7 +5473,7 @@ class Panel(QMainWindow):
         b_rescan.setCursor(Qt.PointingHandCursor)
         b_rescan.setToolTip("Пересканировать папки (Рабочий стол, Загрузки, Документы, "
                             "Игры и ваши папки). Всё локально, в фоне, без нагрузки.")
-        b_rescan.clicked.connect(lambda: self.bus.send({"type": "files.rescan"}))
+        b_rescan.clicked.connect(self._files_rescan_clicked)
         lrow.addWidget(b_open)
         lrow.addWidget(b_show)
         lrow.addWidget(b_rescan)
@@ -5456,15 +5493,15 @@ class Panel(QMainWindow):
         rv.setSpacing(8)
         arow = QHBoxLayout()
         b_up = QPushButton("↑  Вверх")
-        b_up.setObjectName("ghost")
+        b_up.setObjectName("miniGhost")
         b_up.setCursor(Qt.PointingHandCursor)
-        b_up.setFixedHeight(34)
+        b_up.setFixedHeight(38)
         b_up.clicked.connect(self._fs_up)
         arow.addWidget(b_up)
         self.fs_address = QLineEdit()
         self.fs_address.setPlaceholderText(
             "Путь — например C:\\Users — Enter, чтобы перейти")
-        self.fs_address.setFixedHeight(34)
+        self.fs_address.setFixedHeight(38)
         self.fs_address.returnPressed.connect(self._fs_go_address)
         arow.addWidget(self.fs_address, 1)
         rv.addLayout(arow)
@@ -5563,11 +5600,19 @@ class Panel(QMainWindow):
             pass
 
     # ------------------------------------------------------------ поиск по индексу
+    def _files_rescan_clicked(self) -> None:
+        self.files_result.setText("Обновляю файловый индекс в фоне…")
+        if hasattr(self, "_files_status") and isinstance(self._files_status, dict):
+            self._files_status["scanning"] = True
+            self._update_files_status()
+        self.bus.send({"type": "files.rescan"})
+
     def _files_search_clicked(self) -> None:
         q = self.files_search.text().strip()
         self._smart_tried = False          # новый запрос — умный догон снова доступен
         if q:
-            self.bus.send({"type": "files.search", "query": q})
+            self.bus.send({"type": "files.search", "query": q,
+                           "current_dir": self.fs_address.text().strip()})
 
     def _fill_files(self, items: list[dict], status: dict | None = None,
                     smart: bool = False, smart_query: str = "") -> None:
@@ -5600,7 +5645,8 @@ class Panel(QMainWindow):
                 self._smart_tried = True
                 self.files_result.setText("Точного имени нет — думаю с мозгом, как ещё мог "
                                           "называться файл…")
-                self.bus.send({"type": "files.smart_search", "query": q})
+                self.bus.send({"type": "files.smart_search", "query": q,
+                               "current_dir": self.fs_address.text().strip()})
             else:
                 self.files_result.setText("Ничего не нашлось. Уточните имя или обновите индекс.")
         elif items:
@@ -6041,6 +6087,8 @@ class Panel(QMainWindow):
         elif mtype == "memory.history":
             self._render_history(msg.get("items") or [])
         elif mtype == "stats":
+            if self.status_label.text().startswith("Подключение"):
+                self._set_status("idle")
             self._apply_stats(msg)
             self._boot_tick("stats")
         elif mtype == "actions.list":
@@ -6071,6 +6119,8 @@ class Panel(QMainWindow):
             self._brain_v = msg.get("local_model") or "?"
             self.brain_label.setText(
                 f"мозг: {msg.get('local_model') or '?'} · режим {msg.get('route_mode') or '?'}")
+            if self.status_label.text().startswith("Подключение"):
+                self._set_status("idle")
             if msg.get("profile"):
                 self._set_profile(msg.get("profile"), msg.get("profiles_known"),
                                   msg.get("user_name") or "")
@@ -6258,16 +6308,30 @@ class Panel(QMainWindow):
                 txt = str(result.get("text") or note or "Обзор разума завершён.")
                 self.mind_mod_result.setText(txt)
                 self._show_banner("Разум — самоанализ завершён", txt[:180], 7000)
+                self.bus.send({"type": "mind.status"})
+                self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
+                self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+                self.bus.send({"type": "mind.action", "action": "graph_stats"})
             elif action == "run_module":
                 txt = str(result.get("text") or note or "Модуль выполнен.")
                 self.mind_mod_result.setText(txt)
                 self._show_banner("Разум — модуль выполнен", txt[:180], 7000)
+                if str(result.get("status", "")) != "started":
+                    self.bus.send({"type": "mind.status"})
+                    self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
             elif action in ("evolve_on", "evolve_off"):
                 self._mind_set_evolve(bool(result.get("evolve")))
             elif action == "graph_stats":
-                self.mind_graph_v.setText(
-                    f"Граф знаний: вершин {result.get('nodes', 0)}, "
-                    f"связей {result.get('edges', 0)}.")
+                n_nodes = int(result.get("nodes", 0) or 0)
+                n_edges = int(result.get("edges", 0) or 0)
+                if n_nodes == 0:
+                    self.mind_graph_v.setText(
+                        "Граф знаний пока пуст (вершин 0, связей 0) — расскажите о себе "
+                        "в диалоге («Меня зовут…», «Я люблю…», «Проект X использует Python»), "
+                        "и связи появятся автоматически.")
+                else:
+                    self.mind_graph_v.setText(
+                        f"Граф знаний: вершин {n_nodes}, связей {n_edges}.")
             elif action == "graph_query":
                 node = result.get("node") or {}
                 links = [f"{l.get('relation', '?')} → {l.get('to', '?')}"
@@ -6984,7 +7048,34 @@ class Panel(QMainWindow):
         if event.type() == QEvent.WindowStateChange:
             if not self.isMinimized() and self.isVisible():
                 self._was_maximized = self.isMaximized()
+            self._sync_avatar_overlap()
+        elif event.type() in (QEvent.WindowActivate, QEvent.WindowDeactivate):
+            self._sync_avatar_overlap()
         super().changeEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._sync_avatar_overlap()
+        super().hideEvent(event)
+
+    def _sync_avatar_overlap(self) -> None:
+        """Не давать плавающей эмблеме перекрывать кнопки активной панели."""
+        av = getattr(self, "avatar", None)
+        if av is None:
+            return
+        if bool(self.cfg.get("ui", {}).get("avatar_over_panel", False)):
+            return
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            try:
+                if self.frameGeometry().intersects(av.frameGeometry()) and av.isVisible():
+                    self._avatar_auto_hidden = True
+                    av.hide()
+            except Exception:
+                pass
+        else:
+            if getattr(self, "_avatar_auto_hidden", False):
+                self._avatar_auto_hidden = False
+                if bool(self.cfg.get("ui", {}).get("show_avatar", True)):
+                    av.show()
 
     def _raise_panel(self) -> None:
         if getattr(self, "_was_maximized", False) or self.isMaximized():

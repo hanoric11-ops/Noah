@@ -363,14 +363,31 @@ class Mind:
                 return {"status": "ok", "node": node} if node else \
                     {"status": "not_found", "message": "сущность не найдена в графе знаний"}
             if a == "graph_stats":
-                return {"status": "ok", **self.knowledge.graph_stats()}
+                st = self.knowledge.graph_stats()
+                if not st.get("nodes"):
+                    try:
+                        for n in (self.knowledge.notes(limit=60) or []):
+                            txt = str(n.get("content") or "").strip()
+                            if txt:
+                                self.semantic.cognify(
+                                    txt,
+                                    source=str(n.get("source") or "память"),
+                                    store_note=False,
+                                    note_id=int(n.get("id") or 0),
+                                )
+                        st = self.knowledge.graph_stats()
+                    except Exception:
+                        pass
+                return {"status": "ok", **st}
             if a == "graph_export":
                 return {"status": "ok", "graph": self.knowledge.graph_export()}
             if a == "graph_import":
                 added = self.knowledge.graph_import(kw.get("graph") or {})
                 return {"status": "ok", "added": added}
             if a == "review_now":
-                return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
+                bg = bool(kw.get("background", not bool(kw.get("sync", False))))
+                return {"status": "ok",
+                        "text": self.evolution.review_now(trigger="ядро", background=bg)}
             if a == "review_status":
                 return {"status": "ok", "text": self.evolution.status_summary(),
                         "last_report": self.evolution.last_report()}
@@ -396,12 +413,16 @@ class Mind:
             if a == "modules":
                 return {"status": "ok", "items": self.modules.list_modules()}
             if a == "run_module":
+                if kw.get("sync"):
+                    return self.modules.run(str(kw.get("name", "")),
+                                            confirmed=bool(kw.get("confirmed")))
                 return self.modules.run_async(str(kw.get("name", "")),
                                               confirmed=bool(kw.get("confirmed")))
             if a == "module_result":
                 return {"status": "ok", "text": self.modules.last_result()}
             if a == "status":
                 return {"status": "ok",
+                        "evolve": self.evolution.evolve_enabled(),
                         "memory": self.knowledge.stats(),
                         "evolution": self.evolution.status_summary(),
                         "modules": [m["name"] for m in self.modules.list_modules()]}

@@ -132,11 +132,20 @@ def test_fileindex_rescan_synchronous_and_rebuild_alias(tmp_path):
 
     idx = FileIndex(tmp_path / "fileindex.db",
                     cfg={"index_enabled": True, "index_roots": [str(docs)]})
-    idx._roots = lambda: [docs]  # type: ignore[method-assign]
     idx.rebuild()
     res = idx.search("отчёт", limit=10)
     assert any("отчёт_проект.txt" in r.get("name", "") for r in res)
     assert idx.status()["files"] >= 1
+
+    # Неразрушающий rebuild удаляет пропавшие с диска файлы, сохраняя актуальные
+    stale = docs / "удалённый.txt"
+    stale.write_text("x", encoding="utf-8")
+    assert idx.scan_folder(docs) >= 1
+    assert any("удалённый.txt" in r.get("name", "") for r in idx.search("удалённый"))
+    stale.unlink()
+    idx.rebuild()
+    assert not any("удалённый.txt" in r.get("name", "") for r in idx.search("удалённый"))
+    assert any("отчёт_проект.txt" in r.get("name", "") for r in idx.search("отчёт"))
 
 
 def test_personal_habits_extract_and_skills_execution(tmp_path, monkeypatch):
@@ -331,3 +340,105 @@ def test_panel_ui_invariants_and_fixes():
             break
     else:
         pytest.fail("_refresh_mind не найден")
+
+    # 7. Ревизия 14 скриншотов: miniGhost, скролл правого блока, WordWrap в Разуме,
+    # высокий placeholder sk_steps, current_dir в Проводнике, _sync_avatar_overlap,
+    # стиль QTreeView и компактный padding для QLineEdit
+    assert "QPushButton#miniGhost" in src
+    assert "QTreeView {" in src
+    assert "self.system_skills_status" in src
+    assert "self.sk_steps.setFixedHeight(132)" in src
+    assert "self.mind_notes_list.setWordWrap(True)" in src
+    assert "self.mind_ideas_list.setWordWrap(True)" in src
+    assert '"current_dir": self.fs_address.text().strip()' in src
+    assert "self._sync_avatar_overlap()" in src
+    assert 'if self.status_label.text().startswith("Подключение"):' in src
+
+
+def test_screenshot_audit_regressions(tmp_path, monkeypatch):
+    from noah import voice_engine as ve
+    from noah.actions import files as files_act
+    from noah.core import _core_info_payload, _process_bus_message
+    from noah.reminders import parse_reminder_input
+
+    # Напоминания: "+5мин", "5 мин", "через 5 секунд"
+    for phrase, expected_due in (
+        ("напомни мне перезвонить клиенту через 5 секунд", "+5s"),
+        ("позвонить маме 5 мин", "+300s"),
+        ("+5мин позвонить маме", "+300s"),
+    ):
+        title, due = parse_reminder_input(phrase)
+        assert due == expected_due, f"Не распознано: {phrase!r} -> {due!r}"
+        assert title == "позвонить маме" or "клиенту" in title
+        assert not title.startswith("+")
+
+    # Голос: слабая уверенность Whisper (nsp=0.88, alp=-0.85) отсеивается валидатором
+    ok, _reason, _ = ve.validate_text(
+        "иза ботев на земл та",
+        meta={"no_speech_prob": 0.88, "avg_logprob": -0.85, "seconds": 2.0},
+    )
+    assert ok is False
+
+    core, bus, _ = _make_core(tmp_path, monkeypatch)
+
+    # core.info всегда передаёт route_mode (нет «режим ?»)
+    info = _core_info_payload(core, include_profile=True)
+    assert info["type"] == "core.info"
+    assert info.get("route_mode") and info["route_mode"] != "?"
+
+    # Проводник + set_file_index + current_dir для файла в открытой папке (dlc-toggler.exe)
+    assert files_act._INDEX is core._fileindex
+    sims = tmp_path / "Games" / "The Sims 4"
+    sims.mkdir(parents=True)
+    exe = sims / "dlc-toggler.exe"
+    exe.write_bytes(b"MZ")
+    res_f = core._files_action("files.search", {
+        "query": "dlc-toggler.exe",
+        "current_dir": str(sims),
+    })
+    assert any(it.get("name") == "dlc-toggler.exe" and it.get("dir") for it in res_f["items"])
+
+    # Быстрые команды чата: Проекты (вкл. опечатку «proect»), Навыки, Файлы
+    assert "Проектов пока нет" in core._personal_chat_fast("открой проект")
+    proj_dir = tmp_path / "demo_proj"
+    proj_dir.mkdir()
+    core._personal.projects_add("AlphaApp", str(proj_dir), profile=core._profile)
+    opened = []
+    monkeypatch.setattr(core, "_open_path", lambda p: opened.append(p))
+    assert "AlphaApp" in core._personal_chat_fast("открой proect")
+    assert opened == [str(proj_dir)]
+    assert "Ваши проекты" in core._personal_chat_fast("мои проекты")
+    assert "dlc-toggler.exe" in core._personal_chat_fast("найди файл dlc-toggler")
+
+    core._personal.skills_add("Утро", "сказать: Доброе утро", profile=core._profile)
+    assert "Ваши навыки" in core._personal_chat_fast("мои навыки")
+    assert "выполнен" in core._personal_chat_fast("запусти навык Утро")
+
+    # Разум: status включает evolve; sync review_now и run_module отдают результат; graph_stats наполняется
+    st = core._mind.mind_action("status")
+    assert "evolve" in st and isinstance(st["evolve"], bool)
+    core._mind.mind_action("remember", content="Меня зовут Алексей", source="тест")
+    gs = core._mind.mind_action("graph_stats")
+    assert gs["nodes"] >= 1 and gs["edges"] >= 1
+    _process_bus_message(core, bus, {
+        "type": "mind.action", "action": "run_module",
+        "name": "system_health", "confirmed": True, "origin": "panel",
+    })
+    mod_res = [m for m in bus.sent if m.get("type") == "mind.result"][-1]
+    assert mod_res["ok"] is True and mod_res["result"].get("status") != "started"
+    assert len(str(mod_res["result"].get("text") or "")) > 10
+
+    # Голосовая команда от будилки (origin="core", channel="voice") не отбрасывается как эхо
+    bus.sent.clear()
+    _process_bus_message(core, bus, {
+        "type": "chat.user", "text": "открой проект",
+        "channel": "voice", "origin": "core",
+    })
+    assert any(m.get("type") == "chat.assistant" for m in bus.sent)
+    # А обычное собственное эхо без channel="voice" по-прежнему игнорируется
+    bus.sent.clear()
+    _process_bus_message(core, bus, {
+        "type": "chat.assistant", "text": "эхо", "origin": "core",
+    })
+    assert not bus.sent
+

@@ -359,6 +359,11 @@ class NoahCore:
                 _data_dir / "fileindex.db",
                 cfg=self._config.get("files"),
             )
+            try:
+                from noah.actions.files import set_file_index
+                set_file_index(self._fileindex)
+            except Exception:
+                pass
         except Exception as exc:
             journal_log("ядро", "fileindex_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
@@ -460,8 +465,7 @@ class NoahCore:
                 if now - last_announce >= 30.0:
                     last_announce = now
                     try:
-                        bus.send({"type": "core.info",
-                                  "local_model": _chat_model_label(self)})
+                        bus.send(_core_info_payload(self))
                     except Exception:
                         pass
         except Exception:
@@ -1049,6 +1053,143 @@ class NoahCore:
         except Exception:
             return None
 
+    def _personal_chat_fast(self, text: str) -> str | None:
+        """Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).
+
+        Исключает галлюцинации LLM на коротких прямых командах:
+        «открой проект …», «мои проекты», «запусти навык …», «мои навыки»,
+        «найди файл …», «открой файл …».
+        """
+        import difflib
+        import re as _re
+        raw = str(text or "").strip()
+        if not raw:
+            return None
+        low = _re.sub(r"\s+", " ", raw.lower().replace("ё", "е")).strip()
+
+        # 1) Мои проекты
+        if _re.fullmatch(
+            r"(?:покажи\s+)?(?:мои\s+проекты|список\s+проектов|какие\s+(?:у\s+меня\s+)?проекты)\s*[?.!]*",
+            low,
+        ):
+            if self._personal is None:
+                return "Раздел проектов сейчас недоступен."
+            items = self._personal.projects_list(profile=self._profile)
+            if not items:
+                return ("Сохранённых проектов пока нет. Добавьте папку в разделе "
+                        "«Проекты» — и сможете открывать её фразой «открой проект Имя».")
+            lines = [f"Ваши проекты ({len(items)}):"]
+            for p in items[:20]:
+                mark = "✓" if Path(str(p.get("path", ""))).exists() else "?"
+                lines.append(f"• {p.get('name', '?')} — {p.get('path', '')} [{mark}]")
+            lines.append("Открыть: «открой проект Имя».")
+            return "\n".join(lines)
+
+        # 2) Открой проект [имя] (в т.ч. «открой proect» / «да, открой проект ...»)
+        m_proj = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:да[,!\s]+)?(?:открой|открыть)\s+"
+            r"(?:мой\s+)?(?:проект|proect|project)(?:\s+(.+?))?\s*[.!?]*",
+            low,
+        )
+        if m_proj and not _re.search(r"\bи\s+(?:проверь|напиши|сделай|создай|перескажи|объясни)\b", low):
+            if self._personal is None:
+                return "Раздел проектов сейчас недоступен."
+            items = self._personal.projects_list(profile=self._profile)
+            q_orig = (m_proj.group(1) or "").strip(" «»\"'")
+            # очищаем хвост вроде «proect»/«проект» если дублируется
+            q = _re.sub(r"^(?:проект|proect|project)\s+", "", q_orig).strip()
+            if not items:
+                return ("Проектов пока нет. Откройте раздел «Проекты» и добавьте папку проекта — "
+                        "после этого фраза «открой проект Имя» откроет её сразу.")
+            proj = None
+            if q:
+                proj = self._personal.projects_find(q, profile=self._profile)
+                if proj is None:
+                    # нечёткий подбор по имени проекта (опечатки/латиница)
+                    names = [str(p.get("name", "")) for p in items]
+                    close = difflib.get_close_matches(q, [n.lower() for n in names], n=1, cutoff=0.5)
+                    if close:
+                        proj = next((p for p in items if str(p.get("name", "")).lower() == close[0]), None)
+                    elif q in ("proect", "project") and len(items) == 1:
+                        proj = items[0]
+            elif len(items) == 1:
+                proj = items[0]
+            else:
+                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
+                return f"У вас несколько проектов: {names_txt}. Напишите: «открой проект <имя>»."
+
+            if proj is None:
+                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
+                return f"Проект «{q or q_orig}» не найден. Сохранённые проекты: {names_txt}."
+            path = str(proj.get("path", "") or "")
+            if path and Path(path).exists():
+                self._open_path(path)
+                return f"Открыл папку проекта «{proj.get('name', '?')}»: {path}"
+            return f"Проект «{proj.get('name', '?')}» есть в списке, но путь на диске не найден: {path}"
+
+        # 3) Мои навыки / Запусти навык <имя>
+        if _re.fullmatch(
+            r"(?:покажи\s+)?(?:мои\s+навыки|список\s+навыков|какие\s+(?:у\s+меня\s+)?навыки)\s*[?.!]*",
+            low,
+        ):
+            if self._personal is None:
+                return "Раздел навыков сейчас недоступен."
+            items = self._personal.skills_list(profile=self._profile)
+            if not items:
+                return ("Пользовательских навыков пока нет. Создайте навык в разделе «Навыки» — "
+                        "затем запускайте его командой «запусти навык Имя».")
+            lines = [f"Ваши навыки ({len(items)}):"]
+            for s in items[:20]:
+                lines.append(f"• {s.get('name', '?')} (#{s.get('id', '?')})")
+            lines.append("Запуск: «запусти навык Имя».")
+            return "\n".join(lines)
+
+        m_skill = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:запусти(?:ть)?|выполни(?:ть)?)\s+навык\s+(.+?)\s*[.!?]*",
+            low,
+        )
+        if m_skill:
+            if self._personal is None:
+                return "Раздел навыков сейчас недоступен."
+            q = m_skill.group(1).strip(" «»\"'")
+            sk = self._personal.skills_find(q, profile=self._profile)
+            if sk is None:
+                items = self._personal.skills_list(profile=self._profile)
+                known = ", ".join(str(s.get("name", "?")) for s in items[:10]) or "пока нет"
+                return f"Навык «{q}» не найден. Доступные навыки: {known}."
+            logs = self._run_skill_steps(sk)
+            return f"Навык «{sk.get('name', q)}» выполнен: " + ("; ".join(logs) if logs else "готово.")
+
+        # 4) Найди / Открой файл <имя>
+        m_file = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
+            low,
+        )
+        if m_file and not _re.search(r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй)\b", low):
+            verb = m_file.group(1)
+            q = m_file.group(2).strip(" «»\"'")
+            if not q:
+                return None
+            idx = self._get_fileindex()
+            items = idx.search(q, limit=10)
+            if not items:
+                st = idx.status() or {}
+                note = " Индекс ещё строится в фоне." if st.get("scanning") else ""
+                return f"Файл по запросу «{q}» в индексе не найден (проиндексировано файлов: {st.get('files', 0)}).{note}"
+            if verb in ("открой", "открыть"):
+                top = items[0]
+                p = str(top.get("path", "") or "")
+                if p and Path(p).exists():
+                    self._open_path(p)
+                    return f"Открыл файл: {p}"
+                return f"Нашёл запись «{top.get('name', q)}» ({p}), но файл больше не существует на диске."
+            lines = [f"Нашёл по запросу «{q}» ({len(items)}):"]
+            for it in items[:8]:
+                lines.append(f"• {it.get('name', '?')} — {it.get('path', '')}")
+            return "\n".join(lines)
+
+        return None
+
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
         if self._mind is None:
@@ -1111,7 +1252,9 @@ class NoahCore:
                 if _sup_fast:
                     mind_reply = self._supervisor_report_text()
                 elif is_default_owner:
-                    mind_reply = self._mind_preprocess(str(content or ""))
+                    mind_reply = self._personal_chat_fast(str(content or ""))
+                    if mind_reply is None:
+                        mind_reply = self._mind_preprocess(str(content or ""))
                 elif active_mind is not None:
                     try:
                         mind_reply = active_mind.preprocess(str(content or ""))
@@ -2062,6 +2205,11 @@ class NoahCore:
                 app_data_dir() / "fileindex.db",
                 cfg=self._config.get("files"),
             )
+            try:
+                from noah.actions.files import set_file_index
+                set_file_index(self._fileindex)
+            except Exception:
+                pass
         return self._fileindex
 
     def _files_action(self, action: str, message: dict) -> dict:
@@ -2074,15 +2222,23 @@ class NoahCore:
                 return {"status": idx.status(), "items": []}
             if action == "files.search":
                 q = str(message.get("query", "") or "")
+                cdir = str(message.get("current_dir", "") or "").strip()
+                if cdir and hasattr(idx, "scan_folder"):
+                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
                 files = idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                return {"items": [{"path": f["path"], "name": f.get("name", ""),
+                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
                                   for f in files],
                         "status": idx.status(), "smart": False}
             if action == "files.smart_search":
                 q = str(message.get("query", "") or "")
+                cdir = str(message.get("current_dir", "") or "").strip()
+                if cdir and hasattr(idx, "scan_folder"):
+                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
                 files = idx.smart_search(q, limit=50) if hasattr(idx, "smart_search") \
                     else idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                return {"items": [{"path": f["path"], "name": f.get("name", ""),
+                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
                                   for f in files],
                         "status": idx.status(), "smart": True,
                         "smart_query": q}
@@ -2478,6 +2634,24 @@ def _chat_model_label(core: "NoahCore") -> str:
         return "?"
 
 
+def _core_info_payload(core: "NoahCore", include_profile: bool = False) -> dict:
+    """Собрать честный core.info с моделью и режимом маршрутизации."""
+    payload = {
+        "type": "core.info",
+        "local_model": _chat_model_label(core),
+        "route_mode": str(((getattr(core, "_config", None) or {}).get("brains") or {})
+                          .get("route_mode", "local_first") or "local_first"),
+    }
+    if include_profile:
+        try:
+            payload["profile"] = core._profile
+            payload["profiles_known"] = core._profiles_known()
+            payload["user_name"] = core._profile_user_name()
+        except Exception:
+            pass
+    return payload
+
+
 def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     """Один шаг службы: сообщение из шины -> обработка -> ответ в шину.
 
@@ -2492,8 +2666,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     msg_type = str(message.get("type", ""))
     if msg_type not in _KNOWN_TYPES:
         return
-    # защита от собственного эха (шина развешивает сообщения всем клиентам)
-    if str(message.get("origin", "")) == "core":
+    # защита от собственного эха (шина развешивает сообщения всем клиентам),
+    # кроме голосовых команд от VoiceService (будилка живёт в процессе core
+    # и шлёт chat.user с channel="voice").
+    if str(message.get("origin", "")) == "core" and not (
+        msg_type == "chat.user" and str(message.get("channel", "")) == "voice"
+    ):
         return
 
     # ---- v0.30.0: голосовой тракт из интерфейса (см. VoiceService) ----
@@ -2507,8 +2685,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         core.reload_runtime_config()
         try:
             bus.send(core._stats_payload())
-            bus.send({"type": "core.info", "local_model": _chat_model_label(core),
-                      "route_mode": (core._config.get("brains") or {}).get("route_mode", "local_first")})
+            bus.send(_core_info_payload(core))
             _actions_items = []
             _overrides = ((core._config.get("actions") or {}).get("overrides") or {})
             for a in (core._actions_registry() or []):
@@ -2798,6 +2975,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 # передаём аргументы Разума (без action/type/origin/kind)
                 kw = {k: v for k, v in message.items()
                       if k not in ("type", "origin", "action")}
+                if action == "review_now" or (action == "run_module" and kw.get("confirmed")):
+                    kw.setdefault("sync", True)
                 _r = core._mind.mind_action(action, **kw)
                 # Сразу освежаем состояние, заметки и идеи для панели Разума
                 # (до mind.result, чтобы последним сообщением шины всегда был mind.result)
@@ -3077,7 +3256,7 @@ def serve_forever(port: int) -> int:
     journal_log("ядро", "serve_started",
                 detail=f"служба ядра отвечает на шине ws://127.0.0.1:{port} "
                        f"(мозг: {label})")
-    bus.send({"type": "core.info", "local_model": label})
+    bus.send(_core_info_payload(core, include_profile=True))
     print(f"[NoahCore] Служба ядра на шине ws://127.0.0.1:{port} (мозг: {label})")
 
     # уши поднимаются С ядром, если в конфиге включена будилка
@@ -3148,8 +3327,7 @@ def serve_forever(port: int) -> int:
                 core._poll_due_reminders(bus)
             if now - last_announce >= 30.0:
                 last_announce = now
-                bus.send({"type": "core.info",
-                          "local_model": _chat_model_label(core)})
+                bus.send(_core_info_payload(core))
     except KeyboardInterrupt:
         pass
     finally:

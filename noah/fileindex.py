@@ -36,23 +36,25 @@ def default_roots() -> list[Path]:
     la = os.environ.get("LOCALAPPDATA", "")
     roots = [
         home / "Desktop", home / "Downloads", home / "Documents",
-        home / "Pictures", home / "Videos", home / "Music",
-        Path(pf) / "Steam" / "steamapps" / "common",
-        Path(pf86) / "Steam" / "steamapps" / "common",
         Path("C:/Games"), Path("D:/Games"), Path("E:/Games"),
-        # v0.9.2: программы из Program Files и LOCALAPPDATA\Programs —
-        # хозяин искал Kira.exe из Program Files, а индекс туда не ходил
-        Path(pf), Path(pf86),
+        home / "Pictures", home / "Videos", home / "Music",
     ]
     if la:
         roots.append(Path(la) / "Programs")
+    roots.extend([
+        Path(pf) / "Steam" / "steamapps" / "common",
+        Path(pf86) / "Steam" / "steamapps" / "common",
+        # v0.9.2: программы из Program Files — после личных/игровых папок,
+        # чтобы быстрые корни индексировались в первую очередь
+        Path(pf), Path(pf86),
+    ])
     return [r for r in roots if str(r) and r != Path(".")]
 
 # глубина рекурсии по умолчанию — не уходить в бесконечные деревья
 # v0.9.2: 4 → 6 (файл хозяина лежал глубже, чем «видел» индекс)
 DEFAULT_DEPTH = 6
 MAX_DEPTH = 6                 # совместимость: переопределяется через cfg
-SCAN_PAUSE_S = 0.12          # пауза после каждой папки — система дышит
+SCAN_PAUSE_S = 0.02          # короткая пауза — не тормозит обход C:/Games
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 80000    # v0.9.2: 40000 → 80000 (индекс видел не всё)
 
@@ -224,6 +226,8 @@ class FileIndex:
         self._stop = threading.Event()
         self._rescan = threading.Event()
         self._thread: threading.Thread | None = None
+        self._scanning_now = False
+        self._rebuild_pending = False
         self.scanned = 0
         self.last_scan = 0.0
         self._count = 0                      # живой счётчик — без COUNT(*) на каждый файл
@@ -252,19 +256,25 @@ class FileIndex:
         self._rescan.set()
 
     def rescan(self, rebuild: bool = False) -> None:
-        """Запросить пересканирование (кнопка «Обновить индекс»)."""
+        """Запросить пересканирование (кнопка «Обновить индекс»).
+
+        При rebuild не обнуляем таблицу до окончания прохода — поиск
+        продолжает отвечать мгновенно, а пропавшие с диска пути удаляются
+        после завершения обхода (prune).
+        """
         if rebuild:
-            with self._lock:
-                self._conn.execute("DELETE FROM files")
-                self._conn.commit()
-            self._count = 0
+            self._rebuild_pending = True
+        self._scanning_now = True
         self._rescan.set()
         if not (self._thread and self._thread.is_alive()):
             try:
-                self._scan_all()
+                self._scan_all(prune=bool(rebuild))
                 self.last_scan = time.time()
             except Exception:
                 pass
+            finally:
+                self._scanning_now = False
+                self._rebuild_pending = False
 
     def rebuild(self) -> None:
         """Совместимость: полное перестроение индекса."""
@@ -279,9 +289,45 @@ class FileIndex:
             "scanned_total": self.scanned,
             "last_scan": self.last_scan,
             "roots": [str(r) for r in self._roots_cache],
-            "scanning": bool(self._thread and self._thread.is_alive()
-                             and idle is not None and not idle.is_set()),
+            "scanning": bool(self._scanning_now
+                             or (self._thread and self._thread.is_alive()
+                                 and idle is not None and not idle.is_set())),
         }
+
+    def scan_folder(self, folder: str | Path, max_depth: int = 2, limit_files: int = 400) -> int:
+        """Быстро доиндексировать одну открытую в проводнике папку."""
+        p = Path(str(folder or "")).expanduser()
+        if not p.is_dir():
+            return 0
+        added = 0
+        saved_depth = self._depth
+        try:
+            def _walk(cur: Path, d: int) -> None:
+                nonlocal added
+                if added >= limit_files or d > max_depth or self._stop.is_set():
+                    return
+                try:
+                    with os.scandir(cur) as it:
+                        for entry in it:
+                            if added >= limit_files or self._stop.is_set():
+                                return
+                            if self._excluded(entry.name):
+                                continue
+                            try:
+                                if entry.is_file(follow_symlinks=False):
+                                    st = entry.stat(follow_symlinks=False)
+                                    self._upsert(entry.path, entry.name, st)
+                                    added += 1
+                                elif entry.is_dir(follow_symlinks=False) and d < max_depth:
+                                    _walk(Path(entry.path), d + 1)
+                            except OSError:
+                                continue
+                except OSError:
+                    return
+            _walk(p, 0)
+        finally:
+            self._depth = saved_depth
+        return added
 
     def roots(self) -> list[Path]:
         """Папки для индекса: заданные хозяином (Настройки → «Свои папки»)
@@ -406,11 +452,15 @@ class FileIndex:
         self._idle.set()
         while not self._stop.is_set():
             self._idle.clear()
+            self._scanning_now = True
+            do_prune = bool(self._rebuild_pending)
+            self._rebuild_pending = False
             try:
-                self._scan_all()
+                self._scan_all(prune=do_prune)
             except Exception:
                 pass
             self.last_scan = time.time()
+            self._scanning_now = False
             self._idle.set()
             # ждём запрос на пересканирование или плановую перепроверку
             self._rescan.wait(RESCHEDULE_S)
@@ -420,11 +470,13 @@ class FileIndex:
         low = name.lower()
         return any(ex and (ex in low or low == ex) for ex in self._exclude)
 
-    def _scan_all(self) -> None:
+    def _scan_all(self, prune: bool = False) -> None:
         self._roots_cache = self.roots()
         with self._lock:
             self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         count = 0
+        seen: set[str] | None = set() if prune else None
+        scanned_any_root = False
         for root in self._roots_cache:
             if self._stop.is_set():
                 return
@@ -433,11 +485,20 @@ class FileIndex:
                     continue
             except OSError:
                 continue
-            count += self._scan_dir(root, depth=0)
+            scanned_any_root = True
+            count += self._scan_dir(root, depth=0, seen=seen)
             time.sleep(SCAN_PAUSE_S)
+        if prune and scanned_any_root and seen is not None and not self._stop.is_set():
+            with self._lock:
+                rows = self._conn.execute("SELECT path FROM files").fetchall()
+                stale = [(r[0],) for r in rows if r[0] not in seen]
+                if stale:
+                    self._conn.executemany("DELETE FROM files WHERE path = ?", stale)
+                    self._conn.commit()
+                self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         self.scanned = count
 
-    def _scan_dir(self, d: Path, depth: int) -> int:
+    def _scan_dir(self, d: Path, depth: int, seen: set[str] | None = None) -> int:
         if self._stop.is_set() or depth > self._depth:
             return 0
         n = 0
@@ -452,13 +513,15 @@ class FileIndex:
                         if entry.is_file(follow_symlinks=False):
                             st = entry.stat(follow_symlinks=False)
                             self._upsert(entry.path, entry.name, st)
+                            if seen is not None:
+                                seen.add(entry.path)
                             n += 1
-                            if n % 200 == 0:
-                                time.sleep(SCAN_PAUSE_S / 2)
+                            if n % 500 == 0:
+                                time.sleep(SCAN_PAUSE_S)
                             if self._count > self._max_files:
                                 return n
                         elif entry.is_dir(follow_symlinks=False):
-                            n += self._scan_dir(Path(entry.path), depth + 1)
+                            n += self._scan_dir(Path(entry.path), depth + 1, seen=seen)
                     except OSError:
                         continue
         except OSError:

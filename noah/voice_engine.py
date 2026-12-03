@@ -207,7 +207,7 @@ def validate_text(text: str, meta: dict | None = None,
             return False, "текст длиннее аудио", ""
         nsp = float(m.get("no_speech_prob") or 0.0)
         alp = float(m.get("avg_logprob") or -9.0)
-        if nsp > 0.9 and alp < -1.2:
+        if (nsp > 0.85 and alp < -0.75) or alp < -1.55 or nsp > 0.95:
             _ears_stat("не похоже на речь (низкая уверенность)")
             return False, "не похоже на речь (низкая уверенность)", ""
     _ears_stat(None)
@@ -1180,7 +1180,7 @@ class LocalEars:
                     alp = float(getattr(s, "avg_logprob", -9.0))
                     comp = max(comp, float(getattr(s, "compression_ratio", 0.0)))
                     # страховка: тихий/бессмысленный сегмент не несёт текст
-                    if t and not (nsp > 0.9 and alp < -1.2):
+                    if t and not ((nsp > 0.85 and alp < -0.75) or alp < -1.55 or nsp > 0.95):
                         texts.append(t)
                     w_sum += dur
                     alp_sum += alp * dur
