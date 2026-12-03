@@ -1346,12 +1346,20 @@ class NoahCore:
                     if sk:
                         chat_msgs.insert(0, {"role": "system", "content": sk})
                     # v0.33.18: мобильный ассистент — адаптация под телефон
-                    if str(message.get("channel", "")).lower() in ("mobile", "phone"):
+                    _ch_low = str(message.get("channel", "")).lower()
+                    if _ch_low in ("mobile", "phone"):
                         chat_msgs.insert(0, {"role": "system", "content":
                             "Ты ассистент Ноя, который отвечает на телeeфоне. "
                             "Отвечай кратко и по делу (3-5 предложений, без "
                             "воды), предложи быстрые следующие действия, если "
                             "полезно. Пользователь на телефоне — учти это."})
+                    elif _ch_low == "voice":
+                        chat_msgs.insert(0, {"role": "system", "content":
+                            "Запрос задан голосом — твой ответ будет сразу "
+                            "озвучен вслух. Отвечай живо, разговорно и кратко "
+                            "(1–4 предложения), без блоков кода ```, таблиц, "
+                            "длинных списков и голых ссылок URL; если нужно "
+                            "дать большой вывод или код — кратко перескажи суть."})
 
                     # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
                     scope_prof = scope.profile if scope is not None else None
@@ -3222,16 +3230,23 @@ def serve_forever(port: int) -> int:
     # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
     # llama.cpp сервер запускается сам, если в настройках выбрана
     # локальная модель (noah/llama_server.py). В фоне, без блокировки.
+    _llama_starting_bg = False
     try:
         from noah.llama_server import ensure_for_config as _ensure_llama
         _llama_info = _ensure_llama()
         if _llama_info.get("started"):
+            _llama_starting_bg = (_llama_info.get("reason") != "уже работает")
             journal_log("ядро", "llama_server",
                         detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
                                f"(порт {_llama_info.get('port')})")
     except Exception as _le:
         journal_log("ядро", "llama_server_error",
                     detail=f"{type(_le).__name__}: {_le}", level="w")
+    if not _llama_starting_bg and getattr(core, "_router", None) is not None:
+        try:
+            core._router.warmup_async(delay_s=0.5)
+        except Exception:
+            pass
     # v0.34.10 (пункт 2): фоновые службы (надзиратель, наблюдатель,
     # контроль нагрузки) — в адаптивном режиме: в простое редкие опросы
     # (цель 0–3%), при обработке запроса — интенсивные.

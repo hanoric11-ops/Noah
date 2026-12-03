@@ -275,7 +275,16 @@ def ensure_for_config() -> dict:
 
     def _runner():
         try:
-            start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
+            proc = start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
+            if proc is not None:
+                try:
+                    from noah.brains.llamacpp import LlamaCppProvider
+                    LlamaCppProvider(
+                        base_url=f"http://{DEFAULT_HOST}:{port}/v1",
+                        model=str(local.get("model") or model_file.stem),
+                    ).warmup()
+                except Exception:
+                    pass
         except Exception as e:
             log.error("llama-server не запустился: %s", e)
 

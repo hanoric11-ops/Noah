@@ -14,6 +14,7 @@ OpenAI-совместимые мозги по ролям:
 """
 import logging
 import re
+import threading
 import time
 
 from noah.brains.ollama_local import OllamaProvider, FallbackNeeded, GenerationCancelled
@@ -224,6 +225,7 @@ class Router:
                     keep_alive=lc.get("keep_alive", "1h"),
                     num_predict=lc.get("num_predict", 512),
                     fast=bool(lc.get("fast", True)),
+                    num_gpu=lc.get("num_gpu"),
                 )
             except Exception:
                 log.exception("Модель роли %s не создана", role)
@@ -241,6 +243,23 @@ class Router:
         fn = getattr(self.local, "warmup", None)
         if callable(fn):
             fn()
+
+    def warmup_async(self, delay_s: float = 0.0) -> threading.Thread | None:
+        """Неблокирующий фоновый прогрев локального мозга при старте ядра."""
+        if self.local is None or not callable(getattr(self.local, "warmup", None)):
+            return None
+
+        def _job():
+            if delay_s > 0:
+                time.sleep(delay_s)
+            try:
+                self.warmup()
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_job, daemon=True, name="noah-brain-warmup")
+        t.start()
+        return t
 
     # ---------- приватность ----------
     @staticmethod

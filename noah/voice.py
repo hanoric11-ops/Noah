@@ -93,24 +93,124 @@ def _normalize_gain(arr):
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2190-\u21FF"
     "\u2300-\u23FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\uFE0F\u200D]+")
-_MD_RE = re.compile(r"[*_`#>~\[\]]+")
+_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?(?:```|$)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|mailto:|/)[^)]*\)")
+_URL_RE = re.compile(r"https?://([^\s<>\"'()]+)")
+_TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+_MD_RE = re.compile(r"[*_`#>~\[\]|]+")
 _WS_RE = re.compile(r"\s{2,}")
 
 
+def _url_to_host(match: re.Match) -> str:
+    raw = match.group(1)
+    trail = ""
+    while raw and raw[-1] in ".,!?;:":
+        trail = raw[-1] + trail
+        raw = raw[:-1]
+    host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if host.lower().startswith("www."):
+        host = host[4:]
+    return (host or "ссылка") + trail
+
+
 def clean_for_speech(text: str) -> str:
-    """Текст для рта: без эмодзи/разметки/служебных скобок и тегов эмоций."""
+    """Текст для рта: без кода, таблиц, длинных URL, эмодзи, разметки и тегов эмоций."""
     t = str(text or "")
     try:
         from noah.voice_director import strip_voice_markers
         t = strip_voice_markers(t)
     except Exception:
         pass
+    t = _CODE_BLOCK_RE.sub(" ", t)
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _URL_RE.sub(_url_to_host, t)
+    t = _TABLE_SEP_RE.sub(" ", t)
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
     t = _MD_RE.sub(" ", t)
     t = t.replace("№", "номер ").replace("→", " — ").replace("%", " процентов")
-    t = _WS_RE.sub(" ", t).strip()
+    t = re.sub(r"\s+", " ", t).strip()
     return t
+
+
+_STREAM_CUT_RE = re.compile(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})")
+_STREAM_ABBR_RE = re.compile(
+    r"(?:^|[\s(])(?:т\.?\s*д|т\.?\s*п|т\.?\s*е|и\s+др|пр|см|стр|рис|"
+    r"сек|мин|руб|коп|шт|тыс|млн|млрд|г|ул|д|кв|в|гл|табл)\.$",
+    re.IGNORECASE,
+)
+_STREAM_LIST_NUM_RE = re.compile(r"(?:^|\n)\s*\d+\.$")
+_STREAM_INITIAL_RE = re.compile(r"(?:^|\s)[А-ЯЁA-Z]\.$")
+
+
+def next_voice_stream_step(buf: str, pos: int) -> tuple[str | None, int]:
+    """Следующий шаг потоковой озвучки: (текст_или_пусто, новая_позиция).
+
+    - None и pos == old_pos: пока рано озвучивать (копим токены или ждём конец ```).
+    - "" и new_pos > old_pos: пропущен блок кода ```...``` или короткий тег без озвучки.
+    - непустой str и new_pos > old_pos: законченная фраза для Speaker.
+    """
+    n = len(buf)
+    if pos >= n or buf.lstrip().startswith(("{", "[")):
+        return None, pos
+
+    rem = buf[pos:]
+    fence = rem.find("```")
+    if fence == 0:
+        end_fence = rem.find("```", 3)
+        if end_fence < 0:
+            return None, pos
+        new_pos = pos + end_fence + 3
+        while new_pos < n and buf[new_pos] in " \t\n\r":
+            new_pos += 1
+        return "", new_pos
+
+    work = rem[:fence] if fence > 0 else rem
+    if fence < 0 and len(work.strip()) < 14:
+        return None, pos
+
+    search_at = 0
+    chosen_end: int | None = None
+    while True:
+        m = _STREAM_CUT_RE.search(work, search_at)
+        if not m:
+            break
+        end = m.end()
+        if fence < 0 and end >= len(work) and not work.endswith(("\n", "!", "?", "…")):
+            break
+        cand = work[:end]
+        if cand.endswith("."):
+            if (
+                _STREAM_ABBR_RE.search(cand)
+                or _STREAM_LIST_NUM_RE.search(cand)
+                or _STREAM_INITIAL_RE.search(cand)
+            ):
+                search_at = end
+                continue
+        if len(cand.strip()) < 12:
+            next_m = _STREAM_CUT_RE.search(work, end)
+            if not next_m:
+                if fence > 0 and len(work.strip()) >= 8:
+                    chosen_end = len(work)
+                break
+            search_at = end
+            continue
+        chosen_end = end
+        break
+
+    if chosen_end is None:
+        if fence > 0:
+            chosen_end = len(work)
+        else:
+            return None, pos
+
+    chunk = work[:chosen_end].strip()
+    new_pos = pos + chosen_end
+    while new_pos < n and buf[new_pos] in " \t\n\r":
+        new_pos += 1
+    if fence > 0 and len(chunk) < 4:
+        return "", new_pos
+    return (chunk or None), new_pos
 
 
 def tmp_wav(kind: str = "noah") -> Path:

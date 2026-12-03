@@ -1305,6 +1305,109 @@ def test_hardware_device_selectors_and_live_reconfigure(monkeypatch, tmp_path):
         assert token in src, f"В panel.py отсутствует {token!r}"
 
 
+def test_brain_warmup_voice_channel_clean_speech_and_stream_step(monkeypatch, tmp_path):
+    """Пункт 2: автоподбор LLM по VRAM, прогрев мозга, голосовой промпт и чистый поток речи."""
+    import noah.hardware as hwmod
+    from noah.brains import Router
+    from noah.brains.ollama_local import OllamaProvider
+    from noah.voice import clean_for_speech
+
+    # 1. Автоподбор параметров локального LLM под реальную VRAM
+    rec_cpu = hwmod.recommend_local_llm_settings("qwen3:4b", prof={"gpu_name": None, "gpu_vram_gb": 0.0, "ram_gb": 16.0})
+    assert rec_cpu["mode"] == "cpu" and rec_cpu["num_gpu"] == 0
+
+    rec_gpu = hwmod.recommend_local_llm_settings("qwen3:4b", prof={"gpu_name": "RTX 4070", "gpu_vram_gb": 12.0, "ram_gb": 32.0})
+    assert rec_gpu["mode"] == "gpu" and rec_gpu["num_gpu"] == -1 and rec_gpu["num_ctx"] == 8192
+
+    rec_hyb = hwmod.recommend_local_llm_settings("qwen3:8b", prof={"gpu_name": "GTX 1650", "gpu_vram_gb": 4.0, "ram_gb": 16.0})
+    assert rec_hyb["mode"] == "hybrid" and 6 <= rec_hyb["num_gpu"] <= 28
+
+    # 2. OllamaProvider.warmup() учитывает num_gpu и отключает think для qwen3; Router.warmup_async()
+    seen_payloads = []
+    prov = OllamaProvider("http://127.0.0.1:11434", "qwen3:4b", num_ctx=4096, fast=True, num_gpu=0)
+    monkeypatch.setattr(prov, "_post", lambda pl, timeout=None: seen_payloads.append(pl) or {})
+    prov.warmup()
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["options"]["num_gpu"] == 0
+    assert seen_payloads[0]["think"] is False
+
+    router = Router({"local": {"enabled": True, "provider": "ollama", "model": "qwen3:4b", "num_gpu": 16},
+                     "roles": {"selfdev": "llama3:8b"}})
+    role_prov = router._local_for_role("selfdev")
+    assert role_prov is not None and role_prov.num_gpu == 16
+
+    warmed = []
+    monkeypatch.setattr(router, "warmup", lambda: warmed.append(True))
+    th = router.warmup_async()
+    assert th is not None
+    th.join(timeout=2)
+    assert warmed == [True]
+
+    # 3. NoahCore при channel="voice" вставляет инструкцию живой речи
+    core_dir = tmp_path / "core_voice"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    core, _bus, _cfgmod = _make_core(core_dir, monkeypatch)
+    try:
+        captured_msgs = []
+        monkeypatch.setattr(core, "_do_chat", lambda msgs, **kw: captured_msgs.append(list(msgs)) or {"role": "assistant", "content": "Готово."})
+        core.handle_message({"type": "chat", "content": "Как обновить пакет?", "channel": "voice"})
+        assert captured_msgs
+        sys_txt = "\n".join(str(m.get("content", "")) for m in captured_msgs[0] if m.get("role") == "system")
+        assert "Запрос задан голосом" in sys_txt
+
+        captured_msgs.clear()
+        core.handle_message({"type": "chat", "content": "Привет, расскажи анекдот"})
+        sys_txt_text = "\n".join(str(m.get("content", "")) for m in captured_msgs[0] if m.get("role") == "system")
+        assert "Запрос задан голосом" not in sys_txt_text
+    finally:
+        core.stop()
+
+    # 4. clean_for_speech: код, Markdown-ссылки, длинные URL и таблицы не уходят в рот
+    dirty = (
+        "Вот [репозиторий Ноя](https://github.com/hanoric11-ops/Noah/issues/12) "
+        "и ссылка https://docs.python.org/3/library/re.html.\n"
+        "| Имя | Значение |\n| --- | --- |\n| Статус | ОК |\n"
+        "```python\nprint('secret syntax')\n```\n"
+        "Запусти `pytest` — всё готово!"
+    )
+    cleaned = clean_for_speech(dirty)
+    assert "print(" not in cleaned and "secret syntax" not in cleaned
+    assert "https://" not in cleaned and "issues/12" not in cleaned and "library/re.html" not in cleaned
+    assert "репозиторий Ноя" in cleaned and "docs.python.org." in cleaned
+    assert "---" not in cleaned and "pytest" in cleaned and "всё готово!" in cleaned
+    assert clean_for_speech("```json\n{\"a\": 1}\n```") == ""
+
+    # 5. next_voice_stream_step из noah.voice: сокращения, списки и пропуск ```...```
+    from noah.voice import next_voice_stream_step as step
+
+    # Не режем на 15 сек. и т.д.
+    s_abbr = "Загрузка заняла 15 сек. и т.д. Но система уже готова! "
+    ch, p1 = step(s_abbr, 0)
+    assert ch == "Загрузка заняла 15 сек. и т.д. Но система уже готова!"
+    assert p1 == len(s_abbr)
+
+    # Не режем нумерованный список «1. ...»
+    s_list = "1. Первый шаг полностью выполнен. "
+    ch_l, p_l = step(s_list, 0)
+    assert ch_l == "1. Первый шаг полностью выполнен." and p_l == len(s_list)
+
+    # Ждём незакрытый блок кода, затем перепрыгиваем закрытый и читаем дальше
+    s_open = "Ок:\n```python\nx = 1"
+    ch0, p0 = step(s_open, 0)
+    assert ch0 == "" and p0 == 4  # слишком короткий префикс до ``` не зависает
+    ch_wait, p_wait = step(s_open, p0)
+    assert ch_wait is None and p_wait == p0
+
+    s_intro = "Вот пример:\n```python\nx = 1\n```\nВсё работает отлично! "
+    ch_i, pi = step(s_intro, 0)
+    assert ch_i == "Вот пример:" and pi == 12
+    ch_skip, p_skip = step(s_intro, pi)
+    assert ch_skip == "" and p_skip > pi
+    ch_after, p_after = step(s_intro, p_skip)
+    assert ch_after == "Всё работает отлично!" and p_after == len(s_intro)
+
+
+
 
 
 

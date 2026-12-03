@@ -156,3 +156,44 @@ def summary_line(prof: dict | None = None) -> str:
     return (f"железо: проба системы — {gpu}; ОЗУ {p.get('ram_gb', 0):.0f} ГБ; "
             f"ЦП: {p.get('cpu', 'неизвестен')}; на диске свободно "
             f"{p.get('disk_free_gb', 0):.0f} ГБ · режим речи: {word}")
+
+
+def recommend_local_llm_settings(model_name: str = "", prof: dict | None = None) -> dict:
+    """Рекомендация слоёв GPU (num_gpu) и контекста (num_ctx) по реальной VRAM/ОЗУ."""
+    p = prof or profile()
+    vram = float(p.get("gpu_vram_gb") or 0.0)
+    ram = float(p.get("ram_gb") or 0.0)
+    gpu_name = p.get("gpu_name")
+
+    try:
+        from noah.ipw import estimate_model_vram_gb
+        est_vram = float(estimate_model_vram_gb(model_name))
+    except Exception:
+        est_vram = 3.5
+
+    if not gpu_name or vram < 2.0:
+        return {
+            "mode": "cpu",
+            "num_gpu": 0,
+            "num_ctx": 4096 if ram >= 8.0 else 2048,
+            "est_model_vram_gb": est_vram,
+            "reason": "видеокарта не найдена или мало VRAM — надёжно на CPU",
+        }
+    if vram >= est_vram + 0.6:
+        return {
+            "mode": "gpu",
+            "num_gpu": -1,
+            "num_ctx": 8192 if vram >= 8.0 else 4096,
+            "est_model_vram_gb": est_vram,
+            "reason": f"хватает VRAM ({vram:.1f} ГБ >= ~{est_vram:.1f} ГБ) — вся модель на GPU",
+        }
+    # Частичная разгрузка на видеокарту (гибрид GPU+RAM)
+    layers = max(6, min(28, int(round(32.0 * max(0.2, (vram - 0.6) / max(est_vram, 1.0))))))
+    return {
+        "mode": "hybrid",
+        "num_gpu": layers,
+        "num_ctx": 4096,
+        "est_model_vram_gb": est_vram,
+        "reason": (f"VRAM впритык ({vram:.1f} ГБ на ~{est_vram:.1f} ГБ модели) — "
+                   f"около {layers} слоёв на GPU, остальное в ОЗУ"),
+    }

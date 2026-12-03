@@ -460,13 +460,23 @@ class OllamaProvider:
         try:
             if self.requested_model == "auto":
                 self.resolve_model()
-            self._post({
+            opts = {
+                "num_ctx": max(512, min(int(self.num_ctx or 2048), 2048)),
+                "num_predict": 1,
+            }
+            if self.num_gpu is not None and self.num_gpu >= 0:
+                opts["num_gpu"] = self.num_gpu
+            msg = "пинг /no_think" if (self.fast and self._is_thinking_model()) else "пинг"
+            payload = {
                 "model": self.model(),
-                "messages": [{"role": "user", "content": "пинг"}],
+                "messages": [{"role": "user", "content": msg}],
                 "stream": False,
-                "options": {"num_ctx": 512, "num_predict": 1},
+                "options": opts,
                 "keep_alive": self.keep_alive,
-            }, timeout=(10, 120))
+            }
+            if self.fast and self._is_thinking_model():
+                payload["think"] = False
+            self._post(payload, timeout=(4, 60))
             log.info("Модель %s прогрета (в памяти)", self.model())
         except Exception as e:
             log.info("Прогрев не удался (не страшно): %s", e)

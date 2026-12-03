@@ -6178,33 +6178,11 @@ class Panel(QMainWindow):
         if self.speaker is None or str(self.cfg.get("voice", {}).get("engine", "auto")) == "off":
             return
         buf = self._stream_text or ""
-        if self._voice_stream_pos >= len(buf):
-            return
-        head = buf.lstrip()
-        if head.startswith(("{", "[")) or "```" in buf[self._voice_stream_pos:]:
-            return
         while True:
-            rem = buf[self._voice_stream_pos:]
-            if len(rem.strip()) < 14:
+            chunk, new_pos = voicemod.next_voice_stream_step(buf, self._voice_stream_pos)
+            if new_pos <= self._voice_stream_pos:
                 break
-            m = re.search(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})", rem)
-            if not m:
-                break
-            end = m.end()
-            # Ждём хотя бы пробел/перенос после знака препинания (не резать «3.14» или «т.д.»)
-            if end >= len(rem) and not rem.endswith(("\n", "!", "?", "…")):
-                break
-            chunk = rem[:end].strip()
-            if len(chunk) < 12:
-                # Короткий огрызок вроде «Да.» — приклеиваем к следующему предложению
-                next_m = re.search(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})", rem[end:])
-                if not next_m:
-                    break
-                end = end + next_m.end()
-                chunk = rem[:end].strip()
-            self._voice_stream_pos += end
-            while self._voice_stream_pos < len(buf) and buf[self._voice_stream_pos] in " \t\n\r":
-                self._voice_stream_pos += 1
+            self._voice_stream_pos = new_pos
             if chunk:
                 self.speaker.say(chunk, force=True)
 
@@ -6234,12 +6212,15 @@ class Panel(QMainWindow):
                     and 0 < streamed_pos <= len(final_text)
                     and prev_stream[:min(24, streamed_pos)] == final_text[:min(24, streamed_pos)]
                 )
-                if prefix_ok:
-                    tail = final_text[streamed_pos:].strip()
-                    if tail:
-                        self.speaker.say(tail, force=True)
-                else:
-                    self.speaker.say(final_text, force=True)
+                if was_voice_stream and not prefix_ok and streamed_pos > 0:
+                    self.speaker.stop()
+                to_speak = final_text[streamed_pos:].strip() if prefix_ok else final_text
+                if to_speak:
+                    cleaned = voicemod.clean_for_speech(to_speak)
+                    if cleaned:
+                        self.speaker.say(to_speak, force=True)
+                    elif streamed_pos == 0 and final_text.strip():
+                        self.speaker.say("Готово, детали показал на экране.", force=True)
         elif mtype == "chat.user_echo":
             # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
             self._append_bubble("user", str(msg.get("text", "")))
