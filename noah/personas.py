@@ -59,8 +59,9 @@ _FIELDS = ("description", "personality", "scenario", "first_mes",
 
 _slug_re = re.compile(r"[^a-z0-9_-]+")
 
-# кеш активной карточки (сбрасывается мутаторами)
+# кеш активной карточки (сбрасывается мутаторами или при смене PERSONAS_DIR)
 _active_cache: "dict | None" = None
+_cache_dir: "Path | None" = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -261,7 +262,10 @@ def get(slug: str) -> dict | None:
 
 def active_slug() -> str:
     """Slug активной личности («» — обычный Ной без карточки)."""
-    global _active_cache
+    global _active_cache, _cache_dir
+    if _cache_dir != PERSONAS_DIR:
+        _active_cache = None
+        _cache_dir = PERSONAS_DIR
     if _active_cache is None:
         _active_cache = str(_load_state().get("active") or "")
     return _active_cache
@@ -269,13 +273,14 @@ def active_slug() -> str:
 
 def get_active() -> dict | None:
     """Активная карточка (или None). Файл удалён — честно сбрасываем."""
-    global _active_cache
+    global _active_cache, _cache_dir
     slug = active_slug()
     if not slug:
         return None
     card = get(slug)
     if card is None:
         _active_cache = ""
+        _cache_dir = PERSONAS_DIR
         _save_state({"active": ""})
         return None
     return card
@@ -283,7 +288,7 @@ def get_active() -> dict | None:
 
 def set_active(name_or_slug: str) -> bool:
     """Включить личность по slug или имени (без учёта регистра)."""
-    global _active_cache
+    global _active_cache, _cache_dir
     q = str(name_or_slug or "").strip().lower()
     if not q:
         return False
@@ -298,6 +303,7 @@ def set_active(name_or_slug: str) -> bool:
     if target is None:
         return False
     _active_cache = target
+    _cache_dir = PERSONAS_DIR
     _save_state({"active": target})
     try:
         from noah.journal import log
@@ -439,6 +445,9 @@ def prompt_block(fast: bool = False) -> "str | None":
         return None
 
 
+persona_block = prompt_block
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # действия (tools): список / включить / сбросить / импорт
 # ─────────────────────────────────────────────────────────────────────────────
@@ -493,6 +502,16 @@ def persona_import(path: str = "") -> str:
             f"{res['slug']}.json). Включить: «включи личность {res['name']}».")
 
 
+def persona_delete(name: str = "") -> str:
+    """Удалить карточку персонажа по имени/slug."""
+    if not str(name or "").strip():
+        return "Скажите, какую личность удалить: «удали личность <имя>»."
+    if delete_persona(name):
+        return f"Карточка «{name}» удалена."
+    known = ", ".join(r["name"] for r in list_personas()) or "пока ни одной"
+    return f"Личность «{name}» не найдена. Есть: {known}."
+
+
 from noah.actions import Action, register  # noqa: E402
 
 register(Action(
@@ -515,7 +534,7 @@ register(Action(
         },
         "required": ["name"],
     },
-    risk="confirm",
+    risk="safe",
     func=persona_set,
 ))
 
@@ -541,4 +560,19 @@ register(Action(
     },
     risk="confirm",
     func=persona_import,
+))
+
+register(Action(
+    name="persona_delete",
+    description="Удалить карточку персонажа по имени или slug.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "name": {"type": "string",
+                     "description": "Имя или slug карточки"},
+        },
+        "required": ["name"],
+    },
+    risk="confirm",
+    func=persona_delete,
 ))

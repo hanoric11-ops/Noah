@@ -64,16 +64,31 @@ exit /b 0
 :pick_tk
 set "PYEXE="
 if not exist "runtime\python.exe" goto tk_sys
+"runtime\python.exe" -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_sys_alt
+set "PYEXE=runtime\python.exe"
+exit /b 0
+:tk_sys_alt
 "runtime\python.exe" -c "import tkinter" >nul 2>&1
 if errorlevel 1 goto tk_sys
 set "PYEXE=runtime\python.exe"
 exit /b 0
 :tk_sys
+python -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_sys2
+set "PYEXE=python"
+exit /b 0
+:tk_sys2
 python -c "import tkinter" >nul 2>&1
 if errorlevel 1 goto tk_py
 set "PYEXE=python"
 exit /b 0
 :tk_py
+py -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_py2
+set "PYEXE=py"
+exit /b 0
+:tk_py2
 py -c "import tkinter" >nul 2>&1
 if errorlevel 1 exit /b 0
 set "PYEXE=py"

@@ -48,6 +48,20 @@ def register(action: Action) -> None:
     REGISTRY[action.name] = action
 
 
+def effective_risk(name: str, args: dict | None = None, cfg: dict | None = None) -> str:
+    """Риск действия с учётом пользовательских правил (actions.overrides / confirm_all)."""
+    action = REGISTRY.get(name)
+    base = action.risk_for(args or {}) if action is not None else "safe"
+    act_cfg = ((cfg or {}).get("actions") or {}) if isinstance(cfg, dict) else {}
+    overrides = act_cfg.get("overrides") or {}
+    rule = str(overrides.get(str(name), "") or "").strip().lower()
+    if rule in ("safe", "confirm", "deny"):
+        return rule
+    if bool(act_cfg.get("confirm_all", False)):
+        return "confirm"
+    return base
+
+
 def get_tools_schema() -> list[dict]:
     """Формат tools для Ollama / OpenAI-совместимых API."""
     return [

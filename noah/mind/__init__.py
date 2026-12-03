@@ -224,18 +224,19 @@ class Mind:
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
         """Блок «Память Ной» для контекста диалога (короткий, релевантный).
 
-        Объединяет долговременную память, релевантный граф знаний и
-        активную карточку-личность (v0.37.0, №30 SillyTavern).
+        Объединяет семантический поиск по долговременной памяти (cognee-слой),
+        multi-hop граф знаний и активную карточку-личность (v0.37.0, №30 SillyTavern).
         """
         try:
             k = int(top_k or 6)
             sem = self.semantic.context_block(user_text, top_k=k)
             if sem:
-                return sem
-            parts = [self.knowledge.context_block(user_text, top_k=k)]
-            graph = self.knowledge.graph_context(user_text)
-            if graph:
-                parts.append(graph)
+                parts = [sem]
+            else:
+                parts = [self.knowledge.context_block(user_text, top_k=k)]
+                graph = self.knowledge.graph_context(user_text)
+                if graph:
+                    parts.append(graph)
             # v0.37.0: активная карточка-личность — в тот же блок контекста;
             # карточки нет — блок не меняется ни на символ.
             try:
@@ -245,7 +246,21 @@ class Mind:
                     parts.append(persona)
             except Exception:
                 pass
-            return "\n\n".join(p for p in parts if p)
+            return "\n\n".join(p for p in parts if p) or None
+        except Exception:
+            return None
+
+    def cognify_turn(self, user_text: str) -> dict | None:
+        """Авто-извлечение триплетов/фактов из реплики пользователя (если явные)."""
+        try:
+            from noah.mind.knowledge import extract_knowledge_triplets
+            txt = str(user_text or "").strip()
+            if len(txt) < 10:
+                return None
+            triplets = extract_knowledge_triplets(txt)
+            if not triplets:
+                return None
+            return self.semantic.cognify(txt, source="диалог", store_note=True)
         except Exception:
             return None
 

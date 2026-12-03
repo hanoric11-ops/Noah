@@ -644,11 +644,15 @@ class BlueMouth:
             self._failed = "Blue TTS onnx-папка не скачана"
             raise EngineError(self._failed)
         try:
-            import blue_onnx as blt
             import onnxruntime as ort
         except ImportError as _ie:
-            self._failed = f"blue_onnx не установлен: {str(_ie)[:80]}"
+            self._failed = f"onnxruntime не установлен: {str(_ie)[:80]}"
             raise EngineError(self._failed)
+        try:
+            import blue_onnx as blt
+        except ImportError:
+            from noah import _blue_shim as blt
+            journal.log("bluetts", "blue_onnx не установлен — использую встроенный ONNX-адаптер")
         try:
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -689,7 +693,10 @@ class BlueMouth:
             self._failed = f"Голос «{target}» не скачан"
             raise EngineError(self._failed)
         try:
-            import blue_onnx as blt
+            try:
+                import blue_onnx as blt
+            except ImportError:
+                from noah import _blue_shim as blt
             self._style = blt.load_voice_style([str(vp)])
             self._loaded_voice = target
         except Exception as _se:

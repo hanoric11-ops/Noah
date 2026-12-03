@@ -71,18 +71,19 @@ def _ensure_built(kind: str = "mouth") -> None:
 def _normalize_gain(arr):
     """Тихий микрофон — поднять громкость локально (без искажений, с потолком).
 
-    Реальный случай хозяина: USB-микрофон записывает так тихо, что Whisper
-    «не слышит слов». Гейн чисто программный, клиппинг не даём."""
+    Не усиливает тихий фоновый шум (ниже ~65 ед. int16), чтобы не превращать
+    дыхание/вентилятор в «речь», и ограничивает усиление до ×4.0.
+    """
     try:
         import numpy as np
         a = np.asarray(arr, dtype=np.float32)
         rms = float(np.sqrt(np.mean(a * a))) if a.size else 0.0
-        if 0.0 < rms < 0.006:                 # ≈ ниже 200 единиц int16
-            gain = min(8.0, 0.02 / max(rms, 1e-6))
+        if 0.002 <= rms < 0.006:               # ~65..200 ед. int16
+            gain = min(4.0, 0.02 / max(rms, 1e-6))
             if gain > 1.3:
                 journal.log("голос", f"микрофон тихий — поднял громкость "
                                      f"×{gain:.1f} (локально, без искажений)")
-                return (a * gain).astype(np.float32)
+                return np.clip(a * gain, -1.0, 1.0).astype(np.float32)
         return a
     except Exception:                                 # noqa: BLE001
         return arr
@@ -1042,19 +1043,27 @@ class Listener:
                 flat.frombytes(f)
             seconds = len(flat) / float(self._sr)
             try:
-                # v0.13.1: numpy — конвертация минутной записи занимает
-                # миллисекунды вместо секунд чистого Python
                 import numpy as np
-                floats = (np.frombuffer(flat, dtype="<i2")
-                          .astype(np.float32) / 32768.0).tolist()
+                arr_f = (np.frombuffer(flat, dtype="<i2")
+                         .astype(np.float32) / 32768.0)
+                raw_rms = float(np.sqrt(np.mean(arr_f * arr_f)) * 32768.0) if arr_f.size else 0.0
+                raw_peak = float(np.max(np.abs(arr_f)) * 32768.0) if arr_f.size else 0.0
+                floats = arr_f.tolist()
             except Exception:
                 floats = [s / 32768.0 for s in flat]
-            # v0.17.0: тихий микрофон — локальный программный гейн
+                raw_rms = (sum(x * x for x in floats) / max(1, len(floats))) ** 0.5 * 32768.0
+                raw_peak = max((abs(x) for x in floats), default=0.0) * 32768.0
+            # Анти-шум до ASR: тишина / фоновый шум комнаты не должны превращаться в бред
+            if raw_rms < 55.0 and raw_peak < 220.0:
+                self._err("Тишина — речь не расслышана, повторите чуть громче.")
+                return
+            # v0.17.0: тихий микрофон — локальный программный гейн (с потолком ×4)
             floats = _normalize_gain(floats)
             # v0.13.1: уши отправляют МОНО (Whisper так и работает)
             wav48 = write_wav_48k(tmp_wav("noah_ears"), floats, self._sr,
                                   stereo=False)
             text = ""
+            meta: dict = {}
             _ensure_built("ears")
             eng = _engine()
             ears = getattr(eng, "ears", None) if eng else None
@@ -1062,7 +1071,14 @@ class Listener:
                 self._err("Движок ушей не собран — перезапустите Ной.")
                 return
             try:
-                text = ears.transcribe_wav(wav48)
+                if hasattr(ears, "transcribe_pcm_meta"):
+                    import numpy as _np
+                    pcm16 = resample_to_48k(floats, self._sr, 16000)
+                    meta = ears.transcribe_pcm_meta(
+                        _np.asarray(pcm16, dtype=_np.float32), 16000, prompt="Ной.") or {}
+                    text = str(meta.get("text") or "").strip()
+                else:
+                    text = ears.transcribe_wav(wav48)
             except Exception as e:                        # noqa: BLE001
                 # v0.20.0: запасного сервера больше нет — честная причина
                 self._err(f"Уши не готовы ({str(e)[:160]}). Запустите "
@@ -1073,6 +1089,20 @@ class Listener:
             except Exception:                             # noqa: BLE001
                 pass
             if text:
+                try:
+                    from noah import voice_engine as ve
+                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None)
+                    if not ok_txt:
+                        journal.log("голос", f"отброшено валидатором ({reason}): «{text[:60]}»")
+                        self._err("Шум/оговорка отброшены — повторите команду чётче.")
+                        return
+                    text = cleaned or text
+                except Exception:
+                    pass
+                letters = re.findall(r"[а-яёa-z]", text.lower())
+                if len(letters) < 2 or text.strip().lower() in ("а", "э", "мм", "угу", "хм", "ой"):
+                    self._err("Не расслышал — повторите фразу чётче.")
+                    return
                 journal.log("голос", f"фраза {seconds:.1f} с распознана "
                                      f"за {time.time() - t0:.1f} с")
                 self._on_text(text)

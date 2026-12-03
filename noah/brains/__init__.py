@@ -16,7 +16,7 @@ import logging
 import re
 import time
 
-from noah.brains.ollama_local import OllamaProvider, FallbackNeeded
+from noah.brains.ollama_local import OllamaProvider, FallbackNeeded, GenerationCancelled
 from noah.brains.llamacpp import LlamaCppProvider
 from noah.brains.openai_cloud import OpenAICompatProvider
 
@@ -259,7 +259,10 @@ class Router:
 
     # ---------- основной вызов ----------
     def chat(self, messages: list[dict], tools: list[dict] | None,
-             role: str = "main", on_delta=None) -> tuple[str, list[dict], str]:
+             role: str = "main", on_delta=None,
+             cancel_event=None) -> tuple[str, list[dict], str]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled("Остановлено пользователем")
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         user_text = str(last_user.get("content", ""))
         force_local = self.privacy_block_cards and self.has_card_data(user_text)
@@ -280,20 +283,27 @@ class Router:
             )
         errors = []
         for provider in order:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled("Остановлено пользователем")
             t0 = time.monotonic()
             try:
                 # стримим токены только с локальным мозгом (облако — цельным ответом)
                 # и только если провайдер поддерживает on_delta
+                import inspect as _insp
+                _accepts_cancel = False
+                try:
+                    _accepts_cancel = "cancel_event" in _insp.signature(provider.chat).parameters
+                except Exception:
+                    pass
+                _kw = {"cancel_event": cancel_event} if _accepts_cancel else {}
                 if on_delta is not None:
-                    # Проверяем, поддерживает ли провайдер streaming через атрибут или метод
                     supports_streaming = getattr(provider, 'supports_streaming', False)
                     if supports_streaming:
-                        content, tcs = provider.chat(messages, tools, on_delta=on_delta)
+                        content, tcs = provider.chat(messages, tools, on_delta=on_delta, **_kw)
                     else:
-                        # Для облачных API (OpenAICompatProvider) просто вызываем без on_delta
-                        content, tcs = provider.chat(messages, tools)
+                        content, tcs = provider.chat(messages, tools, **_kw)
                 else:
-                    content, tcs = provider.chat(messages, tools)
+                    content, tcs = provider.chat(messages, tools, **_kw)
                 lat_s = time.monotonic() - t0
                 try:
                     from noah.ipw import estimate_messages_tokens, _estimate_tokens, get_tracker
@@ -312,6 +322,8 @@ class Router:
                     pass
                 log.info("Ответ от %s", provider.label())
                 return content, tcs, provider.label()
+            except GenerationCancelled:
+                raise
             except FallbackNeeded as e:
                 errors.append(f"{provider.label()}: {e}")
                 log.warning("Фолбэк: %s", e)

@@ -237,7 +237,7 @@ def active_style() -> str:
 
 def set_active(style: str, variant: str = "") -> bool:
     """Выбрать активный стиль. Возвращает True, если стиль готов."""
-    if style not in MODELS:
+    if style not in MODELS and style not in list_custom():
         return False
     if style != "android" and not style_ready(style):
         return False

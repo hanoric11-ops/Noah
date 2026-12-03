@@ -259,6 +259,16 @@ class FileIndex:
                 self._conn.commit()
             self._count = 0
         self._rescan.set()
+        if not (self._thread and self._thread.is_alive()):
+            try:
+                self._scan_all()
+                self.last_scan = time.time()
+            except Exception:
+                pass
+
+    def rebuild(self) -> None:
+        """Совместимость: полное перестроение индекса."""
+        self.rescan(rebuild=True)
 
     def status(self) -> dict:
         with self._lock:

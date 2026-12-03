@@ -98,6 +98,16 @@ def check_libraries(r: Reporter) -> None:
             else:
                 r.warn(f"{name} отсутствует ({e})")
     try:
+        import blue_onnx  # noqa: F401
+        r.ok("blue_onnx готов (рот Blue TTS v3)")
+    except Exception:
+        try:
+            import onnxruntime  # noqa: F401
+            from noah import _blue_shim  # noqa: F401
+            r.ok("встроенный ONNX-адаптер Blue TTS v3 готов (без пакета blue_onnx)")
+        except Exception as e:                            # noqa: BLE001
+            r.warn(f"Blue TTS ONNX недоступен ({e})")
+    try:
         import faster_whisper  # noqa: F401
         r.ok("faster-whisper готов (запасные уши)")
     except Exception as e:                                # noqa: BLE001
@@ -393,10 +403,14 @@ def check_mouth(r: Reporter, play: bool = False) -> None:
 def check_journal_tail(r: Reporter, lines_n: int = 15) -> None:
     r.title("12. Хвост журнала (последние события голоса)")
     try:
-        from noah.paths import data_root
-        jp = data_root() / "journal.log"
+        from noah.paths import app_data_dir, data_root
+        jp = app_data_dir() / "journal.log"
         if not jp.is_file():
-            r.warn(f"журнал не найден: {jp}")
+            alt = data_root() / "journal.log"
+            if alt.is_file():
+                jp = alt
+        if not jp.is_file():
+            r.warn(f"журнал не найден: {jp} (появится после первого запуска Ноя)")
             return
         lines = jp.read_text(encoding="utf-8", errors="ignore").splitlines()
         tail = [ln for ln in lines[-200:] if any(
