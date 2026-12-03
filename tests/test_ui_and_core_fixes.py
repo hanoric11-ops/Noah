@@ -644,28 +644,41 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     tids, _ = up(["a"], ["ru"])
     assert tids[0].tolist() == [3, 6, 7, 4, 8, 2, 3, 5, 6, 7, 4]
 
-    # 5. BlueMouth.speak_wav: корректная работа с non-empty set oov, lang="ru" и length_scale
+    # 5. BlueMouth._load_g2p() + speak_wav(): реальный путь без _speech_dir AttributeError
+    from noah import paths as _paths
+    monkeypatch.setattr(_paths, "speech_root", lambda: tmp_path)
+    (tmp_path / "bluev3" / "onnx").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bluev3" / "onnx" / "vocab.json").write_text(json.dumps({
+        "pad_id": 0, "char_to_id": {"_": 0, " ": 1, ".": 2, "p": 3, "r": 4, "a": 5, "ˈ": 6, "ʲ": 7, "ɪ": 8, "v": 9, "e": 10, "t": 11},
+    }), encoding="utf-8")
+    (tmp_path / "bluev3" / "voices").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bluev3" / "voices" / "maya.json").write_text("{}", encoding="utf-8")
+    # гарантированно не падает при отсутствии polyg2p_data и грузит RuG2P(vocab.json)
+    bm._load_g2p()
+    assert bm._g2p is not None and bm._g2p_is_poly is False
+
     called = {}
-    bm._voice_path = lambda v: tmp_path / f"{v}.json"
-    (tmp_path / "maya.json").write_text("{}", encoding="utf-8")
     bm.ensure = lambda v=None: None
     bm._load_style = lambda v=None: setattr(bm, "_style", object())
-    bm._g2p = lambda t: ("prʲɪvʲˈet.", {"x", "y"})
 
     class _FakeTts:
         cfgs = {"blue_release": {"inference": {"steps": 8, "cfg_scale": 4.0}}}
         sample_rate = 44100
 
         def __call__(self, ipa, *, lang, style, total_step, speed, cfg_scale, silence_duration, text_is_phonemes):
-            called.update(lang=lang, total_step=total_step, speed=speed, cfg_scale=cfg_scale)
+            called.update(lang=lang, total_step=total_step, speed=speed, cfg_scale=cfg_scale, ipa=ipa)
             return np.full((2048,), 0.2, dtype=np.float32), 44100
 
     bm._tts = _FakeTts()
-    bm._root = lambda: tmp_path
     out_wav = bm.speak_wav("Привет")
     assert out_wav.is_file()
     assert called["lang"] == "ru" and called["total_step"] == 8
+    assert called["ipa"] == "prʲɪvʲˈet"
     assert abs(called["speed"] - 1.0) < 1e-5  # дефолтный 0.95 больше не ускоряет BlueV3
+
+    # И проверка не-пустого set oov без TypeError на срезе
+    bm._g2p = lambda t: ("prʲɪvʲˈet.", {"x", "y"})
+    assert bm.speak_wav("Привет").is_file()
 
 
 
