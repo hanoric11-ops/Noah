@@ -570,3 +570,102 @@ def test_e2e_audit_panel_and_core_voice_guards(tmp_path, monkeypatch):
     assert 'self._banner_title.text() == "Ной — загрузка"' in panel_src
 
 
+def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
+    import re
+    from noah import _blue_shim as bs
+    from noah.accents import ACCENT_FIX
+    from noah.g2p_ru import RuG2P
+    from noah.voice_engine import BlueMouth
+
+    # 1. ACCENT_FIX не содержит латиницы и каждый '+' стоит строго перед русской гласной
+    ru_vowels = set("аеёиоуыэюя")
+    for k, v in ACCENT_FIX.items():
+        assert not re.search(r"[A-Za-z]", v), f"Латиница в ACCENT_FIX[{k!r}] = {v!r}"
+        assert "+" in v, f"Нет '+' в ACCENT_FIX[{k!r}] = {v!r}"
+        idx = v.index("+")
+        assert idx + 1 < len(v) and v[idx + 1].lower() in ru_vowels, (
+            f"'+' не перед гласной в ACCENT_FIX[{k!r}] = {v!r}"
+        )
+
+    # 2. RuG2P: алфавит строго совместим с BlueV3, без чужих IPA
+    g = RuG2P()
+    forbidden_ipa = set("ɾʃʒɔɑcɟɲʎχʈ")
+    phrases = [
+        "Проверка голоса. Уши и рот готовы.",
+        "Сегодня хорошая погода в Москве.",
+        "Молоко, пожалуйста, спасибо, привет, договор, найти, открыть, включить, вчера.",
+        "Щука, чашка, цирк, жизнь, шило, подъезд, вьюга, солнце, сердце, счастье, ёжик.",
+        "Что случилось? Конечно, мне всё нравится! Отчёт и вай-фай готовы.",
+    ]
+    for s in phrases:
+        ipa, oov = g.phonemize(s)
+        assert not oov
+        assert not (set(ipa) & forbidden_ipa), f"Чужие IPA символы в {ipa!r}"
+
+    p1, _ = g.phonemize("Проверка голоса. Уши и рот готовы.")
+    assert p1 == "prɐvʲˈerkə ɡˈoɫəsə. ˈuʂɨ i rˈot ɡɐtˈovɨ."
+
+    p_mos, _ = g.phonemize("Сегодня в Москве")
+    assert p_mos.startswith("sʲɪvˈodnʲə v "), p_mos
+
+    p_milk, _ = g.phonemize("молоко")
+    assert p_milk == "məɫɐkˈo"
+    p_good, _ = g.phonemize("хорошо")
+    assert p_good == "xərɐʂˈo"
+    p_pls, _ = g.phonemize("пожалуйста")
+    assert p_pls == "pɐʐˈaɫʊstə"
+    p_yo, _ = g.phonemize("всё ещё")
+    assert "ˈo" in p_yo and p_yo.count("ˈ") == 2, p_yo
+    p_tsa, _ = g.phonemize("нравится")
+    assert "ʦːə" in p_tsa, p_tsa
+    p_wf, _ = g.phonemize("вай-фай")
+    assert p_wf == "vˈaj-fˈaj", p_wf
+
+    # 3. BlueMouth._prepare_text: транслитерация латиницы, пунктуация, время 15:30
+    bm = BlueMouth()
+    prep = bm._prepare_text("Открой GitHub и проверь Wi-Fi в Windows — созвон в 15:30!")
+    assert "GitHub" not in prep and "Wi-Fi" not in prep and "Windows" not in prep
+    assert "—" not in prep
+    assert "пятнадцать тридцать" in prep
+
+    # 4. _chunk_text, скаляры и list-формат lang_tag в _blue_shim
+    chunks = bs._chunk_text("Пˈервое предложˈение. Вторˈое предложˈение, очень длинное, с паузой и продолжением!", max_len=35)
+    assert len(chunks) >= 3 and all(len(c) <= 35 for c in chunks)
+
+    vp = tmp_path / "vocab.json"
+    vp.write_text(json.dumps({
+        "pad_id": 0,
+        "lang_tag": ["<", ">", "/"],
+        "char_to_id": {"_": 0, " ": 1, ".": 2, "<": 3, ">": 4, "/": 5, "r": 6, "u": 7, "a": 8},
+    }), encoding="utf-8")
+    up = bs.UnicodeProcessor(vp)
+    assert up.lang_tag == {"open": "<", "close": ">", "slash": "/"}
+    up.release = True
+    tids, _ = up(["a"], ["ru"])
+    assert tids[0].tolist() == [3, 6, 7, 4, 8, 2, 3, 5, 6, 7, 4]
+
+    # 5. BlueMouth.speak_wav: корректная работа с non-empty set oov, lang="ru" и length_scale
+    called = {}
+    bm._voice_path = lambda v: tmp_path / f"{v}.json"
+    (tmp_path / "maya.json").write_text("{}", encoding="utf-8")
+    bm.ensure = lambda v=None: None
+    bm._load_style = lambda v=None: setattr(bm, "_style", object())
+    bm._g2p = lambda t: ("prʲɪvʲˈet.", {"x", "y"})
+
+    class _FakeTts:
+        cfgs = {"blue_release": {"inference": {"steps": 8, "cfg_scale": 4.0}}}
+        sample_rate = 44100
+
+        def __call__(self, ipa, *, lang, style, total_step, speed, cfg_scale, silence_duration, text_is_phonemes):
+            called.update(lang=lang, total_step=total_step, speed=speed, cfg_scale=cfg_scale)
+            return np.full((2048,), 0.2, dtype=np.float32), 44100
+
+    bm._tts = _FakeTts()
+    bm._root = lambda: tmp_path
+    out_wav = bm.speak_wav("Привет")
+    assert out_wav.is_file()
+    assert called["lang"] == "ru" and called["total_step"] == 8
+    assert abs(called["speed"] - 1.0) < 1e-5  # дефолтный 0.95 больше не ускоряет BlueV3
+
+
+

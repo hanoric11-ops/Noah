@@ -161,8 +161,11 @@ class UnicodeProcessor:
         source = raw
         if isinstance(raw, dict):
             self.pad_id = max(0, _as_int(raw.get("pad_id"), 0))
-            if isinstance(raw.get("lang_tag"), dict):
-                self.lang_tag = raw["lang_tag"]
+            lt = raw.get("lang_tag")
+            if isinstance(lt, dict):
+                self.lang_tag = lt
+            elif isinstance(lt, (list, tuple)) and len(lt) >= 3:
+                self.lang_tag = {"open": str(lt[0]), "close": str(lt[1]), "slash": str(lt[2])}
             if isinstance(raw.get("lang2id"), dict):
                 for lk, lv in raw["lang2id"].items():
                     iv = _as_int(lv, -1)
@@ -367,10 +370,81 @@ def _run_matching(sess, available: dict[str, np.ndarray], bsz: int = 1):
     for inp in sess.get_inputs():
         name = inp.name
         if name in available:
-            feed[name] = _cast_dtype(available[name], str(inp.type))
+            arr = _cast_dtype(available[name], str(inp.type))
+            ishape = getattr(inp, "shape", None)
+            if ishape is not None:
+                if len(ishape) == 0 and arr.ndim == 1 and arr.size == 1:
+                    arr = arr.reshape(())
+                elif len(ishape) == 1 and arr.ndim == 0:
+                    arr = arr.reshape((1,))
+            feed[name] = arr
         else:
             feed[name] = _zeros_for_input(inp, bsz)
     return sess.run(None, feed)
+
+
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _chunk_text(text: str, max_len: int = 200) -> list[str]:
+    """Разбить текст на предложения и короткие интонационные фрагменты (<= max_len),
+    чтобы внимание flow-matching не заикалось на длинных абзацах и границах точек.
+    """
+    out: list[str] = []
+    for para in re.split(r"\n+", str(text or "").strip()):
+        para = para.strip()
+        if not para:
+            continue
+        cur = ""
+        for sent in _SENT_SPLIT_RE.split(para):
+            sent = sent.strip()
+            if not sent:
+                continue
+            pieces = [sent] if len(sent) <= max_len else _split_long_sentence(sent, max_len)
+            for p in pieces:
+                if not cur:
+                    cur = p
+                elif len(cur) + 1 + len(p) <= max_len and not cur.endswith((".", "!", "?", "…")):
+                    cur = f"{cur} {p}"
+                else:
+                    out.append(cur)
+                    cur = p
+        if cur:
+            out.append(cur)
+    return out or [str(text or "").strip()]
+
+
+def _split_long_sentence(s: str, max_len: int) -> list[str]:
+    pieces: list[str] = []
+    rest = s.strip()
+    while len(rest) > max_len:
+        cut = -1
+        lo = max_len // 4
+        for sep in (",", ";", ":"):
+            pos = rest.rfind(sep, lo, max_len)
+            if pos > cut:
+                cut = pos + 1
+        if cut <= 0:
+            pos = rest.rfind(" ", lo, max_len)
+            cut = pos if pos > 0 else max_len
+        part = rest[:cut].strip()
+        if part:
+            pieces.append(part)
+        rest = rest[cut:].strip()
+    if rest:
+        pieces.append(rest)
+    return pieces
+
+
+def _apply_edge_fade(wav: np.ndarray, sr: int, ms: float = 2.0) -> np.ndarray:
+    n = min(int(sr * ms / 1000.0), wav.size // 4)
+    if n <= 1:
+        return wav
+    w = wav.copy()
+    ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+    w[:n] *= ramp
+    w[-n:] *= ramp[::-1]
+    return w
 
 
 def _broadcast_uncond(arr: np.ndarray | None, bsz: int) -> np.ndarray | None:
@@ -412,10 +486,15 @@ class TextToSpeech:
         self.affricate_ligatures = bool(self.cfgs.get("affricate_ligatures", False))
         self.lang_tags = bool(self.cfgs.get("lang_tags", False))
 
-        if self.release and getattr(self.text_processor, "lang_tag", None) is not None:
+        if self.release:
             inf = self.release.get("inference")
             if isinstance(inf, dict) and inf.get("lang_tags"):
-                self.text_processor.release = True
+                if getattr(self.text_processor, "lang_tag", None) is None:
+                    cmap = getattr(self.text_processor, "_char_map", None) or {}
+                    if all(ch in cmap for ch in ("<", ">", "/")):
+                        self.text_processor.lang_tag = {"open": "<", "close": ">", "slash": "/"}
+                if getattr(self.text_processor, "lang_tag", None) is not None:
+                    self.text_processor.release = True
 
         self._vf_inputs = {i.name for i in self.vector_est_ort.get_inputs()}
         voc_inputs = self.vocoder_ort.get_inputs()
@@ -612,7 +691,7 @@ class TextToSpeech:
                  **kwargs) -> tuple[np.ndarray, int]:
         if style is None:
             raise ValueError("style обязателен для синтеза Blue TTS")
-        parts = [p.strip() for p in str(text or "").split("\n") if p.strip()] or [str(text or "")]
+        parts = _chunk_text(str(text or ""), max_len=200)
         chunks: list[np.ndarray] = []
         sil = np.zeros(
             max(0, int(float(silence_duration or 0.0) * self.sample_rate)), dtype=np.float32
@@ -623,6 +702,7 @@ class TextToSpeech:
                 part, style=style, lang=lang, total_step=total_step,
                 speed=speed, cfg_scale=cfg_scale,
             )
+            wav = _apply_edge_fade(wav, int(sr), ms=2.0)
             chunks.append(wav)
             if idx < len(parts) - 1 and sil.size:
                 chunks.append(sil)
