@@ -434,10 +434,10 @@ class BlueMouth:
     # Максимальная длина чанка для Speaker (одна интонационная фраза)
     chunk_limit = 240
 
-    # Blue TTS operating point (из docs: 8 Euler steps, CFG 4.0)
-    _DEFAULT_STEPS = 8
+    # Blue TTS operating point (6 Euler steps — оптимально на CPU, CFG 4.0)
+    _DEFAULT_STEPS = 6
     _DEFAULT_CFG = 4.0
-    _DEFAULT_SILENCE = 0.1  # с паузы между чанками
+    _DEFAULT_SILENCE = 0.08  # с паузы между чанками
 
     def __init__(self, voice: str = "maya", length_scale: float = 0.95,
                  sentence_silence: float = 0.12, speed: float = 1.0):
@@ -582,7 +582,7 @@ class BlueMouth:
         v0.36.4: один прогрев на процесс (как было у Kokoro до удаления):
         повторные вызовы из ядра и панели ничего не запускают.
         """
-        if self.ready and not all_voices:
+        if self.ready and not all_voices and getattr(self, "_tts", object()) is not None:
             self._warmed = True
             return
         if not _WARM_STARTED.is_set():
@@ -598,6 +598,15 @@ class BlueMouth:
             try:
                 self.ensure()
                 self._warmed = True
+                # Тихий предпрогрев ONNX-сессий (вкл. int8) в фоне до первой фразы
+                if getattr(self, "ready", False) and hasattr(self, "_load_tts"):
+                    with self._lock:
+                        try:
+                            self._load_g2p()
+                            self._load_tts()
+                            self._load_style()
+                        except Exception:
+                            pass
                 journal.log("bluetts", f"голос «{self._voice}» готов "
                                       "(Blue TTS v3, ONNX, процессор)")
             except Exception as e:                        # noqa: BLE001
@@ -699,7 +708,14 @@ class BlueMouth:
                 dp_path = od / "duration_predictor.onnx"
             dp_ort = blt.load_onnx(str(dp_path), opts, providers)
             text_enc_ort = blt.load_onnx(str(od / "text_encoder.onnx"), opts, providers)
-            vector_est_ort = blt.load_onnx(str(od / "vector_estimator.onnx"), opts, providers)
+            ve_path = (
+                blt.resolve_vector_estimator_path(od)
+                if hasattr(blt, "resolve_vector_estimator_path")
+                else (od / "vector_estimator.onnx")
+            )
+            if Path(ve_path).name == "vector_estimator.int8.onnx":
+                journal.log("bluetts", "использую ускоренный int8 vector_estimator")
+            vector_est_ort = blt.load_onnx(str(ve_path), opts, providers)
             vocoder_ort = blt.load_onnx(str(od / "vocoder.onnx"), opts, providers)
             cfgs = blt.load_cfgs(str(od))
             text_processor = blt.UnicodeProcessor(str(od / "vocab.json"))
@@ -829,17 +845,19 @@ class BlueMouth:
             _tts_cfgs = getattr(self._tts, "cfgs", None)
             _rel = (_tts_cfgs.get("blue_release") or {}) if isinstance(_tts_cfgs, dict) else {}
             _inf = (_rel.get("inference") or {}) if isinstance(_rel, dict) else {}
-            # Для BlueV3 с откалиброванным speed_scale не накручиваем старое 5%-ускорение 0.95
-            _eff_ls = 1.0 if (_rel and 0.94 <= self._ls <= 0.96) else self._ls
-            speed = float(max(0.5, min(2.0, (self._speed / _eff_ls) * _smul)))
-            _steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
+            _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
+            if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
+                _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
+            # Бодрый естественный темп на русском (~1.18x при дефолтных настройках)
+            _pace_boost = 1.12 if _has_ru else 1.0
+            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _pace_boost * _smul)))
+            _env_steps = int(os.environ.get("NOAH_BLUE_STEPS") or 0)
+            _cfg_steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
+            _steps = _env_steps if _env_steps > 0 else min(self._DEFAULT_STEPS, max(1, _cfg_steps))
             _default_cfg = float(_inf.get("cfg_scale", self._DEFAULT_CFG)) if isinstance(_inf, dict) else self._DEFAULT_CFG
             _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
             _sil = self._DEFAULT_SILENCE if silence_duration is None else max(0.0, min(0.8, float(silence_duration)))
             t0 = time.time()
-            _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
-            if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
-                _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
             _lang_arg = "ru" if _has_ru else "en"
             audio, sr = self._tts(
                 ipa, lang=_lang_arg, style=self._style,

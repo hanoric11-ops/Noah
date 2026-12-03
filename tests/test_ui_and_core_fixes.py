@@ -621,6 +621,12 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     p_wf, _ = g.phonemize("вай-фай")
     assert p_wf == "vˈaj-fˈaj", p_wf
 
+    # Слова из живой проверки пользователя: пользователь, говорю, точно, в срок
+    p_usr, _ = g.phonemize("пользователь")
+    assert p_usr == "pˈolʲzəvətʲɪlʲ", p_usr
+    p_say, _ = g.phonemize("говорю точно в срок")
+    assert p_say == "ɡəvɐrʲˈu tˈoʧnə f srˈok", p_say
+
     # 3. BlueMouth._prepare_text: транслитерация латиницы, пунктуация, время 15:30
     bm = BlueMouth()
     prep = bm._prepare_text("Открой GitHub и проверь Wi-Fi в Windows — созвон в 15:30!")
@@ -628,9 +634,22 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     assert "—" not in prep
     assert "пятнадцать тридцать" in prep
 
-    # 4. _chunk_text, скаляры и list-формат lang_tag в _blue_shim
+    # 4. _chunk_text, упаковка коротких предложений, int8 path, list-формат lang_tag
+    packed = bs._chunk_text("Пˈервое предложˈение. Вторˈое.", max_len=200)
+    assert len(packed) == 1
     chunks = bs._chunk_text("Пˈервое предложˈение. Вторˈое предложˈение, очень длинное, с паузой и продолжением!", max_len=35)
     assert len(chunks) >= 3 and all(len(c) <= 35 for c in chunks)
+
+    onnx_d = tmp_path / "int8_test"
+    onnx_d.mkdir()
+    fp32_f = onnx_d / "vector_estimator.onnx"
+    fp32_f.write_bytes(b"0" * 16)
+    int8_f = onnx_d / "vector_estimator.int8.onnx"
+    int8_f.write_bytes(b"1" * 1_100_000)
+    assert bs.resolve_vector_estimator_path(onnx_d) == int8_f
+    monkeypatch.setenv("BLUE_ONNX_PRECISION", "fp32")
+    assert bs.resolve_vector_estimator_path(onnx_d) == fp32_f
+    monkeypatch.delenv("BLUE_ONNX_PRECISION", raising=False)
 
     vp = tmp_path / "vocab.json"
     vp.write_text(json.dumps({
@@ -672,9 +691,9 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     bm._tts = _FakeTts()
     out_wav = bm.speak_wav("Привет")
     assert out_wav.is_file()
-    assert called["lang"] == "ru" and called["total_step"] == 8
+    assert called["lang"] == "ru" and called["total_step"] == 6
     assert called["ipa"] == "prʲɪvʲˈet"
-    assert abs(called["speed"] - 1.0) < 1e-5  # дефолтный 0.95 больше не ускоряет BlueV3
+    assert abs(called["speed"] - (1.0 / 0.95 * 1.12)) < 1e-4
 
     # И проверка не-пустого set oov без TypeError на срезе
     bm._g2p = lambda t: ("prʲɪvʲˈet.", {"x", "y"})

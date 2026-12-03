@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import json
+import os
+import platform
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -100,6 +102,55 @@ def _speed_divisor(speed: float, scales: list | None, langs: list[str]) -> float
     if all(d == divs[0] for d in divs):
         return divs[0]
     return np.asarray(divs, dtype=np.float32)
+
+
+def _int8_beneficial() -> bool:
+    machine = platform.machine().lower()
+    system = platform.system().lower()
+    if machine in ("x86_64", "amd64", "x64", "i686", "x86"):
+        return True
+    return machine in ("aarch64", "arm64") and system != "darwin"
+
+
+def resolve_vector_estimator_path(onnx_dir: str | Path) -> Path:
+    """Путь к ``vector_estimator``: на x86/ARM64 CPU использует (или 1 раз
+    создаёт) dynamic-int8 копию ``vector_estimator.int8.onnx`` (~2x быстрее
+    на каждом шаге flow-matching), при невозможности — fallback на fp32.
+    """
+    od = Path(onnx_dir)
+    fp32 = od / "vector_estimator.onnx"
+    prec = (os.environ.get("BLUE_ONNX_PRECISION") or "auto").strip().lower()
+    if prec == "fp32" or (prec == "auto" and not _int8_beneficial()):
+        return fp32
+    int8 = od / "vector_estimator.int8.onnx"
+    if int8.is_file() and int8.stat().st_size > 1_000_000:
+        return int8
+    if not fp32.is_file():
+        return fp32
+    try:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+    except Exception:
+        return fp32
+    tmp = od / f"vector_estimator.int8.onnx.tmp{os.getpid()}"
+    try:
+        quantize_dynamic(
+            str(fp32),
+            str(tmp),
+            op_types_to_quantize=["MatMul", "Gemm"],
+            weight_type=QuantType.QInt8,
+            per_channel=True,
+            reduce_range=True,
+            extra_options={"MatMulConstBOnly": True},
+        )
+        os.replace(tmp, int8)
+        return int8
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        return fp32
 
 
 def load_onnx(path: str, opts=None, providers: list[str] | None = None):
@@ -404,7 +455,7 @@ def _chunk_text(text: str, max_len: int = 200) -> list[str]:
             for p in pieces:
                 if not cur:
                     cur = p
-                elif len(cur) + 1 + len(p) <= max_len and not cur.endswith((".", "!", "?", "…")):
+                elif len(cur) + 1 + len(p) <= max_len:
                     cur = f"{cur} {p}"
                 else:
                     out.append(cur)
