@@ -870,3 +870,15 @@ config (`security.allowed_hosts_extra`, v0.33, с логированием; су
 правками — сначала `git stash`, потом `git pull`. В `config.json`
 рекомендуется обновить `num_predict` 16384 → 3072 (фикс обрывов
 длинных ответов v0.36.3).
+
+## 🚀 Продвижение по дорожной карте (03.12.2026, v0.37.1 → текущая ветка)
+
+Завершены и проверены автотестами + визуальным осмотром следующие блоки `NOAH_PLAN.md` и `ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md`:
+
+- **SillyTavern (`noah/personas.py`) + Airi-живость (`noah/ui/avatar.py`)**: выбор/импорт/сброс карточек в `panel.py` и `remote/`, изоляция `persona` в кэше ядра `NoahCore`, 5-полосная волна речи, моргание/микросаккады/микроэмоции аватара.
+- **Appgen (`noah/actions/appgen.py`) + Веб-пульт (`noah/remote/__init__.py`) + Archmap (`noah/actions/archmap.py`)**: цикл `iterate/rollback`, DOM-инспектор `inspect` и смена тем `style` (`--btn-fg` для светлой темы), встроенное live-превью `/app/<slug>/` через SameSite-cookie, выбор свободного порта `_pick_free_port(8000)`, top-aligned колонки и кириллический TTF в PNG `archmap`.
+- **Голосовая студия (`noah/voice_director.py`) + Hot-plug (`noah/skills.py`) + Безопасность (`noah/actions/security_audit.py`) + Игровой мост (`noah/game_bridge.py`)**: синтезаторы `blue_v3` / `qwen3_tts` (`qwentts-cli`), `plugin.json` hot-reload по mtime, `check_url` (`urlscan.io`), статический `reverse_audit`, безопасный локальный игровой мост `game.*`.
+- **Шлюз каналов + A2A HMAC (`noah/gateway.py`, `noah/actions/gateway.py`)**: единый `GatewayRouter` со скользящим rate-limit по `access_tiers`, DLP/маскировкой ответов и подписанными HMAC-SHA256 A2A-конвертами (анти-replay, шина `gateway.*` и `a2a.message`).
+- **Локальное дообучение QLoRA/Unsloth (`noah/mind/finetune.py`, `noah/actions/brain.py`)**: `recommend_qlora_plan` под бюджет VRAM (5–6 ГБ, `4bit-nf4` + экспорт GGUF `q4_k_m`), DLP-очистка обучающих пар и генерация `dataset.jsonl` + `train_unsloth.py` без автозапуска GPU.
+- **UX панели (`noah/ui/panel.py`)**: кнопка hot-plug плагинов `↻ Перечитать плагины` и форма быстрой проверки URL / реверс-аудита на вкладке Надзирателя (со строгим CRLF).
+

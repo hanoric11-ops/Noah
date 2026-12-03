@@ -64,6 +64,42 @@ def brain_ipw() -> str:
         return f"IPW недоступен: {exc}"
 
 
+def brain_finetune_plan(vram_gb: float = 5.5) -> str:
+    """Подобрать профиль квантования (Model-Optimizer) и QLoRA (Unsloth) под VRAM."""
+    from noah.mind.finetune import recommend_qlora_plan
+    p = recommend_qlora_plan(vram_gb)
+    return (
+        f"План QLoRA/Model-Optimizer (бюджет {p['vram_budget_gb']} ГБ VRAM):\n"
+        f"• Базовая модель: {p['base_model']} ({p['quantization']})\n"
+        f"• LoRA rank={p['lora_r']}, alpha={p['lora_alpha']}, seq_len={p['max_seq_len']}, "
+        f"batch={p['batch_size']}x{p['grad_accum']}\n"
+        f"• Оценка пика VRAM: ~{p['est_peak_vram_gb']} ГБ, экспорт: GGUF {p['export_gguf']}\n"
+        f"• Примечание: {p['notes']}"
+    )
+
+
+def brain_finetune_prepare(
+    vram_gb: float = 5.5,
+    fmt: str = "sharegpt",
+    include_skills: bool = True,
+) -> str:
+    """Собрать DLP-очищенный датасет и скрипт train_unsloth.py в data/mind/finetune/."""
+    from noah.mind.finetune import export_sft_dataset
+    res = export_sft_dataset(
+        vram_gb=vram_gb,
+        fmt=fmt,
+        include_skills=bool(include_skills),
+    )
+    return (
+        f"Пакет дообучения подготовлен ({res['format']}):\n"
+        f"• Принято примеров: {res['accepted']} из {res['candidates']} "
+        f"(отсечено DLP: {res['dropped_dlp']}, коротких: {res['dropped_short']})\n"
+        f"• Датасет: {res['dataset_path']}\n"
+        f"• Скрипт: {res['script_path']}\n"
+        f"• Целевой GGUF: {res['plan']['export_gguf']} (~{res['plan']['est_peak_vram_gb']} ГБ VRAM)"
+    )
+
+
 register(Action(
     name="brain_route",
     description="Адаптивный выбор модели мозга по типу задачи (план §6).",
@@ -93,4 +129,34 @@ register(Action(
     parameters={"type": "object", "properties": {}, "required": []},
     risk="safe",
     func=brain_ipw,
+))
+
+register(Action(
+    name="brain_finetune_plan",
+    description="Подобрать профиль QLoRA и квантования (Unsloth/Model-Optimizer) под бюджет VRAM.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "vram_gb": {"type": "number", "description": "Бюджет видеопамяти в ГБ (по умолчанию 5.5)", "default": 5.5},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=brain_finetune_plan,
+))
+
+register(Action(
+    name="brain_finetune_prepare",
+    description="Подготовить DLP-очищенный SFT-датасет (JSONL) и скрипт train_unsloth.py (без запуска обучения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "vram_gb": {"type": "number", "description": "Бюджет VRAM в ГБ", "default": 5.5},
+            "fmt": {"type": "string", "description": "Формат датасета: sharegpt или chatml", "default": "sharegpt"},
+            "include_skills": {"type": "boolean", "description": "Добавить примеры системных навыков SKILL.md", "default": True},
+        },
+        "required": [],
+    },
+    risk="confirm",
+    func=brain_finetune_prepare,
 ))

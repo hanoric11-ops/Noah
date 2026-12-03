@@ -2671,6 +2671,8 @@ _KNOWN_TYPES = frozenset((
     "skills.plugins", "skills.reload", "skills.toggle", "skills.install", "skills.uninstall",
     # v0.37 (шаг 7 №29 Airi): игровой мост
     "game.status", "game.connect", "game.command", "game.state", "game.disconnect",
+    # Этап 2/5: мультипользовательский мессенджер-шлюз и A2A
+    "gateway.status", "gateway.inbound", "a2a.message",
 ))
 
 
@@ -3055,6 +3057,37 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
                 bus.send({"type": "game.result", "ok": ok, "message": msg_out, "item": item})
                 bus.send({"type": "game.status", "state": gb.status()})
+                return
+
+        if msg_type in ("gateway.status", "gateway.inbound", "a2a.message"):
+            from noah.gateway import get_gateway as _get_gw, handle_a2a_envelope as _handle_a2a
+            gw = _get_gw(data_dir=app_data_dir())
+            if msg_type == "gateway.status":
+                bus.send({"type": "gateway.status", "state": gw.status()})
+                return
+            if msg_type == "gateway.inbound":
+                res = gw.dispatch_incoming(
+                    channel=str(message.get("channel") or "external"),
+                    sender_id=str(message.get("sender_id") or ""),
+                    text=str(message.get("text") or message.get("content") or ""),
+                    core=core,
+                    profile=str(message.get("profile") or ""),
+                    chat_id=str(message.get("chat_id") or ""),
+                    data_dir=app_data_dir(),
+                )
+                bus.send({"type": "gateway.reply", **res})
+                return
+            if msg_type == "a2a.message":
+                env = message.get("envelope") if isinstance(message.get("envelope"), dict) else message
+                sec = message.get("secret")
+                res = _handle_a2a(
+                    env,
+                    secret=str(sec) if sec is not None else None,
+                    core=core,
+                    data_dir=app_data_dir(),
+                    gateway=gw,
+                )
+                bus.send({"type": "a2a.reply", **res})
                 return
 
         if msg_type == "reminders.list":

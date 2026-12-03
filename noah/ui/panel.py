@@ -4774,6 +4774,23 @@ class Panel(QMainWindow):
             lambda: self._quick_chat("отчёт надзирателя"))
         _sv_row.addWidget(btn_sv_report, 1)
         fsv.addRow(_sv_row)
+        _sec_row = QHBoxLayout()
+        self.ed_sec_check = QLineEdit()
+        self.ed_sec_check.setPlaceholderText("URL (https://github.com/...) или путь к файлу")
+        btn_sec_url = QPushButton("Проверить URL")
+        btn_sec_url.setCursor(Qt.PointingHandCursor)
+        btn_sec_url.clicked.connect(self._security_check_url_clicked)
+        btn_sec_file = QPushButton("Реверс-аудит файла")
+        btn_sec_file.setCursor(Qt.PointingHandCursor)
+        btn_sec_file.clicked.connect(self._security_reverse_audit_clicked)
+        _sec_row.addWidget(self.ed_sec_check, 1)
+        _sec_row.addWidget(btn_sec_url)
+        _sec_row.addWidget(btn_sec_file)
+        fsv.addRow("Быстрая проверка:", _sec_row)
+        self.lbl_sec_check = QLabel("")
+        self.lbl_sec_check.setObjectName("pageSub")
+        self.lbl_sec_check.setWordWrap(True)
+        fsv.addRow(self.lbl_sec_check)
         iv.addWidget(gb_super)
         self._settings_extra.append(gb_super)
 
@@ -5344,11 +5361,16 @@ class Panel(QMainWindow):
         b_refresh.setObjectName("ghost")
         b_refresh.setCursor(Qt.PointingHandCursor)
         b_refresh.clicked.connect(self._load_system_skills)
+        b_hotplug = QPushButton("↻ Перечитать плагины")
+        b_hotplug.setObjectName("ghost")
+        b_hotplug.setCursor(Qt.PointingHandCursor)
+        b_hotplug.clicked.connect(self._reload_skills_hotplug)
         b_show = QPushButton("Показать инструкции")
         b_show.setCursor(Qt.PointingHandCursor)
         b_show.clicked.connect(self._show_system_skill)
         srow = QHBoxLayout()
         srow.addWidget(b_refresh)
+        srow.addWidget(b_hotplug)
         srow.addWidget(b_show)
         srow.addStretch(1)
         scv.addLayout(srow)
@@ -5440,6 +5462,11 @@ class Panel(QMainWindow):
             self.bus.send({"type": "skills.delete", "id": s.get("id")})
 
     # ---------------- v0.32.4: системные навыки SKILL.md
+    def _reload_skills_hotplug(self) -> None:
+        """Hot-plug перезагрузка навыков и плагинов через шину (OpenJarvis)."""
+        self.bus.send({"type": "skills.reload"})
+        self._load_system_skills()
+
     def _load_system_skills(self) -> None:
         """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
         status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
@@ -6649,6 +6676,15 @@ class Panel(QMainWindow):
         elif mtype == "mcp.list":
             if msg.get("ok"):
                 self._toast(APP_NAME, str(msg.get("summary") or "MCP готов"), 4000)
+        elif mtype == "skills.plugins":
+            items = msg.get("items") or []
+            total = int(msg.get("total_skills") or 0)
+            lbl = getattr(self, "system_skills_status", None)
+            if lbl is not None:
+                lbl.setText(f"Системные навыки: {total} шт., плагинов: {len(items)}.")
+        elif mtype == "skills.hotplug_result":
+            self._load_system_skills()
+            self._toast(APP_NAME, str(msg.get("message") or "Навыки обновлены"), 4000)
         elif mtype == "core.result":
             rtype = str(msg.get("request_type", ""))
             res = msg.get("result") or {}
@@ -6891,6 +6927,34 @@ class Panel(QMainWindow):
                            .get("active", "default")), {})
                   .get("user_name", "")) or ""
         self.bus.send({"type": "supervisor.host_remove", "host": host, "who": who})
+
+    def _security_check_url_clicked(self) -> None:
+        val = (self.ed_sec_check.text() or "").strip() if hasattr(self, "ed_sec_check") else ""
+        if not val:
+            if hasattr(self, "lbl_sec_check"):
+                self.lbl_sec_check.setText("Введите URL для быстрой проверки (без сетевого запроса).")
+            return
+        try:
+            from noah.actions.security_audit import check_url
+            out = check_url(val, online=False)
+        except Exception as exc:
+            out = f"Ошибка проверки URL: {exc}"
+        if hasattr(self, "lbl_sec_check"):
+            self.lbl_sec_check.setText(out)
+
+    def _security_reverse_audit_clicked(self) -> None:
+        val = (self.ed_sec_check.text() or "").strip() if hasattr(self, "ed_sec_check") else ""
+        if not val:
+            if hasattr(self, "lbl_sec_check"):
+                self.lbl_sec_check.setText("Укажите путь к файлу для статического реверс-аудита.")
+            return
+        try:
+            from noah.actions.security_audit import reverse_audit
+            out = reverse_audit(val)
+        except Exception as exc:
+            out = f"Ошибка реверс-аудита: {exc}"
+        if hasattr(self, "lbl_sec_check"):
+            self.lbl_sec_check.setText(out)
 
     def _toggle_settings_simple(self, checked: bool) -> None:
         """v0.35.0 (чекап): простой режим — только основное."""
