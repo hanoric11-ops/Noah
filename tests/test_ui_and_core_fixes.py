@@ -442,3 +442,27 @@ def test_screenshot_audit_regressions(tmp_path, monkeypatch):
     })
     assert not bus.sent
 
+
+def test_e2e_audit_panel_and_core_voice_guards(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, bus, _cfgmod = _make_core(tmp_path, monkeypatch)
+    # До инициализации voice-сервиса wake_toggle / mouth_* не должны падать с AttributeError
+    if hasattr(core, "voice"):
+        delattr(core, "voice")
+    for tp in ("voice.wake_toggle", "voice.mouth_start", "voice.mouth_end"):
+        _process_bus_message(core, bus, {"type": tp, "enabled": True, "origin": "panel"})
+
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "QComboBox QLineEdit" in panel_src
+    assert "self.clear_btn.setFixedWidth(320)" not in panel_src
+    assert "self.clear_btn.setMinimumWidth(320)" in panel_src
+    assert 'out.append((f"{icons.get(' not in panel_src
+    assert "ordered_cats = list(PREF_CATEGORIES)" in panel_src
+    assert "self.actions_list.setWordWrap(True)" in panel_src
+    assert "self.files_list.setWordWrap(True)" in panel_src
+    assert "[self.status_label, self.vision_label, self.brain_label]" in panel_src
+    assert 'if title != "Ной запускается":' in panel_src
+    assert 'self._banner_title.text() == "Ной — загрузка"' in panel_src
+
+

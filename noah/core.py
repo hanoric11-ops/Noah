@@ -2676,10 +2676,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
     # ---- v0.30.0: голосовой тракт из интерфейса (см. VoiceService) ----
     if msg_type == "voice.wake_toggle":
-        core.voice.on_wake_toggle(bool(message.get("enabled")))
+        v = getattr(core, "voice", None)
+        if v is not None:
+            v.on_wake_toggle(bool(message.get("enabled")))
         return
     if msg_type in ("voice.mouth_start", "voice.mouth_end"):
-        core.voice.on_mouth_state(msg_type == "voice.mouth_start")
+        v = getattr(core, "voice", None)
+        if v is not None:
+            v.on_mouth_state(msg_type == "voice.mouth_start")
         return
     if msg_type == "config.updated":
         core.reload_runtime_config()

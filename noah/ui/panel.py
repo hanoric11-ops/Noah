@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy,
 )
 
 # v0.34.2 (пункт 5 капы 29.11): новые 2026-ые SVG-иконки (linear style,
@@ -229,6 +230,9 @@ QTextBrowser, QPlainTextEdit {
 QLineEdit, QComboBox {
     background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
     padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
+}
+QComboBox QLineEdit {
+    border: none; background: transparent; padding: 0px; border-radius: 0px;
 }
 
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
@@ -831,7 +835,7 @@ class TitleBar(QFrame):
                 return
             seen.add(key)
             icons = {"Диалог": "chat", "Действие": "zap", "Раздел": "list"}
-            out.append((f"{icons.get(kind, '◈')}  {title}", kind, data))
+            out.append((f"{kind}: {title}", icons.get(kind, "info"), (kind, data)))
 
         for sid, it in p._sessions.items():
             title = it.get("title", "Диалог")
@@ -852,9 +856,10 @@ class TitleBar(QFrame):
             self.popup.hide()
             return
         self.popup.clear()
-        for title, kind, data in found:
-            row = QListWidgetItem(title)
-            row.setData(Qt.UserRole, (kind, data))
+        for title, icon_name, payload in found:
+            ic = _qicon(icon_name)
+            row = QListWidgetItem(ic, title) if ic is not None else QListWidgetItem(title)
+            row.setData(Qt.UserRole, payload)
             self.popup.addItem(row)
         self.popup.setFixedWidth(460)
         self.popup.setFixedHeight(min(8, self.popup.count()) * 38 + 14)
@@ -1305,7 +1310,7 @@ class Panel(QMainWindow):
         if getattr(self, "_stat_grid", None) is not None:
             self._reflow_home_grids()
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
-            self._banner.move(self._banner_x(), self._banner_y())
+            self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
     def _home_est_viewport(self) -> int:
         """Сколько ширины реально доступно центральной колонке Главной."""
@@ -1436,7 +1441,7 @@ class Panel(QMainWindow):
         bar.setObjectName("sidebar")
         self._sidebar_widget = bar
         self._sidebar_width_full = 226
-        self._sidebar_width_mini = 58
+        self._sidebar_width_mini = 68
         bar.setFixedWidth(self._sidebar_width_full)
         v = QVBoxLayout(bar)
         v.setContentsMargins(12, 12, 12, 12)
@@ -1468,6 +1473,7 @@ class Panel(QMainWindow):
         # Теперь кнопки всегда нормальной высоты, а меню при нехватке места
         # просто прокручивается — ничего не исчезает.
         nav_scroll = QScrollArea()
+        self._nav_scroll = nav_scroll
         nav_scroll.setObjectName("navScroll")
         nav_scroll.setWidgetResizable(True)
         nav_scroll.setFrameShape(QFrame.NoFrame)
@@ -1537,7 +1543,7 @@ class Panel(QMainWindow):
         self.brain_label.setObjectName("miniState")
         self.brain_label.setWordWrap(True)
         v.addWidget(self.brain_label)
-        self._side_small_labels = [self.vision_label, self.brain_label]
+        self._side_small_labels = [self.status_label, self.vision_label, self.brain_label]
         # Фаза 5: кнопка профиля — быстрое переключение «кто за компьютером»
         self.profile_btn = QPushButton(f"👤  Профиль: {self._profile_v}")
         self.profile_btn.setObjectName("ghost")
@@ -1624,6 +1630,10 @@ class Panel(QMainWindow):
             label = str(b.property("label") or "")
             b.setText("" if collapsed else label)
             b.setToolTip(label if collapsed else "")
+        nav_scroll = getattr(self, "_nav_scroll", None)
+        if nav_scroll is not None:
+            nav_scroll.setVerticalScrollBarPolicy(
+                Qt.ScrollBarAlwaysOff if collapsed else Qt.ScrollBarAsNeeded)
         for lab in self._nav_group_labels:
             lab.setVisible(not collapsed)
         for lab in getattr(self, "_side_small_labels", []):
@@ -1634,12 +1644,19 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
-        self.profile_btn.setText("👤" if collapsed else f"👤  Профиль: {self._profile_v}")
+        if collapsed:
+            _uic = _qicon("users")
+            self.profile_btn.setIcon(_uic if _uic is not None else QIcon())
+            self.profile_btn.setText("" if _uic is not None else "👤")
+            self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
+        else:
+            self.profile_btn.setIcon(QIcon())
+            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
         self._side_collapse_btn.setText("▸" if collapsed else "◂")
         self._side_collapse_btn.setToolTip(
             "Развернуть меню" if collapsed else "Свернуть меню (узкий режим)")
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
-            self._banner.move(self._banner_x(), self._banner_y())
+            self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
     # ==================================================== ГОЛОС (Фаза 6, v0.9.4)
     def _speak_clicked(self) -> None:
@@ -1846,7 +1863,8 @@ class Panel(QMainWindow):
             self._dl_hide_timer.stop()
             if note:
                 self._append_bubble("noah", f"⬇ {note}")
-            self._show_banner("Ной — загрузка", note or title, 7000)
+            if title != "Ной запускается":
+                self._show_banner("Ной — загрузка", note or title, 7000)
         elif kind == "progress":
             try:
                 pv = float(p)
@@ -1873,12 +1891,16 @@ class Panel(QMainWindow):
             if note:
                 self.dl_note.setText(note)
                 self._append_bubble("noah", f"✔ {note}")
+            if getattr(self, "_banner", None) is not None and self._banner_title.text() == "Ной — загрузка":
+                self._banner.hide()
             self._dl_hide_timer.start(6000)
         elif kind == "error":
             self.dl_icon.setText("✖")
             if note:
                 self.dl_note.setText(note)
                 self._append_bubble("noah", f"✖ {note}")
+            if getattr(self, "_banner", None) is not None and self._banner_title.text() == "Ной — загрузка":
+                self._banner.hide()
             self._dl_hide_timer.start(12000)
 
     # ------------------------------------------------ v0.20.0: голос Ной
@@ -2227,9 +2249,13 @@ class Panel(QMainWindow):
         prof.setdefault("data", {}).setdefault(self._profile_v, {})
         if user_name:
             prof["data"][self._profile_v]["user_name"] = str(user_name)
-        self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+        if getattr(self, "_sidebar_collapsed", False):
+            self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
+        else:
+            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
         if getattr(self, "clear_btn", None) is not None:
             self.clear_btn.setText(f"Стереть диалоги профиля «{self._profile_v}»")
+            self.clear_btn.adjustSize()
         nm = str(user_name or prof["data"][self._profile_v].get("user_name") or "")
         if not nm and self._profile_v != "default":
             nm = self._profile_v
@@ -3355,7 +3381,8 @@ class Panel(QMainWindow):
         self.clear_btn = QPushButton(f"Стереть диалоги профиля «{self._profile_v}»")
         self.clear_btn.setObjectName("danger")
         self.clear_btn.setCursor(Qt.PointingHandCursor)
-        self.clear_btn.setFixedWidth(320)
+        self.clear_btn.setMinimumWidth(320)
+        self.clear_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.clear_btn.setToolTip("Удалит только диалоги текущего профиля — "
                                   "диалоги и память других людей останутся на месте")
         self.clear_btn.clicked.connect(self._clear_memory)
@@ -3389,7 +3416,12 @@ class Panel(QMainWindow):
                 "говорите в чате: «я люблю пиццу», «мой любимый фильм — Матрица».")
             return
         row, col = 0, 0
-        for cat, icon, title in PREF_CATEGORIES:
+        ordered_cats = list(PREF_CATEGORIES)
+        known_cats = {c[0] for c in PREF_CATEGORIES}
+        for extra_cat in groups:
+            if extra_cat not in known_cats:
+                ordered_cats.append((extra_cat, "📌", str(extra_cat).capitalize()))
+        for cat, icon, title in ordered_cats:
             vals = groups.get(cat)
             if not vals:
                 continue
@@ -3534,6 +3566,7 @@ class Panel(QMainWindow):
         self.mind_notes_list = QListWidget()
         self.mind_notes_list.setObjectName("mindList")
         self.mind_notes_list.setWordWrap(True)
+        self.mind_notes_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.mind_notes_list.setMinimumHeight(140)
         mv.addWidget(self.mind_notes_list, 1)
         mnrow = QHBoxLayout()
@@ -3566,6 +3599,7 @@ class Panel(QMainWindow):
         self.mind_ideas_list = QListWidget()
         self.mind_ideas_list.setObjectName("mindList")
         self.mind_ideas_list.setWordWrap(True)
+        self.mind_ideas_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.mind_ideas_list.setMinimumHeight(120)
         iv.addWidget(self.mind_ideas_list, 1)
         irow = QHBoxLayout()
@@ -3929,6 +3963,8 @@ class Panel(QMainWindow):
         sub.setWordWrap(True)
         v.addWidget(sub)
         self.actions_list = QListWidget()
+        self.actions_list.setWordWrap(True)
+        self.actions_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.actions_list.currentItemChanged.connect(self._on_action_selected)
         v.addWidget(self.actions_list, 1)
 
@@ -5099,6 +5135,8 @@ class Panel(QMainWindow):
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Мои навыки"))
         self.skills_list = QListWidget()
+        self.skills_list.setWordWrap(True)
+        self.skills_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         cv.addWidget(self.skills_list, 1)
         row = QHBoxLayout()
         b_run = QPushButton("▶ Запустить")
@@ -5124,6 +5162,7 @@ class Panel(QMainWindow):
         self.system_skills_list = QListWidget()
         self.system_skills_list.setMinimumHeight(180)
         self.system_skills_list.setWordWrap(True)
+        self.system_skills_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.system_skills_list.setUniformItemSizes(False)
         scv.addWidget(self.system_skills_list, 1)
         b_refresh = QPushButton("↻ Обновить")
@@ -5458,9 +5497,12 @@ class Panel(QMainWindow):
         self.files_search.returnPressed.connect(self._files_search_clicked)
         lv.addWidget(self.files_search)
         self.files_list = QListWidget()
+        self.files_list.setWordWrap(True)
+        self.files_list.setTextElideMode(Qt.ElideNone)
+        self.files_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.files_list.itemDoubleClicked.connect(lambda _it: self._files_open(False))
         lv.addWidget(self.files_list, 1)
-        lrow = QHBoxLayout()
+        lrow = FlowLayout(spacing=6)
         b_open = QPushButton("Открыть")
         b_open.setCursor(Qt.PointingHandCursor)
         b_open.clicked.connect(lambda: self._files_open(False))
@@ -5482,9 +5524,9 @@ class Panel(QMainWindow):
         self.files_result.setObjectName("pageSub")
         self.files_result.setWordWrap(True)
         lv.addWidget(self.files_result)
-        # v0.9.3: минимальные ширины снижены (240/310 вместо 280/380) —
+        # v0.9.3: минимальные ширины снижены (260/310 вместо 280/380) —
         # сплиттер помещается даже в минимальное окно 860px, ничего не обрезается
-        left.setMinimumWidth(240)
+        left.setMinimumWidth(260)
 
         # правая колонка: живое дерево файловой системы
         right = QWidget()
@@ -5517,8 +5559,8 @@ class Panel(QMainWindow):
         self.fs_tree.setAnimated(True)
         self.fs_tree.setSortingEnabled(True)
         self.fs_tree.sortByColumn(0, Qt.AscendingOrder)
-        self.fs_tree.header().resizeSection(0, 340)
-        self.fs_tree.header().setStretchLastSection(False)
+        self.fs_tree.header().resizeSection(0, 260)
+        self.fs_tree.header().setStretchLastSection(True)
         self.fs_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.fs_tree.clicked.connect(self._fs_tree_clicked)
         self.fs_tree.doubleClicked.connect(self._fs_tree_double)
@@ -5529,7 +5571,7 @@ class Panel(QMainWindow):
         split.addWidget(right)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([330, 620])
+        split.setSizes([380, 600])
         v.addWidget(split, 1)
 
         self.files_status_label = QLabel("Индекс подключается…")
@@ -6775,7 +6817,10 @@ class Panel(QMainWindow):
         _nm = str(_pd.get("user_name") or "")
         self.hero_title.setText(
             f"{greet_word()}{', ' + _nm if _nm else ''}")
-        self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+        if getattr(self, "_sidebar_collapsed", False):
+            self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
+        else:
+            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
         self._update_know_chips()
         # v0.9.0: масштаб применяем сразу (перезапуск не нужен).
         # v0.9.1: перерисовку оборачиваем в setUpdatesEnabled(False/True) —
