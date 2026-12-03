@@ -792,28 +792,39 @@ class BlueMouth:
             _cfg = self._DEFAULT_CFG if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
             _sil = self._DEFAULT_SILENCE if silence_duration is None else max(0.0, min(0.8, float(silence_duration)))
             t0 = time.time()
+            _tts_cfgs = getattr(self._tts, "cfgs", None)
+            _lang_arg = "ru" if isinstance(_tts_cfgs, dict) and _tts_cfgs.get("blue_release") else "en"
             audio, sr = self._tts(
-                ipa, lang="en", style=self._style,
+                ipa, lang=_lang_arg, style=self._style,
                 total_step=self._DEFAULT_STEPS,
                 speed=speed, cfg_scale=_cfg,
                 silence_duration=_sil,
                 text_is_phonemes=True)
-            # peak limit до 0.95 (как в addon engine.py)
+            import numpy as _np
+            audio = _np.asarray(audio, dtype=_np.float32)
+            if audio.ndim == 2:
+                audio = audio[0]
+            audio = audio.reshape(-1)
+            if audio.size == 0 or not _np.isfinite(audio).all():
+                journal.error("bluetts", f"некорректный аудиосигнал при синтезе (len={audio.size}, finite={bool(_np.isfinite(audio).all())})")
+                raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
+            # поддержка как возврата (wav, 44100), так и (wav, dur_onnx) в оригинальном blue_onnx
             try:
-                import numpy as _np
-                peak = float(_np.max(_np.abs(audio))) if _np.size(audio) else 0.0
-                if peak > 0.95:
-                    audio = audio * (0.95 / peak)
+                _sr_ok = isinstance(sr, (int, float)) and _np.ndim(sr) == 0 and int(sr) >= 8000
             except Exception:
-                pass
-            audio = audio.reshape(-1).astype(__import__("numpy").float32)
+                _sr_ok = False
+            sr = int(sr) if _sr_ok else int(getattr(self._tts, "sample_rate", 44100))
+            # peak limit до 0.95 (как в addon engine.py)
+            peak = float(_np.max(_np.abs(audio)))
+            if peak > 0.95:
+                audio = (audio * (0.95 / peak)).astype(_np.float32)
             out = (self._root() / f"noah_bluetts_{uuid.uuid4().hex[:10]}.wav")
             import wave as _wave
             with _wave.open(str(out), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(int(sr))
-                w.writeframes((audio * 32767).astype(__import__("numpy").int16).tobytes())
+                w.writeframes(_np.clip(audio * 32767.0, -32768.0, 32767.0).astype(_np.int16).tobytes())
             dt = time.time() - t0
             secs = len(audio) / float(sr)
             log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",

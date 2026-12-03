@@ -45,44 +45,63 @@ def _make_core(tmp_path: Path, monkeypatch):
 
 def test_blue_shim_and_check_voice_fallback(tmp_path):
     from noah import _blue_shim as bs
+    from noah.g2p_ru import RuG2P
     for attr in ("Style", "load_onnx", "load_cfgs", "UnicodeProcessor",
                  "load_voice_style", "TextToSpeech"):
         assert hasattr(bs, attr)
 
-    # Формат BlueV3 vocab.json с вложенным ключом "vocab" и доп. dict-метаданными
+    # Формат BlueV3 vocab.json с "char_to_id", "pad_id", "lang_tag" и доп. dict
     od = tmp_path / "bluev3"
     od.mkdir()
     (od / "vocab.json").write_text(json.dumps({
-        "vocab": {"<pad>": 0, " ": 1, "p": 2, "ɾ": 3, "ʲ": 4, "ˈ": 156, "i": 5},
-        "lang2id": {"en": 0, "ru": 1},
-        "config": {"nested_dict": True},
+        "pad_id": 0,
+        "bos_id": 1,
+        "eos_id": 2,
+        "vocab_size": 256,
+        "lang_tag": {"open": "<", "close": ">", "slash": "/"},
+        "char_to_id": {
+            "_": 0, " ": 3, ".": 10, "<": 60, ">": 61, "/": 62,
+            "r": 30, "u": 33, "e": 18, "n": 26,
+            "p": 2, "ɾ": 4, "ʲ": 5, "ˈ": 156, "i": 7,
+        },
     }, ensure_ascii=False), encoding="utf-8")
     (od / "tts.json").write_text(json.dumps({
-        "ae": {"sample_rate": 44100, "base_chunk_size": 512, "ldim": 24, "extra": {"a": 1}},
-        "ttl": {"chunk_compress_factor": 6, "extra": {"b": 2}},
+        "ae": {"sample_rate": 44100, "base_chunk_size": 512, "extra": {"a": 1}},
+        "ttl": {"chunk_compress_factor": 6, "latent_dim": 24, "extra": {"b": 2}},
+        "blue_release": {"model": "bluev3-702000", "inference": {"lang_tags": True, "trim_edges": True}},
     }), encoding="utf-8")
     np.savez(od / "uncond.npz",
-             style_ttl=np.zeros((1, 2, 4), dtype=np.float32),
-             text_emb=np.zeros((1, 4, 2), dtype=np.float32))
+             u_ref=np.zeros((1, 2, 4), dtype=np.float32),
+             u_text=np.zeros((1, 4, 1), dtype=np.float32))
+    np.savez(od / "stats.npz",
+             mean=np.zeros((144,), dtype=np.float32),
+             std=np.ones((144,), dtype=np.float32),
+             normalizer_scale=np.array([1.0], dtype=np.float32))
     vp = od / "maya.json"
     vp.write_text(json.dumps({
+        "model": "bluev3-702000",
+        "speed_scale": {"ru": 1.0, "en": 1.03},
         "style_ttl": {"dims": [1, 2, 4], "data": [0.1] * 8},
         "style_dp": {"dims": [1, 2, 4], "data": [0.2] * 8},
     }), encoding="utf-8")
 
+    # RuG2P читает char_to_id из vocab.json
+    g2p = RuG2P(od / "vocab.json")
+    assert g2p.vocab is not None and "ˈ" in g2p.vocab
+
     cfgs = bs.load_cfgs(od)
     up = bs.UnicodeProcessor(od / "vocab.json")
-    tids, tmask = up(["pɾʲˈi"], ["en"])
-    assert tids.tolist() == [[2, 3, 4, 156, 5]]
-    assert tmask.shape == (1, 1, 5)
+    assert up._char_map is not None and up._char_map["p"] == 2 and up._char_map["ˈ"] == 156
     st = bs.load_voice_style([str(vp)])
-    assert st.ttl.shape == (1, 2, 4) and st.dp.shape == (1, 2, 4)
+    assert st.ttl.shape == (1, 2, 4) and st.dp.shape == (1, 2, 4) and st.model == "bluev3-702000"
 
     class _Inp:
         def __init__(self, name, typ, shape):
             self.name = name
             self.type = typ
             self.shape = shape
+
+    vec_masks = []
 
     class _MockSess:
         def __init__(self, inputs, fn):
@@ -95,14 +114,16 @@ def test_blue_shim_and_check_voice_fallback(tmp_path):
         def run(self, _out, feed):
             for inp in self._inputs:
                 assert inp.name in feed
+            if "current_step" in feed:
+                vec_masks.append(float(np.sum(feed["text_mask"])))
+                assert np.sum(feed["text_mask"]) >= 1.0, "text_mask не должна быть нулевой (вызовет NaN в softmax!)"
             return [self._fn(feed)]
 
     tts = bs.TextToSpeech(
         cfgs, up,
         _MockSess([("text_ids", "tensor(int64)", [1, -1]),
                    ("style_dp", "tensor(float)", [1, 2, 4]),
-                   ("text_mask", "tensor(float)", [1, 1, -1]),
-                   ("lang_id", "tensor(int64)", [1])],
+                   ("text_mask", "tensor(float)", [1, 1, -1])],
                   lambda _f: np.array([0.4], dtype=np.float32)),
         _MockSess([("text_ids", "tensor(int64)", [1, -1]),
                    ("style_ttl", "tensor(float)", [1, 2, 4]),
@@ -116,11 +137,21 @@ def test_blue_shim_and_check_voice_fallback(tmp_path):
                    ("current_step", "tensor(float)", [1]),
                    ("total_step", "tensor(float)", [1])],
                   lambda f: f["noisy_latent"] * 0.5),
-        _MockSess([("latent", "tensor(float)", [1, 144, -1])],
-                  lambda _f: np.zeros((1, 18000), dtype=np.float32)),
+        # Проверка распаковки 144 -> 24 каналов через stats.npz
+        _MockSess([("latent", "tensor(float)", [1, 24, -1])],
+                  lambda f: np.full((1, f["latent"].shape[2] * 512), 0.25, dtype=np.float32)),
     )
-    wav, sr = tts("pɾʲˈi", lang="en", style=st, total_step=2, silence_duration=0.05)
-    assert sr == 44100 and wav.ndim == 1 and wav.size > 1000
+    assert up.release is True
+    # Проверка release-оборачивания <ru>...</ru> + финальная точка
+    tids, tmask = up(["pɾʲˈi"], ["ru"])
+    # '<'(60),'r'(30),'u'(33),'>'(61), p(2),ɾ(4),ʲ(5),ˈ(156),i(7),'.'(10), '<'(60),'/'(62),'r'(30),'u'(33),'>'(61)
+    assert tids[0, :4].tolist() == [60, 30, 33, 61]
+    assert tids[0, -5:].tolist() == [60, 62, 30, 33, 61]
+    assert tmask.shape == (1, 1, tids.shape[1])
+
+    wav, sr = tts("pɾʲˈi", lang="ru", style=st, total_step=2, silence_duration=0.05)
+    assert sr == 44100 and wav.ndim == 1 and wav.size > 1000 and np.isfinite(wav).all()
+    assert len(vec_masks) == 4 and all(m >= 1.0 for m in vec_masks)
 
     import check_voice
     rep = check_voice.Reporter()
