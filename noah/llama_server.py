@@ -42,7 +42,8 @@ DEFAULT_HOST = "127.0.0.1"
 HEALTH_TIMEOUT_S = 20.0
 _stop_evt: threading.Event | None = None
 _proc: subprocess.Popen | None = None
-_proc_lock = threading.Lock()
+_proc_lock = threading.RLock()
+_reconf_lock = threading.Lock()
 _managed_thread: threading.Thread | None = None
 _running_params: tuple[str, int, str, int, str] | None = None
 
@@ -326,11 +327,21 @@ def reconfigure_for_config() -> dict:
         return {"restarted": False, "reason": "параметры не изменились"}
 
     def _restart():
-        try:
-            _stop()
-            start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
-        except Exception as e:
-            log.error("llama-server перезапуск не удался: %s", e)
+        with _reconf_lock:
+            try:
+                _stop()
+                proc = start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
+                if proc is not None:
+                    try:
+                        from noah.brains.llamacpp import LlamaCppProvider
+                        LlamaCppProvider(
+                            base_url=f"http://{DEFAULT_HOST}:{port}/v1",
+                            model=str(local.get("model") or model_file.stem),
+                        ).warmup()
+                    except Exception:
+                        pass
+            except Exception as e:
+                log.error("llama-server перезапуск не удался: %s", e)
 
     threading.Thread(target=_restart, daemon=True, name="noah-llama-reconf").start()
     return {"restarted": True, "port": port, "n_gpu_layers": want_params[4]}

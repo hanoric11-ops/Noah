@@ -95,10 +95,11 @@ _EMOJI_RE = re.compile(
     "\u2300-\u23FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\uFE0F\u200D]+")
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?(?:```|$)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|mailto:|/)[^)]*\)")
+_ANGLE_URL_RE = re.compile(r"<(https?://[^>]+)>")
 _URL_RE = re.compile(r"https?://([^\s<>\"'()]+)")
 _TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
 _MD_RE = re.compile(r"[*_`#>~\[\]|]+")
-_WS_RE = re.compile(r"\s{2,}")
+_WS_RE = re.compile(r"\s+")
 
 
 def _url_to_host(match: re.Match) -> str:
@@ -123,13 +124,14 @@ def clean_for_speech(text: str) -> str:
         pass
     t = _CODE_BLOCK_RE.sub(" ", t)
     t = _MD_LINK_RE.sub(r"\1", t)
+    t = _ANGLE_URL_RE.sub(r"\1", t)
     t = _URL_RE.sub(_url_to_host, t)
     t = _TABLE_SEP_RE.sub(" ", t)
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
     t = _MD_RE.sub(" ", t)
     t = t.replace("№", "номер ").replace("→", " — ").replace("%", " процентов")
-    t = re.sub(r"\s+", " ", t).strip()
+    t = _WS_RE.sub(" ", t).strip()
     return t
 
 
@@ -832,6 +834,12 @@ class Speaker:
         """Перебить текущую фразу и вычистить очередь."""
         self._stop_evt.set()
         self._abort.set()             # v0.23.0: и конвейер синтеза тоже
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        self._last_text = ""
         self._wakeup.set()
         if wait_ms:
             time.sleep(wait_ms / 1000.0)

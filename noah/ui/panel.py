@@ -1065,6 +1065,7 @@ class Panel(QMainWindow):
         self._await_stream = False           # ждём ли стриминг после отправки
         self._voice_stream_active = False    # потоковая озвучка по предложениям
         self._voice_stream_pos = 0           # сколько символов уже отдано в рот
+        self._voice_stream_spoken = False    # ушла ли в рот хотя бы одна фраза
         self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
         # Фаза 5 «Профили»: кто сейчас за компьютером
@@ -6024,6 +6025,7 @@ class Panel(QMainWindow):
         self._await_stream = False
         self._voice_stream_active = False
         self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
 
@@ -6036,6 +6038,7 @@ class Panel(QMainWindow):
         self._await_stream = True
         self._voice_stream_active = (str(channel or "") == "voice")
         self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._set_status("thinking", "отправлен запрос…")
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
@@ -6050,6 +6053,7 @@ class Panel(QMainWindow):
         self._stream_text = None
         self._voice_stream_active = False
         self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._flush_pending = False
         self.bus.send({"type": "chat.cancel"})
         self._set_status("idle")
@@ -6183,7 +6187,8 @@ class Panel(QMainWindow):
             if new_pos <= self._voice_stream_pos:
                 break
             self._voice_stream_pos = new_pos
-            if chunk:
+            if chunk and voicemod.clean_for_speech(chunk):
+                self._voice_stream_spoken = True
                 self.speaker.say(chunk, force=True)
 
     # ================================================================== ШИНА
@@ -6194,10 +6199,12 @@ class Panel(QMainWindow):
             prev_stream = self._stream_text or ""
             streamed_pos = int(getattr(self, "_voice_stream_pos", 0) or 0)
             was_voice_stream = bool(getattr(self, "_voice_stream_active", False))
+            was_spoken = bool(getattr(self, "_voice_stream_spoken", False))
             self._stream_text = None
             self._await_stream = False
             self._voice_stream_active = False
             self._voice_stream_pos = 0
+            self._voice_stream_spoken = False
             self._flush_pending = False
             self._append_bubble("noah", final_text, msg.get("brain", ""),
                                ts=msg.get("ts"))
@@ -6215,18 +6222,18 @@ class Panel(QMainWindow):
                 if was_voice_stream and not prefix_ok and streamed_pos > 0:
                     self.speaker.stop()
                 to_speak = final_text[streamed_pos:].strip() if prefix_ok else final_text
-                if to_speak:
-                    cleaned = voicemod.clean_for_speech(to_speak)
-                    if cleaned:
-                        self.speaker.say(to_speak, force=True)
-                    elif streamed_pos == 0 and final_text.strip():
-                        self.speaker.say("Готово, детали показал на экране.", force=True)
+                cleaned = voicemod.clean_for_speech(to_speak) if to_speak else ""
+                if cleaned:
+                    self.speaker.say(to_speak, force=True)
+                elif not (prefix_ok and was_spoken) and final_text.strip():
+                    self.speaker.say("Готово, детали показал на экране.", force=True)
         elif mtype == "chat.user_echo":
             # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
             self._append_bubble("user", str(msg.get("text", "")))
             self._await_stream = True
             self._voice_stream_active = True
             self._voice_stream_pos = 0
+            self._voice_stream_spoken = False
         elif mtype == "voice.wake_status":
             # статус будилки: в журнал панели и в подсказку поля ввода
             txt = str(msg.get("text", ""))
@@ -6264,6 +6271,7 @@ class Panel(QMainWindow):
                 if self._voice_stream_pos > 0 and self.speaker is not None:
                     self.speaker.stop()
                 self._voice_stream_pos = 0
+                self._voice_stream_spoken = False
             else:
                 delta = str(msg.get("text", ""))
                 self._stream_text = (self._stream_text or "") + delta

@@ -1376,6 +1376,32 @@ def test_brain_warmup_voice_channel_clean_speech_and_stream_step(monkeypatch, tm
     assert "репозиторий Ноя" in cleaned and "docs.python.org." in cleaned
     assert "---" not in cleaned and "pytest" in cleaned and "всё готово!" in cleaned
     assert clean_for_speech("```json\n{\"a\": 1}\n```") == ""
+    assert clean_for_speech("Смотри <https://github.com/user/repo>.") == "Смотри github.com."
+
+    # 4b. Speaker.stop() вычищает очередь и сбрасывает _last_text
+    from noah.voice import Speaker
+    sp = Speaker.__new__(Speaker)
+    import queue as _qmod
+    import threading as _thmod
+    sp.enabled = True
+    sp._q = _qmod.Queue()
+    sp._stop_evt = _thmod.Event()
+    sp._abort = _thmod.Event()
+    sp._wakeup = _thmod.Event()
+    sp._last_text = "Предыдущая фраза"
+    sp.say("Первая фраза для очереди", force=True)
+    sp.say("Вторая фраза для очереди", force=True)
+    assert sp._q.qsize() == 2
+    sp.stop()
+    assert sp._q.empty() and sp._last_text == ""
+    assert sp._stop_evt.is_set() and sp._abort.is_set()
+
+    # 4c. llama_server._proc_lock является RLock (нет self-deadlock при _stop из start)
+    import noah.llama_server as lsmod
+    assert type(lsmod._proc_lock) is type(_thmod.RLock())
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "_voice_stream_spoken" in panel_src
+    assert 'elif not (prefix_ok and was_spoken) and final_text.strip():' in panel_src
 
     # 5. next_voice_stream_step из noah.voice: сокращения, списки и пропуск ```...```
     from noah.voice import next_voice_stream_step as step
