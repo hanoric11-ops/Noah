@@ -114,20 +114,22 @@ def _render_svg(graph: "dict[str,set[str]]", layers: "dict[str,str]") -> str:
 
     node_x: "dict[str,tuple[int,int]]" = {}
     node_w, node_h = 210, 30
-    gap_x, gap_y, pad_x, pad_y = 30, 30, 40, 60
-    y_cursor = pad_y
+    gap_x, gap_y, pad_x, pad_y = 30, 14, 40, 60
+    max_y = pad_y
     for lay in layer_order:
         mods = sorted(by_layer.get(lay, []))
         if not mods:
             continue
-        # координата X по слою
+        # каждый слой — выровненный вверху столбец без лесенки
         col = layer_order.index(lay)
+        col_y = pad_y
         for mod in mods:
-            node_x[mod] = (pad_x + col * (node_w + gap_x), y_cursor)
-            y_cursor += node_h + gap_y
+            node_x[mod] = (pad_x + col * (node_w + gap_x), col_y)
+            col_y += node_h + gap_y
+        max_y = max(max_y, col_y)
 
-    total_w = pad_x * 2 + (len(layer_order) - 1) * (node_w + gap_x)
-    total_h = y_cursor + pad_y
+    total_w = pad_x * 2 + len(layer_order) * node_w + (len(layer_order) - 1) * gap_x
+    total_h = max_y + pad_y
 
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" '
              f'viewBox="0 0 {total_w} {total_h}" font-family="system-ui,Segoe UI,Arial,sans-serif">']
@@ -184,27 +186,90 @@ def archmap_generate(fmt: str = "svg") -> str:
         modules = len(graph)
         edges = sum(len(v) for v in graph.values())
         if fmt == "png":
-            png_path = _export_png(svg)
+            png_path = _export_png(svg, graph=graph, layers=layers)
             if png_path:
                 return (f"Карта архитектуры: готово. Модулей {modules}, "
                         f"зависимостей {edges}. SVG: {svg_path}, PNG: {png_path}.")
             return (f"Карта архитектуры: готово. Модулей {modules}, зависимостей "
-                    f"{edges}. SVG: {svg_path}. PNG невозможен (нет cairosvg — "
-                    "pip install cairosvg), SVG открыт в браузере.")
+                    f"{edges}. SVG: {svg_path}. PNG невозможен (нет cairosvg/Pillow).")
         return (f"Карта архитектуры: готово. Модулей {modules}, зависимостей "
                 f"{edges}. SVG: {svg_path} (интерактивно в браузере).")
     except Exception as exc:
         return f"Карта архитектуры: ошибка построения — {type(exc).__name__}: {exc}"
 
 
-def _export_png(svg: str) -> str | None:
+def _load_pil_font(size: int = 12):
+    from PIL import ImageFont
+    for cand in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+    ):
+        if os.path.isfile(cand):
+            try:
+                return ImageFont.truetype(cand, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _export_png(svg: str, graph: "dict[str,set[str]] | None" = None,
+                layers: "dict[str,str] | None" = None) -> str | None:
+    out = os.path.join(_out_dir(), "archmap.png")
     try:
         import cairosvg  # опциональная зависимость
+        cairosvg.svg2png(bytestring=svg.encode("utf-8"), write_to=out)
+        return out
     except Exception:
+        pass
+    # Резервный чистый рендер через Pillow (без внешних C-зависимостей cairo)
+    if graph is None or layers is None:
         return None
     try:
-        out = os.path.join(_out_dir(), "archmap.png")
-        cairosvg.svg2png(bytestring=svg.encode("utf-8"), write_to=out)
+        from PIL import Image, ImageDraw
+        layer_order = ["ядро", "действия", "разум", "интерфейс", "навыки", "другое"]
+        by_layer: "dict[str,list[str]]" = {}
+        for mod, lay in layers.items():
+            by_layer.setdefault(lay, []).append(mod)
+        node_x: "dict[str,tuple[int,int]]" = {}
+        node_w, node_h = 210, 30
+        gap_x, gap_y, pad_x, pad_y = 30, 14, 40, 56
+        max_y = pad_y
+        for lay in layer_order:
+            mods = sorted(by_layer.get(lay, []))
+            if not mods:
+                continue
+            col = layer_order.index(lay)
+            col_y = pad_y
+            for mod in mods:
+                node_x[mod] = (pad_x + col * (node_w + gap_x), col_y)
+                col_y += node_h + gap_y
+            max_y = max(max_y, col_y)
+        total_w = pad_x * 2 + len(layer_order) * node_w + (len(layer_order) - 1) * gap_x
+        total_h = max(320, max_y + pad_y)
+        img = Image.new("RGB", (total_w, total_h), "#0f1420")
+        draw = ImageDraw.Draw(img)
+        font_hdr = _load_pil_font(14)
+        font_node = _load_pil_font(12)
+        for lay in layer_order:
+            col = layer_order.index(lay)
+            draw.text((pad_x + col * (node_w + gap_x), 20), lay, fill="#94a3b8", font=font_hdr)
+        for mod, deps in graph.items():
+            if mod not in node_x:
+                continue
+            x1, y1 = node_x[mod]
+            for dep in deps:
+                if dep not in node_x:
+                    continue
+                x2, y2 = node_x[dep]
+                draw.line((x1 + node_w, y1 + node_h // 2, x2, y2 + node_h // 2),
+                          fill="#3a4658", width=1)
+        for mod, (x, y) in node_x.items():
+            draw.rounded_rectangle((x, y, x + node_w, y + node_h), radius=6,
+                                   fill="#1a2233", outline="#4dabf7")
+            draw.text((x + 10, y + 8), mod[:28], fill="#e8ecf4", font=font_node)
+        img.save(out, "PNG")
         return out
     except Exception:
         return None

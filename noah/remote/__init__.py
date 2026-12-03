@@ -141,12 +141,7 @@ class _RemoteState:
 
 
 def _html_page(token: str) -> str:
-    """Мобильный ассистент: чат + быстрые команды + память + голос.
-
-    Адаптировано под телефон: чат-first, краткие ответы (через ядро),
-    быстрые действия, голосовой ввод (Web Speech API — клиентский,
-    без нагрузки на ПК), профиль устройства и общая память.
-    """
+    """Мобильный / веб-ассистент Ноя: чат + личности + превью Appgen + память + голос."""
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -156,61 +151,111 @@ def _html_page(token: str) -> str:
 <style>
 :root{{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--card:#1a2233;--ok:#34d399}}
 *{{box-sizing:border-box}}
-body{{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);padding:12px;max-width:560px;margin:0 auto}}
-h1{{font-size:18px;color:var(--acc)}}
-#status{{font-size:12px;opacity:.8;margin:4px 0 12px}}
+body{{margin:0 auto;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);padding:12px;max-width:720px}}
+h1{{font-size:18px;color:var(--acc);margin:4px 0}}
+#status{{font-size:12px;opacity:.8;margin:4px 0 10px}}
+.tabs{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}}
+.tabs button{{padding:7px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:var(--card);color:var(--fg);cursor:pointer;font-size:13px}}
+.tabs button.active{{background:var(--acc);color:#08111f;border-color:var(--acc);font-weight:600}}
 .card{{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}}
-#chat .row{{display:flex;gap:8px;margin-top:8px}}
-#chat input{{flex:1;padding:12px;border-radius:22px;border:0;background:#0b1119;color:var(--fg);font-size:16px}}
+.row{{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}}
+#chat input{{flex:1;padding:12px;border-radius:22px;border:0;background:#0b1119;color:var(--fg);font-size:16px;min-width:160px}}
 #chat button{{padding:12px 18px;border:0;border-radius:22px;background:var(--acc);color:#08111f;cursor:pointer;font-size:16px}}
 #mic{{background:transparent;color:var(--acc);font-size:20px;border:0;cursor:pointer}}
-#log{{margin-top:10px;font-size:15px;line-height:1.5;word-break:break-word}}
+#log{{margin-top:10px;font-size:15px;line-height:1.5;word-break:break-word;max-height:46vh;overflow-y:auto}}
 #log .me{{color:var(--acc);text-align:right;margin:4px 0}}
 #log .noah{{color:var(--fg);margin:4px 0}}
 #log .sys{{opacity:.6;font-size:12px;text-align:center}}
 #quick{{display:flex;flex-wrap:wrap;gap:8px}}
-#quick button{{padding:8px 14px;border:0;border-radius:18px;background:#0b1119;color:var(--fg);cursor:pointer;font-size:13px}}
+#quick button,.pill{{padding:8px 14px;border:0;border-radius:18px;background:#0b1119;color:var(--fg);cursor:pointer;font-size:13px}}
 #memory{{font-size:13px;opacity:.85}}
+select{{padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:#0b1119;color:var(--fg);font-size:13px}}
+iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:#090d16;margin-top:8px}}
 .act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)}}
 .act b{{font-size:13px;font-weight:600}}
 .act span{{font-size:11px;opacity:.7}}
 .act button{{padding:6px 12px;border:0;border-radius:8px;background:var(--acc);color:#08111f;cursor:pointer;font-size:12px}}
 .act button.danger{{background:#e03131;color:#fff}}
+.hidden{{display:none}}
 </style>
 </head>
 <body>
 <h1>🧠 Ассистент Ной</h1>
 <div id="status">подключение…</div>
 
-<div class="card" id="chat">
-  <b>Диалог</b>
-  <div id="log"><span style="opacity:.6">общая память с ПК — задайте вопрос…</span></div>
-  <div class="row">
-    <input id="q" type="text" placeholder="Спросите…" autocomplete="off">
-    <button id="mic" title="Голосовой ввод">🎤</button>
-    <button onclick="send()">Отпр.</button>
+<div class="tabs">
+  <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
+  <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
+  <button id="tab-btn-actions" onclick="showTab('actions-tab', this)">Действия</button>
+</div>
+
+<div id="chat-tab">
+  <div class="card" id="chat">
+    <b>Диалог</b>
+    <div id="log"><span style="opacity:.6">общая память с ПК — задайте вопрос…</span></div>
+    <div class="row">
+      <input id="q" type="text" placeholder="Спросите…" autocomplete="off">
+      <button id="mic" title="Голосовой ввод">🎤</button>
+      <button onclick="send()">Отпр.</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>Личность (SillyTavern)</b>
+    <div class="row">
+      <select id="personaSel"><option value="">По умолчанию (обычный Ной)</option></select>
+      <button class="pill" onclick="applyPersona()">Применить</button>
+      <button class="pill" onclick="resetPersona()">Сбросить</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>Быстрые команды</b>
+    <div id="quick" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <b>Общая память</b>
+    <div id="memory" style="margin-top:6px">загрузка…</div>
   </div>
 </div>
 
-<div class="card">
-  <b>Быстрые команды</b>
-  <div id="quick" style="margin-top:8px"></div>
+<div id="apps-tab" class="hidden">
+  <div class="card">
+    <b>Живое превью приложений (Appgen + Onlook)</b>
+    <div class="row">
+      <select id="appSel"><option value="">Выберите приложение…</option></select>
+      <button class="pill" onclick="openAppPreview()">Обновить превью</button>
+      <button class="pill" onclick="styleAppTheme('ocean')">Тема Ocean</button>
+      <button class="pill" onclick="styleAppTheme('light')">Светлая</button>
+      <button class="pill" onclick="styleAppTheme('dark')">Тёмная</button>
+    </div>
+    <div id="appNote" style="font-size:12px;opacity:.75;margin-top:6px">Выберите сгенерированное веб-приложение для предпросмотра.</div>
+    <iframe id="appFrame" class="preview hidden" title="Appgen Live Preview"></iframe>
+  </div>
 </div>
 
-<div class="card">
-  <b>Общая память</b>
-  <div id="memory" style="margin-top:6px">загрузка…</div>
-</div>
-
-<div class="card">
-  <b>Действия</b>
-  <div id="actions" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
+<div id="actions-tab" class="hidden">
+  <div class="card">
+    <b>Действия</b>
+    <div id="actions" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
+  </div>
 </div>
 
 <script>
 const TOKEN = {json.dumps(token)};
 const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 let profile = {{device: 'desktop'}};
+
+function showTab(tabId, btn) {{
+  ['chat-tab', 'apps-tab', 'actions-tab'].forEach(id => {{
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', id !== tabId);
+  }});
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (tabId === 'apps-tab') loadApps();
+}}
 
 async function api(path, body) {{
   const r = await fetch(path, {{
@@ -226,7 +271,7 @@ function addLog(text, cls) {{
   d.className = cls;
   d.textContent = text;
   const log = document.getElementById('log');
-  if (log.firstChild && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
+  if (log.firstChild && log.firstChild.style && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
   log.appendChild(d);
   log.scrollTop = log.scrollHeight;
 }}
@@ -266,9 +311,7 @@ if (SR) {{
 
 // адаптация под железо (UA + ширина экрана)
 (async function() {{
-  const ua = navigator.userAgent;
-  const w = window.innerWidth;
-  const r = await fetch('/api/hardware?ua=' + encodeURIComponent(ua) + '&width=' + w,
+  const r = await fetch('/api/hardware?ua=' + encodeURIComponent(navigator.userAgent) + '&width=' + window.innerWidth,
       {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
   profile = d.profile || profile;
@@ -289,7 +332,69 @@ if (SR) {{
   }});
 }})();
 
-// общая память (факты Ноя — одна база для ПК и телефона)
+// личности SillyTavern
+async function loadPersonas() {{
+  const r = await fetch('/api/personas', {{headers: {{'X-Noah-Token': TOKEN}}}});
+  const d = await r.json();
+  const sel = document.getElementById('personaSel');
+  sel.innerHTML = '<option value="">По умолчанию (обычный Ной)</option>';
+  (d.items || []).forEach(it => {{
+    const o = document.createElement('option');
+    o.value = it.slug;
+    o.textContent = it.name || it.slug;
+    if (d.active && it.slug === d.active) o.selected = true;
+    sel.appendChild(o);
+  }});
+}}
+async function applyPersona() {{
+  const slug = document.getElementById('personaSel').value;
+  const r = await api('/api/persona', {{action: slug ? 'set' : 'off', slug}});
+  addLog('🎭 ' + (r.message || 'обновлено'), 'sys');
+}}
+async function resetPersona() {{
+  document.getElementById('personaSel').value = '';
+  const r = await api('/api/persona', {{action: 'off'}});
+  addLog('🎭 ' + (r.message || 'личность сброшена'), 'sys');
+}}
+loadPersonas();
+
+// приложения Appgen (живое превью + темы)
+async function loadApps() {{
+  const r = await fetch('/api/apps', {{headers: {{'X-Noah-Token': TOKEN}}}});
+  const d = await r.json();
+  const sel = document.getElementById('appSel');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">Выберите приложение…</option>';
+  (d.apps || []).forEach(a => {{
+    const o = document.createElement('option');
+    o.value = a.slug;
+    o.textContent = a.slug + ' (' + a.kind + ')';
+    if (a.slug === cur) o.selected = true;
+    sel.appendChild(o);
+  }});
+}}
+function openAppPreview() {{
+  const slug = document.getElementById('appSel').value;
+  const fr = document.getElementById('appFrame');
+  const note = document.getElementById('appNote');
+  if (!slug) {{
+    fr.classList.add('hidden');
+    note.textContent = 'Выберите приложение из списка.';
+    return;
+  }}
+  fr.src = '/app/' + encodeURIComponent(slug) + '/index.html?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
+  fr.classList.remove('hidden');
+  note.textContent = 'Превью: ' + slug;
+}}
+async function styleAppTheme(theme) {{
+  const slug = document.getElementById('appSel').value;
+  if (!slug) return;
+  const res = await api('/api/action', {{name: 'appgen_style', args: {{slug, theme}}, confirmed: true}});
+  document.getElementById('appNote').textContent = res.result || '';
+  openAppPreview();
+}}
+
+// общая память
 (async function() {{
   const r = await fetch('/api/memory', {{headers: {{'X-Noah-Token': TOKEN}}}});
   const d = await r.json();
@@ -336,16 +441,25 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "NoahRemote/" + __version__
     state: _RemoteState = None  # type: ignore[assignment]
 
-    def _token_ok(self, parsed) -> bool:
+    def _token_ok(self, parsed, *, allow_app_cookie: bool = False) -> bool:
         # hmac.compare_digest — защита от timing-attack (пункт 6: сверка
         # защиты). Токен из header приоритетнее (URL — для обратной
-        # совместимости, но deprecated).
+        # совместимости, но deprecated). Cookie допускается только для /app/.
         import hmac
         tok = self.headers.get("X-Noah-Token") or ""
         if tok:
             return hmac.compare_digest(tok, self.state._token)
         q = parse_qs(parsed.query)
-        return hmac.compare_digest(q.get("token", [""])[0], self.state._token)
+        qtok = q.get("token", [""])[0]
+        if qtok:
+            return hmac.compare_digest(qtok, self.state._token)
+        if allow_app_cookie:
+            raw_cookie = self.headers.get("Cookie") or ""
+            for part in raw_cookie.split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "noah_tok" and v:
+                    return hmac.compare_digest(v, self.state._token)
+        return False
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -431,6 +545,71 @@ class _Handler(BaseHTTPRequestHandler):
                                                   key=lambda x: (x.risk_for({}), x.name))]
             self._json(200, {"ok": True, "actions": items})
             return
+        if parsed.path == "/api/personas":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            try:
+                from noah import personas as _personas_mod
+                self._json(200, {
+                    "ok": True,
+                    "items": _personas_mod.list_personas(),
+                    "active": _personas_mod.active_slug(),
+                })
+            except Exception as exc:
+                self._json(200, {"ok": False, "items": [], "active": "", "error": str(exc)})
+            return
+        if parsed.path == "/api/apps":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            try:
+                import os as _os
+                from noah.actions.appgen import _app_kind, _apps_dir
+                ad = _apps_dir()
+                apps = []
+                if _os.path.isdir(ad):
+                    for slug in sorted(_os.listdir(ad)):
+                        full = _os.path.join(ad, slug)
+                        if _os.path.isdir(full):
+                            apps.append({"slug": slug, "kind": _app_kind(full)})
+                self._json(200, {"ok": True, "apps": apps})
+            except Exception as exc:
+                self._json(200, {"ok": False, "apps": [], "error": str(exc)})
+            return
+        if parsed.path.startswith("/app/"):
+            if not self._token_ok(parsed, allow_app_cookie=True):
+                self._json(401, {"error": "токен"})
+                return
+            import os as _os
+            from urllib.parse import unquote
+            from noah.actions.appgen import _apps_dir, _safe_app_file, _slug
+            tail = parsed.path[len("/app/"):]
+            parts = tail.split("/", 1)
+            raw_slug = unquote(parts[0] or "")
+            rel = unquote(parts[1]) if len(parts) > 1 and parts[1] else "index.html"
+            app_dir = _os.path.join(_apps_dir(), _slug(raw_slug))
+            target = _safe_app_file(app_dir, rel) if _os.path.isdir(app_dir) else None
+            if not target or not _os.path.isfile(target):
+                self._json(404, {"error": "файл приложения не найден"})
+                return
+            ext = _os.path.splitext(target)[1].lower()
+            ctype = {
+                ".html": "text/html; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8",
+                ".svg": "image/svg+xml",
+                ".json": "application/json; charset=utf-8",
+            }.get(ext, "text/plain; charset=utf-8")
+            raw_bytes = open(target, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            if rel == "index.html":
+                self.send_header("Set-Cookie", f"noah_tok={self.state._token}; HttpOnly; SameSite=Strict; Path=/app/")
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
         self._json(404, {"error": "нет такого пути"})
 
     def do_POST(self):  # noqa: N802
@@ -468,6 +647,23 @@ class _Handler(BaseHTTPRequestHandler):
             detail = str(body.get("detail", "") or "")
             st = self.state.record_usage(kind, detail)
             self._json(200, st)
+            return
+        if parsed.path == "/api/persona":
+            from noah import personas as _personas_mod
+            act = str(body.get("action", "off") or "off").strip().lower()
+            slug = str(body.get("slug", "") or "").strip()
+            if act == "set" and slug:
+                ok = _personas_mod.set_active(slug)
+                if ok and self.state.bus.connected:
+                    self.state.bus.send({"type": "persona.set", "slug": slug})
+                msg = f"Личность «{slug}» включена." if ok else f"Личность «{slug}» не найдена."
+            else:
+                _personas_mod.off()
+                ok = True
+                if self.state.bus.connected:
+                    self.state.bus.send({"type": "persona.off"})
+                msg = "Личность сброшена (обычный Ной)."
+            self._json(200, {"ok": ok, "active": _personas_mod.active_slug(), "message": msg})
             return
         self._json(404, {"error": "нет такого пути"})
 

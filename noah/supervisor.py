@@ -108,6 +108,8 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("hh.ru", "поиск вакансий HeadHunter"),
     ("career.habr.com", "поиск вакансий Хабр Карьера"),
     ("superjob.ru", "поиск вакансий SuperJob"),
+    # Проверка ссылок и реверс-аудит (Этап 5)
+    ("urlscan.io", "urlscan.io — проверка доменов на фишинг (check_url)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.

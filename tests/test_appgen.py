@@ -261,3 +261,8 @@ def test_appgen_onlook_inspect_and_style(tmp_path):
     assert "#22d3ee" in css and "--radius:18px" in css
     assert "&lt;script&gt;" in html and r"C:\Путь" in html
 
+    # Контраст кнопки в светлой теме (--btn-fg:#ffffff)
+    execute("appgen_style", {"slug": "лендинг", "theme": "light"})
+    css_light = open(os.path.join(str(tmp_path), "apps", "лендинг", "style.css"), encoding="utf-8").read()
+    assert "--btn-fg:#ffffff" in css_light
+

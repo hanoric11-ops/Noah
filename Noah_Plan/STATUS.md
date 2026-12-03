@@ -19,7 +19,16 @@
 3. **Шаг 3 (№42 bolt.diy + №43 onlook) — генератор приложений (`noah/actions/appgen.py`)**:
    - Шаблоны web-прототипов (`default`, `landing`, `dashboard`, `portfolio`, `tool`) на CSS-переменных;
    - Итеративный цикл `bolt.diy`: автоматические снапшоты `.history/v1..vN`, `appgen_files`, `appgen_iterate` (`find/replace` или `content` с AST-проверкой `.py` до записи и защитой пути), `appgen_rollback`;
-   - Визуальный инспектор и дизайнер `onlook`: `appgen_inspect` (DOM-разбор `index.html` + CSS-токены) и `appgen_style` (темы `dark`/`light`/`ocean`/`emerald`/`sunset`, CSS-переменные, XSS-безопасная правка текста элемента).
+   - Визуальный инспектор и дизайнер `onlook`: `appgen_inspect` (DOM-разбор `index.html` + CSS-токены) и `appgen_style` (темы `dark`/`light`/`ocean`/`emerald`/`sunset`, `--btn-fg` контраст кнопок, CSS-переменные, XSS-безопасная правка текста элемента), свободный подбор порта `appgen_open`.
+4. **Шаг 5 (№41 Qwen3-TTS) — мост `qwentts.cpp` и решётка синтезаторов (`noah/voice_director.py`, `noah/actions/voice_studio.py`)**:
+   - Офлайн-поддержка нативного бинарника `qwentts-cli` + `.gguf` весов рядом с пакетом `qwen_tts` с контролем VRAM ≤ 5.5 ГБ и честным фолбэком на Blue TTS v3; добавлено под-действие `voice_studio(action="synthesizers")`.
+5. **Шаг 6 (OpenJarvis / Hermes) — hot-plug навыков и плагинов (`noah/skills.py`, `noah/actions/skill_forge.py`, `noah/core.py`)**:
+   - Автоматическое отслеживание mtime без перезапуска, манифесты `plugin.json` (пакеты навыков и доп. ключевые слова), сохранение состояния вкл/выкл (`skills_plugins_state.json`), установка с проверкой надзирателя (`install_plugin`) и шинные команды `skills.plugins`/`skills.reload`/`skills.toggle`/`skills.install`/`skills.uninstall`.
+6. **Шаг 7 (№29 Airi игровой мост) — `noah/game_bridge.py`, `noah/actions/game_bridge.py`, `noah/core.py`**:
+   - Действия `game_status`/`game_connect`/`game_command`/`game_disconnect` + шина `game.*` (ограничение хоста до `127.0.0.1`/whitelist, фиксированный словарь команд, DLP-проверка реплик).
+7. **Безопасность Этапа 5 (`noah/actions/security_audit.py`) и Веб-компаньон (`noah/remote/__init__.py`)**:
+   - `check_url` (IDN/омоглифы, `@`-спуфинг, двойные расширения, опц. доменный запрос в `urlscan.io` без утечки query-секретов) и `reverse_audit` (статический PE/ELF/энтропия/строки/скрипты без запуска файла);
+   - В веб-пульте `remote` добавлены вкладка «Студия (Appgen Live Preview)» с cookie-доступом `/app/<slug>/...`, переключение личностей SillyTavern и визуальное выравнивание + Pillow-PNG фолбэк в `archmap.py`.
 
 ## 🎭 v0.37.0 — шаг 1 дорожной карты: карточки персонажей (03.12.2026)
 

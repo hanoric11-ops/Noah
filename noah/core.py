@@ -2667,6 +2667,10 @@ _KNOWN_TYPES = frozenset((
     "ipw.status", "mcp.list",
     # v0.37 (шаг 1 №30 SillyTavern): выбор/импорт/сброс карточек личности
     "persona.list", "persona.set", "persona.off", "persona.import", "persona.delete",
+    # v0.37 (шаг 6 OpenJarvis): hot-plug плагинов и навыков без перезапуска
+    "skills.plugins", "skills.reload", "skills.toggle", "skills.install", "skills.uninstall",
+    # v0.37 (шаг 7 №29 Airi): игровой мост
+    "game.status", "game.connect", "game.command", "game.state", "game.disconnect",
 ))
 
 
@@ -2966,6 +2970,92 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                           "items": core._reminders.pending(limit=30)})
             bus.send(core._stats_payload())
             return
+
+        if msg_type in ("skills.plugins", "skills.reload", "skills.toggle",
+                        "skills.install", "skills.uninstall"):
+            from noah.skills import _registry as _sk_reg, reload_registry as _sk_reload
+            if msg_type == "skills.plugins":
+                reg = _sk_reg()
+                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                          "total_skills": len(reg.list_skills())})
+                return
+            if msg_type == "skills.reload":
+                reg = _sk_reload()
+                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                          "total_skills": len(reg.list_skills())})
+                bus.send({"type": "skills.hotplug_result", "ok": True,
+                          "message": f"Реестр навыков перезагружен ({len(reg.list_skills())})."})
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _sk_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _sk_scope.tier != "owner":
+                bus.send({"type": "skills.hotplug_result", "ok": False,
+                          "message": "Управление плагинами навыков доступно только владельцу."})
+                return
+            reg = _sk_reg()
+            ok = False
+            msg_out = ""
+            if msg_type == "skills.toggle":
+                ok, msg_out = reg.set_enabled(
+                    str(message.get("name", "") or ""),
+                    bool(message.get("enabled", True)),
+                )
+            elif msg_type == "skills.install":
+                ok, msg_out = reg.install_plugin(str(message.get("path", "") or ""))
+            elif msg_type == "skills.uninstall":
+                ok, msg_out = reg.uninstall_plugin(str(message.get("name", "") or ""))
+            bus.send({"type": "skills.hotplug_result", "ok": ok, "message": msg_out})
+            bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                      "total_skills": len(reg.list_skills())})
+            return
+
+        if msg_type in ("game.status", "game.connect", "game.command",
+                        "game.state", "game.disconnect"):
+            from noah.game_bridge import get_bridge as _get_game_bridge
+            gb = _get_game_bridge()
+            if msg_type == "game.status":
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            if msg_type == "game.state":
+                st = gb.update_state(message.get("state") or message)
+                bus.send({"type": "game.status", "state": st})
+                return
+            if msg_type == "game.disconnect":
+                ok, msg_out = gb.disconnect()
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _g_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _g_scope.tier != "owner":
+                bus.send({"type": "game.result", "ok": False,
+                          "message": "Управление игровым мостом доступно только владельцу."})
+                return
+            if msg_type == "game.connect":
+                ok, msg_out = gb.connect(
+                    game=str(message.get("game", "minecraft") or "minecraft"),
+                    host=str(message.get("host", "127.0.0.1") or "127.0.0.1"),
+                    port=int(message.get("port", 25575) or 25575),
+                )
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            if msg_type == "game.command":
+                ok, msg_out, item = gb.enqueue_command(
+                    command=str(message.get("command", "") or ""),
+                    args=message.get("args") if isinstance(message.get("args"), dict) else None,
+                )
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out, "item": item})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
 
         if msg_type == "reminders.list":
             items = core._reminders.pending(limit=30) if core._reminders else []

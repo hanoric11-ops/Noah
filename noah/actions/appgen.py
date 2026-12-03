@@ -52,11 +52,11 @@ _ALLOWED_EXTS = (".html", ".css", ".js", ".py", ".json", ".md", ".txt", ".svg")
 _MAX_HISTORY = 20
 
 _THEMES: dict[str, dict[str, str]] = {
-    "dark":    {"bg": "#0f1420", "fg": "#e8ecf4", "acc": "#4dabf7", "card": "#1a2233", "radius": "12px"},
-    "light":   {"bg": "#f6f8fc", "fg": "#182030", "acc": "#2563eb", "card": "#ffffff", "radius": "12px"},
-    "ocean":   {"bg": "#091926", "fg": "#e2f4ff", "acc": "#22d3ee", "card": "#11293d", "radius": "14px"},
-    "emerald": {"bg": "#081c15", "fg": "#e8f8f0", "acc": "#34d399", "card": "#112d22", "radius": "12px"},
-    "sunset":  {"bg": "#1a1118", "fg": "#fdf2f8", "acc": "#fb7185", "card": "#2a1b26", "radius": "14px"},
+    "dark":    {"bg": "#0f1420", "fg": "#e8ecf4", "acc": "#4dabf7", "btn-fg": "#08111f", "card": "#1a2233", "radius": "12px"},
+    "light":   {"bg": "#f6f8fc", "fg": "#182030", "acc": "#2563eb", "btn-fg": "#ffffff", "card": "#ffffff", "radius": "12px"},
+    "ocean":   {"bg": "#091926", "fg": "#e2f4ff", "acc": "#22d3ee", "btn-fg": "#08111f", "card": "#11293d", "radius": "14px"},
+    "emerald": {"bg": "#081c15", "fg": "#e8f8f0", "acc": "#34d399", "btn-fg": "#062118", "card": "#112d22", "radius": "12px"},
+    "sunset":  {"bg": "#1a1118", "fg": "#fdf2f8", "acc": "#fb7185", "btn-fg": "#1f0810", "card": "#2a1b26", "radius": "14px"},
 }
 
 _VALID_TEMPLATES = ("default", "landing", "dashboard", "portfolio", "tool")
@@ -234,7 +234,7 @@ def _web_app(slug: str, name: str, description: str,
 </body>
 </html>
 """
-    css = """:root{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--card:#1a2233;--radius:12px}
+    css = """:root{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--btn-fg:#08111f;--card:#1a2233;--radius:12px}
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg)}
 .app{max-width:760px;margin:40px auto;padding:0 16px}
@@ -245,7 +245,7 @@ h1{color:var(--acc)}
 .card{background:var(--card);padding:18px;border-radius:var(--radius);margin-top:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 input,textarea{padding:8px 10px;border-radius:8px;border:0;width:100%;max-width:420px}
-button{padding:8px 14px;border:0;border-radius:8px;background:var(--acc);color:#08111f;cursor:pointer;margin-left:4px;font-weight:600}
+button{padding:8px 14px;border:0;border-radius:8px;background:var(--acc);color:var(--btn-fg,#08111f);cursor:pointer;margin-left:4px;font-weight:600}
 .out{margin-top:12px;min-height:1.2em}
 """
     js = f"""// Прототип «{slug}» ({template}) — генератор приложений Ноя
@@ -824,8 +824,22 @@ def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
     return f"Генератор: визуальные правки применены ({', '.join(changed)}; снапшот: v{snap_v})."
 
 
-def appgen_open(slug: str, kind: str = "") -> str:
-    """Открыть/запустить приложение (confirm — окно процесса)."""
+def _pick_free_port(preferred: int = 8000) -> int:
+    import socket
+    for cand in ([preferred] if preferred > 0 else []) + list(range(8001, 8025)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", cand))
+                return cand
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def appgen_open(slug: str, kind: str = "", port: int = 0) -> str:
+    """Открыть/запустить приложение (confirm — открывает браузер/процесс)."""
     slug = _slug(slug)
     path = _path(slug)
     if not os.path.isdir(path):
@@ -838,14 +852,15 @@ def appgen_open(slug: str, kind: str = "") -> str:
             webbrowser.open(url)
             return f"Генератор: открыто приложение '{slug}' в браузере."
         if k == "fullstack":
-            # локальный dev-сервер в новом окне процесса
+            # локальный dev-сервер в новом окне процесса (8000 или ближайший свободный)
             import subprocess
             import sys
-            subprocess.Popen([sys.executable, "-m", "http.server", "8000",
+            chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
+            subprocess.Popen([sys.executable, "-m", "http.server", str(chosen_port),
                               "--directory", path],
                              cwd=path, shell=False)
             return (f"Генератор: запущено приложение '{slug}' (full-stack) "
-                    f"в новом окне: http://127.0.0.1:8000")
+                    f"в новом окне: http://127.0.0.1:{chosen_port}")
         if k == "python":
             import subprocess
             import sys

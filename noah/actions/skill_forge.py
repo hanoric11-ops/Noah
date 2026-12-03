@@ -1,10 +1,11 @@
-"""Действие skill_forge (Этап 3: автосоздание навыков в стиле hermes-agent)."""
+"""Действие skill_forge (Этап 3 + v0.37 шаг 6: hermes-agent + hot-plug плагинов)."""
 from __future__ import annotations
 
 import json
 
 from noah.actions import Action, register
 from noah.skill_forge import SkillForge
+from noah.skills import _registry, reload_registry
 
 
 def skill_forge(
@@ -14,8 +15,10 @@ def skill_forge(
     steps: list[str] | str = "",
     description: str = "",
     rules: list[str] | str = "",
+    path: str = "",
+    enabled: bool = True,
 ) -> str:
-    """Создать, просмотреть или перечислить пользовательские навыки SKILL.md."""
+    """Создать, подключить (hot-plug) или настроить навыки/плагины SKILL.md."""
     act = str(action or "list_custom").strip().lower()
     forge = SkillForge()
 
@@ -35,12 +38,35 @@ def skill_forge(
         ok, _path, msg = forge.save_skill(name, goal, steps, description=description, rules=rules)
         return msg if ok else f"Ошибка сохранения навыка: {msg}"
 
-    return f"Неизвестное под-действие skill_forge: «{act}». Доступно: list_custom, draft, save."
+    if act == "plugins":
+        items = _registry().list_plugins()
+        return json.dumps(items, ensure_ascii=False, indent=2)
+
+    if act == "reload":
+        reg = reload_registry()
+        return f"Реестр навыков и плагинов горячо перезагружен (активных навыков: {len(reg.list_skills())})."
+
+    if act == "install":
+        ok, msg = _registry().install_plugin(path)
+        return msg if ok else f"Ошибка установки плагина: {msg}"
+
+    if act == "toggle":
+        ok, msg = _registry().set_enabled(name, bool(enabled))
+        return msg if ok else f"Ошибка переключения: {msg}"
+
+    if act == "remove":
+        ok, msg = _registry().uninstall_plugin(name)
+        return msg if ok else f"Ошибка удаления: {msg}"
+
+    return (
+        f"Неизвестное под-действие skill_forge: «{act}». "
+        "Доступно: list_custom, draft, save, plugins, reload, install, toggle, remove."
+    )
 
 
 def _forge_risk(args: dict) -> str:
     act = str((args or {}).get("action", "list_custom")).strip().lower()
-    if act in ("list_custom", "draft"):
+    if act in ("list_custom", "draft", "plugins", "reload"):
         return "safe"
     return "confirm"
 
@@ -48,22 +74,24 @@ def _forge_risk(args: dict) -> str:
 register(Action(
     name="skill_forge",
     description=(
-        "Автосоздание и управление пользовательскими навыками SKILL.md (hermes-agent): "
-        "черновик (draft), сохранение в data/skills/ с перезагрузкой реестра (save) и список (list_custom)."
+        "Автосоздание и hot-plug управление навыками/плагинами SKILL.md (без перезапуска): "
+        "list_custom, draft, save, plugins, reload, install, toggle, remove."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list_custom", "draft", "save"]},
-            "name": {"type": "string", "description": "Имя навыка в kebab-case (латиница/дефисы)."},
+            "action": {"type": "string", "enum": ["list_custom", "draft", "save", "plugins", "reload", "install", "toggle", "remove"]},
+            "name": {"type": "string", "description": "Имя навыка/плагина в kebab-case."},
             "goal": {"type": "string", "description": "Назначение и сценарий навыка."},
             "steps": {"type": "array", "items": {"type": "string"}, "description": "Пошаговый алгоритм выполнения."},
             "description": {"type": "string", "description": "Краткое описание для frontmatter."},
             "rules": {"type": "array", "items": {"type": "string"}, "description": "Правила безопасности и ограничения."},
+            "path": {"type": "string", "description": "Путь к локальной папке плагина/навыка (для install)."},
+            "enabled": {"type": "boolean", "description": "Включить (true) или отключить (false) для toggle.", "default": True},
         },
         "required": ["action"],
     },
     risk=_forge_risk,
     func=skill_forge,
-    details_fn=lambda a: [f"Навык: {a.get('name', '?')} ({a.get('action', 'draft')})"],
+    details_fn=lambda a: [f"Навык/плагин: {a.get('name') or a.get('path') or '?'} ({a.get('action', 'draft')})"],
 ))

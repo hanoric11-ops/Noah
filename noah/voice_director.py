@@ -17,13 +17,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import time
 import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from noah import BASE_DIR
 from noah.voice_engine import BLUE_VOICES
 
 # Эмоция -> (speed_mul, cfg_scale, silence_s)
@@ -234,12 +238,13 @@ class VoiceCloneProfile:
 
 
 class Qwen3TTSStudio:
-    """Адаптер студийного клонирования голоса (Qwen3-TTS 0.6B).
+    """Адаптер студийного клонирования голоса (Qwen3-TTS 0.6B / qwentts.cpp).
 
     Не заменяет Blue TTS v3, а дополняет его опциональным 3-секундным
-    клонированием голоса при установленной библиотеке ``qwen_tts`` и достаточном
-    бюджете памяти. При отсутствии пакета/весов работает честно через метаданные
-    и предлагает фолбэк на Blue TTS v3.
+    клонированием голоса при установленной библиотеке ``qwen_tts`` ИЛИ
+    нативном офлайн-бинарнике ``qwentts.cpp`` (``qwentts-cli``) и достаточном
+    бюджете памяти (VRAM <= 5–6 ГБ). При отсутствии весов/бинарника работает
+    честно через метаданные и предлагает фолбэк на Blue TTS v3.
     """
 
     MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
@@ -251,6 +256,30 @@ class Qwen3TTSStudio:
             data_dir = app_data_dir()
         self._data_dir = Path(data_dir)
         self._store_path = self._data_dir / "voice_clones.json"
+
+    def _find_qwentts_bin(self) -> str | None:
+        env = str(os.environ.get("NOAH_QWENTTS_BIN", "") or "").strip()
+        if env and Path(env).is_file():
+            return str(Path(env))
+        for d in (self._data_dir / "bin", BASE_DIR / "bin", BASE_DIR / "runtime"):
+            for nm in ("qwentts-cli.exe", "qwentts-cli", "qwentts.exe", "qwentts"):
+                cand = d / nm
+                if cand.is_file():
+                    return str(cand)
+        for nm in ("qwentts-cli", "qwentts"):
+            found = shutil.which(nm)
+            if found:
+                return found
+        return None
+
+    def _find_gguf_model(self) -> str | None:
+        for md in (self._data_dir / "models", BASE_DIR / "models"):
+            if not md.is_dir():
+                continue
+            for f in sorted(md.iterdir()):
+                if f.is_file() and "qwen3-tts" in f.name.lower() and f.suffix.lower() in (".gguf", ".bin"):
+                    return str(f)
+        return None
 
     def _load(self) -> dict[str, dict]:
         try:
@@ -271,6 +300,10 @@ class Qwen3TTSStudio:
         except Exception:
             backend_installed = False
 
+        cpp_bin = self._find_qwentts_bin()
+        gguf_model = self._find_gguf_model()
+        cpp_ready = bool(cpp_bin and gguf_model)
+
         vram_ok = True
         vram_note = "проверка не требуется"
         try:
@@ -283,13 +316,39 @@ class Qwen3TTSStudio:
 
         return {
             "primary_engine": "Blue TTS v3 (ONNX)",
-            "studio_backend": "Qwen3-TTS 0.6B",
+            "studio_backend": "Qwen3-TTS 0.6B (Python + qwentts.cpp)",
             "model_id": self.MODEL_ID,
             "backend_installed": backend_installed,
+            "cpp_binary": cpp_bin or "",
+            "cpp_model": gguf_model or "",
+            "cpp_ready": cpp_ready,
             "vram_budget_ok": vram_ok,
             "vram_note": vram_note,
             "profiles_count": len(self._load()),
         }
+
+    def list_synthesizers(self) -> list[dict[str, Any]]:
+        """Решётка синтезаторов речи (для настроек и voice_studio)."""
+        st = self.status()
+        return [
+            {
+                "id": "blue_v3",
+                "name": "Blue TTS v3 (ONNX)",
+                "role": "primary",
+                "ready": True,
+                "note": "Основной офлайн-синтезатор русского языка (44.1 кГц).",
+            },
+            {
+                "id": "qwen3_tts",
+                "name": "Qwen3-TTS 0.6B (qwentts.cpp)",
+                "role": "studio_clone",
+                "ready": bool((st["backend_installed"] or st["cpp_ready"]) and st["vram_budget_ok"]),
+                "note": (
+                    "Готов к клонированию голоса." if (st["backend_installed"] or st["cpp_ready"])
+                    else "Опционально: нужен пакет qwen_tts или бинарник qwentts-cli + .gguf."
+                ),
+            },
+        ]
 
     def list_profiles(self) -> list[dict[str, Any]]:
         return list(self._load().values())
@@ -341,7 +400,36 @@ class Qwen3TTSStudio:
         st = self.status()
         profiles = self._load()
         prof = profiles.get(str(profile_name or "").strip().lower()) if profile_name else None
-        if st["backend_installed"] and prof is not None:
+
+        # 1) Нативный офлайн-бэкенд qwentts.cpp (без PyTorch, лёгкий по VRAM)
+        if st.get("cpp_ready") and st.get("vram_budget_ok"):
+            try:
+                target = Path(out_path) if out_path else (
+                    self._data_dir / f"qwen3_{prof['name'] if prof else 'base'}.wav"
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                argv = [
+                    str(st["cpp_binary"]),
+                    "-m", str(st["cpp_model"]),
+                    "-t", clean,
+                    "-o", str(target),
+                ]
+                if prof is not None:
+                    argv.extend(["--ref-audio", str(prof["ref_wav"]),
+                                 "--ref-text", str(prof["ref_text"])])
+                proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, shell=False)
+                if proc.returncode == 0 and target.is_file():
+                    return {
+                        "ok": True,
+                        "engine": "qwentts.cpp",
+                        "wav_path": str(target),
+                        "profile": prof["name"] if prof else "",
+                    }
+            except Exception:
+                pass
+
+        # 2) Python-пакет qwen_tts (если установлен)
+        if st["backend_installed"] and prof is not None and st.get("vram_budget_ok"):
             try:
                 import qwen_tts  # type: ignore  # pragma: no cover
                 model_cls = getattr(qwen_tts, "Qwen3TTSModel", None)
