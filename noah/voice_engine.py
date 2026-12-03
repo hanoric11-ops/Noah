@@ -469,6 +469,10 @@ class BlueMouth:
     def speed(self) -> float:
         return self._speed
 
+    @property
+    def device(self) -> str:
+        return self._device
+
     def set_voice(self, voice: str) -> None:
         """Сменить голос на лету (панель, Настройки). Неизвестный — игнор."""
         v = str(voice or "").strip().lower()
@@ -478,6 +482,39 @@ class BlueMouth:
     def set_speed(self, speed: float) -> None:
         """Сменить скорость речи (0.6–1.6)."""
         self._speed = max(0.6, min(1.6, float(speed)))
+
+    def set_device(self, device: str) -> bool:
+        """Сменить устройство синтеза (auto | cpu | cuda | dml). True если изменилось."""
+        d = str(device or "auto").strip().lower()
+        if d not in ("auto", "cpu", "cuda", "dml"):
+            d = "auto"
+        with self._lock:
+            if d == self._device:
+                return False
+            self._device = d
+            self._tts = None
+            self._style = None
+            self._loaded_voice = None
+            self._failed = None
+            self._active_provider = "CPUExecutionProvider"
+            return True
+
+    def reload_async(self) -> None:
+        """Фоновая пересборка ONNX-сессии после смены устройства."""
+        if not self.ready:
+            return
+
+        def _job():
+            with self._lock:
+                try:
+                    self._load_g2p()
+                    self._load_tts()
+                    self._load_style()
+                except Exception as exc:                    # noqa: BLE001
+                    self._failed = str(exc)[:200]
+                    journal.log("bluetts", f"переключение устройства не удалось: {self._failed}")
+
+        threading.Thread(target=_job, daemon=True, name="bluetts-reload").start()
 
     @property
     def ready(self) -> bool:
@@ -1052,9 +1089,51 @@ class LocalEars:
     def failed(self) -> str | None:
         return self._failed
 
+    @property
+    def device(self) -> str:
+        return self._device
+
     def set_language(self, language: str) -> None:
         """Сменить язык ушей на лету (панель → Настройки). ru | en."""
         self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+
+    def set_device(self, device: str) -> bool:
+        """Сменить устройство ушей (auto | cpu | cuda | dml). True если изменилось."""
+        d = str(device or "auto").strip().lower()
+        if d not in ("auto", "cpu", "cuda", "dml"):
+            d = "auto"
+        with self._lock:
+            if d == self._device:
+                return False
+            self._device = d
+            self._m = None
+            self._ready = False
+            self._failed = None
+            self._gigaam = None
+            self._gigaam_failed = None
+            return True
+
+    def set_options(self, *, model: str | None = None,
+                    use_gigaam: bool | None = None) -> bool:
+        """Обновить модель Whisper / флаг GigaAM на лету. True если изменилось."""
+        changed = False
+        with self._lock:
+            if model is not None:
+                m = str(model or "auto").strip().lower() or "auto"
+                if m != str(self._model_name or "auto").strip().lower():
+                    self._model_name = m
+                    self._m = None
+                    self._ready = False
+                    self._failed = None
+                    changed = True
+            if use_gigaam is not None:
+                ug = bool(use_gigaam)
+                if ug != self._use_gigaam_enabled:
+                    self._use_gigaam_enabled = ug
+                    if not ug:
+                        self._gigaam = None
+                    changed = True
+        return changed
 
     def resolve(self) -> tuple[str, str]:
         """(модель, устройство): small при ≥8 ГБ ОЗУ; при auto берёт CUDA если доступна."""
@@ -1516,25 +1595,62 @@ class Engine:
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
+    def reconfigure(self, cfg: dict) -> dict:
+        """Применить изменённые настройки речи (устройства GPU/CPU, голос, скорость) на лету."""
+        with self._lock:
+            if self.ears is None or self.mouth is None:
+                self.build(cfg)
+                return {"rebuilt": True, "ears_changed": True, "mouth_changed": True}
+            v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+            lang = str(v.get("language", "ru") or "ru")
+            ears = self.ears
+            mouth = self.mouth
+
+        ears_changed = False
+        mouth_changed = False
+        ears.set_language(lang)
+        if ears.set_device(str(v.get("stt_device", "auto"))):
+            ears_changed = True
+        if ears.set_options(
+            model=str(v.get("stt_model", "auto")),
+            use_gigaam=bool(v.get("stt_gigaam", True)),
+        ):
+            ears_changed = True
+        if ears_changed and ears._lang == "ru" and ears._use_gigaam_enabled:
+            _bg_start_gigaam_warm(ears)
+
+        mouth.set_voice(str(v.get("tts_voice", DEFAULT_BLUE_VOICE)))
+        try:
+            mouth.set_speed(float(v.get("voice_speed", 1.0)))
+        except (TypeError, ValueError):
+            pass
+        if mouth.set_device(str(v.get("tts_device", "auto"))):
+            mouth_changed = True
+            mouth.reload_async()
+        return {"rebuilt": False, "ears_changed": ears_changed, "mouth_changed": mouth_changed}
+
     def status_line(self) -> str:
         parts = []
         if self.ears:
+            s_mode = getattr(self.ears, "device", "auto")
             if self.ears._use_gigaam():
                 g_prov = getattr(getattr(self.ears, "_gigaam", None), "_provider", "")
                 g_dev = f" [{g_prov}]" if g_prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else ""
-                parts.append(f"уши: GigaAM{g_dev} (быстрые) + whisper запасной")
+                parts.append(f"уши: GigaAM{g_dev} ({s_mode}, быстрые) + whisper запасной")
             else:
-                parts.append("уши: " + ("готовы" if self.ears.ready
-                                        else (f"нет ({self.ears.failed})" if self.ears.failed
-                                              else "загрузятся при первом слушании")))
+                parts.append(f"уши ({s_mode}): " + (
+                    "готовы" if self.ears.ready
+                    else (f"нет ({self.ears.failed})" if self.ears.failed
+                          else "загрузятся при первом слушании")))
         if self.mouth:
             vname = voice_label(self.mouth.voice)
             eng_name = "Blue TTS v3"
+            m_mode = getattr(self.mouth, "device", "auto")
             m_prov = getattr(self.mouth, "_active_provider", "")
             m_dev = f", {m_prov}" if m_prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else ""
-            parts.append("рот: " + (f"{eng_name} «{vname}»{m_dev} готов" if self.mouth.ready
+            parts.append("рот: " + (f"{eng_name} «{vname}» [{m_mode}{m_dev}] готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
-                                          else f"{eng_name} «{vname}» (докачается при старте)")))
+                                          else f"{eng_name} «{vname}» [{m_mode}] (докачается при старте)")))
         return " · ".join(parts) if parts else "движок не собран"
 
 

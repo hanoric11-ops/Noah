@@ -1167,6 +1167,145 @@ def test_g2p_full_vocabulary_verbs_units_and_text_normalization():
     assert "stˈoɪt" in ipa2 and "stɐˈit" in ipa2
 
 
+def test_hardware_device_selectors_and_live_reconfigure(monkeypatch, tmp_path):
+    """Пункт 1: выбор GPU/CPU в UI (stt_device, tts_device, num_gpu), живая перестройка и статус железа."""
+    import noah.hardware as hwmod
+    import noah.llama_server as ls
+    import noah.voice_engine as ve
+    from noah.core import VoiceService
+
+    # 1. noah/hardware.py: без Voicebox, с device_capabilities и hardware_status_line
+    hw_src = (ROOT / "noah" / "hardware.py").read_text(encoding="utf-8")
+    assert "Voicebox" not in hw_src
+    monkeypatch.setattr(hwmod, "profile", lambda force=False: {
+        "gpu_name": "NVIDIA GeForce RTX 4070",
+        "gpu_vram_gb": 12.0,
+        "ram_gb": 32.0,
+        "cpu": "16 ядер / x86_64",
+        "disk_free_gb": 120.0,
+    })
+    monkeypatch.setattr(hwmod.hwprobe, "nvidia_load", lambda: {
+        "util_pct": 18.0, "vram_used_mb": 2048.0, "vram_total_mb": 12288.0,
+    })
+    caps = hwmod.device_capabilities()
+    assert caps["gpu_name"] == "NVIDIA GeForce RTX 4070"
+    assert caps["gpu_vram_gb"] == 12.0
+    status = hwmod.hardware_status_line()
+    assert "RTX 4070" in status and "12.0 ГБ VRAM" in status and "ОЗУ: 32 ГБ" in status
+
+    # 2. noah/llama_server.py: проброс brains.local.num_gpu в --n-gpu-layers
+    assert ls._gpu_layers_arg(None) == "auto"
+    assert ls._gpu_layers_arg(-1) == "auto"
+    assert ls._gpu_layers_arg("auto") == "auto"
+    assert ls._gpu_layers_arg(0) == "0"
+    assert ls._gpu_layers_arg(24) == "24"
+
+    spawned_cmds = []
+
+    class _DummyProc:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ls, "find_server_binary", lambda: Path("/tmp/llama-server"))
+    monkeypatch.setattr(ls, "_server_help", lambda _b: "")
+    monkeypatch.setattr(ls.subprocess, "Popen", lambda cmd, **kw: spawned_cmds.append(cmd) or _DummyProc())
+    ls._spawn(Path("model.gguf"), 8080, "127.0.0.1", 4096, n_gpu_layers=24)
+    assert "--n-gpu-layers" in spawned_cmds[0]
+    idx_ngl = spawned_cmds[0].index("--n-gpu-layers")
+    assert spawned_cmds[0][idx_ngl + 1] == "24"
+
+    # ensure_for_config пробрасывает num_gpu из config.json
+    model_file = tmp_path / "m.gguf"
+    model_file.write_bytes(b"gguf")
+    seen_start = {}
+    monkeypatch.setattr("noah.config.load", lambda: {
+        "brains": {"local": {"enabled": True, "provider": "llamacpp", "port": 8089, "num_ctx": 4096, "num_gpu": 16}}
+    })
+    monkeypatch.setattr("noah.modelstore.model_path_for_selected", lambda: model_file)
+    monkeypatch.setattr(ls, "is_up", lambda port=8080, host="127.0.0.1", timeout=1.5: False)
+    monkeypatch.setattr(ls, "start", lambda p, port=8080, host="127.0.0.1", ctx=4096, n_gpu_layers=None: seen_start.update({"ngl": n_gpu_layers}))
+    res = ls.ensure_for_config()
+    assert res["started"] is True
+    assert ls._managed_thread is not None
+    ls._managed_thread.join(timeout=2)
+    assert seen_start["ngl"] == 16
+
+    # 3. noah/voice_engine.py: BlueMouth/LocalEars.set_device и Engine.reconfigure
+    mouth = ve.BlueMouth(voice="maya", device="auto")
+    mouth._tts = object()
+    mouth._style = object()
+    mouth._loaded_voice = "maya"
+    assert mouth.set_device("auto") is False
+    assert mouth.set_device("cuda") is True
+    assert mouth.device == "cuda"
+    assert mouth._tts is None and mouth._style is None and mouth._loaded_voice is None
+    assert mouth.set_device("invalid") is True and mouth.device == "auto"
+
+    ears = ve.LocalEars(model="small", device="auto", use_gigaam=True)
+    ears._m = object()
+    ears._gigaam = object()
+    assert ears.set_device("auto") is False
+    assert ears.set_device("dml") is True
+    assert ears.device == "dml"
+    assert ears._m is None and ears._gigaam is None
+
+    eng = ve.Engine()
+    eng.ears = ears
+    eng.mouth = mouth
+    reconf = eng.reconfigure({
+        "voice": {
+            "language": "ru",
+            "stt_device": "cpu",
+            "tts_device": "cpu",
+            "stt_model": "base",
+            "stt_gigaam": False,
+            "tts_voice": "adam",
+            "voice_speed": 1.1,
+        }
+    })
+    assert reconf["ears_changed"] is True
+    assert reconf["mouth_changed"] is True
+    assert eng.ears.device == "cpu" and eng.mouth.device == "cpu"
+    assert eng.mouth.voice == "adam" and eng.mouth.speed == 1.1
+    assert "[cpu" in eng.status_line()
+
+    # 4. noah/core.py: VoiceService.on_config_updated переконфигурирует ve.ENGINE
+    reconf_calls = []
+    monkeypatch.setattr(ve.ENGINE, "reconfigure", lambda cfg: reconf_calls.append(cfg) or {})
+    monkeypatch.setattr("noah.config.load", lambda: {
+        "voice": {"wake_enabled": False, "stt_device": "cuda"},
+        "ui": {},
+    })
+    vs = VoiceService({"voice": {"wake_enabled": False, "stt_device": "cpu"}, "ui": {}}, lambda _m: None)
+    vs._built = True
+    vs.on_config_updated()
+    assert len(reconf_calls) == 1 and reconf_calls[0]["voice"]["stt_device"] == "cuda"
+
+    # 5. noah/ui/panel.py: CRLF, виджеты stt_device / tts_device / num_gpu / lbl_hw_status и автосохранение
+    raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
+    assert b"\r\n" in raw and (raw.count(b"\n") == raw.count(b"\r\n"))
+    src = raw.decode("utf-8")
+    for token in (
+        "self.cmb_num_gpu",
+        "self.cmb_stt_device",
+        "self.cmb_tts_device",
+        "self.lbl_hw_status",
+        "self.btn_hw_refresh",
+        "hw_status_ready = Signal(str)",
+        "def _selected_num_gpu",
+        "def _refresh_hw_status",
+        "def _apply_hw_status",
+        'cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()',
+        '_v["stt_device"] = str(self.cmb_stt_device.currentData() or "auto")',
+        '_v["tts_device"] = str(self.cmb_tts_device.currentData() or "auto")',
+        "ve.ENGINE.reconfigure(cfg)",
+    ):
+        assert token in src, f"В panel.py отсутствует {token!r}"
+
+
+
 
 
 

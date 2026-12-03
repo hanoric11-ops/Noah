@@ -991,6 +991,7 @@ class Panel(QMainWindow):
     # голоса Voicebox) приезжают в GUI-поток сигналами — запуск панели больше
     # НЕ ждёт ни PortAudio (с USB-микрофоном это 10–15 с), ни HTTP-проб сервера
     audio_devices_ready = Signal(object)      # (список вывода, список ввода)
+    hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
 
     def __init__(self, port: int):
         super().__init__()
@@ -1040,6 +1041,7 @@ class Panel(QMainWindow):
         self.dl_event.connect(self._dl_event_gui)
         # v0.13.1: фоновые перечитки применяются только в GUI-потоке
         self.audio_devices_ready.connect(self._apply_audio_devices)
+        self.hw_status_ready.connect(self._apply_hw_status)
         self._audio_enum_started = False        # перечисление — ровно один раз
 
         self.bridge = BusBridge()
@@ -1996,15 +1998,73 @@ class Panel(QMainWindow):
                       f"отброшено {st['rejected']}.")
         except Exception:
             pass
-        wake = "будилка вкл" if bool(self.cfg.get("voice", {}).get("wake_enabled", True)) \
+        vcfg = self.cfg.get("voice", {}) if isinstance(self.cfg.get("voice"), dict) else {}
+        stt_dev = str(vcfg.get("stt_device", "auto") or "auto")
+        tts_dev = str(vcfg.get("tts_device", "auto") or "auto")
+        wake = "будилка вкл" if bool(vcfg.get("wake_enabled", True)) \
             else "будилка выкл"
-        extra += f" {wake}."
+        extra += f" Устройства: уши={stt_dev}, речь={tts_dev}. {wake}."
         hwline = ""
         try:
             hwline = hwmod.voice_mode_line() + "."
         except Exception:
             pass
         self.lbl_voice_status.setText(f"{line}. {extra} {hwline}")
+
+    def _selected_num_gpu(self) -> int:
+        """Текущее значение brains.local.num_gpu из виджета (-1=авто, 0=CPU, N>0=слои)."""
+        if not hasattr(self, "cmb_num_gpu"):
+            return -1
+        idx = self.cmb_num_gpu.currentIndex()
+        txt = self.cmb_num_gpu.currentText().strip()
+        if idx >= 0 and txt == self.cmb_num_gpu.itemText(idx):
+            data = self.cmb_num_gpu.itemData(idx)
+            if data is not None:
+                return int(data)
+        m = re.search(r"-?\d+", txt)
+        if m:
+            try:
+                return max(-1, min(999, int(m.group(0))))
+            except ValueError:
+                return -1
+        return -1
+
+    def _apply_hw_status(self, line: str) -> None:
+        if hasattr(self, "lbl_hw_status"):
+            self.lbl_hw_status.setText(str(line or ""))
+        if hasattr(self, "lbl_voice_status"):
+            try:
+                self._update_voice_status()
+            except Exception:
+                pass
+
+    def _refresh_hw_status(self, force: bool = False) -> None:
+        """Обновить строку о текущем железе (GPU/VRAM/CPU/ускорители) в Настройках."""
+        if not hasattr(self, "lbl_hw_status"):
+            return
+        if force:
+            self.lbl_hw_status.setText("Проверяю видеокарту, VRAM и ускорители…")
+
+            def _job():
+                try:
+                    line = hwmod.hardware_status_line(force=True)
+                except Exception:
+                    try:
+                        line = hwmod.voice_mode_line()
+                    except Exception:
+                        line = "данные о железе недоступны"
+                self.hw_status_ready.emit(line)
+
+            threading.Thread(target=_job, daemon=True, name="noah-hw-refresh").start()
+            return
+        try:
+            line = hwmod.hardware_status_line(force=False)
+        except Exception:
+            try:
+                line = hwmod.voice_mode_line()
+            except Exception:
+                line = "данные о железе недоступны"
+        self.lbl_hw_status.setText(line)
 
     def _voice_test(self) -> None:
         """«Послушать» — тестовая фраза выбранным голосом."""
@@ -4172,6 +4232,46 @@ class Panel(QMainWindow):
         self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
         fl.addRow("Максимум ответа (токены):", self.ed_num_predict)
+        # Выбор слоёв GPU (brains.local.num_gpu) для Ollama и llama.cpp
+        self.cmb_num_gpu = QComboBox()
+        self.cmb_num_gpu.setEditable(True)
+        _no_wheel(self.cmb_num_gpu)
+        for _lbl_g, _val_g in (
+            ("Авто (GPU если есть, -1)", -1),
+            ("Только процессор (CPU, 0)", 0),
+            ("Частично (16 слоёв на GPU)", 16),
+            ("Много (24 слоя на GPU)", 24),
+            ("Максимум на GPU (все слои, 99)", 99),
+        ):
+            self.cmb_num_gpu.addItem(_lbl_g, _val_g)
+        try:
+            _cur_ng = int(self.cfg["brains"]["local"].get("num_gpu", -1))
+        except (TypeError, ValueError):
+            _cur_ng = -1
+        _ng_idx = self.cmb_num_gpu.findData(_cur_ng)
+        if _ng_idx >= 0:
+            self.cmb_num_gpu.setCurrentIndex(_ng_idx)
+        else:
+            self.cmb_num_gpu.setCurrentText(str(_cur_ng))
+        self.cmb_num_gpu.setToolTip(
+            "Сколько слоёв локальной модели переносить на видеокарту:\n"
+            "• -1 (Авто) — движок сам решает по видеопамяти;\n"
+            "• 0 — только процессор (экономит всю видеопамять);\n"
+            "• 16 / 24 / 99 — принудительно (можно ввести своё число).")
+        fl.addRow("Слои на видеокарте (num_gpu):", self.cmb_num_gpu)
+        _hw_row = QHBoxLayout()
+        self.lbl_hw_status = QLabel("")
+        self.lbl_hw_status.setObjectName("pageSub")
+        self.lbl_hw_status.setWordWrap(True)
+        self.btn_hw_refresh = QPushButton("Обновить")
+        self.btn_hw_refresh.setObjectName("ghost")
+        self.btn_hw_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_hw_refresh.setToolTip("Перепроверить видеокарту, свободную VRAM и ускорители")
+        self.btn_hw_refresh.clicked.connect(lambda: self._refresh_hw_status(force=True))
+        _hw_row.addWidget(self.lbl_hw_status, 1)
+        _hw_row.addWidget(self.btn_hw_refresh, 0)
+        fl.addRow("Железо и VRAM:", _hw_row)
+        self._refresh_hw_status(force=False)
         # v0.8.0 «Скорость»: без размышлений и с коротким контекстом
         self.cb_fast = QCheckBox("Быстрый режим: без размышлений, короткий контекст — ответ за 1–3 с")
         self.cb_fast.setChecked(bool(self.cfg["brains"]["local"].get("fast", True)))
@@ -4345,10 +4445,48 @@ class Panel(QMainWindow):
         self.cmb_tts_engine = None            # совместимость: старый код панели
         self.lbl_tts_engine = QLabel(
             "Blue TTS v3 — студийное качество (99M, 44.1 кГц, MOS 4.43/5).\n"
-            "Работает локально на процессоре: видеопамять остаётся мозгу.\n"
+            "Работает локально на выбранном устройстве (GPU CUDA/DirectML или процессор int8).\n"
             "Это единственный движок речи — Kokoro удалён из проекта.")
         self.lbl_tts_engine.setWordWrap(True)
         flv.addRow("Движок речи:", self.lbl_tts_engine)
+        # Устройства ушей (STT) и речи (TTS)
+        self.cmb_stt_device = QComboBox()
+        _no_wheel(self.cmb_stt_device)
+        for _lbl_sd, _val_sd in (
+            ("Авто (GPU если есть, иначе CPU)", "auto"),
+            ("Процессор (CPU)", "cpu"),
+            ("Видеокарта NVIDIA (CUDA)", "cuda"),
+            ("Видеокарта Windows (DirectML)", "dml"),
+        ):
+            self.cmb_stt_device.addItem(_lbl_sd, _val_sd)
+        _cur_sd = str(vcfg.get("stt_device", "auto") or "auto").strip().lower()
+        _sd_idx = self.cmb_stt_device.findData(_cur_sd)
+        self.cmb_stt_device.setCurrentIndex(_sd_idx if _sd_idx >= 0 else 0)
+        self.cmb_stt_device.setToolTip(
+            "Где считать распознавание речи:\n"
+            "• auto — GPU (CUDA для Whisper/GigaAM, DirectML для GigaAM) или CPU;\n"
+            "• cpu — всегда на процессоре (экономит видеопамять для LLM);\n"
+            "• cuda / dml — принудительно на видеокарте с откатом на CPU при ошибке.")
+        flv.addRow("Устройство ушей (STT):", self.cmb_stt_device)
+
+        self.cmb_tts_device = QComboBox()
+        _no_wheel(self.cmb_tts_device)
+        for _lbl_td, _val_td in (
+            ("Авто (GPU CUDA/DirectML, иначе CPU int8)", "auto"),
+            ("Процессор (CPU int8, экономит VRAM)", "cpu"),
+            ("Видеокарта NVIDIA (CUDA, fp32)", "cuda"),
+            ("Видеокарта Windows (DirectML, fp32)", "dml"),
+        ):
+            self.cmb_tts_device.addItem(_lbl_td, _val_td)
+        _cur_td = str(vcfg.get("tts_device", "auto") or "auto").strip().lower()
+        _td_idx = self.cmb_tts_device.findData(_cur_td)
+        self.cmb_tts_device.setCurrentIndex(_td_idx if _td_idx >= 0 else 0)
+        self.cmb_tts_device.setToolTip(
+            "Где синтезировать голос Blue TTS v3:\n"
+            "• auto — CUDA / DirectML если доступны, иначе быстрый CPU int8;\n"
+            "• cpu — процессор int8 (не занимает видеопамять мозга);\n"
+            "• cuda / dml — видеокарта (максимальная скорость синтеза, fp32).")
+        flv.addRow("Устройство речи (TTS):", self.cmb_tts_device)
         # Будилка
         self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
         self.cb_wake.setChecked(bool(vcfg.get("wake_enabled", True)))
@@ -4736,8 +4874,9 @@ class Panel(QMainWindow):
             cb.toggled.connect(self._schedule_settings_save)
 
         combos = [
-            self.cb_model, self.cmb_provider, self.cmb_route,
-            self.cb_vision_model, self.cmb_stt_model, self.cmb_scale,
+            self.cb_model, self.cmb_num_gpu, self.cmb_provider, self.cmb_route,
+            self.cb_vision_model, self.cmb_stt_model,
+            self.cmb_stt_device, self.cmb_tts_device, self.cmb_scale,
             self.cmb_avatar_style, self.cmb_voice, self.cmb_audio_out,
             self.cmb_audio_in,
         ]
@@ -6757,6 +6896,7 @@ class Panel(QMainWindow):
             cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 512
         except ValueError:
             pass
+        cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()
         cfg["brains"]["local"]["fast"] = self.cb_fast.isChecked()
         cfg["brains"]["cloud"]["enabled"] = self.cb_cloud_on.isChecked()
         cfg["brains"]["cloud"]["provider"] = self.cmb_provider.currentText()
@@ -6810,6 +6950,8 @@ class Panel(QMainWindow):
         except ValueError:
             pass
         _v["stt_model"] = self.cmb_stt_model.currentText().strip() or "auto"
+        _v["stt_device"] = str(self.cmb_stt_device.currentData() or "auto")
+        _v["tts_device"] = str(self.cmb_tts_device.currentData() or "auto")
         _v["stt_gigaam"] = self.cb_stt_gigaam.isChecked()
         try:
             _v["app_volume"] = max(0.0, min(1.0, float(self.ed_app_vol.text())))
@@ -6830,14 +6972,18 @@ class Panel(QMainWindow):
                 self.speaker.app_volume = float(_v.get("app_volume", 1.0))
             except Exception:
                 pass
-        # Применяем движок речи сразу
+        # Применяем движок речи и выбранные устройства (GPU/CPU) сразу
+        _mouth_reloaded = False
         try:
-            if ve.ENGINE.mouth is not None:
-                # v0.36.4: рот один (Blue TTS v3) — обновляем скорость сразу
-                if hasattr(ve.ENGINE.mouth, "set_speed"):
-                    ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
+            if ve.ENGINE.ears is not None or ve.ENGINE.mouth is not None:
+                _reconf = ve.ENGINE.reconfigure(cfg)
+                _mouth_reloaded = bool(_reconf.get("mouth_changed"))
         except Exception:
-            pass
+            try:
+                if ve.ENGINE.mouth is not None and hasattr(ve.ENGINE.mouth, "set_speed"):
+                    ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
+            except Exception:
+                pass
         # v0.36.4: выбранный голос — id голоса Blue TTS (voice.tts_voice)
         try:
             idx = self.cmb_voice.currentIndex()
@@ -6849,6 +6995,13 @@ class Panel(QMainWindow):
                     ve.ENGINE.mouth.set_voice(ids[idx])
         except Exception:
             pass
+        self._update_voice_status()
+        self._refresh_hw_status(force=False)
+        if _mouth_reloaded:
+            try:
+                QTimer.singleShot(1200, self._update_voice_status)
+            except Exception:
+                pass
         if self.speaker is not None:
             # v0.30.0 ФИКС: раньше рот отключался ВСЕГДА, когда снималась
             # галочка «Озвучивать напоминания» — и голосовые ответы тоже

@@ -528,6 +528,11 @@ class NoahCore:
         except Exception as exc:
             journal_log("ядро", "router_reload_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
+        try:
+            from noah import llama_server as _ls
+            _ls.reconfigure_for_config()
+        except Exception:
+            pass
         # Зрение / ScreenWatcher
         ss = cfg.get("screensense", {}) or {}
         if getattr(self, "_screenwatcher", None) is not None:
@@ -2501,6 +2506,13 @@ class VoiceService:
             self._cfg = new
             return
         self._cfg = new
+        if self._built:
+            try:
+                from noah import voice_engine as ve
+                ve.ENGINE.reconfigure(new)
+            except Exception as exc:                         # noqa: BLE001
+                journal_log("ядро", "voice_reconfigure_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
         with self._lock:
             running = self._wake is not None
         if not bool(self._voice_cfg().get("wake_enabled", True)):

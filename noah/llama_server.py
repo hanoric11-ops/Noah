@@ -44,6 +44,26 @@ _stop_evt: threading.Event | None = None
 _proc: subprocess.Popen | None = None
 _proc_lock = threading.Lock()
 _managed_thread: threading.Thread | None = None
+_running_params: tuple[str, int, str, int, str] | None = None
+
+
+def _gpu_layers_arg(num_gpu) -> str:
+    """Преобразовать настройку brains.local.num_gpu в аргумент --n-gpu-layers."""
+    if num_gpu is None or isinstance(num_gpu, bool):
+        return "auto"
+    if isinstance(num_gpu, str):
+        s = num_gpu.strip().lower()
+        if not s or s == "auto":
+            return "auto"
+        try:
+            num_gpu = int(s)
+        except ValueError:
+            return "auto"
+    try:
+        n = int(num_gpu)
+    except (TypeError, ValueError):
+        return "auto"
+    return "auto" if n < 0 else str(n)
 
 
 # ------------------------------------------------------------- поиск binary
@@ -132,16 +152,18 @@ def _server_help(bin_path: Path) -> str:
     return txt
 
 
-def _spawn(spec_path: Path, port: int, host: str, ctx: int) -> subprocess.Popen:
+def _spawn(spec_path: Path, port: int, host: str, ctx: int,
+           n_gpu_layers: int | str | None = None) -> subprocess.Popen:
     """Запустить llama-server с моделью. child inherits nothing critical."""
     bin_path = find_server_binary()
     threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+    ngl = _gpu_layers_arg(n_gpu_layers)
     cmd = [
         str(bin_path),
         "--model", str(spec_path),
         "--host", host, "--port", str(port),
         "--ctx-size", str(ctx),
-        "--n-gpu-layers", "auto",   # GPU если есть — честная автоадаптация
+        "--n-gpu-layers", ngl,      # -1/None -> auto, 0 -> CPU, N -> N слоёв GPU
         "--parallel", "1",          # 1 слот KV-кэша: быстрее prefill и меньше VRAM
         "--threads", str(threads),
         "--no-web-ui",
@@ -158,9 +180,10 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int) -> subprocess.Popen:
 
 
 def start(model_path: Path, port: int = DEFAULT_PORT,
-          host: str = DEFAULT_HOST, ctx: int = 4096) -> subprocess.Popen:
+          host: str = DEFAULT_HOST, ctx: int = 4096,
+          n_gpu_layers: int | str | None = None) -> subprocess.Popen:
     """Запустить сервер и подождать здоровья. Raises RuntimeError."""
-    global _proc
+    global _proc, _running_params
     b = find_server_binary()
     if b is None:
         raise RuntimeError(
@@ -174,13 +197,15 @@ def start(model_path: Path, port: int = DEFAULT_PORT,
     model_path = Path(model_path)
     if not model_path.exists():
         raise RuntimeError(f"модель не найдена: {model_path}")
+    ngl = _gpu_layers_arg(n_gpu_layers)
     with _proc_lock:
         if _proc and _proc.poll() is None:
             log.info("старый llama-server ещё работает — перезапускаю")
             _stop()
-        log.info("запускаю llama-server: %s (порт %s, ctx %s)",
-                 model_path.name, port, ctx)
-        _proc = _spawn(model_path, port, host, ctx)
+        log.info("запускаю llama-server: %s (порт %s, ctx %s, gpu_layers %s)",
+                 model_path.name, port, ctx, ngl)
+        _proc = _spawn(model_path, port, host, ctx, n_gpu_layers=n_gpu_layers)
+        _running_params = (str(model_path.resolve()), int(port), str(host), int(ctx), ngl)
     deadline = time.time() + HEALTH_TIMEOUT_S
     while time.time() < deadline:
         if is_up(port, host):
@@ -194,7 +219,7 @@ def start(model_path: Path, port: int = DEFAULT_PORT,
 
 
 def _stop() -> None:
-    global _proc
+    global _proc, _running_params
     with _proc_lock:
         if _proc and _proc.poll() is None:
             try:
@@ -207,6 +232,7 @@ def _stop() -> None:
                     pass
             log.info("llama-server остановлен")
         _proc = None
+        _running_params = None
 
 
 def stop() -> None:
@@ -240,6 +266,7 @@ def ensure_for_config() -> dict:
         ctx = int(local.get("num_ctx") or 4096)
     except Exception:
         ctx = 4096
+    ngl = local.get("num_gpu")
     if is_up(port):
         return {"started": True, "reason": "уже работает", "port": port}
     global _managed_thread
@@ -248,7 +275,7 @@ def ensure_for_config() -> dict:
 
     def _runner():
         try:
-            start(model_file, port=port, ctx=ctx)
+            start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
         except Exception as e:
             log.error("llama-server не запустился: %s", e)
 
@@ -256,3 +283,45 @@ def ensure_for_config() -> dict:
                                        name="noah-llama-server")
     _managed_thread.start()
     return {"started": True, "reason": "запуск в фоне", "port": port}
+
+
+def reconfigure_for_config() -> dict:
+    """Если управляемый нами llama-server уже работает и изменились
+    модель/контекст/num_gpu — перезапустить его с новыми параметрами в фоне."""
+    with _proc_lock:
+        managed_alive = _proc is not None and _proc.poll() is None
+        cur_params = _running_params
+    if not managed_alive or cur_params is None:
+        return {"restarted": False, "reason": "управляемый сервер не активен"}
+    from noah.config import load as _load_cfg
+    from noah.modelstore import model_path_for_selected
+    cfg = _load_cfg()
+    local = (cfg.get("brains", {}) or {}).get("local", {}) or {}
+    if not local.get("enabled") or local.get("provider") != "llamacpp":
+        _stop()
+        return {"restarted": False, "reason": "остановлен по настройкам"}
+    model_file = model_path_for_selected()
+    if model_file is None or not model_file.exists():
+        return {"restarted": False, "reason": "модель не найдена"}
+    try:
+        port = int(local.get("port") or DEFAULT_PORT)
+    except Exception:
+        port = DEFAULT_PORT
+    try:
+        ctx = int(local.get("num_ctx") or 4096)
+    except Exception:
+        ctx = 4096
+    ngl = local.get("num_gpu")
+    want_params = (str(model_file.resolve()), port, DEFAULT_HOST, ctx, _gpu_layers_arg(ngl))
+    if want_params == cur_params:
+        return {"restarted": False, "reason": "параметры не изменились"}
+
+    def _restart():
+        try:
+            _stop()
+            start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
+        except Exception as e:
+            log.error("llama-server перезапуск не удался: %s", e)
+
+    threading.Thread(target=_restart, daemon=True, name="noah-llama-reconf").start()
+    return {"restarted": True, "port": port, "n_gpu_layers": want_params[4]}
