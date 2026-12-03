@@ -624,9 +624,9 @@ class BlueMouth:
         if env and Path(env).is_dir():
             return Path(env)
         for cand in (
-            self._onnx_dir().parent / "frontend" / "polyg2p_data",
-            self._speech_dir() / "frontend" / "polyg2p_data",
-            self._speech_dir() / "polyg2p_data",
+            self._blue_dir() / "frontend" / "polyg2p_data",
+            self._root() / "frontend" / "polyg2p_data",
+            self._root() / "polyg2p_data",
         ):
             if cand.is_dir() and (cand / "ru_accents.lex").is_file():
                 return cand
