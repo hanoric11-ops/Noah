@@ -381,10 +381,19 @@ def check_mouth(r: Reporter, play: bool = False) -> None:
         t0 = time.time()
         wav = mouth.speak_wav("Проверка голоса. Уши и рот готовы.")
         dt = time.time() - t0
+        import numpy as np
         with wave.open(str(wav), "rb") as w:
-            secs = w.getnframes() / float(w.getframerate() or 1)
-        r.ok(f"синтез: {secs:.1f} с аудио за {dt:.1f} с "
-             f"(голос «{mouth.voice}», реальное время)")
+            n_frames = w.getnframes()
+            sr = w.getframerate() or 1
+            pcm = np.frombuffer(w.readframes(n_frames), dtype=np.int16)
+        secs = n_frames / float(sr)
+        peak = int(np.max(np.abs(pcm))) if pcm.size else 0
+        rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2))) if pcm.size else 0.0
+        if peak < 50 or rms < 5.0:
+            r.bad(f"синтез вернул тишину ({secs:.1f} с, пик {peak}, RMS {rms:.1f})")
+        else:
+            r.ok(f"синтез: {secs:.1f} с аудио за {dt:.1f} с "
+                 f"(голос «{mouth.voice}», пик {peak}, RMS {rms:.0f})")
         if play:
             try:
                 from noah.voice import play_wav

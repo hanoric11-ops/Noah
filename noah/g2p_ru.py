@@ -89,7 +89,10 @@ class RuG2P:
         self.vocab: set[str] | None = None
         if vocab_path:
             cfg = json.loads(Path(vocab_path).read_text(encoding="utf-8"))
-            self.vocab = set(cfg.get("vocab", {}).keys())
+            if isinstance(cfg, dict):
+                raw_v = cfg.get("char_to_id") or cfg.get("vocab") or cfg.get("char_map") or {}
+                if isinstance(raw_v, dict):
+                    self.vocab = set(raw_v.keys())
 
     def phonemize(self, text: str) -> tuple[str, set]:
         text = text.lower()
