@@ -63,15 +63,20 @@ def _stamp() -> str:
     return time.strftime("%Y%m%d_%H%M")
 
 
+_SKIP_BACKUP_DIRS = {"secrets", "backups", "__pycache__", "logs", "speech", "models"}
+_SKIP_BACKUP_EXTS = {".onnx", ".gguf", ".bin", ".safetensors", ".pt", ".pth", ".lock", ".tmp"}
+
+
 def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
-    """Снапшот конфига и баз в backups/noah_backup_<версия>_<метка>_<дата>.zip.
+    """Снапшот конфига, баз и пользовательских данных в backups/noah_backup_*.zip.
 
     Возвращает путь к созданному zip. Не бросает исключений наружу при
     отсутствующих файлах (чего нет — того нет).
 
-    v0.33: config.json сохраняется в sanitized-версии — API-ключи и
-    тайные значения сбрасываются в "", чтобы бэкап не содержал секретов
-    в открытом виде.
+    v0.33+: config.json сохраняется в sanitized-версии — API-ключи и
+    тайные значения сбрасываются в "". В бэкап попадают также подкаталоги
+    data/ (mind/, profiles/, skills/, knowledge/, avatars/manifest.json и др.)
+    кроме тяжелых весов моделей и каталога secrets.
     """
     base = Path(base)
     out_dir = backups_dir(base)
@@ -84,10 +89,12 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
         name += f"_{tag}"
     name += f"_{_stamp()}.zip"
     out = out_dir / name
+    seen_arc: set[str] = set()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for rel in SNAPSHOT_TOP:
             p = base / rel
             if p.exists():
+                seen_arc.add(rel)
                 if rel == "config.json":
                     try:
                         cfg = json.loads(p.read_text(encoding="utf-8"))
@@ -101,11 +108,35 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
         if data.exists():
             for rel in SNAPSHOT_DATA:
                 p = data / rel
-                if p.exists():
-                    z.write(p, f"data/{rel}")
+                arc = f"data/{rel}"
+                if p.exists() and arc not in seen_arc:
+                    seen_arc.add(arc)
+                    z.write(p, arc)
+            # Полный снимок пользовательских данных в data/ (mind, skills, profiles, …)
+            for p in sorted(data.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel_p = p.relative_to(data)
+                parts_low = {part.lower() for part in rel_p.parts[:-1]}
+                if parts_low & _SKIP_BACKUP_DIRS:
+                    continue
+                if p.suffix.lower() in _SKIP_BACKUP_EXTS:
+                    continue
+                if p.name == MARKER or p.name.endswith((".shm", ".wal", "-wal", "-shm", "-journal")):
+                    continue
+                try:
+                    if p.stat().st_size > 25 * 1024 * 1024:
+                        continue
+                except OSError:
+                    continue
+                arc = f"data/{rel_p.as_posix()}"
+                if arc not in seen_arc:
+                    seen_arc.add(arc)
+                    z.write(p, arc)
         z.writestr("backup_info.txt",
                    f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
                    f"version: {v or '?'}\ntag: {tag or '-'}\n"
+                   f"files: {len(seen_arc)}\n"
                    "config.json: sanitized (секреты сброшены)\n")
     return out
 

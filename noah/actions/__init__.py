@@ -48,6 +48,20 @@ def register(action: Action) -> None:
     REGISTRY[action.name] = action
 
 
+def effective_risk(name: str, args: dict | None = None, cfg: dict | None = None) -> str:
+    """Риск действия с учётом пользовательских правил (actions.overrides / confirm_all)."""
+    action = REGISTRY.get(name)
+    base = action.risk_for(args or {}) if action is not None else "safe"
+    act_cfg = ((cfg or {}).get("actions") or {}) if isinstance(cfg, dict) else {}
+    overrides = act_cfg.get("overrides") or {}
+    rule = str(overrides.get(str(name), "") or "").strip().lower()
+    if rule in ("safe", "confirm", "deny"):
+        return rule
+    if bool(act_cfg.get("confirm_all", False)):
+        return "confirm"
+    return base
+
+
 def get_tools_schema() -> list[dict]:
     """Формат tools для Ollama / OpenAI-совместимых API."""
     return [
@@ -98,4 +112,12 @@ from noah.actions import office as _office  # noqa: E402,F401  (v0.33.16: офи
 from noah.actions import brain as _brain  # noqa: E402,F401  (v0.33.25: адаптивный мозг — оптимизация §6)
 from noah.actions import models as _models  # noqa: E402,F401  (v0.34.9: пункт 1 — standalone exe + локальные модели)
 from noah.actions import avatar as _avatar  # noqa: E402,F401  (v0.36.3: свои модели аватаров)
+from noah.actions import job_search as _job_search  # noqa: E402,F401  (Этап 1: ai-job-search)
+from noah.actions import code_action as _code_action  # noqa: E402,F401  (Этап 2: Code-as-action)
+from noah.actions import mcp as _mcp  # noqa: E402,F401  (Этап 2: MCP-слой)
+from noah.actions import agents as _agents  # noqa: E402,F401  (Этап 2: планировщик и пул под-агентов)
+from noah.actions import cli_hands as _cli_hands  # noqa: E402,F401  (Этап 3: CLI-адаптер cli-anything)
+from noah.actions import gui_agent as _gui_agent  # noqa: E402,F401  (Этап 3: GUI-агент UI-TARS-desktop)
+from noah.actions import skill_forge as _skill_forge  # noqa: E402,F401  (Этап 3: автосоздание навыков hermes-agent)
+from noah.actions import voice_studio as _voice_studio  # noqa: E402,F401  (Этап 3: эмоции, диалоги, Qwen3-TTS)
 from noah import personas as _personas  # noqa: E402,F401  (v0.37.0: карточки персонажей №30 SillyTavern)

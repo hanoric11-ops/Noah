@@ -222,12 +222,9 @@ class GigaAMEars:
         alp = (float(np.log(np.clip(best[speech], 1e-6, 1.0)).mean())
                if bool(speech.any()) else -9.0)
         text = self._decode(logp)
-        # v0.26.0: доля blank-кадров завышена паузами у коротких фраз —
-        # «Ной!» (0.7 с) давал nsp 0.88 и отбрасывался будилкой как шум.
-        # Если сеть УВЕРЕНА в символах (alp > -0.5) и текст непустой —
-        # это речь, а не шум.
-        if text and alp > -0.5:
-            nsp = min(nsp, 0.5)
+        # Коррекция доли blank для короткой чёткой речи (но не для шума/пустых всплесков)
+        if text and alp > -0.40 and float(speech.mean()) >= 0.18:
+            nsp = min(nsp, 0.55)
         return {"text": text,
                 "no_speech_prob": round(nsp, 3),
                 "avg_logprob": round(alp, 3),

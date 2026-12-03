@@ -71,18 +71,19 @@ def _ensure_built(kind: str = "mouth") -> None:
 def _normalize_gain(arr):
     """Тихий микрофон — поднять громкость локально (без искажений, с потолком).
 
-    Реальный случай хозяина: USB-микрофон записывает так тихо, что Whisper
-    «не слышит слов». Гейн чисто программный, клиппинг не даём."""
+    Не усиливает тихий фоновый шум (ниже ~65 ед. int16), чтобы не превращать
+    дыхание/вентилятор в «речь», и ограничивает усиление до ×4.0.
+    """
     try:
         import numpy as np
         a = np.asarray(arr, dtype=np.float32)
         rms = float(np.sqrt(np.mean(a * a))) if a.size else 0.0
-        if 0.0 < rms < 0.006:                 # ≈ ниже 200 единиц int16
-            gain = min(8.0, 0.02 / max(rms, 1e-6))
+        if 0.002 <= rms < 0.006:               # ~65..200 ед. int16
+            gain = min(4.0, 0.02 / max(rms, 1e-6))
             if gain > 1.3:
                 journal.log("голос", f"микрофон тихий — поднял громкость "
                                      f"×{gain:.1f} (локально, без искажений)")
-                return (a * gain).astype(np.float32)
+                return np.clip(a * gain, -1.0, 1.0).astype(np.float32)
         return a
     except Exception:                                 # noqa: BLE001
         return arr
@@ -97,8 +98,13 @@ _WS_RE = re.compile(r"\s{2,}")
 
 
 def clean_for_speech(text: str) -> str:
-    """Текст для рта: без эмодзи/разметки/служебных скобок, с паузами."""
+    """Текст для рта: без эмодзи/разметки/служебных скобок и тегов эмоций."""
     t = str(text or "")
+    try:
+        from noah.voice_director import strip_voice_markers
+        t = strip_voice_markers(t)
+    except Exception:
+        pass
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
     t = _MD_RE.sub(" ", t)
@@ -669,14 +675,52 @@ class Speaker:
         """Поставить фразу в очередь (force — даже если та же, что прошлой)."""
         if not self.enabled:
             return
-        t = clean_for_speech(text)
+        raw = str(text or "")
+        t = clean_for_speech(raw)
         if not t:
             return
         if not force and t == self._last_text:
             return
         self._last_text = t
-        self._q.put((t, bool(force)))
+        # Если есть эмоциональные или спикерные маркеры — передаём исходник в _speak_text
+        try:
+            from noah.voice_director import strip_voice_markers
+            has_markers = (strip_voice_markers(raw).strip() != raw.strip())
+        except Exception:
+            has_markers = False
+        payload = raw if has_markers else t
+        self._q.put((payload, bool(force)))
         self._wakeup.set()
+
+    def say_dialogue(self, script: str, speaker_map: dict[str, str] | None = None,
+                     force: bool = True) -> None:
+        """Озвучить двухголосовую/многоголосую сцену на базе Blue TTS v3."""
+        if not self.enabled:
+            return
+        raw = str(script or "").strip()
+        if not raw or not clean_for_speech(raw):
+            return
+        try:
+            from noah.voice_director import parse_speech_script
+            segs = parse_speech_script(
+                raw,
+                default_voice=self.voice_name or "maya",
+                dialogue_mode=True,
+                speaker_map=speaker_map,
+            )
+            if segs:
+                tagged = "\n".join(
+                    f"[speaker: {s.voice}] [{s.emotion}] "
+                    + (f"[pause={s.pause_before_s}] " if s.pause_before_s > 0 else "")
+                    + s.text
+                    for s in segs
+                )
+                self._q.put((tagged, bool(force)))
+                self._wakeup.set()
+                return
+        except Exception:
+            pass
+        self.say(raw, force=force)
 
     def stop(self, wait_ms: int = 0) -> None:
         """Перебить текущую фразу и вычистить очередь."""
@@ -747,16 +791,42 @@ class Speaker:
         if mouth is None:
             self._fail("движок речи не собран — перезапустите Ной")
             return
-        # v0.28.0: у живого голоса куски длиннее (400 символов) — интонация
-        # связная внутри абзаца, а не рваная по коротким фразам
-        chunks = split_sentences(clean_for_speech(text),
-                                 limit=int(getattr(mouth, "chunk_limit", 240)))
-        if not chunks:
+        limit = int(getattr(mouth, "chunk_limit", 240))
+        plan_items: list[tuple[str, str, float, float | None, float | None, float]] = []
+        try:
+            from noah.voice_director import parse_speech_script
+            segs = parse_speech_script(text, default_voice=self.voice_name or "maya")
+        except Exception:
+            segs = []
+
+        if segs and any(
+            s.emotion != "neutral" or s.speaker_label or s.pause_before_s > 0
+            for s in segs
+        ):
+            for idx, seg in enumerate(segs):
+                seg_clean = clean_for_speech(seg.text)
+                if not seg_clean:
+                    continue
+                for c_idx, ch in enumerate(split_sentences(seg_clean, limit=limit)):
+                    pause_s = seg.pause_before_s if c_idx == 0 else 0.0
+                    plan_items.append((
+                        ch,
+                        seg.voice or self.voice_name,
+                        seg.speed_mul,
+                        seg.cfg_scale,
+                        seg.silence_s,
+                        pause_s,
+                    ))
+        else:
+            for ch in split_sentences(clean_for_speech(text), limit=limit):
+                plan_items.append((ch, self.voice_name, 1.0, None, None, 0.0))
+
+        if not plan_items:
             return
         # анти-эхо на всём пути озвучки: будилка глухая, пока Ной говорит сам
         eng.mouth_busy.set()
         self._abort.clear()           # новый сеанс озвучки — перебоя нет
-        synth_q: "queue.Queue[tuple[str, Path] | None]" = queue.Queue(maxsize=2)
+        synth_q: "queue.Queue[tuple[str, Path, float] | None]" = queue.Queue(maxsize=2)
         synth_fail: list[str] = []
 
         def _put(item) -> None:
@@ -770,11 +840,19 @@ class Speaker:
 
         def _produce() -> None:
             try:
-                for ch in chunks:
+                for ch, v_name, spd_mul, cfg_sc, sil_s, pause_s in plan_items:
                     if self._abort.is_set() or synth_fail:
                         break
-                    wav = mouth.speak_wav(ch, self.voice_name)
-                    _put((ch, wav))
+                    try:
+                        wav = mouth.speak_wav(
+                            ch, v_name,
+                            speed_mul=spd_mul,
+                            cfg_scale=cfg_sc,
+                            silence_duration=sil_s,
+                        )
+                    except TypeError:
+                        wav = mouth.speak_wav(ch, v_name)
+                    _put((ch, wav, pause_s))
             except Exception as e:                        # noqa: BLE001
                 synth_fail.append(str(e)[:220])
             finally:
@@ -791,6 +869,9 @@ class Speaker:
                 if item is None:
                     break
                 wav = item[1]
+                pause_s = float(item[2] or 0.0)
+                if pause_s > 0 and not self._abort.is_set():
+                    time.sleep(min(2.0, pause_s))
                 self._play(wav)
                 try:
                     wav.unlink(missing_ok=True)
@@ -962,19 +1043,27 @@ class Listener:
                 flat.frombytes(f)
             seconds = len(flat) / float(self._sr)
             try:
-                # v0.13.1: numpy — конвертация минутной записи занимает
-                # миллисекунды вместо секунд чистого Python
                 import numpy as np
-                floats = (np.frombuffer(flat, dtype="<i2")
-                          .astype(np.float32) / 32768.0).tolist()
+                arr_f = (np.frombuffer(flat, dtype="<i2")
+                         .astype(np.float32) / 32768.0)
+                raw_rms = float(np.sqrt(np.mean(arr_f * arr_f)) * 32768.0) if arr_f.size else 0.0
+                raw_peak = float(np.max(np.abs(arr_f)) * 32768.0) if arr_f.size else 0.0
+                floats = arr_f.tolist()
             except Exception:
                 floats = [s / 32768.0 for s in flat]
-            # v0.17.0: тихий микрофон — локальный программный гейн
+                raw_rms = (sum(x * x for x in floats) / max(1, len(floats))) ** 0.5 * 32768.0
+                raw_peak = max((abs(x) for x in floats), default=0.0) * 32768.0
+            # Анти-шум до ASR: тишина / фоновый шум комнаты не должны превращаться в бред
+            if raw_rms < 55.0 and raw_peak < 220.0:
+                self._err("Тишина — речь не расслышана, повторите чуть громче.")
+                return
+            # v0.17.0: тихий микрофон — локальный программный гейн (с потолком ×4)
             floats = _normalize_gain(floats)
             # v0.13.1: уши отправляют МОНО (Whisper так и работает)
             wav48 = write_wav_48k(tmp_wav("noah_ears"), floats, self._sr,
                                   stereo=False)
             text = ""
+            meta: dict = {}
             _ensure_built("ears")
             eng = _engine()
             ears = getattr(eng, "ears", None) if eng else None
@@ -982,7 +1071,14 @@ class Listener:
                 self._err("Движок ушей не собран — перезапустите Ной.")
                 return
             try:
-                text = ears.transcribe_wav(wav48)
+                if hasattr(ears, "transcribe_pcm_meta"):
+                    import numpy as _np
+                    pcm16 = resample_to_48k(floats, self._sr, 16000)
+                    meta = ears.transcribe_pcm_meta(
+                        _np.asarray(pcm16, dtype=_np.float32), 16000, prompt="Ной.") or {}
+                    text = str(meta.get("text") or "").strip()
+                else:
+                    text = ears.transcribe_wav(wav48)
             except Exception as e:                        # noqa: BLE001
                 # v0.20.0: запасного сервера больше нет — честная причина
                 self._err(f"Уши не готовы ({str(e)[:160]}). Запустите "
@@ -993,6 +1089,20 @@ class Listener:
             except Exception:                             # noqa: BLE001
                 pass
             if text:
+                try:
+                    from noah import voice_engine as ve
+                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None)
+                    if not ok_txt:
+                        journal.log("голос", f"отброшено валидатором ({reason}): «{text[:60]}»")
+                        self._err("Шум/оговорка отброшены — повторите команду чётче.")
+                        return
+                    text = cleaned or text
+                except Exception:
+                    pass
+                letters = re.findall(r"[а-яёa-z]", text.lower())
+                if len(letters) < 2 or text.strip().lower() in ("а", "э", "мм", "угу", "хм", "ой"):
+                    self._err("Не расслышал — повторите фразу чётче.")
+                    return
                 journal.log("голос", f"фраза {seconds:.1f} с распознана "
                                      f"за {time.time() - t0:.1f} с")
                 self._on_text(text)

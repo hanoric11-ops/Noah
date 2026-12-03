@@ -208,18 +208,44 @@ def stop() -> None:
     _thread = None
 
 
+def vram_budget_status(budget_gb: float = 5.5) -> dict:
+    """Проверить запас VRAM относительно бюджета 5–6 ГБ (IPW, Этап 2)."""
+    try:
+        from noah.ipw import vram_headroom
+        s = last()
+        gpu_info = None
+        if s and "vram_used_gb" in s:
+            gpu_info = {
+                "gpu_present": True,
+                "gpu_pct": s.get("gpu_pct", 0.0),
+                "vram_used_gb": s.get("vram_used_gb", 0.0),
+                "vram_total_gb": s.get("vram_total_gb", 0.0),
+            }
+        return vram_headroom(budget_gb=budget_gb, gpu_info=gpu_info)
+    except Exception:
+        return {"gpu_present": False, "budget_gb": budget_gb, "status": "unknown"}
+
+
 def report_line() -> str:
     """Строка состояния для панели/журнала — ЦП, ОЗУ и (если есть) GPU."""
     s = last()
     if not s:
-        return "Нагрузка: измерения ещё нет"
-    line = (f"Нагрузка: ЦП {s.get('cpu_pct', '?')}% · ОЗУ процесса "
-            f"{s.get('mem_gb', '?')} ГБ")
-    if "gpu_pct" in s:
-        line += (f" · GPU {s.get('gpu_pct', '?')}% "
-                 f"({s.get('vram_used_gb', '?')} из {s.get('vram_total_gb', '?')} ГБ "
-                 "видеопамяти)")
+        base = "Нагрузка: измерения ещё нет"
     else:
-        line += " · GPU не найден (NVIDIA) — считаем ЦП и ОЗУ"
-    line += f" · всего по ресурсам {s.get('load_pct', '?')}%"
-    return line
+        base = (f"Нагрузка: ЦП {s.get('cpu_pct', '?')}% · ОЗУ процесса "
+                f"{s.get('mem_gb', '?')} ГБ")
+        if "gpu_pct" in s:
+            base += (f" · GPU {s.get('gpu_pct', '?')}% "
+                     f"({s.get('vram_used_gb', '?')} из {s.get('vram_total_gb', '?')} ГБ "
+                     "видеопамяти)")
+        else:
+            base += " · GPU не найден (NVIDIA) — считаем ЦП и ОЗУ"
+        base += f" · всего по ресурсам {s.get('load_pct', '?')}%"
+    try:
+        from noah.ipw import get_tracker
+        ipw = get_tracker().summary()
+        if ipw.get("calls"):
+            base += f" · IPW {ipw['avg_tps']} tok/с (индекс {ipw['avg_ipw']})"
+    except Exception:
+        pass
+    return base

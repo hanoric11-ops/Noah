@@ -161,7 +161,7 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "трениров": ["fitness-plan"],
     "рацион": ["nutrition-tracking", "meal-planning"],
     "питани": ["nutrition-tracking"],
-    "калори": ["nutrition-tracking"],
+    "калори": ["nutrition-tracking", "cal-scanner"],
     "еда": ["nutrition-tracking", "meal-planning", "cooking-recipe", "quick-meal"],
     # путешествия
     "путешеств": ["trip-planning", "travel-research"],
@@ -266,7 +266,8 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "плейлист": ["playlist-curation"],
     "теория": ["music-theory"],
     # кулинария
-    "готов": ["cooking-recipe", "baking-guide", "meal-planning"],
+    "готовк": ["cooking-recipe", "baking-guide", "meal-planning"],
+    "приготов": ["cooking-recipe", "baking-guide", "meal-planning"],
     "рецепт": ["cooking-recipe"],
     "рецепты": ["cooking-recipe"],
     "блюдо": ["cooking-recipe"],
@@ -320,13 +321,21 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "иностран": ["language-learning"],
     "словар": ["vocabulary-practice"],
     "слова": ["vocabulary-practice"],
-    # карьера
-    "карьер": ["career-planning"],
-    "работа": ["career-planning", "resume-writing", "interview-prep"],
-    "резюме": ["resume-writing"],
+    # карьера и поиск работы (ai-job-search)
+    "карьер": ["career-planning", "ai-job-search"],
+    "работа": ["ai-job-search", "career-planning", "resume-writing", "interview-prep"],
+    "резюме": ["ai-job-search", "resume-writing"],
     "анкета": ["resume-writing"],
-    "интервью": ["interview-prep"],
-    "собесед": ["interview-prep"],
+    "интервью": ["ai-job-search", "interview-prep"],
+    "собесед": ["ai-job-search", "interview-prep"],
+    "ваканс": ["ai-job-search"],
+    "hh": ["ai-job-search"],
+    "хабр карьера": ["ai-job-search"],
+    "сопроводительн": ["ai-job-search"],
+    "отклик": ["ai-job-search"],
+    "поиск работы": ["ai-job-search"],
+    "трудоустрой": ["ai-job-search"],
+    "оффер": ["ai-job-search"],
     # дополнительные полезные навыки
     "быстр": ["quick-meal"],
     "еду": ["quick-meal"],
@@ -517,6 +526,32 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "roadmap": ["business-product-roadmap"],
     "дорожная карта": ["business-product-roadmap"],
     "операционный план": ["business-ops-plan"],
+    # ===== Этап 3: отобранные паки навыков =====
+    "научн": ["scientific-research"],
+    "гипотез": ["scientific-research"],
+    "эксперимент": ["scientific-research"],
+    "tdd": ["superpowers-workflow", "test-writing"],
+    "воркфлоу": ["superpowers-workflow"],
+    "план разработ": ["superpowers-workflow"],
+    "диаграмм": ["archify-diagrams"],
+    "mermaid": ["archify-diagrams"],
+    "блок-схем": ["archify-diagrams"],
+    "ui/ux": ["ui-ux-pro"],
+    "ux-аудит": ["ui-ux-pro"],
+    "интерфейс": ["ui-ux-pro"],
+    "дизайн-аудит": ["ui-ux-pro"],
+    "ссылк": ["urlscan-check"],
+    "фишинг": ["urlscan-check"],
+    "url-адрес": ["urlscan-check"],
+    "кбжу": ["cal-scanner", "nutrition-tracking"],
+    "бжу": ["cal-scanner", "nutrition-tracking"],
+    "блюд": ["cal-scanner", "cooking-recipe"],
+    "glb": ["grab3d-assets", "3d-modeling"],
+    "аватар": ["grab3d-assets"],
+    "риггинг": ["grab3d-assets"],
+    "реверс": ["reverse-sandbox-audit"],
+    "статический анализ": ["reverse-sandbox-audit", "code-review"],
+    "подозрительный файл": ["reverse-sandbox-audit"],
 }
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
@@ -550,11 +585,13 @@ class SkillRegistry:
         if skills_dir:
             self.dirs = [Path(skills_dir)]
         else:
-            # data/skills (пользовательские) + docs/skills (системные)
-            self.dirs = [
-                BASE_DIR / "data" / "skills",
-                BASE_DIR / "docs" / "skills",
-            ]
+            from noah.paths import app_data_dir
+            dirs = [Path(app_data_dir()) / "skills"]
+            base_data_skills = BASE_DIR / "data" / "skills"
+            if base_data_skills not in dirs:
+                dirs.append(base_data_skills)
+            dirs.append(BASE_DIR / "docs" / "skills")
+            self.dirs = dirs
         self._cache: dict[str, dict] = {}
         self._loaded = False
 
@@ -746,6 +783,13 @@ def _registry() -> SkillRegistry:
     if _REG is None:
         _REG = SkillRegistry()
     return _REG
+
+
+def reload_registry() -> SkillRegistry:
+    """Перезагрузить кэш реестра навыков после создания/изменения SKILL.md."""
+    reg = _registry()
+    reg.reload()
+    return reg
 
 
 _REG: SkillRegistry | None = None

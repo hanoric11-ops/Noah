@@ -141,6 +141,10 @@ class FallbackNeeded(Exception):
     """Провайдер не смог дать полезный ответ — нужно попробовать следующий."""
 
 
+class GenerationCancelled(Exception):
+    """Генерация остановлена пользователем."""
+
+
 # ---------------------------------------------------- v0.17.0: сам поднимаю
 _OllamaBootLock = threading.Lock()
 _OllamaBooted = False
@@ -535,12 +539,15 @@ class OllamaProvider:
         self._garbage_streak = 0
 
     def _post_stream(self, payload: dict, on_delta,
-                     _no_continue: bool = False) -> tuple[str, list[dict]]:
+                     _no_continue: bool = False,
+                     cancel_event=None) -> tuple[str, list[dict]]:
         """Потоковый вызов: каждый кусочек ответа сразу уходит в панель.
 
         Если модель решит вызвать действие (tool_calls) — все накопленные
         дельты отменяются (on_delta(None)), чтобы в чате не осталось мусора.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled("Остановлено пользователем")
         try:
             r = requests.post(f"{self.base_url}/api/chat", json=payload,
                               stream=True, timeout=(10, 300))
@@ -565,6 +572,8 @@ class OllamaProvider:
         done_reason = ""
         try:
             for line in r.iter_lines():
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GenerationCancelled("Остановлено пользователем")
                 if not line:
                     continue
                 try:
@@ -676,7 +685,9 @@ class OllamaProvider:
         return content, continued
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
-             on_delta=None) -> tuple[str, list[dict]]:
+             on_delta=None, cancel_event=None) -> tuple[str, list[dict]]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled("Остановлено пользователем")
         use_tools = bool(tools) and self._tools_ok is not False
         if on_delta is not None:
             # стриминг возможен и с tools — но если модель вызовет действие,
@@ -684,10 +695,12 @@ class OllamaProvider:
             # (старая Ollama и т.п.) — честно падаем на обычный вызов
             try:
                 payload = self._build_payload(messages, tools, stream=True)
-                r0 = self._post_stream(payload, on_delta)
+                r0 = self._post_stream(payload, on_delta, cancel_event=cancel_event)
                 if use_tools:
                     self._tools_ok = True
                 return r0
+            except GenerationCancelled:
+                raise
             except FallbackNeeded as e:
                 if "HTTP" in str(e) or "Пустой" in str(e) or "бессвязн" in str(e):
                     raise

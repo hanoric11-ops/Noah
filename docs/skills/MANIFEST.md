@@ -1,13 +1,15 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Auto-generated from the skill registry. Всего навыков: **210**.
+> Auto-generated from the skill registry. Всего навыков: **219**.
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Акция `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
 ## Каталог
 
 - **3d-modeling** — Guides 3D modeling: tools, workflow, export. Use when the user wants to create 3D models.
+- **ai-job-search** — Helps with end-to-end job search: candidate profile, vacancy tracking, skill-gap matching, tailored cover letters, interview preparation and safe search links. Use when the user searches for a job, analyzes a vacancy, prepares a resume or cover letter, or tracks applications.
 - **api-design** — Designs REST and RPC APIs: endpoints, payloads, errors, auth. Use when the user asks to design or document an API.
+- **archify-diagrams** — Creates clear system architecture maps, component diagrams, data flows and sequence charts in Mermaid or ASCII. Use when explaining architecture, designing subsystems, or documenting workflows.
 - **art-style** — Explores and develops art styles: techniques, mood, references. Use when the user wants to explore an art style or technique.
 - **audio-editing** — Guides audio editing: cleanup, levels, effects. Use when the user needs to edit audio.
 - **backup-strategy** — Designs a backup strategy: what, where, how often, how to restore. Use when the user asks about backups.
@@ -26,6 +28,7 @@
 - **business-product-roadmap** — Builds a product roadmap: features, milestones, priorities. Use when the user needs a product roadmap.
 - **business-sales-funnel** — Builds a sales funnel: stages, conversion, tactics. Use when the user needs a sales funnel.
 - **business-strategy** — Develops a business strategy: vision, positioning, differentiation. Use when the user needs a business strategy.
+- **cal-scanner** — Estimates meal calories, macronutrients (protein, fat, carbs) and portion assumptions from a meal description or screen/photo input. Use when the user asks to count calories or analyze a dish.
 - **car-maintenance** — Tracks car maintenance: services, mileage, reminders. Use when the user asks about car care or service.
 - **card-writing** — Writes greeting cards and messages: tone, wording, warmth. Use when the user needs a card or note.
 - **career-planning** — Plans career development: goals, skills, milestones. Use when the user wants to develop a career.
@@ -88,6 +91,7 @@
 - **gift-wrapping** — Guides gift wrapping and presentation: techniques, materials. Use when the user needs to wrap a gift.
 - **git-workflow** — Performs Git operations: branching, commits, merges, rebase, diff. Use when the user asks to work with a Git repository.
 - **goal-setting** — Sets and breaks down goals: SMART, milestones, tracking. Use when the user wants to set or achieve a goal.
+- **grab3d-assets** — Helps select, inspect, optimize and integrate 3D assets, avatars and textures (GLB, FBX, OBJ, blend) for desktop avatars and scenes. Use when working with 3D models, rigging, polygon budgets, or asset export.
 - **grocery-organization** — Organizes groceries: storage, rotation, inventory. Use when the user wants to organize food at home.
 - **habit-building** — Builds habits: routines, triggers, tracking. Use when the user wants to build or change a habit.
 - **health-record** — Organizes health records: symptoms, medications, appointments. Use when the user asks to track health or medical info.
@@ -174,11 +178,13 @@
 - **repair-guide** — Guides minor home repairs and fixes: diagnosis, steps, tools. Use when the user asks how to fix something at home.
 - **report-writing** — Writes structured reports: findings, analysis, recommendations. Use when the user asks to write a report.
 - **resume-writing** — Writes and improves resumes: structure, achievements, format. Use when the user needs a resume or CV.
+- **reverse-sandbox-audit** — Performs static, read-only security inspection of unfamiliar binaries, scripts or configs inside an isolated sandbox without executing untrusted payloads. Use when auditing unknown files or suspicious code safely.
 - **risk-assessment** — Assesses risks: identification, evaluation, mitigation. Use when the user needs a risk assessment.
 - **running-plan** — Creates a running plan: distance, pace, progression. Use when the user wants to start or improve running.
 - **sales-pitch** — Drafts a sales pitch or offer: value, objections, closing. Use when the user needs to sell or pitch.
 - **savings-plan** — Creates a savings plan: goals, amounts, automation. Use when the user wants to save money.
 - **science-fair** — Plans a science project or experiment: hypothesis, method, analysis. Use when the user needs a science project.
+- **scientific-research** — Structures scientific research, literature review, experiment design, hypothesis testing and reproducibility checks. Use when the user asks to research a scientific topic, design an experiment, or verify evidence.
 - **script-writing** — Writes scripts for film, video, theater: structure, dialogue, scenes. Use when the user needs a script.
 - **seasonal-prep** — Plans seasonal preparations: home, garden, supplies. Use when the user needs to prepare for a season.
 - **security-audit** — Auditing security: vulnerabilities, permissions, exposed data. Use when the user asks to check security or audit.
@@ -197,6 +203,7 @@
 - **stress-management** — Guides stress management: techniques, routines, support. Use when the user feels stressed or overwhelmed.
 - **study-scheduling** — Schedules study sessions: topics, frequency, review. Use when the user needs a study schedule.
 - **summarization** — Summarizes long texts: articles, reports, books. Use when the user asks to summarize or shorten text.
+- **superpowers-workflow** — Applies disciplined engineering workflow: clarify scope, write step-by-step implementation plan, follow test-driven development, debug root cause and verify with real checks. Use when building features, refactoring, or fixing bugs.
 - **system-diagnostics** — Diagnoses computer problems: performance, processes, errors. Use when the user asks to diagnose, troubleshoot or check the system.
 - **task-management** — Organizes tasks: priorities, tools, review. Use when the user needs to manage tasks.
 - **tax-basics** — Explains tax basics: types, deductions, deadlines. Use when the user asks about taxes.
@@ -209,6 +216,8 @@
 - **travel-research** — Researches destinations: attractions, transport, tips. Use when the user asks about a place to visit.
 - **trip-planning** — Plans a trip: destinations, itinerary, budget, packing. Use when the user asks to plan a journey or vacation.
 - **typography** — Chooses and applies typography: fonts, sizes, hierarchy. Use when the user needs font or text styling.
+- **ui-ux-pro** — Designs and critiques interfaces for visual hierarchy, spacing, typography, accessibility contrast, keyboard ergonomics and polish. Use when reviewing or designing UI, web layouts, desktop panels, or UX flows.
+- **urlscan-check** — Evaluates suspicious URLs and domains for phishing signs, homoglyphs, redirect tricks, unsafe schemes and host whitelist compliance. Use when checking a link before opening or integrating an external endpoint.
 - **video-editing** — Guides video editing: cuts, transitions, effects. Use when the user needs to edit video.
 - **video-script** — Writes a video script: hook, structure, timing, CTA. Use when the user wants to script a video.
 - **vocabulary-practice** — Builds vocabulary practice: word lists, flashcards, context. Use when the user wants to expand vocabulary.

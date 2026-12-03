@@ -28,7 +28,7 @@ from noah.personal import PersonalStore
 from noah.reminders import ReminderStore
 from noah.fileindex import FileIndex
 from noah.web import weather_response
-from noah.paths import app_data_dir
+from noah.paths import app_data_dir, data_root
 from noah.actions.vision import whats_on_screen
 
 # v0.29.0 «Разум Ouroboros»: память, саморазвитие, модули по запросу.
@@ -161,6 +161,7 @@ class NoahCore:
             if len(_parts) > 1 and _parts[0] == "data":
                 _mem_path = Path(*_parts[1:])
             _mem_path = app_data_dir() / _mem_path
+        self._memory_db_path = _mem_path
         self._memory = Memory(
             str(_mem_path),
             profile=self._profile
@@ -226,6 +227,48 @@ class NoahCore:
         # и через msg_type "mind" {action: ...}.
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
+
+        # Этап 1: контекстный компрессор (billion-context) и попользовательская
+        # изоляция памяти (TencentDB-Agent-Memory поверх Memory + Mind + access_tiers).
+        self._context_compressor = None
+        self._scoped_mem = None
+        try:
+            from noah.context_manager import ContextCompressor
+            self._context_compressor = ContextCompressor()
+        except Exception:
+            pass
+        try:
+            from noah.user_isolation import ScopedMemoryManager
+            self._scoped_mem = ScopedMemoryManager(
+                memory_db_path=self._memory_db_path,
+                mind_dir=(app_data_dir() / "mind") if self._mind is not None else None,
+                default_profile=self._profile,
+                default_memory=self._memory,
+                default_mind=self._mind,
+                cfg=self._config,
+            )
+        except Exception:
+            pass
+
+        # Этап 2 (Мозг v2): формальный MCP-мост + планировщик/пул под-агентов
+        self._mcp_bridge = None
+        self._agent_pool = None
+        try:
+            from noah.mcp_bridge import get_mcp_bridge
+            self._mcp_bridge = get_mcp_bridge()
+        except Exception:
+            pass
+        try:
+            from noah.agents import get_agent_pool
+            self._agent_pool = get_agent_pool()
+            self._agent_pool.bind(
+                router=self._router,
+                mind=self._mind,
+                mcp_bridge=self._mcp_bridge,
+                scoped_mem=self._scoped_mem,
+            )
+        except Exception:
+            pass
 
         # v0.32.2: системные навыки SKILL.md (требование №4).
         self._skills = None
@@ -299,13 +342,35 @@ class NoahCore:
             self._screenwatcher = ScreenWatcher(
                 cfg=self._config,
                 data_dir=_data_dir,
-                on_change=lambda ts, diff: self.bus.send({
-                    "type": "screen.changed",
-                    "ts": ts, "diff": round(diff, 1)}),
+                on_change=lambda ts, diff: (
+                    self._bus.send({
+                        "type": "screen.changed",
+                        "ts": ts, "diff": round(diff, 1),
+                    }) if getattr(self, "_bus", None) is not None else None
+                ),
             )
         except Exception as exc:
             journal_log("ядро", "screensense_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
+
+        self._fileindex = None
+        try:
+            self._fileindex = FileIndex(
+                _data_dir / "fileindex.db",
+                cfg=self._config.get("files"),
+            )
+            try:
+                from noah.actions.files import set_file_index
+                set_file_index(self._fileindex)
+            except Exception:
+                pass
+        except Exception as exc:
+            journal_log("ядро", "fileindex_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
+
+        self._chat_cancel_event = threading.Event()
+        self._chat_lock = threading.Lock()
+        self._chat_seq = 0
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
@@ -343,8 +408,14 @@ class NoahCore:
                 import queue as _queue
 
                 inbox: "_queue.Queue[dict]" = _queue.Queue()
+
+                def _on_msg(m: dict) -> None:
+                    if isinstance(m, dict) and m.get("type") == "chat.cancel":
+                        self.cancel_chat()
+                    inbox.put(m)
+
                 bus = BusClient(f"ws://{bind_address}:{self._port}",
-                                origin="core", on_message=inbox.put)
+                                origin="core", on_message=_on_msg)
                 bus.start()
                 self._bus = bus
                 self._inbox = inbox
@@ -372,6 +443,7 @@ class NoahCore:
         if bus is None:
             return
         last_announce = _time.time()
+        last_rem_poll = 0.0
         try:
             while True:
                 message = None
@@ -381,16 +453,19 @@ class NoahCore:
                     pass
                 if message is not None:
                     try:
-                        _process_bus_message(self, bus, message)
+                        _dispatch_bus_message(self, bus, message)
                     except Exception:
                         journal_log("ядро", "serve_message_error",
                                     detail="ошибка обработки сообщения ядра",
                                     level="e")
-                if _time.time() - last_announce >= 30.0:
-                    last_announce = _time.time()
+                now = _time.time()
+                if now - last_rem_poll >= 1.0:
+                    last_rem_poll = now
+                    self._poll_due_reminders(bus)
+                if now - last_announce >= 30.0:
+                    last_announce = now
                     try:
-                        bus.send({"type": "core.info",
-                                  "local_model": _chat_model_label(self)})
+                        bus.send(_core_info_payload(self))
                     except Exception:
                         pass
         except Exception:
@@ -405,12 +480,28 @@ class NoahCore:
                     _store.close()
                 except Exception:
                     pass
+        if getattr(self, "_scoped_mem", None) is not None:
+            try:
+                self._scoped_mem.close_all()
+            except Exception:
+                pass
+            self._scoped_mem = None
         if self._mind is not None:
             try:
                 self._mind.close()
             except Exception:
                 pass
             self._mind = None
+        if getattr(self, "_fileindex", None) is not None:
+            try:
+                self._fileindex.stop()
+            except Exception:
+                pass
+        if getattr(self, "_screenwatcher", None) is not None:
+            try:
+                self._screenwatcher.stop()
+            except Exception:
+                pass
         # v0.33.3: корректная остановка связи с шиной (если ядро подключилось).
         if getattr(self, "_bus", None) is not None:
             try:
@@ -422,6 +513,193 @@ class NoahCore:
         if self._journal_file:
             journal_log("ядро", "core_stopped")
         print("[NoahCore] Ядро Noah остановлено.")
+
+    def cancel_chat(self) -> None:
+        """Немедленно прервать текущую генерацию ответа мозга."""
+        self._chat_seq += 1
+        self._chat_cancel_event.set()
+
+    def reload_runtime_config(self) -> None:
+        """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
+        cfg = load_config()
+        self._config = cfg
+        try:
+            self._router = Router(cfg.get("brains"), cfg.get("privacy"))
+        except Exception as exc:
+            journal_log("ядро", "router_reload_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
+        # Зрение / ScreenWatcher
+        ss = cfg.get("screensense", {}) or {}
+        if getattr(self, "_screenwatcher", None) is not None:
+            try:
+                self._screenwatcher.interval = max(5, int(ss.get("watch_interval_sec", 20)))
+                self._screenwatcher.cfg = ss
+                want_ss = bool(ss.get("enabled", True))
+                alive = bool(self._screenwatcher._thread and self._screenwatcher._thread.is_alive())
+                if want_ss and not alive:
+                    try:
+                        from noah.actions.vision import set_watcher
+                        set_watcher(self._screenwatcher)
+                    except Exception:
+                        pass
+                    self._screenwatcher.start()
+                elif not want_ss and alive:
+                    self._screenwatcher.stop()
+                    try:
+                        from noah.actions.vision import set_watcher
+                        set_watcher(None)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                journal_log("ядро", "screensense_reload_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+        # Проводник / FileIndex
+        if getattr(self, "_fileindex", None) is not None:
+            try:
+                fcfg = cfg.get("files", {}) or {}
+                if bool(fcfg.get("index_enabled", True)):
+                    self._fileindex.reconfigure(fcfg)
+                else:
+                    self._fileindex.cfg = fcfg
+                    self._fileindex.stop()
+            except Exception as exc:
+                journal_log("ядро", "fileindex_reload_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+        if getattr(self, "voice", None) is not None:
+            try:
+                self.voice.on_config_updated()
+            except Exception:
+                pass
+
+    def _stats_payload(self) -> dict:
+        """Собрать единую статистику состояния ядра для панели и чипов Главной."""
+        _st = self._memory.stats() if self._memory is not None else {}
+        _rm = self._reminders.pending(limit=1000) if self._reminders else []
+        _acts = len(self._tools_schema) if self._tools_schema else 0
+        _contacts_n = _skills_n = _projects_n = _files_n = 0
+        if self._personal is not None:
+            try:
+                _contacts_n = len(self._personal.contacts_list(profile=self._profile))
+                _skills_n = len(self._personal.skills_list(profile=self._profile))
+                _projects_n = len(self._personal.projects_list(profile=self._profile))
+            except Exception:
+                pass
+        if getattr(self, "_fileindex", None) is not None:
+            try:
+                _files_n = int((self._fileindex.status() or {}).get("files", 0))
+            except Exception:
+                pass
+        _ssw = self._screenwatcher
+        if _ssw is not None and _ssw._thread is not None and _ssw._thread.is_alive():
+            _ch = [t for t in _ssw._events if (time.time() - t) < 3600]
+            _sc = {"watching": True,
+                   "interval_sec": _ssw.interval,
+                   "changes_per_hour": len(_ch),
+                   "total_changes": _ssw._total_changes}
+        else:
+            _sc = {"watching": False,
+                   "interval_sec": int((self._config.get("screensense", {}) or {})
+                                       .get("watch_interval_sec", 20)),
+                   "changes_per_hour": 0,
+                   "total_changes": int(getattr(_ssw, "_total_changes", 0) or 0)}
+        return {
+            "type": "stats",
+            "sessions": _st.get("sessions", 0),
+            "messages": _st.get("messages", 0),
+            "reminders_active": len(_rm),
+            "actions_count": _acts,
+            "contacts_count": _contacts_n,
+            "skills_count": _skills_n,
+            "projects_count": _projects_n,
+            "files_indexed": _files_n,
+            "profile": self._profile,
+            "profiles_known": self._profiles_known(),
+            "user_name": self._profile_user_name(),
+            "screen": _sc,
+            "brain": _chat_model_label(self),
+        }
+
+    def _poll_due_reminders(self, bus) -> None:
+        """Проверить наступившие напоминания, занести в архив и отправить уведомление."""
+        if self._reminders is None or bus is None:
+            return
+        try:
+            due_items = self._reminders.due()
+        except Exception:
+            return
+        if not due_items:
+            return
+        for r in due_items:
+            rid = r.get("id")
+            rtext = str(r.get("text", "") or "").strip()
+            rprof = str(r.get("profile", "") or "")
+            try:
+                self._reminders.mark_done(int(rid))
+            except Exception:
+                pass
+            try:
+                self._reminders.notify("Напоминание", rtext, profile=rprof)
+            except Exception:
+                pass
+            journal_log("напоминания", "triggered", detail=f"#{rid}: {rtext[:80]}")
+            bus.send({
+                "type": "notify.show",
+                "title": "Напоминание",
+                "text": rtext,
+                "id": rid,
+                "profile": rprof,
+            })
+        try:
+            bus.send({"type": "reminders.list",
+                      "items": self._reminders.pending(limit=30)})
+            bus.send({"type": "notifications.list",
+                      "items": self._reminders.notifications(limit=60)})
+            bus.send(self._stats_payload())
+        except Exception:
+            pass
+
+    def _supervisor_report_text(self) -> str:
+        """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
+        lines = ["🛡 **Отчёт Надзирателя Ной**"]
+        if self._supervisor is not None:
+            try:
+                rep = self._supervisor.report()
+                lines.append(
+                    f"• Служба Надзирателя: {'активна' if rep.get('running') else 'в режиме ожидания'} "
+                    f"(PID {rep.get('pid')}, проверок: {rep.get('samples', 0)})"
+                )
+                viols = rep.get("violations") or []
+                copies = rep.get("copies") or []
+                lines.append(f"• Нарушения сети: {len(viols)}")
+                lines.append(f"• Посторонние копии: {len(copies)}")
+                evs = rep.get("events") or []
+                if evs:
+                    lines.append("• Последние события:")
+                    for ev in evs[:5]:
+                        ts_s = time.strftime("%d.%m %H:%M", time.localtime(float(ev.get("ts") or 0)))
+                        lines.append(f"  — [{ts_s}] {ev.get('kind')}: {ev.get('detail')}")
+            except Exception as exc:
+                lines.append(f"• Статус Надзирателя: ошибка чтения ({exc})")
+        else:
+            lines.append("• Служба Надзирателя: не инициализирована")
+        try:
+            from noah.supervisor import get_allowed_hosts
+            hosts = get_allowed_hosts()
+            lines.append(f"• Белый список доменов: {len(hosts)} хост(ов)")
+        except Exception:
+            pass
+        try:
+            from noah.backup import list_backups
+            bks = list_backups(data_root())
+            if bks:
+                lines.append(f"• Резервные копии: {len(bks)} (последняя: {bks[0]['name']}, {bks[0]['size_kb']} КБ)")
+            else:
+                lines.append("• Резервные копии: пока не создавались")
+        except Exception:
+            pass
+        dlp = bool((self._config.get("privacy") or {}).get("block_cloud_on_card_numbers", True))
+        lines.append(f"• DLP-защита (блокировка отправки карт в облако): {'вкл' if dlp else 'выкл'}")
+        return "\n".join(lines)
     
     def _get_active_profile(self) -> str:
         """Получить активный профиль пользователя.
@@ -458,37 +736,28 @@ class NoahCore:
         return result
     
     def _summarize_history(self, msgs: list[dict]) -> str:
-        """Сжатие старой истории диалога в compact блок для контекста.
-
-        v0.32.0: при длинном диалоге (саморазвитие, книги, код — много
-        поворотов) старые сообщения теряют место в контекстном окне.
-        Здесь каждое сообщение сводится к краткому итогу: роль + первое
-        предложение. Это сохраняет логику диалога, не заполняя контекст
-        полным текстом. Долговременные факты уже идут через _mind_context.
-
-        v0.32.0+: лимит на количество строк (MAX_SUMMARY_LINES) — если
-        история очень длинная, compact-блок может сам заполнить контекст.
-        Тогда старые строки заменяются на «... и N предыдущих сообщений».
-        """
+        """Сжатие старой истории диалога в compact блок для контекста."""
         if not msgs:
             return ""
-        lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
-        max_lines = 30
-        for i, m in enumerate(msgs):
-            if i >= max_lines:
-                # остаток — одной строкой
-                remaining = len(msgs) - i
-                lines.append(f"- … и ещё {remaining} предыдущих сообщений (в долговременной памяти)")
-                break
-            role = m.get("role", "?")
-            content = str(m.get("content", "")).strip()
-            # Берём первые 60 знаков содержания — суть сообщения
-            first = content[:60].replace("\n", " ")
-            if len(content) > 60:
-                first += "…"
-            label = "хозяин" if role == "user" else "Ной"
-            lines.append(f"- {label}: {first}")
-        return "\n".join(lines)
+        try:
+            from noah.context_manager import summarize_turns
+            return summarize_turns(msgs, max_lines=30, max_chars=1800)
+        except Exception:
+            lines = ["Сжатый итог предыдущего диалога (детали — в долговременной памяти Ной):"]
+            max_lines = 30
+            for i, m in enumerate(msgs):
+                if i >= max_lines:
+                    remaining = len(msgs) - i
+                    lines.append(f"- … и ещё {remaining} предыдущих сообщений (в долговременной памяти)")
+                    break
+                role = m.get("role", "?")
+                content = str(m.get("content", "")).strip()
+                first = content[:60].replace("\n", " ")
+                if len(content) > 60:
+                    first += "…"
+                label = "хозяин" if role == "user" else "Ной"
+                lines.append(f"- {label}: {first}")
+            return "\n".join(lines)
 
     # v0.32.0: кеш ответов для скорости (последние 100, TTL 5 мин)
     _ANSWER_CACHE_MAX = 100
@@ -524,7 +793,8 @@ class NoahCore:
             for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
                 cache.pop(old_key, None)
 
-    def _do_chat(self, messages: list[dict]) -> str | dict:
+    def _do_chat(self, messages: list[dict], scope_profile: str | None = None,
+                 scope_tier: str | None = None) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
         v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
@@ -554,8 +824,9 @@ class NoahCore:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
-        # Кеш ответов (последние 100 вопросов, TTL 5 мин)
-        cache_key = last_user[:200]
+        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю)
+        prof_prefix = f"{scope_profile}::" if scope_profile else ""
+        cache_key = (prof_prefix + last_user[:200]) if last_user else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -575,6 +846,13 @@ class NoahCore:
 
         try:
             tools = self._tools_schema or None
+            _allowed_names = None
+            if scope_tier == "unverified":
+                _allowed_names = {"web_search", "get_weather", "list_skills"}
+            elif scope_tier == "verified":
+                _allowed_names = {"web_search", "get_weather", "list_skills", "job_search"}
+            if tools and _allowed_names is not None:
+                tools = [t for t in tools if (t.get("function") or {}).get("name") in _allowed_names] or None
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
@@ -583,11 +861,18 @@ class NoahCore:
                     self._router.route_task(last_user)
                 except Exception:
                     pass
+            _cancel_ev = getattr(self, "_chat_cancel_event", None)
+            import inspect as _insp
+            _chat_kw = {"cancel_event": _cancel_ev} if (
+                _cancel_ev is not None
+                and "cancel_event" in _insp.signature(self._router.chat).parameters
+            ) else {}
             response = self._router.chat(
                 messages=messages,
                 tools=tools,
                 role="main",
-                on_delta=_on_delta
+                on_delta=_on_delta,
+                **_chat_kw,
             )
             text_response = response[0]
             tcs = response[1] if len(response) > 1 else []
@@ -595,6 +880,10 @@ class NoahCore:
             # исполнение действий, которые вызвал мозг (максимум 3 круга)
             rounds = 0
             while tcs and self._action_execute is not None and rounds < 3:
+                if _cancel_ev is not None and _cancel_ev.is_set():
+                    return {"role": "assistant",
+                            "content": "Генерация остановлена пользователем.",
+                            "cancelled": True}
                 rounds += 1
                 tool_results = []
                 for tc in tcs:
@@ -602,17 +891,39 @@ class NoahCore:
                     args = tc.get("args") or {}
                     if not name:
                         continue
+                    if _allowed_names is not None and name not in _allowed_names:
+                        out = f"Инструмент «{name}» недоступен для уровня «{scope_tier}»."
+                        journal_log("ядро", "tool_denied", detail=f"{name}:{scope_tier}")
+                        tool_results.append({
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or "call_0"),
+                            "content": out,
+                        })
+                        continue
                     try:
-                        from noah.actions import REGISTRY
-                        act = REGISTRY.get(name)
-                        risk = act.risk_for(args) if act is not None else "safe"
+                        from noah.actions import effective_risk
+                        risk = effective_risk(name, args, self._config)
                     except Exception:
-                        risk = "safe"
-                    if risk == "confirm":
+                        try:
+                            from noah.actions import REGISTRY
+                            act = REGISTRY.get(name)
+                            risk = act.risk_for(args) if act is not None else "safe"
+                        except Exception:
+                            risk = "safe"
+                    if risk == "deny":
+                        out = (f"Действие «{name}» запрещено настройками разрешений хозяина.")
+                        journal_log("ядро", "tool_denied_policy", detail=name)
+                    elif risk == "confirm":
                         out = (f"Действие «{name}» требует подтверждения хозяина. "
                                "Не выполняй его молча: спроси разрешение и "
                                "дождись согласия человека.")
                         journal_log("ядро", "tool_confirm_needed", detail=name)
+                    elif name == "job_search" and scope_profile:
+                        _scoped_args = dict(args)
+                        if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
+                            _scoped_args["profile"] = scope_profile
+                        out = str(self._action_execute(name, _scoped_args))
+                        journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier or 'owner'}")
                     else:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
@@ -628,11 +939,16 @@ class NoahCore:
                      "content": text_response or " выполнить действие",
                      "tool_calls": tcs},
                 ] + tool_results
+                if _cancel_ev is not None and _cancel_ev.is_set():
+                    return {"role": "assistant",
+                            "content": "Генерация остановлена пользователем.",
+                            "cancelled": True}
                 response = self._router.chat(
                     messages=messages,
                     tools=tools,
                     role="main",
-                    on_delta=_on_delta
+                    on_delta=_on_delta,
+                    **_chat_kw,
                 )
                 text_response = response[0]
                 tcs = response[1] if len(response) > 1 else []
@@ -650,6 +966,10 @@ class NoahCore:
                 self._answer_cache_put(cache_key, text_response)
             return {"role": "assistant", "content": text_response}
         except Exception as exc:
+            if type(exc).__name__ == "GenerationCancelled":
+                return {"role": "assistant",
+                        "content": "Генерация остановлена пользователем.",
+                        "cancelled": True}
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "error_router_chat", detail=error_msg, level="e")
@@ -733,6 +1053,143 @@ class NoahCore:
         except Exception:
             return None
 
+    def _personal_chat_fast(self, text: str) -> str | None:
+        """Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).
+
+        Исключает галлюцинации LLM на коротких прямых командах:
+        «открой проект …», «мои проекты», «запусти навык …», «мои навыки»,
+        «найди файл …», «открой файл …».
+        """
+        import difflib
+        import re as _re
+        raw = str(text or "").strip()
+        if not raw:
+            return None
+        low = _re.sub(r"\s+", " ", raw.lower().replace("ё", "е")).strip()
+
+        # 1) Мои проекты
+        if _re.fullmatch(
+            r"(?:покажи\s+)?(?:мои\s+проекты|список\s+проектов|какие\s+(?:у\s+меня\s+)?проекты)\s*[?.!]*",
+            low,
+        ):
+            if self._personal is None:
+                return "Раздел проектов сейчас недоступен."
+            items = self._personal.projects_list(profile=self._profile)
+            if not items:
+                return ("Сохранённых проектов пока нет. Добавьте папку в разделе "
+                        "«Проекты» — и сможете открывать её фразой «открой проект Имя».")
+            lines = [f"Ваши проекты ({len(items)}):"]
+            for p in items[:20]:
+                mark = "✓" if Path(str(p.get("path", ""))).exists() else "?"
+                lines.append(f"• {p.get('name', '?')} — {p.get('path', '')} [{mark}]")
+            lines.append("Открыть: «открой проект Имя».")
+            return "\n".join(lines)
+
+        # 2) Открой проект [имя] (в т.ч. «открой proect» / «да, открой проект ...»)
+        m_proj = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:да[,!\s]+)?(?:открой|открыть)\s+"
+            r"(?:мой\s+)?(?:проект|proect|project)(?:\s+(.+?))?\s*[.!?]*",
+            low,
+        )
+        if m_proj and not _re.search(r"\bи\s+(?:проверь|напиши|сделай|создай|перескажи|объясни)\b", low):
+            if self._personal is None:
+                return "Раздел проектов сейчас недоступен."
+            items = self._personal.projects_list(profile=self._profile)
+            q_orig = (m_proj.group(1) or "").strip(" «»\"'")
+            # очищаем хвост вроде «proect»/«проект» если дублируется
+            q = _re.sub(r"^(?:проект|proect|project)\s+", "", q_orig).strip()
+            if not items:
+                return ("Проектов пока нет. Откройте раздел «Проекты» и добавьте папку проекта — "
+                        "после этого фраза «открой проект Имя» откроет её сразу.")
+            proj = None
+            if q:
+                proj = self._personal.projects_find(q, profile=self._profile)
+                if proj is None:
+                    # нечёткий подбор по имени проекта (опечатки/латиница)
+                    names = [str(p.get("name", "")) for p in items]
+                    close = difflib.get_close_matches(q, [n.lower() for n in names], n=1, cutoff=0.5)
+                    if close:
+                        proj = next((p for p in items if str(p.get("name", "")).lower() == close[0]), None)
+                    elif q in ("proect", "project") and len(items) == 1:
+                        proj = items[0]
+            elif len(items) == 1:
+                proj = items[0]
+            else:
+                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
+                return f"У вас несколько проектов: {names_txt}. Напишите: «открой проект <имя>»."
+
+            if proj is None:
+                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
+                return f"Проект «{q or q_orig}» не найден. Сохранённые проекты: {names_txt}."
+            path = str(proj.get("path", "") or "")
+            if path and Path(path).exists():
+                self._open_path(path)
+                return f"Открыл папку проекта «{proj.get('name', '?')}»: {path}"
+            return f"Проект «{proj.get('name', '?')}» есть в списке, но путь на диске не найден: {path}"
+
+        # 3) Мои навыки / Запусти навык <имя>
+        if _re.fullmatch(
+            r"(?:покажи\s+)?(?:мои\s+навыки|список\s+навыков|какие\s+(?:у\s+меня\s+)?навыки)\s*[?.!]*",
+            low,
+        ):
+            if self._personal is None:
+                return "Раздел навыков сейчас недоступен."
+            items = self._personal.skills_list(profile=self._profile)
+            if not items:
+                return ("Пользовательских навыков пока нет. Создайте навык в разделе «Навыки» — "
+                        "затем запускайте его командой «запусти навык Имя».")
+            lines = [f"Ваши навыки ({len(items)}):"]
+            for s in items[:20]:
+                lines.append(f"• {s.get('name', '?')} (#{s.get('id', '?')})")
+            lines.append("Запуск: «запусти навык Имя».")
+            return "\n".join(lines)
+
+        m_skill = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:запусти(?:ть)?|выполни(?:ть)?)\s+навык\s+(.+?)\s*[.!?]*",
+            low,
+        )
+        if m_skill:
+            if self._personal is None:
+                return "Раздел навыков сейчас недоступен."
+            q = m_skill.group(1).strip(" «»\"'")
+            sk = self._personal.skills_find(q, profile=self._profile)
+            if sk is None:
+                items = self._personal.skills_list(profile=self._profile)
+                known = ", ".join(str(s.get("name", "?")) for s in items[:10]) or "пока нет"
+                return f"Навык «{q}» не найден. Доступные навыки: {known}."
+            logs = self._run_skill_steps(sk)
+            return f"Навык «{sk.get('name', q)}» выполнен: " + ("; ".join(logs) if logs else "готово.")
+
+        # 4) Найди / Открой файл <имя>
+        m_file = _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
+            low,
+        )
+        if m_file and not _re.search(r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй)\b", low):
+            verb = m_file.group(1)
+            q = m_file.group(2).strip(" «»\"'")
+            if not q:
+                return None
+            idx = self._get_fileindex()
+            items = idx.search(q, limit=10)
+            if not items:
+                st = idx.status() or {}
+                note = " Индекс ещё строится в фоне." if st.get("scanning") else ""
+                return f"Файл по запросу «{q}» в индексе не найден (проиндексировано файлов: {st.get('files', 0)}).{note}"
+            if verb in ("открой", "открыть"):
+                top = items[0]
+                p = str(top.get("path", "") or "")
+                if p and Path(p).exists():
+                    self._open_path(p)
+                    return f"Открыл файл: {p}"
+                return f"Нашёл запись «{top.get('name', q)}» ({p}), но файл больше не существует на диске."
+            lines = [f"Нашёл по запросу «{q}» ({len(items)}):"]
+            for it in items[:8]:
+                lines.append(f"• {it.get('name', '?')} — {it.get('path', '')}")
+            return "\n".join(lines)
+
+        return None
+
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
         if self._mind is None:
@@ -754,32 +1211,96 @@ class NoahCore:
         # параллельно уследить за request-ом, а после — снова «прост»
         # (цель: нагрузка в простое 0–3%).
         self._set_bg_active(True)
+        scope = None
+        scoped_mgr = getattr(self, "_scoped_mem", None)
+        is_default_owner = True
 
         try:
             # Дефолтное значение для обработки ответа
             result = ""
+            try:
+                from noah.user_isolation import resolve_memory_scope
+                scope = resolve_memory_scope(
+                    message,
+                    default_profile=getattr(self, "_profile", "default"),
+                    data_dir=app_data_dir(),
+                )
+            except Exception:
+                scope = None
+
+            is_default_owner = (
+                scope is None
+                or (scope.tier == "owner" and scope.profile == getattr(self, "_profile", "default"))
+            )
+
             if msg_type == "chat":
-                # v0.29.0: быстрые пути Разума — до мозга (как арифметика).
-                # «запомни …», «что ты помнишь», «проверь себя», «включи
-                # саморазвитие», «запусти модуль …» отвечают мгновенно и
-                # локально, мозг не тратится.
-                mind_reply = self._mind_preprocess(str(content or ""))
+                # Выбираем изолированные память и разум для активного scope пользователя
+                if is_default_owner or scoped_mgr is None:
+                    active_mind = self._mind
+                else:
+                    active_mind = scoped_mgr.get_mind(scope) if scope.can_read_long_term else None
+
+                # Быстрый путь отчёта Надзирателя (без вызова мозга и cleanup_report)
+                _low_q = str(content or "").strip().lower().replace("ё", "е")
+                _sup_fast = (
+                    is_default_owner
+                    and _low_q in (
+                        "отчет надзирателя", "покажи отчет надзирателя",
+                        "сформируй отчет надзирателя", "статус надзирателя",
+                    )
+                )
+                if _sup_fast:
+                    mind_reply = self._supervisor_report_text()
+                elif is_default_owner:
+                    mind_reply = self._personal_chat_fast(str(content or ""))
+                    if mind_reply is None:
+                        mind_reply = self._mind_preprocess(str(content or ""))
+                elif active_mind is not None:
+                    try:
+                        mind_reply = active_mind.preprocess(str(content or ""))
+                    except Exception:
+                        mind_reply = None
+                else:
+                    mind_reply = None
+
+                # Авто-извлечение предпочтений и привычек из живых фраз владельца
+                if is_default_owner and self._personal is not None:
+                    try:
+                        from noah.personal import extract_prefs_from_text
+                        _auto_prefs = extract_prefs_from_text(str(content or ""))
+                        if _auto_prefs:
+                            _added_any = False
+                            for _cat, _val in _auto_prefs:
+                                if self._personal.prefs_add(_cat, _val, profile=self._profile):
+                                    _added_any = True
+                            if _added_any and getattr(self, "_bus", None) is not None:
+                                self._bus.send({
+                                    "type": "personal.list",
+                                    "kind": "prefs",
+                                    "items": self._personal.prefs_list(profile=self._profile),
+                                })
+                                self._bus.send(self._stats_payload())
+                    except Exception:
+                        pass
+
                 if mind_reply:
                     result = {"role": "assistant", "content": mind_reply}
-                    self._memory.add("user", content)
-                    self._memory.add("assistant", mind_reply, brain="mind")
+                    if is_default_owner or scoped_mgr is None:
+                        self._memory.add("user", content)
+                        self._memory.add("assistant", mind_reply, brain="mind")
+                    else:
+                        scoped_mgr.record_turn(scope, "user", str(content or ""))
+                        scoped_mgr.record_turn(scope, "assistant", mind_reply, brain="mind")
                 else:
-                    raw_msgs = self._memory.context(limit=self._config["memory"]["context_messages"])
                     cm = self._config["memory"]["context_messages"]
+                    if is_default_owner or scoped_mgr is None:
+                        raw_msgs = self._memory.context(limit=cm)
+                    else:
+                        raw_msgs = scoped_mgr.get_context_history(scope, limit=cm)
                     formatted = [
                         {"role": m["role"], "content": m["content"]}
                         for m in raw_msgs
                     ]
-                    # v0.32.0: сжатие контекста — если истории больше, чем
-                    # окно контекста, старые сообщения суммируем в compact
-                    # блок, чтобы вкладывать больше истории без переполнения.
-                    # Это keeps логику и память целыми при длинных диалогах
-                    # (саморазвитие, книги, код — много поворотов).
                     if len(formatted) > cm:
                         split = max(1, cm - 4)  # минимум 4 сообщения — свежие
                         old_msgs = formatted[:split]
@@ -794,19 +1315,32 @@ class NoahCore:
                         chat_msgs.append({"role": "system",
                                           "content": compact})
                     chat_msgs = chat_msgs + history + [{"role": "user", "content": content}]
-                    # v0.29.0: долговременные факты о хозяине — в контекст,
-                    # чтобы мозг помнил то, что Ной запомнил раньше.
-                    kn = self._mind_context(str(content or ""))
+                    # Долговременные факты + граф знаний строго в scope пользователя
+                    if is_default_owner:
+                        kn = self._mind_context(str(content or ""))
+                    elif active_mind is not None and scope is not None and scope.can_read_long_term:
+                        try:
+                            kn = active_mind.context_block(str(content or ""))
+                        except Exception:
+                            kn = None
+                    else:
+                        kn = None
                     if kn:
                         chat_msgs.insert(0, {"role": "system", "content": kn})
-                    # v0.32.2: релевантные системные навыки SKILL.md — в
-                    # контекст, чтобы мозг знал, чем помочь и мог вызвать
-                    # list_skills для полных инструкций.
+                    elif scope is not None and not scope.can_read_long_term:
+                        chat_msgs.insert(0, {
+                            "role": "system",
+                            "content": (
+                                "Гостевой режим (unverified): долговременная память и "
+                                "личные данные владельца недоступны. Отвечай только в "
+                                "рамках текущего вопроса, не раскрывая личные сведения."
+                            ),
+                        })
+                    # v0.32.2: релевантные системные навыки SKILL.md
                     sk = self._skills_context(str(content or ""))
                     if sk:
                         chat_msgs.insert(0, {"role": "system", "content": sk})
-                    # v0.33.18: мобильный ассистент — адаптация под телефон:
-                    # краткие ответы, учёт, что пользователь на телефону.
+                    # v0.33.18: мобильный ассистент — адаптация под телефон
                     if str(message.get("channel", "")).lower() in ("mobile", "phone"):
                         chat_msgs.insert(0, {"role": "system", "content":
                             "Ты ассистент Ноя, который отвечает на телeeфоне. "
@@ -814,58 +1348,145 @@ class NoahCore:
                             "воды), предложи быстрые следующие действия, если "
                             "полезно. Пользователь на телефоне — учти это."})
 
-                    response = self._do_chat(chat_msgs)
-                    
+                    # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
+                    scope_prof = scope.profile if scope is not None else None
+                    scope_tier = scope.tier if scope is not None else None
+                    compressor = getattr(self, "_context_compressor", None)
+                    if compressor is not None:
+                        try:
+                            from noah.context_manager import ContextBudget
+                            if scope_tier == "unverified":
+                                _t_cnt = 3
+                            elif scope_tier == "verified":
+                                _t_cnt = 4
+                            else:
+                                _t_cnt = len(getattr(self, "_tools_schema", []) or [])
+                            budget = ContextBudget.from_config(
+                                self._config,
+                                tools_count=_t_cnt,
+                            )
+                            chat_msgs, _cstats = compressor.prepare_with_budget(
+                                chat_msgs, budget=budget, query=str(content or ""),
+                            )
+                        except Exception:
+                            pass
+
+                    response = self._do_chat(
+                        chat_msgs, scope_profile=scope_prof, scope_tier=scope_tier
+                    )
+
                     if isinstance(response, str):
                         response = {"role": "assistant", "content": response}
-                    
+
                     result = response
-                    self._memory.add("user", content)
-                    self._memory.add("assistant", response.get("content", ""), 
-                                   brain="main")
-            
+                    if is_default_owner or scoped_mgr is None:
+                        self._memory.add("user", content)
+                        self._memory.add("assistant", response.get("content", ""),
+                                         brain="main")
+                    else:
+                        scoped_mgr.record_turn(scope, "user", str(content or ""))
+                        scoped_mgr.record_turn(scope, "assistant", response.get("content", ""),
+                                               brain="main")
+
+                    # Авто-извлечение явных фактов/триплетов в граф знаний (cognee)
+                    if active_mind is not None and (scope is None or scope.can_write_long_term):
+                        try:
+                            active_mind.cognify_turn(str(content or ""))
+                        except Exception:
+                            pass
+
             elif msg_type == "mind" and isinstance(content, dict):
-                # v0.29.0: прямые команды Разума от интерфейса/шины:
-                # {type: "mind", content: {action: "digest" | "ideas" | ...}}
-                if self._mind is None:
-                    result = {"status": "error", "message": "Разум недоступен"}
+                if scope is not None and scope.tier == "unverified":
+                    result = {"status": "denied",
+                              "message": "Команды Разума недоступны в гостевом режиме."}
+                elif is_default_owner or scoped_mgr is None:
+                    if self._mind is None:
+                        result = {"status": "error", "message": "Разум недоступен"}
+                    else:
+                        try:
+                            result = self._mind.mind_action(
+                                str(content.get("action", "status")),
+                                **{k: v for k, v in content.items() if k != "action"})
+                        except Exception as exc:
+                            result = {"status": "error", "message": str(exc)[:300]}
                 else:
-                    try:
-                        result = self._mind.mind_action(
-                            str(content.get("action", "status")),
-                            **{k: v for k, v in content.items() if k != "action"})
-                    except Exception as exc:
-                        result = {"status": "error", "message": str(exc)[:300]}
+                    act_name = str(content.get("action", "status")).lower()
+                    if act_name in ("evolve_on", "evolve_off", "approve_idea",
+                                    "reject_idea", "done_idea", "run_module", "review_now"):
+                        result = {"status": "denied",
+                                  "message": "Управление саморазвитием доступно только владельцу."}
+                    else:
+                        u_mind = scoped_mgr.get_mind(scope)
+                        if u_mind is None:
+                            result = {"status": "error", "message": "Разум недоступен"}
+                        else:
+                            try:
+                                result = u_mind.mind_action(
+                                    act_name,
+                                    **{k: v for k, v in content.items() if k != "action"})
+                            except Exception as exc:
+                                result = {"status": "error", "message": str(exc)[:300]}
                 
-                self._memory.add("mind_call",
-                                 f"{content.get('action', 'status')}({content.get('id', '')})",
-                                 brain="mind")
+                if is_default_owner or scoped_mgr is None:
+                    self._memory.add("mind_call",
+                                     f"{content.get('action', 'status')}({content.get('id', '')})",
+                                     brain="mind")
+                elif scope is not None and scope.can_write_long_term:
+                    scoped_mgr.record_turn(
+                        scope, "mind_call",
+                        f"{content.get('action', 'status')}({content.get('id', '')})",
+                        brain="mind",
+                    )
             
             elif msg_type == "tool" and isinstance(content, dict):
-                tool_name = content.get("name", "")
-                tool_args = content.get("arguments", {})
-                
-                if tool_name in self._handlers:
-                    result = self._handlers[tool_name](**tool_args)
-                elif self._action_execute is not None:
-                    # v0.29.8: прямые tool-запросы шины (панель) идут в
-                    # реестр действий — раньше всё падало в «Неизвестный
-                    # инструмент», и панель не могла выполнить НИЧЕГО.
-                    out = str(self._action_execute(tool_name, tool_args))
-                    if out.startswith("Неизвестное действие"):
-                        result = {"status": "error", "message": out}
+                tool_name = str(content.get("name", "") or "")
+                tool_args = dict(content.get("arguments", {}) or {})
+                _denied_tool = False
+                if scope is not None and scope.tier == "unverified":
+                    if tool_name not in {"web_search", "get_weather", "list_skills"}:
+                        _denied_tool = True
+                        result = {"status": "denied",
+                                  "message": "Инструмент недоступен в гостевом режиме."}
+                elif scope is not None and scope.tier == "verified":
+                    if tool_name not in {"web_search", "get_weather", "list_skills", "job_search"}:
+                        _denied_tool = True
+                        result = {"status": "denied",
+                                  "message": "Инструмент доступен только владельцу."}
+                    elif tool_name == "job_search":
+                        tool_args["profile"] = scope.profile
+
+                if not _denied_tool:
+                    if tool_name == "job_search" and scope is not None and not tool_args.get("profile"):
+                        tool_args["profile"] = scope.profile
+                    if tool_name in self._handlers:
+                        result = self._handlers[tool_name](**tool_args)
+                    elif self._action_execute is not None:
+                        # v0.29.8: прямые tool-запросы шины (панель) идут в
+                        # реестр действий — раньше всё падало в «Неизвестный
+                        # инструмент», и панель не могла выполнить НИЧЕГО.
+                        out = str(self._action_execute(tool_name, tool_args))
+                        if out.startswith("Неизвестное действие"):
+                            result = {"status": "error", "message": out}
+                        else:
+                            result = {"status": "ok", "result": out}
                     else:
-                        result = {"status": "ok", "result": out}
-                else:
-                    result = {"status": "error", "message": f"Неизвестный инструмент: {tool_name}"}
-                
-                self._memory.add(
-                    "tool_call",
-                    f"{tool_name}(arguments={tool_args})",
-                    brain="main"
-                )
-                self._memory.add("tool_response", str(result), brain="main")
+                        result = {"status": "error", "message": f"Неизвестный инструмент: {tool_name}"}
+
+                if is_default_owner or scoped_mgr is None:
+                    self._memory.add(
+                        "tool_call",
+                        f"{tool_name}(arguments={tool_args})",
+                        brain="main"
+                    )
+                    self._memory.add("tool_response", str(result), brain="main")
+                elif scope is not None and scope.can_write_long_term:
+                    scoped_mgr.record_turn(scope, "tool_call", f"{tool_name}(arguments={tool_args})", brain="main")
+                    scoped_mgr.record_turn(scope, "tool_response", str(result), brain="main")
             
+            elif msg_type in ("vision", "file", "clipboard", "supervisor.host_add", "supervisor.host_remove") and scope is not None and scope.tier != "owner":
+                result = {"status": "denied",
+                          "message": f"Операция «{msg_type}» доступна только владельцу."}
+
             elif msg_type == "vision":
                 image_path = content.get("image_path", "")
                 prompt_vision = content.get("prompt", "")
@@ -903,9 +1524,7 @@ class NoahCore:
                     search_text = content.get("text", "")
                     limit = content.get("limit", 10)
                     try:
-                        from pathlib import Path as P
-                        db_path = str(app_data_dir())
-                        idx = FileIndex(P(db_path) / "fileindex.db")
+                        idx = self._get_fileindex()
                         files = idx.search(search_text, limit=limit)
                         result = {
                             "status": "ok",
@@ -1014,6 +1633,7 @@ class NoahCore:
                 else:
                     try:
                         from noah.supervisor import (add_allowed_host,
+                                                      get_allowed_hosts,
                                                       remove_allowed_host)
                         if msg_type == "supervisor.host_add":
                             r = add_allowed_host(host, who=who)
@@ -1021,7 +1641,8 @@ class NoahCore:
                             r = remove_allowed_host(host, who=who)
                         result = {"status": "ok" if r.get("ok") else "error",
                                   "message": r.get("error", ""),
-                                  "host": host}
+                                  "host": host,
+                                  "hosts": get_allowed_hosts()}
                     except Exception as exc:
                         result = {"status": "error",
                                   "message": f"{type(exc).__name__}: {exc}"}
@@ -1035,11 +1656,14 @@ class NoahCore:
             
             response = result if isinstance(result, dict) else {"status": "unknown"}
             response_text = response.get("content", str(result)) if isinstance(response, dict) else str(result)
-            self._memory.add(
-                "response",
-                response_text,
-                brain="main"
-            )
+            if is_default_owner or scoped_mgr is None:
+                self._memory.add(
+                    "response",
+                    response_text,
+                    brain="main"
+                )
+            elif scope is not None and scope.can_write_long_term:
+                scoped_mgr.record_turn(scope, "response", response_text, brain="main")
             self._set_bg_active(False)
             return result
 
@@ -1050,9 +1674,9 @@ class NoahCore:
                 journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
             result = {"role": "assistant", 
                       "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
-            
-            self._memory.add("user", message.get("content", ""))
-            self._memory.add("assistant", result["content"], brain="main")
+            if is_default_owner or scoped_mgr is None:
+                self._memory.add("user", message.get("content", ""))
+                self._memory.add("assistant", result["content"], brain="main")
             return result
     
     # ========================================== v0.30.1 «Интерфейс работает»
@@ -1192,6 +1816,19 @@ class NoahCore:
                     str(message.get("path", "")), profile=self._profile)
                 return {"ok": n > 0, "kind": "contacts",
                         "message": f"Импортировано контактов: {n}."}
+            if action == "contacts.export":
+                fmt = str(message.get("format", "vcf") or "vcf").strip().lower()
+                if fmt not in ("vcf", "json"):
+                    fmt = "vcf"
+                exp_dir = app_data_dir() / "exports"
+                exp_dir.mkdir(parents=True, exist_ok=True)
+                target = exp_dir / f"contacts_{self._profile}.{fmt}"
+                if fmt == "json":
+                    n, out_p = self._personal.contacts_export_json(target, profile=self._profile)
+                else:
+                    n, out_p = self._personal.contacts_export_vcf(target, profile=self._profile)
+                return {"ok": True, "kind": "contacts", "path": str(out_p),
+                        "message": f"Экспортировано контактов: {n} → {out_p}"}
             if action == "skills.add":
                 self._personal.skills_add(str(message.get("name", "")),
                                           self._parse_steps(message.get("steps")),
@@ -1211,8 +1848,10 @@ class NoahCore:
                 if not sk:
                     return {"ok": False, "kind": "skills",
                             "message": "Навык не найден."}
+                step_logs = self._run_skill_steps(sk)
+                summary = "; ".join(step_logs) if step_logs else "шагов нет"
                 return {"ok": True, "kind": "skills", "skill": sk,
-                        "message": f"Навык «{sk.get('name')}» запущен."}
+                        "message": f"Навык «{sk.get('name')}» выполнен: {summary[:220]}"}
             if action == "projects.add":
                 self._personal.projects_add(str(message.get("name", "")),
                                             str(message.get("path", "")),
@@ -1241,6 +1880,69 @@ class NoahCore:
                         level="e")
             return {"ok": False, "kind": action,
                     "message": f"Ошибка: {exc}"}
+
+    def _run_skill_steps(self, sk: dict) -> list[str]:
+        """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
+        logs: list[str] = []
+        bus = getattr(self, "_bus", None)
+        raw_steps = sk.get("steps") or []
+        if isinstance(raw_steps, str):
+            step_list = self._parse_steps(raw_steps)
+        elif isinstance(raw_steps, list):
+            step_list = raw_steps
+        else:
+            step_list = []
+        for st in step_list:
+            if isinstance(st, str):
+                raw = st.strip()
+            elif isinstance(st, dict):
+                raw = str(st.get("text") or st.get("target") or "").strip()
+            else:
+                continue
+            if not raw:
+                continue
+            head, sep, tail = raw.partition(":")
+            cmd = head.strip().lower() if sep else ""
+            arg = tail.strip() if sep else raw
+            try:
+                if cmd in ("открыть", "open", "запустить", "run"):
+                    if arg.startswith(("http://", "https://")) and self._action_execute:
+                        res = self._action_execute("open_url", {"url": arg})
+                    elif self._action_execute:
+                        res = self._action_execute("start_program", {"program": arg})
+                    else:
+                        self._open_path(arg)
+                        res = f"открыто: {arg}"
+                    logs.append(str(res)[:80])
+                elif cmd in ("сказать", "say", "озвучить"):
+                    if bus is not None:
+                        bus.send({"type": "voice.speak", "text": arg})
+                    logs.append(f"сказано: {arg[:40]}")
+                elif cmd in ("поиск", "найти", "search") and self._action_execute:
+                    res = self._action_execute("web_search", {"query": arg})
+                    logs.append(str(res)[:80])
+                elif cmd in ("напомнить", "напоминание", "remind"):
+                    rtxt, _, rwhen = arg.partition("|")
+                    if self._reminders is not None and rtxt.strip():
+                        from noah.reminders import parse_due, parse_reminder_input
+                        if rwhen.strip():
+                            ts = parse_due(rwhen.strip())
+                            clean_txt = rtxt.strip()
+                        else:
+                            clean_txt, expr = parse_reminder_input(arg)
+                            ts = parse_due(expr) if expr else None
+                        if ts is not None:
+                            self._reminders.add(clean_txt, ts)
+                            logs.append(f"напоминание: {clean_txt[:40]}")
+                        else:
+                            logs.append(f"не понял время: {arg[:40]}")
+                else:
+                    if self._action_execute:
+                        res = self._action_execute("start_program", {"program": raw})
+                        logs.append(str(res)[:80])
+            except Exception as exc:
+                logs.append(f"ошибка ({raw[:30]}): {exc}")
+        return logs
 
     @staticmethod
     def _parse_steps(raw) -> list[dict]:
@@ -1280,17 +1982,24 @@ class NoahCore:
 
     @staticmethod
     def _parse_when(when) -> float | None:
-        """«18:30», «+30m», «+2h», ISO → unix timestamp."""
+        """«18:30», «+30s», «+30m», «+2h», ISO → unix timestamp."""
         import re as _re
         w = str(when or "").strip()
         if not w:
             return None
         now = time.time()
-        m = _re.fullmatch(r"\+(\d+)([mhd])", w)
+        m = _re.fullmatch(r"\+(\d+)([smhd])", w)
         if m:
             n = int(m.group(1))
-            mult = {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
+            mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
             return now + n * mult
+        try:
+            from noah.reminders import parse_due
+            parsed = parse_due(w)
+            if parsed is not None:
+                return parsed
+        except Exception:
+            pass
         m = _re.fullmatch(r"(\d{1,2}):(\d{2})", w)
         if m:
             hh, mm = int(m.group(1)), int(m.group(2))
@@ -1309,6 +2018,7 @@ class NoahCore:
             name = str(name or "").strip()
             prof = self._config.setdefault("profiles", {})
             known = prof.setdefault("known", ["default"])
+            is_new = bool(name) and name not in known
             if name and name not in known:
                 known.append(name)
             data = prof.setdefault("data", {})
@@ -1316,7 +2026,6 @@ class NoahCore:
             prof["active"] = name
             from noah.config import save as _save
             _save(self._config)
-            is_new = name not in (self._profiles_known() or [])
             # переоткрыть магазины под новым профилем
             self._reopen_stores(name)
             journal_log("ядро", "profile_switched",
@@ -1352,7 +2061,19 @@ class NoahCore:
             pass
         if self._mind is not None:
             try:
-                self._mind.profile = self._profile
+                if hasattr(self._mind, "set_profile"):
+                    self._mind.set_profile(self._profile)
+                else:
+                    self._mind.profile = self._profile
+            except Exception:
+                pass
+        if getattr(self, "_scoped_mem", None) is not None:
+            try:
+                self._scoped_mem.set_default_profile(
+                    self._profile,
+                    default_memory=self._memory,
+                    default_mind=self._mind,
+                )
             except Exception:
                 pass
 
@@ -1374,27 +2095,45 @@ class NoahCore:
                 data[new] = data.pop(old)
             else:
                 data.setdefault(new, {})
+            entry = data.setdefault(new, {})
+            if "user_name" in message:
+                entry["user_name"] = str(message.get("user_name") or "").strip()
+            if "user_city" in message:
+                entry["user_city"] = str(message.get("user_city") or "").strip()
+            is_active = (str(prof.get("active", "")) == old or str(prof.get("active", "")) == new)
             if str(prof.get("active", "")) == old:
                 prof["active"] = new
+            if is_active:
+                self._profile = new
+                if "user_name" in message:
+                    self._config["user_name"] = entry.get("user_name", "")
+                if "user_city" in message:
+                    self._config["user_city"] = entry.get("user_city", "")
             from noah.config import save as _save
             _save(self._config)
-            if self._memory is not None:
+            if self._memory is not None and old != new:
                 try:
                     self._memory.rename_profile(old, new)
                 except Exception:
                     pass
-            if self._personal is not None:
+            if self._personal is not None and old != new:
                 try:
                     self._personal.rename_profile(old, new)
                 except Exception:
                     pass
-            if self._reminders is not None:
+            if self._reminders is not None and old != new:
                 try:
                     self._reminders.rename_profile(old, new)
                 except Exception:
                     pass
+            if is_active and old != new:
+                self._reopen_stores(new)
             return {"ok": True, "known": self._profiles_known(),
-                    "message": f"Профиль переименован в «{new}»."}
+                    "active": prof.get("active", new),
+                    "user_name": entry.get("user_name", ""),
+                    "user_city": entry.get("user_city", ""),
+                    "message": (f"Профиль «{new}» обновлён."
+                                if old == new else f"Профиль переименован в «{new}».")}
         except Exception as exc:
             journal_log("ядро", "profile_edit_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
@@ -1442,44 +2181,64 @@ class NoahCore:
                     "active": self._profile,
                     "message": f"Ошибка: {exc}"}
 
-    def _quick_run(self, name: str) -> dict:
-        """Быстрое действие из панели (скриншот, блокировка, сон…)."""
+    def _quick_run(self, name: str, args: dict | None = None) -> dict:
+        """Быстрое действие из панели (скриншот, блокировка, сон, браузер, n8n…)."""
+        act_args = dict(args or {})
         try:
-            from noah.actions import execute as _exec
-            result = _exec(str(name), {})
-            return {"ok": True, "action": str(name), "args": {},
-                    "result": str(result)[:300]}
+            from noah.actions import effective_risk, execute as _exec
+            if effective_risk(str(name), act_args, self._config) == "deny":
+                return {"ok": False, "action": str(name), "args": act_args,
+                        "quick": True,
+                        "result": f"Действие «{name}» запрещено настройками разрешений."}
+            result = _exec(str(name), act_args)
+            res_s = str(result)
+            ok = not res_s.startswith(("Неизвестное действие", "Ошибка выполнения", "Неверные параметры"))
+            return {"ok": ok, "action": str(name), "args": act_args,
+                    "quick": True, "result": res_s[:300]}
         except Exception as exc:
-            return {"ok": False, "action": str(name), "args": {},
-                    "result": f"Ошибка: {exc}"}
+            return {"ok": False, "action": str(name), "args": act_args,
+                    "quick": True, "result": f"Ошибка: {exc}"}
+
+    def _get_fileindex(self):
+        if getattr(self, "_fileindex", None) is None:
+            self._fileindex = FileIndex(
+                app_data_dir() / "fileindex.db",
+                cfg=self._config.get("files"),
+            )
+            try:
+                from noah.actions.files import set_file_index
+                set_file_index(self._fileindex)
+            except Exception:
+                pass
+        return self._fileindex
 
     def _files_action(self, action: str, message: dict) -> dict:
         try:
-            from pathlib import Path as _P
+            idx = self._get_fileindex()
             if action == "files.status":
-                from noah.fileindex import FileIndex
-                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
                 return {"status": idx.status()}
             if action == "files.rescan":
-                from noah.fileindex import FileIndex
-                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
-                idx.rebuild()
+                idx.rescan(rebuild=True)
                 return {"status": idx.status(), "items": []}
             if action == "files.search":
                 q = str(message.get("query", "") or "")
-                from noah.fileindex import FileIndex
-                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                cdir = str(message.get("current_dir", "") or "").strip()
+                if cdir and hasattr(idx, "scan_folder"):
+                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
                 files = idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                return {"items": [{"path": f["path"], "name": f.get("name", ""),
+                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
                                   for f in files],
                         "status": idx.status(), "smart": False}
             if action == "files.smart_search":
                 q = str(message.get("query", "") or "")
-                from noah.fileindex import FileIndex
-                idx = FileIndex(_P(str(app_data_dir())) / "fileindex.db")
+                cdir = str(message.get("current_dir", "") or "").strip()
+                if cdir and hasattr(idx, "scan_folder"):
+                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
                 files = idx.smart_search(q, limit=50) if hasattr(idx, "smart_search") \
                     else idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", "")}
+                return {"items": [{"path": f["path"], "name": f.get("name", ""),
+                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
                                   for f in files],
                         "status": idx.status(), "smart": True,
                         "smart_query": q}
@@ -1835,7 +2594,7 @@ _CORE_BUS_HINT = (
 # игнорируется: иначе ответ, вернувшийся от шины обратно, обрабатывался бы
 # как новый вопрос, и служба зациклилась бы сама на себе.
 _KNOWN_TYPES = frozenset((
-    "chat.user", "chat", "chat.new_session", "chat.open_session",
+    "chat.user", "chat", "chat.cancel", "chat.new_session", "chat.open_session",
     "mind", "tool", "vision", "file", "clipboard",
     # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт управляется
     # из панели — ядро слушает эти сообщения (см. VoiceService).
@@ -1849,7 +2608,7 @@ _KNOWN_TYPES = frozenset((
     "memory.session.delete", "memory.clear",
     "wizard.save", "actions.list",
     "personal.list", "prefs.add", "prefs.delete",
-    "contacts.add", "contacts.delete", "contacts.import",
+    "contacts.add", "contacts.delete", "contacts.import", "contacts.export",
     "skills.add", "skills.delete", "skills.run",
     "projects.add", "projects.delete", "projects.open",
     "reminders.list", "reminders.add", "reminders.remove",
@@ -1857,8 +2616,12 @@ _KNOWN_TYPES = frozenset((
     "profile.switch", "profiles.edit", "profiles.delete",
     "quick.run", "files.open", "files.search", "files.smart_search",
     "files.rescan", "files.status", "clip.copied",
+    "supervisor.host_add", "supervisor.host_remove",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
+    # Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост
+    "agents.status", "agents.plan", "agents.run", "agents.cancel",
+    "ipw.status", "mcp.list",
 ))
 
 
@@ -1869,6 +2632,24 @@ def _chat_model_label(core: "NoahCore") -> str:
         return str(info.get("chat_model") or info.get("local_model") or "?")
     except Exception:
         return "?"
+
+
+def _core_info_payload(core: "NoahCore", include_profile: bool = False) -> dict:
+    """Собрать честный core.info с моделью и режимом маршрутизации."""
+    payload = {
+        "type": "core.info",
+        "local_model": _chat_model_label(core),
+        "route_mode": str(((getattr(core, "_config", None) or {}).get("brains") or {})
+                          .get("route_mode", "local_first") or "local_first"),
+    }
+    if include_profile:
+        try:
+            payload["profile"] = core._profile
+            payload["profiles_known"] = core._profiles_known()
+            payload["user_name"] = core._profile_user_name()
+        except Exception:
+            pass
+    return payload
 
 
 def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
@@ -1885,19 +2666,49 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     msg_type = str(message.get("type", ""))
     if msg_type not in _KNOWN_TYPES:
         return
-    # защита от собственного эха (шина развешивает сообщения всем клиентам)
-    if str(message.get("origin", "")) == "core":
+    # защита от собственного эха (шина развешивает сообщения всем клиентам),
+    # кроме голосовых команд от VoiceService (будилка живёт в процессе core
+    # и шлёт chat.user с channel="voice").
+    if str(message.get("origin", "")) == "core" and not (
+        msg_type == "chat.user" and str(message.get("channel", "")) == "voice"
+    ):
         return
 
     # ---- v0.30.0: голосовой тракт из интерфейса (см. VoiceService) ----
     if msg_type == "voice.wake_toggle":
-        core.voice.on_wake_toggle(bool(message.get("enabled")))
+        v = getattr(core, "voice", None)
+        if v is not None:
+            v.on_wake_toggle(bool(message.get("enabled")))
         return
     if msg_type in ("voice.mouth_start", "voice.mouth_end"):
-        core.voice.on_mouth_state(msg_type == "voice.mouth_start")
+        v = getattr(core, "voice", None)
+        if v is not None:
+            v.on_mouth_state(msg_type == "voice.mouth_start")
         return
     if msg_type == "config.updated":
-        core.voice.on_config_updated()
+        core.reload_runtime_config()
+        try:
+            bus.send(core._stats_payload())
+            bus.send(_core_info_payload(core))
+            _actions_items = []
+            _overrides = ((core._config.get("actions") or {}).get("overrides") or {})
+            for a in (core._actions_registry() or []):
+                risk = a.risk_for({}) if hasattr(a, "risk_for") else a.risk
+                _actions_items.append({
+                    "name": a.name,
+                    "description": a.description,
+                    "risk": risk if isinstance(risk, str) else "динамический",
+                    "policy": str(_overrides.get(a.name, "auto") or "auto"),
+                })
+            bus.send({"type": "actions.list", "items": _actions_items})
+        except Exception:
+            pass
+        return
+
+    if msg_type == "chat.cancel":
+        core.cancel_chat()
+        bus.send({"type": "chat.status", "state": "idle",
+                  "detail": "генерация остановлена"})
         return
 
     if msg_type in ("chat.user", "chat"):
@@ -1909,10 +2720,30 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             journal.log("ядро", f"получил chat.user channel={message.get('channel')} «{text[:60]}»")
         except Exception:
             pass
+        core._chat_cancel_event.clear()
+        my_seq = core._chat_seq
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": "спрашиваю локальный мозг…"})
-        result = core.handle_message({"type": "chat", "content": text,
-                                      "channel": message.get("channel")})
+        _chat_req = {
+            "type": "chat",
+            "content": text,
+            "channel": message.get("channel"),
+        }
+        for _k in ("sender_id", "user_id", "profile", "tier"):
+            if _k in message and message.get(_k) is not None:
+                _chat_req[_k] = message.get(_k)
+        result = core.handle_message(_chat_req)
+        if core._chat_seq != my_seq or (isinstance(result, dict) and result.get("cancelled")):
+            bus.send({"type": "chat.status", "state": "idle",
+                      "detail": "генерация остановлена"})
+            bus.send({"type": "chat.assistant",
+                      "text": "Генерация остановлена пользователем.",
+                      "brain": "система",
+                      "cancelled": True,
+                      "ts": time.time(),
+                      "channel": message.get("channel"),
+                      "rid": message.get("rid")})
+            return
         if isinstance(result, dict):
             answer = result.get("content", "")
         else:
@@ -1946,37 +2777,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     # профиля после знакомства, нет статистики и т.д.).
     try:
         if msg_type == "stats.get":
-            _st = core._memory.stats()
-            _rm = core._reminders.pending(limit=1000) if core._reminders else []
-            _acts = len(core._tools_schema) if core._tools_schema else 0
-            # экран/зрение — v0.30.5: передаём реальное состояние
-            # Наблюдателя экрана (раньше всегда False, даже при работающем
-            # наблюдении). Если наблюдатель ещё не запустился — false,
-            # но interval берём из конфига (как раньше).
-            _ssw = core._screenwatcher
-            if _ssw is not None and _ssw._thread is not None and _ssw._thread.is_alive():
-                _ch = [t for t in _ssw._events
-                       if (time.time() - t) < 3600]
-                _sc = {"watching": True,
-                       "interval_sec": _ssw.interval,
-                       "changes_per_hour": len(_ch),
-                       "total_changes": _ssw._total_changes}
-            else:
-                _sc = {"watching": False,
-                       "interval_sec": int((core._config.get("screensense", {})
-                                            .get("watch_interval_sec", 20))),
-                       "changes_per_hour": 0,
-                       "total_changes": 0}
-            bus.send({"type": "stats",
-                      "sessions": _st.get("sessions", 0),
-                      "messages": _st.get("messages", 0),
-                      "reminders_active": len(_rm),
-                      "actions_count": _acts,
-                      "profile": core._profile,
-                      "profiles_known": core._profiles_known(),
-                      "user_name": core._profile_user_name(),
-                      "screen": _sc,
-                      "brain": _chat_model_label(core)})
+            bus.send(core._stats_payload())
             return
 
         if msg_type == "memory.sessions":
@@ -2004,6 +2805,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                       "items": core._memory.list_sessions(limit=40),
                       "current": core._memory.session,
                       "deleted": n})
+            bus.send(core._stats_payload())
             return
 
         if msg_type == "memory.clear":
@@ -2012,21 +2814,28 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                       "items": core._memory.list_sessions(limit=40),
                       "current": core._memory.session,
                       "cleared": n})
+            bus.send(core._stats_payload())
             return
 
         if msg_type == "wizard.save":
             _ok = core._save_wizard(message)
             bus.send({"type": "wizard.saved", "ok": _ok,
                       "prefs_saved": int(message.get("_prefs_saved", 0))})
+            if _ok:
+                bus.send({"type": "personal.list", "kind": "prefs",
+                          "items": core._personal_list("prefs")})
+                bus.send(core._stats_payload())
             return
 
         if msg_type == "actions.list":
             items = []
+            _overrides = ((core._config.get("actions") or {}).get("overrides") or {})
             for a in (core._actions_registry() or []):
                 risk = a.risk_for({}) if hasattr(a, "risk_for") else a.risk
                 items.append({"name": a.name, "description": a.description,
                               "risk": risk if isinstance(risk, str)
-                                     else "динамический"})
+                                     else "динамический",
+                              "policy": str(_overrides.get(a.name, "auto") or "auto")})
             bus.send({"type": "actions.list", "items": items})
             return
 
@@ -2038,10 +2847,19 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type in ("prefs.add", "prefs.delete",
                         "contacts.add", "contacts.delete", "contacts.import",
+                        "contacts.export",
                         "skills.add", "skills.delete", "skills.run",
                         "projects.add", "projects.delete", "projects.open"):
             _r = core._personal_mutate(msg_type, message)
             bus.send({"type": "personal.result", **_r})
+            _k = str(_r.get("kind") or msg_type.split(".", 1)[0])
+            if _k in ("prefs", "contacts", "skills", "projects"):
+                bus.send({"type": "personal.list", "kind": _k,
+                          "items": core._personal_list(_k)})
+            if msg_type == "skills.run" and core._reminders is not None:
+                bus.send({"type": "reminders.list",
+                          "items": core._reminders.pending(limit=30)})
+            bus.send(core._stats_payload())
             return
 
         if msg_type == "reminders.list":
@@ -2052,6 +2870,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type in ("reminders.add", "reminders.remove"):
             _r = core._reminder_mutate(msg_type, message)
             bus.send({"type": "reminders.result", **_r})
+            items = core._reminders.pending(limit=30) if core._reminders else []
+            bus.send({"type": "reminders.list", "items": items})
+            bus.send(core._stats_payload())
             return
 
         if msg_type == "notifications.list":
@@ -2074,15 +2895,20 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "profiles.edit":
             _r = core._edit_profile(message)
             bus.send({"type": "profiles.edited", **_r})
+            if _r.get("ok"):
+                bus.send(core._stats_payload())
             return
 
         if msg_type == "profiles.delete":
             _r = core._delete_profile(str(message.get("name", "") or ""))
             bus.send({"type": "profiles.deleted", **_r})
+            if _r.get("ok"):
+                bus.send(core._stats_payload())
             return
 
         if msg_type == "quick.run":
-            _r = core._quick_run(str(message.get("name", "") or ""))
+            _r = core._quick_run(str(message.get("name", "") or ""),
+                                 message.get("args") if isinstance(message.get("args"), dict) else None)
             bus.send({"type": "action.executed", **_r})
             return
 
@@ -2093,6 +2919,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 bus.send({"type": "files.status", "status": _r.get("status", {})})
             else:
                 bus.send({"type": "files.results", **_r})
+                if msg_type == "files.rescan":
+                    bus.send({"type": "files.status", "status": _r.get("status", {})})
+                    bus.send(core._stats_payload())
             return
 
         if msg_type == "clip.copied":
@@ -2150,9 +2979,166 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 # передаём аргументы Разума (без action/type/origin/kind)
                 kw = {k: v for k, v in message.items()
                       if k not in ("type", "origin", "action")}
+                if action == "review_now" or (action == "run_module" and kw.get("confirmed")):
+                    kw.setdefault("sync", True)
                 _r = core._mind.mind_action(action, **kw)
+                # Сразу освежаем состояние, заметки и идеи для панели Разума
+                # (до mind.result, чтобы последним сообщением шины всегда был mind.result)
+                if action in ("remember", "forget", "idea_add", "approve_idea",
+                              "done_idea", "reject_idea", "evolve_on", "evolve_off",
+                              "review_now", "run_module"):
+                    try:
+                        _st = core._mind.mind_action("status")
+                        try:
+                            _st["evolve"] = bool(core._mind.evolution.evolve_enabled())
+                        except Exception:
+                            _st["evolve"] = False
+                        bus.send({"type": "mind.status", "ok": True, "data": _st})
+                        bus.send({"type": "mind.list", "kind": "notes", "ok": True,
+                                  "items": core._mind.knowledge.notes(limit=100),
+                                  "summary": _st})
+                        bus.send({"type": "mind.list", "kind": "ideas", "ok": True,
+                                  "items": core._mind.evolution.ideas(limit=50),
+                                  "summary": _st})
+                        bus.send({"type": "mind.list", "kind": "modules", "ok": True,
+                                  "items": core._mind.modules.list_modules(),
+                                  "summary": _st})
+                    except Exception:
+                        pass
                 bus.send({"type": "mind.result", "action": action,
                           "ok": _r.get("status") == "ok", "result": _r})
+            return
+
+        # ---- Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост ----
+        if msg_type in ("agents.status", "agents.plan", "agents.run", "agents.cancel"):
+            from noah.agents import AgentBudget, get_agent_pool
+            from noah.ipw import get_tracker
+            from noah.mcp_bridge import get_mcp_bridge
+            from noah.user_isolation import resolve_memory_scope
+
+            pool = getattr(core, "_agent_pool", None) or get_agent_pool()
+            mcp = getattr(core, "_mcp_bridge", None) or get_mcp_bridge()
+            scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            _cfg = getattr(core, "_config", None) or {}
+            vbudget = float(((_cfg.get("brains") or {}).get("vram_budget_gb")) or 5.5)
+
+            if msg_type == "agents.status":
+                try:
+                    _lim = max(1, min(50, int(message.get("limit", 12) or 12)))
+                except (TypeError, ValueError):
+                    _lim = 12
+                snap = pool.status_snapshot(limit=_lim)
+                ipw_s = get_tracker().summary(budget_gb=vbudget)
+                mcp_tools = mcp.list_tools(tier=scope.tier)
+                bus.send({
+                    "type": "agents.status",
+                    "ok": True,
+                    "pool": snap,
+                    "ipw": ipw_s,
+                    "mcp": {"tools_count": len(mcp_tools), "servers": mcp.list_servers()},
+                })
+                return
+
+            if msg_type == "agents.plan":
+                goal = str(message.get("goal", "") or "").strip()
+                if not goal:
+                    bus.send({"type": "agents.result", "action": "plan", "ok": False,
+                              "message": "Укажите цель задачи."})
+                    return
+                try:
+                    _ms = max(1, min(8, int(message.get("max_steps", 6) or 6)))
+                except (TypeError, ValueError):
+                    _ms = 6
+                task = pool.create_plan(
+                    goal,
+                    profile=scope.profile,
+                    tier=scope.tier,
+                    max_steps=_ms,
+                    use_llm=bool(message.get("use_llm", True)),
+                )
+                bus.send({"type": "agents.result", "action": "plan", "ok": True,
+                          "task": task.to_dict()})
+                return
+
+            if msg_type == "agents.run":
+                if scope.tier != "owner":
+                    bus.send({"type": "agents.result", "action": "run", "ok": False,
+                              "message": "Запуск пула агентов разрешён только владельцу."})
+                    return
+                goal = str(message.get("goal", "") or "").strip()
+                if not goal:
+                    bus.send({"type": "agents.result", "action": "run", "ok": False,
+                              "message": "Укажите цель задачи."})
+                    return
+                try:
+                    _ms = max(1, min(8, int(message.get("max_steps", 6) or 6)))
+                except (TypeError, ValueError):
+                    _ms = 6
+                task = pool.run_task(
+                    goal,
+                    profile=scope.profile,
+                    tier=scope.tier,
+                    budget=AgentBudget(
+                        max_steps=_ms,
+                        allow_confirm_actions=bool(message.get("allow_confirm", False)),
+                    ),
+                    use_llm=bool(message.get("use_llm", True)),
+                )
+                bus.send({"type": "agents.result", "action": "run",
+                          "ok": task.status in ("done", "waiting_confirm"),
+                          "task": task.to_dict()})
+                bus.send({
+                    "type": "agents.status",
+                    "ok": True,
+                    "pool": pool.status_snapshot(limit=12),
+                    "ipw": get_tracker().summary(budget_gb=vbudget),
+                    "mcp": {"tools_count": len(mcp.list_tools(tier=scope.tier)),
+                            "servers": mcp.list_servers()},
+                })
+                return
+
+            if msg_type == "agents.cancel":
+                if scope.tier != "owner":
+                    bus.send({"type": "agents.result", "action": "cancel", "ok": False,
+                              "message": "Отмена задач пула разрешена только владельцу."})
+                    return
+                tid = str(message.get("task_id", "") or "").strip()
+                ok = pool.cancel_task(tid) if tid else False
+                bus.send({"type": "agents.result", "action": "cancel", "ok": ok,
+                          "task_id": tid,
+                          "message": f"Задача {tid} отменена." if ok else "Задача не найдена."})
+                return
+
+        if msg_type == "ipw.status":
+            from noah.ipw import get_tracker
+            _cfg = getattr(core, "_config", None) or {}
+            vbudget = float(((_cfg.get("brains") or {}).get("vram_budget_gb")) or 5.5)
+            bus.send({"type": "ipw.status", "ok": True,
+                      "summary": get_tracker().summary(budget_gb=vbudget),
+                      "report": get_tracker().format_report(budget_gb=vbudget)})
+            return
+
+        if msg_type == "mcp.list":
+            from noah.mcp_bridge import get_mcp_bridge
+            from noah.user_isolation import resolve_memory_scope
+            mcp = getattr(core, "_mcp_bridge", None) or get_mcp_bridge()
+            scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            bus.send({
+                "type": "mcp.list",
+                "ok": True,
+                "tier": scope.tier,
+                "tools": mcp.list_tools(tier=scope.tier),
+                "servers": mcp.list_servers(),
+                "summary": mcp.format_summary(tier=scope.tier),
+            })
             return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
@@ -2164,6 +3150,29 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     if isinstance(result, dict):
         bus.send({"type": "core.result", "request_type": msg_type,
                   "result": result})
+
+
+def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
+    """Диспетчер цикла шины: тяжёлые запросы (чат, обзор разума, пул агентов)
+    выполняются в фоновых потоках, чтобы цикл продолжал принимать chat.cancel
+    и опрашивать напоминания без задержек."""
+    mtype = str((message or {}).get("type", ""))
+    is_slow_mind = (
+        mtype == "mind.action"
+        and str((message or {}).get("action", "")).lower() in ("review_now", "run_module")
+    )
+    if mtype in ("chat.user", "chat", "agents.run", "files.rescan") or is_slow_mind:
+        def _run() -> None:
+            try:
+                _process_bus_message(core, bus, message)
+            except Exception:
+                journal_log("ядро", "serve_message_error",
+                            detail=f"ошибка фоновой обработки {mtype}",
+                            level="e")
+        threading.Thread(target=_run, daemon=True,
+                         name=f"noah-bus-{mtype[:16]}").start()
+        return
+    _process_bus_message(core, bus, message)
 
 
 def serve_forever(port: int) -> int:
@@ -2224,8 +3233,14 @@ def serve_forever(port: int) -> int:
         journal_log("ядро", "bgops_error",
                     detail=f"{type(_be).__name__}: {_be}", level="w")
     inbox: "queue.Queue[dict]" = queue.Queue()
+
+    def _on_bus_msg(m: dict) -> None:
+        if isinstance(m, dict) and m.get("type") == "chat.cancel":
+            core.cancel_chat()
+        inbox.put(m)
+
     bus = BusClient(f"ws://127.0.0.1:{int(port)}", origin="core",
-                    on_message=inbox.put)
+                    on_message=_on_bus_msg)
 
     try:
         bus.start()
@@ -2245,7 +3260,7 @@ def serve_forever(port: int) -> int:
     journal_log("ядро", "serve_started",
                 detail=f"служба ядра отвечает на шине ws://127.0.0.1:{port} "
                        f"(мозг: {label})")
-    bus.send({"type": "core.info", "local_model": label})
+    bus.send(_core_info_payload(core, include_profile=True))
     print(f"[NoahCore] Служба ядра на шине ws://127.0.0.1:{port} (мозг: {label})")
 
     # уши поднимаются С ядром, если в конфиге включена будилка
@@ -2281,11 +3296,22 @@ def serve_forever(port: int) -> int:
             journal_log("ядро", "screensense_start_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
 
+    # Запускаем фоновый файловый индекс (Проводник) при включённой опции
+    if getattr(core, "_fileindex", None) is not None and bool((core._config.get("files") or {}).get("index_enabled", True)):
+        try:
+            core._fileindex.start()
+            journal_log("ядро", "fileindex_started",
+                        detail="фоновый индекс файлов запущен")
+        except Exception as exc:
+            journal_log("ядро", "fileindex_start_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
+
     try:
         # core.info повторяется раз в 30 секунд: панель или консоль могут
         # подключиться к шине позже службы, и объявка «ядро на связи: мозг …»
         # должна до них всё-таки дойти.
         last_announce = time.time()
+        last_rem_poll = 0.0
         while True:
             message = None
             try:
@@ -2294,15 +3320,18 @@ def serve_forever(port: int) -> int:
                 pass
             if message is not None:
                 try:
-                    _process_bus_message(core, bus, message)
+                    _dispatch_bus_message(core, bus, message)
                 except Exception:
                     journal_log("ядро", "serve_message_error",
                                 detail="ошибка обработки сообщения службы ядра",
                                 level="e")
-            if time.time() - last_announce >= 30.0:
-                last_announce = time.time()
-                bus.send({"type": "core.info",
-                          "local_model": _chat_model_label(core)})
+            now = time.time()
+            if now - last_rem_poll >= 1.0:
+                last_rem_poll = now
+                core._poll_due_reminders(bus)
+            if now - last_announce >= 30.0:
+                last_announce = now
+                bus.send(_core_info_payload(core))
     except KeyboardInterrupt:
         pass
     finally:

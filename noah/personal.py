@@ -32,6 +32,7 @@ PREF_CATEGORIES: list[tuple[str, str, str]] = [
     ("музыка", "🎵", "Любимая музыка и исполнители"),
     ("еда", "🍲", "Любимая еда и напитки"),
     ("работа", "💼", "Чем занимаетесь, профессия"),
+    ("привычки", "🔁", "Привычки и режим дня"),
     ("интересы", "✨", "Увлечения и интересы"),
     ("цели", "🎯", "Цели и планы"),
     ("питомцы", "🐾", "Домашние животные"),
@@ -70,6 +71,8 @@ _PREF_CATEGORY_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("еда", ("еда", "пицц", "борщ", "суши", "кофе", "чай", "шоколад", "сладост",
              "блюд", "готов", "кушать", "мясо", "рыбу")),
     ("работа", ("работ", "программирова", "код", "кодить", "python", "разработ")),
+    ("привычки", ("привыч", "обычно", "каждый день", "каждое утро", "по утрам",
+                  "по вечерам", "перед сном", "ложусь", "просыпаюсь", "режим")),
     ("спорт", ("спорт", "футбол", "хоккей", "шахмат", "зал", "бег", "велосипед")),
     ("питомцы", ("кош", "собак", "котов", "пёс", "хомяк", "попуга", "рыбк")),
 )
@@ -82,6 +85,37 @@ def prefs_category_guess(what: str) -> str:
         if any(k in low for k in keys):
             return cat
     return "интересы"
+
+
+_AUTO_PREF_PATTERNS: tuple[tuple[re.Pattern, str | None], ...] = (
+    (re.compile(r"(?:^|[.!?;]\s*)(?:моя\s+)?привычка\s*(?:—|-|:|это)?\s*([^.!?\n]{3,80})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:обычно|всегда)\s+((?:пью|ем|встаю|ложусь|работаю|гуляю|читаю|слушаю|смотрю|бегаю)[^.!?\n]{2,70})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:по\s+утрам|по\s+вечерам|каждый\s+день|перед\s+сном)\s+([^.!?\n]{4,70})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:фильм|сериал)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "кино"),
+    (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:игра)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "игры"),
+    (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:музыка|песня|группа)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "музыка"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:очень\s+)?(?:люблю|обожаю|предпочитаю)\s+([^.!?\n]{3,70})", re.I), None),
+)
+
+
+def extract_prefs_from_text(text: str) -> list[tuple[str, str]]:
+    """Выделить предпочтения и привычки из естественной реплики пользователя."""
+    raw = str(text or "").strip()
+    if not raw or "?" in raw or len(raw) > 320:
+        return []
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for rx, forced_cat in _AUTO_PREF_PATTERNS:
+        for m in rx.finditer(raw):
+            val = re.sub(r"\s+", " ", (m.group(1) or "").strip(" ,.;:—-\"'"))
+            if len(val) < 3 or val.lower().startswith(("когда ", "чтобы ", "если ", "как ")):
+                continue
+            cat = forced_cat or prefs_category_guess(m.group(0))
+            key = (cat, val.lower())
+            if key not in seen:
+                seen.add(key)
+                found.append((cat, val[:80]))
+    return found[:4]
 
 
 def _now() -> float:
@@ -350,18 +384,25 @@ class PersonalStore:
                         "author": r[3], "enabled": bool(r[4]), "ts": r[5]})
         return out
 
-    def skills_add(self, name: str, steps: list[dict], author: str = "вы",
+    def skills_add(self, name: str, steps: list[dict] | str, author: str = "вы",
                    profile: str | None = None) -> int:
         prof = profile or self.profile
         name = str(name or "").strip()[:60]
-        if not name or not steps:
+        if isinstance(steps, str):
+            steps_list: list = [{"text": ln.strip(), "target": ln.strip()}
+                                for ln in steps.splitlines() if ln.strip()]
+        elif isinstance(steps, (list, tuple)):
+            steps_list = list(steps)
+        else:
+            steps_list = []
+        if not name or not steps_list:
             return 0
         with self._lock:
             # SQLite lower() не умеет кириллицу — сравниваем в Python
             rows = self._conn.execute(
                 "SELECT id, name FROM skills WHERE profile = ?", (prof,)).fetchall()
             dup = next((r for r in rows if str(r[1]).lower() == name.lower()), None)
-            payload = json.dumps(steps[:20], ensure_ascii=False)
+            payload = json.dumps(steps_list[:20], ensure_ascii=False)
             if dup:      # перезапись существующего навыка тем же именем
                 self._conn.execute(
                     "UPDATE skills SET steps = ?, author = ?, enabled = 1 WHERE id = ?",
@@ -383,11 +424,17 @@ class PersonalStore:
         return bool(cur.rowcount)
 
     def skills_find(self, text: str, profile: str | None = None) -> dict | None:
-        """«запусти навык чай» → навык по имени (в любом регистре, частично)."""
+        """«запусти навык чай» или id → навык по ID или имени."""
         prof = profile or self.profile
+        raw = str(text or "").strip()
+        if raw.isdigit():
+            sid = int(raw)
+            for s in self.skills_list(prof):
+                if int(s.get("id") or 0) == sid:
+                    return s
         t = re.sub(r"^\s*(?:ну\s+)?(?:пожалуйста\s+)?"
                    r"(?:запусти(?:ть)?|выполни(?:ть)?|включи(?:ть)?|открой(?:те)?)\s+"
-                   r"(?:навык|скилл|сценарий|команду)\s*", "", str(text or ""),
+                   r"(?:навык|скилл|сценарий|команду)\s*", "", raw,
                    flags=re.IGNORECASE).strip(" !.?…")
         t = re.sub(r"\s*(?:навык|скилл|сценарий)\s*$", "", t, flags=re.IGNORECASE).strip()
         if not t:
@@ -447,9 +494,15 @@ class PersonalStore:
 
     def projects_find(self, text: str, profile: str | None = None) -> dict | None:
         prof = profile or self.profile
+        raw = str(text or "").strip()
+        if raw.isdigit():
+            pid = int(raw)
+            for p in self.projects_list(prof):
+                if int(p.get("id") or 0) == pid:
+                    return p
         t = re.sub(r"^\s*(?:ну\s+)?(?:пожалуйста\s+)?"
                    r"(?:открой(?:те)?|запусти(?:ть)?|покажи)\s+(?:проект|проэкт)\s*",
-                   "", str(text or ""), flags=re.IGNORECASE).strip(" !.?…")
+                   "", raw, flags=re.IGNORECASE).strip(" !.?…")
         if not t:
             return None
         low = t.lower()

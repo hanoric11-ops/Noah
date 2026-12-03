@@ -44,6 +44,7 @@ except Exception:                       # pragma: no cover
         pass
 
 from noah.mind.memory import KnowledgeStore
+from noah.mind.knowledge import SemanticLayer
 from noah.mind.evolution import EvolutionEngine
 from noah.mind.modules import ModuleRegistry
 
@@ -61,6 +62,7 @@ class Mind:
         self.dir = root
         self.profile = str(profile or "default")
         self.knowledge = KnowledgeStore(root / "memory.db", profile=self.profile)
+        self.semantic = SemanticLayer(self.knowledge, profile=self.profile)
         self.evolution = EvolutionEngine(
             root, knowledge=self.knowledge, brain=self._ask_brain,
             cfg=mcfg, version=version, base_dir=BASE_DIR)
@@ -71,6 +73,13 @@ class Mind:
         self._brain_lock = threading.Lock()
         self._router = None
         self._pending_confirm: str | None = None
+
+    def set_profile(self, profile: str) -> None:
+        """Переключить активный профиль Разума (KnowledgeStore + SemanticLayer)."""
+        prof = str(profile or "default")
+        self.profile = prof
+        self.knowledge.profile = prof
+        self.semantic.profile = prof
 
     # ------------------------------------------------------------ мозг (роль selfdev)
     def _ask_brain(self, system: str, user: str) -> str | None:
@@ -215,15 +224,19 @@ class Mind:
     def context_block(self, user_text: str, top_k: int | None = None) -> str | None:
         """Блок «Память Ной» для контекста диалога (короткий, релевантный).
 
-        Объединяет долговременную память, релевантный граф знаний и
-        активную карточку-личность (v0.37.0, №30 SillyTavern).
+        Объединяет семантический поиск по долговременной памяти (cognee-слой),
+        multi-hop граф знаний и активную карточку-личность (v0.37.0, №30 SillyTavern).
         """
         try:
             k = int(top_k or 6)
-            parts = [self.knowledge.context_block(user_text, top_k=k)]
-            graph = self.knowledge.graph_context(user_text)
-            if graph:
-                parts.append(graph)
+            sem = self.semantic.context_block(user_text, top_k=k)
+            if sem:
+                parts = [sem]
+            else:
+                parts = [self.knowledge.context_block(user_text, top_k=k)]
+                graph = self.knowledge.graph_context(user_text)
+                if graph:
+                    parts.append(graph)
             # v0.37.0: активная карточка-личность — в тот же блок контекста;
             # карточки нет — блок не меняется ни на символ.
             try:
@@ -233,7 +246,21 @@ class Mind:
                     parts.append(persona)
             except Exception:
                 pass
-            return "\n\n".join(p for p in parts if p)
+            return "\n\n".join(p for p in parts if p) or None
+        except Exception:
+            return None
+
+    def cognify_turn(self, user_text: str) -> dict | None:
+        """Авто-извлечение триплетов/фактов из реплики пользователя (если явные)."""
+        try:
+            from noah.mind.knowledge import extract_knowledge_triplets
+            txt = str(user_text or "").strip()
+            if len(txt) < 10:
+                return None
+            triplets = extract_knowledge_triplets(txt)
+            if not triplets:
+                return None
+            return self.semantic.cognify(txt, source="диалог", store_note=True)
         except Exception:
             return None
 
@@ -251,13 +278,42 @@ class Mind:
         a = str(action or "status").lower()
         try:
             if a == "remember":
-                nid = self.knowledge.remember(str(kw.get("content", "")),
+                txt = str(kw.get("content", ""))
+                nid = self.knowledge.remember(txt,
                                               topic=kw.get("topic"),
                                               kind=kw.get("kind", "факт"),
                                               importance=int(kw.get("importance", 1)),
                                               source=str(kw.get("source", "ядро")))
+                if nid:
+                    self.semantic.index_note(nid, txt, source=str(kw.get("source", "ядро")))
+                    self.semantic.cognify(txt, source=str(kw.get("source", "ядро")), store_note=False, note_id=nid)
                 return {"status": "ok", "id": nid} if nid else \
                     {"status": "ignored", "message": "пусто или дубликат"}
+            if a == "cognify":
+                return self.semantic.cognify(
+                    str(kw.get("text", "")),
+                    source=str(kw.get("source", "диалог")),
+                    topic=kw.get("topic"),
+                    importance=int(kw.get("importance", 1)),
+                    store_note=bool(kw.get("store_note", True)),
+                )
+            if a == "semantic_search":
+                res = self.semantic.retrieve(
+                    str(kw.get("query", "")),
+                    top_k=int(kw.get("top_k", 6)),
+                    hops=int(kw.get("hops", 2)),
+                )
+                return {"status": "ok", **res}
+            if a == "graph_traverse":
+                seeds = kw.get("seeds") or [str(kw.get("name", ""))]
+                if isinstance(seeds, str):
+                    seeds = [seeds]
+                paths = self.semantic.traverse_graph(
+                    [str(s) for s in seeds if str(s).strip()],
+                    hops=int(kw.get("hops", 2)),
+                    max_paths=int(kw.get("max_paths", 12)),
+                )
+                return {"status": "ok", "paths": paths}
             if a == "search":
                 return {"status": "ok",
                         "items": self.knowledge.search(str(kw.get("query", "")),
@@ -268,9 +324,12 @@ class Mind:
                 return {"status": "ok" if self.knowledge.forget(int(kw["id"]))
                         else "not_found"}
             if a == "edit":
-                return {"status": "ok" if self.knowledge.edit(int(kw["id"]),
-                                                              str(kw.get("content", "")))
-                        else "not_found"}
+                nid = int(kw["id"])
+                new_txt = str(kw.get("content", ""))
+                ok = self.knowledge.edit(nid, new_txt)
+                if ok and new_txt.strip():
+                    self.semantic.index_note(nid, new_txt, source=str(kw.get("source", "правка")))
+                return {"status": "ok" if ok else "not_found"}
             if a == "history":
                 return {"status": "ok", "items": self.knowledge.history(int(kw["id"]))}
             if a == "reflections":
@@ -304,14 +363,31 @@ class Mind:
                 return {"status": "ok", "node": node} if node else \
                     {"status": "not_found", "message": "сущность не найдена в графе знаний"}
             if a == "graph_stats":
-                return {"status": "ok", **self.knowledge.graph_stats()}
+                st = self.knowledge.graph_stats()
+                if not st.get("nodes"):
+                    try:
+                        for n in (self.knowledge.notes(limit=60) or []):
+                            txt = str(n.get("content") or "").strip()
+                            if txt:
+                                self.semantic.cognify(
+                                    txt,
+                                    source=str(n.get("source") or "память"),
+                                    store_note=False,
+                                    note_id=int(n.get("id") or 0),
+                                )
+                        st = self.knowledge.graph_stats()
+                    except Exception:
+                        pass
+                return {"status": "ok", **st}
             if a == "graph_export":
                 return {"status": "ok", "graph": self.knowledge.graph_export()}
             if a == "graph_import":
                 added = self.knowledge.graph_import(kw.get("graph") or {})
                 return {"status": "ok", "added": added}
             if a == "review_now":
-                return {"status": "ok", "text": self.evolution.review_now(trigger="ядро")}
+                bg = bool(kw.get("background", not bool(kw.get("sync", False))))
+                return {"status": "ok",
+                        "text": self.evolution.review_now(trigger="ядро", background=bg)}
             if a == "review_status":
                 return {"status": "ok", "text": self.evolution.status_summary(),
                         "last_report": self.evolution.last_report()}
@@ -337,12 +413,16 @@ class Mind:
             if a == "modules":
                 return {"status": "ok", "items": self.modules.list_modules()}
             if a == "run_module":
+                if kw.get("sync"):
+                    return self.modules.run(str(kw.get("name", "")),
+                                            confirmed=bool(kw.get("confirmed")))
                 return self.modules.run_async(str(kw.get("name", "")),
                                               confirmed=bool(kw.get("confirmed")))
             if a == "module_result":
                 return {"status": "ok", "text": self.modules.last_result()}
             if a == "status":
                 return {"status": "ok",
+                        "evolve": self.evolution.evolve_enabled(),
                         "memory": self.knowledge.stats(),
                         "evolution": self.evolution.status_summary(),
                         "modules": [m["name"] for m in self.modules.list_modules()]}

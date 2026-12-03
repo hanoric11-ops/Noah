@@ -27,8 +27,8 @@ def parse_due(due: str) -> float | None:
         return None
     now = datetime.now()
 
-    # относительное: "+90", "45", "+15m", "+2h", "+1d", "+5мин", "+3ч", "+2дн"
-    m = re.fullmatch(r"\+?(\d{1,6})\s*([a-zа-яё]*)", s, re.IGNORECASE)
+    # относительное: "+90", "45", "+15m", "+2h", "+1d", "+5мин", "через 5 мин"
+    m = re.fullmatch(r"(?:через\s+)?\+?(\d{1,6})\s*([a-zа-яё]*)", s, re.IGNORECASE)
     if m:
         num = int(m.group(1))
         unit = m.group(2).lower().rstrip(".")
@@ -112,9 +112,11 @@ _REMIND_PREFIX_RE = re.compile(
 # v0.9.2: ПОЛНЫЕ слова ПЕРВЫЕ в чередовании — раньше «через 5 секунд»
 # съедало только «5 сек», и в тексте оставалось висеть «унд» (баг хозяина).
 _REL_RE = re.compile(
-    r"через\s+(\d+(?:[.,]\d+)?)\s*"
+    r"(?:через\s+\+?|\+)?"
+    r"(?:(\d+(?:[.,]\d+)?)\s*"
     r"(секунд\w*|секунды|секунда|минут\w*|минута|часа|часов?|дней|дня|дн\w*"
-    r"|с(?:ек)?|м(?:ин)?\w*|ч(?:ас)?\w*|д(?:н)?\w*)"
+    r"|сек|мин|час)"
+    r"|(?:через\s+|\+)(\d+(?:[.,]\d+)?)\s*(с|м|ч|д))"
     r"|через\s+(полминуты|полчаса|полдня|полтора\s+часа|пару\s+минут|пару\s+часов)",
     re.IGNORECASE)
 
@@ -176,8 +178,10 @@ def parse_reminder_input(text: str) -> tuple[str, str | None]:
     if m:
         if m.group(1) is not None:
             secs = _rel_seconds(m.group(1), m.group(2))
+        elif m.group(3) is not None:
+            secs = _rel_seconds(m.group(3), m.group(4))
         else:
-            secs = _word_seconds(m.group(3))
+            secs = _word_seconds(m.group(5))
         if secs and secs > 0:
             due = f"+{secs}s"
     if due is None:

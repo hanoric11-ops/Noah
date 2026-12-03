@@ -320,6 +320,13 @@ class KnowledgeStore:
                 "UPDATE notes SET content = ?, version = ?, updated = ? "
                 "WHERE id = ?",
                 (new_content, int(row[1]) + 1, time.time(), int(note_id)))
+            has_sem = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+            ).fetchone()
+            if has_sem:
+                self._conn.execute(
+                    "DELETE FROM semantic_chunks WHERE note_id = ? AND profile = ?",
+                    (int(note_id), self.profile))
             self._conn.commit()
         return True
 
@@ -328,8 +335,16 @@ class KnowledgeStore:
             cur = self._conn.execute(
                 "DELETE FROM notes WHERE id = ? AND profile = ?",
                 (int(note_id), self.profile))
-            self._conn.execute(
-                "DELETE FROM note_versions WHERE note_id = ?", (int(note_id),))
+            if cur.rowcount:
+                self._conn.execute(
+                    "DELETE FROM note_versions WHERE note_id = ?", (int(note_id),))
+                has_sem = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+                ).fetchone()
+                if has_sem:
+                    self._conn.execute(
+                        "DELETE FROM semantic_chunks WHERE note_id = ? AND profile = ?",
+                        (int(note_id), self.profile))
             self._conn.commit()
         return bool(cur.rowcount)
 
@@ -364,6 +379,11 @@ class KnowledgeStore:
     def history(self, note_id: int) -> list[dict]:
         """Прежние версии заметки (ouroboros-принцип: правки не стирают прошлое)."""
         with self._lock:
+            own = self._conn.execute(
+                "SELECT 1 FROM notes WHERE id = ? AND profile = ?",
+                (int(note_id), self.profile)).fetchone()
+            if not own:
+                return []
             rows = self._conn.execute(
                 "SELECT content, ts FROM note_versions WHERE note_id = ? "
                 "ORDER BY ts DESC", (int(note_id),)).fetchall()
@@ -448,15 +468,30 @@ class KnowledgeStore:
     # ------------------------------------------------------------------ служебное
     def rename_profile(self, old: str, new: str) -> None:
         with self._lock:
-            for table in ("notes", "reflections"):
+            tables = ["notes", "reflections", "graph_nodes", "graph_edges"]
+            has_sem = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+            ).fetchone()
+            if has_sem:
+                tables.append("semantic_chunks")
+            for table in tables:
                 self._conn.execute(
                     f"UPDATE {table} SET profile = ? WHERE profile = ?", (new, old))
             self._conn.commit()
 
     def delete_profile(self, name: str) -> None:
         with self._lock:
-            self._conn.execute("DELETE FROM notes WHERE profile = ?", (name,))
-            self._conn.execute("DELETE FROM reflections WHERE profile = ?", (name,))
+            self._conn.execute(
+                "DELETE FROM note_versions WHERE note_id IN "
+                "(SELECT id FROM notes WHERE profile = ?)", (name,))
+            tables = ["notes", "reflections", "graph_edges", "graph_nodes"]
+            has_sem = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_chunks'"
+            ).fetchone()
+            if has_sem:
+                tables.append("semantic_chunks")
+            for table in tables:
+                self._conn.execute(f"DELETE FROM {table} WHERE profile = ?", (name,))
             self._conn.commit()
 
     def stats(self) -> dict:
