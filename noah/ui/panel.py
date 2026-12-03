@@ -1978,8 +1978,13 @@ class Panel(QMainWindow):
         _is_blue = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.BlueMouth)
                     if hasattr(ve, "BlueMouth") else False)
         if _is_blue:
-            extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime, 44.1 кГц): "
-                     "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
+            prov = getattr(ve.ENGINE.mouth, "_active_provider", "CPUExecutionProvider")
+            if prov in ("CUDAExecutionProvider", "DmlExecutionProvider"):
+                extra = (f"Blue TTS v3 работает на видеокарте ({prov}, 44.1 кГц). "
+                         "Голос применяется к следующим фразам.")
+            else:
+                extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime int8, 44.1 кГц): "
+                         "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
         else:
             extra = "Голос применяется к следующим фразам."
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и

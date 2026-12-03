@@ -860,5 +860,122 @@ def test_gpu_acceleration_and_streaming_tts(tmp_path, monkeypatch):
     assert "self.speaker.stop()" in panel_src
 
 
+def test_g2p_participles_numerals_human_audio_fast_and_llamacpp_warmup(tmp_path, monkeypatch):
+    """Расширенные правила G2P (-тельн-, -ена/-ено, числит., сш/зж), voice_human, быстрый _play и llamacpp.warmup."""
+    import sys as _sys
+    import types as _types
+    import wave as _wave
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+    from noah.voice_human import ensure_one_language, humanize_punctuation
+    from noah.voice import Speaker
+    from noah.brains import Router
+    from noah.brains.llamacpp import LlamaCppProvider
+    import noah.llama_server as ls
+
+    g = RuG2P()
+
+    def _stress_pos(word: str) -> int | None:
+        w = _restore_yo(word.lower())
+        if w in _STRESS_WORDS:
+            return _STRESS_WORDS[w]
+        for i, c in enumerate(w):
+            if c == "ё":
+                return i
+        return _guess_stress_smart(w, list(w))
+
+    cases = [
+        ("действительно", 6),
+        ("охуительный", 3),
+        ("обязательно", 4),
+        ("включена", 7),
+        ("отключено", 8),
+        ("подключено", 9),
+        ("удален", 4),
+        ("позвонит", 6),
+        ("обновит", 5),
+        ("пятнадцатого", 4),
+        ("двадцатого", 5),
+        ("тридцатый", 5),
+        ("сорокового", 7),
+        ("пиздобол", 6),
+        ("хуесос", 4),
+        ("рукожопый", 5),
+        ("распиздяй", 7),
+        ("ебанат", 4),
+        ("хуеплет", 5),
+    ]
+    for word, exp in cases:
+        got = _stress_pos(word)
+        assert got == exp, f"{word}: got {got}, expected {exp}"
+
+    assert g.phonemize("бесшумно")[0] == "bʲɪʂˈumnə"
+    assert g.phonemize("позже")[0] == "pˈoʐə"
+
+    # 2. voice_human: современные термины и единицы/валюты/диапазоны
+    spoken = humanize_punctuation(ensure_one_language("CUDA на RTX: рост 25%, цена $10, версия v0.37.1, 10-15 мс", "ru"))
+    assert "куда" in spoken.lower() and "ар-ти-экс" in spoken.lower()
+    assert "25 процентов" in spoken and "10 долларов" in spoken
+    assert "0 37 1" in spoken and "10, 15" in spoken
+
+    # 3. Speaker._play: потоковый ресемпл в RAM (без создания tmp noah_play_*.wav)
+    wav_44k = tmp_path / "src44k.wav"
+    samples = (np.sin(np.linspace(0, 20, 4410)) * 8000).astype("<i2")
+    with _wave.open(str(wav_44k), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(44100)
+        wf.writeframes(samples.tobytes())
+
+    written = []
+    opened = []
+
+    class _FakeStream:
+        def __init__(self, samplerate, blocksize, dtype, channels, device):
+            opened.append((samplerate, dtype, channels))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def write(self, data):
+            written.append(len(bytes(data)))
+
+    monkeypatch.setitem(_sys.modules, "sounddevice", _types.SimpleNamespace(
+        RawOutputStream=_FakeStream,
+        query_devices=lambda *a, **kw: ({"index": 0, "name": "Fake"} if kw else []),
+    ))
+    sp = Speaker.__new__(Speaker)
+    sp.volume = 0.8
+    sp.app_volume = 1.0
+    sp.output_device = None
+    sp._out_cache = (None, 0, 10**12)
+    import threading as _thr
+    sp._stop_evt = _thr.Event()
+    sp._fail = lambda msg: (_ for _ in ()).throw(AssertionError(msg))
+    sp._play(wav_44k)
+    assert opened == [(48000, "int16", 2)]
+    assert sum(written) > 10_000
+    assert not list(tmp_path.glob("noah_play_*.wav"))
+
+    # 4. LlamaCppProvider.warmup() + BrainRouter.warmup() + llama_server flags
+    posted = []
+    monkeypatch.setattr("noah.brains.llamacpp.requests", _types.SimpleNamespace(
+        post=lambda url, json=None, timeout=None: (posted.append((url, json)), _types.SimpleNamespace(status_code=200))[1]
+    ))
+    router = Router({"local": {"enabled": True, "provider": "llamacpp", "base_url": "http://127.0.0.1:8080/v1", "model": "qwen3"}})
+    assert isinstance(router.local, LlamaCppProvider)
+    router.warmup()
+    assert len(posted) == 1 and posted[0][1]["max_tokens"] == 1
+
+    captured_cmd = []
+    monkeypatch.setattr(ls, "find_server_binary", lambda: Path("/tmp/fake-llama-server.py"))
+    monkeypatch.setattr(ls.subprocess, "Popen", lambda cmd, **kw: captured_cmd.append(cmd) or object())
+    ls._spawn(Path("/tmp/m.gguf"), 8080, "127.0.0.1", 4096)
+    assert "--parallel" in captured_cmd[0] and "--threads" in captured_cmd[0]
+
+
+
 
 

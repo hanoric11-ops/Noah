@@ -238,8 +238,9 @@ class Router:
 
     def warmup(self) -> None:
         """Прогрев локальной модели при старте (вес в память заранее)."""
-        if self.local:
-            self.local.warmup()
+        fn = getattr(self.local, "warmup", None)
+        if callable(fn):
+            fn()
 
     # ---------- приватность ----------
     @staticmethod

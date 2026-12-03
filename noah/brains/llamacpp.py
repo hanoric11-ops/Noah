@@ -78,6 +78,24 @@ class LlamaCppProvider(OpenAICompatProvider):
             else f"локально · llama.cpp · {self.model}"
         )
 
+    def warmup(self) -> None:
+        """Прогреть llama.cpp-сервер коротким пингом при старте (без падений)."""
+        try:
+            url = f"{self.base_url.rstrip('/')}/chat/completions"
+            requests.post(
+                url,
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": "пинг"}],
+                    "max_tokens": 1,
+                    "stream": False,
+                },
+                timeout=(5, 30),
+            )
+            log.info("llama.cpp %s прогрет", self.model)
+        except Exception as e:
+            log.debug("Прогрев llama.cpp не удался (не страшно): %s", e)
+
     def _model_exists(self, model_name: str) -> bool:
         """Проверяет наличие модели на сервере llama.cpp."""
         try:

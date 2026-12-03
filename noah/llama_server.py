@@ -109,16 +109,46 @@ def health(port: int = DEFAULT_PORT, host: str = DEFAULT_HOST) -> dict:
 
 # ------------------------------------------------------------- процесс
 
+_HELP_FLAGS_CACHE: dict[str, str] = {}
+
+
+def _server_help(bin_path: Path) -> str:
+    key = str(bin_path)
+    if key in _HELP_FLAGS_CACHE:
+        return _HELP_FLAGS_CACHE[key]
+    if bin_path.suffix.lower() in (".py", ".bat", ".cmd", ".sh"):
+        _HELP_FLAGS_CACHE[key] = ""
+        return ""
+    try:
+        res = subprocess.run(
+            [key, "--help"],
+            capture_output=True, text=True, timeout=1.5,
+            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
+        )
+        txt = (res.stdout or "") + "\n" + (res.stderr or "")
+    except Exception:
+        txt = ""
+    _HELP_FLAGS_CACHE[key] = txt
+    return txt
+
+
 def _spawn(spec_path: Path, port: int, host: str, ctx: int) -> subprocess.Popen:
     """Запустить llama-server с моделью. child inherits nothing critical."""
+    bin_path = find_server_binary()
+    threads = max(2, min(8, (os.cpu_count() or 4) // 2))
     cmd = [
-        str(find_server_binary()),
+        str(bin_path),
         "--model", str(spec_path),
         "--host", host, "--port", str(port),
         "--ctx-size", str(ctx),
         "--n-gpu-layers", "auto",   # GPU если есть — честная автоадаптация
+        "--parallel", "1",          # 1 слот KV-кэша: быстрее prefill и меньше VRAM
+        "--threads", str(threads),
         "--no-web-ui",
     ]
+    help_txt = _server_help(bin_path) if bin_path is not None else ""
+    if "--flash-attn" in help_txt:
+        cmd.append("--flash-attn")
     creationflags = 0
     if sys.platform == "win32":
         creationflags = subprocess.CREATE_NO_WINDOW

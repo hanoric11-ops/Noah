@@ -563,11 +563,16 @@ def write_wav_48k(out_wav: Path, data, src_rate: int,
         w.setsampwidth(2)
         w.setframerate(48000)
         if stereo:
-            st = _array.array("h")
-            for s in mono:
-                st.append(s)
-                st.append(s)
-            w.writeframes(st.tobytes())
+            try:
+                import numpy as np
+                arr_i = np.frombuffer(mono.tobytes(), dtype="<i2")
+                w.writeframes(np.column_stack([arr_i, arr_i]).tobytes())
+            except Exception:
+                st = _array.array("h")
+                for s in mono:
+                    st.append(s)
+                    st.append(s)
+                w.writeframes(st.tobytes())
         else:
             w.writeframes(mono.tobytes())
     return out_wav
@@ -647,6 +652,7 @@ class Speaker:
         self._abort = threading.Event()
         self._wakeup = threading.Event()
         self._last_text = ""
+        self._out_cache: tuple = (None, None, 0.0)
         self._alive = True
         self._worker = threading.Thread(target=self._run, daemon=True,
                                         name="noah-speaker")
@@ -895,43 +901,92 @@ class Speaker:
             if eng is not None:
                 eng.mouth_busy.clear()
 
+    def _get_output_device(self):
+        now = time.time()
+        key = self.output_device
+        c_key, c_idx, c_t = self._out_cache
+        if now - c_t < 10.0 and c_key == key:
+            return c_idx
+        dev_idx, _dn = _resolve_output(key)
+        self._out_cache = (key, dev_idx, now)
+        return dev_idx
+
     def _play(self, wav: Path) -> None:
-        """Играем 48 кГц стерео с возможностью перебоя (_stop_evt)."""
-        import array
+        """Играем 48 кГц стерео в памяти с возможностью перебоя (_stop_evt)."""
         try:
             import sounddevice as sd
         except Exception as e:
             self._fail(f"нет звуковой библиотеки sounddevice: {e}")
             return
-        data, rate = _wav_to_float_mono(wav)
-        path48 = wav
-        if data is not None and int(rate) != 48000:
-            path48 = write_wav_48k(tmp_wav("noah_play"), data, rate)
-        dev_idx, _dn = _resolve_output(self.output_device)
-        with wave.open(str(path48), "rb") as w:
-            fr, nch = w.getframerate(), w.getnchannels()
-            frames = w.readframes(w.getnframes())
-        a = array.array("h")
-        a.frombytes(frames)
-        vol = self.volume
-        if abs(vol - 1.0) > 0.01:
-            a = array.array("h", (max(-32768, min(32767, int(s * vol)))
-                                  for s in a))
-        chunk = fr // 10 * nch          # ~0,1 с
+
+        dev_idx = self._get_output_device()
+        vol = float(self.volume)
+        raw_bytes: bytes | None = None
+        play_fr, play_nch = 48000, 2
+
         try:
-            with sd.RawOutputStream(samplerate=fr, blocksize=0,
-                                    dtype="int16", channels=nch,
+            import numpy as np
+            with wave.open(str(wav), "rb") as w:
+                nch, sw, fr, n = (w.getnchannels(), w.getsampwidth(),
+                                  w.getframerate(), w.getnframes())
+                raw = w.readframes(n)
+            if sw == 2 and raw:
+                arr = np.frombuffer(raw, dtype="<i2")
+                if nch > 1:
+                    arr = arr.reshape(-1, nch)[:, 0]
+                if int(fr) != 48000:
+                    flt = arr.astype(np.float32) / 32768.0
+                    rs = np.asarray(resample_to_48k(flt, int(fr), 48000), dtype=np.float32)
+                    if abs(vol - 1.0) > 0.01:
+                        rs = rs * vol
+                    pcm = np.clip(rs * 32767.0, -32768.0, 32767.0).astype("<i2")
+                else:
+                    if abs(vol - 1.0) > 0.01:
+                        pcm = np.clip(arr.astype(np.float32) * vol, -32768.0, 32767.0).astype("<i2")
+                    else:
+                        pcm = arr
+                raw_bytes = np.column_stack([pcm, pcm]).tobytes()
+        except Exception:
+            raw_bytes = None
+
+        tmp_play: Path | None = None
+        try:
+            if raw_bytes is None:
+                import array
+                data, rate = _wav_to_float_mono(wav)
+                path48 = wav
+                if data is not None and int(rate) != 48000:
+                    tmp_play = write_wav_48k(tmp_wav("noah_play"), data, rate)
+                    path48 = tmp_play
+                with wave.open(str(path48), "rb") as w:
+                    play_fr, play_nch = w.getframerate(), w.getnchannels()
+                    frames = w.readframes(w.getnframes())
+                a = array.array("h")
+                a.frombytes(frames)
+                if abs(vol - 1.0) > 0.01:
+                    a = array.array("h", (max(-32768, min(32767, int(s * vol))) for s in a))
+                raw_bytes = a.tobytes()
+
+            chunk_bytes = max(4, (play_fr // 10) * play_nch * 2)
+            mv = memoryview(raw_bytes)
+            with sd.RawOutputStream(samplerate=play_fr, blocksize=0,
+                                    dtype="int16", channels=play_nch,
                                     device=dev_idx) as stream:
-                ensure_app_volume(self.app_volume)   # v0.25.0: микшер, не тишина
-                for i in range(0, len(a), chunk):
+                ensure_app_volume(self.app_volume, throttle=5.0)
+                for i in range(0, len(mv), chunk_bytes):
                     if self._stop_evt.is_set():
                         return
-                    stream.write(a[i:i + chunk].tobytes())
+                    stream.write(mv[i:i + chunk_bytes])
         except Exception as e:
-            # нестандартный путь — последний шанс: простой play_wav
             log.warning("прерываемая игра не удалась (%s) — простой путь", e)
             if not self._stop_evt.is_set():
-                play_wav(path48, device=self.output_device, volume=vol)
+                play_wav(tmp_play or wav, device=self.output_device, volume=vol)
+        finally:
+            if tmp_play is not None:
+                try:
+                    tmp_play.unlink(missing_ok=True)
+                except Exception:                         # noqa: BLE001
+                    pass
 
 
 # ------------------------------------------------------------------ Listener

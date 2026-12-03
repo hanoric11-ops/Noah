@@ -1519,7 +1519,9 @@ class Engine:
         parts = []
         if self.ears:
             if self.ears._use_gigaam():
-                parts.append("уши: GigaAM (быстрые) + whisper запасной")
+                g_prov = getattr(getattr(self.ears, "_gigaam", None), "_provider", "")
+                g_dev = f" [{g_prov}]" if g_prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else ""
+                parts.append(f"уши: GigaAM{g_dev} (быстрые) + whisper запасной")
             else:
                 parts.append("уши: " + ("готовы" if self.ears.ready
                                         else (f"нет ({self.ears.failed})" if self.ears.failed
@@ -1527,7 +1529,9 @@ class Engine:
         if self.mouth:
             vname = voice_label(self.mouth.voice)
             eng_name = "Blue TTS v3"
-            parts.append("рот: " + (f"{eng_name} «{vname}» готов" if self.mouth.ready
+            m_prov = getattr(self.mouth, "_active_provider", "")
+            m_dev = f", {m_prov}" if m_prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else ""
+            parts.append("рот: " + (f"{eng_name} «{vname}»{m_dev} готов" if self.mouth.ready
                                     else (f"нет ({self.mouth.failed})" if self.mouth.failed
                                           else f"{eng_name} «{vname}» (докачается при старте)")))
         return " · ".join(parts) if parts else "движок не собран"
