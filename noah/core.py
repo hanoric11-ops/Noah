@@ -824,14 +824,21 @@ class NoahCore:
             if m.get("role") == "user":
                 last_user = str(m.get("content", "") or "").strip().lower()
                 break
-        # Простые фразы — быстрый ответ без мозга
-        if last_user and len(last_user) < 40:
+        # Простые фразы — быстрый ответ без мозга (отключено при активной карточке
+        # личности, чтобы даже приветствие звучало в образе персонажа)
+        try:
+            from noah import personas as _personas_mod
+            _persona_slug = _personas_mod.active_slug() or ""
+        except Exception:
+            _persona_slug = ""
+        if last_user and len(last_user) < 40 and not _persona_slug:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
-        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю)
+        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю и личности)
         prof_prefix = f"{scope_profile}::" if scope_profile else ""
-        cache_key = (prof_prefix + last_user[:200]) if last_user else ""
+        pers_prefix = f"persona={_persona_slug}::" if _persona_slug else ""
+        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if last_user else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -1341,6 +1348,22 @@ class NoahCore:
                                 "рамках текущего вопроса, не раскрывая личные сведения."
                             ),
                         })
+                    # Активная карточка личности (v0.37 шаг 1 №30 SillyTavern):
+                    # врезается напрямую в системный промпт ядра (даже без mind),
+                    # не дублируя блок, если mind.context_block уже вложил его.
+                    if (scope is None or scope.tier != "unverified") and not (
+                        kn and "ЛИЧНОСТЬ (" in str(kn)
+                    ):
+                        try:
+                            from noah import personas as _personas_mod
+                            _fast_p = bool(
+                                ((self._config.get("brains") or {}).get("local") or {}).get("fast", True)
+                            )
+                            _pb = _personas_mod.persona_block(fast=_fast_p)
+                            if _pb:
+                                chat_msgs.insert(0, {"role": "system", "content": _pb})
+                        except Exception:
+                            pass
                     # v0.32.2: релевантные системные навыки SKILL.md
                     sk = self._skills_context(str(content or ""))
                     if sk:
@@ -2642,6 +2665,8 @@ _KNOWN_TYPES = frozenset((
     # Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост
     "agents.status", "agents.plan", "agents.run", "agents.cancel",
     "ipw.status", "mcp.list",
+    # v0.37 (шаг 1 №30 SillyTavern): выбор/импорт/сброс карточек личности
+    "persona.list", "persona.set", "persona.off", "persona.import", "persona.delete",
 ))
 
 
@@ -2863,6 +2888,66 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             _kind = str(message.get("kind", "") or "")
             items = core._personal_list(_kind)
             bus.send({"type": "personal.list", "kind": _kind, "items": items})
+            return
+
+        if msg_type in ("persona.list", "persona.set", "persona.off",
+                        "persona.import", "persona.delete"):
+            from noah import personas as _personas_mod
+            if msg_type == "persona.list":
+                bus.send({
+                    "type": "persona.list",
+                    "items": _personas_mod.list_personas(),
+                    "active": _personas_mod.active_slug(),
+                })
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _p_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _p_scope.tier != "owner":
+                bus.send({"type": "persona.result", "ok": False,
+                          "message": "Управление личностью доступно только владельцу."})
+                return
+            ok = False
+            msg_out = ""
+            if msg_type == "persona.set":
+                slug = str(message.get("slug") or message.get("name") or "").strip()
+                ok = _personas_mod.set_active(slug)
+                msg_out = (f"Личность «{slug}» включена." if ok
+                           else f"Личность «{slug}» не найдена.")
+            elif msg_type == "persona.off":
+                _personas_mod.off()
+                ok = True
+                msg_out = "Личность сброшена (обычный Ной)."
+            elif msg_type == "persona.import":
+                fpath = str(message.get("path", "") or "").strip()
+                try:
+                    res = _personas_mod.import_card(fpath)
+                    ok = True
+                    msg_out = f"Карточка «{res['name']}» импортирована."
+                except Exception as exc:
+                    ok = False
+                    msg_out = str(exc)
+            elif msg_type == "persona.delete":
+                slug = str(message.get("slug") or message.get("name") or "").strip()
+                ok = _personas_mod.delete_persona(slug)
+                msg_out = ("Карточка удалена." if ok else "Карточка не найдена.")
+            if ok:
+                try:
+                    cache = getattr(core, "_answer_cache", None)
+                    if isinstance(cache, dict):
+                        cache.clear()
+                except Exception:
+                    pass
+            bus.send({"type": "persona.result", "ok": ok, "message": msg_out,
+                      "active": _personas_mod.active_slug()})
+            bus.send({
+                "type": "persona.list",
+                "items": _personas_mod.list_personas(),
+                "active": _personas_mod.active_slug(),
+            })
             return
 
         if msg_type in ("prefs.add", "prefs.delete",

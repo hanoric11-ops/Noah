@@ -1433,6 +1433,186 @@ def test_brain_warmup_voice_channel_clean_speech_and_stream_step(monkeypatch, tm
     assert ch_after == "Всё работает отлично!" and p_after == len(s_intro)
 
 
+def test_airi_avatar_liveness_and_panel_v037_hooks():
+    """Блок A+B (v0.37): живая мимика аватара + контролы личности в panel.py + строгий CRLF."""
+    import sys
+    import types
+
+    # Стаб PySide6 для проверки логики noah.ui.avatar без установленного PySide6
+    saved = {k: sys.modules.get(k) for k in list(sys.modules) if k.startswith("PySide6")}
+    try:
+        ps_mod = types.ModuleType("PySide6")
+        qt_core = types.ModuleType("PySide6.QtCore")
+        qt_gui = types.ModuleType("PySide6.QtGui")
+        qt_widgets = types.ModuleType("PySide6.QtWidgets")
+
+        class _Qt:
+            FramelessWindowHint = 1
+            WindowStaysOnTopHint = 2
+            Tool = 4
+            WindowTransparentForInput = 8
+            TranslucentBackground = 16
+            WA_TranslucentBackground = 32
+            NoPen = 64
+            Antialiasing = 128
+            SmoothPixmapTransform = 256
+
+        class _Sig:
+            def __init__(self, *_a):
+                pass
+
+            def emit(self, *_a):
+                pass
+
+            def connect(self, *_a):
+                pass
+
+        class _Timer:
+            def __init__(self, *_a, **_k):
+                self.timeout = types.SimpleNamespace(connect=lambda _fn: None)
+
+            def start(self, *_a):
+                pass
+
+            def stop(self):
+                pass
+
+        class _Region:
+            Ellipse = 1
+
+            def __init__(self, *_a):
+                pass
+
+            def __or__(self, _other):
+                return self
+
+        class _Widget:
+            def __init__(self, *_a, **_k):
+                self._w = 100
+                self._h = 100
+
+            def setWindowFlags(self, *_a):
+                pass
+
+            def setAttribute(self, *_a):
+                pass
+
+            def setFixedSize(self, w, h):
+                self._w, self._h = w, h
+
+            def width(self):
+                return self._w
+
+            def height(self):
+                return self._h
+
+            def clearMask(self):
+                pass
+
+            def setMask(self, *_a):
+                pass
+
+            def setToolTip(self, *_a):
+                pass
+
+            def update(self):
+                pass
+
+            def hide(self):
+                pass
+
+            def show(self):
+                pass
+
+        qt_core.Qt = _Qt
+        qt_core.QPoint = lambda x=0, y=0: (x, y)
+        qt_core.QPointF = lambda x=0, y=0: (x, y)
+        qt_core.QRectF = lambda *a: a
+        qt_core.QTimer = _Timer
+        qt_core.Signal = _Sig
+        qt_gui.QColor = lambda *a: a
+        qt_gui.QFont = lambda *a: a
+        qt_gui.QPainter = object
+        qt_gui.QPen = lambda *a: a
+        qt_gui.QBrush = lambda *a: a
+        qt_gui.QLinearGradient = object
+        qt_gui.QPainterPath = object
+        qt_gui.QRegion = _Region
+        qt_gui.QPixmap = object
+        qt_gui.QRadialGradient = object
+        qt_widgets.QWidget = _Widget
+        qt_widgets.QMenu = object
+        qt_widgets.QApplication = object
+
+        ps_mod.QtCore = qt_core
+        ps_mod.QtGui = qt_gui
+        ps_mod.QtWidgets = qt_widgets
+        sys.modules["PySide6"] = ps_mod
+        sys.modules["PySide6.QtCore"] = qt_core
+        sys.modules["PySide6.QtGui"] = qt_gui
+        sys.modules["PySide6.QtWidgets"] = qt_widgets
+        sys.modules.pop("noah.ui.avatar", None)
+
+        import time as _time
+        import noah.ui.avatar as av_mod
+        assert "listening" in av_mod.STATE_COLORS
+        assert {"neutral", "happy", "curious", "focused", "alert"} <= set(av_mod.VALID_EMOTIONS)
+
+        av = av_mod.Avatar(size=100)
+        assert av.emotion == "neutral" and av.speaking is False
+
+        av.set_state("thinking")
+        assert av.emotion == "curious"
+        av.set_state("acting")
+        assert av.emotion == "focused"
+        av.set_state("listening")
+        assert av.state == "listening" and av.emotion == "alert"
+
+        av.set_emotion("happy", duration_s=5.0)
+        assert av.emotion == "happy"
+
+        t_now = _time.time()
+        av.set_speaking(True, level=0.8)
+        for i in range(1, 9):
+            av._step_liveness(t_now + i * 0.04)
+        snap = av.animation_snapshot()
+        assert snap["speaking"] is True
+        assert snap["mouth"] > 0.25
+        assert 0.0 <= snap["blink"] <= 1.0
+
+        av.set_speaking(False)
+        for i in range(1, 25):
+            av._step_liveness(t_now + 0.4 + i * 0.05)
+        assert av.animation_snapshot()["mouth"] < 0.05
+    finally:
+        sys.modules.pop("noah.ui.avatar", None)
+        for k in list(sys.modules):
+            if k.startswith("PySide6"):
+                sys.modules.pop(k, None)
+        for k, v in saved.items():
+            if v is not None:
+                sys.modules[k] = v
+
+    # Проверка контракта panel.py (строгий CRLF + UI личности + mouth_busy)
+    panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
+    assert panel_bytes.count(b"\n") == panel_bytes.count(b"\r\n"), "panel.py должен иметь строгий CRLF"
+    panel_src = panel_bytes.decode("utf-8")
+    for marker in (
+        "voice_mouth_busy = Signal(bool)",
+        "self.voice_mouth_busy.connect(self._on_mouth_busy)",
+        "self.cmb_persona = QComboBox()",
+        "self.btn_persona_import",
+        "self.btn_persona_off",
+        'elif mtype == "persona.list":',
+        'elif mtype == "persona.result":',
+        "def _on_mouth_busy(self, busy: bool)",
+        'self.avatar.set_emotion("happy"',
+        'self.avatar.set_state("listening")',
+    ):
+        assert marker in panel_src, f"Отсутствует в panel.py: {marker}"
+
+
+
 
 
 

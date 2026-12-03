@@ -992,6 +992,7 @@ class Panel(QMainWindow):
     # НЕ ждёт ни PortAudio (с USB-микрофоном это 10–15 с), ни HTTP-проб сервера
     audio_devices_ready = Signal(object)      # (список вывода, список ввода)
     hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
+    voice_mouth_busy = Signal(bool)           # рот говорит/замолчал → анимация аватара
 
     def __init__(self, port: int):
         super().__init__()
@@ -1025,8 +1026,8 @@ class Panel(QMainWindow):
             # v0.30.0 «Голос и уши из интерфейса»: событие «рот заговорил»
             # → ядро глушит будилку (анти-эхо); «рот закончил» → ядро
             # открывает уши без имени на followup_s (как у Алисы).
-            on_start=lambda: self.bus.send({"type": "voice.mouth_start"}),
-            on_idle=lambda: self.bus.send({"type": "voice.mouth_end"}))
+            on_start=self._speaker_started,
+            on_idle=self._speaker_idle)
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
@@ -1042,6 +1043,7 @@ class Panel(QMainWindow):
         # v0.13.1: фоновые перечитки применяются только в GUI-потоке
         self.audio_devices_ready.connect(self._apply_audio_devices)
         self.hw_status_ready.connect(self._apply_hw_status)
+        self.voice_mouth_busy.connect(self._on_mouth_busy)
         self._audio_enum_started = False        # перечисление — ровно один раз
 
         self.bridge = BusBridge()
@@ -1158,6 +1160,7 @@ class Panel(QMainWindow):
         QTimer.singleShot(700, lambda: self.bus.send({"type": "memory.sessions"}))
         QTimer.singleShot(900, lambda: self.bus.send({"type": "actions.list"}))
         QTimer.singleShot(1100, lambda: self.bus.send({"type": "reminders.list"}))
+        QTimer.singleShot(1200, lambda: self.bus.send({"type": "persona.list"}))
         # v0.17.0: начальное состояние кнопки «Уши» — из config (ядро пришлёт
         # точное состояние voice.wake_state, если шина уже живая)
         self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
@@ -4609,6 +4612,31 @@ class Panel(QMainWindow):
             self._update_avatar_lib_label()
         except Exception:
             pass
+        # v0.37 (шаг 1 №30 SillyTavern): карточка личности / персонажа
+        _pers_row = QHBoxLayout()
+        self.cmb_persona = QComboBox()
+        _no_wheel(self.cmb_persona)
+        self.cmb_persona.setToolTip(
+            "Карточка личности (формат SillyTavern JSON/PNG): меняет характер, "
+            "тон и манеру диалога Ноя, не отменяя правил безопасности и действий.")
+        self.cmb_persona.currentIndexChanged.connect(self._persona_changed)
+        _pers_row.addWidget(self.cmb_persona, 1)
+        self.btn_persona_import = QPushButton("Импорт…")
+        self.btn_persona_import.setObjectName("ghost")
+        self.btn_persona_import.setCursor(Qt.PointingHandCursor)
+        self.btn_persona_import.setToolTip("Импортировать карточку персонажа (.json или .png)")
+        self.btn_persona_import.clicked.connect(self._persona_import)
+        _pers_row.addWidget(self.btn_persona_import)
+        self.btn_persona_off = QPushButton("Сбросить")
+        self.btn_persona_off.setObjectName("ghost")
+        self.btn_persona_off.setCursor(Qt.PointingHandCursor)
+        self.btn_persona_off.clicked.connect(self._persona_off)
+        _pers_row.addWidget(self.btn_persona_off)
+        flu.addRow("Личность (персонаж):", _pers_row)
+        try:
+            self._refresh_persona_combo()
+        except Exception:
+            pass
         # v0.9.1: свет рядом с курсором (наш вариант огонька, как у Киры)
         self.cb_glow = QCheckBox("Мягкое свечение рядом с курсором (наш фирменный «огонёк»)")
         self.cb_glow.setChecked(bool(self.cfg.get("ui", {}).get("cursor_glow", True)))
@@ -6209,6 +6237,8 @@ class Panel(QMainWindow):
             self._append_bubble("noah", final_text, msg.get("brain", ""),
                                ts=msg.get("ts"))
             self._set_status("idle")
+            if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+                self.avatar.set_emotion("happy", duration_s=2.5)
             self._sessions_refresh.start()
             # v0.17.0 канальность: голосовые запросы — озвучиваем; чат — только
             # текст. При потоковой озвучке дочитываем только оставшийся хвост.
@@ -6252,8 +6282,10 @@ class Panel(QMainWindow):
                 pass
         elif mtype == "voice.partial":
             # живой текст команды: хозяин видит, ЧТО Ной расслышал
-            self.input.setPlaceholderText(f"🎤 {msg.get('text', '')}" if msg.get("text")
-                                          else "Спросите что угодно…")
+            pt = str(msg.get("text", "") or "")
+            self.input.setPlaceholderText(f"🎤 {pt}" if pt else "Спросите что угодно…")
+            if self.avatar is not None and pt:
+                self.avatar.set_state("listening")
         elif mtype == "voice.speak":
             # прямая реплика Ной голосом (подтверждения будилки)
             if self.speaker is not None:
@@ -6436,6 +6468,15 @@ class Panel(QMainWindow):
                 self.contacts_result.setText(text)
             if self.tray is not None:
                 self._toast("Ной — контакты" if kind == "contacts" else "Ной", text, 6000)
+        elif mtype == "persona.list":
+            self._refresh_persona_combo(
+                items=msg.get("items") or [],
+                active=str(msg.get("active") or ""),
+            )
+        elif mtype == "persona.result":
+            text = str(msg.get("message", "") or "")
+            if text and self.tray is not None:
+                self._toast("Ной — личность", text, 5000)
         elif mtype == "profiles.edited":
             ok = bool(msg.get("ok"))
             if ok:
@@ -7270,6 +7311,75 @@ class Panel(QMainWindow):
                         f"Аватар «{name}» установлен: {why}. Спрайты "
                         "состояний не сделаны — нужны trimesh и Pillow "
                         "(pip install trimesh Pillow).", 11000)
+
+    def _speaker_started(self) -> None:
+        try:
+            self.voice_mouth_busy.emit(True)
+        except Exception:
+            pass
+        self.bus.send({"type": "voice.mouth_start"})
+
+    def _speaker_idle(self) -> None:
+        try:
+            self.voice_mouth_busy.emit(False)
+        except Exception:
+            pass
+        self.bus.send({"type": "voice.mouth_end"})
+
+    def _on_mouth_busy(self, busy: bool) -> None:
+        if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
+            self.avatar.set_speaking(bool(busy))
+
+    def _refresh_persona_combo(self, items: list | None = None,
+                               active: str | None = None) -> None:
+        if not hasattr(self, "cmb_persona"):
+            return
+        if items is None or active is None:
+            try:
+                from noah import personas as _personas_mod
+                items = _personas_mod.list_personas()
+                active = _personas_mod.active_slug()
+            except Exception:
+                items = items or []
+                active = active or ""
+        self.cmb_persona.blockSignals(True)
+        try:
+            self.cmb_persona.clear()
+            self.cmb_persona.addItem("По умолчанию (обычный Ной)", "")
+            for it in items:
+                slug = str(it.get("slug") or "")
+                name = str(it.get("name") or slug)
+                if slug:
+                    self.cmb_persona.addItem(name, slug)
+            idx = self.cmb_persona.findData(str(active or ""))
+            self.cmb_persona.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.cmb_persona.blockSignals(False)
+
+    def _persona_changed(self, _idx: int) -> None:
+        if not hasattr(self, "cmb_persona"):
+            return
+        slug = str(self.cmb_persona.currentData() or "").strip()
+        if slug:
+            self.bus.send({"type": "persona.set", "slug": slug})
+        else:
+            self.bus.send({"type": "persona.off"})
+
+    def _persona_import(self) -> None:
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Импорт карточки персонажа (SillyTavern)",
+                str(Path.home()),
+                "Карточки персонажей (*.json *.png);;Все файлы (*)",
+            )
+        except Exception:
+            path = ""
+        if path:
+            self.bus.send({"type": "persona.import", "path": path})
+
+    def _persona_off(self) -> None:
+        self.bus.send({"type": "persona.off"})
 
     def _samurai_install(self) -> None:
         """Совместимость: старое имя кнопки — установка выбранной модели."""
