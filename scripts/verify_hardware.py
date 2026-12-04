@@ -154,7 +154,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         win = pmod.Panel(port=8765)
         win.resize(1240, 860)
         win.show()
-        win._go(win.PAGE_SETTINGS)
+        win._switch_page(win.PAGE_SETTINGS)
         if hasattr(win, "cb_settings_simple"):
             win.cb_settings_simple.setChecked(False)
         for _ in range(5):
@@ -246,11 +246,16 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
     exe_path: Path | None = None
     if setup_prism or (bin_prism / exe_name).exists():
         try:
-            exe_path = ls.download_prismml_server(force=False)
+            exe_path = ls.download_prismml_server(force=not (bin_prism / exe_name).exists())
             lines.append(f"- Бинарник PrismML готов: `{exe_path}` ({exe_path.stat().st_size // (1024*1024)} МБ)")
-            # Сохраняем в кэш вне git checkout
+            # Сохраняем в кэш вне git checkout (без _archives)
             cache_prism.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(exe_path.parent, cache_prism, dirs_exist_ok=True)
+            shutil.copytree(
+                exe_path.parent,
+                cache_prism,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("_archives"),
+            )
         except Exception as exc:
             lines.append(f"- ОШИБКА скачивания/подготовки PrismML: `{type(exc).__name__}: {exc}`\n")
             return False

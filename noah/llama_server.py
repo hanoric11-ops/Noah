@@ -331,8 +331,8 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
     bin_path = bin_path or _find_bin_compat(flavor=flavor)
     threads = max(2, min(8, (os.cpu_count() or 4) // 2))
     ngl = _gpu_layers_arg(n_gpu_layers)
-    cmd = [
-        str(bin_path),
+    entry = [sys.executable, str(bin_path)] if (bin_path is not None and bin_path.suffix.lower() == ".py") else [str(bin_path)]
+    cmd = entry + [
         "--model", str(spec_path),
         "--host", host, "--port", str(port),
         "--ctx-size", str(ctx),
@@ -521,30 +521,34 @@ def select_prismml_asset(assets: list[dict], *, prof: dict | None = None,
 
     if plat == "win32":
         if is_arm:
-            return _find(r"bin-win-cpu-arm64\.zip$"), None
+            return _find(r"^(?!cudart-).*bin-win-cpu-arm64\.zip$"), None
         if backend == "cuda-12.4":
-            main = _find(r"bin-win-cuda-12\.4-x64\.zip$", r"bin-win-vulkan-x64\.zip$", r"bin-win-cpu-x64\.zip$")
-            cudart = _find(r"cudart-llama-bin-win-cuda-12\.4-x64\.zip$")
+            main = _find(
+                r"^(?!cudart-).*bin-win-cuda-12\.4-x64\.zip$",
+                r"^(?!cudart-).*bin-win-vulkan-x64\.zip$",
+                r"^(?!cudart-).*bin-win-cpu-x64\.zip$",
+            )
+            cudart = _find(r"^cudart-llama-bin-win-cuda-12\.4-x64\.zip$")
             return main, cudart
         if backend == "vulkan":
-            return _find(r"bin-win-vulkan-x64\.zip$", r"bin-win-cpu-x64\.zip$"), None
-        return _find(r"bin-win-cpu-x64\.zip$"), None
+            return _find(r"^(?!cudart-).*bin-win-vulkan-x64\.zip$", r"^(?!cudart-).*bin-win-cpu-x64\.zip$"), None
+        return _find(r"^(?!cudart-).*bin-win-cpu-x64\.zip$"), None
 
     if plat == "darwin":
         if is_arm:
-            return _find(r"bin-macos-arm64\.tar\.gz$"), None
-        return _find(r"bin-macos-x64\.tar\.gz$"), None
+            return _find(r"^(?!cudart-).*bin-macos-arm64\.tar\.gz$"), None
+        return _find(r"^(?!cudart-).*bin-macos-x64\.tar\.gz$"), None
 
     # Linux (x64 / arm64)
     if is_arm:
         if backend == "vulkan":
-            return _find(r"bin-ubuntu-vulkan-arm64\.tar\.gz$", r"bin-ubuntu-arm64\.tar\.gz$"), None
-        return _find(r"bin-ubuntu-arm64\.tar\.gz$"), None
+            return _find(r"^(?!cudart-).*bin-ubuntu-vulkan-arm64\.tar\.gz$", r"^(?!cudart-).*bin-ubuntu-arm64\.tar\.gz$"), None
+        return _find(r"^(?!cudart-).*bin-ubuntu-arm64\.tar\.gz$"), None
     if backend == "cuda-12.4":
-        return _find(r"bin-linux-cuda-12\.4-x64\.tar\.gz$", r"bin-ubuntu-vulkan-x64\.tar\.gz$", r"bin-ubuntu-x64\.tar\.gz$"), None
+        return _find(r"^(?!cudart-).*bin-linux-cuda-12\.4-x64\.tar\.gz$", r"^(?!cudart-).*bin-ubuntu-vulkan-x64\.tar\.gz$", r"^(?!cudart-).*bin-ubuntu-x64\.tar\.gz$"), None
     if backend == "vulkan":
-        return _find(r"bin-ubuntu-vulkan-x64\.tar\.gz$", r"bin-ubuntu-x64\.tar\.gz$"), None
-    return _find(r"bin-ubuntu-x64\.tar\.gz$"), None
+        return _find(r"^(?!cudart-).*bin-ubuntu-vulkan-x64\.tar\.gz$", r"^(?!cudart-).*bin-ubuntu-x64\.tar\.gz$"), None
+    return _find(r"^(?!cudart-).*bin-ubuntu-x64\.tar\.gz$"), None
 
 
 def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> list[Path]:

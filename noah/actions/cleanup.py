@@ -212,6 +212,14 @@ _SKIP_SCAN_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "$REC
 def _resolve_scan_root(root: str = "") -> tuple[bool, Path | str]:
     """Безопасно проверить каталог для read-only анализа диска/дубликатов."""
     raw = str(root or "").strip()
+    raw_norm = raw.strip().replace("\\", "/").rstrip("/").lower()
+    blocked_exact = {"", "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/sbin", "/sys", "/usr", "/var"}
+    if raw_norm in blocked_exact:
+        return False, f"Системный или корневой каталог «{raw}» запрещён для полного скана."
+    for posix_sys in ("/proc", "/sys", "/dev"):
+        if raw_norm == posix_sys or raw_norm.startswith(posix_sys + "/"):
+            return False, f"Системный каталог «{raw}» исключён политикой безопасности."
+
     target = Path(raw).expanduser() if raw else Path.home()
     try:
         resolved = target.resolve()
@@ -221,7 +229,6 @@ def _resolve_scan_root(root: str = "") -> tuple[bool, Path | str]:
         return False, f"Каталог не найден: {resolved}"
 
     norm = str(resolved).rstrip("\\/").lower()
-    blocked_exact = {"", "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/sbin", "/sys", "/usr", "/var"}
     win_root = os.environ.get("SystemRoot", r"C:\Windows").rstrip("\\/").lower()
     pf = os.environ.get("ProgramFiles", r"C:\Program Files").rstrip("\\/").lower()
     pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)").rstrip("\\/").lower()

@@ -139,7 +139,7 @@ class NoahCore:
         # Применяем ДО первого app_data_dir() и пересваиваем noah.DATA_DIR
         # (у потребителей from noah import DATA_DIR — увидят новую папку).
         _cfg_data = str(self._config.get("paths", {}).get("data_dir") or "").strip()
-        if _cfg_data:
+        if _cfg_data and not os.environ.get("NOAH_DATA_DIR"):
             from noah.paths import set_data_dir_override
             set_data_dir_override(_cfg_data)
             import noah as _noah_mod

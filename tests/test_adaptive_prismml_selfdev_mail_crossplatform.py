@@ -65,10 +65,10 @@ def test_llama_server_plan_assets_and_multiport(tmp_path, monkeypatch):
     # 7.67 GB модель + KV + runtime > 8 GB -> частичный offload слоёв в ОЗУ
     assert plan["n_gpu_layers"].isdigit() and 0 < int(plan["n_gpu_layers"]) < 64
 
-    # Подбор релизных ассетов PrismML для Windows и Linux
+    # Подбор релизных ассетов PrismML для Windows и Linux (алфавитный порядок как в GitHub API: cudart ПЕРЕД llama)
     assets = [
-        {"name": "llama-prism-b12232-f702476-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://github.com/a"},
         {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://github.com/b"},
+        {"name": "llama-prism-b12232-f702476-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://github.com/a"},
         {"name": "llama-prism-b12232-f702476-bin-win-vulkan-x64.zip", "browser_download_url": "https://github.com/c"},
         {"name": "llama-prism-b12232-f702476-bin-win-cpu-x64.zip", "browser_download_url": "https://github.com/d"},
         {"name": "llama-prism-b12232-f702476-bin-linux-cuda-12.4-x64.tar.gz", "browser_download_url": "https://github.com/e"},
@@ -80,8 +80,8 @@ def test_llama_server_plan_assets_and_multiport(tmp_path, monkeypatch):
     cpu_prof = {"gpu_name": "", "gpu_vram_gb": 0.0}
 
     win_main, win_rt = ls.select_prismml_asset(assets, prof=nv_prof, platform="win32", machine="AMD64")
-    assert win_main is not None and "win-cuda-12.4" in win_main["name"]
-    assert win_rt is not None and "cudart" in win_rt["name"]
+    assert win_main is not None and win_main["name"].startswith("llama-prism-") and "win-cuda-12.4" in win_main["name"]
+    assert win_rt is not None and win_rt["name"].startswith("cudart-")
 
     lin_main, _ = ls.select_prismml_asset(assets, prof=nv_prof, platform="linux", machine="x86_64")
     assert lin_main is not None and "linux-cuda-12.4" in lin_main["name"]

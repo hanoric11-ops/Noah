@@ -64,9 +64,13 @@ def main() -> int:
 
     # 3. Full pytest suite
     if os.environ.get("VERIFY_RUN_PYTEST", "1").strip().lower() not in ("0", "false", "no"):
+        pt_env = dict(os.environ)
+        pt_env["PYTHONUTF8"] = "1"
+        pt_env["PYTHONIOENCODING"] = "utf-8"
         rc_pt = _run_and_tee(
             [py, "-m", "pytest", "tests", "-q", "--tb=short"],
             art_dir / "pytest_out.txt",
+            env=pt_env,
         )
         if rc_pt != 0:
             print(f"::error::pytest failed (exit {rc_pt})", flush=True)
