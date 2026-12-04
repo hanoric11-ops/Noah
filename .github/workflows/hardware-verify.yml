@@ -140,9 +140,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         env:
-          VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
-          VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
-          VERIFY_RUN_PYTEST: "${{ inputs.run_full_pytest != false && '1' || '0' }}"
+          VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
         run: |
           & $env:NOAH_PY scripts/ci_runner.py
           exit $LASTEXITCODE
@@ -151,9 +151,9 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
-          VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
-          VERIFY_RUN_PYTEST: "${{ inputs.run_full_pytest != false && '1' || '0' }}"
+          VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
         run: |
           "$NOAH_PY" scripts/ci_runner.py
 

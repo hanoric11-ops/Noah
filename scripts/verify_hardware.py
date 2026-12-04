@@ -143,9 +143,10 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
             pass
 
     orig_bus = pmod.BusClient
-    orig_enum = pmod.Panel._start_audio_enum
+    orig_enum = getattr(pmod.Panel, "_audio_enum_start", None)
     pmod.BusClient = _DummyBus
-    pmod.Panel._start_audio_enum = lambda self: None
+    if orig_enum is not None:
+        pmod.Panel._audio_enum_start = lambda self: None
 
     app = QApplication.instance() or QApplication(["verify_hardware.py"])
     win = None
@@ -206,17 +207,24 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         lines.append("- Автосохранение настроек в изолированный `NOAH_DATA_DIR`: **OK** (все разделы сохранены)\n")
         return not bad_geo
     except Exception as exc:
-        lines.append(f"- ОШИБКА GUI-проверки: `{type(exc).__name__}: {exc}`\n")
+        import traceback
+        lines.append(f"- ОШИБКА GUI-проверки: `{type(exc).__name__}: {exc}`\n```\n{traceback.format_exc()[-1200:]}\n```\n")
         return False
     finally:
         if win is not None:
             try:
+                win._really_quit = True
+                for tname in ("_sensor_timer", "_rem_sync_timer", "_boot_timer"):
+                    t = getattr(win, tname, None)
+                    if t is not None:
+                        t.stop()
                 win.close()
             except Exception:
                 pass
         app.processEvents()
         pmod.BusClient = orig_bus
-        pmod.Panel._start_audio_enum = orig_enum
+        if orig_enum is not None:
+            pmod.Panel._audio_enum_start = orig_enum
 
 
 def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -> bool:
@@ -406,17 +414,35 @@ def main() -> int:
     ]
 
     ok_all = True
-    hw_info = check_hardware_and_plan(lines)
-    if not check_gui_pyside6(lines, art_dir):
-        ok_all = False
-    if not check_prismml_and_server(lines, cache_dir, hw_info):
-        ok_all = False
-    if not check_mind_and_mail(lines, tmp_data):
-        ok_all = False
-
-    report_path = art_dir / "verify_report.md"
-    report_path.write_text("\n".join(lines), encoding="utf-8")
-    print("\n".join(lines))
+    hw_info = {"prof": {}}
+    try:
+        try:
+            hw_info = check_hardware_and_plan(lines)
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 1 (железо): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_gui_pyside6(lines, art_dir):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 2 (GUI): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_prismml_and_server(lines, cache_dir, hw_info):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 3 (PrismML): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_mind_and_mail(lines, tmp_data):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 4 (selfdev/mail): `{type(exc).__name__}: {exc}`\n")
+    finally:
+        report_path = art_dir / "verify_report.md"
+        report_path.write_text("\n".join(lines), encoding="utf-8")
+        print("\n".join(lines))
     return 0 if ok_all else 1
 
 
