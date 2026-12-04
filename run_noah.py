@@ -118,7 +118,12 @@ def _bootstrap_report(exc: BaseException) -> None:
     except Exception:
         pass
     try:
-        if sys.platform == "win32":
+        if sys.platform == "win32" and not (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("CI")
+            or os.environ.get("NOAH_NO_POPUP")
+            or "pytest" in sys.modules
+        ):
             import ctypes  # noqa: PLC0415
             text = ("Ной не стартует: пакет noah повреждён или обновлён "
                     "не полностью.\n\n"
@@ -251,7 +256,12 @@ def _child_failed_report(kind: str, log_name: str) -> None:
     except Exception:
         pass
     try:
-        if sys.platform == "win32":
+        if sys.platform == "win32" and not (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("CI")
+            or os.environ.get("NOAH_NO_POPUP")
+            or "pytest" in sys.modules
+        ):
             import ctypes  # noqa: PLC0415
             text = ("Ной открылся, но часть службы не смогла запуститься.\n\n"
                     f"Что не запустилось: {kind}\n\n"

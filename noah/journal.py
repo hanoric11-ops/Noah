@@ -328,6 +328,11 @@ def crash_report(where: str, exc=None, note: str = "") -> Path:
 
 def _popup(title: str, text: str) -> None:
     """Окно с сообщением о сбое ТОЛЬКО на Windows (у хозяина exe)."""
+    if (os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("CI")
+            or os.environ.get("NOAH_NO_POPUP")
+            or "pytest" in sys.modules):
+        return
     try:
         if sys.platform == "win32":
             import ctypes  # noqa: PLC0415

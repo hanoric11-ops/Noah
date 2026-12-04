@@ -144,9 +144,12 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
 
     orig_bus = pmod.BusClient
     orig_enum = getattr(pmod.Panel, "_audio_enum_start", None)
+    orig_build = getattr(pmod.ve.ENGINE, "build", None)
     pmod.BusClient = _DummyBus
     if orig_enum is not None:
         pmod.Panel._audio_enum_start = lambda self: None
+    if orig_build is not None:
+        pmod.ve.ENGINE.build = lambda *a, **kw: None
 
     app = QApplication.instance() or QApplication(["verify_hardware.py"])
     win = None
@@ -225,6 +228,8 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         pmod.BusClient = orig_bus
         if orig_enum is not None:
             pmod.Panel._audio_enum_start = orig_enum
+        if orig_build is not None:
+            pmod.ve.ENGINE.build = orig_build
 
 
 def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -> bool:

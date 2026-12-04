@@ -54,6 +54,23 @@ def panel():
 
     mp = pytest.MonkeyPatch()
     mp.setattr(panelmod.cfgmod, "save", lambda *a, **k: None, raising=False)
+    mp.setattr(panelmod.ve.ENGINE, "build", lambda *a, **k: None, raising=False)
+    mp.setattr(panelmod.Panel, "_audio_enum_start", lambda self: None, raising=False)
+
+    class _DummyBus:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def send(self, msg):
+            pass
+
+    mp.setattr(panelmod, "BusClient", _DummyBus, raising=False)
     p = panelmod.Panel(0)   # порт 0: сборка окна, а не сеть
     try:
         yield p, app
