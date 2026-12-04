@@ -395,7 +395,7 @@ def main() -> int:
     tmp_data.mkdir(parents=True, exist_ok=True)
     os.environ["NOAH_DATA_DIR"] = str(tmp_data)
 
-    default_cache = Path(os.environ.get("RUNNER_WORKSPACE") or tempfile.gettempdir()) / "_noah_ci_cache"
+    default_cache = Path(os.environ.get("RUNNER_TOOL_CACHE") or tempfile.gettempdir()) / "_noah_ci_cache"
     cache_dir = Path(os.environ.get("NOAH_CI_CACHE") or default_cache).resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
 

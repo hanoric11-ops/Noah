@@ -39,7 +39,7 @@ jobs:
     env:
       PYTHONIOENCODING: "utf-8"
       NOAH_DATA_DIR: "${{ runner.temp }}/noah-ci-data"
-      NOAH_CI_CACHE: "${{ runner.workspace }}/_noah_ci_cache"
+      NOAH_CI_CACHE: "${{ runner.tool_cache }}/_noah_ci_cache"
       VERIFY_ARTIFACTS_DIR: "${{ github.workspace }}/ci_artifacts"
       VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
       VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
@@ -56,10 +56,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $cacheRoot = Join-Path $env:RUNNER_WORKSPACE "_noah_ci_env"
+          $cacheRoot = Join-Path $env:RUNNER_TOOL_CACHE "_noah_ci_env"
           New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
           $venvDir = Join-Path $cacheRoot "venv"
-          $siteDir = Join-Path $cacheRoot "site"
+          $siteDir = (Join-Path $cacheRoot "site") -replace '\\', '/'
           $stampFile = Join-Path $cacheRoot ".deps_v1"
 
           $sysPy = $null
@@ -93,8 +93,9 @@ jobs:
             $rtPy = (Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe") -replace '\\', '/'
             if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner" }
             New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
+            $wsSlash = $env:GITHUB_WORKSPACE -replace '\\', '/'
             "NOAH_PY=$rtPy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "PYTHONPATH=$siteDir;$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "PYTHONPATH=$siteDir;$wsSlash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             if (-not (Test-Path $stampFile)) {
               & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes
               "ok" | Out-File -FilePath $stampFile -Encoding utf8
@@ -106,7 +107,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CACHE_ROOT="$RUNNER_WORKSPACE/_noah_ci_env"
+          CACHE_ROOT="$RUNNER_TOOL_CACHE/_noah_ci_env"
           VENV_DIR="$CACHE_ROOT/venv"
           STAMP="$CACHE_ROOT/.deps_v1"
           mkdir -p "$CACHE_ROOT"
