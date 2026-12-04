@@ -1,0 +1,208 @@
+name: Noah Hardware Verify (self-hosted PC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      setup_prismml:
+        description: "Скачать и проверить бинарник PrismML llama-server (cuda-12.4 / vulkan / cpu)"
+        required: false
+        type: boolean
+        default: true
+      run_full_pytest:
+        description: "Прогнать весь набор pytest tests/"
+        required: false
+        type: boolean
+        default: true
+      download_bonsai_27b:
+        description: "Скачать Ternary-Bonsai-2.5-27B-Q2_0.gguf (~7.67 ГБ) в кэш и замерить VRAM/RAM"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - 'arena/3cf795d2-noah'
+    paths:
+      - 'noah/**'
+      - 'tests/**'
+      - 'scripts/verify_hardware.py'
+      - '.github/workflows/hardware-verify.yml'
+      - 'requirements.txt'
+      - 'run_noah.py'
+
+permissions:
+  contents: write
+
+jobs:
+  verify-on-pc:
+    runs-on: self-hosted
+    timeout-minutes: 45
+    env:
+      PYTHONIOENCODING: utf-8
+      NOAH_DATA_DIR: ${{ runner.temp }}/noah-ci-data
+      NOAH_CI_CACHE: ${{ runner.workspace }}/_noah_ci_cache
+      VERIFY_ARTIFACTS_DIR: ${{ github.workspace }}/ci_artifacts
+      VERIFY_SETUP_PRISMML: ${{ inputs.setup_prismml != false && '1' || '0' }}
+      VERIFY_DOWNLOAD_BONSAI: ${{ inputs.download_bonsai_27b == true && '1' || '0' }}
+      VERIFY_RUN_SERVER_TEST: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Prepare Python & dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cacheRoot = Join-Path $env:RUNNER_WORKSPACE "_noah_ci_env"
+          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+          $venvDir = Join-Path $cacheRoot "venv"
+          $siteDir = Join-Path $cacheRoot "site"
+          $stampFile = Join-Path $cacheRoot ".deps_v1"
+
+          $sysPy = $null
+          foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
+            try {
+              $exe = $cand[0]
+              $extraArgs = @()
+              if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
+              $ver = & $exe @extraArgs -c "import sys, venv; print(sys.executable)" 2>$null
+              if ($LASTEXITCODE -eq 0 -and $ver) {
+                $sysPy = $ver.Trim()
+                break
+              }
+            } catch {}
+          }
+
+          if ($sysPy) {
+            if (-not (Test-Path (Join-Path $venvDir "Scripts\python.exe"))) {
+              Write-Host "Creating CI venv using $sysPy"
+              & $sysPy -m venv $venvDir
+            }
+            $pyExe = (Join-Path $venvDir "Scripts\python.exe") -replace '\\', '/'
+            "NOAH_PY=$pyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            if (-not (Test-Path $stampFile)) {
+              & $pyExe -m pip install --upgrade pip
+              & $pyExe -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes
+              "ok" | Out-File -FilePath $stampFile -Encoding utf8
+            }
+          } else {
+            # Fallback на встроенный runtime\python.exe (не пачкаем git working tree)
+            $rtPy = (Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe") -replace '\\', '/'
+            if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner" }
+            New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
+            "NOAH_PY=$rtPy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "PYTHONPATH=$siteDir;$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            if (-not (Test-Path $stampFile)) {
+              & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes
+              "ok" | Out-File -FilePath $stampFile -Encoding utf8
+            }
+          }
+
+      - name: Prepare Python & dependencies (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CACHE_ROOT="$RUNNER_WORKSPACE/_noah_ci_env"
+          VENV_DIR="$CACHE_ROOT/venv"
+          STAMP="$CACHE_ROOT/.deps_v1"
+          mkdir -p "$CACHE_ROOT"
+          if [ ! -x "$VENV_DIR/bin/python" ]; then
+            python3 -m venv "$VENV_DIR"
+          fi
+          echo "NOAH_PY=$VENV_DIR/bin/python" >> "$GITHUB_ENV"
+          if [ ! -f "$STAMP" ]; then
+            "$VENV_DIR/bin/python" -m pip install --upgrade pip
+            "$VENV_DIR/bin/python" -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice
+            touch "$STAMP"
+          fi
+
+      - name: Run hardware & UI verification (GPU, PySide6, PrismML, selfdev, mail)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$VERIFY_ARTIFACTS_DIR"
+          "$NOAH_PY" scripts/verify_hardware.py 2>&1 | tee "$VERIFY_ARTIFACTS_DIR/verify_stdout.txt"
+
+      - name: Run pyflakes (undefined names)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          "$NOAH_PY" -m pyflakes noah > "$VERIFY_ARTIFACTS_DIR/pyflakes.log" 2>&1 || true
+          if grep -i "undefined name" "$VERIFY_ARTIFACTS_DIR/pyflakes.log"; then
+            echo "::error::pyflakes found undefined names!"
+            exit 1
+          fi
+          echo "pyflakes OK (0 undefined names)"
+
+      - name: Run pytest suite on real OS
+        if: ${{ !cancelled() && inputs.run_full_pytest != false }}
+        shell: bash
+        run: |
+          set -o pipefail
+          "$NOAH_PY" -m pytest tests -q --tb=short 2>&1 | tee "$VERIFY_ARTIFACTS_DIR/pytest_out.txt"
+
+      - name: Upload hardware screenshots & logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: noah-hardware-verify-${{ github.run_number }}
+          path: ci_artifacts/
+          if-no-files-found: ignore
+
+      - name: Post report comment to commit (readable via api.github.com)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          "$NOAH_PY" - <<'PYEOF'
+          import json, os, urllib.request
+          from pathlib import Path
+
+          art = Path(os.environ.get("VERIFY_ARTIFACTS_DIR", "ci_artifacts"))
+          parts = [f"### Итог проверки на железе (`{os.environ.get('RUNNER_OS')}` · статус job: **{os.environ.get('JOB_STATUS')}**)"]
+          parts.append(f"- Run URL: `{os.environ.get('GITHUB_SERVER_URL')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}`")
+
+          rep = art / "verify_report.md"
+          if rep.exists():
+              parts.append(rep.read_text(encoding="utf-8", errors="replace")[:35000])
+          else:
+              stdout_p = art / "verify_stdout.txt"
+              if stdout_p.exists():
+                  parts.append("#### Лог verify_hardware.py (verify_report.md не создан):\n```\n" + stdout_p.read_text(encoding="utf-8", errors="replace")[-8000:] + "\n```")
+
+          pt = art / "pytest_out.txt"
+          if pt.exists():
+              txt = pt.read_text(encoding="utf-8", errors="replace")
+              tail = "\n".join(txt.splitlines()[-60:])
+              parts.append(f"## 5. Pytest (хвост вывода)\n```\n{tail}\n```")
+
+          files = sorted(p.name for p in art.iterdir()) if art.exists() else []
+          parts.append(f"- Артефакты в `ci_artifacts`: `{', '.join(files) if files else 'нет'}`")
+
+          body = "\n\n".join(parts)[:60000]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          url = f"https://api.github.com/repos/{repo}/commits/{sha}/comments"
+          req = urllib.request.Request(
+              url,
+              data=json.dumps({"body": body}).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "noah-hardware-verify",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  print("Commit comment posted:", resp.status)
+          except Exception as exc:
+              print("Warning: failed to post commit comment:", exc)
+          PYEOF
