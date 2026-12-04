@@ -270,12 +270,12 @@ def main() -> int:
                     win._switch_page(win.PAGE_CONTACTS)
                     win.ct_name.setText("")
                     win.ct_phone.setText("")
-                    win._contact_save()
+                    win._contact_add_clicked()
 
                     win._switch_page(win.PAGE_PROJECTS)
                     win.pr_name.setText("ПустоПуть")
                     win.pr_path.setText(str(tmp / "no_such_folder_xyz"))
-                    win._project_add()
+                    win._project_add_clicked()
 
                     win._switch_page(win.PAGE_SKILLS)
                     win.plugins_list.setCurrentRow(-1)

@@ -133,7 +133,7 @@ def main() -> int:
                         "dialogs": win.PAGE_CHAT,
                         "messages": win.PAGE_MEMORY,
                         "reminders": win.PAGE_REMIND,
-                        "actions": win.PAGE_LOG,
+                        "actions": win.PAGE_ACTIONS,
                         "memory": win.PAGE_MEMORY,
                         "system": win.PAGE_SETTINGS,
                         "vision": win.PAGE_SETTINGS,
@@ -267,8 +267,8 @@ def main() -> int:
                     _pump(app, 100)
 
                     # Всплывающее облачко -> "закрой это напоминание"
-                    win._on_bus({"type": "notify.reminder", "title": "Тест роя", "text": "Пора проверить облачко"})
-                    _pump(app, 100)
+                    win._on_bus({"type": "notify.show", "title": "Напоминание роя", "text": "Пора проверить облачко"})
+                    _pump(app, 120)
                     assert len(NotificationBubble.bubbles()) >= 1, "облачко уведомления не появилось"
 
                     win.input.setText("закрой это напоминание")
@@ -320,7 +320,7 @@ def main() -> int:
                     _pump(app, 80)
                     win.ct_name.setText("ТестРой")
                     win.ct_phone.setText("+79001112233")
-                    win._contact_save()
+                    win._contact_add_clicked()
                     _wait_until(app, lambda: win.contacts_list.count() >= 1, 4.0)
                     assert win.contacts_list.count() >= 1
 
@@ -329,7 +329,7 @@ def main() -> int:
                     _pump(app, 80)
                     win.pr_name.setText("NoahTestProj")
                     win.pr_path.setText(str(tmp))
-                    win._project_add()
+                    win._project_add_clicked()
                     _wait_until(app, lambda: win.projects_list.count() >= 1, 4.0)
                     assert win.projects_list.count() >= 1
 
