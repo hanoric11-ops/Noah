@@ -23,19 +23,76 @@
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 from noah import __version__
 from noah.bus import BusClient
 from noah.actions import REGISTRY
+from noah.paths import app_data_dir
 from noah.remote.adaptive import UsageTracker, device_profile
 
 DEFAULT_PORT = 8800
 CHAT_WAIT_S = 30.0
+MAX_SHARE_BYTES = 25 * 1024 * 1024
+MAX_SHARE_FILES = 100
+_FORBIDDEN_SHARE_EXTS = {
+    ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf",
+    ".scr", ".msi", ".dll", ".sys", ".com", ".pif", ".sh", ".hta",
+}
+
+
+def _share_dir() -> Path:
+    d = Path(app_data_dir()) / "share"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
+    """Нормализовать имя файла для локального LAN-обмена (PairDrop)."""
+    name = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
+    if not name or name in (".", "..") or name.startswith("."):
+        return False, "", "Недопустимое имя файла."
+    # Разрешаем только безопасные символы и кириллицу/латиницу
+    cleaned = re.sub(r"[^A-Za-zА-Яа-яЁё0-9._\-\s()]", "_", name).strip()
+    if not cleaned or cleaned in (".", ".."):
+        return False, "", "Имя файла пустое после нормализации."
+    ext = os.path.splitext(cleaned)[1].lower()
+    if ext in _FORBIDDEN_SHARE_EXTS:
+        return False, "", f"Расширение «{ext}» запрещено политикой LAN-обмена."
+    return True, cleaned[:120], ""
+
+
+def list_shared_files() -> list[dict]:
+    """Список файлов в локальной папке LAN-обмена data/share/."""
+    sdir = _share_dir()
+    items = []
+    for entry in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        try:
+            st = entry.stat()
+            h = hashlib.sha256()
+            with entry.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    h.update(chunk)
+            items.append({
+                "name": entry.name,
+                "size": int(st.st_size),
+                "mtime": round(float(st.st_mtime), 2),
+                "sha256": h.hexdigest()[:16],
+            })
+        except OSError:
+            continue
+    return items
 
 
 class _RemoteState:
@@ -186,6 +243,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 <div class="tabs">
   <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
   <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
+  <button id="tab-btn-share" onclick="showTab('share-tab', this)">Файлы (PairDrop)</button>
   <button id="tab-btn-actions" onclick="showTab('actions-tab', this)">Действия</button>
 </div>
 
@@ -235,6 +293,19 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   </div>
 </div>
 
+<div id="share-tab" class="hidden">
+  <div class="card">
+    <b>LAN-обмен файлами (PairDrop без облака)</b>
+    <div class="row">
+      <input id="shareFile" type="file" style="font-size:13px">
+      <button class="pill" onclick="uploadSharedFile()">Отправить на Ной</button>
+      <button class="pill" onclick="loadSharedFiles()">↻ Обновить</button>
+    </div>
+    <div id="shareNote" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся только локально в data/share/ (до 25 МБ).</div>
+    <div id="shareList" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
+  </div>
+</div>
+
 <div id="actions-tab" class="hidden">
   <div class="card">
     <b>Действия</b>
@@ -248,13 +319,14 @@ const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8
 let profile = {{device: 'desktop'}};
 
 function showTab(tabId, btn) {{
-  ['chat-tab', 'apps-tab', 'actions-tab'].forEach(id => {{
+  ['chat-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   if (tabId === 'apps-tab') loadApps();
+  if (tabId === 'share-tab') loadSharedFiles();
 }}
 
 async function api(path, body) {{
@@ -404,6 +476,79 @@ async function styleAppTheme(theme) {{
                  ' (общая база с ПК)');
 }})();
 
+// LAN-обмен файлами (PairDrop)
+async function loadSharedFiles() {{
+  const r = await fetch('/api/share', {{headers: {{'X-Noah-Token': TOKEN}}}});
+  const d = await r.json();
+  const box = document.getElementById('shareList');
+  box.innerHTML = '';
+  const items = d.files || [];
+  if (!items.length) {{
+    box.innerHTML = '<span style="opacity:.7">Общая папка пуста.</span>';
+    return;
+  }}
+  items.forEach(f => {{
+    const row = document.createElement('div');
+    row.className = 'act';
+    const meta = document.createElement('div');
+    meta.innerHTML = '<b></b><br><span></span>';
+    meta.querySelector('b').textContent = f.name;
+    meta.querySelector('span').textContent = (f.size / 1024).toFixed(1) + ' КБ';
+    const btns = document.createElement('div');
+    btns.style.display = 'flex';
+    btns.style.gap = '6px';
+    const dl = document.createElement('button');
+    dl.textContent = 'Скачать';
+    dl.onclick = async () => {{
+      const resp = await fetch('/api/share/' + encodeURIComponent(f.name), {{
+        headers: {{'X-Noah-Token': TOKEN}}
+      }});
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = f.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }};
+    const del = document.createElement('button');
+    del.textContent = 'Удалить';
+    del.className = 'danger';
+    del.onclick = async () => {{
+      await api('/api/share/delete', {{name: f.name}});
+      loadSharedFiles();
+    }};
+    btns.appendChild(dl);
+    btns.appendChild(del);
+    row.appendChild(meta);
+    row.appendChild(btns);
+    box.appendChild(row);
+  }});
+}}
+async function uploadSharedFile() {{
+  const inp = document.getElementById('shareFile');
+  const note = document.getElementById('shareNote');
+  if (!inp.files || !inp.files.length) {{
+    note.textContent = 'Выберите файл для отправки.';
+    return;
+  }}
+  const f = inp.files[0];
+  if (f.size > 25 * 1024 * 1024) {{
+    note.textContent = 'Файл больше 25 МБ — лимит LAN-обмена.';
+    return;
+  }}
+  const reader = new FileReader();
+  reader.onload = async () => {{
+    const dataUrl = String(reader.result || '');
+    const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+    const r = await api('/api/share/upload', {{name: f.name, content_b64: b64}});
+    note.textContent = r.message || (r.ok ? 'Загружено' : 'Ошибка');
+    if (r.ok) {{ inp.value = ''; loadSharedFiles(); }}
+  }};
+  reader.readAsDataURL(f);
+}}
+
 // действия
 (async function() {{
   const r = await fetch('/api/actions', {{headers: {{'X-Noah-Token': TOKEN}}}});
@@ -443,12 +588,17 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _token_ok(self, parsed, *, allow_app_cookie: bool = False) -> bool:
         # hmac.compare_digest — защита от timing-attack (пункт 6: сверка
-        # защиты). Токен из header приоритетнее (URL — для обратной
-        # совместимости, но deprecated). Cookie допускается только для /app/.
+        # защиты). Поддерживаются X-Noah-Token, Authorization: Bearer <tok>,
+        # URL-параметр ?token= и (только для /app/) HttpOnly cookie.
         import hmac
         tok = self.headers.get("X-Noah-Token") or ""
         if tok:
             return hmac.compare_digest(tok, self.state._token)
+        auth = str(self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            btok = auth[7:].strip()
+            if btok:
+                return hmac.compare_digest(btok, self.state._token)
         q = parse_qs(parsed.query)
         qtok = q.get("token", [""])[0]
         if qtok:
@@ -582,7 +732,6 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "токен"})
                 return
             import os as _os
-            from urllib.parse import unquote
             from noah.actions.appgen import _apps_dir, _safe_app_file, _slug
             tail = parsed.path[len("/app/"):]
             parts = tail.split("/", 1)
@@ -606,6 +755,48 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             if rel == "index.html":
                 self.send_header("Set-Cookie", f"noah_tok={self.state._token}; HttpOnly; SameSite=Strict; Path=/app/")
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
+        if parsed.path == "/v1/models":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            models = [{"id": "noah-local", "object": "model", "created": int(time.time()), "owned_by": "noah"}]
+            try:
+                from noah.brains import Router
+                info = Router().info()
+                mname = str(info.get("chat_model") or info.get("local_model") or "").strip()
+                if mname and mname != "noah-local":
+                    models.append({"id": mname, "object": "model", "created": int(time.time()), "owned_by": "local"})
+            except Exception:
+                pass
+            self._json(200, {"object": "list", "data": models})
+            return
+        if parsed.path == "/api/share":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "files": list_shared_files()})
+            return
+        if parsed.path.startswith("/api/share/"):
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            raw_name = unquote(parsed.path[len("/api/share/"):])
+            ok_name, clean_name, err = _safe_share_name(raw_name)
+            if not ok_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name:
+                self._json(404, {"error": err or "файл не найден"})
+                return
+            target = _share_dir() / clean_name
+            if not target.is_file():
+                self._json(404, {"error": "файл не найден"})
+                return
+            raw_bytes = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{clean_name}"')
             self.send_header("Content-Length", str(len(raw_bytes)))
             self.end_headers()
             self.wfile.write(raw_bytes)
@@ -664,6 +855,105 @@ class _Handler(BaseHTTPRequestHandler):
                     self.state.bus.send({"type": "persona.off"})
                 msg = "Личность сброшена (обычный Ной)."
             self._json(200, {"ok": ok, "active": _personas_mod.active_slug(), "message": msg})
+            return
+        if parsed.path == "/v1/chat/completions":
+            msgs = body.get("messages")
+            if not isinstance(msgs, list) or not msgs:
+                self._json(400, {"error": {"message": "messages array required"}})
+                return
+            user_msgs = [str(m.get("content") or "").strip() for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+            prompt = user_msgs[-1] if user_msgs else ""
+            if not prompt:
+                self._json(400, {"error": {"message": "empty user message"}})
+                return
+            req_id = "chatcmpl-" + str(int(time.time() * 1000))
+            self.state.record_usage("openai_api", prompt[:60])
+            r = self.state.ask_chat(prompt, req_id)
+            if not r.get("ok"):
+                self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
+                return
+            ans = str(r.get("answer") or "")
+            self._json(200, {
+                "id": req_id,
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": str(body.get("model") or r.get("brain") or "noah-local"),
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ans},
+                    "finish_reason": "stop",
+                }],
+                "usage": {
+                    "prompt_tokens": max(1, len(prompt) // 4),
+                    "completion_tokens": max(1, len(ans) // 4),
+                    "total_tokens": max(2, (len(prompt) + len(ans)) // 4),
+                },
+            })
+            return
+        if parsed.path == "/api/share/upload":
+            raw_name = str(body.get("name") or "")
+            ok_name, clean_name, err = _safe_share_name(raw_name)
+            if not ok_name:
+                self._json(400, {"ok": False, "message": err})
+                return
+            if len(list_shared_files()) >= MAX_SHARE_FILES:
+                self._json(400, {"ok": False, "message": f"Лимит папки обмена ({MAX_SHARE_FILES} файлов)."})
+                return
+            if "content_b64" in body and body.get("content_b64") is not None:
+                try:
+                    raw = base64.b64decode(str(body.get("content_b64") or ""), validate=True)
+                except Exception:
+                    self._json(400, {"ok": False, "message": "Некорректный base64."})
+                    return
+            elif "text" in body:
+                raw = str(body.get("text") or "").encode("utf-8")
+            else:
+                self._json(400, {"ok": False, "message": "Нужен content_b64 или text."})
+                return
+            if len(raw) > MAX_SHARE_BYTES:
+                self._json(413, {"ok": False, "message": "Файл больше 25 МБ."})
+                return
+            target = _share_dir() / clean_name
+            target.write_bytes(raw)
+            self._json(200, {
+                "ok": True,
+                "name": clean_name,
+                "size": len(raw),
+                "message": f"Файл «{clean_name}» ({len(raw)} Б) сохранён локально.",
+            })
+            return
+        if parsed.path == "/api/share/delete":
+            raw_name = str(body.get("name") or "")
+            ok_name, clean_name, err = _safe_share_name(raw_name)
+            if not ok_name:
+                self._json(400, {"ok": False, "message": err})
+                return
+            target = _share_dir() / clean_name
+            if not target.is_file():
+                self._json(404, {"ok": False, "message": "Файл не найден."})
+                return
+            target.unlink()
+            self._json(200, {"ok": True, "name": clean_name, "message": f"Удалён «{clean_name}»."})
+            return
+        self._json(404, {"error": "нет такого пути"})
+
+    def do_DELETE(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        if not self._token_ok(parsed):
+            self._json(401, {"error": "токен"})
+            return
+        if parsed.path.startswith("/api/share/"):
+            raw_name = unquote(parsed.path[len("/api/share/"):])
+            ok_name, clean_name, err = _safe_share_name(raw_name)
+            if not ok_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name:
+                self._json(404, {"ok": False, "message": err or "файл не найден"})
+                return
+            target = _share_dir() / clean_name
+            if not target.is_file():
+                self._json(404, {"ok": False, "message": "файл не найден"})
+                return
+            target.unlink()
+            self._json(200, {"ok": True, "name": clean_name})
             return
         self._json(404, {"error": "нет такого пути"})
 

@@ -19,9 +19,11 @@
   • путь проверяется, чтобы не выйти за пределы временных каталогов;
   • очистка — confirm (требует подтверждения пользователя).
 """
+import hashlib
 import os
 import shutil
 import time
+from pathlib import Path
 
 from noah.actions import Action, register
 from noah.paths import app_data_dir
@@ -201,7 +203,165 @@ def cleanup_crash(keep: int = 10) -> str:
             pass
     if removed == 0:
         return f"Чистка crash: отчётов {len(files)} — лимит {keep}, ничего удалять не нужно."
-    return f"Чистка crash: удалено {removed} старых отчётов (осталось {len(files) - removed}, лимит {keep})."
+    return (f"Чистка crash: удалено {removed} старых отчётов (осталось {len(files) - removed}, лимит {keep}).")
+
+
+_SKIP_SCAN_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "$RECYCLE.BIN", "System Volume Information"}
+
+
+def _resolve_scan_root(root: str = "") -> tuple[bool, Path | str]:
+    """Безопасно проверить каталог для read-only анализа диска/дубликатов."""
+    raw = str(root or "").strip()
+    target = Path(raw).expanduser() if raw else Path.home()
+    try:
+        resolved = target.resolve()
+    except OSError as exc:
+        return False, f"Ошибка пути: {exc}"
+    if not resolved.is_dir():
+        return False, f"Каталог не найден: {resolved}"
+
+    norm = str(resolved).rstrip("\\/").lower()
+    blocked_exact = {"", "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/sbin", "/sys", "/usr", "/var"}
+    win_root = os.environ.get("SystemRoot", r"C:\Windows").rstrip("\\/").lower()
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files").rstrip("\\/").lower()
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)").rstrip("\\/").lower()
+    if norm in blocked_exact or len(norm) <= 3 and norm.endswith(":"):
+        return False, f"Системный или корневой каталог «{resolved}» запрещён для полного скана."
+    for sys_dir in (win_root, pf, pf86, "/proc", "/sys", "/dev"):
+        if sys_dir and (norm == sys_dir or norm.startswith(sys_dir + os.sep)):
+            return False, f"Системный каталог «{resolved}» исключён политикой безопасности."
+    return True, resolved
+
+
+def _file_sha256(path: Path, first_bytes: int | None = None) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        if first_bytes is not None:
+            h.update(fh.read(first_bytes))
+        else:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def cleanup_duplicates(root: str = "", min_size_kb: int = 16, max_files: int = 4000) -> str:
+    """Найти точные дубликаты файлов по размеру и SHA-256 (safe, ничего не удаляет)."""
+    ok, res = _resolve_scan_root(root)
+    if not ok:
+        return f"Дубликаты: {res}"
+    root_path = res
+    min_bytes = max(1, int(min_size_kb or 16)) * 1024
+    limit = max(50, min(int(max_files or 4000), 20000))
+
+    by_size: dict[int, list[Path]] = {}
+    scanned = 0
+    for cur_root, dirs, files in os.walk(root_path):
+        dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
+        for fn in files:
+            if scanned >= limit:
+                break
+            fp = Path(cur_root) / fn
+            if fp.is_symlink():
+                continue
+            try:
+                sz = fp.stat().st_size
+            except OSError:
+                continue
+            scanned += 1
+            if sz >= min_bytes:
+                by_size.setdefault(sz, []).append(fp)
+        if scanned >= limit:
+            break
+
+    # Фаза 2: быстрый префиксный хэш (8 КБ) -> полный SHA-256
+    groups: list[tuple[int, str, list[Path]]] = []
+    for sz, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        by_head: dict[str, list[Path]] = {}
+        for fp in paths:
+            try:
+                by_head.setdefault(_file_sha256(fp, first_bytes=8192), []).append(fp)
+            except OSError:
+                continue
+        for head_paths in by_head.values():
+            if len(head_paths) < 2:
+                continue
+            by_full: dict[str, list[Path]] = {}
+            for fp in head_paths:
+                try:
+                    by_full.setdefault(_file_sha256(fp), []).append(fp)
+                except OSError:
+                    continue
+            for digest, dup_paths in by_full.items():
+                if len(dup_paths) >= 2:
+                    groups.append((sz, digest, dup_paths))
+
+    if not groups:
+        return f"Дубликаты в {root_path}: среди {scanned} файлов (>= {min_size_kb} КБ) совпадений не найдено."
+
+    groups.sort(key=lambda g: g[0] * (len(g[2]) - 1), reverse=True)
+    wasted = sum(sz * (len(ps) - 1) for sz, _, ps in groups)
+    extra_cnt = sum(len(ps) - 1 for _, _, ps in groups)
+    lines = [
+        f"Дубликаты в {root_path} (проверено {scanned} файлов, порог >= {min_size_kb} КБ):",
+        f"Найдено групп: {len(groups)}, лишних копий: {extra_cnt}, можно освободить ~{_fmt(wasted)}.",
+    ]
+    for sz, digest, ps in groups[:8]:
+        names = " == ".join(str(p) for p in ps[:3])
+        more = f" (+ ещё {len(ps) - 3})" if len(ps) > 3 else ""
+        lines.append(f"• {_fmt(sz)} x{len(ps)} [{digest[:8]}]: {names}{more}")
+    return "\n".join(lines)
+
+
+def cleanup_disk_top(root: str = "", top_n: int = 12, max_files: int = 6000) -> str:
+    """Показать самые тяжёлые подпапки и файлы в каталоге (MangoDisk/dua-стиль, safe)."""
+    ok, res = _resolve_scan_root(root)
+    if not ok:
+        return f"Анализ диска: {res}"
+    root_path = res
+    limit_n = max(3, min(int(top_n or 12), 30))
+    limit_files = max(100, min(int(max_files or 6000), 30000))
+
+    dir_sizes: dict[str, int] = {}
+    top_files: list[tuple[int, Path]] = []
+    total_bytes = 0
+    scanned = 0
+
+    for cur_root, dirs, files in os.walk(root_path):
+        dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS]
+        rel = Path(cur_root).relative_to(root_path)
+        bucket = rel.parts[0] if rel.parts else "."
+        for fn in files:
+            if scanned >= limit_files:
+                break
+            fp = Path(cur_root) / fn
+            if fp.is_symlink():
+                continue
+            try:
+                sz = fp.stat().st_size
+            except OSError:
+                continue
+            scanned += 1
+            total_bytes += sz
+            dir_sizes[bucket] = dir_sizes.get(bucket, 0) + sz
+            top_files.append((sz, fp))
+        if scanned >= limit_files:
+            break
+
+    top_dirs = sorted(dir_sizes.items(), key=lambda x: x[1], reverse=True)[:limit_n]
+    top_files.sort(key=lambda x: x[0], reverse=True)
+    lines = [f"Анализ диска {root_path}: файлов {scanned}, суммарно {_fmt(total_bytes)}."]
+    if top_dirs:
+        lines.append("Крупные подпапки:")
+        for b, sz in top_dirs[:min(8, len(top_dirs))]:
+            pct = (sz * 100.0 / total_bytes) if total_bytes else 0.0
+            lines.append(f"  • {b}: {_fmt(sz)} ({pct:.1f}%)")
+    if top_files:
+        lines.append("Крупнейшие файлы:")
+        for sz, fp in top_files[:min(limit_n, 8)]:
+            lines.append(f"  • {_fmt(sz)} — {fp}")
+    return "\n".join(lines)
 
 
 register(Action(
@@ -255,4 +415,35 @@ register(Action(
     },
     risk="confirm",
     func=cleanup_crash,
+))
+
+register(Action(
+    name="cleanup_duplicates",
+    description="Найти точные дубликаты файлов по размеру и SHA-256 (только отчёт, без удаления).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "root": {"type": "string", "description": "Каталог для поиска (по умолчанию домашний).", "default": ""},
+            "min_size_kb": {"type": "integer", "description": "Минимальный размер файла в КБ.", "default": 16},
+            "max_files": {"type": "integer", "description": "Максимум сканируемых файлов.", "default": 4000},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=cleanup_duplicates,
+))
+
+register(Action(
+    name="cleanup_disk_top",
+    description="Показать самые тяжёлые подпапки и файлы (анализ диска в стиле MangoDisk/dua).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "root": {"type": "string", "description": "Каталог для анализа (по умолчанию домашний).", "default": ""},
+            "top_n": {"type": "integer", "description": "Количество позиций в топе.", "default": 12},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=cleanup_disk_top,
 ))

@@ -123,4 +123,5 @@ from noah.actions import voice_studio as _voice_studio  # noqa: E402,F401  (Эт
 from noah.actions import security_audit as _security_audit  # noqa: E402,F401  (Этап 5: check_url + reverse_audit)
 from noah.actions import game_bridge as _game_bridge  # noqa: E402,F401  (v0.37 шаг 7: №29 Airi game bridge)
 from noah.actions import gateway as _gateway  # noqa: E402,F401  (Этап 2/5: мессенджер-шлюз и A2A)
+from noah.actions import sync_companion as _sync_companion  # noqa: E402,F401  (Этап 4/6: PairDrop + Syncthing sync)
 from noah import personas as _personas  # noqa: E402,F401  (v0.37.0: карточки персонажей №30 SillyTavern)

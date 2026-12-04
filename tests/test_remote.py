@@ -373,3 +373,68 @@ def test_remote_personas_and_appgen_live_preview(tmp_path):
     finally:
         srv.stop()
 
+
+def test_remote_openai_compat_and_pairdrop_share(tmp_path):
+    """OpenAI-совместимый API (/v1/models, /v1/chat/completions) + LAN PairDrop (/api/share)."""
+    import base64
+    import socket
+    from noah.paths import set_data_dir_override
+
+    set_data_dir_override(str(tmp_path))
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    try:
+        # 1. Без токена -> 401
+        c0, _ = _get(f"http://127.0.0.1:{port}/v1/models")
+        assert c0 == 401
+
+        # 2. Bearer token -> /v1/models + /v1/chat/completions
+        req_m = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/models",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        with urllib.request.urlopen(req_m, timeout=5) as r:
+            mods = json.loads(r.read().decode("utf-8"))
+        assert mods["object"] == "list"
+        assert any(m["id"] == "noah-local" for m in mods["data"])
+
+        req_c = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "messages": [{"role": "user", "content": "привет"}]}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_c, timeout=5) as r2:
+            cmpl = json.loads(r2.read().decode("utf-8"))
+        assert cmpl["object"] == "chat.completion"
+        assert cmpl["choices"][0]["message"]["content"] == "echo:привет"
+
+        # 3. PairDrop LAN-обмен (/api/share)
+        c_bad, d_bad = _post(f"http://127.0.0.1:{port}/api/share/upload", {"name": "virus.exe", "text": "MZ"}, tok)
+        assert c_bad == 400 and "запрещено" in d_bad["message"]
+
+        payload_b64 = base64.b64encode(b"hello lan file").decode("ascii")
+        c_up, d_up = _post(f"http://127.0.0.1:{port}/api/share/upload", {"name": "../notes_share.txt", "content_b64": payload_b64}, tok)
+        assert c_up == 200 and d_up["ok"] is True and d_up["name"] == "notes_share.txt"
+
+        c_ls, d_ls = _get(f"http://127.0.0.1:{port}/api/share", tok)
+        assert c_ls == 200 and any(f["name"] == "notes_share.txt" and len(f["sha256"]) == 16 for f in d_ls["files"])
+
+        req_dl = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/share/notes_share.txt",
+            headers={"X-Noah-Token": tok},
+        )
+        with urllib.request.urlopen(req_dl, timeout=5) as r_dl:
+            assert r_dl.read() == b"hello lan file"
+
+        c_del, d_del = _post(f"http://127.0.0.1:{port}/api/share/delete", {"name": "notes_share.txt"}, tok)
+        assert c_del == 200 and d_del["ok"] is True
+    finally:
+        srv.stop()
+
+
