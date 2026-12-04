@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import email.message
 import os
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,8 +334,19 @@ def test_crossplatform_linux_and_ui_invariants(tmp_path, monkeypatch):
 
     # 2. run_shell на Linux использует bash, set_volume использует wpctl/pactl/amixer
     monkeypatch.setattr(sysact, "_is_windows", lambda: False)
-    res_shell = sysact.run_shell("echo linux_ok")
-    assert "linux_ok" in res_shell
+    if os.name == "posix" and shutil.which("bash"):
+        res_shell = sysact.run_shell("echo linux_ok")
+        assert "linux_ok" in res_shell
+    else:
+        shell_calls = []
+        monkeypatch.setattr(sysact, "shutil_which", lambda name: "/bin/bash" if name == "bash" else None)
+        monkeypatch.setattr(
+            sysact.subprocess,
+            "run",
+            lambda cmd, **kw: (shell_calls.append(cmd), SimpleNamespace(returncode=0, stdout=b"linux_ok\n", stderr=b""))[1],
+        )
+        res_shell = sysact.run_shell("echo linux_ok")
+        assert "linux_ok" in res_shell and shell_calls and "bash" in shell_calls[0][0]
 
     calls = []
     monkeypatch.setattr(sysact, "shutil_which", lambda name: "/usr/bin/wpctl" if name == "wpctl" else None)

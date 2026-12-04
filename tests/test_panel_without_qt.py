@@ -171,7 +171,7 @@ def stub_qt_panel():
     saved_mods = {
         k: sys.modules.get(k)
         for k in list(sys.modules)
-        if k == "PySide6" or k.startswith("PySide6.") or k.startswith("noah.ui.")
+        if k == "PySide6" or k.startswith("PySide6.") or k == "noah.ui" or k.startswith("noah.ui.")
     }
     try:
         fake = types.ModuleType("PySide6")
@@ -187,15 +187,35 @@ def stub_qt_panel():
             setattr(fake, name, mod)
             sys.modules[f"PySide6.{name}"] = mod
         sys.modules["PySide6"] = fake
-        sys.modules.pop("noah.ui.panel", None)
+        for k in list(sys.modules):
+            if k == "noah.ui" or k.startswith("noah.ui."):
+                sys.modules.pop(k, None)
+        noah_pkg = sys.modules.get("noah")
+        if noah_pkg is not None and hasattr(noah_pkg, "ui"):
+            try:
+                delattr(noah_pkg, "ui")
+            except Exception:
+                pass
         yield importlib.import_module("noah.ui.panel")
     finally:
         for k in list(sys.modules):
-            if k == "PySide6" or k.startswith("PySide6.") or k.startswith("noah.ui."):
+            if k == "PySide6" or k.startswith("PySide6.") or k == "noah.ui" or k.startswith("noah.ui."):
                 sys.modules.pop(k, None)
+        noah_pkg = sys.modules.get("noah")
+        if noah_pkg is not None and hasattr(noah_pkg, "ui"):
+            try:
+                delattr(noah_pkg, "ui")
+            except Exception:
+                pass
         for k, v in saved_mods.items():
             if v is not None:
                 sys.modules[k] = v
+                if k == "noah.ui" and noah_pkg is not None:
+                    setattr(noah_pkg, "ui", v)
+                elif k.startswith("noah.ui."):
+                    ui_pkg = sys.modules.get("noah.ui")
+                    if ui_pkg is not None:
+                        setattr(ui_pkg, k.split(".", 2)[2], v)
 
 
 def test_panel_module_imports_with_stub_qt():
