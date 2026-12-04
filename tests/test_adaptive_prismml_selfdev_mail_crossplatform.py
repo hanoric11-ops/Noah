@@ -371,12 +371,15 @@ def test_crossplatform_linux_and_ui_invariants(tmp_path, monkeypatch):
     assert "очищена" in tr_res.lower()
     assert not (trash_files / "old.txt").exists()
 
-    # 5. fileindex.default_roots на Linux не содержит C:/Games
+    # 5. fileindex.default_roots на Linux не содержит C:/Games и Program Files
+    monkeypatch.setenv("HOME", "/home/test_noah_user")
     monkeypatch.setattr(fi.sys, "platform", "linux")
     roots = [str(r) for r in fi.default_roots()]
-    assert not any("C:" in r or "Program Files" in r for r in roots)
+    assert not any("C:" in r or "Program Files" in r or "Games" in r for r in roots)
 
-    # 6. clipboard на Linux через xclip mock
+    # 6. clipboard на Linux через xclip mock (без перехвата системного буфера Qt)
+    import sys as _sys
+    monkeypatch.setitem(_sys.modules, "PySide6.QtWidgets", None)
     monkeypatch.setattr(clipact.sys, "platform", "linux")
     monkeypatch.setattr(clipact.shutil, "which", lambda name: "/usr/bin/xclip" if name == "xclip" else None)
     monkeypatch.setattr(clipact.subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=b"hello_clip"))
