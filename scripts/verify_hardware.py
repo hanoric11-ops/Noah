@@ -368,7 +368,7 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
         if spec:
             target_gguf = models_dir / spec.filename
             if not target_gguf.exists() or target_gguf.stat().st_size < 1_000_000_000:
-                lines.append(f"- Скачивание `{spec.filename}` (~{spec.size_gb} ГБ) с HuggingFace...")
+                lines.append(f"- Скачивание `{spec.filename}` (~{spec.size_gb} ГБ) с HuggingFace (Range-докачка)...")
                 from noah import dlman
                 _last_log = [0.0]
 
@@ -388,6 +388,36 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
                     min_size=1_000_000_000,
                     progress=_dl_progress,
                     on_done=_dl_done,
+                    max_retries=12,
+                )
+            gguf_files = sorted(models_dir.glob("*.gguf"))
+
+    if not gguf_files and _flag("VERIFY_DOWNLOAD_TEST_MODEL", "0"):
+        spec_small = ms.spec_for_model("smolvlm-500m-vision")
+        if spec_small:
+            target_small = models_dir / spec_small.filename
+            if not target_small.exists() or target_small.stat().st_size < 200_000_000:
+                lines.append(f"- Скачивание компактной тестовой GGUF `{spec_small.filename}` (~0.44 ГБ) в кэш для живой CUDA-проверки...")
+                from noah import dlman
+                _last_log_s = [0.0]
+
+                def _dl_progress_s(pct: float, note: str) -> None:
+                    now = time.time()
+                    if now - _last_log_s[0] >= 10.0 or pct >= 0.99:
+                        _last_log_s[0] = now
+                        print(f"[download] {pct * 100:.1f}% — {note}", flush=True)
+
+                def _dl_done_s(_key: str, ok: bool, note: str) -> None:
+                    print(f"[download] done ok={ok}: {note}", flush=True)
+
+                dlman.download(
+                    spec_small.id,
+                    spec_small.url,
+                    target_small,
+                    min_size=200_000_000,
+                    progress=_dl_progress_s,
+                    on_done=_dl_done_s,
+                    max_retries=8,
                 )
             gguf_files = sorted(models_dir.glob("*.gguf"))
 
@@ -455,6 +485,26 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
                 used_a = smi_after.get("gpus", [{}])[0].get("vram_used_mb", "?")
                 lines.append(f"- `llama-server` health=200, `/v1/models` rc={m_resp.status_code}, ответ за `{dt:.1f}с`: `{txt[:140]}`")
                 lines.append(f"- Замер VRAM на GPU: до `{used_b} MiB` -> после загрузки модели `{used_a} MiB`")
+                # Многопортовая изоляция (main + selfdev одновременно без конфликта портов)
+                if gguf.stat().st_size < 1_500_000_000:
+                    port2 = _free_port()
+                    if port2 == port:
+                        port2 = _free_port()
+                    try:
+                        ls.start(
+                            gguf,
+                            port=port2,
+                            ctx=512,
+                            n_gpu_layers=plan.get("n_gpu_layers", "auto"),
+                            flavor=plan.get("flavor", "auto"),
+                        )
+                        up1 = ls.is_up(port, timeout=1.0)
+                        up2 = ls.is_up(port2, timeout=2.0)
+                        lines.append(f"- Два одновременных `llama-server`: port1=`{port}` ({up1}), port2=`{port2}` ({up2})")
+                        if not (up1 and up2):
+                            return False
+                    finally:
+                        ls.stop_port(port2)
             else:
                 lines.append("- ОШИБКА: `llama-server` не вышел в `health=200` за 180с")
                 return False
@@ -678,14 +728,15 @@ def main() -> int:
     art_dir = Path(os.environ.get("VERIFY_ARTIFACTS_DIR") or (ROOT / "ci_artifacts")).resolve()
     art_dir.mkdir(parents=True, exist_ok=True)
 
-    tmp_data = Path(os.environ.get("NOAH_DATA_DIR") or tempfile.mkdtemp(prefix="noah_verify_data_")).resolve()
-    tmp_data.mkdir(parents=True, exist_ok=True)
+    # Всегда своя отдельная папка данных, чтобы тестовые карточки/приложения
+    # verify_hardware.py не протекали в общую NOAH_DATA_DIR перед запуском pytest.
+    tmp_data = Path(tempfile.mkdtemp(prefix="noah_hw_verify_")).resolve()
     os.environ["NOAH_DATA_DIR"] = str(tmp_data)
 
     import noah.config as cfgmod
     import noah.paths as pmod_paths
     iso_cfg = tmp_data / "config.json"
-    if not iso_cfg.exists() and (ROOT / "config.json").is_file():
+    if (ROOT / "config.json").is_file():
         shutil.copy2(ROOT / "config.json", iso_cfg)
     cfgmod.CONFIG_PATH = iso_cfg
     pmod_paths.set_data_dir_override(str(tmp_data))
@@ -736,6 +787,10 @@ def main() -> int:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")
         print("\n".join(lines))
+        try:
+            shutil.rmtree(tmp_data, ignore_errors=True)
+        except Exception:
+            pass
     return 0 if ok_all else 1
 
 

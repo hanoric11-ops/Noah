@@ -91,7 +91,7 @@ def main() -> int:
     overall_rc = 0
 
     # 1. Hardware + UI + PrismML + voice + all subsystems
-    hw_timeout = 1500 if os.environ.get("VERIFY_DOWNLOAD_BONSAI") == "1" else 480
+    hw_timeout = 1500 if (os.environ.get("VERIFY_DOWNLOAD_BONSAI") == "1" or os.environ.get("VERIFY_DOWNLOAD_TEST_MODEL") == "1") else 480
     rc_hw = _run_and_tee(
         [py, str(ROOT / "scripts" / "verify_hardware.py")],
         art_dir / "verify_stdout.txt",

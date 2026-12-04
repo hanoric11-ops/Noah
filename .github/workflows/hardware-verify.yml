@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: false
+      download_test_model:
+        description: "Скачать компактную SmolVLM 500M Q8 (~440 МБ) для живой GPU CUDA-проверки llama-server"
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - 'arena/3cf795d2-noah'
@@ -142,6 +147,7 @@ jobs:
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
         run: |
           & $env:NOAH_PY scripts/ci_runner.py
@@ -153,6 +159,7 @@ jobs:
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
         run: |
           "$NOAH_PY" scripts/ci_runner.py
