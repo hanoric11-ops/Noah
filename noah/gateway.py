@@ -421,6 +421,31 @@ def verify_a2a_envelope(
     return True, ""
 
 
+_A2A_SEEN_NONCES: dict[str, float] = {}
+_A2A_NONCE_LOCK = threading.Lock()
+
+
+def _check_and_record_a2a_nonce(envelope: dict, data_dir: str | Path | None = None, ttl_s: float = 360.0) -> bool:
+    nonce = str(envelope.get("nonce") or envelope.get("msg_id") or "").strip()
+    if not nonce:
+        return True
+    scope = str(Path(data_dir).resolve()) if data_dir is not None else "global"
+    key = f"{scope}:{nonce}"
+    now = time.time()
+    with _A2A_NONCE_LOCK:
+        stale = [k for k, exp in _A2A_SEEN_NONCES.items() if exp <= now]
+        for k in stale:
+            _A2A_SEEN_NONCES.pop(k, None)
+        if key in _A2A_SEEN_NONCES:
+            return False
+        _A2A_SEEN_NONCES[key] = now + max(30.0, float(ttl_s))
+        if len(_A2A_SEEN_NONCES) > 4096:
+            oldest = sorted(_A2A_SEEN_NONCES.items(), key=lambda kv: kv[1])[:1024]
+            for k, _ in oldest:
+                _A2A_SEEN_NONCES.pop(k, None)
+        return True
+
+
 def handle_a2a_envelope(
     envelope: dict,
     *,
@@ -435,6 +460,8 @@ def handle_a2a_envelope(
     ok, why = verify_a2a_envelope(envelope, sec)
     if not ok:
         return {"ok": False, "error": why, "kind": "error"}
+    if not _check_and_record_a2a_nonce(envelope, data_dir=data_dir):
+        return {"ok": False, "error": "Повторный nonce A2A-конверта (replay).", "kind": "error"}
 
     kind = str(envelope.get("kind") or "").strip()
     from_node = str(envelope.get("from_node") or "peer").strip()

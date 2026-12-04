@@ -612,15 +612,23 @@ class SkillRegistry:
                 data = json.loads(self._state_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     dis = [str(x).strip().lower() for x in (data.get("disabled") or []) if str(x).strip()]
-                    return {"disabled": sorted(set(dis))}
+                    ena = [str(x).strip().lower() for x in (data.get("enabled") or []) if str(x).strip()]
+                    return {"disabled": sorted(set(dis)), "enabled": sorted(set(ena))}
         except Exception:
             pass
-        return {"disabled": []}
+        return {"disabled": [], "enabled": []}
 
     def _write_state(self, state: dict) -> None:
         self._state_file.parent.mkdir(parents=True, exist_ok=True)
         self._state_file.write_text(
-            json.dumps({"disabled": sorted(set(state.get("disabled") or []))}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {
+                    "disabled": sorted(set(state.get("disabled") or [])),
+                    "enabled": sorted(set(state.get("enabled") or [])),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
 
@@ -715,7 +723,9 @@ class SkillRegistry:
         found: dict[str, dict] = {}
         self._plugins = {}
         self._plugin_keywords = {}
-        disabled = set(self._read_state().get("disabled") or [])
+        state = self._read_state()
+        disabled = set(state.get("disabled") or [])
+        enabled_ovr = set(state.get("enabled") or [])
 
         for d in self.dirs:
             d = Path(d)
@@ -739,13 +749,15 @@ class SkillRegistry:
                     p_kws = m.get("keywords") or []
                     if not isinstance(p_kws, list):
                         p_kws = []
-                    p_enabled = (pname not in disabled) and bool(m.get("enabled", True))
+                    p_enabled = (pname in enabled_ovr) or (
+                        (pname not in disabled) and bool(m.get("enabled", True))
+                    )
                     ps_skills: list[str] = []
                     # Сам корень плагина может содержать SKILL.md
                     if (sub / "SKILL.md").is_file():
                         s_name = self._register_skill_dir(
                             sub, found, set() if p_enabled else {pname},
-                            plugin_name=pname if not p_enabled else pname,
+                            plugin_name=pname,
                             extra_keywords=p_kws,
                         )
                         if s_name:
@@ -815,11 +827,14 @@ class SkillRegistry:
             return False, "Некорректное имя навыка/плагина (ожидается kebab-case)."
         st = self._read_state()
         dis = set(st.get("disabled") or [])
+        ena = set(st.get("enabled") or [])
         if enabled:
             dis.discard(key)
+            ena.add(key)
         else:
+            ena.discard(key)
             dis.add(key)
-        self._write_state({"disabled": sorted(dis)})
+        self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
         return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска."
 
@@ -899,9 +914,11 @@ class SkillRegistry:
         shutil.rmtree(target)
         st = self._read_state()
         dis = set(st.get("disabled") or [])
-        if key in dis:
+        ena = set(st.get("enabled") or [])
+        if key in dis or key in ena:
             dis.discard(key)
-            self._write_state({"disabled": sorted(dis)})
+            ena.discard(key)
+            self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
         return True, f"Пользовательский плагин «{key}» удалён без перезапуска."
 

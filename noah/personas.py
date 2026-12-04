@@ -38,8 +38,17 @@ import zlib
 from pathlib import Path
 
 from noah import DATA_DIR
+from noah.paths import app_data_dir
 
-PERSONAS_DIR = Path(DATA_DIR) / "personas"
+_DEFAULT_PERSONAS_DIR = Path(DATA_DIR) / "personas"
+PERSONAS_DIR = _DEFAULT_PERSONAS_DIR
+
+
+def _resolve_personas_dir() -> Path:
+    """Путь к карточкам личностей: уважает monkeypatch PERSONAS_DIR и динамический app_data_dir()."""
+    if PERSONAS_DIR != _DEFAULT_PERSONAS_DIR:
+        return Path(PERSONAS_DIR)
+    return Path(app_data_dir()) / "personas"
 
 # честные лимиты (символы) — карточка подмешивается в промпт
 _LIMITS = {
@@ -69,12 +78,13 @@ _cache_dir: "Path | None" = None
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _dir() -> Path:
-    PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
-    return PERSONAS_DIR
+    d = _resolve_personas_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _state_path() -> Path:
-    return PERSONAS_DIR / "_state.json"
+    return _resolve_personas_dir() / "_state.json"
 
 
 def _slug(name: str) -> str:
@@ -263,9 +273,10 @@ def get(slug: str) -> dict | None:
 def active_slug() -> str:
     """Slug активной личности («» — обычный Ной без карточки)."""
     global _active_cache, _cache_dir
-    if _cache_dir != PERSONAS_DIR:
+    cur_dir = _resolve_personas_dir()
+    if _cache_dir != cur_dir:
         _active_cache = None
-        _cache_dir = PERSONAS_DIR
+        _cache_dir = cur_dir
     if _active_cache is None:
         _active_cache = str(_load_state().get("active") or "")
     return _active_cache
@@ -280,7 +291,7 @@ def get_active() -> dict | None:
     card = get(slug)
     if card is None:
         _active_cache = ""
-        _cache_dir = PERSONAS_DIR
+        _cache_dir = _resolve_personas_dir()
         _save_state({"active": ""})
         return None
     return card
@@ -303,7 +314,7 @@ def set_active(name_or_slug: str) -> bool:
     if target is None:
         return False
     _active_cache = target
-    _cache_dir = PERSONAS_DIR
+    _cache_dir = _resolve_personas_dir()
     _save_state({"active": target})
     try:
         from noah.journal import log

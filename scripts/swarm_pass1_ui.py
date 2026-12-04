@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Прогон #1 — Роль 4: UI-тестировщик / кликер по живой PySide6 Panel (Windows/PC)."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.swarm_common import (  # noqa: E402
+    SwarmReporter,
+    artifacts_dir,
+    isolated_env,
+    live_hub_and_core,
+)
+
+
+def _pump(app, ms: int = 80) -> None:
+    end = time.monotonic() + (ms / 1000.0)
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.015)
+
+
+def _wait_until(app, pred, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if pred():
+            return True
+        time.sleep(0.025)
+    app.processEvents()
+    return bool(pred())
+
+
+def _click_list_row(QTest, Qt, lw, row: int = 0) -> None:
+    it = lw.item(row)
+    assert it is not None, f"row {row} missing in {lw}"
+    lw.scrollToItem(it)
+    rect = lw.visualItemRect(it)
+    QTest.mouseClick(lw.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+
+
+def main() -> int:
+    rep = SwarmReporter("Роль 4: UI-тестировщик / кликер (каждая кнопка, плагин и плашка)", 1)
+    art = artifacts_dir()
+
+    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
+
+    QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
+    app = QApplication.instance() or QApplication(sys.argv)
+
+    qt_errors: list[str] = []
+    try:
+        from PySide6.QtCore import qInstallMessageHandler
+
+        def _qt_msg_handler(_mode, _ctx, msg):
+            txt = str(msg or "")
+            if any(k in txt for k in ("Traceback", "CRITICAL", "QObject::connect", "Cannot queue arguments")):
+                qt_errors.append(txt[:240])
+
+        qInstallMessageHandler(_qt_msg_handler)
+    except Exception:
+        pass
+
+    with isolated_env("noah_pass1_ui_") as tmp:
+        # Создаём тестовый hot-plug плагин для живой проверки UI установки/переключения/удаления
+        plug_src = tmp / "src_plug"
+        (plug_src / "skills" / "ui-click-skill").mkdir(parents=True, exist_ok=True)
+        (plug_src / "plugin.json").write_text(
+            json.dumps({
+                "name": "ui-click-plugin",
+                "version": "1.2.3",
+                "description": "Тестовый плагин для кликера UI",
+                "enabled": True,
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (plug_src / "skills" / "ui-click-skill" / "SKILL.md").write_text(
+            "---\nname: ui-click-skill\ndescription: Навык тестового плагина UI\n---\n"
+            "Подробная инструкция тестового навыка из плагина.\n",
+            encoding="utf-8",
+        )
+
+        from noah.skills import SkillRegistry
+        from noah.ui.panel import NotificationBubble, Panel
+
+        with live_hub_and_core() as (port, _hub, core):
+            win = Panel(port=port)
+            win.resize(1280, 820)
+            win.show()
+            try:
+                rep.check(
+                    "Панель открылась и подключилась к живой шине + ядру",
+                    lambda: (
+                        _wait_until(app, lambda: win.bus.connected and "Подключение" not in win.status_label.text(), 8.0),
+                        f"status={win.status_label.text()!r}, brain={win.brain_label.text()!r}",
+                    ),
+                )
+
+                _pump(app, 250)
+                win.grab().save(str(art / "pass1_home.png"))
+
+                # 1. Все 13 кнопок бокового меню + проверка ненулевой геометрии страниц
+                def _check_all_nav():
+                    clicked = []
+                    for btn in win.nav_buttons:
+                        idx = int(btn.property("page"))
+                        QTest.mouseClick(btn, Qt.LeftButton)
+                        _pump(app, 60)
+                        assert win.stack.currentIndex() == idx, f"page {idx} did not activate"
+                        pg = win.stack.currentWidget()
+                        assert pg.width() >= 200 and pg.height() >= 200, f"page {idx} collapsed: {pg.size()}"
+                        clicked.append((idx, btn.property("label")))
+                    QTest.mouseClick(win.nav_buttons[0], Qt.LeftButton)
+                    _pump(app, 60)
+                    return f"прокликано {len(clicked)}/13 страниц меню"
+
+                rep.check("Клик по всем 13 разделам боковой навигации", _check_all_nav)
+
+                # 2. Все 12 плашек командного центра (PAGE_HOME)
+                def _check_all_home_tiles():
+                    tiles = getattr(win, "_home_tiles", {})
+                    expected_pages = {
+                        "dialogs": win.PAGE_CHAT,
+                        "messages": win.PAGE_MEMORY,
+                        "reminders": win.PAGE_REMIND,
+                        "actions": win.PAGE_LOG,
+                        "memory": win.PAGE_MEMORY,
+                        "system": win.PAGE_SETTINGS,
+                        "vision": win.PAGE_SETTINGS,
+                        "knowledge": win.PAGE_MEMORY,
+                        "recent_dialogs": win.PAGE_CHAT,
+                        "recent_reminders": win.PAGE_REMIND,
+                        "recent_actions": win.PAGE_LOG,
+                        "roadmap": win.PAGE_MIND,
+                    }
+                    assert set(tiles.keys()) == set(expected_pages.keys()), f"mismatch {tiles.keys()}"
+                    for key, target_page in expected_pages.items():
+                        win._switch_page(win.PAGE_HOME)
+                        _pump(app, 40)
+                        tile = tiles[key]
+                        # Кликаем левый верхний отступ карточки (не перехватывается дочерней кнопкой)
+                        QTest.mouseClick(tile, Qt.LeftButton, Qt.NoModifier, QPoint(12, 12))
+                        _pump(app, 50)
+                        assert win.stack.currentIndex() == target_page, (
+                            f"Плашка '{key}' перевела на {win.stack.currentIndex()}, ожидалось {target_page}"
+                        )
+                    win._switch_page(win.PAGE_HOME)
+                    _pump(app, 50)
+                    return f"все {len(tiles)} плашек главной страницы переходят в нужные разделы"
+
+                rep.check("Клик по всем 12 плашкам командного центра", _check_all_home_tiles)
+
+                # 3. Плагины + системные навыки (PAGE_SKILLS)
+                def _check_plugins_and_skills():
+                    skills_btn = next(b for b in win.nav_buttons if int(b.property("page")) == win.PAGE_SKILLS)
+                    QTest.mouseClick(skills_btn, Qt.LeftButton)
+                    _pump(app, 200)
+
+                    # Установка тестового плагина через кнопку «Подключить плагин…»
+                    orig_get_dir = QFileDialog.getExistingDirectory
+                    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: str(plug_src))
+                    try:
+                        QTest.mouseClick(win.btn_plugin_install, Qt.LeftButton)
+                    finally:
+                        QFileDialog.getExistingDirectory = orig_get_dir
+
+                    ok_inst = _wait_until(
+                        app,
+                        lambda: any(p.get("name") == "ui-click-plugin" for p in getattr(win, "_plugins_cache", [])),
+                        5.0,
+                    )
+                    assert ok_inst, "ui-click-plugin не появился в списке после установки"
+                    _pump(app, 120)
+                    win.grab().save(str(art / "pass1_skills_plugins.png"))
+
+                    # Клик по плагину в списке -> проверка detail
+                    row_idx = next(
+                        i for i in range(win.plugins_list.count())
+                        if str(win.plugins_list.item(i).data(Qt.UserRole) or "") == "ui-click-plugin"
+                    )
+                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    _pump(app, 60)
+                    assert "ui-click-plugin" in win.plugins_detail.text()
+                    assert "ui-click-skill" in win.plugins_detail.text()
+
+                    # Переключение плагина ВЫКЛ
+                    QTest.mouseClick(win.btn_plugin_toggle, Qt.LeftButton)
+                    ok_off = _wait_until(
+                        app,
+                        lambda: any(
+                            p.get("name") == "ui-click-plugin" and p.get("enabled") is False
+                            for p in getattr(win, "_plugins_cache", [])
+                        ),
+                        5.0,
+                    )
+                    assert ok_off, "клик «Вкл / Выкл» не выключил плагин"
+                    reg = SkillRegistry()
+                    assert reg.get_skill("ui-click-skill") is None, "навык выключенного плагина остался активным"
+
+                    # Переключение плагина ВКЛ обратно
+                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    QTest.mouseClick(win.btn_plugin_toggle, Qt.LeftButton)
+                    ok_on = _wait_until(
+                        app,
+                        lambda: any(
+                            p.get("name") == "ui-click-plugin" and p.get("enabled") is True
+                            for p in getattr(win, "_plugins_cache", [])
+                        ),
+                        5.0,
+                    )
+                    assert ok_on, "повторный клик «Вкл / Выкл» не включил плагин"
+                    reg2 = SkillRegistry()
+                    assert reg2.get_skill("ui-click-skill") is not None
+
+                    # Системный навык — клик прямо по строке списка
+                    assert win.system_skills_list.count() > 0
+                    _click_list_row(QTest, Qt, win.system_skills_list, 0)
+                    _pump(app, 80)
+                    assert win.system_skills_body.isVisible() and len(win.system_skills_body.text().strip()) > 10
+
+                    # Удаление плагина кнопкой
+                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    QTest.mouseClick(win.btn_plugin_uninstall, Qt.LeftButton)
+                    ok_del = _wait_until(
+                        app,
+                        lambda: not any(p.get("name") == "ui-click-plugin" for p in getattr(win, "_plugins_cache", [])),
+                        5.0,
+                    )
+                    assert ok_del, "плагин не удалился по кнопке «Удалить плагин»"
+                    return f"install/click/toggle(off->on)/uninstall + клик по {win.system_skills_list.count()} SKILL.md OK"
+
+                rep.check("Плагины (подключить/клик/вкл-выкл/удалить) + системные навыки", _check_plugins_and_skills)
+
+                # 4. Чат + облачко уведомлений + "закрой это напоминание" + диалог подтверждения
+                def _check_chat_notify_and_confirm():
+                    chat_btn = next(b for b in win.nav_buttons if int(b.property("page")) == win.PAGE_CHAT)
+                    QTest.mouseClick(chat_btn, Qt.LeftButton)
+                    _pump(app, 100)
+
+                    # Всплывающее облачко -> "закрой это напоминание"
+                    win._on_bus({"type": "notify.reminder", "title": "Тест роя", "text": "Пора проверить облачко"})
+                    _pump(app, 100)
+                    assert len(NotificationBubble.bubbles()) >= 1, "облачко уведомления не появилось"
+
+                    win.input.setText("закрой это напоминание")
+                    QTest.mouseClick(win.send_btn, Qt.LeftButton)
+                    ok_closed = _wait_until(app, lambda: len(NotificationBubble.bubbles()) == 0, 5.0)
+                    assert ok_closed, "фраза «закрой это напоминание» не закрыла облачко"
+
+                    # Диалог подтверждения опасного действия (action.confirm_request -> Разрешить)
+                    confirm_seen = []
+
+                    def _click_confirm_modal():
+                        mw = QApplication.activeModalWidget()
+                        if mw is None:
+                            QTimer.singleShot(60, _click_confirm_modal)
+                            return
+                        for b in mw.findChildren(QPushButton):
+                            if "Разрешить" in b.text():
+                                confirm_seen.append(b.text())
+                                b.click()
+                                return
+                        mw.accept()
+
+                    QTimer.singleShot(120, _click_confirm_modal)
+                    win._on_bus({
+                        "type": "action.confirm_request",
+                        "id": "swarm_ui_conf",
+                        "action": "sandbox_python",
+                        "title": "Разрешить тестовое действие?",
+                        "details": ["Тест подтверждения"],
+                    })
+                    _pump(app, 150)
+                    assert confirm_seen, "модальный QMessageBox подтверждения не открылся"
+                    return f"облачко закрыто голосовой/чат фразой + диалог подтверждения ({confirm_seen[0]}) OK"
+
+                rep.check("Чат, облачко NotificationBubble -> notify.close_all, action.confirm_request", _check_chat_notify_and_confirm)
+
+                # 5. Напоминания, Контакты, Проекты, Файлы, Действия, Журнал, Разум, Настройки, TitleBar, Аватар
+                def _check_remaining_pages():
+                    # Напоминания
+                    win._switch_page(win.PAGE_REMIND)
+                    _pump(app, 80)
+                    win.rem_text.setText("проверить рой через 2 часа")
+                    win._add_reminder_clicked()
+                    _wait_until(app, lambda: win.remind_list.count() >= 1, 4.0)
+                    assert win.remind_list.count() >= 1
+
+                    # Контакты
+                    win._switch_page(win.PAGE_CONTACTS)
+                    _pump(app, 80)
+                    win.ct_name.setText("ТестРой")
+                    win.ct_phone.setText("+79001112233")
+                    win._contact_save()
+                    _wait_until(app, lambda: win.contacts_list.count() >= 1, 4.0)
+                    assert win.contacts_list.count() >= 1
+
+                    # Проекты
+                    win._switch_page(win.PAGE_PROJECTS)
+                    _pump(app, 80)
+                    win.pr_name.setText("NoahTestProj")
+                    win.pr_path.setText(str(tmp))
+                    win._project_add()
+                    _wait_until(app, lambda: win.projects_list.count() >= 1, 4.0)
+                    assert win.projects_list.count() >= 1
+
+                    # Проводник / Действия / Журнал
+                    win._switch_page(win.PAGE_FILES)
+                    _pump(app, 80)
+                    win.files_search.setText("README")
+                    win._files_search_clicked()
+                    _pump(app, 120)
+
+                    win._switch_page(win.PAGE_ACTIONS)
+                    _wait_until(app, lambda: win.actions_list.count() > 10, 4.0)
+                    assert win.actions_list.count() > 10
+
+                    win._switch_page(win.PAGE_LOG)
+                    _pump(app, 60)
+                    win._load_journal_into_view()
+                    assert len(win.log_view.toPlainText()) > 0
+
+                    # Разум + скриншот
+                    win._switch_page(win.PAGE_MIND)
+                    _pump(app, 150)
+                    win.mind_note_text.setText("Заметка прогона роя")
+                    win._mind_add_note()
+                    _pump(app, 150)
+                    win.grab().save(str(art / "pass1_mind.png"))
+
+                    # Настройки: переключатель простого/полного режима + скриншот
+                    win._switch_page(win.PAGE_SETTINGS)
+                    _pump(app, 120)
+                    cb = getattr(win, "cb_settings_simple", None)
+                    if cb is not None:
+                        cb.setChecked(False)
+                        _pump(app, 80)
+                        cb.setChecked(True)
+                        _pump(app, 80)
+                    win.grab().save(str(art / "pass1_settings.png"))
+
+                    # TitleBar глобальный поиск
+                    win.titlebar.search.setText("память")
+                    _pump(app, 80)
+                    assert win.titlebar.popup.count() >= 1, "поиск в шапке не показал вариантов"
+                    win.titlebar.popup.hide()
+
+                    # Аватар
+                    av = getattr(win, "avatar", None)
+                    av_note = "avatar=None"
+                    if av is not None:
+                        av.set_state("thinking")
+                        _pump(app, 50)
+                        av.set_state("idle")
+                        av_note = f"avatar_snap={len(av.animation_snapshot())}"
+                    return f"все 13 разделов + TitleBar + {av_note} отработали без сбоев"
+
+                rep.check("Напоминания/Контакты/Проекты/Файлы/Действия/Журнал/Разум/Настройки/Поиск/Аватар", _check_remaining_pages)
+
+                rep.check(
+                    "Отсутствие критических Qt-ошибок при кликах",
+                    lambda: (len(qt_errors) == 0, f"errors={qt_errors[:3]}"),
+                )
+            finally:
+                NotificationBubble.close_all()
+                win._really_quit = True
+                win.close()
+                _pump(app, 120)
+
+    ok = rep.write_report("swarm_pass1.md")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

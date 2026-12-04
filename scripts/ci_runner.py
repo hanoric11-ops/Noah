@@ -90,16 +90,43 @@ def main() -> int:
 
     overall_rc = 0
 
+    # 0. Swarm passes (Роли 4–8, последовательно по SWARM_PASS=pass1..pass5|all)
+    swarm_sel = os.environ.get("SWARM_PASS", "none").strip().lower()
+    pass_map = {
+        "pass1": ("swarm_pass1_ui.py", "swarm_pass1_stdout.txt", 300),
+        "pass2": ("swarm_pass2_chat.py", "swarm_pass2_stdout.txt", 360),
+        "pass3": ("swarm_pass3_fuzz.py", "swarm_pass3_stdout.txt", 240),
+        "pass4": ("swarm_pass4_integrations.py", "swarm_pass4_stdout.txt", 300),
+        "pass5": ("swarm_pass5_contracts.py", "swarm_pass5_stdout.txt", 300),
+    }
+    selected_passes: list[str] = []
+    if swarm_sel == "all":
+        selected_passes = ["pass1", "pass2", "pass3", "pass4", "pass5"]
+    elif swarm_sel in pass_map:
+        selected_passes = [swarm_sel]
+
+    for pk in selected_passes:
+        script_name, log_name, p_timeout = pass_map[pk]
+        rc_sw = _run_and_tee(
+            [py, str(ROOT / "scripts" / script_name)],
+            art_dir / log_name,
+            timeout_s=p_timeout,
+        )
+        if rc_sw != 0:
+            print(f"::error::{script_name} failed (exit {rc_sw})", flush=True)
+            overall_rc = 1
+
     # 1. Hardware + UI + PrismML + voice + all subsystems
-    hw_timeout = 1500 if (os.environ.get("VERIFY_DOWNLOAD_BONSAI") == "1" or os.environ.get("VERIFY_DOWNLOAD_TEST_MODEL") == "1") else 480
-    rc_hw = _run_and_tee(
-        [py, str(ROOT / "scripts" / "verify_hardware.py")],
-        art_dir / "verify_stdout.txt",
-        timeout_s=hw_timeout,
-    )
-    if rc_hw != 0:
-        print(f"::error::verify_hardware.py failed (exit {rc_hw})", flush=True)
-        overall_rc = 1
+    if os.environ.get("VERIFY_RUN_HARDWARE", "1").strip().lower() not in ("0", "false", "no"):
+        hw_timeout = 1500 if (os.environ.get("VERIFY_DOWNLOAD_BONSAI") == "1" or os.environ.get("VERIFY_DOWNLOAD_TEST_MODEL") == "1") else 480
+        rc_hw = _run_and_tee(
+            [py, str(ROOT / "scripts" / "verify_hardware.py")],
+            art_dir / "verify_stdout.txt",
+            timeout_s=hw_timeout,
+        )
+        if rc_hw != 0:
+            print(f"::error::verify_hardware.py failed (exit {rc_hw})", flush=True)
+            overall_rc = 1
 
     # 2. pyflakes (F821 undefined names)
     rc_pf = _run_and_tee([py, "-m", "pyflakes", "noah"], art_dir / "pyflakes.log", timeout_s=120)

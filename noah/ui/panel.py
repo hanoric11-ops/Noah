@@ -2643,6 +2643,7 @@ class Panel(QMainWindow):
             self.bus.send({"type": "personal.list", "kind": "contacts"})
         elif idx == self.PAGE_SKILLS:
             self.bus.send({"type": "personal.list", "kind": "skills"})
+            self.bus.send({"type": "skills.plugins"})
             self._load_system_skills()
         elif idx == self.PAGE_PROJECTS:
             self.bus.send({"type": "personal.list", "kind": "projects"})
@@ -2801,7 +2802,7 @@ class Panel(QMainWindow):
         mv.addLayout(mh)
         row2.addWidget(mem_card, 0, 0)
 
-        sys_card = self._card()
+        sys_card = self._clickable(self._card(), self.PAGE_SETTINGS)
         sv = QVBoxLayout(sys_card)
         sv.setContentsMargins(16, 14, 16, 14)
         sv.setSpacing(6)
@@ -2840,7 +2841,7 @@ class Panel(QMainWindow):
         cv.addLayout(row2)
 
         # зрение
-        vis_card = self._card()
+        vis_card = self._clickable(self._card(), self.PAGE_SETTINGS)
         vh = QHBoxLayout(vis_card)
         vh.setContentsMargins(16, 14, 16, 14)
         vh.setSpacing(12)
@@ -2876,7 +2877,7 @@ class Panel(QMainWindow):
         cv.addWidget(vis_card)
 
         # что Ной знает
-        know_card = self._card()
+        know_card = self._clickable(self._card(), self.PAGE_MEMORY)
         kv = QVBoxLayout(know_card)
         kv.setContentsMargins(16, 14, 16, 14)
         kv.setSpacing(8)
@@ -2900,7 +2901,7 @@ class Panel(QMainWindow):
         grid2.setSpacing(12)
         grid2.setProperty("cols", 2)
         self._grid2 = grid2
-        d_card = self._card()
+        d_card = self._clickable(self._card(), self.PAGE_CHAT)
         dv = QVBoxLayout(d_card)
         dv.setContentsMargins(16, 14, 16, 14)
         dv.setSpacing(6)
@@ -2919,7 +2920,7 @@ class Panel(QMainWindow):
         dv.addWidget(self.home_recent, 1)
         grid2.addWidget(d_card, 0, 0)
 
-        r_card = self._card()
+        r_card = self._clickable(self._card(), self.PAGE_REMIND)
         rv2 = QVBoxLayout(r_card)
         rv2.setContentsMargins(16, 14, 16, 14)
         rv2.setSpacing(6)
@@ -2931,7 +2932,7 @@ class Panel(QMainWindow):
         rv2.addWidget(self.home_remind, 1)
         grid2.addWidget(r_card, 0, 1)
 
-        a_card = self._card()
+        a_card = self._clickable(self._card(), self.PAGE_LOG)
         av2 = QVBoxLayout(a_card)
         av2.setContentsMargins(16, 14, 16, 14)
         av2.setSpacing(6)
@@ -2952,16 +2953,16 @@ class Panel(QMainWindow):
         av2.addWidget(self.home_log, 1)
         grid2.addWidget(a_card, 1, 0)
 
-        rd_card = self._card()
+        rd_card = self._clickable(self._card(), self.PAGE_MIND)
         rdv = QVBoxLayout(rd_card)
         rdv.setContentsMargins(16, 14, 16, 14)
         rdv.setSpacing(6)
         rdv.addWidget(self._card_title("Дорожная карта"))
         self.home_road = QLabel(
-            "Ф6 · Голос — ГОТОВО: 12 голосов (6Ж+6М), озвучка, «Говорить»\n"
-            "Ф7 · Надзиратель — ГОТОВ: белый список сети, копии, DLP\n"
-            "Ф8 · Саморазвитие — под присмотром Надзирателя + песочница\n"
-            "Ф9 · Облик — 3D-аватар (Connor RK900), офис-файлы, навыки 165+")
+            f"v{__version__} · Голос: 15 голосов Blue TTS v3, уши GigaAM-v3\n"
+            "Надзиратель — ГОТОВ: белый список сети, socket-guard, DLP\n"
+            "Разум + Саморазвитие — граф знаний, пул агентов, песочница\n"
+            "v0.37 — Личности SillyTavern, Аватар, Appgen, Hot-plug плагины")
         self.home_road.setObjectName("sysLine")
         self.home_road.setWordWrap(True)
         self.home_road.setAlignment(Qt.AlignTop)
@@ -2970,6 +2971,20 @@ class Panel(QMainWindow):
         grid2.setRowStretch(0, 1)
         grid2.setRowStretch(1, 1)
         self._grid2_cards = [d_card, r_card, a_card, rd_card]
+        self._home_tiles = {
+            "dialogs": self.card_dialogs,
+            "messages": self.card_messages,
+            "reminders": self.card_reminders,
+            "actions": self.card_actions,
+            "memory": mem_card,
+            "system": sys_card,
+            "vision": vis_card,
+            "knowledge": know_card,
+            "recent_dialogs": d_card,
+            "recent_reminders": r_card,
+            "recent_actions": a_card,
+            "roadmap": rd_card,
+        }
         cv.addLayout(grid2, 1)
 
         scroll.setWidget(content)
@@ -5557,6 +5572,7 @@ class Panel(QMainWindow):
         self.system_skills_list.setWordWrap(True)
         self.system_skills_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.system_skills_list.setUniformItemSizes(False)
+        self.system_skills_list.itemClicked.connect(lambda _it: self._show_system_skill())
         scv.addWidget(self.system_skills_list, 1)
         b_refresh = QPushButton("↻ Обновить")
         b_refresh.setObjectName("ghost")
@@ -5585,6 +5601,45 @@ class Panel(QMainWindow):
         self.system_skills_body.setVisible(False)
         scv.addWidget(self.system_skills_body)
         v.addWidget(scard)
+
+        # v0.37 (шаг 6 OpenJarvis): кликабельные плагины (hot-plug без перезапуска)
+        pcard = self._card()
+        pv = QVBoxLayout(pcard)
+        pv.setContentsMargins(16, 14, 16, 14)
+        pv.setSpacing(8)
+        pv.addWidget(self._card_title("Плагины (hot-plug, без перезапуска)"))
+        self.plugins_list = QListWidget()
+        self.plugins_list.setMinimumHeight(130)
+        self.plugins_list.setWordWrap(True)
+        self.plugins_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.plugins_list.itemClicked.connect(self._on_plugin_clicked)
+        self.plugins_list.itemDoubleClicked.connect(lambda _it: self._plugin_toggle_clicked())
+        pv.addWidget(self.plugins_list, 1)
+        prow = FlowLayout(spacing=8)
+        self.btn_plugin_toggle = QPushButton("Вкл / Выкл")
+        self.btn_plugin_toggle.setObjectName("ghost")
+        self.btn_plugin_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_plugin_toggle.clicked.connect(self._plugin_toggle_clicked)
+        self.btn_plugin_install = QPushButton("＋ Подключить плагин…")
+        self.btn_plugin_install.setObjectName("ghost")
+        self.btn_plugin_install.setCursor(Qt.PointingHandCursor)
+        self.btn_plugin_install.clicked.connect(self._plugin_install_clicked)
+        self.btn_plugin_uninstall = QPushButton("Удалить плагин")
+        self.btn_plugin_uninstall.setObjectName("danger")
+        self.btn_plugin_uninstall.setCursor(Qt.PointingHandCursor)
+        self.btn_plugin_uninstall.clicked.connect(self._plugin_uninstall_clicked)
+        b_plug_ref = QPushButton("↻ Обновить")
+        b_plug_ref.setObjectName("ghost")
+        b_plug_ref.setCursor(Qt.PointingHandCursor)
+        b_plug_ref.clicked.connect(self._reload_skills_hotplug)
+        for _pb in (self.btn_plugin_toggle, self.btn_plugin_install, self.btn_plugin_uninstall, b_plug_ref):
+            prow.addWidget(_pb)
+        pv.addLayout(prow)
+        self.plugins_detail = QLabel("Нажмите на плагин в списке, чтобы увидеть его описание, навыки и переключить статус.")
+        self.plugins_detail.setObjectName("pageSub")
+        self.plugins_detail.setWordWrap(True)
+        pv.addWidget(self.plugins_detail)
+        v.addWidget(pcard)
 
         form = self._card()
         fv = QFormLayout(form)
@@ -5668,6 +5723,91 @@ class Panel(QMainWindow):
         self.bus.send({"type": "skills.reload"})
         self._load_system_skills()
 
+    def _fill_plugins(self, items: list[dict], total: int | None = None) -> None:
+        """Заполнить список hot-plug плагинов в разделе Навыки."""
+        self._plugins_cache = [dict(x) for x in (items or [])]
+        lst = getattr(self, "plugins_list", None)
+        if lst is None or not isinstance(lst.count(), int):
+            return
+        cur_name = ""
+        if lst.currentItem() is not None:
+            cur_name = str(lst.currentItem().data(Qt.UserRole) or "")
+        lst.clear()
+        reselect = None
+        for pl in self._plugins_cache:
+            name = str(pl.get("name") or "?")
+            ver = str(pl.get("version") or "1.0.0")
+            enabled = bool(pl.get("enabled", True))
+            badge = "🟢 ВКЛ" if enabled else "⚪ ВЫКЛ"
+            desc = str(pl.get("description") or "").strip()
+            sks = ", ".join(str(s) for s in (pl.get("skills") or []))
+            line = f"{badge}  {name}  (v{ver})"
+            if desc:
+                line += f"\n     {desc}"
+            if sks:
+                line += f"\n     Навыки: {sks}"
+            it = QListWidgetItem(line)
+            it.setData(Qt.UserRole, name)
+            it.setToolTip(f"{name} v{ver} — {'включён' if enabled else 'выключен'}")
+            lst.addItem(it)
+            if name == cur_name:
+                reselect = it
+        if reselect is not None:
+            lst.setCurrentItem(reselect)
+            self._on_plugin_clicked(reselect)
+        elif lst.count() > 0:
+            lst.setCurrentRow(0)
+            self._on_plugin_clicked(lst.item(0))
+        else:
+            lbl = getattr(self, "plugins_detail", None)
+            if lbl is not None:
+                lbl.setText("Пользовательских плагинов (plugin.json) пока нет — подключите папку кнопкой выше.")
+
+    def _plugin_current(self) -> dict | None:
+        lst = getattr(self, "plugins_list", None)
+        if lst is None:
+            return None
+        it = lst.currentItem()
+        if it is None:
+            return None
+        name = str(it.data(Qt.UserRole) or "")
+        return next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("name") or "") == name), None)
+
+    def _on_plugin_clicked(self, item: QListWidgetItem | None = None) -> None:
+        name = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        pl = next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("name") or "") == name), None)
+        if pl is None:
+            pl = self._plugin_current()
+        lbl = getattr(self, "plugins_detail", None)
+        if pl is None or lbl is None:
+            return
+        st = "включён" if pl.get("enabled", True) else "отключён"
+        sks = ", ".join(str(s) for s in (pl.get("skills") or [])) or "—"
+        lbl.setText(f"Плагин «{pl.get('name')}» v{pl.get('version', '1.0.0')} [{st}] · "
+                    f"Навыки: {sks} · {pl.get('description') or ''} ({pl.get('path') or ''})")
+
+    def _plugin_toggle_clicked(self) -> None:
+        pl = self._plugin_current()
+        if not pl:
+            if hasattr(self, "plugins_detail"):
+                self.plugins_detail.setText("Сначала выберите плагин в списке.")
+            return
+        new_state = not bool(pl.get("enabled", True))
+        self.bus.send({"type": "skills.toggle", "name": pl.get("name"), "enabled": new_state})
+
+    def _plugin_install_clicked(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Выберите папку плагина (с plugin.json или SKILL.md)")
+        if d:
+            self.bus.send({"type": "skills.install", "path": d})
+
+    def _plugin_uninstall_clicked(self) -> None:
+        pl = self._plugin_current()
+        if not pl:
+            if hasattr(self, "plugins_detail"):
+                self.plugins_detail.setText("Сначала выберите плагин для удаления.")
+            return
+        self.bus.send({"type": "skills.uninstall", "name": pl.get("name")})
+
     def _load_system_skills(self) -> None:
         """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
         status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
@@ -5675,6 +5815,10 @@ class Panel(QMainWindow):
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
             items = reg.list_skills()
+            try:
+                self._fill_plugins(reg.list_plugins(), total=len(items))
+            except Exception:
+                pass
         except Exception as exc:
             self.system_skills_list.clear()
             self.system_skills_body.setVisible(False)
@@ -6913,9 +7057,14 @@ class Panel(QMainWindow):
             lbl = getattr(self, "system_skills_status", None)
             if lbl is not None:
                 lbl.setText(f"Системные навыки: {total} шт., плагинов: {len(items)}.")
+            if hasattr(self, "plugins_list"):
+                self._fill_plugins(items, total=total)
         elif mtype == "skills.hotplug_result":
             self._load_system_skills()
-            self._toast(APP_NAME, str(msg.get("message") or "Навыки обновлены"), 4000)
+            note = str(msg.get("message") or "Навыки обновлены")
+            if hasattr(self, "plugins_detail") and note:
+                self.plugins_detail.setText(note)
+            self._toast(APP_NAME, note, 4000)
         elif mtype == "core.result":
             rtype = str(msg.get("request_type", ""))
             res = msg.get("result") or {}
