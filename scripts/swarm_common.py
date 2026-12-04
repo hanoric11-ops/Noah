@@ -7,7 +7,6 @@ import shutil
 import socket
 import sys
 import tempfile
-import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -42,7 +41,9 @@ def isolated_env(prefix: str = "noah_swarm_"):
     """Полностью изолированная временная папка NOAH_DATA_DIR + config.json."""
     tmp = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
     old_env = os.environ.get("NOAH_DATA_DIR")
+    old_skip_dl = os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")
     os.environ["NOAH_DATA_DIR"] = str(tmp)
+    os.environ["NOAH_SKIP_AUTO_DOWNLOAD"] = "1"
 
     import noah as noah_pkg
     import noah.config as cfgmod
@@ -68,6 +69,10 @@ def isolated_env(prefix: str = "noah_swarm_"):
             pmod.set_data_dir_override(old_env)
         if old_pkg_data is not None:
             noah_pkg.DATA_DIR = old_pkg_data
+        if old_skip_dl is None:
+            os.environ.pop("NOAH_SKIP_AUTO_DOWNLOAD", None)
+        else:
+            os.environ["NOAH_SKIP_AUTO_DOWNLOAD"] = old_skip_dl
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -82,6 +87,9 @@ def live_hub_and_core(cfg_patch: dict | None = None):
     cfg.setdefault("voice", {})["wake_enabled"] = False
     cfg.setdefault("screensense", {})["enabled"] = False
     cfg.setdefault("files", {})["index_enabled"] = False
+    cfg.setdefault("profiles", {})["wizard_on_start"] = False
+    cfg.setdefault("profiles", {})["ask_on_start"] = False
+    cfg.setdefault("ui", {})["show_avatar"] = False
     if cfg_patch:
         for k, v in cfg_patch.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):

@@ -51,7 +51,7 @@ def main() -> int:
 
     from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QScrollArea
 
     QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
     app = QApplication.instance() or QApplication(sys.argv)
@@ -91,7 +91,9 @@ def main() -> int:
         from noah.skills import SkillRegistry
         from noah.ui.panel import NotificationBubble, Panel
 
-        with live_hub_and_core() as (port, _hub, core):
+        # Аватар-проверка делается в отдельном lightweight тесте, но show_avatar=False
+        # ускоряет закрытие окна, а здесь включим его явно для проверки animation_snapshot
+        with live_hub_and_core(cfg_patch={"ui": {"show_avatar": True}}) as (port, _hub, core):
             win = Panel(port=port)
             win.resize(1280, 820)
             win.show()
@@ -146,6 +148,10 @@ def main() -> int:
                         win._switch_page(win.PAGE_HOME)
                         _pump(app, 40)
                         tile = tiles[key]
+                        sa_h = win.stack.currentWidget().findChild(QScrollArea)
+                        if sa_h is not None:
+                            sa_h.ensureWidgetVisible(tile)
+                            _pump(app, 25)
                         # Кликаем левый верхний отступ карточки (не перехватывается дочерней кнопкой)
                         QTest.mouseClick(tile, Qt.LeftButton, Qt.NoModifier, QPoint(12, 12))
                         _pump(app, 50)
@@ -163,6 +169,10 @@ def main() -> int:
                     skills_btn = next(b for b in win.nav_buttons if int(b.property("page")) == win.PAGE_SKILLS)
                     QTest.mouseClick(skills_btn, Qt.LeftButton)
                     _pump(app, 200)
+                    sa = win.stack.currentWidget().findChild(QScrollArea)
+                    if sa is not None:
+                        sa.ensureWidgetVisible(win.btn_plugin_install)
+                        _pump(app, 50)
 
                     # Установка тестового плагина через кнопку «Подключить плагин…»
                     orig_get_dir = QFileDialog.getExistingDirectory
@@ -182,6 +192,9 @@ def main() -> int:
                     win.grab().save(str(art / "pass1_skills_plugins.png"))
 
                     # Клик по плагину в списке -> проверка detail
+                    if sa is not None:
+                        sa.ensureWidgetVisible(win.plugins_list)
+                        _pump(app, 40)
                     row_idx = next(
                         i for i in range(win.plugins_list.count())
                         if str(win.plugins_list.item(i).data(Qt.UserRole) or "") == "ui-click-plugin"
@@ -192,6 +205,8 @@ def main() -> int:
                     assert "ui-click-skill" in win.plugins_detail.text()
 
                     # Переключение плагина ВЫКЛ
+                    if sa is not None:
+                        sa.ensureWidgetVisible(win.btn_plugin_toggle)
                     QTest.mouseClick(win.btn_plugin_toggle, Qt.LeftButton)
                     ok_off = _wait_until(
                         app,
@@ -221,12 +236,18 @@ def main() -> int:
                     assert reg2.get_skill("ui-click-skill") is not None
 
                     # Системный навык — клик прямо по строке списка
+                    if sa is not None:
+                        sa.ensureWidgetVisible(win.system_skills_list)
+                        _pump(app, 40)
                     assert win.system_skills_list.count() > 0
                     _click_list_row(QTest, Qt, win.system_skills_list, 0)
                     _pump(app, 80)
                     assert win.system_skills_body.isVisible() and len(win.system_skills_body.text().strip()) > 10
 
                     # Удаление плагина кнопкой
+                    if sa is not None:
+                        sa.ensureWidgetVisible(win.btn_plugin_uninstall)
+                        _pump(app, 40)
                     _click_list_row(QTest, Qt, win.plugins_list, row_idx)
                     QTest.mouseClick(win.btn_plugin_uninstall, Qt.LeftButton)
                     ok_del = _wait_until(

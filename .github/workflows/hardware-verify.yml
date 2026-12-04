@@ -205,10 +205,17 @@ jobs:
             ];
             const repFile = path.join(art, 'verify_report.md');
             const outFile = path.join(art, 'verify_stdout.txt');
-            for (const swName of ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']) {
+            for swName in ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']:
               const swFile = path.join(art, swName);
               if (fs.existsSync(swFile)) {
                 parts.push(fs.readFileSync(swFile, 'utf8').slice(0, 18000));
+              }
+            }
+            for (const swLog of ['swarm_pass1_stdout.txt', 'swarm_pass2_stdout.txt', 'swarm_pass3_stdout.txt', 'swarm_pass4_stdout.txt', 'swarm_pass5_stdout.txt']) {
+              const logFile = path.join(art, swLog);
+              const mdFile = path.join(art, swLog.replace('_stdout.txt', '.md'));
+              if (fs.existsSync(logFile) && !fs.existsSync(mdFile)) {
+                parts.push(`#### Хвост ${swLog}:\n\`\`\`\n` + fs.readFileSync(logFile, 'utf8').slice(-4000) + '\n```');
               }
             }
             if (fs.existsSync(repFile)) {
