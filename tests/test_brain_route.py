@@ -22,9 +22,15 @@ import pytest  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _no_ollama(monkeypatch):
-    """OllamaProvider не пытается пинговать Ollama при создании."""
+    """OllamaProvider не пытается пинговать Ollama, а маршрутизация не зависит от занятости VRAM на хосте."""
+    from noah import ipw
     from noah.brains import ollama_local
     monkeypatch.setattr(ollama_local, "_try_boot_ollama", lambda *a, **k: False)
+    monkeypatch.setattr(
+        ipw,
+        "probe_gpu_vram",
+        lambda: {"gpu_present": False, "gpu_pct": 0.0, "vram_used_gb": 0.0, "vram_total_gb": 0.0},
+    )
 
 
 def _router(routes=None):
