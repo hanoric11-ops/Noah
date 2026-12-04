@@ -205,7 +205,7 @@ jobs:
             ];
             const repFile = path.join(art, 'verify_report.md');
             const outFile = path.join(art, 'verify_stdout.txt');
-            for swName in ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']:
+            for (const swName of ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']) {
               const swFile = path.join(art, swName);
               if (fs.existsSync(swFile)) {
                 parts.push(fs.readFileSync(swFile, 'utf8').slice(0, 18000));
