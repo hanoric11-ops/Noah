@@ -12,6 +12,7 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 (noah/console.py). Прежнее одноразовое поведение доступно флагом
 --selftest.
 """
+import os
 import queue
 import threading
 import time

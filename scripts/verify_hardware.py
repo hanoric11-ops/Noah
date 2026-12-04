@@ -214,7 +214,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         if win is not None:
             try:
                 win._really_quit = True
-                for tname in ("_sensor_timer", "_rem_sync_timer", "_boot_timer"):
+                for tname in ("_home_timer", "_sensor_timer", "_rem_sync_timer", "_boot_timer", "_sessions_refresh"):
                     t = getattr(win, tname, None)
                     if t is not None:
                         t.stop()
@@ -247,7 +247,9 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
     if setup_prism or (bin_prism / exe_name).exists():
         try:
             exe_path = ls.download_prismml_server(force=not (bin_prism / exe_name).exists())
-            lines.append(f"- Бинарник PrismML готов: `{exe_path}` ({exe_path.stat().st_size // (1024*1024)} МБ)")
+            sz_b = exe_path.stat().st_size
+            sz_str = f"{sz_b / (1024 * 1024):.1f} МБ" if sz_b >= (1 << 20) else f"{sz_b // 1024} КБ"
+            lines.append(f"- Бинарник PrismML готов: `{exe_path}` ({sz_str})")
             # Сохраняем в кэш вне git checkout (без _archives)
             cache_prism.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(

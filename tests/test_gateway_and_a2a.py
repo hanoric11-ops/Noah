@@ -170,47 +170,47 @@ def test_panel_hotplug_and_security_quick_check_methods(tmp_path, monkeypatch):
     tests_dir = str(Path(__file__).resolve().parent)
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
-    from test_panel_without_qt import test_panel_module_imports_with_stub_qt
+    from test_panel_without_qt import stub_qt_panel
 
-    test_panel_module_imports_with_stub_qt()
-    from noah.ui.panel import Panel
+    with stub_qt_panel() as panel_mod:
+        Panel = panel_mod.Panel
 
-    sent = []
+        sent = []
 
-    class _FakeText:
-        def __init__(self, txt=""):
-            self._txt = txt
+        class _FakeText:
+            def __init__(self, txt=""):
+                self._txt = txt
 
-        def text(self):
-            return self._txt
+            def text(self):
+                return self._txt
 
-        def setText(self, val):
-            self._txt = val
+            def setText(self, val):
+                self._txt = val
 
-    class _FakeBus:
-        def send(self, msg):
-            sent.append(msg)
+        class _FakeBus:
+            def send(self, msg):
+                sent.append(msg)
 
-    stub = Panel.__new__(Panel)
-    stub.bus = _FakeBus()
-    stub.ed_sec_check = _FakeText("https://github.com/hanoric11-ops/Noah")
-    stub.lbl_sec_check = _FakeText("")
-    stub.system_skills_status = _FakeText("")
-    stub._load_system_skills = lambda: None
-    stub._toast = lambda *a, **k: None
-    stub._flush_chat_now = lambda: None
+        stub = Panel.__new__(Panel)
+        stub.bus = _FakeBus()
+        stub.ed_sec_check = _FakeText("https://github.com/hanoric11-ops/Noah")
+        stub.lbl_sec_check = _FakeText("")
+        stub.system_skills_status = _FakeText("")
+        stub._load_system_skills = lambda: None
+        stub._toast = lambda *a, **k: None
+        stub._flush_chat_now = lambda: None
 
-    stub._security_check_url_clicked()
-    assert "urlscan" in stub.lbl_sec_check.text().lower() or "белом списке" in stub.lbl_sec_check.text().lower()
+        stub._security_check_url_clicked()
+        assert "urlscan" in stub.lbl_sec_check.text().lower() or "белом списке" in stub.lbl_sec_check.text().lower()
 
-    sample_py = tmp_path / "sample.py"
-    sample_py.write_text("import os\nos.system('echo hi')\n", encoding="utf-8")
-    stub.ed_sec_check.setText(str(sample_py))
-    stub._security_reverse_audit_clicked()
-    assert "sample.py" in stub.lbl_sec_check.text()
+        sample_py = tmp_path / "sample.py"
+        sample_py.write_text("import os\nos.system('echo hi')\n", encoding="utf-8")
+        stub.ed_sec_check.setText(str(sample_py))
+        stub._security_reverse_audit_clicked()
+        assert "sample.py" in stub.lbl_sec_check.text()
 
-    stub._reload_skills_hotplug()
-    assert any(m.get("type") == "skills.reload" for m in sent)
+        stub._reload_skills_hotplug()
+        assert any(m.get("type") == "skills.reload" for m in sent)
 
-    stub._on_bus({"type": "skills.plugins", "items": [{"name": "p1"}], "total_skills": 42})
-    assert "42" in stub.system_skills_status.text() and "1" in stub.system_skills_status.text()
+        stub._on_bus({"type": "skills.plugins", "items": [{"name": "p1"}], "total_skills": 42})
+        assert "42" in stub.system_skills_status.text() and "1" in stub.system_skills_status.text()

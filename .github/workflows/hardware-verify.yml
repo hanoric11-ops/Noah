@@ -36,7 +36,7 @@ permissions:
 jobs:
   verify-on-pc:
     runs-on: self-hosted
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       PYTHONIOENCODING: "utf-8"
       VERIFY_RUN_SERVER_TEST: "1"
@@ -201,7 +201,7 @@ jobs:
               const rawPt = fs.readFileSync(ptFile, 'utf8');
               const lines = rawPt.split(/\r?\n/);
               const errIdx = lines.findIndex(l => /^=+\s*(ERRORS|FAILURES)\s*=+/.test(l));
-              const snippet = errIdx >= 0 ? lines.slice(errIdx).join('\n').slice(0, 18000) : lines.slice(-60).join('\n');
+              const snippet = errIdx >= 0 ? lines.slice(errIdx).join('\n').slice(0, 18000) : lines.slice(-100).join('\n');
               parts.push('## 5. Pytest\n```\n' + snippet + '\n```');
             }
             const files = fs.existsSync(art) ? fs.readdirSync(art).sort() : [];

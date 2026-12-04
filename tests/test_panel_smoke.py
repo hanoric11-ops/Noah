@@ -59,6 +59,11 @@ def panel():
         yield p, app
     finally:
         try:
+            p._really_quit = True
+            for tname in ("_home_timer", "_sensor_timer", "_rem_sync_timer", "_boot_timer", "_sessions_refresh"):
+                t = getattr(p, tname, None)
+                if t is not None:
+                    t.stop()
             p.close()
         except Exception:
             pass
