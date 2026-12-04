@@ -38,11 +38,6 @@ jobs:
     timeout-minutes: 45
     env:
       PYTHONIOENCODING: "utf-8"
-      NOAH_DATA_DIR: "${{ runner.temp }}/noah-ci-data"
-      NOAH_CI_CACHE: "${{ runner.tool_cache }}/_noah_ci_cache"
-      VERIFY_ARTIFACTS_DIR: "${{ github.workspace }}/ci_artifacts"
-      VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
-      VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
       VERIFY_RUN_SERVER_TEST: "1"
 
     steps:
@@ -61,6 +56,13 @@ jobs:
           $venvDir = Join-Path $cacheRoot "venv"
           $siteDir = (Join-Path $cacheRoot "site") -replace '\\', '/'
           $stampFile = Join-Path $cacheRoot ".deps_v1"
+
+          $dataDir = ($env:RUNNER_TEMP + "/noah-ci-data") -replace '\\', '/'
+          $ciCache = ($env:RUNNER_TOOL_CACHE + "/_noah_ci_cache") -replace '\\', '/'
+          $artDir = ($env:GITHUB_WORKSPACE + "/ci_artifacts") -replace '\\', '/'
+          "NOAH_DATA_DIR=$dataDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NOAH_CI_CACHE=$ciCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VERIFY_ARTIFACTS_DIR=$artDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           $sysPy = $null
           foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
@@ -107,6 +109,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-ci-data" >> "$GITHUB_ENV"
+          echo "NOAH_CI_CACHE=$RUNNER_TOOL_CACHE/_noah_ci_cache" >> "$GITHUB_ENV"
+          echo "VERIFY_ARTIFACTS_DIR=$GITHUB_WORKSPACE/ci_artifacts" >> "$GITHUB_ENV"
           CACHE_ROOT="$RUNNER_TOOL_CACHE/_noah_ci_env"
           VENV_DIR="$CACHE_ROOT/venv"
           STAMP="$CACHE_ROOT/.deps_v1"
@@ -122,6 +127,9 @@ jobs:
           fi
 
       - name: Run hardware & UI verification (GPU, PySide6, PrismML, selfdev, mail)
+        env:
+          VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
+          VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
         shell: bash
         run: |
           set -o pipefail
