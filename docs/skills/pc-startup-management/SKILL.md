@@ -1,6 +1,7 @@
 ---
 name: pc-startup-management
-description: Manages PC startup and auto-start: programs, boot items. Use when the user wants to control what starts with the PC.
+title: Автозагрузка программ
+description: Управление списком программ, запускающихся вместе с системой, для ускорения старта ПК.
 ---
 
 1. Проверь текущие автозагрузки: setup_autostart (read).

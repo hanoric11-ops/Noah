@@ -1,6 +1,7 @@
 ---
 name: business-model-canvas
-description: Builds a business model canvas: value, segments, channels, revenue. Use when the user plans a business.
+title: Бизнес-модель (Canvas)
+description: Построение канвы бизнес-модели: ценностное предложение, сегменты, каналы и монетизация.
 ---
 
 1. Определи клиентов и проблемы.

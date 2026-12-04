@@ -1,6 +1,7 @@
 ---
 name: crypto-basics
-description: Explains cryptocurrency basics: concepts, risks, terminology. Use when the user asks about crypto.
+title: Основы криптовалют
+description: Объяснение базовых понятий мира криптовалют, блокчейна, рисков и терминологии.
 ---
 
 1. Определи вопрос и уровень.

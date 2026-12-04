@@ -1,6 +1,7 @@
 ---
 name: pc-file-management
-description: Works with files and folders on the PC: search, read, organize, move. Use when the user asks to find, open, organize or manage files.
+title: Работа с файлами и папками на ПК
+description: Поиск, чтение, сортировка, переименование и перемещение файлов и каталогов на компьютере.
 ---
 
 1. Начинай с file_index_search — индекс дисков даёт быстрый поиск по имени.

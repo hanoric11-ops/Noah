@@ -1,6 +1,7 @@
 ---
 name: driving-plan
-description: Plans a driving route: stops, fuel, timing. Use when the user needs a road trip plan.
+title: Планирование автопоездок
+description: Проработка автомобильных маршрутов: остановки, заправки, расчёт времени в пути.
 ---
 
 1. Уточни начальную и конечную точки, стоянки.

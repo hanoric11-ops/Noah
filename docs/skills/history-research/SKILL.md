@@ -1,6 +1,7 @@
 ---
 name: history-research
-description: Researches a historical topic: events, sources, timeline. Use when the user asks about history.
+title: Историческая справка и анализ
+description: Исследование исторических событий и эпох: хронология, причины, ключевые фигуры и источники.
 ---
 
 1. Определи тему и период.

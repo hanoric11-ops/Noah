@@ -1,6 +1,7 @@
 ---
 name: writing-assistant
-description: Writes and rewrites text: essays, articles, notes. Use when the user asks to write, rewrite, or improve text.
+title: Помощник по текстам
+description: Написание, редактирование и улучшение любых текстов: статей, постов, писем и заметок.
 ---
 
 1. Уточни задачу: для кого, на каком языке, какой стиль, какая длина.

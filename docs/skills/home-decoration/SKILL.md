@@ -1,6 +1,7 @@
 ---
 name: home-decoration
-description: Suggests home decoration: style, layout, accents. Use when the user wants to decorate a space.
+title: Оформление интерьера дома
+description: Идеи по декору и уюту в квартире или доме: стиль, расстановка, освещение и акценты.
 ---
 
 1. Определи пространство и стиль.

@@ -1,6 +1,7 @@
 ---
 name: plan-daily
-description: Plans a day: priorities, schedule, tasks. Use when the user wants to plan the day.
+title: План на день
+description: Составление чёткого плана дня: расстановка главных приоритетов, распределение задач и времени.
 ---
 
 1. Собери задачи и приоритеты.

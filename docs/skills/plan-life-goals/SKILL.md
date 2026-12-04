@@ -1,6 +1,7 @@
 ---
 name: plan-life-goals
-description: Plans long-term life goals: vision, steps, milestones. Use when the user wants to plan life goals.
+title: Долгосрочные жизненные цели
+description: Определение ключевых ориентиров на годы вперёд: видение, вехи и конкретные первые шаги.
 ---
 
 1. Определиvision и главные цели.

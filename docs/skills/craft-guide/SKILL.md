@@ -1,6 +1,7 @@
 ---
 name: craft-guide
-description: Guides crafts and DIY: materials, steps, safety. Use when the user wants to do a craft or DIY project.
+title: Рукоделие и DIY
+description: Руководства по рукоделию и домашним проектам: материалы, порядок работ и техника безопасности.
 ---
 
 1. Определи проект и уровень.

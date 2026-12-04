@@ -1,6 +1,7 @@
 ---
 name: password-manager
-description: Manages passwords and credentials: generation, storage, rotation. Use when the user wants to manage or secure passwords.
+title: Безопасное управление паролями
+description: Рекомендации по созданию стойких паролей, хранению учётных данных и регулярной смене ключей.
 ---
 
 1. Определи задачу: создание, хранение, смена.

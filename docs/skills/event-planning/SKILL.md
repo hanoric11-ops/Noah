@@ -1,6 +1,7 @@
 ---
 name: event-planning
-description: Plans events: guest list, schedule, logistics. Use when the user wants to organize an event.
+title: Организация мероприятий
+description: Планирование событий и встреч: список гостей, расписание, бюджет и логистика.
 ---
 
 1. Определи тип, цель, бюджет, дату.

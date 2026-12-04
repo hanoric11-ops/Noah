@@ -1,6 +1,7 @@
 ---
 name: chemistry-help
-description: Helps with chemistry: reactions, calculations, terminology. Use when the user asks a chemistry question.
+title: Помощь по химии
+description: Объяснение химии: уравнения реакций, расчёты, свойства веществ и терминология.
 ---
 
 1. Понял задачу: вещества, реакция, что найти.

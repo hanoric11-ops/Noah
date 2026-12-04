@@ -1,6 +1,7 @@
 ---
 name: fiction-writing
-description: Writes fiction: plot, characters, scenes, dialogue. Use when the user wants to write a story.
+title: Художественная проза
+description: Помощь в написании рассказов и книг: сюжетная арка, характеры, сцены и живые диалоги.
 ---
 
 1. Определи жанр и тон.

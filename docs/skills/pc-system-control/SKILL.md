@@ -1,6 +1,7 @@
 ---
 name: pc-system-control
-description: Controls the PC: processes, programs, power, screen, volume. Use when the user asks to manage the computer.
+title: Управление компьютером и процессами
+description: Контроль процессов, запуск и закрытие программ, управление громкостью, экраном и питанием ПК.
 ---
 
 1. Процессы — list_processes (чтение); close_process (confirm, по

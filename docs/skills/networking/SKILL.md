@@ -1,6 +1,7 @@
 ---
 name: networking
-description: Builds professional networks: strategies, outreach, relationships. Use when the user wants to build connections.
+title: Деловые связи и нетворкинг
+description: Советы по выстраиванию профессиональных знакомств, первому контакту и поддержке связей.
 ---
 
 1. Определи цель и круг.

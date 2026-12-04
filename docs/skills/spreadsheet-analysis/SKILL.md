@@ -1,6 +1,7 @@
 ---
 name: spreadsheet-analysis
-description: Analyzes spreadsheets (xlsx, csv): formulas, pivots, charts, data cleaning. Use when the user asks to process, analyze or clean table data.
+title: Анализ таблиц (Excel, CSV)
+description: Обработка табличных данных: формулы, сводные таблицы, очистка данных и графики.
 ---
 
 1. Загружай данные: для xlsx — openpyxl/pandas; для csv — стандартный csv или pandas.

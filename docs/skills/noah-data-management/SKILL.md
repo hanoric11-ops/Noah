@@ -1,6 +1,7 @@
 ---
 name: noah-data-management
-description: Manages Noah's data: databases, backups, memory, files. Use when the user manages Noah's data.
+title: Данные и память Ноя
+description: Управление внутренними данными Ноя: базы знаний, резервные копии, файлы памяти и очистка.
 ---
 
 1. Пути данных — paths.py::app_data_dir() (data/ рядом с программой).

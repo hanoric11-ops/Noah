@@ -4,15 +4,16 @@
   "user_city": "",
   "brains": {
     "route_mode": "local_first",
+    "models_dir": "",
     "local": {
       "enabled": true,
-      "provider": "ollama",
-      "base_url": "http://127.0.0.1:11434",
-      "model": "qwen3:4b",
+      "provider": "llamacpp",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "auto",
       "num_ctx": 4096,
-      "num_predict": 16384,
+      "num_predict": 3072,
       "temperature": 0.7,
-      "keep_alive": "10m",
+      "keep_alive": "15m",
       "fast": true,
       "preferred_model": "auto"
     },
@@ -127,9 +128,9 @@
     "silero_pause": 0.25,
     "accents": {},
     "tts_idle_unload_min": 0,
-    "voice_length_scale": 0.95,
-    "voice_sentence_silence": 0.12,
-    "voice_speed": 1.0,
+    "voice_length_scale": 1.04,
+    "voice_sentence_silence": 0.36,
+    "voice_speed": 0.94,
     "voice_dsp": true,
     "experimental_voices": false
   },
@@ -152,12 +153,12 @@
     "modules_dir": ""
   },
   "screensense": {
-    "enabled": false,
+    "enabled": true,
     "watch_interval_sec": 20,
     "change_threshold": 8.0,
     "max_events": 60,
     "vision_enabled": true,
-    "vision_model": "moondream"
+    "vision_model": "auto"
   },
   "web_search": {
     "enabled": true,

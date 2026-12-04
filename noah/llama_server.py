@@ -32,6 +32,7 @@ log = logging.getLogger("noah.llama_server")
 
 DEFAULT_PORT = 8080
 DEFAULT_SELFDEV_PORT = 8081
+DEFAULT_VISION_PORT = 8082
 DEFAULT_HOST = "127.0.0.1"
 HEALTH_TIMEOUT_S = 20.0
 PRISMML_REPO = "PrismML-Eng/llama.cpp"
@@ -326,8 +327,9 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
            cache_type_k: str | None = None,
            cache_type_v: str | None = None,
            flash_attn: bool = True,
-           flavor: str = "auto") -> subprocess.Popen:
-    """Запустить llama-server с моделью и адаптивными флагами."""
+           flavor: str = "auto",
+           mmproj_path: Path | None = None) -> subprocess.Popen:
+    """Запустить llama-server с моделью, опциональным mmproj и адаптивными флагами."""
     bin_path = bin_path or _find_bin_compat(flavor=flavor)
     threads = max(2, min(8, (os.cpu_count() or 4) // 2))
     ngl = _gpu_layers_arg(n_gpu_layers)
@@ -341,6 +343,8 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
         "--threads", str(threads),
         "--no-web-ui",
     ]
+    if mmproj_path is not None and Path(mmproj_path).is_file():
+        cmd.extend(["--mmproj", str(mmproj_path)])
     help_txt = _server_help(bin_path) if bin_path is not None else ""
     has_fa = "--flash-attn" in help_txt
     if has_fa and flash_attn:
@@ -369,7 +373,8 @@ def start(model_path: Path, port: int = DEFAULT_PORT,
           flavor: str = "auto",
           cache_type_k: str | None = None,
           cache_type_v: str | None = None,
-          flash_attn: bool = True) -> subprocess.Popen:
+          flash_attn: bool = True,
+          mmproj_path: Path | None = None) -> subprocess.Popen:
     """Запустить сервер и подождать здоровья. Raises RuntimeError."""
     global _proc, _running_params
     model_path = Path(model_path)
@@ -406,15 +411,17 @@ def start(model_path: Path, port: int = DEFAULT_PORT,
             stop_port(int(port))
         log.info("запускаю llama-server (%s): %s (порт %s, ctx %s, gpu_layers %s)",
                  want_flavor, model_path.name, port, ctx, ngl)
-        proc = _spawn(
-            model_path, port, host, ctx,
-            n_gpu_layers=n_gpu_layers,
-            bin_path=b,
-            cache_type_k=cache_type_k,
-            cache_type_v=cache_type_v,
-            flash_attn=flash_attn,
-            flavor=want_flavor,
-        )
+        _spawn_kw = {
+            "n_gpu_layers": n_gpu_layers,
+            "bin_path": b,
+            "cache_type_k": cache_type_k,
+            "cache_type_v": cache_type_v,
+            "flash_attn": flash_attn,
+            "flavor": want_flavor,
+        }
+        if mmproj_path is not None:
+            _spawn_kw["mmproj_path"] = mmproj_path
+        proc = _spawn(model_path, port, host, ctx, **_spawn_kw)
         _procs[int(port)] = proc
         _running_by_port[int(port)] = {
             "model": str(model_path.resolve()),
@@ -839,6 +846,113 @@ def ensure_role_server(role: str, model_ref: str, *, cfg: dict | None = None) ->
         }
     except Exception as exc:
         return {"ok": False, "base_url": "", "port": role_port, "plan": plan, "reason": str(exc)}
+
+
+def ensure_vision_server(model_ref: str = "", *, cfg: dict | None = None) -> dict:
+    """Адаптивно поднять llama-server на порту DEFAULT_VISION_PORT (8082) с mmproj для зрения.
+
+    Если задана или установлена локальная VLM-модель (smolvlm-500m-vision /
+    qwen25-vl-3b-vision), проверяет свободный остаток VRAM (или уходит на
+    CPU если main занимает почти всю VRAM) и запускает локальный VLM-сервер.
+    """
+    from noah.config import load as _load_cfg
+    from noah.ipw import estimate_model_vram_gb
+    from noah.modelstore import is_installed, mmproj_path_for_model, resolve_model_path, vision_models
+
+    c = cfg or _load_cfg()
+    ss = c.get("screensense", {}) or {}
+    brains = c.get("brains", {}) or {}
+    local = brains.get("local", {}) or {}
+
+    cand_ref = str(model_ref or ss.get("vision_model") or "").strip()
+    model_file: Path | None = None
+    mmproj_file: Path | None = None
+
+    if cand_ref:
+        mf = resolve_model_path(cand_ref)
+        mp = mmproj_path_for_model(cand_ref)
+        if mf is not None and mf.is_file() and mp is not None and mp.is_file():
+            model_file, mmproj_file = mf, mp
+
+    if model_file is None:
+        # Автовыбор лучшей из уже установленных VLM-моделей (сначала более точная)
+        for vspec in sorted(vision_models(), key=lambda s: -float(s.size_gb)):
+            if is_installed(vspec.id):
+                mf = resolve_model_path(vspec.id)
+                mp = mmproj_path_for_model(vspec.id)
+                if mf is not None and mp is not None:
+                    model_file, mmproj_file = mf, mp
+                    cand_ref = vspec.id
+                    break
+
+    if model_file is None or mmproj_file is None:
+        return {
+            "ok": False,
+            "base_url": "",
+            "port": DEFAULT_VISION_PORT,
+            "reason": "локальная VLM-модель зрения (GGUF + mmproj) ещё не установлена",
+        }
+
+    try:
+        v_port = int(ss.get("vision_port") or DEFAULT_VISION_PORT)
+    except Exception:
+        v_port = DEFAULT_VISION_PORT
+
+    if is_up(v_port, DEFAULT_HOST):
+        return {
+            "ok": True,
+            "base_url": f"http://{DEFAULT_HOST}:{v_port}/v1",
+            "port": v_port,
+            "model": cand_ref or model_file.stem,
+            "reason": "сервер зрения уже работает",
+        }
+
+    main_port = int(local.get("port") or DEFAULT_PORT)
+    try:
+        vram_cap = float(brains.get("vram_cap_gb") or 8.0)
+    except Exception:
+        vram_cap = 8.0
+    main_vram = estimate_model_vram_gb(str(local.get("model") or "")) if is_up(main_port) else 0.0
+    rem_cap = max(1.5, round(vram_cap - main_vram, 2))
+    plan = adaptive_launch_plan(
+        model_file,
+        ctx=4096,
+        vram_cap_gb=rem_cap,
+        flavor="stock",
+    )
+    if is_up(main_port) and (vram_cap - main_vram) < 2.2:
+        plan["n_gpu_layers"] = "0"
+        plan["mode"] = "cpu"
+        plan["reason"] = "main использует видеопамять — зрение запускается на ЦП"
+
+    try:
+        start(
+            model_file,
+            port=v_port,
+            host=DEFAULT_HOST,
+            ctx=max(4096, int(plan["ctx"])),
+            n_gpu_layers=plan["n_gpu_layers"],
+            flavor=plan["flavor"],
+            cache_type_k=plan["cache_type_k"],
+            cache_type_v=plan["cache_type_v"],
+            flash_attn=plan["flash_attn"],
+            mmproj_path=mmproj_file,
+        )
+        return {
+            "ok": True,
+            "base_url": f"http://{DEFAULT_HOST}:{v_port}/v1",
+            "port": v_port,
+            "model": cand_ref or model_file.stem,
+            "reason": f"сервер зрения запущен ({plan['reason']})",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "base_url": "",
+            "port": v_port,
+            "model": cand_ref or model_file.stem,
+            "reason": str(exc),
+        }
 
 
 def reconfigure_for_config() -> dict:

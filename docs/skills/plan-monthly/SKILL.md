@@ -1,6 +1,7 @@
 ---
 name: plan-monthly
-description: Plans a month: goals, milestones, budget. Use when the user wants to plan the month.
+title: План на месяц
+description: Планирование месяца: главные цели, контрольные точки, проекты и финансовые рамки.
 ---
 
 1. Определи цели месяца.

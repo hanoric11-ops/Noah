@@ -1,6 +1,7 @@
 ---
 name: finance-expense-analyzer
-description: Analyzes expenses: categories, biggest costs, trends. Use when the user wants to analyze spending.
+title: Аналитика расходов
+description: Глубокий разбор структуры трат: поиск крупнейших статей расходов, утечек бюджета и трендов.
 ---
 
 1. Собери расходы по категориям.

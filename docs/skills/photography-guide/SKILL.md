@@ -1,6 +1,7 @@
 ---
 name: photography-guide
-description: Guides photography: composition, lighting, technique. Use when the user wants to improve photography.
+title: Основы фотографии
+description: Советы по фотосъёмке: композиция кадра, настройка экспозиции, работа со светом и ракурсы.
 ---
 
 1. Определи задачу и стиль.

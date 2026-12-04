@@ -1,6 +1,7 @@
 ---
 name: music-theory
-description: Explains music theory: notes, scales, chords. Use when the user asks about music theory.
+title: Теория музыки
+description: Объяснение нотной грамоты, гамм, аккордов, гармонии и музыкальных размеров.
 ---
 
 1. Определи вопрос и уровень.

@@ -1,6 +1,7 @@
 ---
 name: translation
-description: Translates text between languages, preserving meaning and style. Use when the user asks to translate.
+title: Перевод текстов
+description: Точный перевод текстов между языками с сохранением смысла, терминологии и естественного стиля.
 ---
 
 1. Определь язык оригинала и язык перевода.

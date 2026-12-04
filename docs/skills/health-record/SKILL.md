@@ -1,6 +1,7 @@
 ---
 name: health-record
-description: Organizes health records: symptoms, medications, appointments. Use when the user asks to track health or medical info.
+title: Дневник здоровья и записей
+description: Упорядочивание личных медицинских заметок: симптомы, приём лекарств и даты визитов к врачу.
 ---
 
 1. Разбейте данные по категориям: симптомы, препараты, приёмы, результаты.

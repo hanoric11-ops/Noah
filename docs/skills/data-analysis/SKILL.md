@@ -1,6 +1,7 @@
 ---
 name: data-analysis
-description: Analyzes data and produces insights: statistics, trends, visualizations. Use when the user asks to analyze data or find patterns.
+title: Анализ данных
+description: Анализ наборов данных: поиск закономерностей, статистика, выводы и идеи для визуализации.
 ---
 
 1. Познакомься с данными: структура, типы, размер.

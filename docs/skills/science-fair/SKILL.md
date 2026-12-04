@@ -1,6 +1,7 @@
 ---
 name: science-fair
-description: Plans a science project or experiment: hypothesis, method, analysis. Use when the user needs a science project.
+title: Школьный или научный проект
+description: Помощь в подготовке учебного исследовательского проекта: гипотеза, опыт, наблюдения и презентация.
 ---
 
 1. Определи тему и гипотезу.

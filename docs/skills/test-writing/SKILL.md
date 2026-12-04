@@ -1,6 +1,7 @@
 ---
 name: test-writing
-description: Writes unit and integration tests: coverage, edge cases, fixtures. Use when the user asks to write or improve tests.
+title: Написание автотестов
+description: Создание модульных и интеграционных тестов: покрытие логики, граничные случаи и фикстуры.
 ---
 
 1. Продумай, что важно проверить: основные пути, границы, ошибки.

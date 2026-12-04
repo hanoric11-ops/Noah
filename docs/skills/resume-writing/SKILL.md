@@ -1,6 +1,7 @@
 ---
 name: resume-writing
-description: Writes and improves resumes: structure, achievements, format. Use when the user needs a resume or CV.
+title: Составление резюме
+description: Создание и улучшение резюме: чёткая структура, измеримые достижения и адаптация под вакансию.
 ---
 
 1. Определи цель и должность.

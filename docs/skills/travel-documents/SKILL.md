@@ -1,6 +1,7 @@
 ---
 name: travel-documents
-description: Manages travel documents: visas, passports, checklists. Use when the user travels and needs documents.
+title: Документы для путешествий
+description: Чек-лист и проверка документов в поездку: паспорта, визы, билеты, страховки и копии.
 ---
 
 1. Определи страну и условия.

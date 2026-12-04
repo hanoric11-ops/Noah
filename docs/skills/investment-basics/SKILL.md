@@ -1,6 +1,7 @@
 ---
 name: investment-basics
-description: Explains investment basics: asset types, risks, diversification. Use when the user asks about investing.
+title: Основы инвестирования
+description: Простое объяснение принципов инвестиций: виды активов, риски, доходность и диверсификация.
 ---
 
 1. Определи уровень и цели.

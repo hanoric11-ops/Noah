@@ -1,6 +1,7 @@
 ---
 name: stock-watch
-description: Tracks and summarizes stock and market movements: prices, trends. Use when the user wants market info.
+title: Обзор рынков и акций
+description: Систематизация сведений о динамике акций, котировок и финансовых трендов.
 ---
 
 1. Определи активы и период.

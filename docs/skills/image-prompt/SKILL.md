@@ -1,6 +1,7 @@
 ---
 name: image-prompt
-description: Writes effective image prompts for generative AI: subject, style, details. Use when the user needs a prompt for image generation.
+title: Промпты для генерации изображений
+description: Составление детальных запросов для нейросетей-генераторов картинок: объект, стиль, свет и композиция.
 ---
 
 1. Определи предмет и стиль.

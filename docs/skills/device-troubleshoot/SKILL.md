@@ -1,6 +1,7 @@
 ---
 name: device-troubleshoot
-description: Diagnoses and fixes device problems: printers, monitors, peripherals. Use when the user reports a device issue.
+title: Диагностика устройств и периферии
+description: Поиск и устранение проблем с принтерами, мониторами, звуком и другой подключаемой техникой.
 ---
 
 1. Выясни, что не работает и как.

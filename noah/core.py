@@ -531,7 +531,9 @@ class NoahCore:
                         detail=f"{type(exc).__name__}: {exc}", level="w")
         try:
             from noah import llama_server as _ls
-            _ls.reconfigure_for_config()
+            reconf = _ls.reconfigure_for_config()
+            if not reconf.get("restarted"):
+                _ls.ensure_for_config()
         except Exception:
             pass
         # Зрение / ScreenWatcher
@@ -541,6 +543,7 @@ class NoahCore:
                 self._screenwatcher.interval = max(5, int(ss.get("watch_interval_sec", 20)))
                 self._screenwatcher.cfg = ss
                 want_ss = bool(ss.get("enabled", True))
+                self._screenwatcher.enabled = want_ss
                 alive = bool(self._screenwatcher._thread and self._screenwatcher._thread.is_alive())
                 if want_ss and not alive:
                     try:
@@ -2369,9 +2372,10 @@ class VoiceService:
     «Панель — отдельный процесс от ядра; каждый собирает движок сам»).
     """
 
-    def __init__(self, cfg: dict, send) -> None:
+    def __init__(self, cfg: dict, send, local_dispatch=None) -> None:
         self._cfg = cfg
         self._send = send
+        self._local_dispatch = local_dispatch
         self._wake = None           # WakeListener
         self._lock = threading.Lock()
         self._busy = False          # старт ушей в фоне — не блокировать цикл
@@ -2589,8 +2593,14 @@ class VoiceService:
             journal.log("голос", f"команда в мозг: «{text[:60]}»")
         except Exception:
             pass
+        cmd_msg = {"type": "chat.user", "text": text, "channel": "voice"}
         try:
-            self._send({"type": "chat.user", "text": text, "channel": "voice"})
+            # v0.38: hub не возвращает пакеты отправителю (if client is ws: continue),
+            # поэтому команда от ядрового VoiceService должна идти напрямую в локальный inbox!
+            if self._local_dispatch is not None:
+                self._local_dispatch(cmd_msg)
+            else:
+                self._send(cmd_msg)
         except Exception as _e:
             try:
                 from noah import journal
@@ -3438,6 +3448,22 @@ def serve_forever(port: int) -> int:
         return 2
 
     core = NoahCore(int(port))
+    # Авто-подхват уже установленных локальных GGUF (или оптимального диска),
+    # если config всё ещё указывает на отключённую Ollama/gemma3:4b-it-qat
+    try:
+        from noah import firstrun as _fr_boot, modelstore as _ms_boot
+        _loc_boot = ((core._config.get("brains") or {}).get("local") or {})
+        if (
+            _loc_boot.get("enabled", True)
+            and str(_loc_boot.get("provider") or "").lower() == "ollama"
+            and not _fr_boot._ollama_reachable(0.25)
+        ):
+            _chat_inst = [s for s in _ms_boot.installed_models() if s.role_hint != "vision"]
+            if _chat_inst:
+                _ms_boot.select(_chat_inst[0].id)
+                core.reload_runtime_config()
+    except Exception:
+        pass
     # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
     # llama.cpp сервер запускается сам, если в настройках выбрана
     # локальная модель (noah/llama_server.py). В фоне, без блокировки.
@@ -3491,7 +3517,7 @@ def serve_forever(port: int) -> int:
     # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт (будилка,
     # анти-эхо, follow-up) живёт в службе ядра — уши работают сразу
     # после старта и не зависят от открытой панели.
-    voice = VoiceService(core._config, bus.send)
+    voice = VoiceService(core._config, bus.send, local_dispatch=inbox.put)
     core.voice = voice
 
     label = _chat_model_label(core)
@@ -3533,6 +3559,30 @@ def serve_forever(port: int) -> int:
         except Exception as exc:
             journal_log("ядро", "screensense_start_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
+
+    # Фоновый автоподбор и загрузка моделей под железо (если панель не перехватила)
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
+        def _headless_autoprovision_check() -> None:
+            time.sleep(6.0)
+            try:
+                from noah import firstrun as _fr
+                if _fr.is_provision_running() or not _fr.needs_auto_provision():
+                    return
+                def _on_core_prov_done(res: dict) -> None:
+                    if not (isinstance(res, dict) and res.get("skipped")):
+                        try:
+                            inbox.put({"type": "config.updated"})
+                        except Exception:
+                            pass
+                _fr.auto_provision_async(on_done=_on_core_prov_done)
+            except Exception as exc:
+                journal_log("ядро", "autoprovision_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+        threading.Thread(
+            target=_headless_autoprovision_check,
+            daemon=True,
+            name="noah-core-autoprovision",
+        ).start()
 
     # Запускаем фоновый файловый индекс (Проводник) при включённой опции
     if getattr(core, "_fileindex", None) is not None and bool((core._config.get("files") or {}).get("index_enabled", True)):

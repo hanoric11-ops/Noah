@@ -1,6 +1,7 @@
 ---
 name: dance-practice
-description: Guides dance practice: moves, rhythm, progression. Use when the user wants to learn dancing.
+title: Обучение танцам
+description: Планы и советы для танцевальных тренировок: базовые движения, чувство ритма и прогресс.
 ---
 
 1. Определи стиль и уровень.

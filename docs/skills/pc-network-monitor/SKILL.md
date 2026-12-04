@@ -1,6 +1,7 @@
 ---
 name: pc-network-monitor
-description: Monitors PC network: connections, traffic, status. Use when the user asks about network activity.
+title: Мониторинг сети на ПК
+description: Проверка активных сетевых подключений, открытых портов, скорости и статуса интернета.
 ---
 
 1. Активные соединения — list_connections (какой процесс, куда).

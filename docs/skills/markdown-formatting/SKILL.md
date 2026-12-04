@@ -1,6 +1,7 @@
 ---
 name: markdown-formatting
-description: Formats and converts Markdown: headings, lists, tables, code blocks. Use when the user asks to format text as Markdown or convert a document.
+title: Оформление текста в Markdown
+description: Форматирование и конвертация текстов в Markdown: заголовки, списки, таблицы и блоки кода.
 ---
 
 1. Применяй стандартный Markdown: # заголовки, - списки, **жирный**, *курсив*, ``` код.

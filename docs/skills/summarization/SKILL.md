@@ -1,6 +1,7 @@
 ---
 name: summarization
-description: Summarizes long texts: articles, reports, books. Use when the user asks to summarize or shorten text.
+title: Краткий пересказ (выжимка)
+description: Сжатие длинных статей, отчётов и книг в ёмкий структурированный конспект главных мыслей.
 ---
 
 1. Прочитай весь текст, пойми главную мысль.

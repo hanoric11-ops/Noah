@@ -1,6 +1,7 @@
 ---
 name: business-sales-funnel
-description: Builds a sales funnel: stages, conversion, tactics. Use when the user needs a sales funnel.
+title: Воронка продаж бизнеса
+description: Построение воронки продаж: этапы, конверсия, скрипты и тактика работы с клиентами.
 ---
 
 1. Определи stages (охват, лид, оплачен).

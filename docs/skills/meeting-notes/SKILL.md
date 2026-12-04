@@ -1,6 +1,7 @@
 ---
 name: meeting-notes
-description: Takes meeting notes: agenda, decisions, actions. Use when the user asks to record a meeting or discussion.
+title: Конспекты встреч (протоколы)
+description: Оформление заметок по итогам созвонов и совещаний: обсуждённые вопросы, решения и ответственные.
 ---
 
 1. Определь тип: совещание, обсуждение, звонок.

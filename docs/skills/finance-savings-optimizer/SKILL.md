@@ -1,6 +1,7 @@
 ---
 name: finance-savings-optimizer
-description: Optimizes savings: goals, strategies, automation. Use when the user wants to save more.
+title: Оптимизация сбережений
+description: Подбор способов быстрее копить средства: постановка целей, финансовая подушка и автоматизация отчислений.
 ---
 
 1. Определи цели и срок.

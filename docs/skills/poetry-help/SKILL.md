@@ -1,6 +1,7 @@
 ---
 name: poetry-help
-description: Writes and improves poetry: rhyme, rhythm, imagery. Use when the user asks to write a poem or verse.
+title: Написание стихов и поэзии
+description: Помощь в сочинении стихотворений и поздравлений в стихах с соблюдением размера и рифмы.
 ---
 
 1. Уточни тему, стиль, длину.

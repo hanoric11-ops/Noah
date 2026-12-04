@@ -1,6 +1,7 @@
 ---
 name: blog-writing
-description: Writes blog posts: topics, structure, SEO, engagement. Use when the user needs blog content.
+title: Ведение блога и статьи
+description: Написание постов для блога: подбор тем, структура, SEO и вовлечение читателей.
 ---
 
 1. Определи тему и аудиторию.

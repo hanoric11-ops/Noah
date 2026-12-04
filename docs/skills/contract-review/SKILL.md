@@ -1,6 +1,7 @@
 ---
 name: contract-review
-description: Reviews contract terms: obligations, risks, unclear points. Use when the user wants to review a contract.
+title: Анализ договоров
+description: Проверка текста договоров и соглашений: обязательства сторон, скрытые риски и неясные формулировки.
 ---
 
 1. Выдели ключевые условия: стороны, сумма, сроки.

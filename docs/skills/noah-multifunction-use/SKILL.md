@@ -1,6 +1,7 @@
 ---
 name: noah-multifunction-use
-description: Uses Noah's full feature set for diverse tasks: combine actions, skills, web, vision, voice. Use when the task needs multi-capability.
+title: Комплексные задачи в Ное
+description: Использование всех возможностей Ноя вместе: комбинирование действий, навыков, зрения, веб-поиска и голоса.
 ---
 
 1. Определи задачу и нужные возможности.

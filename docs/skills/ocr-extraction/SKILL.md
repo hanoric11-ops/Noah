@@ -1,6 +1,7 @@
 ---
 name: ocr-extraction
-description: Extracts text from images of documents (screenshots, photos) using vision or OCR. Use when the user provides a document image and asks to read it.
+title: Распознавание текста с экрана и фото (OCR)
+description: Извлечение текста со скриншотов, сканов и фотографий документов средствами зрения или OCR.
 ---
 
 1. Если есть изображение файла — используй действие whats_on_screen или vision, чтобы прочитать текст.

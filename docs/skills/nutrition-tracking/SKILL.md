@@ -1,6 +1,7 @@
 ---
 name: nutrition-tracking
-description: Tracks nutrition: meals, calories, macros. Use when the user wants to monitor diet or nutrition.
+title: Дневник питания и баланса нутриентов
+description: Контроль рациона: баланс белков, жиров, углеводов, витаминов и питьевого режима.
 ---
 
 1. Разбейте рацион на приёмы пищи.

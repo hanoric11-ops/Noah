@@ -1,6 +1,7 @@
 ---
 name: poetry-editing
-description: Edits and improves poetry: rhythm, imagery, word choice. Use when the user needs poem editing.
+title: Редактура стихотворений
+description: Проверка и улучшение стихов: выравнивание ритма, рифмы, образность и выбор точных слов.
 ---
 
 1. Прочитайте стих внимательно.

@@ -1,6 +1,7 @@
 ---
 name: essay-writing
-description: Writes and structures essays: thesis, arguments, conclusion. Use when the user needs an essay or structured academic writing.
+title: Написание эссе и сочинений
+description: Подготовка структурированных эссе: формулировка тезиса, подбор аргументов и логичный вывод.
 ---
 
 1. Определи тему, позицию и аудиторию.

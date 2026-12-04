@@ -1,6 +1,7 @@
 ---
 name: document-organization
-description: Organizes documents and files: folders, naming, archives. Use when the user needs to organize files.
+title: Систематизация документов и файлов
+description: Наведение порядка в документах: структура папок, правила именования и архивация.
 ---
 
 1. Определи тип документов.

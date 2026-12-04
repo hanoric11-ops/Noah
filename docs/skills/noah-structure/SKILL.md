@@ -1,6 +1,7 @@
 ---
 name: noah-structure
-description: Knows and explains Noah's internal structure: modules, actions, data, for self-management and answering questions. Use when working with or explaining Noah.
+title: Архитектура и устройство Ноя
+description: Знание внутренней структуры Ноя: модули, действия, шина сообщений и хранение данных.
 ---
 
 1. Структура: noah/ — core.py (ядро), bus.py (шина), brains/ (мозг

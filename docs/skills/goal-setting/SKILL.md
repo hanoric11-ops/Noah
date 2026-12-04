@@ -1,6 +1,7 @@
 ---
 name: goal-setting
-description: Sets and breaks down goals: SMART, milestones, tracking. Use when the user wants to set or achieve a goal.
+title: Постановка и декомпозиция целей
+description: Формулировка ясных целей (включая SMART), разбиение на этапы и отслеживание прогресса.
 ---
 
 1. Определи цель и срок.

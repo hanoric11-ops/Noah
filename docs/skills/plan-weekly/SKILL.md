@@ -1,6 +1,7 @@
 ---
 name: plan-weekly
-description: Plans a week: goals, tasks, review. Use when the user wants to plan the week.
+title: План на неделю
+description: Недельное планирование: ключевые фокусы, распределение дел по дням и подведение итогов.
 ---
 
 1. Определи цели недели.

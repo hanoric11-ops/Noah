@@ -51,7 +51,7 @@ _PROGRAM_ALIASES = {
     "панель управления": "control", "control panel": "control",
     # браузеры и популярные программы — чтобы «открой хром» работало без мозга
     "хром": "chrome", "хромиум": "chrome", "google chrome": "chrome",
-    "браузер": "chrome", "browser": "chrome",
+    "браузер": "browser", "browser": "browser", "интернет": "browser",
     "фаерфокс": "firefox", "файрфокс": "firefox", "мозилла": "firefox",
     "эдж": "msedge", "edge": "msedge", "мсэдж": "msedge",
     "опера": "opera", "оперу": "opera",
@@ -62,12 +62,12 @@ _PROGRAM_ALIASES = {
 # Программы, которые Ной умеет запускать и проверять сам (быстрый путь «открой X»)
 KNOWN_PROGRAMS = {
     "calc", "notepad", "mspaint", "taskmgr", "cmd", "explorer", "control",
-    "chrome", "firefox", "msedge", "opera", "telegram", "steam", "yandex",
+    "browser", "chrome", "firefox", "msedge", "opera", "telegram", "steam", "yandex",
 }
 
 # Браузеры: если конкретный не установлен — открываем браузер по умолчанию
-# («открой браузер» больше не выдаёт «chrome.exe не найден», а просто открывает)
-_BROWSER_NAMES = {"chrome", "firefox", "msedge", "opera", "yandex"}
+# («открой браузер» ищет системный браузер по умолчанию, никогда about:blank)
+_BROWSER_NAMES = {"browser", "chrome", "firefox", "msedge", "opera", "yandex"}
 
 # Типичные места установки популярных программ (Windows), которых нет в PATH
 _COMMON_EXE_PATHS = {
@@ -126,9 +126,66 @@ _LINUX_PROGRAM_CANDIDATES = {
 }
 
 
+def _find_default_browser() -> Path | None:
+    """Найти реальный исполняемый файл браузера по умолчанию (без about:blank).
+
+    На Windows проверяет UserChoice для https в реестре, затем известные
+    браузеры (Edge/Chrome/Yandex/Firefox/Opera). На Linux — xdg-open или
+    установленные бинарники.
+    """
+    if _is_windows():
+        try:
+            import winreg  # type: ignore[import-not-found]
+            prog_id = ""
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+                ) as k:
+                    prog_id, _ = winreg.QueryValueEx(k, "ProgId")
+            except OSError:
+                prog_id = ""
+            reg_keys = []
+            if prog_id:
+                reg_keys.append((winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command"))
+                reg_keys.append((winreg.HKEY_CURRENT_USER, rf"Software\Classes\{prog_id}\shell\open\command"))
+            reg_keys.append((winreg.HKEY_CLASSES_ROOT, r"http\shell\open\command"))
+            for root, subkey in reg_keys:
+                try:
+                    with winreg.OpenKey(root, subkey) as k:
+                        cmd, _ = winreg.QueryValueEx(k, "")
+                    if not cmd:
+                        continue
+                    parts = shlex.split(str(cmd), posix=False)
+                    for part in parts:
+                        cleaned = part.strip("\"'")
+                        if cleaned.lower().endswith(".exe") and Path(cleaned).is_file():
+                            return Path(cleaned)
+                    m = re.search(r'([A-Za-z]:\\[^"]*?\.exe)', str(cmd), re.IGNORECASE)
+                    if m and Path(m.group(1)).is_file():
+                        return Path(m.group(1))
+                except OSError:
+                    continue
+        except Exception:
+            pass
+        for cand_name in ("msedge", "chrome", "yandex", "firefox", "opera"):
+            p = _resolve_program(cand_name)
+            if p is not None:
+                return p
+        return None
+    for cand_name in ("chrome", "firefox", "msedge", "yandex", "opera"):
+        p = _resolve_program(cand_name)
+        if p is not None:
+            return p
+    w = shutil_which("xdg-open")
+    return Path(w) if w else None
+
+
 def _resolve_program(program: str) -> Path | None:
     """Ищет программу: путь / имя в PATH / папка Windows или Linux-кандидаты."""
     name = _norm_program_name(program)
+    if name == "browser":
+        return _find_default_browser()
     p = _norm(program)
     if p.is_file():
         return p
@@ -320,22 +377,29 @@ def start_program(program: str, arguments: str = "") -> str:
         return _open_folder(cpath)
     exe = _resolve_program(raw)
     if exe is None:
-        # браузера нет — открываем браузер по умолчанию, а не ругаемся
+        # браузера нет — ищем системный браузер по умолчанию и запускаем напрямую
+        # (НИКОГДА не вызываем os.startfile("about:blank"), т.к. Windows Store
+        # ругается на незарегистрированный протокол «about»)
         if name in _BROWSER_NAMES:
-            try:
-                # нейтральный fallback: открываем браузер на пустой странице,
-                # без привязки к какому-либо поисковому серверу (пункт 7:
-                # деперсонализация — коммерческий продукт без брендерной
-                # привязки).
-                startfile = getattr(os, "startfile", None)
-                if startfile is not None:
-                    startfile("about:blank")
-                else:
-                    webbrowser.open("about:blank")
-                return (f"«{raw}» не установлен — открыл браузер по умолчанию "
-                        "(Windows сам выберет, какой у вас есть).")
-            except Exception:
-                pass
+            fallback_browser = _find_default_browser()
+            if fallback_browser is not None:
+                exe = fallback_browser
+            else:
+                try:
+                    from noah.paths import app_data_dir
+                    nt = Path(app_data_dir()) / "newtab.html"
+                    if not nt.exists():
+                        nt.parent.mkdir(parents=True, exist_ok=True)
+                        nt.write_text(
+                            "<!doctype html><html><head><meta charset='utf-8'>"
+                            "<title>Новая вкладка</title></head><body></body></html>",
+                            encoding="utf-8",
+                        )
+                    webbrowser.open(nt.as_uri())
+                    return "Открыл браузер по умолчанию."
+                except Exception:
+                    pass
+    if exe is None:
         # ссылка на приложение магазина («ms-calculator:») — но НЕ дисковый путь
         if (":" in raw and not re.match(r"^[a-zа-яё]:[\\/]", raw, re.IGNORECASE)
                 and not cpath.exists() and not Path(raw).exists()):

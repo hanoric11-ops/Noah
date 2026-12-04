@@ -1,6 +1,7 @@
 ---
 name: photo-organization
-description: Organizes photo collections: sorting, naming, backup. Use when the user needs to organize photos.
+title: Систематизация фотоархива
+description: Наведение порядка в коллекции фотографий: сортировка по годам, переименование и бэкапы.
 ---
 
 1. Определи объем и структуру.

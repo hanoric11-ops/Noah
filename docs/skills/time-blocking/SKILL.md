@@ -1,6 +1,7 @@
 ---
 name: time-blocking
-description: Organizes time with time-blocking: priorities, focus, buffers. Use when the user wants to organize their day.
+title: Тайм-блокинг (расписание блоками)
+description: Планирование дня выделенными временными блоками под задачи с буферами на отдых.
 ---
 
 1. Определи задачи и приоритеты.

@@ -1,6 +1,7 @@
 ---
 name: comic-drawing
-description: Creates comics and sequential art: panels, story, style. Use when the user wants to make a comic.
+title: Создание комиксов
+description: Разработка комиксов и раскадровок: композиция панелей, сюжет и визуальный стиль.
 ---
 
 1. Определи историю и стиль.

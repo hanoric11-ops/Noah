@@ -1,6 +1,7 @@
 ---
 name: character-design
-description: Designs characters: appearance, personality, style. Use when the user needs to create a character.
+title: Дизайн персонажей
+description: Проработка персонажей для историй и игр: внешность, характер, стиль и детали.
 ---
 
 1. Определи тип и характер.

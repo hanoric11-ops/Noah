@@ -1,6 +1,7 @@
 ---
 name: refactoring
-description: Improves code structure without changing behavior: naming, duplication, readability. Use when the user asks to clean up or refactor code.
+title: Рефакторинг кода
+description: Улучшение структуры и читаемости кода без изменения его внешнего поведения: имена, декомпозиция, устранение дублей.
 ---
 
 1. Определь, что упростить: дублированный код, длинные функции, неясные имена.

@@ -1026,6 +1026,8 @@ class Panel(QMainWindow):
     hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
     engine_setup_ready = Signal(str)          # итог скачивания PrismML/llama-server из фона
     voice_mouth_busy = Signal(bool)           # рот говорит/замолчал → анимация аватара
+    avatar_install_done = Signal(object)      # (style, name, portrait_ok, model_ok, sprites_ok, last_err)
+    autoprovision_done = Signal(object)       # итог фонового автоподбора/загрузки моделей
 
     def __init__(self, port: int):
         super().__init__()
@@ -1052,7 +1054,7 @@ class Panel(QMainWindow):
             # v0.9.6 «Голос слышен»: если голос не прозвучал — честный тост
             # с причиной, а не тихое молчание (закон остаётся в силе);
             # v0.9.8: устройство вывода из Настроек (None = дефолт Windows)
-            voice_name=str(self.cfg.get("voice", {}).get("tts_voice", "sveta") or "sveta"),
+            voice_name=str(self.cfg.get("voice", {}).get("tts_voice", "maya") or "maya"),
             on_fail=lambda reason: self.voice_error.emit(str(reason)),
             on_notice=lambda note: self.voice_error.emit(str(note)),
             output_device=self.cfg.get("ui", {}).get("audio_output_device"),
@@ -1078,6 +1080,8 @@ class Panel(QMainWindow):
         self.hw_status_ready.connect(self._apply_hw_status)
         self.engine_setup_ready.connect(self._on_engine_setup_ready)
         self.voice_mouth_busy.connect(self._on_mouth_busy)
+        self.avatar_install_done.connect(self._avatar_install_done_ui)
+        self.autoprovision_done.connect(self._on_autoprovision_done)
         self._audio_enum_started = False        # перечисление — ровно один раз
 
         self.bridge = BusBridge()
@@ -3173,6 +3177,7 @@ class Panel(QMainWindow):
         if self._boot_pending <= 0:
             self._boot_done = True
             self._dl_emit("done", note="Готов — данные Ной подняты.")
+            QTimer.singleShot(800, self._maybe_start_autoprovision)
 
     def _boot_force_done(self) -> None:
         """v0.30.1: таймаут стартового бара — ядро не ответило за 15 с."""
@@ -4361,6 +4366,21 @@ class Panel(QMainWindow):
         _hw_row.addWidget(self.btn_hw_refresh, 0)
         fl.addRow("Железо и VRAM:", _hw_row)
         self._refresh_hw_status(force=False)
+        _prov_row = QHBoxLayout()
+        self.lbl_storage_dir = QLabel(self._format_storage_label())
+        self.lbl_storage_dir.setObjectName("pageSub")
+        self.lbl_storage_dir.setWordWrap(True)
+        self.btn_autoprovision = QPushButton("Подобрать и скачать всё")
+        self.btn_autoprovision.setObjectName("ghost")
+        self.btn_autoprovision.setCursor(Qt.PointingHandCursor)
+        self.btn_autoprovision.setToolTip(
+            "Проверить ресурсы ПК и диски, выбрать оптимальный диск и автоматически "
+            "скачать локальную модель чата, модель зрения (VLM) и движок llama-server"
+        )
+        self.btn_autoprovision.clicked.connect(lambda: self._maybe_start_autoprovision(manual=True))
+        _prov_row.addWidget(self.lbl_storage_dir, 1)
+        _prov_row.addWidget(self.btn_autoprovision, 0)
+        fl.addRow("Хранилище и комплект:", _prov_row)
         # v0.8.0 «Скорость»: без размышлений и с коротким контекстом
         self.cb_fast = QCheckBox("Быстрый режим: без размышлений, короткий контекст — ответ за 1–3 с")
         self.cb_fast.setChecked(bool(self.cfg["brains"]["local"].get("fast", True)))
@@ -4586,17 +4606,26 @@ class Panel(QMainWindow):
         self.ed_ss_interval = QLineEdit(str(ss.get("watch_interval_sec", 20)))
         self.ed_ss_interval.setPlaceholderText("секунд между «взглядами» (не меньше 5)")
         fls.addRow("Период взгляда, с:", self.ed_ss_interval)
-        self.cb_vision_on = QCheckBox("Понимать экран моделью зрения (локальная Ollama)")
+        self.cb_vision_on = QCheckBox("Понимать экран локальной моделью зрения (GGUF VLM / Ollama)")
         self.cb_vision_on.setChecked(bool(ss.get("vision_enabled", True)))
         fls.addRow(self.cb_vision_on)
         self.cb_vision_model = QComboBox()
         self.cb_vision_model.setEditable(True)
-        self.cb_vision_model.addItems(["moondream", "llava:7b", "minicpm-v", "llava:13b"])
-        self.cb_vision_model.setCurrentText(str(ss.get("vision_model", "moondream")))
+        self.cb_vision_model.addItems([
+            "auto",
+            "qwen25-vl-3b-vision",
+            "smolvlm-500m-vision",
+            "moondream",
+            "llava:7b",
+            "minicpm-v",
+            "llava:13b",
+        ])
+        self.cb_vision_model.setCurrentText(str(ss.get("vision_model", "auto")))
         _no_wheel(self.cb_vision_model)
         fls.addRow("Модель зрения:", self.cb_vision_model)
-        hint = QLabel("Чтобы Ной понимал экран: установите маленькую модель — ollama pull moondream (1,7 ГБ). "
-                      "Без неё работает локальный OCR (встроенный в Windows или Tesseract на Linux).")
+        hint = QLabel("По умолчанию «auto»: Ной сам подбирает под ваше железо локальную VLM-модель "
+                      "(SmolVLM 500M или Qwen2.5-VL 3B) через встроенный llama-server — без Ollama. "
+                      "Пока модель не скачана, автоматически работает локальный OCR.")
         hint.setObjectName("pageSub")
         hint.setWordWrap(True)
         fls.addRow(hint)
@@ -4712,12 +4741,12 @@ class Panel(QMainWindow):
         flv.addRow("Громкость голоса:", self.ed_voice_vol)
         # v0.30.6: скорость речи — человечный голос должен говорить
         # в естественном темпе, а не ровно и монотонно
-        self.ed_voice_speed = QLineEdit(str(vcfg.get("voice_speed", 1.0)))
+        self.ed_voice_speed = QLineEdit(str(vcfg.get("voice_speed", 0.94)))
         self.ed_voice_speed.setToolTip(
-            "Скорость речи Ноя (0.8–1.3).\n"
-            "1.0 — естественный темп. 0.8 — slower, спокойнее;\n"
-            "1.2–1.3 — быстрее, бодро. Blue TTS v3 говорит с живой\n"
-            "интонацией; эта настройка тонко регулирует темп.")
+            "Скорость речи Ноя (0.7–1.4).\n"
+            "0.94 — спокойный естественный темп. 0.8 — медленнее;\n"
+            "1.1–1.3 — быстрее, бодрее. Blue TTS v3 делает паузы на\n"
+            "предложениях и запятых; эта настройка тонко регулирует темп.")
         flv.addRow("Скорость речи:", self.ed_voice_speed)
         iv.addWidget(gb_voice)
 
@@ -5654,15 +5683,18 @@ class Panel(QMainWindow):
         self.system_skills_list.clear()
         self._system_skills_cache = items
         for s in items:
-            it = QListWidgetItem(f"📘  {s.get('name', '?')}\n     {s.get('description', '')}")
+            _title = str(s.get("title") or s.get("name", "?"))
+            _desc = str(s.get("description", "") or "")
+            it = QListWidgetItem(f"📘  {_title}\n     {_desc}")
             it.setData(Qt.UserRole, s.get("name"))
+            it.setToolTip(f"{s.get('name', '')}: {_desc}")
             self.system_skills_list.addItem(it)
         if not items:
             status_lbl.setText("Системных навыков (SKILL.md) нет.")
         else:
             status_lbl.setText(
                 f"Системных навыков (SKILL.md): {len(items)}. "
-                "Получить инструкции — кнопка «Показать инструкции».")
+                "Открыть подробную инструкцию — кнопка «Показать инструкции».")
 
     def _show_system_skill(self) -> None:
         it = self.system_skills_list.currentItem()
@@ -5681,8 +5713,9 @@ class Panel(QMainWindow):
             self.system_skills_body.setText(f"Навык «{name}» не найден.")
             self.system_skills_body.setVisible(True)
             return
+        _title = str(sk.get("title") or sk["name"])
         self.system_skills_body.setText(
-            f"{sk['name']}:\n{sk['description']}\n\n"
+            f"{_title} ({sk['name']}):\n{sk['description']}\n\n"
             f"Инструкции:\n{sk['body']}")
         self.system_skills_body.setVisible(True)
 
@@ -6459,6 +6492,7 @@ class Panel(QMainWindow):
         elif mtype == "chat.user_echo":
             # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
             self._append_bubble("user", str(msg.get("text", "")))
+            self._set_status("thinking", "слушаю → думаю…")
             self._await_stream = True
             self._voice_stream_active = True
             self._voice_stream_pos = 0
@@ -6546,13 +6580,28 @@ class Panel(QMainWindow):
             ok = "✔" if msg.get("ok") else "✖"
             args = "; ".join(f"{k}={v}" for k, v in (msg.get("args") or {}).items())
             res_txt = str(msg.get("result", "") or "")
-            line = f"{ok} [{time.strftime('%H:%M:%S')}] {msg.get('action')} {args} → {res_txt}"
+            act_name = str(msg.get("action") or "")
+            is_n8n_offline = (
+                act_name == "n8n"
+                and any(tok in res_txt.lower() for tok in (
+                    "не подключён", "не запущен", "не отвечает",
+                    "не удалось соединиться", "не удалось достучаться",
+                ))
+            )
+            badge = "⚙" if is_n8n_offline else ok
+            line = f"{badge} [{time.strftime('%H:%M:%S')}] {act_name} {args} → {res_txt}"
             self.log_view.appendPlainText(line)
             self._log_tail.append(line)
             self._log_tail = self._log_tail[-7:]
             self.home_log.setText("\n".join(self._log_tail))
-            if msg.get("quick") or not msg.get("ok"):
-                self._toast(APP_NAME, f"{ok} {msg.get('action')}: {res_txt[:150]}", 5000)
+            if is_n8n_offline:
+                short_n8n = "n8n не подключён — нужна настройка URL и API-ключа (или запуск n8n)."
+                self._toast(APP_NAME, short_n8n, 5000)
+                self._show_banner("n8n — подключение", short_n8n, 7000)
+                if msg.get("quick"):
+                    QTimer.singleShot(50, lambda d=res_txt: self._open_n8n_setup_dialog(d))
+            elif msg.get("quick") or not msg.get("ok"):
+                self._toast(APP_NAME, f"{ok} {act_name}: {res_txt[:150]}", 5000)
                 self._show_banner("Быстрое действие", f"{ok} {res_txt[:180]}", 6000)
         elif mtype == "memory.sessions":
             self._fill_sessions(msg.get("items") or [], msg.get("current") or "")
@@ -6788,16 +6837,26 @@ class Panel(QMainWindow):
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
             elif action == "review_now":
                 txt = str(result.get("text") or note or "Обзор разума завершён.")
+                try:
+                    from noah.mind.evolution import format_review_summary
+                    banner_txt = format_review_summary(txt, max_len=240)
+                except Exception:
+                    banner_txt = txt[:240].rsplit(" ", 1)[0] + "…" if len(txt) > 240 else txt
                 self.mind_mod_result.setText(txt)
-                self._show_banner("Разум — самоанализ завершён", txt[:180], 7000)
+                self._show_banner("Разум — самоанализ завершён", banner_txt, 8000)
                 self.bus.send({"type": "mind.status"})
                 self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
                 self.bus.send({"type": "mind.action", "action": "graph_stats"})
             elif action == "run_module":
                 txt = str(result.get("text") or note or "Модуль выполнен.")
+                try:
+                    from noah.mind.evolution import format_review_summary
+                    banner_txt = format_review_summary(txt, max_len=240)
+                except Exception:
+                    banner_txt = txt[:240].rsplit(" ", 1)[0] + "…" if len(txt) > 240 else txt
                 self.mind_mod_result.setText(txt)
-                self._show_banner("Разум — модуль выполнен", txt[:180], 7000)
+                self._show_banner("Разум — модуль выполнен", banner_txt, 8000)
                 if str(result.get("status", "")) != "started":
                     self.bus.send({"type": "mind.status"})
                     self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
@@ -7247,7 +7306,7 @@ class Panel(QMainWindow):
             "enabled": self.cb_ss_on.isChecked(),
             "watch_interval_sec": interval,
             "vision_enabled": self.cb_vision_on.isChecked(),
-            "vision_model": self.cb_vision_model.currentText().strip() or "moondream",
+            "vision_model": self.cb_vision_model.currentText().strip() or "auto",
         }
         cfg["ui"]["show_avatar"] = self.cb_avatar.isChecked()
         cfg["ui"]["avatar_pin_pos"] = self.cb_avatar_pin.isChecked()
@@ -7286,7 +7345,7 @@ class Panel(QMainWindow):
         except ValueError:
             pass
         try:
-            _v["voice_speed"] = max(0.8, min(1.3, float(self.ed_voice_speed.text())))
+            _v["voice_speed"] = max(0.7, min(1.4, float(self.ed_voice_speed.text())))
         except ValueError:
             pass
         # Применяем громкость сразу
@@ -7321,6 +7380,7 @@ class Panel(QMainWindow):
             pass
         self._update_voice_status()
         self._refresh_hw_status(force=False)
+        self._update_storage_label()
         if _mouth_reloaded:
             try:
                 QTimer.singleShot(1200, self._update_voice_status)
@@ -7504,13 +7564,31 @@ class Panel(QMainWindow):
         except Exception:
             pass
 
+    def _refresh_avatar_combo(self, select_style: str | None = None) -> None:
+        """Обновить список моделей в выпадающем списке аватара (без « — не установлен» для готовых)."""
+        if not hasattr(self, "cmb_avatar_style"):
+            return
+        cur = select_style or str(
+            self.cmb_avatar_style.currentData()
+            or self.cfg.get("ui", {}).get("avatar_style", "android")
+        )
+        self.cmb_avatar_style.blockSignals(True)
+        try:
+            self.cmb_avatar_style.clear()
+            for _m in alib.list_models():
+                _mark = "" if _m.get("ready") else " — не установлен"
+                self.cmb_avatar_style.addItem(f"{_m['name']}{_mark}", _m["style"])
+            idx = self.cmb_avatar_style.findData(cur)
+            if idx >= 0:
+                self.cmb_avatar_style.setCurrentIndex(idx)
+        finally:
+            self.cmb_avatar_style.blockSignals(False)
+
     def _avatar_install(self) -> None:
         """v0.36.4: скачать выбранную модель библиотеки Grab3D (CC0).
 
-        Сначала портрет (превью, ~30 КБ) — аватар меняется сразу, даже
-        без trimesh/Pillow. Потом GLB (12–29 МБ) и, если есть trimesh +
-        Pillow, спрайты состояний. Любая неудача — честный тост с причиной,
-        прежний аватар остаётся на месте.
+        В фоновом потоке: портрет, GLB-модель и генерация спрайтов состояний;
+        результат возвращается в Qt-поток строго через сигнал avatar_install_done.
         """
         style = str(self.cmb_avatar_style.currentData() or "android")
         if style == "android":
@@ -7525,13 +7603,14 @@ class Panel(QMainWindow):
         self.btn_avatar_install.setText("Скачиваю…")
         try:
             self._show_banner(APP_NAME,
-                              f"Аватар «{name}»: скачиваю портрет (CC0)…", 15000)
+                              f"Аватар «{name}»: скачиваю портрет и 3D-модель (CC0)…", 15000)
         except Exception:
             pass
 
         def _worker() -> None:
             portrait_ok = False
             model_ok = False
+            sprites_ok = False
             last_err = ""
             try:
                 try:
@@ -7539,7 +7618,6 @@ class Panel(QMainWindow):
                     portrait_ok = alib.portrait_ready(style)
                 except Exception as _pe:                  # noqa: BLE001
                     last_err = f"{type(_pe).__name__}: {_pe}"
-                # Полная модель (29 МБ) — если лёгкая уже есть, не качаем
                 if not alib.model_ready(style):
                     for variant in ("light", "glb", "rigged"):
                         try:
@@ -7552,17 +7630,39 @@ class Panel(QMainWindow):
                             last_err = f"{type(_me).__name__}: {_me}"
                 else:
                     model_ok = True
+                if model_ok:
+                    try:
+                        import subprocess
+                        import sys
+                        r = subprocess.run(
+                            [sys.executable, "-m", "noah.ui.render_sprites",
+                             "--style", style],
+                            capture_output=True, text=True, timeout=300)
+                        sprites_ok = (r.returncode == 0 and alib.sprites_ready(style))
+                    except Exception:
+                        sprites_ok = False
             except Exception as e:                        # noqa: BLE001
                 last_err = f"{type(e).__name__}: {e}"
-            self._avatar_install_done(style, name, portrait_ok, model_ok,
-                                      last_err)
+            self.avatar_install_done.emit(
+                (style, name, portrait_ok, model_ok, sprites_ok, last_err)
+            )
 
         threading.Thread(target=_worker, daemon=True,
                          name="avatar-install").start()
 
     def _avatar_install_done(self, style: str, name: str, portrait_ok: bool,
                              model_ok: bool, last_err: str) -> None:
-        """Итог установки аватара — в интерфейсе и в манифесте библиотеки."""
+        """Совместимая обёртка — переадресует итог установки аватара через Qt-сигнал."""
+        self.avatar_install_done.emit(
+            (style, name, portrait_ok, model_ok, bool(alib.sprites_ready(style)), last_err)
+        )
+
+    def _avatar_install_done_ui(self, payload: object) -> None:
+        """Итог установки аватара — строго в GUI-потоке Qt."""
+        try:
+            style, name, portrait_ok, model_ok, sprites_ok, last_err = payload
+        except Exception:
+            return
         try:
             self.btn_avatar_install.setEnabled(True)
             self.btn_avatar_install.setText("Установить выбранный аватар")
@@ -7573,24 +7673,18 @@ class Panel(QMainWindow):
                         f"Модель «{name}» не скачалась — проверьте интернет "
                         + (f"({last_err[:90]})" if last_err else ""), 9000)
             return
-        # спрайты состояний — только если есть trimesh + Pillow
-        sprites_ok = False
-        if model_ok:
-            try:
-                import subprocess
-                import sys
-                r = subprocess.run(
-                    [sys.executable, "-m", "noah.ui.render_sprites",
-                     "--style", style],
-                    capture_output=True, text=True, timeout=300)
-                sprites_ok = (r.returncode == 0 and alib.sprites_ready(style))
-            except Exception:
-                sprites_ok = False
         try:
             alib.set_active(style)
         except Exception:
             pass
-        self.cfg.setdefault("ui", {})["avatar_style"] = style
+        try:
+            fresh_cfg = cfgmod.load()
+            fresh_cfg.setdefault("ui", {})["avatar_style"] = style
+            cfgmod.save(fresh_cfg)
+            self.cfg = fresh_cfg
+        except Exception:
+            self.cfg.setdefault("ui", {})["avatar_style"] = style
+        self._refresh_avatar_combo(select_style=style)
         if self.avatar is not None:
             self.avatar.set_style(style)
         self._update_avatar_lib_label()
@@ -7605,6 +7699,196 @@ class Panel(QMainWindow):
                         f"Аватар «{name}» установлен: {why}. Спрайты "
                         "состояний не сделаны — нужны trimesh и Pillow "
                         "(pip install trimesh Pillow).", 11000)
+
+    def _format_storage_label(self) -> str:
+        """Краткое описание папки/диска хранения моделей и доступного свободного места."""
+        try:
+            from noah import modelstore
+            mdir = modelstore.models_dir()
+            cands = modelstore.discover_storage_candidates()
+            cur = next((c for c in cands if str(c.get("path")) == str(mdir)), None)
+            if cur is None and cands:
+                cur = next((c for c in cands if c.get("is_default")), cands[0])
+            free_txt = f"{cur['free_gb']:.1f} ГБ свободно" if cur else ""
+            drv_txt = f" · найдено дисков: {len(cands)}" if len(cands) > 1 else ""
+            inst = modelstore.installed_models()
+            chat_cnt = sum(1 for s in inst if s.role != "vision")
+            vis_cnt = sum(1 for s in inst if s.role == "vision")
+            return (
+                f"Папка моделей: {mdir}"
+                + (f" ({free_txt}{drv_txt})" if free_txt else "")
+                + f"\nУстановлено GGUF: чат {chat_cnt}, зрение {vis_cnt}."
+            )
+        except Exception:
+            return "Папка моделей: data/models"
+
+    def _update_storage_label(self) -> None:
+        if hasattr(self, "lbl_storage_dir"):
+            self.lbl_storage_dir.setText(self._format_storage_label())
+
+    def _maybe_start_autoprovision(self, manual: bool = False) -> None:
+        """Автоматически проверить железо/диски и доустановить недостающие локальные модели."""
+        if not manual and (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")
+        ):
+            return
+        if getattr(self, "_autoprovision_running", False):
+            if manual:
+                self._toast(APP_NAME, "Автоподбор и загрузка моделей уже идут в фоне.", 4000)
+            return
+        try:
+            from noah import firstrun as _fr
+            if not manual and not _fr.needs_auto_provision():
+                self._update_storage_label()
+                return
+        except Exception:
+            return
+        self._autoprovision_running = True
+        if hasattr(self, "btn_autoprovision"):
+            self.btn_autoprovision.setEnabled(False)
+            self.btn_autoprovision.setText("Идёт подбор…")
+        self._dl_emit(
+            "start",
+            title="Настройка локального ИИ",
+            p=0.0,
+            note="Определяю диски, видеокарту и оптимальные локальные модели…",
+        )
+
+        def _prog(frac: float, note: str) -> None:
+            self._dl_emit("progress", p=frac, note=note)
+
+        def _done(res: dict) -> None:
+            self.autoprovision_done.emit(res)
+
+        try:
+            from noah import firstrun as _fr
+            th = _fr.auto_provision_async(progress=_prog, on_done=_done, force=manual)
+            if th is None and not manual:
+                self._autoprovision_running = False
+                if hasattr(self, "btn_autoprovision"):
+                    self.btn_autoprovision.setEnabled(True)
+                    self.btn_autoprovision.setText("Подобрать и скачать всё")
+        except Exception as exc:
+            self.autoprovision_done.emit({"ok": False, "error": str(exc)})
+
+    def _on_autoprovision_done(self, res: object) -> None:
+        self._autoprovision_running = False
+        if hasattr(self, "btn_autoprovision"):
+            self.btn_autoprovision.setEnabled(True)
+            self.btn_autoprovision.setText("Подобрать и скачать всё")
+        data = res if isinstance(res, dict) else {}
+        if data.get("skipped"):
+            return
+        try:
+            self.cfg = cfgmod.load()
+        except Exception:
+            pass
+        self._update_storage_label()
+        self._refresh_hw_status(force=False)
+        try:
+            self._refresh_models()
+        except Exception:
+            pass
+        if data.get("error"):
+            err = str(data.get("error"))
+            self._dl_emit("error", note=f"Автоподбор завершился с ошибкой: {err}")
+            self._append_bubble("noah", f"⚠ Ошибка автоматической подготовки моделей: {err}")
+            return
+        chat_id = str(data.get("chat_model") or "")
+        vis_id = str(data.get("vision_model") or "")
+        mdir = str(data.get("models_dir") or "")
+        errors = data.get("errors") or []
+        parts = []
+        if chat_id:
+            parts.append(f"чат: {chat_id}")
+        if vis_id:
+            parts.append(f"зрение: {vis_id}")
+        summary = ", ".join(parts) if parts else "готово"
+        if errors:
+            self._dl_emit("error", note=f"Подготовка завершена с замечаниями ({summary}): {errors[0]}")
+            self._append_bubble(
+                "noah",
+                f"⚠ Локальный ИИ настроен частично ({summary}, папка {mdir}): {'; '.join(map(str, errors))}",
+            )
+        else:
+            self._dl_emit("done", note=f"Локальный ИИ готов ({summary})")
+            self._append_bubble(
+                "noah",
+                f"✔ Автонастройка завершена ({summary}). Модели сохранены в: {mdir}.",
+            )
+        # Синхронизируем виджеты настроек и ядро с новой конфигурацией
+        try:
+            loc = (self.cfg.get("brains") or {}).get("local") or {}
+            if hasattr(self, "cmb_local_provider") and loc.get("provider"):
+                self.cmb_local_provider.setCurrentText(str(loc.get("provider")))
+            _mval = str(loc.get("model") or loc.get("preferred_model") or "").strip()
+            if hasattr(self, "cb_model") and _mval:
+                self.cb_model.setCurrentText(_mval)
+            ss = self.cfg.get("screensense") or {}
+            if hasattr(self, "cb_vision_model") and ss.get("vision_model"):
+                self.cb_vision_model.setCurrentText(str(ss.get("vision_model")))
+        except Exception:
+            pass
+        self.bus.send({"type": "config.updated"})
+
+    def _open_n8n_setup_dialog(self, detail: str = "") -> None:
+        """Дружественное окно настройки n8n вместо красной ошибки при недоступном сервисе."""
+        try:
+            from noah.actions import n8n as _n8n_mod
+        except Exception:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Подключение n8n")
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        info = QLabel(
+            str(detail or "").strip()
+            or "Локальный сервис n8n сейчас не отвечает. Укажите адрес и API-ключ, "
+               "либо запустите n8n (например: npx n8n или Docker)."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        form = QFormLayout()
+        cur_cfg = (cfgmod.load().get("n8n") or {})
+        ed_url = QLineEdit(str(cur_cfg.get("base_url") or "http://127.0.0.1:5678"))
+        ed_key = QLineEdit(str(cur_cfg.get("api_key") or ""))
+        ed_key.setEchoMode(QLineEdit.Password)
+        ed_key.setPlaceholderText("необязательно для локального n8n без авторизации")
+        form.addRow("Адрес n8n (URL):", ed_url)
+        form.addRow("API-ключ:", ed_key)
+        lay.addLayout(form)
+        status_lbl = QLabel("")
+        status_lbl.setWordWrap(True)
+        lay.addWidget(status_lbl)
+        btns = QHBoxLayout()
+        btn_test = QPushButton("Проверить и сохранить")
+        btn_close = QPushButton("Закрыть")
+        btn_close.setObjectName("ghost")
+        btns.addStretch(1)
+        btns.addWidget(btn_test)
+        btns.addWidget(btn_close)
+        lay.addLayout(btns)
+
+        def _save_and_test() -> None:
+            url = ed_url.text().strip() or "http://127.0.0.1:5678"
+            key = ed_key.text().strip()
+            saved = _n8n_mod.save_config(base_url=url, api_key=key)
+            self.cfg = cfgmod.load()
+            self.bus.send({"type": "config.updated"})
+            alive = _n8n_mod._ping(saved)
+            if alive:
+                status_lbl.setText("✔ Подключено к n8n и сохранено.")
+                self._toast(APP_NAME, "n8n подключён и сохранён.", 4000)
+                dlg.accept()
+                self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})
+            else:
+                msg_txt = _n8n_mod._unavailable_message(saved)
+                status_lbl.setText(f"Настройки сохранены. {msg_txt}")
+
+        btn_test.clicked.connect(_save_and_test)
+        btn_close.clicked.connect(dlg.reject)
+        dlg.exec()
 
     def _speaker_started(self) -> None:
         try:

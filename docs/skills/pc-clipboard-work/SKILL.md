@@ -1,6 +1,7 @@
 ---
 name: pc-clipboard-work
-description: Works with clipboard: read, write, history, restore. Use when the user needs clipboard operations.
+title: Работа с буфером обмена
+description: Просмотр, копирование, история и восстановление текста в системном буфере обмена.
 ---
 
 1. Последнее содержимое — read_clipboard.

@@ -1,6 +1,7 @@
 ---
 name: grocery-organization
-description: Organizes groceries: storage, rotation, inventory. Use when the user wants to organize food at home.
+title: Учёт продуктов дома
+description: Организация хранения продуктов, контроль сроков годности и поддержание запасов на кухне.
 ---
 
 1. Определи типы продуктов и хранение.

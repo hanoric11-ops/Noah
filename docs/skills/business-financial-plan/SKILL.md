@@ -1,6 +1,7 @@
 ---
 name: business-financial-plan
-description: Creates a business financial plan: revenue, costs, break-even. Use when the user needs a business finance plan.
+title: Финансовый план бизнеса
+description: Разработка финансового плана компании: выручка, издержки и точка безубыточности.
 ---
 
 1. Определи доходы и затраты.

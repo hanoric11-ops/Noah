@@ -1,6 +1,7 @@
 ---
 name: biology-help
-description: Explains biology: cells, organisms, processes. Use when the user asks about biology.
+title: Помощь по биологии
+description: Объяснение тем по биологии: клетки, организмы, биологические процессы и законы.
 ---
 
 1. Определи вопрос и уровень.

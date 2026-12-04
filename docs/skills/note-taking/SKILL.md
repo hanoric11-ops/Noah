@@ -1,6 +1,7 @@
 ---
 name: note-taking
-description: Organizes notes: structure, tags, summaries. Use when the user asks to take or organize notes.
+title: Ведение и структура заметок
+description: Организация заметок и конспектов: теги, быстрый поиск, оглавления и краткие выжимки.
 ---
 
 1. Выберите структуру: категории, хронология, смысл.

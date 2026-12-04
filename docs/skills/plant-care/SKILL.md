@@ -1,6 +1,7 @@
 ---
 name: plant-care
-description: Guides plant care: watering, light, soil, pests. Use when the user needs to care for plants.
+title: Уход за комнатными растениями
+description: Уход за домашними цветами и растениями: полив, освещение, грунт, подкормка и защита от вредителей.
 ---
 
 1. Определи растение и условия.

@@ -1,6 +1,7 @@
 ---
 name: geography-help
-description: Explains geography: places, maps, regions. Use when the user asks about geography.
+title: Помощь по географии
+description: Объяснение географических тем: страны, климат, карты, природные зоны и регионы.
 ---
 
 1. Определи вопрос и регион.

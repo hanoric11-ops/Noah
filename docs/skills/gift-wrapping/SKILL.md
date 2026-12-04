@@ -1,6 +1,7 @@
 ---
 name: gift-wrapping
-description: Guides gift wrapping and presentation: techniques, materials. Use when the user needs to wrap a gift.
+title: Упаковка подарков
+description: Идеи и техники красивой упаковки подарков: бумага, ленты, декор и оформление.
 ---
 
 1. Определи предмет и стиль.

@@ -1,6 +1,7 @@
 ---
 name: backup-strategy
-description: Designs a backup strategy: what, where, how often, how to restore. Use when the user asks about backups.
+title: Стратегия резервного копирования
+description: Проектирование схемы бэкапов: что копировать, куда, с какой периодичностью и как восстанавливать данные.
 ---
 
 1. Определь важность данных и точки восстановления (RPO).

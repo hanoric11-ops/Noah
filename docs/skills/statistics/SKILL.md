@@ -1,6 +1,7 @@
 ---
 name: statistics
-description: Applies statistics: distributions, hypotheses, regression. Use when the user asks to do a statistical analysis.
+title: Статистический анализ
+description: Применение методов статистики: распределения, проверка гипотез, корреляция и регрессия.
 ---
 
 1. Уточни вопрос и тип данных.

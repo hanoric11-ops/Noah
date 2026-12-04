@@ -1,6 +1,7 @@
 ---
 name: photo-editing
-description: Guides photo editing: tools, adjustments, workflow. Use when the user wants to edit photos.
+title: Обработка фотографий
+description: Рекомендации по цветокоррекции, ретуши, кадрированию и улучшению фотографий.
 ---
 
 1. Определи задачу и инструмент.

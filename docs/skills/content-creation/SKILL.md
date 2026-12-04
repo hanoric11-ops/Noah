@@ -1,6 +1,7 @@
 ---
 name: content-creation
-description: Creates content for blogs, videos, posts: ideas, outlines, drafts. Use when the user asks to create content.
+title: Создание контента
+description: Подготовка контента для блогов, видео и соцсетей: идеи, план, структура и черновики.
 ---
 
 1. Определи платформу, целевую аудиторию, тему.

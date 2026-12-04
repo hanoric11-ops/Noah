@@ -1,6 +1,7 @@
 ---
 name: focus-work
-description: Improves focus and deep work: techniques, environment, breaks. Use when the user needs to concentrate.
+title: Концентрация и глубокая работа
+description: Методы повышения фокуса внимания: рабочая среда, техника тайм-блоков и борьба с отвлечениями.
 ---
 
 1. Определи задачу и отвлекающие факторы.

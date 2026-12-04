@@ -1,6 +1,7 @@
 ---
 name: mindfulness-practice
-description: Guides mindfulness and meditation: techniques, routines. Use when the user wants to practice mindfulness.
+title: Осознанность и медитация
+description: Простые практики осознанности и дыхательные упражнения для спокойствия и ясности ума.
 ---
 
 1. Определи формат и время.

@@ -1,6 +1,7 @@
 ---
 name: planning
-description: Plans tasks and projects: breakdown, priorities, timeline. Use when the user asks to plan, organize or structure work.
+title: Общее планирование задач
+description: Организация работы и личных дел: структурирование задач, сроки и приоритизация.
 ---
 
 1. Определь цель и конечный результат.

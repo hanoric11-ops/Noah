@@ -1,6 +1,7 @@
 ---
 name: business-product-roadmap
-description: Builds a product roadmap: features, milestones, priorities. Use when the user needs a product roadmap.
+title: Дорожная карта продукта
+description: Создание дорожной карты продукта: функции, этапы развития и приоритизация.
 ---
 
 1. Определи цели и аудиторию.

@@ -1,6 +1,7 @@
 ---
 name: customer-support
-description: Handles customer support: responses, solutions, escalation. Use when the user needs to reply to customers.
+title: Поддержка клиентов
+description: Подготовка вежливых и точных ответов клиентам: разбор обращений, решения и эскалация.
 ---
 
 1. Выясни суть обращения и эмоцию.

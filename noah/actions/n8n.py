@@ -20,6 +20,7 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 не ошибка. API-ключ и адрес читаются из config.json → "n8n".
 """
 import json
+import shutil
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -51,11 +52,43 @@ DEFAULT_BASE = "http://127.0.0.1:5678"
 
 def _cfg() -> dict:
     """Настройки n8n из конфига (section 'n8n' или верхние ключи)."""
-    sec = (_load_cfg() or {}).get("n8n") or {}
-    base = str(sec.get("base_url") or (_load_cfg() or {}).get("n8n_base_url") or DEFAULT_BASE)
-    key = str(sec.get("api_key") or (_load_cfg() or {}).get("n8n_api_key") or "")
+    raw = _load_cfg() or {}
+    sec = raw.get("n8n") or {}
+    base = str(sec.get("base_url") or raw.get("n8n_base_url") or DEFAULT_BASE)
+    key = str(sec.get("api_key") or raw.get("n8n_api_key") or "")
     timeout = int(sec.get("timeout") or 30)
     return {"base": base.rstrip("/"), "key": key, "timeout": timeout}
+
+
+def save_config(base_url: str = "", api_key: str = "") -> dict:
+    """Сохранить настройки подключения n8n в config.json."""
+    from noah.config import load as _cload, save as _csave
+    cfg = _cload()
+    sec = cfg.setdefault("n8n", {})
+    base = str(base_url or DEFAULT_BASE).strip().rstrip("/") or DEFAULT_BASE
+    sec["base_url"] = base
+    if api_key is not None:
+        sec["api_key"] = str(api_key).strip()
+    sec.setdefault("timeout", 30)
+    _csave(cfg)
+    return {"base": base, "key": sec.get("api_key", ""), "timeout": int(sec["timeout"])}
+
+
+def _unavailable_message(cfg: dict) -> str:
+    """Дружелюбное сообщение, когда сервер n8n не отвечает или не настроен."""
+    base = cfg["base"]
+    has_cli = bool(shutil.which("n8n"))
+    if has_cli:
+        return (
+            f"n8n пока не запущен ({base} не отвечает). "
+            "Локальный n8n найден на компьютере — запустите его командой "
+            "`n8n start` или укажите адрес другого сервера в настройках n8n."
+        )
+    return (
+        f"n8n пока не подключён ({base} не отвечает). "
+        "Запустите сервер n8n (например, `npx n8n` или Docker) или укажите "
+        "адрес внешнего сервера n8n и API-ключ в настройках подключения."
+    )
 
 
 def _headers(cfg: dict) -> dict:
@@ -75,18 +108,14 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
                              json=kw.get("json"), params=kw.get("params"),
                              timeout=cfg["timeout"])
         if r.status_code == 0:
-            return 0, (f"не удалось достучаться до n8n на {cfg['base']} — "
-                       f"запустите n8n (напр., `n8n start`) или проверьте адрес "
-                       f"в config.json → n8n.base_url.")
+            return 0, _unavailable_message(cfg)
         return r.status_code, r.text
     except requests.exceptions.ConnectionError:
-        return 0, (f"не удалось соединиться с n8n на {cfg['base']} — "
-                   f"запустите n8n (напр., `n8n start`) или проверьте адрес в "
-                   f"config.json → n8n.base_url.")
+        return 0, _unavailable_message(cfg)
     except requests.exceptions.Timeout:
-        return 0, f"таймаут при обращении к n8n ({cfg['timeout']} с). Проверьте поток."
+        return 0, f"Таймаут при обращении к n8n ({cfg['timeout']} с). Проверьте сервер n8n."
     except Exception as e:
-        return 0, f"ошибка обращения к n8n: {e}"
+        return 0, f"Обращение к n8n не выполнено: {e}"
 
 
 def _ping(cfg: dict) -> bool:

@@ -1,6 +1,7 @@
 ---
 name: household-management
-description: Manages household tasks: chores, schedule, organization. Use when the user needs to organize the household.
+title: Ведение домашнего хозяйства
+description: Организация домашних дел: распределение обязанностей, расписание уборки и бытовая рутина.
 ---
 
 1. Определи задачи и приоритеты.

@@ -1,6 +1,7 @@
 ---
 name: sport-training
-description: Plans sports training: program, progression, recovery. Use when the user wants to train in a sport.
+title: Спортивные тренировки
+description: Составление тренировочной программы по выбранному виду спорта с учётом нагрузок и восстановления.
 ---
 
 1. Определи вид спорта и уровень.

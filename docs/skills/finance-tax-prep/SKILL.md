@@ -1,6 +1,7 @@
 ---
 name: finance-tax-prep
-description: Prepares for taxes: deductions, documents, deadlines. Use when the user prepares for taxes.
+title: Подготовка к налогам
+description: Помощь в подготовке к налоговым отчётам и вычетам: перечень документов и контроль сроков.
 ---
 
 1. Определи вид налога и период.

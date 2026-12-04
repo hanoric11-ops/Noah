@@ -1,6 +1,7 @@
 ---
 name: movie-recommendation
-description: Recommends movies and shows: genre, mood, ratings. Use when the user wants film recommendations.
+title: Подбор фильмов и сериалов
+description: Рекомендации фильмов и сериалов под настроение, любимый жанр и высокие оценки зрителей.
 ---
 
 1. Определи жанр, тон и настроение.

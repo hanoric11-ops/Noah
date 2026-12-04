@@ -688,6 +688,7 @@ class SkillRegistry:
             return None
         fields, body = _parse_frontmatter(text)
         name = fields.get("name") or sub.name
+        title = fields.get("title") or name
         desc = fields.get("description", "")
         if not _valid_name(name):
             return None
@@ -698,6 +699,7 @@ class SkillRegistry:
         if name not in found:  # первый совпавший приоритетен
             found[name] = {
                 "name": name,
+                "title": title,
                 "description": desc,
                 "body": body.strip(),
                 "path": str(f),
@@ -905,9 +907,15 @@ class SkillRegistry:
 
     # ------------------------------------------------------------- API
     def list_skills(self) -> list[dict]:
-        """Список навыков: name + description (без тела — дешевле)."""
-        return [{"name": s["name"], "description": s["description"]}
-                for s in self._ensure().values()]
+        """Список навыков: name, title + description (без тела — дешевле)."""
+        return [
+            {
+                "name": s["name"],
+                "title": s.get("title") or s["name"],
+                "description": s["description"],
+            }
+            for s in self._ensure().values()
+        ]
 
     def get_skill(self, name: str) -> dict | None:
         """Полный навык (с телом) по имени."""
@@ -949,8 +957,11 @@ class SkillRegistry:
         for name, s in names.items():
             score = 0
             name_l = name.lower()
+            title_l = str(s.get("title") or "").lower()
             if name_l in low or any(part in low for part in name_l.split("-") if part):
                 score += 10
+            if title_l and (title_l in low or any(w in low for w in title_l.split() if len(w) > 3)):
+                score += 5
             desc = (s["description"] or "").lower()
             if any(w in low for w in desc.split() if len(w) > 3):
                 score += 3

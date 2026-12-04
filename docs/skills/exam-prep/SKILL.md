@@ -1,6 +1,7 @@
 ---
 name: exam-prep
-description: Prepares for exams: topics, plan, revision. Use when the user needs to prepare for an exam.
+title: Подготовка к экзаменам
+description: Организация подготовки к экзаменам и зачётам: план повторения тем, билеты и тренировка.
 ---
 
 1. Определи предмет и срок.

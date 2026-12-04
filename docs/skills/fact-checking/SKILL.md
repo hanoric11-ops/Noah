@@ -1,6 +1,7 @@
 ---
 name: fact-checking
-description: Verifies facts and claims against sources, flagging uncertainty. Use when the user asks to check if something is true.
+title: Проверка фактов
+description: Критическая проверка утверждений и новостей по надёжным источникам с оценкой достоверности.
 ---
 
 1. Выдели конкретные утверждения для проверки.

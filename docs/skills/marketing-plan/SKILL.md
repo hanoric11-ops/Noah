@@ -1,6 +1,7 @@
 ---
 name: marketing-plan
-description: Creates a marketing plan: audience, channels, goals, tactics. Use when the user asks to plan marketing.
+title: Маркетинговая кампания
+description: Разработка плана продвижения проекта или продукта: аудитория, каналы, цели и тактика.
 ---
 
 1. Определи продукт/услугу и целевую аудиторию.

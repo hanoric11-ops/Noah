@@ -1,6 +1,7 @@
 ---
 name: savings-plan
-description: Creates a savings plan: goals, amounts, automation. Use when the user wants to save money.
+title: План накоплений
+description: Расчёт персональной схемы накоплений на цель: сумма, регулярность и защита от импульсивных трат.
 ---
 
 1. Определи цель и срок.

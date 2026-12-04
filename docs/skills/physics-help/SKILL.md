@@ -1,6 +1,7 @@
 ---
 name: physics-help
-description: Helps with physics problems: mechanics, thermodynamics, electricity. Use when the user asks to solve a physics problem.
+title: Помощь по физике
+description: Разбор и решение задач по физике: механика, термодинамика, оптика и электричество.
 ---
 
 1. Определь условие задачи: дано, найти, физический процесс.

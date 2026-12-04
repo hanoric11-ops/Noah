@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -148,13 +149,39 @@ class EvolutionEngine:
         return facts
 
     def _facts_text(self, facts: dict, lessons: list[str]) -> str:
-        import json as _json
-        parts = ["ФАКТЫ О НОЙ (честные, собранные кодом):",
-                 _json.dumps(facts, ensure_ascii=False, indent=1)]
+        lines = ["ФАКТЫ О СОСТОЯНИИ НОЙ (реальные показатели):"]
+        if facts.get("version"):
+            lines.append(f"- Версия: {facts['version']}")
+        if facts.get("time"):
+            lines.append(f"- Текущее время: {facts['time']}")
+        if "python_files" in facts:
+            lines.append(
+                f"- Модулей кода в проекте (размер кодовой базы, не показатель активности): "
+                f"{facts['python_files']}"
+            )
+        if "journal_errors_tail" in facts:
+            errs = int(facts.get("journal_errors_tail") or 0)
+            lines.append(f"- Ошибок в свежей части журнала: {errs}")
+            if errs and facts.get("journal_last_error"):
+                lines.append(f"- Последняя ошибка журнала: {facts['journal_last_error']}")
+        if isinstance(facts.get("memory"), dict):
+            mem = facts["memory"]
+            lines.append(
+                f"- Память: заметок {mem.get('notes', mem.get('total', 0))}, "
+                f"тем {mem.get('topics', 0)}"
+            )
+        if isinstance(facts.get("ideas"), dict):
+            id_st = facts["ideas"]
+            lines.append(
+                f"- Идеи развития: всего {id_st.get('total', 0)}, "
+                f"новых {id_st.get('pending', id_st.get('new', 0))}"
+            )
+        if "heartbeat" in facts:
+            lines.append(f"- Циклов пульса системы: {facts['heartbeat']}")
         if lessons:
-            parts.append("Последние уроки из памяти:")
-            parts += [f"- {l}" for l in lessons[:8]]
-        return "\n".join(parts)
+            lines.append("Последние уроки из памяти:")
+            lines += [f"- {l}" for l in lessons[:8]]
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------ цикл
     def review_now(self, trigger: str = "хозяин", background: bool = True) -> str:
@@ -192,13 +219,15 @@ class EvolutionEngine:
         new_ideas: list[tuple[str, str]] = []
         if self._brain is not None:
             system = (
-                "Ты — внутренний наблюдатель Ной (адаптация саморазвития "
-                "Ouroboros). Тебе дают честные факты о системе. Ответь "
-                "СТРОГО строками вида:\n"
-                "ВЫВОД: <1–2 предложения о состоянии>\n"
+                "Ты — внутренний наблюдатель Ной. Тебе дают реальные показатели "
+                "состояния системы (ошибки журнала, память, идеи, циклы пульса). "
+                "Размер кодовой базы (модулей кода) — это просто архитектура, "
+                "НЕ оценивай его как «низкую или высокую активность». "
+                "Ответь СТРОГО строками вида:\n"
+                "ВЫВОД: <1–2 законченных предложения по существу состояния системы>\n"
                 "УРОК: <что учесть на будущее>\n"
                 "ИДЕЯ: <конкретное улучшение | детали>\n"
-                "Максимум 3 УРОКА и 3 ИДЕИ. По-русски, без разметки и кода."
+                "Максимум 3 УРОКА и 3 ИДЕИ. По-русски, ясно, без разметки и кода."
             )
             try:
                 report_body = str(self._brain(system, self._facts_text(facts, lessons)) or "")
@@ -459,3 +488,37 @@ class EvolutionEngine:
         return (f"Саморазвитие: {mode} ({sched_ru}); циклов: {cycles} "
                 f"(фон: {bg_cycles}, ночь: {night_cycles}); последний: {last_txt}; "
                 f"идеи — {ideas_txt}")
+
+
+def format_review_summary(text: str, max_len: int = 240) -> str:
+    """Сделать аккуратную сводку отчёта самоанализа для баннера (без обрыва слов)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return "Самоанализ завершён."
+    vyvod = ""
+    first_other = ""
+    for line in raw.splitlines():
+        ln = line.strip()
+        if not ln:
+            continue
+        if ln.upper().startswith("ВЫВОД:"):
+            vyvod = ln[6:].strip()
+            break
+        if not first_other:
+            first_other = ln
+    cleaned = vyvod or first_other or raw
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    limit = max(40, int(max_len or 240))
+    if len(cleaned) <= limit:
+        return cleaned
+    head = cleaned[:limit]
+    # Стараемся обрезать по концу предложения, если оно занимает больше половины лимита
+    for sep in (". ", "! ", "? "):
+        idx = head.rfind(sep)
+        if idx >= limit // 2:
+            return head[: idx + 1].strip()
+    # Иначе — по ближайшему пробелу перед оборванным словом + «…»
+    sp = head.rfind(" ")
+    if sp >= limit // 3:
+        head = head[:sp].rstrip(" ,;:-—")
+    return head.rstrip() + "…"

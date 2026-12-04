@@ -1,6 +1,7 @@
 ---
 name: 3d-modeling
-description: Guides 3D modeling: tools, workflow, export. Use when the user wants to create 3D models.
+title: 3D-моделирование
+description: Помощь по 3D-моделированию: инструменты, рабочий процесс, экспорт. Используется при создании 3D-моделей.
 ---
 
 1. Определи задачу и инструмент.

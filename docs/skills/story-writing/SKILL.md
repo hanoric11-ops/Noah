@@ -1,6 +1,7 @@
 ---
 name: story-writing
-description: Writes stories: plot, characters, scenes. Use when the user asks to write a story or fiction.
+title: Написание рассказов и историй
+description: Сочинение увлекательных историй: завязка, развитие конфликта, герои и концовка.
 ---
 
 1. Определь жанр, тон и длину.

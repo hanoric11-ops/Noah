@@ -1,6 +1,7 @@
 ---
 name: business-strategy
-description: Develops a business strategy: vision, positioning, differentiation. Use when the user needs a business strategy.
+title: Бизнес-стратегия
+description: Разработка стратегии бизнеса: видение, позиционирование на рынке и конкурентные преимущества.
 ---
 
 1. Определи рынок и конкурентов.

@@ -1,6 +1,7 @@
 ---
 name: report-writing
-description: Writes structured reports: findings, analysis, recommendations. Use when the user asks to write a report.
+title: Написание отчётов
+description: Подготовка структурированных аналитических и рабочих отчётов: факты, анализ и выводы.
 ---
 
 1. Сформулируй цель и аудиторию отчёта.

@@ -1,6 +1,7 @@
 ---
 name: noah-security-audit
-description: Audits and hardens Noah's own security: supervisor, whitelist, DLP, self-copies. Use when checking Noah's security.
+title: Аудит безопасности Ноя
+description: Проверка и усиление защиты Ноя: контроль надзирателя, белые списки доменов и DLP-фильтрация.
 ---
 
 1. Надзиратель — supervisor.py: whitelist ALLOWED_HOSTS, DLP-фильтры,

@@ -1,6 +1,7 @@
 ---
 name: citation-management
-description: Formats citations and references in academic styles (APA, GB, MLA). Use when the user asks to format or add references.
+title: Оформление библиографии и цитат
+description: Форматирование ссылок и списков литературы по стандартам (ГОСТ, APA, MLA).
 ---
 
 1. Определь нужный стиль (APA/GB/MLA) по запросу.

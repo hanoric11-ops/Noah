@@ -1,6 +1,7 @@
 ---
 name: plan-project
-description: Plans a project: scope, tasks, milestones, risks. Use when the user needs a project plan.
+title: План проекта
+description: Составление проектного плана: границы работ, задачи, сроки, этапы и оценка рисков.
 ---
 
 1. Определи цели, результат и scope.

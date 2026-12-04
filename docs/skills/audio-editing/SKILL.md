@@ -1,6 +1,7 @@
 ---
 name: audio-editing
-description: Guides audio editing: cleanup, levels, effects. Use when the user needs to edit audio.
+title: Редактирование аудио
+description: Работа со звуком: очистка от шума, выравнивание громкости, эффекты и монтаж.
 ---
 
 1. Определи задачу и инструмент.

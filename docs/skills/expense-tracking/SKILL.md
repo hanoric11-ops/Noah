@@ -1,6 +1,7 @@
 ---
 name: expense-tracking
-description: Tracks and analyzes expenses: categories, trends, reports. Use when the user asks to track or analyze spending.
+title: Учёт и анализ расходов
+description: Отслеживание повседневных трат: разбивка по категориям, динамика и отчёты.
 ---
 
 1. Соберите операции: сумма, категория, дата.

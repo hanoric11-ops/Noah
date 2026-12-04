@@ -1,6 +1,7 @@
 ---
 name: career-planning
-description: Plans career development: goals, skills, milestones. Use when the user wants to develop a career.
+title: Карьерное планирование
+description: Планирование развития карьеры: цели, ключевые навыки и этапы профессионального роста.
 ---
 
 1. Определи цель и текущее состояние.

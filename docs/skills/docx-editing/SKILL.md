@@ -1,6 +1,7 @@
 ---
 name: docx-editing
-description: Edits and creates Word documents: structure, headings, tables, formatting. Use when the user asks to create, rewrite, or edit a .docx file.
+title: Работа с документами Word (.docx)
+description: Создание, редактирование и оформление документов Word: структура, заголовки, таблицы и стиль.
 ---
 
 1. Создавай документ через action для файлов (write_text_file) или библиотеку python-docx, если она доступна.

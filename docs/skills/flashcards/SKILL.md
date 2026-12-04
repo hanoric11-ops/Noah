@@ -1,6 +1,7 @@
 ---
 name: flashcards
-description: Builds flashcard sets for memorization: terms, definitions, questions. Use when the user wants to memorize facts or vocabulary.
+title: Учебные карточки для запоминания
+description: Создание наборов карточек (вопрос-ответ) для быстрого запоминания терминов и иностранных слов.
 ---
 
 1. Выдели пары «вопрос — ответ» из материала.

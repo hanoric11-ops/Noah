@@ -1,6 +1,7 @@
 ---
 name: brainstorming
-description: Generates ideas and solutions on a topic. Use when the user asks for ideas, options or a creative dump.
+title: Мозговой штурм
+description: Генерация идей, нестандартных подходов и вариантов решения задач по любой теме.
 ---
 
 1. Уточни тему и ограничения.

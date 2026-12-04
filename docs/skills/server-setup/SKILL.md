@@ -1,6 +1,7 @@
 ---
 name: server-setup
-description: Sets up servers and infrastructure: OS, services, security. Use when the user needs to deploy a server.
+title: Настройка серверов и инфраструктуры
+description: Помощь в развёртывании и настройке серверов: ОС, службы, прокси, сети и безопасность.
 ---
 
 1. Определи задачу и сервер.

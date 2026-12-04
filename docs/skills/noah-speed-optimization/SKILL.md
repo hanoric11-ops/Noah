@@ -1,6 +1,7 @@
 ---
 name: noah-speed-optimization
-description: Optimizes Noah for speed: quick paths, caching, model roles, context. Use when speed or responsiveness is needed.
+title: Ускорение работы Ноя
+description: Оптимизация отклика Ноя: быстрые сценарии без лишних шагов, кэш, роли моделей и размер контекста.
 ---
 
 1. Быстрый путь ответов — _quick_reply (приветствие, благодарность,

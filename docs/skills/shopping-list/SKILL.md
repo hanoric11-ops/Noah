@@ -1,6 +1,7 @@
 ---
 name: shopping-list
-description: Builds a shopping list: categories, quantities, budget. Use when the user wants to organize a purchase.
+title: Список покупок
+description: Организация списка покупок по отделам или категориям с учётом количества и ориентировочного бюджета.
 ---
 
 1. Сформулируй потребности и бюджет.

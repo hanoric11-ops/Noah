@@ -1,6 +1,7 @@
 ---
 name: budget-tracking
-description: Tracks budget: income, expenses, categories. Use when the user needs to track spending.
+title: Учёт бюджета
+description: Контроль и учёт доходов и расходов по категориям.
 ---
 
 1. Определи доходы и расходы.

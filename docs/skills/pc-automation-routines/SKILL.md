@@ -1,6 +1,7 @@
 ---
 name: pc-automation-routines
-description: Automates repetitive PC routines: steps, scripts, schedules. Use when the user wants to automate a recurring task.
+title: Автоматизация рутинных задач на ПК
+description: Упрощение повторяющихся действий на компьютере: сценарии, скрипты и запуск по расписанию.
 ---
 
 1. Определи рутину и шаги.

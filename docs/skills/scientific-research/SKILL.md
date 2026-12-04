@@ -1,6 +1,7 @@
 ---
 name: scientific-research
-description: Structures scientific research, literature review, experiment design, hypothesis testing and reproducibility checks. Use when the user asks to research a scientific topic, design an experiment, or verify evidence.
+title: Научные исследования и проверка гипотез
+description: Структурирование научной работы: обзор литературы, дизайн эксперимента, проверка гипотез и воспроизводимость.
 ---
 
 Навык научного исследования (`scientific-research`, Этап 3).

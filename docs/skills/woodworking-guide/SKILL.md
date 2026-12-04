@@ -1,6 +1,7 @@
 ---
 name: woodworking-guide
-description: Guides woodworking and carpentry: tools, materials, safety. Use when the user wants to work with wood.
+title: Столярное дело и работа с деревом
+description: Рекомендации по работе с древесиной: инструменты, соединения, отделка и техника безопасности.
 ---
 
 1. Определи проект и инструменты.

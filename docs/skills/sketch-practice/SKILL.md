@@ -1,6 +1,7 @@
 ---
 name: sketch-practice
-description: Guides sketching practice: exercises, progression. Use when the user wants to practice drawing.
+title: Практика набросков и скетчинга
+description: Упражнения для постановки руки, быстрых набросков с натуры и развития глазомера.
 ---
 
 1. Определи уровень и цели.

@@ -108,7 +108,13 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ маска кликов
     def _apply_click_through(self) -> None:
-        """Мимо силуэта мышь проходит насквозь (маска: шлем + плечи)."""
+        """Мимо силуэта мышь проходит насквозь.
+
+        Для встроенного андроида используется форма «шлем + плечи».
+        Для сторонних моделей (Grab3D спрайты/портрет) маска андроида
+        НЕ применяется: прозрачные спрайты рисуются без обрезки, а портрет
+        вписывается в ровный круг без голубой рамки и лишних краёв.
+        """
         from noah import config as cfgmod
         try:
             enabled = bool(cfgmod.load().get("ui", {}).get("avatar_click_through", True))
@@ -118,6 +124,15 @@ class Avatar(QWidget):
             self.clearMask()
             return
         w, h = self.width(), self.height()
+        if self._style != "android":
+            if self._sprites:
+                self.clearMask()
+            elif self._portrait is not None:
+                pad = max(2, int(w * 0.03))
+                self.setMask(QRegion(pad, pad, max(1, w - 2 * pad), max(1, h - 2 * pad), QRegion.Ellipse))
+            else:
+                self.clearMask()
+            return
         head = QRegion(int(w * 0.06), 0, int(w * 0.88), int(h * 0.74), QRegion.Ellipse)
         body = QRegion(int(w * 0.08), int(h * 0.55), int(w * 0.84), int(h * 0.46), QRegion.Ellipse)
         self.setMask(head | body)
@@ -243,6 +258,7 @@ class Avatar(QWidget):
                 except Exception:
                     pass
                 self._style = "android"
+        self._apply_click_through()
 
     def set_style(self, style: str) -> bool:
         """Сменить стиль аватару (через UI/настройки)."""
@@ -250,6 +266,7 @@ class Avatar(QWidget):
             self._style = "android"
             self._sprites = {}
             self._portrait = None
+            self._apply_click_through()
             self.update()
             return True
         if not alib.style_ready(style):
@@ -258,6 +275,7 @@ class Avatar(QWidget):
         self._sprites = {}
         self._portrait = None
         self._load_style()
+        self._apply_click_through()
         self.update()
         return self._style == style
 
@@ -377,7 +395,7 @@ class Avatar(QWidget):
         blink = self._blink_factor(now)
         speak_lvl = self._speech_level if self._speaking else self._speech_level * 0.5
 
-        # v0.32.0: samuarа-стиль — спрайт по состоянию + звуковая аура при речи
+        # v0.32.0: 3D-модель (спрайты состояний) — чистая фигура без голубого фона/рамки
         if self._style != "android" and self._sprites:
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
@@ -385,44 +403,26 @@ class Avatar(QWidget):
                 p.setRenderHint(QPainter.SmoothPixmapTransform, True)
                 p.setRenderHint(QPainter.Antialiasing, True)
                 w, h = self.width(), self.height()
-                if speak_lvl > 0.04:
-                    color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-                    ring_c = QColor(color); ring_c.setAlphaF(min(0.65, 0.25 + speak_lvl * 0.4))
-                    p.setPen(QPen(ring_c, max(1.5, w * (0.012 + speak_lvl * 0.018))))
-                    p.setBrush(Qt.NoBrush)
-                    pad = max(2.0, w * (0.04 - speak_lvl * 0.015))
-                    p.drawEllipse(QRectF(pad, pad, w - 2 * pad, h - 2 * pad))
+                t = now - self._t0
+                bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
                 p.save()
-                p.translate(w / 2, h / 2)
+                p.translate(w / 2, h / 2 + bob)
                 p.rotate(self._tilt_deg * 0.5)
                 p.translate(-w / 2, -h / 2)
                 p.drawPixmap(0, 0, w, h, pm)
                 p.restore()
                 p.end()
                 return
-        # v0.36.4: библиотека Grab3D без спрайтов — портрет модели.
-        # Живость даёт рамка, дыхание, лёгкий наклон и звуковая волна речи.
+        # v0.36.4: библиотека Grab3D без спрайтов — чистый портрет модели без
+        # голубого ореола и рамки (голубое свечение оставлено только для android).
         if self._style != "android" and self._portrait is not None:
             p = QPainter(self)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
-            color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
             t = now - self._t0
-            pulse = 0.35 + 0.20 * math.sin(t * 2.2) + speak_lvl * 0.28
-            ring = QRadialGradient(w / 2, h / 2, w * 0.52)
-            rc = QColor(color)
-            rc.setAlphaF(min(0.95, pulse))
-            r0 = QColor(color)
-            r0.setAlphaF(0.0)
-            ring.setColorAt(0.72, rc)
-            ring.setColorAt(1.0, r0)
-            p.setBrush(QBrush(ring))
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(self.rect())
-            # сам портрет — вписан в круг, чуть «дышит» и наклоняется при речи
             bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
-            pad = max(2.0, w * (0.045 - speak_lvl * 0.008))
+            pad = max(2.0, w * (0.035 - speak_lvl * 0.006))
             target = QRectF(pad, pad + bob, w - 2 * pad, h - 2 * pad)
             path = QPainterPath()
             path.addEllipse(target)
@@ -434,10 +434,6 @@ class Avatar(QWidget):
             p.drawPixmap(target, self._portrait,
                          QRectF(self._portrait.rect()))
             p.restore()
-            pen = QPen(color, max(1.6, w * (0.012 + speak_lvl * 0.016)))
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(target)
             p.end()
             return
 
