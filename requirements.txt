@@ -5,8 +5,8 @@ send2trash>=1.8.2
 psutil>=5.9
 
 # Windows volume (Phase 2)
-pycaw>=20240210
-comtypes>=1.2
+pycaw>=20240210; sys_platform == "win32"
+comtypes>=1.2; sys_platform == "win32"
 
 # Vision - screenshots and frame comparison (Phase 4)
 mss>=9.0
@@ -28,7 +28,7 @@ ruaccent>=1.0
 # blue-onnx требует Python >=3.12; на 3.10/3.11 работает встроенный noah/_blue_shim.py.
 # Kokoro удалён из проекта — запасного рта больше нет.
 # G2P: встроенный BlueV3-совместимый noah/g2p_ru.py (+ опционально polyg2p с polyg2p_data).
-blue-onnx>=0.2.4
+blue-onnx>=0.2.4; python_version >= "3.12"
 # v0.20.0 «Дыхание» — голос Ной ПОЛНОСТЬЮ СВОЙ, лёгкий и без VRAM:
 #   рот  = Blue TTS v3 (ONNX Runtime) — качает сам Ной один раз;
 #   уши  = GigaAM-v3 (ONNX, ~225 МБ) — качает сам Ной при первом старте;

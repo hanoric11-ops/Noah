@@ -1,33 +1,19 @@
-"""Провайдер для llama.cpp сервера.
+"""Провайдер для локального llama.cpp сервера (в т.ч. форк PrismML / Ternary-Bonsai).
 
-Этот провайдер использует OpenAI‑совместимый эндпоинт, который предоставляется
-llama.cpp (см. https://github.com/ggerganov/llama.cpp).  Для работы нужно
-запустить сервер по адресу ``http://127.0.0.1:8080`` (по умолчанию), а затем
-вызывать его через ``/chat/completions``.  В отличие от локального Ollama
-провайдера, здесь ключа не требуется – а значит, в ``api_key`` передаём пустую
-строку.
-
-Параметры:
-  * ``base_url`` – базовый URL сервера, например ``http://127.0.0.1:8080/v1``.
-  * ``model`` – название модели в формате, который понимает llama.cpp.
-  * ``provider`` – можно задать произвольную строку; она используется только для
-    логирования и в сообщениях об ошибках.
-
-Пример использования в config.json:
-```json
-"cloud": {
-    "enabled": true,
-    "provider": "llamacpp",
-    "api_key": "",
-    "model": "qwen2.5-coder-14b-16k",
-    "base_url": "http://127.0.0.1:8080/v1"
-}
-```
+Работает через OpenAI-совместимый эндпоинт `llama-server` (по умолчанию
+http://127.0.0.1:8080/v1 или http://127.0.0.1:8081/v1 для роли selfdev).
+API-ключ не требуется (`requires_api_key = False`), облачные маршруты и
+списки моделей Groq/OpenRouter никогда не вызываются.
 """
+from __future__ import annotations
 
+import json
+import logging
+
+from noah.brains.ollama_local import FallbackNeeded, GenerationCancelled, strip_think
 from noah.brains.openai_cloud import OpenAICompatProvider, ROLE_LABELS
-# v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
-# лениво через proxy — без него цепочка старта noah.core экономит ~60 мс.
+
+
 class _LazyRequests:
     """Первый доступ к атрибуту импортирует requests."""
 
@@ -40,43 +26,49 @@ class _LazyRequests:
 
 requests = _LazyRequests()
 
-import logging
-
 log = logging.getLogger("noah.brain.llamacpp")
 
 
 class LlamaCppProvider(OpenAICompatProvider):
-    """Провайдер, работающий с OpenAI‑совместимым API llama.cpp.
-
-    Локальный сервер llama.cpp не требует API-ключа, поэтому
-    ``requires_api_key`` переопределён в ``False`` — иначе унаследованный
-    ``chat()`` из ``OpenAICompatProvider`` сразу бросал бы
-    ``FallbackNeeded("Не задан API-ключ облака")``.
-    """
+    """Локальный OpenAI-совместимый провайдер поверх llama-server."""
 
     name = "llamacpp"
     supports_streaming = True
-    # Локальный сервер llama.cpp не требует авторизации.
     requires_api_key = False
 
     def __init__(
         self,
         *,
         base_url: str = "http://127.0.0.1:8080/v1",
-        model: str = "qwen2.5-coder-14b-16k",
+        model: str = "Qwen3-4B-Q4_K_M.gguf",
         provider: str = "llamacpp",
+        role: str = "",
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+        timeout_s: int | None = None,
     ) -> None:
-        # ``api_key`` оставляем пустым – сервер llama.cpp не требует авторизации.
-        super().__init__(provider=provider, api_key="", model=model, base_url=base_url)
+        super().__init__(
+            provider=provider,
+            api_key="",
+            model=model,
+            base_url=base_url,
+            role=role,
+        )
+        self.temperature = float(temperature if temperature is not None else 0.7)
+        self.max_tokens = int(max_tokens) if max_tokens else None
+        self.timeout_s = int(timeout_s) if timeout_s else (240 if role == "selfdev" else 120)
 
     def label(self) -> str:
-        """Короткое имя провайдера для логов (локально, а не «облако»)."""
+        """Короткое имя провайдера для логов и UI."""
         role = ROLE_LABELS.get(self.role)
         return (
             f"{role} · llama.cpp · {self.model}"
             if role
             else f"локально · llama.cpp · {self.model}"
         )
+
+    def _headers(self) -> dict:
+        return {"Content-Type": "application/json"}
 
     def warmup(self) -> None:
         """Прогреть llama.cpp-сервер коротким пингом при старте (без падений)."""
@@ -96,39 +88,162 @@ class LlamaCppProvider(OpenAICompatProvider):
         except Exception as e:
             log.debug("Прогрев llama.cpp не удался (не страшно): %s", e)
 
+    def _sampling_overrides(self) -> dict:
+        """Рекомендуемые параметры сэмплинга из каталога моделей (напр. Ternary-Bonsai)."""
+        try:
+            from noah.modelstore import spec_for_model
+            spec = spec_for_model(self.model)
+            if spec is None:
+                return {}
+            out: dict = {}
+            if spec.recommended_temp is not None and self.role == "selfdev":
+                out["temperature"] = spec.recommended_temp
+            if spec.recommended_top_p is not None:
+                out["top_p"] = spec.recommended_top_p
+            if spec.recommended_top_k is not None:
+                out["top_k"] = spec.recommended_top_k
+            return out
+        except Exception:
+            return {}
+
+    def _stream_chat(self, url: str, payload: dict, on_delta,
+                     cancel_event=None) -> tuple[str, list[dict]]:
+        payload = dict(payload)
+        payload["stream"] = True
+        try:
+            r = requests.post(
+                url,
+                headers=self._headers(),
+                json=payload,
+                timeout=(8, self.timeout_s),
+                stream=True,
+            )
+        except requests.exceptions.RequestException as e:
+            raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
+        if r.status_code != 200:
+            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {(r.text or '')[:200]}")
+
+        parts: list[str] = []
+        tcs_raw: dict[int, dict] = {}
+        try:
+            for raw_line in r.iter_lines(decode_unicode=True):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GenerationCancelled("Остановлено пользователем")
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data_s = line[5:].strip()
+                if data_s == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_s)
+                except Exception:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                txt = delta.get("content")
+                if txt:
+                    parts.append(txt)
+                    if on_delta is not None:
+                        try:
+                            on_delta(txt)
+                        except Exception:
+                            pass
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index", 0) or 0)
+                    slot = tcs_raw.setdefault(idx, {"id": tc.get("id") or f"call_{idx}", "name": "", "args": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["args"] += str(fn["arguments"])
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+
+        content = strip_think("".join(parts))
+        tcs: list[dict] = []
+        for idx in sorted(tcs_raw):
+            slot = tcs_raw[idx]
+            if not slot["name"]:
+                continue
+            try:
+                args = json.loads(slot["args"]) if slot["args"] else {}
+            except Exception:
+                args = {}
+            tcs.append({"id": slot["id"], "name": slot["name"], "args": args})
+        if not content and not tcs:
+            raise FallbackNeeded("Пустой ответ локального llama.cpp")
+        return content, tcs
+
+    def chat(self, messages: list[dict], tools: list[dict] | None,
+             on_delta=None, cancel_event=None) -> tuple[str, list[dict]]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled("Остановлено пользователем")
+
+        url = f"{self.base_url.rstrip('/')}/chat/completions"
+        payload: dict = {
+            "model": self.model,
+            "messages": self._convert_messages(messages),
+            "temperature": self.temperature,
+            "stream": False,
+        }
+        payload.update(self._sampling_overrides())
+        if self.max_tokens:
+            payload["max_tokens"] = self.max_tokens
+        if tools:
+            payload["tools"] = tools
+
+        if on_delta is not None and not tools:
+            return self._stream_chat(url, payload, on_delta, cancel_event=cancel_event)
+
+        try:
+            r = requests.post(
+                url,
+                headers=self._headers(),
+                json=payload,
+                timeout=(8, self.timeout_s),
+            )
+        except requests.exceptions.RequestException as e:
+            raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
+        if r.status_code != 200:
+            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {(r.text or '')[:200]}")
+        try:
+            return self._parse_ok(r)
+        except FallbackNeeded as e:
+            raise FallbackNeeded(str(e).replace("Облако", "llama.cpp"))
+
     def _model_exists(self, model_name: str) -> bool:
         """Проверяет наличие модели на сервере llama.cpp."""
-        try:
-            # Получаем список моделей с сервера
-            response = requests.get(
-                f"{self.base_url}/models",
-                timeout=5
-            )
-            if response.status_code == 200:
-                models_data = response.json()
-                # Ищем модель в списке доступных моделей
-                available_models = [model_info.get("name") for model_info in models_data.get("models", [])]
-                return model_name in available_models
-            else:
-                log.warning(f"Не удалось получить список моделей: HTTP {response.status_code}")
-                return False
-        except Exception as e:
-            log.warning(f"Ошибка при проверке модели {model_name}: {e}")
-            return False
+        return model_name in self._get_available_models()
 
     def _get_available_models(self) -> list[str]:
-        """Получает список доступных моделей с сервера llama.cpp."""
+        """Получает список доступных моделей с сервера llama.cpp (OpenAI data[] или models[])."""
         try:
             response = requests.get(
-                f"{self.base_url}/models",
-                timeout=5
+                f"{self.base_url.rstrip('/')}/models",
+                timeout=5,
             )
             if response.status_code == 200:
                 models_data = response.json()
-                return [model_info.get("name") for model_info in models_data.get("models", [])]
-            else:
-                log.warning(f"Не удалось получить список моделей: HTTP {response.status_code}")
-                return []
+                out: list[str] = []
+                for item in models_data.get("data") or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        out.append(str(item["id"]))
+                for item in models_data.get("models") or []:
+                    if isinstance(item, dict) and item.get("name"):
+                        out.append(str(item["name"]))
+                return out
+            log.warning("Не удалось получить список моделей: HTTP %s", response.status_code)
+            return []
         except Exception as e:
-            log.warning(f"Ошибка при получении списка моделей: {e}")
+            log.warning("Ошибка при получении списка моделей: %s", e)
             return []

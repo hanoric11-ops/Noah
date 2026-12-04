@@ -73,7 +73,9 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM"),
     ("hf-mirror.com", "зеркало моделей речи"),
     ("github.com", "бинарник GigaAM / обновления"),
+    ("api.github.com", "API релизов GitHub (форк PrismML llama.cpp и обновления)"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
+    ("release-assets.githubusercontent.com", "файлы релизов GitHub"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
     # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
@@ -88,6 +90,12 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # Gmail API (Google API; без OAuth — через API-ключ при настройке).
     ("gmail.googleapis.com", "Gmail API (почта)"),
     ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
+    # Стандартный IMAP/SMTP-адаптер (Яндекс.Почта и др.)
+    ("imap.yandex.ru", "Яндекс.Почта IMAP (чтение писем)"),
+    ("smtp.yandex.ru", "Яндекс.Почта SMTP (отправка писем)"),
+    ("imap.mail.ru", "Mail.ru IMAP (почта)"),
+    ("smtp.mail.ru", "Mail.ru SMTP (почта)"),
+    ("id.yandex.ru", "Яндекс ID (документация паролей приложений)"),
     # v0.36.3: модель аватара «Самурай» (CC0). Раньше host не был разрешён,
     # и страж честно блокировал загрузку: в журнале хозяина 30.11 —
     # «соединение к 85.13.167.211:443 запрещено надзирателем», две попытки.

@@ -50,16 +50,23 @@ class Router:
             str(k): str(v or "").strip() for k, v in roles_cfg.items()
             if str(v or "").strip() and str(v).strip().lower() != "auto"
         }
-        self._role_providers: dict[str, OllamaProvider] = {}
+        self._role_urls: dict[str, str] = {
+            str(k): str(v or "").strip()
+            for k, v in ((brains_cfg or {}).get("role_urls") or {}).items()
+            if str(v or "").strip()
+        }
+        self._role_providers: dict[str, OllamaProvider | LlamaCppProvider] = {}
+        self._brains_cfg = dict(brains_cfg or {})
 
         self.local: OllamaProvider | LlamaCppProvider | None = None
         if local_cfg.get("enabled", True):
             provider_type = local_cfg.get("provider", "ollama").lower()
             if provider_type == "llamacpp":
-                # Llama.cpp provider uses different parameter names
                 self.local = LlamaCppProvider(
                     base_url=local_cfg.get("base_url", "http://127.0.0.1:8080/v1"),
-                    model=local_cfg.get("model", "qwen2.5-coder-14b-16k"),
+                    model=local_cfg.get("model", "Qwen3-4B-Q4_K_M.gguf"),
+                    temperature=float(local_cfg.get("temperature", 0.7) or 0.7),
+                    max_tokens=int(local_cfg.get("num_predict") or 0) or None,
                 )
             else:
                 # Default to OllamaProvider
@@ -82,12 +89,27 @@ class Router:
                 base_url=cloud_cfg.get("base_url", ""),
             )
 
-        # мозги-специалисты (роли: search, selfdev)
+        # мозги-специалисты (роли: search, selfdev, planner) — облачные ИЛИ локальный llama.cpp
         self.specialists: dict[str, OpenAICompatProvider] = {}
         spec_cfg = (brains_cfg or {}).get("specialists", {})
         for role in ROLES:
             sc = spec_cfg.get(role, {})
-            if sc.get("enabled") and sc.get("api_key", "").strip():
+            if not sc.get("enabled"):
+                continue
+            prov_name = str(sc.get("provider", "glm") or "glm").strip().lower()
+            if prov_name == "llamacpp":
+                try:
+                    default_port = int(local_cfg.get("selfdev_port") or 8081) if role == "selfdev" else 8080
+                    burl = str(sc.get("base_url") or "").strip() or f"http://127.0.0.1:{default_port}/v1"
+                    smodel = str(sc.get("model") or "").strip() or str(local_cfg.get("model") or "Ternary-Bonsai-2.5-27B-Q2_0.gguf")
+                    self.specialists[role] = LlamaCppProvider(
+                        base_url=burl,
+                        model=smodel,
+                        role=role,
+                    )
+                except Exception:
+                    log.exception("Локальный специалист %s (llamacpp) не создан", role)
+            elif sc.get("api_key", "").strip():
                 try:
                     self.specialists[role] = OpenAICompatProvider(
                         provider=sc.get("provider", "glm"),
@@ -201,37 +223,69 @@ class Router:
                             for role, p in self.specialists.items()},
         }
 
-    def _local_for_role(self, role: str) -> OllamaProvider | None:
-        """Локальный мозг для роли: отдельная модель, если хозяин её выбрал.
-
-        Отдельный провайдер на каждую модель — свой резолв и свой флаг tools,
-        поэтому роль не «переобучает» основную модель и не мешает ей.
-        """
+    def _local_for_role(self, role: str) -> OllamaProvider | LlamaCppProvider | None:
+        """Локальный мозг для роли: отдельная модель (Ollama или llama.cpp)."""
         base = self.local
         if base is None:
             return None
         model = self.role_models.get(role, "")
         if not model or model.lower() == "auto" or model == self._model_of(base):
             return base
-        prov = self._role_providers.get(model)
+        cache_key = f"{role}:{model}"
+        prov = self._role_providers.get(cache_key)
         if prov is None:
             lc = self._local_cfg or {}
             try:
-                prov = OllamaProvider(
-                    base_url=lc.get("base_url", "http://localhost:11434"),
-                    model=model,
-                    num_ctx=lc.get("num_ctx", 8192),
-                    temperature=lc.get("temperature", 0.7),
-                    keep_alive=lc.get("keep_alive", "1h"),
-                    num_predict=lc.get("num_predict", 512),
-                    fast=bool(lc.get("fast", True)),
-                    num_gpu=lc.get("num_gpu"),
-                )
+                if isinstance(base, LlamaCppProvider) or str(lc.get("provider", "")).lower() == "llamacpp":
+                    role_port = int(lc.get("selfdev_port") or 8081) if role == "selfdev" else int(lc.get("port") or 8080)
+                    burl = self._role_urls.get(role) or (
+                        f"http://127.0.0.1:{role_port}/v1"
+                        if role == "selfdev"
+                        else str(lc.get("base_url") or "http://127.0.0.1:8080/v1")
+                    )
+                    prov = LlamaCppProvider(
+                        base_url=burl,
+                        model=model,
+                        role=role,
+                        temperature=float(lc.get("temperature", 0.7) or 0.7),
+                        max_tokens=int(lc.get("num_predict") or 0) or None,
+                    )
+                else:
+                    prov = OllamaProvider(
+                        base_url=lc.get("base_url", "http://localhost:11434"),
+                        model=model,
+                        num_ctx=lc.get("num_ctx", 8192),
+                        temperature=lc.get("temperature", 0.7),
+                        keep_alive=lc.get("keep_alive", "1h"),
+                        num_predict=lc.get("num_predict", 512),
+                        fast=bool(lc.get("fast", True)),
+                        num_gpu=lc.get("num_gpu"),
+                    )
             except Exception:
                 log.exception("Модель роли %s не создана", role)
                 return base
-            self._role_providers[model] = prov
+            self._role_providers[cache_key] = prov
         return prov
+
+    def prepare_role_server(self, role: str, cfg: dict | None = None) -> dict | None:
+        """Если для роли задана локальная GGUF-модель под llama.cpp — поднять её сервер."""
+        if role == "main":
+            return None
+        spec = self.specialists.get(role)
+        if isinstance(spec, LlamaCppProvider):
+            from noah.llama_server import ensure_role_server
+            res = ensure_role_server(role, spec.model, cfg=cfg or {"brains": self._brains_cfg})
+            if res.get("ok") and res.get("base_url"):
+                spec.base_url = res["base_url"].rstrip("/")
+            return res
+        local_role = self._local_for_role(role)
+        if isinstance(local_role, LlamaCppProvider) and local_role is not self.local:
+            from noah.llama_server import ensure_role_server
+            res = ensure_role_server(role, local_role.model, cfg=cfg or {"brains": self._brains_cfg})
+            if res.get("ok") and res.get("base_url"):
+                local_role.base_url = res["base_url"].rstrip("/")
+            return res
+        return None
 
     def reapply_model(self, preferred: str) -> None:
         if self.local:
@@ -291,10 +345,11 @@ class Router:
         # v0.27.0: у роли может быть своя локальная модель (Настройки → роли)
         local = self._local_for_role(role)
 
-        # специалист по роли идёт первым (кроме случая, когда защита блокирует облако)
+        # специалист по роли идёт первым; локальный llama.cpp-специалист работает даже в local_only / при блокировке облака
         spec = self.specialists.get(role) if role != "main" else None
+        spec_is_local = bool(spec is not None and not getattr(spec, "requires_api_key", True))
         order: list = []
-        if spec is not None and not force_local:
+        if spec is not None and (spec_is_local or (not force_local and self.route_mode != "local_only")):
             order.append(spec)
         order += self._order(force_local, local)
 

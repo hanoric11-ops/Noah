@@ -158,18 +158,80 @@ def summary_line(prof: dict | None = None) -> str:
             f"{p.get('disk_free_gb', 0):.0f} ГБ · режим речи: {word}")
 
 
-def recommend_local_llm_settings(model_name: str = "", prof: dict | None = None) -> dict:
-    """Рекомендация слоёв GPU (num_gpu) и контекста (num_ctx) по реальной VRAM/ОЗУ."""
+MASS_VRAM_CAP_GB = 8.0
+
+
+def effective_vram_cap_gb(prof: dict | None = None,
+                          vram_cap_gb: float = MASS_VRAM_CAP_GB) -> float:
+    """Доступный лимит VRAM (<= vram_cap_gb для массовых GPU, с учётом реальной карты)."""
     p = prof or profile()
+    real_vram = float(p.get("gpu_vram_gb") or 0.0)
+    cap = max(2.0, float(vram_cap_gb or MASS_VRAM_CAP_GB))
+    if real_vram <= 0.0:
+        return 0.0
+    return round(min(real_vram, cap), 2)
+
+
+def recommend_prismml_backend(prof: dict | None = None) -> str:
+    """Определить подходящий бинарный бэкенд PrismML/llama.cpp под железо ПК.
+
+    Для NVIDIA (включая GTX 1080 Ti Pascal sm_61 и все RTX 20/30/40/50)
+    возвращает 'cuda-12.4' (не cuda-13.x, где убран Pascal).
+    """
+    p = prof or profile()
+    gpu = str(p.get("gpu_name") or "").lower()
     vram = float(p.get("gpu_vram_gb") or 0.0)
+    if gpu and any(k in gpu for k in ("nvidia", "geforce", "gtx", "rtx", "quadro", "tesla")):
+        return "cuda-12.4"
+    if gpu and (vram >= 2.0 or any(k in gpu for k in ("amd", "radeon", "intel", "arc", "vulkan"))):
+        return "vulkan"
+    return "cpu"
+
+
+def _guess_model_layers(model_name: str) -> int:
+    low = str(model_name or "").lower()
+    if "27b" in low or "bonsai" in low:
+        return 64
+    if "14b" in low or "13b" in low:
+        return 40
+    if "32b" in low or "30b" in low:
+        return 64
+    return 32
+
+
+def recommend_local_llm_settings(
+    model_name: str = "",
+    prof: dict | None = None,
+    vram_cap_gb: float = MASS_VRAM_CAP_GB,
+    model_size_gb: float | None = None,
+    total_layers: int | None = None,
+) -> dict:
+    """Адаптивная рекомендация слоёв GPU (num_gpu), KV-кэша и контекста по VRAM/ОЗУ.
+
+    Удерживает видеопамять в пределах vram_cap_gb (по умолчанию 8.0 ГБ для
+    массовых пользователей): если модель тяжелее доступной VRAM/лимита,
+    часть слоёв автоматически выгружается в системную ОЗУ.
+    """
+    p = prof or profile()
+    real_vram = float(p.get("gpu_vram_gb") or 0.0)
     ram = float(p.get("ram_gb") or 0.0)
     gpu_name = p.get("gpu_name")
+    cap_gb = max(2.0, float(vram_cap_gb or MASS_VRAM_CAP_GB))
+    vram = min(real_vram, cap_gb) if real_vram > 0 else 0.0
 
-    try:
-        from noah.ipw import estimate_model_vram_gb
-        est_vram = float(estimate_model_vram_gb(model_name))
-    except Exception:
-        est_vram = 3.5
+    if model_size_gb is not None and float(model_size_gb) > 0:
+        est_vram = round(float(model_size_gb) + 0.6, 2)
+    else:
+        try:
+            from noah.ipw import estimate_model_vram_gb
+            est_vram = float(estimate_model_vram_gb(model_name))
+        except Exception:
+            est_vram = 3.5
+
+    n_layers = int(total_layers or _guess_model_layers(model_name))
+    tight_kv = bool(vram > 0 and est_vram >= vram * 0.65)
+    kv_k = "q8_0" if tight_kv else "f16"
+    kv_v = "q8_0" if tight_kv else "f16"
 
     if not gpu_name or vram < 2.0:
         return {
@@ -177,6 +239,12 @@ def recommend_local_llm_settings(model_name: str = "", prof: dict | None = None)
             "num_gpu": 0,
             "num_ctx": 4096 if ram >= 8.0 else 2048,
             "est_model_vram_gb": est_vram,
+            "vram_cap_gb": round(cap_gb, 2),
+            "cache_type_k": "f16",
+            "cache_type_v": "f16",
+            "flash_attn": False,
+            "ram_offload_gb": est_vram,
+            "total_layers": n_layers,
             "reason": "видеокарта не найдена или мало VRAM — надёжно на CPU",
         }
     if vram >= est_vram + 0.6:
@@ -185,15 +253,32 @@ def recommend_local_llm_settings(model_name: str = "", prof: dict | None = None)
             "num_gpu": -1,
             "num_ctx": 8192 if vram >= 8.0 else 4096,
             "est_model_vram_gb": est_vram,
+            "vram_cap_gb": round(cap_gb, 2),
+            "cache_type_k": kv_k,
+            "cache_type_v": kv_v,
+            "flash_attn": True,
+            "ram_offload_gb": 0.0,
+            "total_layers": n_layers,
             "reason": f"хватает VRAM ({vram:.1f} ГБ >= ~{est_vram:.1f} ГБ) — вся модель на GPU",
         }
-    # Частичная разгрузка на видеокарту (гибрид GPU+RAM)
-    layers = max(6, min(28, int(round(32.0 * max(0.2, (vram - 0.6) / max(est_vram, 1.0))))))
+    # Частичная разгрузка на видеокарту (гибрид GPU+RAM в пределах <= vram_cap_gb)
+    ratio = max(0.2, min(0.92, (vram - 0.8) / max(est_vram, 1.0)))
+    layers = max(6, min(n_layers - 4, int(round(n_layers * ratio))))
+    offload_gb = round(max(0.5, est_vram * (1.0 - layers / max(n_layers, 1))), 2)
+    ram_note = ""
+    if ram and ram < offload_gb + 4.0:
+        ram_note = f" (внимание: маловато ОЗУ {ram:.0f} ГБ для выгрузки ~{offload_gb:.1f} ГБ)"
     return {
         "mode": "hybrid",
         "num_gpu": layers,
         "num_ctx": 4096,
         "est_model_vram_gb": est_vram,
-        "reason": (f"VRAM впритык ({vram:.1f} ГБ на ~{est_vram:.1f} ГБ модели) — "
-                   f"около {layers} слоёв на GPU, остальное в ОЗУ"),
+        "vram_cap_gb": round(cap_gb, 2),
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "flash_attn": True,
+        "ram_offload_gb": offload_gb,
+        "total_layers": n_layers,
+        "reason": (f"лимит VRAM {vram:.1f} ГБ на ~{est_vram:.1f} ГБ модели — "
+                   f"{layers}/{n_layers} слоёв на GPU, ~{offload_gb:.1f} ГБ в ОЗУ{ram_note}"),
     }

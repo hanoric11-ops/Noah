@@ -103,6 +103,7 @@ from noah.skills import list_skills as _list_skills  # noqa: E402,F401  (v0.32.2
 from noah.actions import telegram as _telegram  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Telegram)
 from noah.actions import discord as _discord  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Discord)
 from noah.actions import gmail as _gmail  # noqa: E402,F401  (v0.33.3: фаза 8 — интеграция Gmail)
+from noah.actions import email_imap as _email_imap  # noqa: E402,F401  (стандартный IMAP/SMTP для Яндекс.Почты и др.)
 from noah.actions import studio as _studio  # noqa: E402,F401  (v0.33.4: требование №1 — внутренняя студия)
 from noah.actions import appgen as _appgen  # noqa: E402,F401  (v0.33.5: требование №2 — генератор приложений)
 from noah.actions import archmap as _archmap  # noqa: E402,F401  (v0.33.6: требование №3 — карта архитектуры)

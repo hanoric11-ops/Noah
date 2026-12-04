@@ -929,6 +929,24 @@ class _KeyTestWorker(QObject):
         self.api_key, self.model, self.base_url = api_key, model, base_url
 
     def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import llama_server
+                from noah.brains.llamacpp import LlamaCppProvider
+                base = (self.base_url or "").strip() or f"http://127.0.0.1:{llama_server.DEFAULT_SELFDEV_PORT}"
+                p = LlamaCppProvider(base_url=base, model=self.model or "auto", role=self.tag or "main")
+                models = p._get_available_models()
+                b = llama_server.find_server_binary()
+                if models:
+                    self.done.emit(self.tag, f"ok|Локальный llama-server на {base} доступен. Модели: {', '.join(models[:4])}|{{}}")
+                elif b is not None:
+                    fl = llama_server.detect_flavor(b)
+                    self.done.emit(self.tag, f"ok|Бинарник llama-server найден ({fl}: {b.name}). Сервер запустится автоматически при обращении роли «{self.tag}».|{{}}")
+                else:
+                    self.done.emit(self.tag, "warn|llama-server не скачан. Нажмите «Скачать PrismML» в разделе «Локальный мозг» или используйте Ollama.|{}")
+            except Exception as exc:
+                self.done.emit(self.tag, f"err|Ошибка проверки llama.cpp: {exc}|{{}}")
+            return
         from noah.brains.openai_cloud import test_connection
         kind, msg, fix = test_connection(self.provider, self.api_key,
                                          self.model, self.base_url)
@@ -950,6 +968,20 @@ class _ModelPickWorker(QObject):
         self.api_key, self.base_url = api_key, base_url
 
     def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import modelstore
+                inst = modelstore.installed_models()
+                if inst:
+                    m = inst[0].id
+                    self.done.emit(self.tag, f"ok|{m}|установлена локальная GGUF-модель ({len(inst)} шт.)")
+                    return
+                rec = modelstore.recommend()
+                m = rec.id if rec else "bonsai-2.5-27b-q2"
+                self.done.emit(self.tag, f"ok|{m}|рекомендованная GGUF-модель (до 8 ГБ VRAM / RAM offload)")
+            except Exception as exc:
+                self.done.emit(self.tag, f"warn|bonsai-2.5-27b-q2|локальный подбор ({exc})")
+            return
         from noah.brains.openai_cloud import (fetch_models, pick_free_model,
                                               PRESETS, FREE_MODEL_CHAINS)
         ids, err = fetch_models(self.provider, self.api_key, self.base_url)
@@ -992,6 +1024,7 @@ class Panel(QMainWindow):
     # НЕ ждёт ни PortAudio (с USB-микрофоном это 10–15 с), ни HTTP-проб сервера
     audio_devices_ready = Signal(object)      # (список вывода, список ввода)
     hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
+    engine_setup_ready = Signal(str)          # итог скачивания PrismML/llama-server из фона
     voice_mouth_busy = Signal(bool)           # рот говорит/замолчал → анимация аватара
 
     def __init__(self, port: int):
@@ -1043,6 +1076,7 @@ class Panel(QMainWindow):
         # v0.13.1: фоновые перечитки применяются только в GUI-потоке
         self.audio_devices_ready.connect(self._apply_audio_devices)
         self.hw_status_ready.connect(self._apply_hw_status)
+        self.engine_setup_ready.connect(self._on_engine_setup_ready)
         self.voice_mouth_busy.connect(self._on_mouth_busy)
         self._audio_enum_started = False        # перечисление — ровно один раз
 
@@ -2041,6 +2075,28 @@ class Panel(QMainWindow):
                 self._update_voice_status()
             except Exception:
                 pass
+
+    def _on_engine_setup_ready(self, msg: str) -> None:
+        if hasattr(self, "btn_setup_prismml"):
+            self.btn_setup_prismml.setEnabled(True)
+            self.btn_setup_prismml.setText("Скачать PrismML")
+        self._refresh_hw_status(force=False)
+        self._toast(APP_NAME, str(msg or "Готово."), 7000)
+
+    def _setup_prismml_clicked(self) -> None:
+        if hasattr(self, "btn_setup_prismml"):
+            self.btn_setup_prismml.setEnabled(False)
+            self.btn_setup_prismml.setText("Качаю…")
+
+        def _job():
+            try:
+                from noah.actions.models import models_setup_engine
+                res = models_setup_engine(force=True)
+            except Exception as exc:
+                res = f"Ошибка установки PrismML: {exc}"
+            self.engine_setup_ready.emit(res)
+
+        threading.Thread(target=_job, daemon=True, name="noah-prismml-setup").start()
 
     def _refresh_hw_status(self, force: bool = False) -> None:
         """Обновить строку о текущем железе (GPU/VRAM/CPU/ускорители) в Настройках."""
@@ -4196,14 +4252,43 @@ class Panel(QMainWindow):
         iv.addWidget(gb_prof)
         self._settings_extra.append(gb_prof)
 
-        gb_local = QGroupBox("Локальный мозг (Ollama) — основной")
+        gb_local = QGroupBox("Локальный мозг (Ollama / llama.cpp PrismML) — основной")
         fl = QFormLayout(gb_local)
+        self.cmb_local_provider = QComboBox()
+        self.cmb_local_provider.addItems(["ollama", "llamacpp"])
+        self.cmb_local_provider.setCurrentText(str(self.cfg["brains"]["local"].get("provider", "ollama")))
+        _no_wheel(self.cmb_local_provider)
+        self.cmb_local_provider.setToolTip(
+            "ollama — внешний сервис Ollama; llamacpp — встроенный адаптивный llama-server "
+            "(поддержка обычных GGUF и Ternary-Bonsai-2.5-27B Q2_0 с оффлоадом в RAM).")
+        fl.addRow("Движок локально:", self.cmb_local_provider)
+        self.cmb_local_flavor = QComboBox()
+        self.cmb_local_flavor.addItems(["auto", "prismml", "stock"])
+        self.cmb_local_flavor.setCurrentText(str(self.cfg["brains"]["local"].get("flavor", "auto")))
+        _no_wheel(self.cmb_local_flavor)
+        self.cmb_local_flavor.setToolTip(
+            "auto — предпочитает форк PrismML-Eng/llama.cpp (если есть) и совместим со стоковым; "
+            "prismml — форк PrismML с быстрым Q2_0/MTP; stock — стандартный llama.cpp.")
+        _flav_row = QHBoxLayout()
+        _flav_row.addWidget(self.cmb_local_flavor, 1)
+        self.btn_setup_prismml = QPushButton("Скачать PrismML")
+        self.btn_setup_prismml.setObjectName("ghost")
+        self.btn_setup_prismml.setCursor(Qt.PointingHandCursor)
+        self.btn_setup_prismml.setToolTip(
+            "Скачать прекомпилированный адаптивный бинарник PrismML-Eng/llama.cpp "
+            "(CUDA 12.4 / Vulkan / CPU под Windows или Linux)")
+        self.btn_setup_prismml.clicked.connect(self._setup_prismml_clicked)
+        _flav_row.addWidget(self.btn_setup_prismml, 0)
+        fl.addRow("Сборка llama.cpp:", _flav_row)
+        self.ed_vram_cap = QLineEdit(str(self.cfg["brains"].get("vram_cap_gb", 8.0)))
+        self.ed_vram_cap.setPlaceholderText("8.0 (лимит VRAM на массовых ПК с оффлоадом в RAM)")
+        fl.addRow("Потолок VRAM (ГБ):", self.ed_vram_cap)
         self.ed_base_url = QLineEdit(self.cfg["brains"]["local"]["base_url"])
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
         _no_wheel(self.cb_model)
         self.ed_num_ctx = QLineEdit(str(self.cfg["brains"]["local"].get("num_ctx", 8192)))
-        fl.addRow("Адрес Ollama:", self.ed_base_url)
+        fl.addRow("Адрес сервера:", self.ed_base_url)
         row = QHBoxLayout()
         self.refresh_btn = QPushButton("Обновить список")
         self.refresh_btn.setObjectName("ghost")
@@ -4346,9 +4431,9 @@ class Panel(QMainWindow):
         self._spec_widgets: dict[str, dict] = {}
         spec_roles = (
             ("search", "Поиск в интернете",
-             "Обрабатывает результаты «поищи в интернете». Например: glm-4.5-flash или glm-4.7-flash (обе бесплатны), z-ai/glm-4.5-air:free (OpenRouter)"),
+             "Обрабатывает результаты «поищи в интернете». Например: glm-4.5-flash, z-ai/glm-4.5-air:free или локальная GGUF (llamacpp)"),
             ("selfdev", "Саморазвитие",
-             "Разбирает отчёты «проверь себя». Например: glm-4.5-flash или glm-4.7-flash (обе бесплатны)"),
+             "Разбирает отчёты «проверь себя». Например: bonsai-2.5-27b-q2 (llamacpp), glm-4.5-flash или z-ai/glm-4.5-air:free"),
         )
         for role, title, hint in spec_roles:
             sc = spec_cfg.get(role, {})
@@ -4358,12 +4443,12 @@ class Panel(QMainWindow):
             cb_on.setChecked(bool(sc.get("enabled", False)))
             fls2.addRow(cb_on)
             cmb = QComboBox()
-            cmb.addItems(["glm", "glm_bigmodel", "openrouter", "groq"])
+            cmb.addItems(["llamacpp", "glm", "glm_bigmodel", "openrouter", "groq"])
             cmb.setCurrentText(str(sc.get("provider", "glm")))
             _no_wheel(cmb)
             fls2.addRow("Провайдер:", cmb)
             ed_key = QLineEdit(str(sc.get("api_key", "")))
-            ed_key.setPlaceholderText("Вставьте ключ (хранится только на вашем ПК)")
+            ed_key.setPlaceholderText("API-ключ (для облака) или пусто для локального llamacpp")
             self._autostrip(ed_key)
             ed_model = QLineEdit(str(sc.get("model", "")))
             ed_model.setPlaceholderText(hint)
@@ -4371,7 +4456,7 @@ class Panel(QMainWindow):
                 lambda p, w=ed_model: self._sync_model_default(p, w))
             self._sync_model_default(cmb.currentText(), ed_model)
             ed_base = QLineEdit(str(sc.get("base_url", "")))
-            ed_base.setPlaceholderText("Свой OpenAI-совместимый адрес (необязательно)")
+            ed_base.setPlaceholderText("Свой адрес (например http://127.0.0.1:8081 для отдельного llama-server)")
             key_row = QHBoxLayout()
             key_row.addWidget(ed_key, 1)
             key_row.addWidget(self._mk_test_btn(role, cmb, ed_key, ed_model, ed_base))
@@ -4411,6 +4496,87 @@ class Panel(QMainWindow):
         flr.addRow(self.cb_privacy)
         iv.addWidget(gb_route)
 
+        # Саморазвитие: приоритет фонового анализа при работе ПК + ночной режим
+        _mcfg = self.cfg.get("mind", {})
+        gb_selfdev = QGroupBox("Саморазвитие (приоритет фона при работе ПК + ночной режим)")
+        flsd = QFormLayout(gb_selfdev)
+        self.cmb_selfdev_mode = QComboBox()
+        for _sm_lbl, _sm_val in (
+            ("Фон (приоритет при простое ПК), ночью дополнительно", "background_first"),
+            ("Только в фоне при работе ПК (ночь отключена)", "background_only"),
+            ("Только ночью (23:00–07:00)", "night_only"),
+        ):
+            self.cmb_selfdev_mode.addItem(_sm_lbl, _sm_val)
+        _cur_sm = str(_mcfg.get("selfdev_mode", "background_first"))
+        _sm_idx = self.cmb_selfdev_mode.findData(_cur_sm)
+        self.cmb_selfdev_mode.setCurrentIndex(_sm_idx if _sm_idx >= 0 else 0)
+        _no_wheel(self.cmb_selfdev_mode)
+        flsd.addRow("Режим самоанализа:", self.cmb_selfdev_mode)
+        self.ed_selfdev_idle = QLineEdit(str(_mcfg.get("idle_wait_sec", 180)))
+        self.ed_selfdev_idle.setPlaceholderText("180 — секунд тишины в чате перед фоновым запуском")
+        flsd.addRow("Пауза простоя, с:", self.ed_selfdev_idle)
+        self.ed_selfdev_port = QLineEdit(str(self.cfg["brains"]["local"].get("selfdev_port", 8081)))
+        self.ed_selfdev_port.setPlaceholderText("8081 — отдельный порт локального llama-server для selfdev")
+        flsd.addRow("Порт selfdev llama.cpp:", self.ed_selfdev_port)
+        sd_hint = QLabel(
+            "Компьютер не обязан работать всю ночь: по умолчанию Ной запускает "
+            "самоанализ в фоне во время обычной работы ПК (когда вы не пишете в чат) "
+            "и, если ПК остался включён ночью, делает дополнительный прогон 23:00–07:00.")
+        sd_hint.setObjectName("pageSub")
+        sd_hint.setWordWrap(True)
+        flsd.addRow(sd_hint)
+        iv.addWidget(gb_selfdev)
+        self._settings_extra.append(gb_selfdev)
+
+        # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru) и VirusTotal API
+        _ecfg = self.cfg.get("email", {})
+        _sec_vt = (self.cfg.get("security", {}) or {}).get("virustotal", {}) or {}
+        gb_integ = QGroupBox("Почта (IMAP / SMTP — Яндекс, Mail.ru) и безопасность (VirusTotal)")
+        flin = QFormLayout(gb_integ)
+        self.cb_email_on = QCheckBox("Включить почту (стандартный IMAP/SMTP для чтения и отправки писем)")
+        self.cb_email_on.setChecked(bool(_ecfg.get("enabled", True)))
+        flin.addRow(self.cb_email_on)
+        self.cmb_email_preset = QComboBox()
+        self.cmb_email_preset.addItems(["yandex", "mailru", "custom"])
+        self.cmb_email_preset.setCurrentText(str(_ecfg.get("preset", "yandex")))
+        _no_wheel(self.cmb_email_preset)
+        flin.addRow("Почтовый сервис:", self.cmb_email_preset)
+        self.ed_email_addr = QLineEdit(str(_ecfg.get("address", "")))
+        self.ed_email_addr.setPlaceholderText("user@yandex.ru")
+        flin.addRow("Email (логин):", self.ed_email_addr)
+        self.ed_email_pass = QLineEdit(str(_ecfg.get("password", "")))
+        self.ed_email_pass.setEchoMode(QLineEdit.Password)
+        self.ed_email_pass.setPlaceholderText("Пароль приложения (id.yandex.ru → Безопасность → Пароли приложений)")
+        flin.addRow("Пароль приложения:", self.ed_email_pass)
+        self.ed_email_imap = QLineEdit(str(_ecfg.get("imap_host", "imap.yandex.ru")))
+        self.ed_email_smtp = QLineEdit(str(_ecfg.get("smtp_host", "smtp.yandex.ru")))
+        flin.addRow("IMAP-сервер:", self.ed_email_imap)
+        flin.addRow("SMTP-сервер:", self.ed_email_smtp)
+
+        def _apply_mail_preset(pr: str) -> None:
+            if pr == "yandex":
+                self.ed_email_imap.setText("imap.yandex.ru")
+                self.ed_email_smtp.setText("smtp.yandex.ru")
+            elif pr == "mailru":
+                self.ed_email_imap.setText("imap.mail.ru")
+                self.ed_email_smtp.setText("smtp.mail.ru")
+
+        self.cmb_email_preset.currentTextChanged.connect(_apply_mail_preset)
+        self.ed_vt_key = QLineEdit(str(_sec_vt.get("api_key", "")))
+        self.ed_vt_key.setEchoMode(QLineEdit.Password)
+        self.ed_vt_key.setPlaceholderText("Необязательный API-ключ VirusTotal (только для проверки SHA-256 хэшей)")
+        self._autostrip(self.ed_vt_key)
+        flin.addRow("VirusTotal API-ключ:", self.ed_vt_key)
+        integ_hint = QLabel(
+            "Пароль приложения хранится только локально в config.json. Отправка писем "
+            "всегда требует подтверждения и проходит DLP-проверку на секреты/карты. "
+            "Ключи Telegram, Discord, Gmail и VirusTotal полностью сохраняются.")
+        integ_hint.setObjectName("pageSub")
+        integ_hint.setWordWrap(True)
+        flin.addRow(integ_hint)
+        iv.addWidget(gb_integ)
+        self._settings_extra.append(gb_integ)
+
         ss = self.cfg.get("screensense", {})
         gb_ss = QGroupBox("Зрение — Ной видит ваш экран (всё локально, никуда не уходит)")
         fls = QFormLayout(gb_ss)
@@ -4430,7 +4596,7 @@ class Panel(QMainWindow):
         _no_wheel(self.cb_vision_model)
         fls.addRow("Модель зрения:", self.cb_vision_model)
         hint = QLabel("Чтобы Ной понимал экран: установите маленькую модель — ollama pull moondream (1,7 ГБ). "
-                      "Без неё работает запасной вариант — встроенный OCR Windows.")
+                      "Без неё работает локальный OCR (встроенный в Windows или Tesseract на Linux).")
         hint.setObjectName("pageSub")
         hint.setWordWrap(True)
         fls.addRow(hint)
@@ -4723,7 +4889,7 @@ class Panel(QMainWindow):
         self.cb_tray = QCheckBox("Сворачивать в трей при закрытии панели (Ной продолжает работать)")
         self.cb_tray.setChecked(bool(self.cfg.get("ui", {}).get("close_to_tray", True)))
         flu.addRow(self.cb_tray)
-        self.cb_autostart = QCheckBox("Запускать Ной вместе с Windows (скрыто, в трее)")
+        self.cb_autostart = QCheckBox("Запускать Ной вместе с системой (скрыто, в трее)")
         try:
             from noah.actions.system import autostart_enabled
             self.cb_autostart.setChecked(autostart_enabled())
@@ -4896,8 +5062,11 @@ class Panel(QMainWindow):
     def _bind_settings_autosave(self) -> None:
         """Подключить автосохранение ко всем виджетам настроек."""
         edits = [
-            self.ed_user_name, self.ed_base_url, self.ed_num_ctx,
+            self.ed_user_name, self.ed_vram_cap, self.ed_base_url, self.ed_num_ctx,
             self.ed_num_predict, self.ed_api_key, self.ed_cloud_model,
+            self.ed_selfdev_idle, self.ed_selfdev_port,
+            self.ed_email_addr, self.ed_email_pass, self.ed_email_imap, self.ed_email_smtp,
+            self.ed_vt_key,
             self.ed_ss_interval, self.ed_wake_word, self.ed_silence,
             self.ed_followup, self.ed_app_vol, self.ed_voice_vol,
             self.ed_voice_speed, self.ed_index_roots,
@@ -4909,6 +5078,7 @@ class Panel(QMainWindow):
 
         checks = [
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
+            self.cb_email_on,
             self.cb_confirm_all, self.cb_privacy, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
@@ -4920,7 +5090,9 @@ class Panel(QMainWindow):
             cb.toggled.connect(self._schedule_settings_save)
 
         combos = [
+            self.cmb_local_provider, self.cmb_local_flavor,
             self.cb_model, self.cmb_num_gpu, self.cmb_provider, self.cmb_route,
+            self.cmb_selfdev_mode, self.cmb_email_preset,
             self.cb_vision_model, self.cmb_stt_model,
             self.cmb_stt_device, self.cmb_tts_device, self.cmb_scale,
             self.cmb_avatar_style, self.cmb_voice, self.cmb_audio_out,
@@ -6779,10 +6951,36 @@ class Panel(QMainWindow):
     def _refresh_models(self) -> None:
         self.cb_model.clear()
         self.cb_model.addItem("auto")
+        seen = {"auto"}
+        # Локальные GGUF-модели из каталога / modelstore
         try:
-            r = requests.get(f"{self.ed_base_url.text().rstrip('/')}/api/tags", timeout=4)
+            from noah import modelstore
+            for spec in modelstore.installed_models():
+                if spec.id not in seen:
+                    seen.add(spec.id)
+                    self.cb_model.addItem(spec.id)
+            if "bonsai-2.5-27b-q2" not in seen:
+                seen.add("bonsai-2.5-27b-q2")
+                self.cb_model.addItem("bonsai-2.5-27b-q2")
+        except Exception:
+            pass
+        base = self.ed_base_url.text().rstrip("/")
+        try:
+            r = requests.get(f"{base}/api/tags", timeout=3)
             for m in r.json().get("models", []):
-                self.cb_model.addItem(m.get("name", ""))
+                name = str(m.get("name", "")).strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    self.cb_model.addItem(name)
+        except Exception:
+            pass
+        try:
+            r2 = requests.get(f"{base}/v1/models", timeout=3)
+            for m in r2.json().get("data", []):
+                name = str(m.get("id", "")).strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    self.cb_model.addItem(name)
         except Exception:
             pass
 
@@ -6798,11 +6996,15 @@ class Panel(QMainWindow):
         если поле пустое или в нём модель другого пресета (ничего не затирает)."""
         try:
             from noah.brains.openai_cloud import PRESETS
+            known = {str(p.get("default_model", "")) for p in PRESETS.values()} | {"bonsai-2.5-27b-q2"}
+            cur = model_edit.text().strip()
+            if str(provider) == "llamacpp":
+                if not cur or cur in known:
+                    model_edit.setText("bonsai-2.5-27b-q2")
+                return
             preset = PRESETS.get(str(provider))
             if not preset:
                 return
-            cur = model_edit.text().strip()
-            known = {str(p.get("default_model", "")) for p in PRESETS.values()}
             if not cur or cur in known:
                 model_edit.setText(str(preset["default_model"]))
         except Exception:
@@ -6975,6 +7177,18 @@ class Panel(QMainWindow):
         cfg["user_name"] = self.ed_user_name.text().strip()   # совместимость со старыми версиями
         _prof["ask_on_start"] = self.cb_ask_profile.isChecked()
         _prof["wizard_on_start"] = self.cb_wizard.isChecked()
+        cfg["brains"]["local"]["provider"] = self.cmb_local_provider.currentText().strip() or "ollama"
+        cfg["brains"]["local"]["flavor"] = self.cmb_local_flavor.currentText().strip() or "auto"
+        try:
+            cfg["brains"]["vram_cap_gb"] = max(2.0, min(64.0, float(self.ed_vram_cap.text().replace(",", "."))))
+        except ValueError:
+            pass
+        try:
+            _sp = int(self.ed_selfdev_port.text())
+            if 1024 <= _sp <= 65535:
+                cfg["brains"]["local"]["selfdev_port"] = _sp
+        except ValueError:
+            pass
         cfg["brains"]["local"]["base_url"] = self.ed_base_url.text().strip() or "http://localhost:11434"
         model = self.cb_model.currentText().strip() or "auto"
         cfg["brains"]["local"]["preferred_model"] = model
@@ -7007,6 +7221,22 @@ class Panel(QMainWindow):
             }
             for role, w in self._spec_widgets.items()
         }
+        _mind = cfg.setdefault("mind", {})
+        _mind["selfdev_mode"] = str(self.cmb_selfdev_mode.currentData() or "background_first")
+        try:
+            _mind["idle_wait_sec"] = max(15, int(self.ed_selfdev_idle.text()))
+        except ValueError:
+            pass
+        _em = cfg.setdefault("email", {})
+        _em["enabled"] = self.cb_email_on.isChecked()
+        _em["preset"] = self.cmb_email_preset.currentText().strip() or "yandex"
+        _em["address"] = self.ed_email_addr.text().strip()
+        _em["password"] = self.ed_email_pass.text()
+        _em["imap_host"] = self.ed_email_imap.text().strip() or "imap.yandex.ru"
+        _em["smtp_host"] = self.ed_email_smtp.text().strip() or "smtp.yandex.ru"
+        _sec = cfg.setdefault("security", {})
+        _vt = _sec.setdefault("virustotal", {})
+        _vt["api_key"] = self.ed_vt_key.text().strip()
         cfg["actions"]["confirm_all"] = self.cb_confirm_all.isChecked()
         cfg["privacy"]["block_cloud_on_card_numbers"] = self.cb_privacy.isChecked()
         try:

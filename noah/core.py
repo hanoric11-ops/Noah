@@ -1246,6 +1246,8 @@ class NoahCore:
             )
 
             if msg_type == "chat":
+                if getattr(self, "_mind", None) is not None and hasattr(self._mind, "mark_user_activity"):
+                    self._mind.mark_user_activity()
                 # Выбираем изолированные память и разум для активного scope пользователя
                 if is_default_owner or scoped_mgr is None:
                     active_mind = self._mind

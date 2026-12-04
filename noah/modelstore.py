@@ -50,8 +50,13 @@ class ModelSpec:
     profile: str                    # everyday | balanced | strong
     filename: str
     url: str                        # HuggingFace GGUF
-    min_vram_gb: float = 0.0        # 0 — подойдёт и без видеокарты
+    min_vram_gb: float = 0.0        # 0 — подойдёт с выгрузкой на CPU/ОЗУ
     context: int = 4096             # контекст по умолчанию
+    runtime_flavor: str = "stock"   # stock | prismml (нужен ли форк PrismML-Eng/llama.cpp)
+    role_hint: str = "main"         # main | selfdev | all
+    recommended_temp: float | None = None
+    recommended_top_p: float | None = None
+    recommended_top_k: int | None = None
 
 
 CATALOG: tuple[ModelSpec, ...] = (
@@ -66,6 +71,8 @@ CATALOG: tuple[ModelSpec, ...] = (
         url="https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
             "Qwen3-4B-Q4_K_M.gguf",
         context=4096,
+        runtime_flavor="stock",
+        role_hint="main",
     ),
     ModelSpec(
         id="qwen25-7b",
@@ -78,6 +85,8 @@ CATALOG: tuple[ModelSpec, ...] = (
         url="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
             "qwen2.5-7b-instruct-q4_k_m.gguf",
         context=8192,
+        runtime_flavor="stock",
+        role_hint="main",
     ),
     ModelSpec(
         id="qwen25-14b",
@@ -90,6 +99,8 @@ CATALOG: tuple[ModelSpec, ...] = (
         url="https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
             "qwen2.5-14b-instruct-q4_k_m.gguf",
         context=8192,
+        runtime_flavor="stock",
+        role_hint="all",
     ),
     ModelSpec(
         id="qwen3-8b",
@@ -102,6 +113,27 @@ CATALOG: tuple[ModelSpec, ...] = (
         url="https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/"
             "Qwen3-8B-Q4_K_M.gguf",
         context=8192,
+        runtime_flavor="stock",
+        role_hint="main",
+    ),
+    ModelSpec(
+        id="bonsai-2.5-27b-q2",
+        name="Ternary Bonsai 2.5 27B (Q2_0 · PrismML / selfdev)",
+        description="Тернарная 27B-модель на базе Qwen3.8-27B (75.6 SWE-bench, "
+                    "лучший инструмент для selfdev и сложного кода). Формат Q2_0 "
+                    "(~7.67 ГБ): работает на форке PrismML llama.cpp (и stock ≥ b11556) "
+                    "с авто-выгрузкой слоёв в ОЗУ в пределах ≤ 8 ГБ VRAM.",
+        size_gb=7.67, min_ram_gb=16.0, min_vram_gb=0.0, disk_gb=11.0,
+        profile="strong",
+        filename="Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        url="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/"
+            "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        context=8192,
+        runtime_flavor="prismml",
+        role_hint="selfdev",
+        recommended_temp=1.0,
+        recommended_top_p=0.95,
+        recommended_top_k=20,
     ),
 )
 
@@ -126,6 +158,44 @@ def catalog() -> list[ModelSpec]:
 
 def model(model_id: str) -> ModelSpec | None:
     return _catalog_by_id.get(model_id)
+
+
+def spec_for_model(model_ref: str) -> ModelSpec | None:
+    """Найти ModelSpec по id, точному имени файла или stem (без .gguf)."""
+    ref = str(model_ref or "").strip()
+    if not ref:
+        return None
+    if ref in _catalog_by_id:
+        return _catalog_by_id[ref]
+    low = Path(ref).name.lower()
+    stem = Path(ref).stem.lower()
+    for spec in CATALOG:
+        if spec.filename.lower() == low or Path(spec.filename).stem.lower() == stem:
+            return spec
+    return None
+
+
+def resolve_model_path(model_ref: str) -> Path | None:
+    """Разрешить путь к локальному .gguf по id из каталога, имени файла или пути."""
+    ref = str(model_ref or "").strip()
+    if not ref:
+        return None
+    direct = Path(ref)
+    if direct.is_file():
+        return direct
+    spec = spec_for_model(ref)
+    if spec is not None:
+        p = _model_path(spec)
+        if p.is_file():
+            return p
+    cand = models_dir() / Path(ref).name
+    if cand.is_file():
+        return cand
+    if not cand.suffix:
+        cand_gguf = models_dir() / f"{cand.name}.gguf"
+        if cand_gguf.is_file():
+            return cand_gguf
+    return None
 
 
 def _model_path(spec: ModelSpec) -> Path:
@@ -186,17 +256,19 @@ def model_path_for_selected() -> Path | None:
 
 # ------------------------------------------------------------- рекомендация
 
-def recommend(prof: dict | None = None, limit: int = 3) -> list[tuple[ModelSpec, str]]:
+def recommend(prof: dict | None = None, limit: int = 3,
+              role: str = "main") -> list[tuple[ModelSpec, str]]:
     """Рекомендации по железу. Векторы: (ModelSpec, почему подойдёт).
 
     Порядок — от лучшей к худшей; подошедшие модели отсеяны честно
-    (не хватает ОЗУ/VRAM/диска — с писомной причиной в reason).
+    (не хватает ОЗУ/VRAM/диска — с письменной причиной в reason).
     """
     p = prof or hwprobe.probe()
     ram = float(p.get("ram_gb") or 0.0)
     vram = float(p.get("gpu_vram_gb") or 0.0)
     disk = float(p.get("disk_free_gb") or 0.0)
     cores = int(p.get("cpu_cores") or 0)
+    want_role = str(role or "main").strip().lower()
 
     rows: list[tuple[ModelSpec, str, int]] = []
     for spec in CATALOG:
@@ -228,6 +300,12 @@ def recommend(prof: dict | None = None, limit: int = 3) -> list[tuple[ModelSpec,
             if cores >= 8:
                 score += 1
             reasons.append("сильная — для сложных задач")
+        if want_role == "selfdev" and spec.role_hint == "selfdev":
+            score += 3
+            reasons.append("оптимальна для selfdev (фоновый самоанализ)")
+        elif want_role == "main" and spec.role_hint == "selfdev" and vram < 6.0:
+            score -= 1
+            reasons.append("тяжёлая для чата на CPU, лучше для роли selfdev")
         if cores >= 8:
             reasons.append(f"ядра ЦП: {cores}")
         rows.append((spec, ", ".join(reasons), score))

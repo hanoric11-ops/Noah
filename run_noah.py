@@ -280,20 +280,36 @@ def _port_busy(port: int) -> bool:
 
 
 def _kill_bus_holders(port: int) -> None:
-    """v0.20.0: убить зомби-экземпляр, держащий порт шины (Windows).
-
-    Регрессия хозяина: «при повторном запуске ИИ зависает и более не
-    отвечает». Причина: прошлый экземпляр (или зависший pythonw) держит
-    порт 8765 — новая шина подняться не может, ядро и панель молча
-    подключаются к МЁРТВОЙ шине старого экземпляра. Лечим: перед стартом
-    находим процесс на порту и закрываем его; после этого шина точно наша.
-
-    v0.29.3: слушателя опознаём по ЛОКАЛЬНОМУ адресу (только у слушателя
-    он оканчивается на «:порт»), а НЕ по слову состояния — русская Windows
-    пишет в netstat «Прослушивание» вместо «LISTENING», поэтому прежняя
-    проверка зомби не находила и повторный запуск зависал.
-    """
-    if sys.platform != "win32" or not _port_busy(port):
+    """v0.20.0: убить зомби-экземпляр, держащий порт шины (Windows и Linux)."""
+    if not _port_busy(port):
+        return
+    if sys.platform != "win32":
+        import shutil as _sh
+        import signal as _sig
+        journal.log("запуск", f"порт шины {port} занят — проверяю старый экземпляр на Linux…")
+        pids: set[int] = set()
+        for tool_cmd in (
+            (["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"]),
+            (["fuser", f"{port}/tcp"]),
+        ):
+            if _sh.which(tool_cmd[0]):
+                try:
+                    out = subprocess.run(tool_cmd, capture_output=True, text=True, timeout=10)
+                    for tok in (out.stdout or "").split():
+                        if tok.isdigit():
+                            pids.add(int(tok))
+                except Exception:
+                    pass
+        for pid in pids:
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, _sig.SIGTERM)
+                journal.log("запуск", f"завершил старый процесс на порту {port} (PID {pid})")
+            except Exception:
+                pass
+        if pids:
+            time.sleep(0.6)
         return
     journal.log("запуск", f"порт шины {port} занят — ищу и закрываю прошлый "
                           "экземпляр Ной…")

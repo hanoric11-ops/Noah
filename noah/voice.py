@@ -24,6 +24,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import uuid
@@ -393,7 +394,9 @@ def default_input() -> tuple:
 # «Ной молчит». Теперь ползунок в Настройках управляет ЕЮ же.
 
 def _endpoint_device(device=None):
-    """WASAPI-устройство Windows, соответствующее выбранному в Ное."""
+    """WASAPI-устройство Windows, соответствующее выбранному в Ное (только Windows)."""
+    if sys.platform != "win32":
+        return None
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception:                                 # noqa: BLE001
@@ -465,6 +468,8 @@ _APP_VOL_LAST = None             # что прочитали в последни
 
 def app_sessions(hints=_APP_HINTS) -> list:
     """Аудиосессии этого приложения в микшере Windows (может быть 0..N)."""
+    if sys.platform != "win32":
+        return []
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception:                                 # noqa: BLE001
