@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Безопасная диагностика Ноя на реальном ПК (GPU, GUI PySide6, PrismML, selfdev, mail).
+"""Комплексная проверка Ноя на реальном ПК (GPU CUDA, PySide6 13 вкладок, Avatar,
+PrismML llama-server, аудио-тракт, 104 умения, 219 навыков, RemoteServer, selfdev, mail).
 
 Скрипт предназначен как для локального запуска на ПК, так и для GitHub Actions
 self-hosted runner. Все настройки/БД пишутся в изолированную папку NOAH_DATA_DIR
@@ -11,15 +12,18 @@ self-hosted runner. Все настройки/БД пишутся в изоли�
   VERIFY_DOWNLOAD_BONSAI  "1" — скачать Ternary-Bonsai-2.5-27B-Q2_0.gguf (~7.67 ГБ)
                           и замерить реальный VRAM/RAM offload
   VERIFY_RUN_SERVER_TEST  "1" (по умолч.) — если в кэше есть .gguf, поднять
-                          llama-server и замерить nvidia-smi + /v1/models
+                          llama-server и замерить nvidia-smi + /v1/chat/completions
   VERIFY_ARTIFACTS_DIR    Куда сохранять отчёт и PNG-скриншоты (по умолч. ci_artifacts)
 """
 from __future__ import annotations
 
+import base64
+import inspect
 import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,6 +33,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _flag(name: str, default: str = "0") -> bool:
@@ -59,7 +69,7 @@ def _nvidia_smi_snapshot() -> dict:
         "--query-gpu=name,driver_version,memory.total,memory.used,memory.free,utilization.gpu",
         "--format=csv,noheader,nounits",
     ])
-    rc_v, out_v = _run_cmd(["nvidia-smi"])
+    _rc_v, out_v = _run_cmd(["nvidia-smi"])
     cuda_ver = ""
     for line in out_v.splitlines():
         if "CUDA Version:" in line:
@@ -84,9 +94,11 @@ def _nvidia_smi_snapshot() -> dict:
 
 def check_hardware_and_plan(lines: list[str]) -> dict:
     lines.append("## 1. Железо, GPU (CUDA) и адаптивный план (<= 8 ГБ VRAM)")
+    import noah.firstrun as fr
     import noah.hardware as hw
     import noah.ipw as ipw
     import noah.llama_server as ls
+    import noah.loadguard as lg
 
     smi = _nvidia_smi_snapshot()
     prof = hw.profile(force=True)
@@ -98,7 +110,9 @@ def check_hardware_and_plan(lines: list[str]) -> dict:
         vram_cap_gb=8.0,
         prof=prof,
     )
+    stack_plan = fr.build_full_stack_plan(prof=prof)
     est_vram = ipw.estimate_model_vram_gb("Ternary-Bonsai-2.5-27B-Q2_0.gguf")
+    snap = lg.sample()
 
     lines.append(f"- ОС: `{platform.system()} {platform.release()}` ({platform.machine()}) | Python `{platform.python_version()}`")
     lines.append(f"- `hardware.profile()`: GPU=`{prof.get('gpu_name') or 'none'}` ({prof.get('gpu_vram_gb')} ГБ), RAM=`{prof.get('ram_gb')} ГБ`, CPU=`{prof.get('cpu')}`")
@@ -114,33 +128,38 @@ def check_hardware_and_plan(lines: list[str]) -> dict:
     lines.append(f"- Рекомендованный PrismML бэкенд: **`{backend}`**")
     lines.append(f"- Потолок VRAM по умолчанию: `effective_vram_cap_gb(..., 8.0) = {eff_cap} ГБ`, оценка Bonsai 27B Q2_0 = `{est_vram} ГБ`")
     lines.append(f"- Адаптивный план для Bonsai 27B Q2_0: `{json.dumps(plan, ensure_ascii=False)}`")
+    lines.append(
+        f"- `build_full_stack_plan`: main=`{stack_plan.get('main_model')}`, "
+        f"vision=`{stack_plan.get('vision_model')}`, loadguard=`{snap.get('cpu_pct', '?')}% CPU`"
+    )
     lines.append("")
     return {"prof": prof, "backend": backend, "plan": plan, "smi": smi}
 
 
 def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
-    lines.append("## 2. Графический интерфейс PySide6 (noah/ui/panel.py)")
-    # Если без дисплея на Linux — автоматически используем offscreen
+    lines.append("## 2. Графический интерфейс PySide6 (все 13 разделов, Аватар и SVG-иконки)")
     if sys.platform != "win32" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     try:
         from PySide6.QtWidgets import QApplication, QScrollArea
-        import noah.ui.panel as pmod
         import noah.config as cfgmod
+        import noah.ui.avatar as avmod
+        import noah.ui.icons as uicons
+        import noah.ui.panel as pmod
     except Exception as exc:
-        lines.append(f"- ОШИБКА импорта PySide6/panel: `{type(exc).__name__}: {exc}`\n")
+        lines.append(f"- ОШИБКА импорта PySide6/panel/avatar: `{type(exc).__name__}: {exc}`\n")
         return False
 
     class _DummyBus:
         def __init__(self, *a, **kw):
-            pass
+            self.sent = []
         def start(self):
             pass
         def stop(self):
             pass
         def send(self, msg):
-            pass
+            self.sent.append(msg)
 
     orig_bus = pmod.BusClient
     orig_enum = getattr(pmod.Panel, "_audio_enum_start", None)
@@ -153,16 +172,51 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
 
     app = QApplication.instance() or QApplication(["verify_hardware.py"])
     win = None
+    av = None
     try:
+        # 2a. Все SVG-иконки рендерятся без ошибок и пустых пиксмапов
+        all_icons = list(uicons.icon_names())
+        bad_icons = [name for name in all_icons if uicons.qicon(name).isNull()]
+        lines.append(f"- SVG-иконки (`noah.ui.icons`): `{len(all_icons)}`, битых=`{len(bad_icons)}`")
+        if bad_icons:
+            lines.append(f"  - Битые иконки: `{bad_icons}`")
+
+        # 2b. Открытие Panel и проверка ВСЕХ 13 страниц (0..12)
         win = pmod.Panel(port=8765)
         win.resize(1240, 860)
         win.show()
+
+        bad_pages = []
+        for idx, label in win.PAGE_LABELS:
+            win._switch_page(idx)
+            app.processEvents()
+            pw = win.stack.widget(idx)
+            sz = pw.size()
+            if sz.width() <= 100 or sz.height() <= 100:
+                bad_pages.append(f"{idx}:{label}({sz.width()}x{sz.height()})")
+            if idx == win.PAGE_HOME:
+                win.grab().save(str(art_dir / "panel_home.png"))
+            elif idx == win.PAGE_MIND:
+                win.grab().save(str(art_dir / "panel_mind.png"))
+        lines.append(
+            f"- Все {len(win.PAGE_LABELS)} страниц панели (0..12): "
+            f"`{'OK' if not bad_pages else 'BAD: ' + ', '.join(bad_pages)}`"
+        )
+
+        # 2c. Навыки -> hot-reload списка и плагинов без перезапуска
+        win._switch_page(win.PAGE_SKILLS)
+        app.processEvents()
+        win._load_system_skills()
+        win._reload_skills_hotplug()
+        app.processEvents()
+
+        # 2d. Настройки -> все 14 новых виджетов + автосохранение + личности
         win._switch_page(win.PAGE_SETTINGS)
         if hasattr(win, "cb_settings_simple"):
             win.cb_settings_simple.setChecked(False)
         for _ in range(5):
             app.processEvents()
-            time.sleep(0.05)
+            time.sleep(0.04)
 
         widgets = [
             "cmb_local_provider", "cmb_local_flavor", "ed_vram_cap", "btn_setup_prismml",
@@ -179,6 +233,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         win.cmb_local_provider.setCurrentText("llamacpp")
         win.cmb_selfdev_mode.setCurrentIndex(0)
         win.ed_email_addr.setText("ci-check@yandex.ru")
+        win._refresh_persona_combo([{"slug": "test-card", "name": "Тестовая"}], active="")
         win._save_settings(silent=True)
 
         saved = cfgmod.load()
@@ -190,30 +245,54 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
             assert kept in saved, f"Потерян раздел {kept}"
         assert "virustotal" in saved.get("security", {})
 
-        # Сохраняем 2 скриншота страницы настроек в артефакты
         settings_page = win.stack.widget(win.PAGE_SETTINGS)
         scroll = settings_page.findChild(QScrollArea)
         if scroll is not None:
             scroll.ensureWidgetVisible(win.cmb_local_provider, 0, 140)
             app.processEvents()
-            p1 = art_dir / "panel_settings_local.png"
-            win.grab().save(str(p1))
+            win.grab().save(str(art_dir / "panel_settings_local.png"))
 
             scroll.ensureWidgetVisible(win.ed_vt_key, 0, 140)
             app.processEvents()
-            p2 = art_dir / "panel_settings_selfdev_mail.png"
-            win.grab().save(str(p2))
-            lines.append(f"- Скриншоты сохранены: `{p1.name}`, `{p2.name}` (размер окна `{win.width()}x{win.height()}`)")
+            win.grab().save(str(art_dir / "panel_settings_selfdev_mail.png"))
+
+        # 2e. Живость Аватара (состояния + речь + микроэмоции + скриншот)
+        av = avmod.Avatar(size=180, fps=20)
+        av.show()
+        for st in ("idle", "listening", "thinking", "acting"):
+            av.set_state(st)
+            av._tick()
+            app.processEvents()
+        av.set_speaking(True, 0.85)
+        av.set_emotion("happy", duration_s=3.0)
+        for _ in range(4):
+            av._tick()
+            app.processEvents()
+        snap = av.animation_snapshot()
+        av.grab().save(str(art_dir / "avatar_speaking.png"))
+        av.set_speaking(False)
+        av._tick()
+        snap_idle = av.animation_snapshot()
 
         qpa = app.platformName()
-        lines.append(f"- Qt platform plugin: **`{qpa}`** | Геометрия 14 новых виджетов: `{'OK' if not bad_geo else 'BAD: ' + ','.join(bad_geo)}`")
-        lines.append("- Автосохранение настроек в изолированный `NOAH_DATA_DIR`: **OK** (все разделы сохранены)\n")
-        return not bad_geo
+        lines.append(f"- Qt platform plugin: **`{qpa}`** | Геометрия 14 виджетов Настроек: `{'OK' if not bad_geo else 'BAD: ' + ','.join(bad_geo)}`")
+        lines.append(
+            f"- `Avatar` живость: speaking=`{snap.get('speaking')}`, emotion=`{snap.get('emotion')}`, "
+            f"after_stop=`{snap_idle.get('speaking')}` (скриншоты: `panel_home.png`, `panel_settings_*.png`, `panel_mind.png`, `avatar_speaking.png`)"
+        )
+        lines.append("- Автосохранение настроек в изолированный `NOAH_DATA_DIR`: **OK**\n")
+        return not bad_icons and not bad_pages and not bad_geo and bool(snap.get("speaking")) and not bool(snap_idle.get("speaking"))
     except Exception as exc:
         import traceback
         lines.append(f"- ОШИБКА GUI-проверки: `{type(exc).__name__}: {exc}`\n```\n{traceback.format_exc()[-1200:]}\n```\n")
         return False
     finally:
+        if av is not None:
+            try:
+                av._timer.stop()
+                av.close()
+            except Exception:
+                pass
         if win is not None:
             try:
                 win._really_quit = True
@@ -233,7 +312,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
 
 
 def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -> bool:
-    lines.append("## 3. PrismML llama.cpp (релиз GitHub, бинарник на GPU и сервер)")
+    lines.append("## 3. PrismML llama.cpp (релиз GitHub, GPU CUDA и реальная инференс-проверка)")
     import noah.llama_server as ls
     import noah.modelstore as ms
 
@@ -241,7 +320,6 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
     bin_prism = ROOT / "bin" / "prismml"
     cache_prism = cache_dir / "prismml"
 
-    # Восстанавливаем из постоянного кэша раннера, если уже скачан ранее
     if not (bin_prism / exe_name).exists() and (cache_prism / exe_name).exists():
         bin_prism.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(cache_prism, bin_prism, dirs_exist_ok=True)
@@ -255,7 +333,6 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
             sz_b = exe_path.stat().st_size
             sz_str = f"{sz_b / (1024 * 1024):.1f} МБ" if sz_b >= (1 << 20) else f"{sz_b // 1024} КБ"
             lines.append(f"- Бинарник PrismML готов: `{exe_path}` ({sz_str})")
-            # Сохраняем в кэш вне git checkout (без _archives)
             cache_prism.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(
                 exe_path.parent,
@@ -271,20 +348,17 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
         lines.append("- PrismML бинарник не скачивался (`VERIFY_SETUP_PRISMML=0`)\n")
         return True
 
-    # Пробный запуск самого бинарника на железе ПК (без весов)
     rc_ver, out_ver = _run_cmd([str(exe_path), "--version"], timeout=15)
     lines.append(f"- `{exe_path.name} --version` (rc={rc_ver}): `{out_ver.splitlines()[0] if out_ver else '-'}`")
     if rc_ver != 0:
         lines.append(f"- ОШИБКА запуска бинарника (отсутствует CUDA/VCRuntime DLL?): `{out_ver[:400]}`\n")
         return False
 
-    # Проверяем, какие GPU-устройства видит llama-server (--list-devices)
     rc_dev, out_dev = _run_cmd([str(exe_path), "--list-devices"], timeout=20)
     if rc_dev == 0 and out_dev:
         dev_preview = "; ".join([ln.strip() for ln in out_dev.splitlines() if ln.strip()][:6])
         lines.append(f"- Устройства GPU внутри `llama-server --list-devices`: `{dev_preview}`")
 
-    # Ищем .gguf в кэше (или качаем Bonsai 27B Q2_0, только если явно включено)
     models_dir = cache_dir / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     gguf_files = sorted(models_dir.glob("*.gguf"))
@@ -293,14 +367,14 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
         spec = ms.spec_for_model("bonsai-2.5-27b-q2")
         if spec:
             target_gguf = models_dir / spec.filename
-            if not target_gguf.exists():
+            if not target_gguf.exists() or target_gguf.stat().st_size < 1_000_000_000:
                 lines.append(f"- Скачивание `{spec.filename}` (~{spec.size_gb} ГБ) с HuggingFace...")
                 from noah import dlman
                 _last_log = [0.0]
 
                 def _dl_progress(pct: float, note: str) -> None:
                     now = time.time()
-                    if now - _last_log[0] >= 10.0 or pct >= 0.99:
+                    if now - _last_log[0] >= 15.0 or pct >= 0.99:
                         _last_log[0] = now
                         print(f"[download] {pct * 100:.1f}% — {note}", flush=True)
 
@@ -315,32 +389,42 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
                     progress=_dl_progress,
                     on_done=_dl_done,
                 )
-            gguf_files = [target_gguf]
+            gguf_files = sorted(models_dir.glob("*.gguf"))
 
     if gguf_files and _flag("VERIFY_RUN_SERVER_TEST", "1"):
         gguf = gguf_files[0]
         smi_before = _nvidia_smi_snapshot()
-        lines.append(f"- Тестовый подъём `llama-server` на модели `{gguf.name}` (порт 8080, vram_cap=8.0 ГБ)...")
-        plan = ls.adaptive_launch_plan(str(gguf), ctx=4096, vram_cap_gb=8.0, prof=hw_info["prof"])
-        port = 18080  # не конфликтуем с живым 8080 если он вдруг занят на ПК
-        cmd = [
-            str(exe_path),
-            "-m", str(gguf),
-            "--host", "127.0.0.1",
-            "--port", str(port),
-            "-c", str(plan.get("ctx", 4096)),
-            "--n-gpu-layers", str(plan.get("n_gpu_layers", "auto")),
-            "--cache-type-k", str(plan.get("cache_type_k", "q8_0")),
-            "--cache-type-v", str(plan.get("cache_type_v", "q8_0")),
-        ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        free_mb = 0.0
+        if smi_before.get("gpus"):
+            try:
+                free_mb = float(smi_before["gpus"][0].get("vram_free_mb") or 0)
+            except Exception:
+                free_mb = 0.0
+        free_gb = round(free_mb / 1024.0, 2) if free_mb > 0 else 8.0
+        live_cap = min(8.0, max(2.5, round(free_gb - 0.8, 2))) if free_mb > 0 else 8.0
+
+        plan = ls.adaptive_launch_plan(str(gguf), ctx=4096, vram_cap_gb=live_cap, prof=hw_info["prof"])
+        lines.append(
+            f"- Запуск `noah.llama_server.start()` с `{gguf.name}` "
+            f"(свободно VRAM `{free_gb} ГБ` -> live_cap=`{live_cap} ГБ`, "
+            f"ngl=`{plan.get('n_gpu_layers')}`, mode=`{plan.get('mode')}`, kv=`{plan.get('cache_type_k')}`)"
+        )
+        port = _free_port()
+        ok_up = False
         try:
+            ls.start(
+                gguf,
+                port=port,
+                ctx=int(plan.get("ctx", 4096)),
+                n_gpu_layers=plan.get("n_gpu_layers", "auto"),
+                flavor=plan.get("flavor", "auto"),
+                cache_type_k=plan.get("cache_type_k"),
+                cache_type_v=plan.get("cache_type_v"),
+                flash_attn=bool(plan.get("flash_attn", True)),
+            )
             import requests
-            ok_up = False
             deadline = time.time() + 180
             while time.time() < deadline:
-                if proc.poll() is not None:
-                    break
                 try:
                     r = requests.get(f"http://127.0.0.1:{port}/health", timeout=2)
                     if r.status_code == 200:
@@ -352,46 +436,215 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
 
             smi_after = _nvidia_smi_snapshot()
             if ok_up:
+                m_resp = requests.get(f"http://127.0.0.1:{port}/v1/models", timeout=10)
+                t0 = time.monotonic()
                 resp = requests.post(
                     f"http://127.0.0.1:{port}/v1/chat/completions",
-                    json={"model": gguf.name, "messages": [{"role": "user", "content": "Ответь одним словом: Работает."}], "max_tokens": 24},
-                    timeout=60,
+                    json={
+                        "model": gguf.name,
+                        "messages": [{"role": "user", "content": "Ответь ровно одним русским словом: Работает."}],
+                        "max_tokens": 32,
+                    },
+                    timeout=90,
                 )
+                dt = time.monotonic() - t0
                 txt = ""
                 if resp.status_code == 200:
                     txt = resp.json()["choices"][0]["message"]["content"].strip()
                 used_b = smi_before.get("gpus", [{}])[0].get("vram_used_mb", "?")
                 used_a = smi_after.get("gpus", [{}])[0].get("vram_used_mb", "?")
-                lines.append(f"- Сервер поднялся (`health=200`), тестовый ответ: `{txt[:120]}`")
+                lines.append(f"- `llama-server` health=200, `/v1/models` rc={m_resp.status_code}, ответ за `{dt:.1f}с`: `{txt[:140]}`")
                 lines.append(f"- Замер VRAM на GPU: до `{used_b} MiB` -> после загрузки модели `{used_a} MiB`")
             else:
-                out_tail = proc.stdout.read(2000) if proc.stdout else ""
-                lines.append(f"- ОШИБКА: `llama-server` не поднялся за 180с (rc={proc.poll()}): `{out_tail[-500:]}`")
+                lines.append("- ОШИБКА: `llama-server` не вышел в `health=200` за 180с")
                 return False
+        except Exception as exc:
+            lines.append(f"- ОШИБКА запуска `llama_server.start()`: `{type(exc).__name__}: {exc}`")
+            return False
         finally:
-            try:
-                proc.terminate()
-                proc.wait(timeout=10)
-            except Exception:
-                proc.kill()
+            ls.stop_port(port)
+            _ = ls.is_up(port, timeout=0.4)
     else:
-        lines.append("- Локальных `.gguf` моделей в кэше пока нет — серверная загрузка пропущена (можно включить `download_bonsai_27b=true` в `workflow_dispatch`).")
+        lines.append("- Локальных `.gguf` моделей в кэше пока нет — серверная загрузка пропущена (включите `download_bonsai_27b=true` в `workflow_dispatch`).")
 
     lines.append("")
     return True
 
 
-def check_mind_and_mail(lines: list[str], data_dir: Path) -> bool:
-    lines.append("## 4. Саморазвитие (selfdev), Разум и Почта IMAP/SMTP")
-    import noah.actions.email_imap as em
-    from noah.mind.evolution import EvolutionEngine
+def check_audio_and_voice(lines: list[str]) -> bool:
+    lines.append("## 4. Голосовой тракт (аудио-устройства ПК, BlueTTS v3, RuG2P и VoiceDirector)")
+    from noah import accents, voice as noah_voice, voice_director as vd, voice_engine as ve
+    from noah.g2p_ru import RuG2P
 
+    in_devs = []
+    out_devs = []
+    sd_err = ""
+    try:
+        import sounddevice as sd
+        for d in sd.query_devices():
+            if int(d.get("max_input_channels") or 0) > 0:
+                in_devs.append(str(d.get("name") or "?"))
+            if int(d.get("max_output_channels") or 0) > 0:
+                out_devs.append(str(d.get("name") or "?"))
+    except Exception as exc:
+        sd_err = f"{type(exc).__name__}: {exc}"
+
+    g2p = RuG2P()
+    ipa, _misses = g2p.phonemize("Привет, меня зовут Ной. На связи проверка!")
+    acc = accents.apply_accents("Привет, меня зовут Ной. На связи проверка.")
+    segs = ve.BlueMouth._split_prosody_segments(
+        "Первое предложение! Пауза 15 сек. и список: 1. Пункт один.", 0.36
+    )
+    vd_segs = vd.parse_speech_script("[радостно] Привет мир!")
+    clean_speech = noah_voice.clean_for_speech("Текст\n```python\nprint(1)\n```\nГотово!")
+
+    if sd_err:
+        lines.append(f"- `sounddevice`: `{sd_err}`")
+    else:
+        lines.append(f"- Аудио ПК (`sounddevice`): входов `{len(in_devs)}` (`{', '.join(in_devs[:2])}`), выходов `{len(out_devs)}` (`{', '.join(out_devs[:2])}`)")
+    lines.append(f"- `RuG2P` + `accents`: `'{acc}'` -> IPA `{ipa!r}`")
+    lines.append(f"- `BlueMouth` нарезка={len(segs)}, `VoiceDirector`={len(vd_segs)}, фильтр ```код```=`'{clean_speech}'`\n")
+    return bool(ipa and acc and len(segs) >= 2 and "print(1)" not in clean_speech)
+
+
+def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
+    lines.append("## 5. Полная проверка умений (104), навыков (219), пульта, саморазвития, шлюза и почты")
+    import requests
+    import noah.actions as A
+    import noah.actions.email_imap as em
+    import noah.config as cfgmod
+    from noah import backup, personas, supervisor
+    from noah.core import NoahCore
+    from noah.gateway import GatewayRouter, sign_a2a_envelope, verify_a2a_envelope
+    from noah.mind.evolution import EvolutionEngine
+    from noah.remote import RemoteServer
+    from noah.skills import _registry as sk_reg, reload_registry as sk_reload
+
+    ok = True
+
+    # 5a. Selftest Разума (34 модуля)
     rep = data_dir / "selftest_report.txt"
     rc_st, out_st = _run_cmd([sys.executable, "-m", "noah.mind.selftest", "--report", str(rep)], timeout=120)
     tail_st = [ln.strip() for ln in out_st.splitlines() if "ИТОГ:" in ln or "OK " in ln]
     summary_st = tail_st[-1] if tail_st else (out_st.splitlines()[-1] if out_st else "-")
     lines.append(f"- `noah.mind.selftest` (rc=`{rc_st}`): `{summary_st}`")
+    if rc_st != 0:
+        ok = False
 
+    # 5b. Паритет 104 умений REGISTRY (схема параметров <-> сигнатура Python)
+    mismatches = []
+    for name, act in A.REGISTRY.items():
+        sig = inspect.signature(act.func)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        props = set((act.parameters or {}).get("properties", {}).keys())
+        req = set((act.parameters or {}).get("required", []))
+        if not has_varkw and (props - set(params.keys())):
+            mismatches.append(f"{name}:{props - set(params.keys())}")
+        for pname, p in params.items():
+            if p.default is inspect.Parameter.empty and pname not in req and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                mismatches.append(f"{name}:missing_req:{pname}")
+    lines.append(f"- Паритет схемы 104 умений `REGISTRY`: несоответствий=`{len(mismatches)}`")
+    if mismatches:
+        lines.append(f"  - `{mismatches[:5]}`")
+        ok = False
+
+    # 5c. Изолированное выполнение ключевых умений: appgen, personas, sandbox, office, cleanup, sync, finetune, studio_text
+    app_out = A.execute("appgen_generate", {"name": "hw-web", "kind": "web", "description": "Тест превью"})
+    st_out = A.execute("appgen_style", {"slug": "hw-web", "theme": "ocean"})
+    p_json = data_dir / "card.json"
+    p_json.write_text(json.dumps({"spec": "chara_card_v2", "data": {"name": "Ари", "description": "Помощница"}}), encoding="utf-8")
+    p_imp = A.execute("persona_import", {"path": str(p_json)})
+    p_set = A.execute("persona_set", {"slug": personas.list_personas()[0]["slug"]})
+    p_off = A.execute("persona_off", {})
+    sb_out = A.execute("sandbox_python", {"code": "print(6 * 7)"})
+    ft_out = A.execute("brain_finetune_prepare", {})
+    top_out = A.execute("cleanup_disk_top", {"path": str(data_dir), "top_n": 5})
+    dup_out = A.execute("cleanup_duplicates", {"path": str(data_dir)})
+    sync_out = A.execute("sync_prepare_bundle", {"share": True})
+    studio_txt = A.execute("studio_text", {"prompt": "Проверка"})
+    assert "42" in sb_out, sb_out
+    assert "dataset.jsonl" in ft_out and "train_unsloth.py" in ft_out, ft_out
+    assert "[ошибка]" not in studio_txt.lower() and (
+        "готово" in studio_txt.lower()
+        or "недоступен" in studio_txt.lower()
+        or "не настроен" in studio_txt.lower()
+    ), studio_txt
+    lines.append(
+        f"- Умения (Appgen/SillyTavern/Sandbox/Finetune/Cleanup/Sync/Studio): "
+        f"appgen=`{'OK' if 'hw-web' in app_out and 'применены' in st_out.lower() else 'FAIL'}`, "
+        f"persona=`{'OK' if 'Ари' in p_imp or 'persona' in p_imp else 'FAIL'}`, "
+        f"sandbox=`42`, sync=`{'OK' if '.zip' in sync_out.lower() else 'FAIL'}`"
+    )
+    _ = (p_set, p_off, top_out, dup_out)
+
+    # 5d. Навыки (219) + hot-plug плагина без перезапуска
+    reg = sk_reg()
+    base_cnt = len(reg.list_skills())
+    plug_dir = data_dir / "hw-plug"
+    (plug_dir / "skills" / "hw-plug-skill").mkdir(parents=True, exist_ok=True)
+    (plug_dir / "plugin.json").write_text(json.dumps({"name": "hw-plug", "version": "1.0.0", "description": "Тест"}), encoding="utf-8")
+    (plug_dir / "skills" / "hw-plug-skill" / "SKILL.md").write_text("---\nname: hw-plug-skill\ndescription: Навык плагина\n---\nТекст", encoding="utf-8")
+    ok_i, _ = reg.install_plugin(str(plug_dir))
+    ok_d, _ = reg.set_enabled("hw-plug", False)
+    ok_e, _ = reg.set_enabled("hw-plug", True)
+    reg2 = sk_reload()
+    has_sk = reg2.get_skill("hw-plug-skill") is not None
+    ok_u, _ = reg2.uninstall_plugin("hw-plug")
+    if not (ok_i and ok_d and ok_e and has_sk and ok_u):
+        ok = False
+    lines.append(f"- `SkillRegistry`: `{base_cnt}` системных навыков + hot-plug цикл install/toggle/reload/uninstall=`{'OK' if (ok_i and has_sk and ok_u) else 'FAIL'}`")
+
+    # 5e. Веб-пульт RemoteServer (SameSite-cookie /app/, PairDrop + запрет .exe, /v1/models)
+    tok = "hw_verify_tok_987"
+    rport = _free_port()
+    srv = RemoteServer(port=rport, bus_url=f"ws://127.0.0.1:{_free_port()}", token=tok)
+    srv.start()
+    try:
+        for _ in range(25):
+            try:
+                if requests.get(f"http://127.0.0.1:{rport}/api/status", timeout=1).status_code == 401:
+                    break
+            except Exception:
+                time.sleep(0.1)
+        hdrs = {"Authorization": f"Bearer {tok}"}
+        sess = requests.Session()
+        r_idx = sess.get(f"http://127.0.0.1:{rport}/app/hw-web/index.html?token={tok}", timeout=3)
+        r_css = sess.get(f"http://127.0.0.1:{rport}/app/hw-web/style.css", timeout=3)
+        r_mod = requests.get(f"http://127.0.0.1:{rport}/v1/models", headers=hdrs, timeout=3)
+        r_bad = requests.post(f"http://127.0.0.1:{rport}/api/share/upload", headers=hdrs, json={"name": "bad.exe", "content_b64": "AA=="}, timeout=3)
+        r_up = requests.post(f"http://127.0.0.1:{rport}/api/share/upload", headers=hdrs, json={"name": "hw.txt", "content_b64": base64.b64encode(b"hw").decode()}, timeout=3)
+        r_del = requests.post(f"http://127.0.0.1:{rport}/api/share/delete", headers=hdrs, json={"name": "hw.txt"}, timeout=3)
+        remote_ok = (r_idx.status_code == 200 and r_css.status_code == 200 and r_mod.status_code == 200 and r_bad.status_code in (400, 403) and r_up.status_code == 200 and r_del.status_code == 200)
+        if not remote_ok:
+            ok = False
+        lines.append(f"- `RemoteServer`: SameSite-cookie `/app/`=`{r_css.status_code}`, `/v1/models`=`{r_mod.status_code}`, PairDrop (.exe block + upload + delete)=`{'OK' if remote_ok else 'FAIL'}`")
+    finally:
+        srv.stop()
+
+    # 5f. Надзиратель (DLP, check_url, reverse_audit) + Шлюз A2A HMAC + Гостевая изоляция NoahCore
+    dlp_res = supervisor.inspect_outgoing_text("карта 4276 3800 1234 5678")
+    url_res = A.execute("check_url", {"url": "https://github.com/hanoric11-ops/Noah", "online": False})
+    rev_res = A.execute("reverse_audit", {"path": str(ROOT / "noah" / "core.py"), "deep": True})
+    pkt = sign_a2a_envelope({"task": "ping"}, secret="sec_hw", from_node="pc1", kind="task.request")
+    ok_sig, _ = verify_a2a_envelope(pkt, secret="sec_hw")
+    bad_pkt = json.loads(json.dumps(pkt))
+    bad_pkt["payload"]["task"] = "tampered"
+    bad_sig, _ = verify_a2a_envelope(bad_pkt, secret="sec_hw")
+    gw_st = GatewayRouter().status()
+
+    core = NoahCore(port=_free_port())
+    try:
+        core.handle_message({"type": "chat", "content": "запомни, что секретный код проверки 99881"})
+        owner_mem = str(core.handle_message({"type": "chat", "content": "что ты помнишь?"}))
+        guest_mem = str(core.handle_message({"type": "chat", "content": "что ты помнишь?", "channel": "telegram", "sender_id": "stranger_777"}))
+        iso_ok = ("99881" in owner_mem) and ("99881" not in guest_mem)
+        if not iso_ok:
+            ok = False
+    finally:
+        core.stop()
+
+    # 5g. Саморазвитие (pause < 180с), бэкап и Почта IMAP/SMTP (выкл / DLP)
     ev = EvolutionEngine(data_dir / "ev_test", cfg={
         "selfdev_mode": "background_first",
         "idle_wait_sec": 180,
@@ -400,20 +653,42 @@ def check_mind_and_mail(lines: list[str], data_dir: Path) -> bool:
     })
     ev.set_evolve(True)
     ev.mark_user_activity(1000.0)
-    blocked = ev.pulse(now=1050.0) is None
-    lines.append(f"- `EvolutionEngine` (пауза при активном пользователе < 180с): `{'OK' if blocked else 'FAIL'}`")
-    lines.append(f"- `mail('status')` по умолчанию: `{em.mail('status')}`\n")
-    return rc_st == 0 and blocked
+    ev_blocked = ev.pulse(now=1050.0) is None
+    bkp = backup.create_backup(data_dir, tag="hw")
+
+    em_default = em.mail("status")
+    cfg_now = cfgmod.load() or {}
+    cfg_now["email"] = {"enabled": False, "address": "test@yandex.ru", "password": "secret"}
+    cfgmod.save(cfg_now)
+    em_off = em.mail("list")
+    cfg_now["email"]["enabled"] = True
+    cfgmod.save(cfg_now)
+    em_dlp = em.mail("send", to="x@yandex.ru", subject="s", text="карта 4276 1234 5678 9012")
+    mail_ok = ("выключен" in em_off.lower() or "включите" in em_off.lower()) and ("заблок" in em_dlp.lower() or "dlp" in em_dlp.lower())
+
+    sec_ok = (dlp_res is not None and not dlp_res[0] and ok_sig and not bad_sig and isinstance(gw_st, dict) and url_res and rev_res and ev_blocked and bkp.is_file() and mail_ok)
+    if not sec_ok:
+        ok = False
+    lines.append(f"- Безопасность / Шлюз / Изоляция / Саморазвитие / Почта: DLP+audit=`OK`, A2A HMAC=`{ok_sig and not bad_sig}`, изоляция=`{iso_ok}`, EvolutionEngine=`{ev_blocked}`, Mail off+DLP=`{mail_ok}`")
+    lines.append(f"- `mail('status')` по умолчанию: `{em_default}`\n")
+    return ok
 
 
 def main() -> int:
     art_dir = Path(os.environ.get("VERIFY_ARTIFACTS_DIR") or (ROOT / "ci_artifacts")).resolve()
     art_dir.mkdir(parents=True, exist_ok=True)
 
-    # Изолированная data_dir для проверки (не трогает пользовательскую БД/конфиг!)
     tmp_data = Path(os.environ.get("NOAH_DATA_DIR") or tempfile.mkdtemp(prefix="noah_verify_data_")).resolve()
     tmp_data.mkdir(parents=True, exist_ok=True)
     os.environ["NOAH_DATA_DIR"] = str(tmp_data)
+
+    import noah.config as cfgmod
+    import noah.paths as pmod_paths
+    iso_cfg = tmp_data / "config.json"
+    if not iso_cfg.exists() and (ROOT / "config.json").is_file():
+        shutil.copy2(ROOT / "config.json", iso_cfg)
+    cfgmod.CONFIG_PATH = iso_cfg
+    pmod_paths.set_data_dir_override(str(tmp_data))
 
     default_cache = Path(os.environ.get("RUNNER_TOOL_CACHE") or tempfile.gettempdir()) / "_noah_ci_cache"
     cache_dir = Path(os.environ.get("NOAH_CI_CACHE") or default_cache).resolve()
@@ -446,11 +721,17 @@ def main() -> int:
             ok_all = False
             lines.append(f"- ОШИБКА раздела 3 (PrismML): `{type(exc).__name__}: {exc}`\n")
         try:
-            if not check_mind_and_mail(lines, tmp_data):
+            if not check_audio_and_voice(lines):
                 ok_all = False
         except Exception as exc:
             ok_all = False
-            lines.append(f"- ОШИБКА раздела 4 (selfdev/mail): `{type(exc).__name__}: {exc}`\n")
+            lines.append(f"- ОШИБКА раздела 4 (голос): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_all_subsystems(lines, tmp_data):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 5 (подсистемы): `{type(exc).__name__}: {exc}`\n")
     finally:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")

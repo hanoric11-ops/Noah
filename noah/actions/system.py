@@ -663,7 +663,7 @@ def take_screenshot(save_path: str = "") -> str:
         try:
             import mss
             from PIL import Image
-            with mss.mss() as sct:
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
                 mon = sct.monitors[0] if len(sct.monitors) > 0 else sct.monitors[1]
                 raw = sct.grab(mon)
                 img = Image.frombytes("RGB", raw.size, raw.rgb)

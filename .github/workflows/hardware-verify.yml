@@ -36,7 +36,7 @@ permissions:
 jobs:
   verify-on-pc:
     runs-on: self-hosted
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       PYTHONIOENCODING: "utf-8"
       VERIFY_RUN_SERVER_TEST: "1"

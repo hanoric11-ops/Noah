@@ -159,7 +159,7 @@ class ScreenWatcher:
         from PIL import Image
         try:
             import mss
-            with mss.mss() as sct:
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
                 mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
                 raw = sct.grab(mon)
                 return Image.frombytes("RGB", raw.size, raw.rgb)
