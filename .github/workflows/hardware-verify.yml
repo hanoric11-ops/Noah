@@ -37,12 +37,12 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45
     env:
-      PYTHONIOENCODING: utf-8
-      NOAH_DATA_DIR: ${{ runner.temp }}/noah-ci-data
-      NOAH_CI_CACHE: ${{ runner.workspace }}/_noah_ci_cache
-      VERIFY_ARTIFACTS_DIR: ${{ github.workspace }}/ci_artifacts
-      VERIFY_SETUP_PRISMML: ${{ inputs.setup_prismml != false && '1' || '0' }}
-      VERIFY_DOWNLOAD_BONSAI: ${{ inputs.download_bonsai_27b == true && '1' || '0' }}
+      PYTHONIOENCODING: "utf-8"
+      NOAH_DATA_DIR: "${{ runner.temp }}/noah-ci-data"
+      NOAH_CI_CACHE: "${{ runner.workspace }}/_noah_ci_cache"
+      VERIFY_ARTIFACTS_DIR: "${{ github.workspace }}/ci_artifacts"
+      VERIFY_SETUP_PRISMML: "${{ inputs.setup_prismml != false && '1' || '0' }}"
+      VERIFY_DOWNLOAD_BONSAI: "${{ inputs.download_bonsai_27b == true && '1' || '0' }}"
       VERIFY_RUN_SERVER_TEST: "1"
 
     steps:
@@ -128,7 +128,7 @@ jobs:
           "$NOAH_PY" scripts/verify_hardware.py 2>&1 | tee "$VERIFY_ARTIFACTS_DIR/verify_stdout.txt"
 
       - name: Run pyflakes (undefined names)
-        if: ${{ !cancelled() }}
+        if: success() || failure()
         shell: bash
         run: |
           "$NOAH_PY" -m pyflakes noah > "$VERIFY_ARTIFACTS_DIR/pyflakes.log" 2>&1 || true
@@ -139,7 +139,7 @@ jobs:
           echo "pyflakes OK (0 undefined names)"
 
       - name: Run pytest suite on real OS
-        if: ${{ !cancelled() && inputs.run_full_pytest != false }}
+        if: (success() || failure()) && inputs.run_full_pytest != false
         shell: bash
         run: |
           set -o pipefail
@@ -149,15 +149,15 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: noah-hardware-verify-${{ github.run_number }}
+          name: "noah-hardware-verify-${{ github.run_number }}"
           path: ci_artifacts/
           if-no-files-found: ignore
 
       - name: Post report comment to commit (readable via api.github.com)
         if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
-          JOB_STATUS: ${{ job.status }}
+          GH_TOKEN: "${{ github.token }}"
+          JOB_STATUS: "${{ job.status }}"
         shell: bash
         run: |
           "$NOAH_PY" - <<'PYEOF'
