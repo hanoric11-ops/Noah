@@ -154,9 +154,12 @@ def main() -> int:
                 cwd=str(ROOT),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
             )
-            assert res.returncode == 0, f"selftest failed rc={res.returncode}: {res.stdout[-400:]}"
+            out_txt = (res.stdout or "") + "\n" + (res.stderr or "")
+            assert res.returncode == 0, f"selftest failed rc={res.returncode}: {out_txt[-400:]}"
             ev = EvolutionEngine(tmp / "ev_test", cfg={
                 "selfdev_mode": "background_first",
                 "idle_wait_sec": 180,
@@ -165,7 +168,7 @@ def main() -> int:
             ev.set_evolve(True)
             ev.mark_user_activity(1000.0)
             assert ev.pulse(now=1050.0) is None
-            tail = [ln.strip() for ln in res.stdout.splitlines() if "ИТОГ:" in ln]
+            tail = [ln.strip() for ln in out_txt.splitlines() if "ИТОГ:" in ln]
             return f"{tail[-1] if tail else 'selftest=0'}, Evolution pause guard (<180s) OK"
 
         rep.check("Разум noah.mind.selftest (34/34) и EvolutionEngine", _test_mind_and_evolution)
