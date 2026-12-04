@@ -20,6 +20,7 @@ import importlib
 import io
 import sys
 import types
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -126,13 +127,9 @@ def test_avatar_and_lib_import_without_qt(monkeypatch, tmp_path):
     assert not alib.style_ready("samurai")
 
 
-def test_panel_module_imports_with_stub_qt():
-    """Модуль панели импортируется целиком (ловит ошибки уровня класса).
-
-    Qt-тесты у хозяина строят настоящее окно; здесь нужна дешёвая проверка,
-    что noah/ui/panel.py импортируется без NameError/ImportError — именно
-    такие ошибки ломали запуск в v0.36.1–v0.36.2.
-    """
+@contextmanager
+def stub_qt_panel():
+    """Временно подменить PySide6 стабами, импортировать noah.ui.panel и вернуть sys.modules в исходное состояние."""
     class _Meta(type):
         def __getattr__(cls, name):
             if name.startswith("__"):
@@ -159,28 +156,77 @@ def test_panel_module_imports_with_stub_qt():
         def __getitem__(self, key):
             return _Any()
 
+        def __or__(self, other):
+            return _Any()
+
+        def __ror__(self, other):
+            return _Any()
+
         def __iter__(self):
             return iter(())
 
     def _factory(*a, **k):
         return _Any()
 
-    fake = types.ModuleType("PySide6")
-    for name in ("QtCore", "QtGui", "QtWidgets", "QtSvg"):
-        mod = types.ModuleType(f"PySide6.{name}")
+    saved_mods = {
+        k: sys.modules.get(k)
+        for k in list(sys.modules)
+        if k == "PySide6" or k.startswith("PySide6.") or k == "noah.ui" or k.startswith("noah.ui.")
+    }
+    try:
+        fake = types.ModuleType("PySide6")
+        for name in ("QtCore", "QtGui", "QtWidgets", "QtSvg"):
+            mod = types.ModuleType(f"PySide6.{name}")
 
-        def _get(name, _base=_Base, _sig=_factory):
-            if name.startswith("__"):
-                raise AttributeError(name)
-            return _base if name[:1].isupper() else _sig
+            def _get(name, _base=_Base, _sig=_factory):
+                if name.startswith("__"):
+                    raise AttributeError(name)
+                return _base if name[:1].isupper() else _sig
 
-        mod.__getattr__ = _get
-        setattr(fake, name, mod)
-        sys.modules[f"PySide6.{name}"] = mod
-    sys.modules["PySide6"] = fake
-    sys.modules.pop("noah.ui.panel", None)
-    mod = importlib.import_module("noah.ui.panel")
-    assert hasattr(mod, "Panel")
+            mod.__getattr__ = _get
+            setattr(fake, name, mod)
+            sys.modules[f"PySide6.{name}"] = mod
+        sys.modules["PySide6"] = fake
+        for k in list(sys.modules):
+            if k == "noah.ui" or k.startswith("noah.ui."):
+                sys.modules.pop(k, None)
+        noah_pkg = sys.modules.get("noah")
+        if noah_pkg is not None and hasattr(noah_pkg, "ui"):
+            try:
+                delattr(noah_pkg, "ui")
+            except Exception:
+                pass
+        yield importlib.import_module("noah.ui.panel")
+    finally:
+        for k in list(sys.modules):
+            if k == "PySide6" or k.startswith("PySide6.") or k == "noah.ui" or k.startswith("noah.ui."):
+                sys.modules.pop(k, None)
+        noah_pkg = sys.modules.get("noah")
+        if noah_pkg is not None and hasattr(noah_pkg, "ui"):
+            try:
+                delattr(noah_pkg, "ui")
+            except Exception:
+                pass
+        for k, v in saved_mods.items():
+            if v is not None:
+                sys.modules[k] = v
+                if k == "noah.ui" and noah_pkg is not None:
+                    setattr(noah_pkg, "ui", v)
+                elif k.startswith("noah.ui."):
+                    ui_pkg = sys.modules.get("noah.ui")
+                    if ui_pkg is not None:
+                        setattr(ui_pkg, k.split(".", 2)[2], v)
+
+
+def test_panel_module_imports_with_stub_qt():
+    """Модуль панели импортируется целиком (ловит ошибки уровня класса).
+
+    Qt-тесты у хозяина строят настоящее окно; здесь нужна дешёвая проверка,
+    что noah/ui/panel.py импортируется без NameError/ImportError — именно
+    такие ошибки ломали запуск в v0.36.1–v0.36.2.
+    """
+    with stub_qt_panel() as mod:
+        assert hasattr(mod, "Panel")
 
 
 def test_settings_page_source_mentions_blue_only():

@@ -158,6 +158,7 @@ def test_loadguard_counts_memory_and_gpu(monkeypatch):
 
 def test_loadguard_without_gpu_does_not_divide_by_zero(monkeypatch):
     import noah.loadguard as lg
+    lg._last.clear()
     out = {"cpu_pct": 2.0, "mem_gb": 0.0, "source": "psutil"}
     assert lg._weighted_load(out, None) == 2.0
     lg._last.update(out)

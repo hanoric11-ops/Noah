@@ -72,6 +72,7 @@ class Mind:
             store=self.knowledge)
         self._brain_lock = threading.Lock()
         self._router = None
+        self._router_sig: str = ""
         self._pending_confirm: str | None = None
 
     def set_profile(self, profile: str) -> None:
@@ -81,23 +82,61 @@ class Mind:
         self.knowledge.profile = prof
         self.semantic.profile = prof
 
+    def reset_router(self) -> None:
+        """Сбросить кэш маршрутизатора (после смены настроек мозгов)."""
+        with self._brain_lock:
+            self._router = None
+            self._router_sig = ""
+
+    def mark_user_activity(self, ts: float | None = None) -> None:
+        """Сообщить движку саморазвития о диалоге с пользователем."""
+        try:
+            self.evolution.mark_user_activity(ts=ts)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ мозг (роль selfdev)
     def _ask_brain(self, system: str, user: str) -> str | None:
-        """Вызов мозга Ной ролью selfdev; при недоступности — None, не падаем."""
+        """Вызов мозга Ной ролью selfdev; при изменении настроек — пересобирает Router
+        и при необходимости поднимает локальный llama-server для модели selfdev."""
+        import json as _json
+        _cfg: dict = {}
+        try:
+            from noah.config import load as load_config
+            _cfg = load_config() or {}
+        except Exception:
+            _cfg = {}
+
+        brains_cfg = _cfg.get("brains") or {}
+        privacy_cfg = _cfg.get("privacy") or {}
+        try:
+            sig = _json.dumps({"brains": brains_cfg, "privacy": privacy_cfg}, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            sig = ""
+
         with self._brain_lock:
             router = self._router
-        if router is None:
+            same = bool(router is not None and (not sig or sig == self._router_sig))
+        if not same:
             try:
                 from noah.brains import Router
-                from noah.config import load as load_config
-                _cfg = load_config()
-                router = Router(_cfg.get("brains") or {}, _cfg.get("privacy") or {})
+                router = Router(brains_cfg, privacy_cfg)
                 with self._brain_lock:
                     self._router = router
+                    self._router_sig = sig
             except Exception as exc:
                 _jlog("разум", "router_init_error",
                       detail=f"{type(exc).__name__}: {exc}", level="e")
                 return None
+
+        try:
+            prep = getattr(router, "prepare_role_server", None)
+            if callable(prep):
+                prep("selfdev", cfg=_cfg)
+        except Exception as exc:
+            _jlog("разум", "selfdev_server_warn",
+                  detail=f"{type(exc).__name__}: {exc}", level="w")
+
         try:
             content, _tcs, _label = router.chat(
                 [{"role": "system", "content": system},

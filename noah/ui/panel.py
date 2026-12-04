@@ -929,6 +929,24 @@ class _KeyTestWorker(QObject):
         self.api_key, self.model, self.base_url = api_key, model, base_url
 
     def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import llama_server
+                from noah.brains.llamacpp import LlamaCppProvider
+                base = (self.base_url or "").strip() or f"http://127.0.0.1:{llama_server.DEFAULT_SELFDEV_PORT}"
+                p = LlamaCppProvider(base_url=base, model=self.model or "auto", role=self.tag or "main")
+                models = p._get_available_models()
+                b = llama_server.find_server_binary()
+                if models:
+                    self.done.emit(self.tag, f"ok|Локальный llama-server на {base} доступен. Модели: {', '.join(models[:4])}|{{}}")
+                elif b is not None:
+                    fl = llama_server.detect_flavor(b)
+                    self.done.emit(self.tag, f"ok|Бинарник llama-server найден ({fl}: {b.name}). Сервер запустится автоматически при обращении роли «{self.tag}».|{{}}")
+                else:
+                    self.done.emit(self.tag, "warn|llama-server не скачан. Нажмите «Скачать PrismML» в разделе «Локальный мозг» или используйте Ollama.|{}")
+            except Exception as exc:
+                self.done.emit(self.tag, f"err|Ошибка проверки llama.cpp: {exc}|{{}}")
+            return
         from noah.brains.openai_cloud import test_connection
         kind, msg, fix = test_connection(self.provider, self.api_key,
                                          self.model, self.base_url)
@@ -950,6 +968,20 @@ class _ModelPickWorker(QObject):
         self.api_key, self.base_url = api_key, base_url
 
     def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import modelstore
+                inst = modelstore.installed_models()
+                if inst:
+                    m = inst[0].id
+                    self.done.emit(self.tag, f"ok|{m}|установлена локальная GGUF-модель ({len(inst)} шт.)")
+                    return
+                rec = modelstore.recommend()
+                m = rec.id if rec else "bonsai-2.5-27b-q2"
+                self.done.emit(self.tag, f"ok|{m}|рекомендованная GGUF-модель (до 8 ГБ VRAM / RAM offload)")
+            except Exception as exc:
+                self.done.emit(self.tag, f"warn|bonsai-2.5-27b-q2|локальный подбор ({exc})")
+            return
         from noah.brains.openai_cloud import (fetch_models, pick_free_model,
                                               PRESETS, FREE_MODEL_CHAINS)
         ids, err = fetch_models(self.provider, self.api_key, self.base_url)
@@ -991,6 +1023,9 @@ class Panel(QMainWindow):
     # голоса Voicebox) приезжают в GUI-поток сигналами — запуск панели больше
     # НЕ ждёт ни PortAudio (с USB-микрофоном это 10–15 с), ни HTTP-проб сервера
     audio_devices_ready = Signal(object)      # (список вывода, список ввода)
+    hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
+    engine_setup_ready = Signal(str)          # итог скачивания PrismML/llama-server из фона
+    voice_mouth_busy = Signal(bool)           # рот говорит/замолчал → анимация аватара
 
     def __init__(self, port: int):
         super().__init__()
@@ -1024,8 +1059,8 @@ class Panel(QMainWindow):
             # v0.30.0 «Голос и уши из интерфейса»: событие «рот заговорил»
             # → ядро глушит будилку (анти-эхо); «рот закончил» → ядро
             # открывает уши без имени на followup_s (как у Алисы).
-            on_start=lambda: self.bus.send({"type": "voice.mouth_start"}),
-            on_idle=lambda: self.bus.send({"type": "voice.mouth_end"}))
+            on_start=self._speaker_started,
+            on_idle=self._speaker_idle)
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
@@ -1040,6 +1075,9 @@ class Panel(QMainWindow):
         self.dl_event.connect(self._dl_event_gui)
         # v0.13.1: фоновые перечитки применяются только в GUI-потоке
         self.audio_devices_ready.connect(self._apply_audio_devices)
+        self.hw_status_ready.connect(self._apply_hw_status)
+        self.engine_setup_ready.connect(self._on_engine_setup_ready)
+        self.voice_mouth_busy.connect(self._on_mouth_busy)
         self._audio_enum_started = False        # перечисление — ровно один раз
 
         self.bridge = BusBridge()
@@ -1061,6 +1099,9 @@ class Panel(QMainWindow):
         self._bubbles: list[str] = []        # html-пузыри текущего диалога
         self._stream_text: str | None = None # печатаемый сейчас ответ
         self._await_stream = False           # ждём ли стриминг после отправки
+        self._voice_stream_active = False    # потоковая озвучка по предложениям
+        self._voice_stream_pos = 0           # сколько символов уже отдано в рот
+        self._voice_stream_spoken = False    # ушла ли в рот хотя бы одна фраза
         self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
         # Фаза 5 «Профили»: кто сейчас за компьютером
@@ -1153,6 +1194,7 @@ class Panel(QMainWindow):
         QTimer.singleShot(700, lambda: self.bus.send({"type": "memory.sessions"}))
         QTimer.singleShot(900, lambda: self.bus.send({"type": "actions.list"}))
         QTimer.singleShot(1100, lambda: self.bus.send({"type": "reminders.list"}))
+        QTimer.singleShot(1200, lambda: self.bus.send({"type": "persona.list"}))
         # v0.17.0: начальное состояние кнопки «Уши» — из config (ядро пришлёт
         # точное состояние voice.wake_state, если шина уже живая)
         self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
@@ -1976,8 +2018,13 @@ class Panel(QMainWindow):
         _is_blue = (isinstance(getattr(ve.ENGINE, "mouth", None), ve.BlueMouth)
                     if hasattr(ve, "BlueMouth") else False)
         if _is_blue:
-            extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime, 44.1 кГц): "
-                     "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
+            prov = getattr(ve.ENGINE.mouth, "_active_provider", "CPUExecutionProvider")
+            if prov in ("CUDAExecutionProvider", "DmlExecutionProvider"):
+                extra = (f"Blue TTS v3 работает на видеокарте ({prov}, 44.1 кГц). "
+                         "Голос применяется к следующим фразам.")
+            else:
+                extra = ("Blue TTS v3 работает на процессоре (ONNX Runtime int8, 44.1 кГц): "
+                         "видеопамять остаётся мозгу. Голос применяется к следующим фразам.")
         else:
             extra = "Голос применяется к следующим фразам."
         # v0.30.0: телеметрия ушей в интерфейсе — сколько распознано и
@@ -1989,15 +2036,95 @@ class Panel(QMainWindow):
                       f"отброшено {st['rejected']}.")
         except Exception:
             pass
-        wake = "будилка вкл" if bool(self.cfg.get("voice", {}).get("wake_enabled", True)) \
+        vcfg = self.cfg.get("voice", {}) if isinstance(self.cfg.get("voice"), dict) else {}
+        stt_dev = str(vcfg.get("stt_device", "auto") or "auto")
+        tts_dev = str(vcfg.get("tts_device", "auto") or "auto")
+        wake = "будилка вкл" if bool(vcfg.get("wake_enabled", True)) \
             else "будилка выкл"
-        extra += f" {wake}."
+        extra += f" Устройства: уши={stt_dev}, речь={tts_dev}. {wake}."
         hwline = ""
         try:
             hwline = hwmod.voice_mode_line() + "."
         except Exception:
             pass
         self.lbl_voice_status.setText(f"{line}. {extra} {hwline}")
+
+    def _selected_num_gpu(self) -> int:
+        """Текущее значение brains.local.num_gpu из виджета (-1=авто, 0=CPU, N>0=слои)."""
+        if not hasattr(self, "cmb_num_gpu"):
+            return -1
+        idx = self.cmb_num_gpu.currentIndex()
+        txt = self.cmb_num_gpu.currentText().strip()
+        if idx >= 0 and txt == self.cmb_num_gpu.itemText(idx):
+            data = self.cmb_num_gpu.itemData(idx)
+            if data is not None:
+                return int(data)
+        m = re.search(r"-?\d+", txt)
+        if m:
+            try:
+                return max(-1, min(999, int(m.group(0))))
+            except ValueError:
+                return -1
+        return -1
+
+    def _apply_hw_status(self, line: str) -> None:
+        if hasattr(self, "lbl_hw_status"):
+            self.lbl_hw_status.setText(str(line or ""))
+        if hasattr(self, "lbl_voice_status"):
+            try:
+                self._update_voice_status()
+            except Exception:
+                pass
+
+    def _on_engine_setup_ready(self, msg: str) -> None:
+        if hasattr(self, "btn_setup_prismml"):
+            self.btn_setup_prismml.setEnabled(True)
+            self.btn_setup_prismml.setText("Скачать PrismML")
+        self._refresh_hw_status(force=False)
+        self._toast(APP_NAME, str(msg or "Готово."), 7000)
+
+    def _setup_prismml_clicked(self) -> None:
+        if hasattr(self, "btn_setup_prismml"):
+            self.btn_setup_prismml.setEnabled(False)
+            self.btn_setup_prismml.setText("Качаю…")
+
+        def _job():
+            try:
+                from noah.actions.models import models_setup_engine
+                res = models_setup_engine(force=True)
+            except Exception as exc:
+                res = f"Ошибка установки PrismML: {exc}"
+            self.engine_setup_ready.emit(res)
+
+        threading.Thread(target=_job, daemon=True, name="noah-prismml-setup").start()
+
+    def _refresh_hw_status(self, force: bool = False) -> None:
+        """Обновить строку о текущем железе (GPU/VRAM/CPU/ускорители) в Настройках."""
+        if not hasattr(self, "lbl_hw_status"):
+            return
+        if force:
+            self.lbl_hw_status.setText("Проверяю видеокарту, VRAM и ускорители…")
+
+            def _job():
+                try:
+                    line = hwmod.hardware_status_line(force=True)
+                except Exception:
+                    try:
+                        line = hwmod.voice_mode_line()
+                    except Exception:
+                        line = "данные о железе недоступны"
+                self.hw_status_ready.emit(line)
+
+            threading.Thread(target=_job, daemon=True, name="noah-hw-refresh").start()
+            return
+        try:
+            line = hwmod.hardware_status_line(force=False)
+        except Exception:
+            try:
+                line = hwmod.voice_mode_line()
+            except Exception:
+                line = "данные о железе недоступны"
+        self.lbl_hw_status.setText(line)
 
     def _voice_test(self) -> None:
         """«Послушать» — тестовая фраза выбранным голосом."""
@@ -4125,14 +4252,43 @@ class Panel(QMainWindow):
         iv.addWidget(gb_prof)
         self._settings_extra.append(gb_prof)
 
-        gb_local = QGroupBox("Локальный мозг (Ollama) — основной")
+        gb_local = QGroupBox("Локальный мозг (Ollama / llama.cpp PrismML) — основной")
         fl = QFormLayout(gb_local)
+        self.cmb_local_provider = QComboBox()
+        self.cmb_local_provider.addItems(["ollama", "llamacpp"])
+        self.cmb_local_provider.setCurrentText(str(self.cfg["brains"]["local"].get("provider", "ollama")))
+        _no_wheel(self.cmb_local_provider)
+        self.cmb_local_provider.setToolTip(
+            "ollama — внешний сервис Ollama; llamacpp — встроенный адаптивный llama-server "
+            "(поддержка обычных GGUF и Ternary-Bonsai-2.5-27B Q2_0 с оффлоадом в RAM).")
+        fl.addRow("Движок локально:", self.cmb_local_provider)
+        self.cmb_local_flavor = QComboBox()
+        self.cmb_local_flavor.addItems(["auto", "prismml", "stock"])
+        self.cmb_local_flavor.setCurrentText(str(self.cfg["brains"]["local"].get("flavor", "auto")))
+        _no_wheel(self.cmb_local_flavor)
+        self.cmb_local_flavor.setToolTip(
+            "auto — предпочитает форк PrismML-Eng/llama.cpp (если есть) и совместим со стоковым; "
+            "prismml — форк PrismML с быстрым Q2_0/MTP; stock — стандартный llama.cpp.")
+        _flav_row = QHBoxLayout()
+        _flav_row.addWidget(self.cmb_local_flavor, 1)
+        self.btn_setup_prismml = QPushButton("Скачать PrismML")
+        self.btn_setup_prismml.setObjectName("ghost")
+        self.btn_setup_prismml.setCursor(Qt.PointingHandCursor)
+        self.btn_setup_prismml.setToolTip(
+            "Скачать прекомпилированный адаптивный бинарник PrismML-Eng/llama.cpp "
+            "(CUDA 12.4 / Vulkan / CPU под Windows или Linux)")
+        self.btn_setup_prismml.clicked.connect(self._setup_prismml_clicked)
+        _flav_row.addWidget(self.btn_setup_prismml, 0)
+        fl.addRow("Сборка llama.cpp:", _flav_row)
+        self.ed_vram_cap = QLineEdit(str(self.cfg["brains"].get("vram_cap_gb", 8.0)))
+        self.ed_vram_cap.setPlaceholderText("8.0 (лимит VRAM на массовых ПК с оффлоадом в RAM)")
+        fl.addRow("Потолок VRAM (ГБ):", self.ed_vram_cap)
         self.ed_base_url = QLineEdit(self.cfg["brains"]["local"]["base_url"])
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
         _no_wheel(self.cb_model)
         self.ed_num_ctx = QLineEdit(str(self.cfg["brains"]["local"].get("num_ctx", 8192)))
-        fl.addRow("Адрес Ollama:", self.ed_base_url)
+        fl.addRow("Адрес сервера:", self.ed_base_url)
         row = QHBoxLayout()
         self.refresh_btn = QPushButton("Обновить список")
         self.refresh_btn.setObjectName("ghost")
@@ -4165,6 +4321,46 @@ class Panel(QMainWindow):
         self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
         fl.addRow("Максимум ответа (токены):", self.ed_num_predict)
+        # Выбор слоёв GPU (brains.local.num_gpu) для Ollama и llama.cpp
+        self.cmb_num_gpu = QComboBox()
+        self.cmb_num_gpu.setEditable(True)
+        _no_wheel(self.cmb_num_gpu)
+        for _lbl_g, _val_g in (
+            ("Авто (GPU если есть, -1)", -1),
+            ("Только процессор (CPU, 0)", 0),
+            ("Частично (16 слоёв на GPU)", 16),
+            ("Много (24 слоя на GPU)", 24),
+            ("Максимум на GPU (все слои, 99)", 99),
+        ):
+            self.cmb_num_gpu.addItem(_lbl_g, _val_g)
+        try:
+            _cur_ng = int(self.cfg["brains"]["local"].get("num_gpu", -1))
+        except (TypeError, ValueError):
+            _cur_ng = -1
+        _ng_idx = self.cmb_num_gpu.findData(_cur_ng)
+        if _ng_idx >= 0:
+            self.cmb_num_gpu.setCurrentIndex(_ng_idx)
+        else:
+            self.cmb_num_gpu.setCurrentText(str(_cur_ng))
+        self.cmb_num_gpu.setToolTip(
+            "Сколько слоёв локальной модели переносить на видеокарту:\n"
+            "• -1 (Авто) — движок сам решает по видеопамяти;\n"
+            "• 0 — только процессор (экономит всю видеопамять);\n"
+            "• 16 / 24 / 99 — принудительно (можно ввести своё число).")
+        fl.addRow("Слои на видеокарте (num_gpu):", self.cmb_num_gpu)
+        _hw_row = QHBoxLayout()
+        self.lbl_hw_status = QLabel("")
+        self.lbl_hw_status.setObjectName("pageSub")
+        self.lbl_hw_status.setWordWrap(True)
+        self.btn_hw_refresh = QPushButton("Обновить")
+        self.btn_hw_refresh.setObjectName("ghost")
+        self.btn_hw_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_hw_refresh.setToolTip("Перепроверить видеокарту, свободную VRAM и ускорители")
+        self.btn_hw_refresh.clicked.connect(lambda: self._refresh_hw_status(force=True))
+        _hw_row.addWidget(self.lbl_hw_status, 1)
+        _hw_row.addWidget(self.btn_hw_refresh, 0)
+        fl.addRow("Железо и VRAM:", _hw_row)
+        self._refresh_hw_status(force=False)
         # v0.8.0 «Скорость»: без размышлений и с коротким контекстом
         self.cb_fast = QCheckBox("Быстрый режим: без размышлений, короткий контекст — ответ за 1–3 с")
         self.cb_fast.setChecked(bool(self.cfg["brains"]["local"].get("fast", True)))
@@ -4235,9 +4431,9 @@ class Panel(QMainWindow):
         self._spec_widgets: dict[str, dict] = {}
         spec_roles = (
             ("search", "Поиск в интернете",
-             "Обрабатывает результаты «поищи в интернете». Например: glm-4.5-flash или glm-4.7-flash (обе бесплатны), z-ai/glm-4.5-air:free (OpenRouter)"),
+             "Обрабатывает результаты «поищи в интернете». Например: glm-4.5-flash, z-ai/glm-4.5-air:free или локальная GGUF (llamacpp)"),
             ("selfdev", "Саморазвитие",
-             "Разбирает отчёты «проверь себя». Например: glm-4.5-flash или glm-4.7-flash (обе бесплатны)"),
+             "Разбирает отчёты «проверь себя». Например: bonsai-2.5-27b-q2 (llamacpp), glm-4.5-flash или z-ai/glm-4.5-air:free"),
         )
         for role, title, hint in spec_roles:
             sc = spec_cfg.get(role, {})
@@ -4247,12 +4443,12 @@ class Panel(QMainWindow):
             cb_on.setChecked(bool(sc.get("enabled", False)))
             fls2.addRow(cb_on)
             cmb = QComboBox()
-            cmb.addItems(["glm", "glm_bigmodel", "openrouter", "groq"])
+            cmb.addItems(["llamacpp", "glm", "glm_bigmodel", "openrouter", "groq"])
             cmb.setCurrentText(str(sc.get("provider", "glm")))
             _no_wheel(cmb)
             fls2.addRow("Провайдер:", cmb)
             ed_key = QLineEdit(str(sc.get("api_key", "")))
-            ed_key.setPlaceholderText("Вставьте ключ (хранится только на вашем ПК)")
+            ed_key.setPlaceholderText("API-ключ (для облака) или пусто для локального llamacpp")
             self._autostrip(ed_key)
             ed_model = QLineEdit(str(sc.get("model", "")))
             ed_model.setPlaceholderText(hint)
@@ -4260,7 +4456,7 @@ class Panel(QMainWindow):
                 lambda p, w=ed_model: self._sync_model_default(p, w))
             self._sync_model_default(cmb.currentText(), ed_model)
             ed_base = QLineEdit(str(sc.get("base_url", "")))
-            ed_base.setPlaceholderText("Свой OpenAI-совместимый адрес (необязательно)")
+            ed_base.setPlaceholderText("Свой адрес (например http://127.0.0.1:8081 для отдельного llama-server)")
             key_row = QHBoxLayout()
             key_row.addWidget(ed_key, 1)
             key_row.addWidget(self._mk_test_btn(role, cmb, ed_key, ed_model, ed_base))
@@ -4300,6 +4496,87 @@ class Panel(QMainWindow):
         flr.addRow(self.cb_privacy)
         iv.addWidget(gb_route)
 
+        # Саморазвитие: приоритет фонового анализа при работе ПК + ночной режим
+        _mcfg = self.cfg.get("mind", {})
+        gb_selfdev = QGroupBox("Саморазвитие (приоритет фона при работе ПК + ночной режим)")
+        flsd = QFormLayout(gb_selfdev)
+        self.cmb_selfdev_mode = QComboBox()
+        for _sm_lbl, _sm_val in (
+            ("Фон (приоритет при простое ПК), ночью дополнительно", "background_first"),
+            ("Только в фоне при работе ПК (ночь отключена)", "background_only"),
+            ("Только ночью (23:00–07:00)", "night_only"),
+        ):
+            self.cmb_selfdev_mode.addItem(_sm_lbl, _sm_val)
+        _cur_sm = str(_mcfg.get("selfdev_mode", "background_first"))
+        _sm_idx = self.cmb_selfdev_mode.findData(_cur_sm)
+        self.cmb_selfdev_mode.setCurrentIndex(_sm_idx if _sm_idx >= 0 else 0)
+        _no_wheel(self.cmb_selfdev_mode)
+        flsd.addRow("Режим самоанализа:", self.cmb_selfdev_mode)
+        self.ed_selfdev_idle = QLineEdit(str(_mcfg.get("idle_wait_sec", 180)))
+        self.ed_selfdev_idle.setPlaceholderText("180 — секунд тишины в чате перед фоновым запуском")
+        flsd.addRow("Пауза простоя, с:", self.ed_selfdev_idle)
+        self.ed_selfdev_port = QLineEdit(str(self.cfg["brains"]["local"].get("selfdev_port", 8081)))
+        self.ed_selfdev_port.setPlaceholderText("8081 — отдельный порт локального llama-server для selfdev")
+        flsd.addRow("Порт selfdev llama.cpp:", self.ed_selfdev_port)
+        sd_hint = QLabel(
+            "Компьютер не обязан работать всю ночь: по умолчанию Ной запускает "
+            "самоанализ в фоне во время обычной работы ПК (когда вы не пишете в чат) "
+            "и, если ПК остался включён ночью, делает дополнительный прогон 23:00–07:00.")
+        sd_hint.setObjectName("pageSub")
+        sd_hint.setWordWrap(True)
+        flsd.addRow(sd_hint)
+        iv.addWidget(gb_selfdev)
+        self._settings_extra.append(gb_selfdev)
+
+        # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru) и VirusTotal API
+        _ecfg = self.cfg.get("email", {})
+        _sec_vt = (self.cfg.get("security", {}) or {}).get("virustotal", {}) or {}
+        gb_integ = QGroupBox("Почта (IMAP / SMTP — Яндекс, Mail.ru) и безопасность (VirusTotal)")
+        flin = QFormLayout(gb_integ)
+        self.cb_email_on = QCheckBox("Включить почту (стандартный IMAP/SMTP для чтения и отправки писем)")
+        self.cb_email_on.setChecked(bool(_ecfg.get("enabled", True)))
+        flin.addRow(self.cb_email_on)
+        self.cmb_email_preset = QComboBox()
+        self.cmb_email_preset.addItems(["yandex", "mailru", "custom"])
+        self.cmb_email_preset.setCurrentText(str(_ecfg.get("preset", "yandex")))
+        _no_wheel(self.cmb_email_preset)
+        flin.addRow("Почтовый сервис:", self.cmb_email_preset)
+        self.ed_email_addr = QLineEdit(str(_ecfg.get("address", "")))
+        self.ed_email_addr.setPlaceholderText("user@yandex.ru")
+        flin.addRow("Email (логин):", self.ed_email_addr)
+        self.ed_email_pass = QLineEdit(str(_ecfg.get("password", "")))
+        self.ed_email_pass.setEchoMode(QLineEdit.Password)
+        self.ed_email_pass.setPlaceholderText("Пароль приложения (id.yandex.ru → Безопасность → Пароли приложений)")
+        flin.addRow("Пароль приложения:", self.ed_email_pass)
+        self.ed_email_imap = QLineEdit(str(_ecfg.get("imap_host", "imap.yandex.ru")))
+        self.ed_email_smtp = QLineEdit(str(_ecfg.get("smtp_host", "smtp.yandex.ru")))
+        flin.addRow("IMAP-сервер:", self.ed_email_imap)
+        flin.addRow("SMTP-сервер:", self.ed_email_smtp)
+
+        def _apply_mail_preset(pr: str) -> None:
+            if pr == "yandex":
+                self.ed_email_imap.setText("imap.yandex.ru")
+                self.ed_email_smtp.setText("smtp.yandex.ru")
+            elif pr == "mailru":
+                self.ed_email_imap.setText("imap.mail.ru")
+                self.ed_email_smtp.setText("smtp.mail.ru")
+
+        self.cmb_email_preset.currentTextChanged.connect(_apply_mail_preset)
+        self.ed_vt_key = QLineEdit(str(_sec_vt.get("api_key", "")))
+        self.ed_vt_key.setEchoMode(QLineEdit.Password)
+        self.ed_vt_key.setPlaceholderText("Необязательный API-ключ VirusTotal (только для проверки SHA-256 хэшей)")
+        self._autostrip(self.ed_vt_key)
+        flin.addRow("VirusTotal API-ключ:", self.ed_vt_key)
+        integ_hint = QLabel(
+            "Пароль приложения хранится только локально в config.json. Отправка писем "
+            "всегда требует подтверждения и проходит DLP-проверку на секреты/карты. "
+            "Ключи Telegram, Discord, Gmail и VirusTotal полностью сохраняются.")
+        integ_hint.setObjectName("pageSub")
+        integ_hint.setWordWrap(True)
+        flin.addRow(integ_hint)
+        iv.addWidget(gb_integ)
+        self._settings_extra.append(gb_integ)
+
         ss = self.cfg.get("screensense", {})
         gb_ss = QGroupBox("Зрение — Ной видит ваш экран (всё локально, никуда не уходит)")
         fls = QFormLayout(gb_ss)
@@ -4319,7 +4596,7 @@ class Panel(QMainWindow):
         _no_wheel(self.cb_vision_model)
         fls.addRow("Модель зрения:", self.cb_vision_model)
         hint = QLabel("Чтобы Ной понимал экран: установите маленькую модель — ollama pull moondream (1,7 ГБ). "
-                      "Без неё работает запасной вариант — встроенный OCR Windows.")
+                      "Без неё работает локальный OCR (встроенный в Windows или Tesseract на Linux).")
         hint.setObjectName("pageSub")
         hint.setWordWrap(True)
         fls.addRow(hint)
@@ -4338,10 +4615,48 @@ class Panel(QMainWindow):
         self.cmb_tts_engine = None            # совместимость: старый код панели
         self.lbl_tts_engine = QLabel(
             "Blue TTS v3 — студийное качество (99M, 44.1 кГц, MOS 4.43/5).\n"
-            "Работает локально на процессоре: видеопамять остаётся мозгу.\n"
+            "Работает локально на выбранном устройстве (GPU CUDA/DirectML или процессор int8).\n"
             "Это единственный движок речи — Kokoro удалён из проекта.")
         self.lbl_tts_engine.setWordWrap(True)
         flv.addRow("Движок речи:", self.lbl_tts_engine)
+        # Устройства ушей (STT) и речи (TTS)
+        self.cmb_stt_device = QComboBox()
+        _no_wheel(self.cmb_stt_device)
+        for _lbl_sd, _val_sd in (
+            ("Авто (GPU если есть, иначе CPU)", "auto"),
+            ("Процессор (CPU)", "cpu"),
+            ("Видеокарта NVIDIA (CUDA)", "cuda"),
+            ("Видеокарта Windows (DirectML)", "dml"),
+        ):
+            self.cmb_stt_device.addItem(_lbl_sd, _val_sd)
+        _cur_sd = str(vcfg.get("stt_device", "auto") or "auto").strip().lower()
+        _sd_idx = self.cmb_stt_device.findData(_cur_sd)
+        self.cmb_stt_device.setCurrentIndex(_sd_idx if _sd_idx >= 0 else 0)
+        self.cmb_stt_device.setToolTip(
+            "Где считать распознавание речи:\n"
+            "• auto — GPU (CUDA для Whisper/GigaAM, DirectML для GigaAM) или CPU;\n"
+            "• cpu — всегда на процессоре (экономит видеопамять для LLM);\n"
+            "• cuda / dml — принудительно на видеокарте с откатом на CPU при ошибке.")
+        flv.addRow("Устройство ушей (STT):", self.cmb_stt_device)
+
+        self.cmb_tts_device = QComboBox()
+        _no_wheel(self.cmb_tts_device)
+        for _lbl_td, _val_td in (
+            ("Авто (GPU CUDA/DirectML, иначе CPU int8)", "auto"),
+            ("Процессор (CPU int8, экономит VRAM)", "cpu"),
+            ("Видеокарта NVIDIA (CUDA, fp32)", "cuda"),
+            ("Видеокарта Windows (DirectML, fp32)", "dml"),
+        ):
+            self.cmb_tts_device.addItem(_lbl_td, _val_td)
+        _cur_td = str(vcfg.get("tts_device", "auto") or "auto").strip().lower()
+        _td_idx = self.cmb_tts_device.findData(_cur_td)
+        self.cmb_tts_device.setCurrentIndex(_td_idx if _td_idx >= 0 else 0)
+        self.cmb_tts_device.setToolTip(
+            "Где синтезировать голос Blue TTS v3:\n"
+            "• auto — CUDA / DirectML если доступны, иначе быстрый CPU int8;\n"
+            "• cpu — процессор int8 (не занимает видеопамять мозга);\n"
+            "• cuda / dml — видеокарта (максимальная скорость синтеза, fp32).")
+        flv.addRow("Устройство речи (TTS):", self.cmb_tts_device)
         # Будилка
         self.cb_wake = QCheckBox("Будилка «Ной» — постоянное слушание микрофона")
         self.cb_wake.setChecked(bool(vcfg.get("wake_enabled", True)))
@@ -4463,6 +4778,31 @@ class Panel(QMainWindow):
             self._update_avatar_lib_label()
         except Exception:
             pass
+        # v0.37 (шаг 1 №30 SillyTavern): карточка личности / персонажа
+        _pers_row = QHBoxLayout()
+        self.cmb_persona = QComboBox()
+        _no_wheel(self.cmb_persona)
+        self.cmb_persona.setToolTip(
+            "Карточка личности (формат SillyTavern JSON/PNG): меняет характер, "
+            "тон и манеру диалога Ноя, не отменяя правил безопасности и действий.")
+        self.cmb_persona.currentIndexChanged.connect(self._persona_changed)
+        _pers_row.addWidget(self.cmb_persona, 1)
+        self.btn_persona_import = QPushButton("Импорт…")
+        self.btn_persona_import.setObjectName("ghost")
+        self.btn_persona_import.setCursor(Qt.PointingHandCursor)
+        self.btn_persona_import.setToolTip("Импортировать карточку персонажа (.json или .png)")
+        self.btn_persona_import.clicked.connect(self._persona_import)
+        _pers_row.addWidget(self.btn_persona_import)
+        self.btn_persona_off = QPushButton("Сбросить")
+        self.btn_persona_off.setObjectName("ghost")
+        self.btn_persona_off.setCursor(Qt.PointingHandCursor)
+        self.btn_persona_off.clicked.connect(self._persona_off)
+        _pers_row.addWidget(self.btn_persona_off)
+        flu.addRow("Личность (персонаж):", _pers_row)
+        try:
+            self._refresh_persona_combo()
+        except Exception:
+            pass
         # v0.9.1: свет рядом с курсором (наш вариант огонька, как у Киры)
         self.cb_glow = QCheckBox("Мягкое свечение рядом с курсором (наш фирменный «огонёк»)")
         self.cb_glow.setChecked(bool(self.cfg.get("ui", {}).get("cursor_glow", True)))
@@ -4549,7 +4889,7 @@ class Panel(QMainWindow):
         self.cb_tray = QCheckBox("Сворачивать в трей при закрытии панели (Ной продолжает работать)")
         self.cb_tray.setChecked(bool(self.cfg.get("ui", {}).get("close_to_tray", True)))
         flu.addRow(self.cb_tray)
-        self.cb_autostart = QCheckBox("Запускать Ной вместе с Windows (скрыто, в трее)")
+        self.cb_autostart = QCheckBox("Запускать Ной вместе с системой (скрыто, в трее)")
         try:
             from noah.actions.system import autostart_enabled
             self.cb_autostart.setChecked(autostart_enabled())
@@ -4600,6 +4940,23 @@ class Panel(QMainWindow):
             lambda: self._quick_chat("отчёт надзирателя"))
         _sv_row.addWidget(btn_sv_report, 1)
         fsv.addRow(_sv_row)
+        _sec_row = QHBoxLayout()
+        self.ed_sec_check = QLineEdit()
+        self.ed_sec_check.setPlaceholderText("URL (https://github.com/...) или путь к файлу")
+        btn_sec_url = QPushButton("Проверить URL")
+        btn_sec_url.setCursor(Qt.PointingHandCursor)
+        btn_sec_url.clicked.connect(self._security_check_url_clicked)
+        btn_sec_file = QPushButton("Реверс-аудит файла")
+        btn_sec_file.setCursor(Qt.PointingHandCursor)
+        btn_sec_file.clicked.connect(self._security_reverse_audit_clicked)
+        _sec_row.addWidget(self.ed_sec_check, 1)
+        _sec_row.addWidget(btn_sec_url)
+        _sec_row.addWidget(btn_sec_file)
+        fsv.addRow("Быстрая проверка:", _sec_row)
+        self.lbl_sec_check = QLabel("")
+        self.lbl_sec_check.setObjectName("pageSub")
+        self.lbl_sec_check.setWordWrap(True)
+        fsv.addRow(self.lbl_sec_check)
         iv.addWidget(gb_super)
         self._settings_extra.append(gb_super)
 
@@ -4705,8 +5062,11 @@ class Panel(QMainWindow):
     def _bind_settings_autosave(self) -> None:
         """Подключить автосохранение ко всем виджетам настроек."""
         edits = [
-            self.ed_user_name, self.ed_base_url, self.ed_num_ctx,
+            self.ed_user_name, self.ed_vram_cap, self.ed_base_url, self.ed_num_ctx,
             self.ed_num_predict, self.ed_api_key, self.ed_cloud_model,
+            self.ed_selfdev_idle, self.ed_selfdev_port,
+            self.ed_email_addr, self.ed_email_pass, self.ed_email_imap, self.ed_email_smtp,
+            self.ed_vt_key,
             self.ed_ss_interval, self.ed_wake_word, self.ed_silence,
             self.ed_followup, self.ed_app_vol, self.ed_voice_vol,
             self.ed_voice_speed, self.ed_index_roots,
@@ -4718,6 +5078,7 @@ class Panel(QMainWindow):
 
         checks = [
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
+            self.cb_email_on,
             self.cb_confirm_all, self.cb_privacy, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
@@ -4729,8 +5090,11 @@ class Panel(QMainWindow):
             cb.toggled.connect(self._schedule_settings_save)
 
         combos = [
-            self.cb_model, self.cmb_provider, self.cmb_route,
-            self.cb_vision_model, self.cmb_stt_model, self.cmb_scale,
+            self.cmb_local_provider, self.cmb_local_flavor,
+            self.cb_model, self.cmb_num_gpu, self.cmb_provider, self.cmb_route,
+            self.cmb_selfdev_mode, self.cmb_email_preset,
+            self.cb_vision_model, self.cmb_stt_model,
+            self.cmb_stt_device, self.cmb_tts_device, self.cmb_scale,
             self.cmb_avatar_style, self.cmb_voice, self.cmb_audio_out,
             self.cmb_audio_in,
         ]
@@ -5169,11 +5533,16 @@ class Panel(QMainWindow):
         b_refresh.setObjectName("ghost")
         b_refresh.setCursor(Qt.PointingHandCursor)
         b_refresh.clicked.connect(self._load_system_skills)
+        b_hotplug = QPushButton("↻ Перечитать плагины")
+        b_hotplug.setObjectName("ghost")
+        b_hotplug.setCursor(Qt.PointingHandCursor)
+        b_hotplug.clicked.connect(self._reload_skills_hotplug)
         b_show = QPushButton("Показать инструкции")
         b_show.setCursor(Qt.PointingHandCursor)
         b_show.clicked.connect(self._show_system_skill)
         srow = QHBoxLayout()
         srow.addWidget(b_refresh)
+        srow.addWidget(b_hotplug)
         srow.addWidget(b_show)
         srow.addStretch(1)
         scv.addLayout(srow)
@@ -5265,6 +5634,11 @@ class Panel(QMainWindow):
             self.bus.send({"type": "skills.delete", "id": s.get("id")})
 
     # ---------------- v0.32.4: системные навыки SKILL.md
+    def _reload_skills_hotplug(self) -> None:
+        """Hot-plug перезагрузка навыков и плагинов через шину (OpenJarvis)."""
+        self.bus.send({"type": "skills.reload"})
+        self._load_system_skills()
+
     def _load_system_skills(self) -> None:
         """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
         status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
@@ -5876,6 +6250,9 @@ class Panel(QMainWindow):
         self._bubbles = []
         self._stream_text = None
         self._await_stream = False
+        self._voice_stream_active = False
+        self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
 
@@ -5886,6 +6263,9 @@ class Panel(QMainWindow):
         self.input.clear()
         self._append_bubble("user", text, ts=time.time())
         self._await_stream = True
+        self._voice_stream_active = (str(channel or "") == "voice")
+        self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._set_status("thinking", "отправлен запрос…")
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
@@ -5898,6 +6278,9 @@ class Panel(QMainWindow):
     def _cancel_chat(self) -> None:
         self._await_stream = False
         self._stream_text = None
+        self._voice_stream_active = False
+        self._voice_stream_pos = 0
+        self._voice_stream_spoken = False
         self._flush_pending = False
         self.bus.send({"type": "chat.cancel"})
         self._set_status("idle")
@@ -6019,26 +6402,67 @@ class Panel(QMainWindow):
         for wdg in (self.sessions_list, self.recent_list, self.home_recent):
             wdg.blockSignals(False)
 
+    def _pump_voice_stream(self) -> None:
+        """Отправлять в Speaker законченные предложения прямо во время стриминга LLM."""
+        if not getattr(self, "_voice_stream_active", False):
+            return
+        if self.speaker is None or str(self.cfg.get("voice", {}).get("engine", "auto")) == "off":
+            return
+        buf = self._stream_text or ""
+        while True:
+            chunk, new_pos = voicemod.next_voice_stream_step(buf, self._voice_stream_pos)
+            if new_pos <= self._voice_stream_pos:
+                break
+            self._voice_stream_pos = new_pos
+            if chunk and voicemod.clean_for_speech(chunk):
+                self._voice_stream_spoken = True
+                self.speaker.say(chunk, force=True)
+
     # ================================================================== ШИНА
     def _on_bus(self, msg: dict) -> None:
         mtype = msg.get("type")
         if mtype == "chat.assistant":
+            final_text = str(msg.get("text", "") or "")
+            prev_stream = self._stream_text or ""
+            streamed_pos = int(getattr(self, "_voice_stream_pos", 0) or 0)
+            was_voice_stream = bool(getattr(self, "_voice_stream_active", False))
+            was_spoken = bool(getattr(self, "_voice_stream_spoken", False))
             self._stream_text = None
             self._await_stream = False
+            self._voice_stream_active = False
+            self._voice_stream_pos = 0
+            self._voice_stream_spoken = False
             self._flush_pending = False
-            self._append_bubble("noah", msg.get("text", ""), msg.get("brain", ""),
+            self._append_bubble("noah", final_text, msg.get("brain", ""),
                                ts=msg.get("ts"))
             self._set_status("idle")
+            if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+                self.avatar.set_emotion("happy", duration_s=2.5)
             self._sessions_refresh.start()
             # v0.17.0 канальность: голосовые запросы — озвучиваем; чат — только
-            # текст. v0.20.0: врата voicebox.enabled заменены на voice.engine
-            # (Voicebox из тракта выведен).
+            # текст. При потоковой озвучке дочитываем только оставшийся хвост.
             if str(msg.get("channel") or "") == "voice" and self.speaker is not None \
                     and str(self.cfg.get("voice", {}).get("engine", "auto")) != "off":
-                self.speaker.say(msg.get("text", ""), force=True)
+                prefix_ok = (
+                    was_voice_stream
+                    and 0 < streamed_pos <= len(final_text)
+                    and prev_stream[:min(24, streamed_pos)] == final_text[:min(24, streamed_pos)]
+                )
+                if was_voice_stream and not prefix_ok and streamed_pos > 0:
+                    self.speaker.stop()
+                to_speak = final_text[streamed_pos:].strip() if prefix_ok else final_text
+                cleaned = voicemod.clean_for_speech(to_speak) if to_speak else ""
+                if cleaned:
+                    self.speaker.say(to_speak, force=True)
+                elif not (prefix_ok and was_spoken) and final_text.strip():
+                    self.speaker.say("Готово, детали показал на экране.", force=True)
         elif mtype == "chat.user_echo":
-            # v0.17.0: голосовая команда будилки — показать в диалоге как реплику хозяина
+            # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
             self._append_bubble("user", str(msg.get("text", "")))
+            self._await_stream = True
+            self._voice_stream_active = True
+            self._voice_stream_pos = 0
+            self._voice_stream_spoken = False
         elif mtype == "voice.wake_status":
             # статус будилки: в журнал панели и в подсказку поля ввода
             txt = str(msg.get("text", ""))
@@ -6057,8 +6481,10 @@ class Panel(QMainWindow):
                 pass
         elif mtype == "voice.partial":
             # живой текст команды: хозяин видит, ЧТО Ной расслышал
-            self.input.setPlaceholderText(f"🎤 {msg.get('text', '')}" if msg.get("text")
-                                          else "Спросите что угодно…")
+            pt = str(msg.get("text", "") or "")
+            self.input.setPlaceholderText(f"🎤 {pt}" if pt else "Спросите что угодно…")
+            if self.avatar is not None and pt:
+                self.avatar.set_state("listening")
         elif mtype == "voice.speak":
             # прямая реплика Ной голосом (подтверждения будилки)
             if self.speaker is not None:
@@ -6073,9 +6499,14 @@ class Panel(QMainWindow):
                 return
             if msg.get("reset"):
                 self._stream_text = ""
+                if self._voice_stream_pos > 0 and self.speaker is not None:
+                    self.speaker.stop()
+                self._voice_stream_pos = 0
+                self._voice_stream_spoken = False
             else:
                 delta = str(msg.get("text", ""))
                 self._stream_text = (self._stream_text or "") + delta
+                self._pump_voice_stream()
             if not getattr(self, "_flush_pending", False):
                 self._flush_pending = True
                 QTimer.singleShot(80, self._flush_chat_now)
@@ -6236,6 +6667,15 @@ class Panel(QMainWindow):
                 self.contacts_result.setText(text)
             if self.tray is not None:
                 self._toast("Ной — контакты" if kind == "contacts" else "Ной", text, 6000)
+        elif mtype == "persona.list":
+            self._refresh_persona_combo(
+                items=msg.get("items") or [],
+                active=str(msg.get("active") or ""),
+            )
+        elif mtype == "persona.result":
+            text = str(msg.get("message", "") or "")
+            if text and self.tray is not None:
+                self._toast("Ной — личность", text, 5000)
         elif mtype == "profiles.edited":
             ok = bool(msg.get("ok"))
             if ok:
@@ -6408,6 +6848,15 @@ class Panel(QMainWindow):
         elif mtype == "mcp.list":
             if msg.get("ok"):
                 self._toast(APP_NAME, str(msg.get("summary") or "MCP готов"), 4000)
+        elif mtype == "skills.plugins":
+            items = msg.get("items") or []
+            total = int(msg.get("total_skills") or 0)
+            lbl = getattr(self, "system_skills_status", None)
+            if lbl is not None:
+                lbl.setText(f"Системные навыки: {total} шт., плагинов: {len(items)}.")
+        elif mtype == "skills.hotplug_result":
+            self._load_system_skills()
+            self._toast(APP_NAME, str(msg.get("message") or "Навыки обновлены"), 4000)
         elif mtype == "core.result":
             rtype = str(msg.get("request_type", ""))
             res = msg.get("result") or {}
@@ -6502,10 +6951,36 @@ class Panel(QMainWindow):
     def _refresh_models(self) -> None:
         self.cb_model.clear()
         self.cb_model.addItem("auto")
+        seen = {"auto"}
+        # Локальные GGUF-модели из каталога / modelstore
         try:
-            r = requests.get(f"{self.ed_base_url.text().rstrip('/')}/api/tags", timeout=4)
+            from noah import modelstore
+            for spec in modelstore.installed_models():
+                if spec.id not in seen:
+                    seen.add(spec.id)
+                    self.cb_model.addItem(spec.id)
+            if "bonsai-2.5-27b-q2" not in seen:
+                seen.add("bonsai-2.5-27b-q2")
+                self.cb_model.addItem("bonsai-2.5-27b-q2")
+        except Exception:
+            pass
+        base = self.ed_base_url.text().rstrip("/")
+        try:
+            r = requests.get(f"{base}/api/tags", timeout=3)
             for m in r.json().get("models", []):
-                self.cb_model.addItem(m.get("name", ""))
+                name = str(m.get("name", "")).strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    self.cb_model.addItem(name)
+        except Exception:
+            pass
+        try:
+            r2 = requests.get(f"{base}/v1/models", timeout=3)
+            for m in r2.json().get("data", []):
+                name = str(m.get("id", "")).strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    self.cb_model.addItem(name)
         except Exception:
             pass
 
@@ -6521,11 +6996,15 @@ class Panel(QMainWindow):
         если поле пустое или в нём модель другого пресета (ничего не затирает)."""
         try:
             from noah.brains.openai_cloud import PRESETS
+            known = {str(p.get("default_model", "")) for p in PRESETS.values()} | {"bonsai-2.5-27b-q2"}
+            cur = model_edit.text().strip()
+            if str(provider) == "llamacpp":
+                if not cur or cur in known:
+                    model_edit.setText("bonsai-2.5-27b-q2")
+                return
             preset = PRESETS.get(str(provider))
             if not preset:
                 return
-            cur = model_edit.text().strip()
-            known = {str(p.get("default_model", "")) for p in PRESETS.values()}
             if not cur or cur in known:
                 model_edit.setText(str(preset["default_model"]))
         except Exception:
@@ -6651,6 +7130,34 @@ class Panel(QMainWindow):
                   .get("user_name", "")) or ""
         self.bus.send({"type": "supervisor.host_remove", "host": host, "who": who})
 
+    def _security_check_url_clicked(self) -> None:
+        val = (self.ed_sec_check.text() or "").strip() if hasattr(self, "ed_sec_check") else ""
+        if not val:
+            if hasattr(self, "lbl_sec_check"):
+                self.lbl_sec_check.setText("Введите URL для быстрой проверки (без сетевого запроса).")
+            return
+        try:
+            from noah.actions.security_audit import check_url
+            out = check_url(val, online=False)
+        except Exception as exc:
+            out = f"Ошибка проверки URL: {exc}"
+        if hasattr(self, "lbl_sec_check"):
+            self.lbl_sec_check.setText(out)
+
+    def _security_reverse_audit_clicked(self) -> None:
+        val = (self.ed_sec_check.text() or "").strip() if hasattr(self, "ed_sec_check") else ""
+        if not val:
+            if hasattr(self, "lbl_sec_check"):
+                self.lbl_sec_check.setText("Укажите путь к файлу для статического реверс-аудита.")
+            return
+        try:
+            from noah.actions.security_audit import reverse_audit
+            out = reverse_audit(val)
+        except Exception as exc:
+            out = f"Ошибка реверс-аудита: {exc}"
+        if hasattr(self, "lbl_sec_check"):
+            self.lbl_sec_check.setText(out)
+
     def _toggle_settings_simple(self, checked: bool) -> None:
         """v0.35.0 (чекап): простой режим — только основное."""
         for _w in getattr(self, "_settings_extra", []):
@@ -6670,6 +7177,18 @@ class Panel(QMainWindow):
         cfg["user_name"] = self.ed_user_name.text().strip()   # совместимость со старыми версиями
         _prof["ask_on_start"] = self.cb_ask_profile.isChecked()
         _prof["wizard_on_start"] = self.cb_wizard.isChecked()
+        cfg["brains"]["local"]["provider"] = self.cmb_local_provider.currentText().strip() or "ollama"
+        cfg["brains"]["local"]["flavor"] = self.cmb_local_flavor.currentText().strip() or "auto"
+        try:
+            cfg["brains"]["vram_cap_gb"] = max(2.0, min(64.0, float(self.ed_vram_cap.text().replace(",", "."))))
+        except ValueError:
+            pass
+        try:
+            _sp = int(self.ed_selfdev_port.text())
+            if 1024 <= _sp <= 65535:
+                cfg["brains"]["local"]["selfdev_port"] = _sp
+        except ValueError:
+            pass
         cfg["brains"]["local"]["base_url"] = self.ed_base_url.text().strip() or "http://localhost:11434"
         model = self.cb_model.currentText().strip() or "auto"
         cfg["brains"]["local"]["preferred_model"] = model
@@ -6685,6 +7204,7 @@ class Panel(QMainWindow):
             cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 512
         except ValueError:
             pass
+        cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()
         cfg["brains"]["local"]["fast"] = self.cb_fast.isChecked()
         cfg["brains"]["cloud"]["enabled"] = self.cb_cloud_on.isChecked()
         cfg["brains"]["cloud"]["provider"] = self.cmb_provider.currentText()
@@ -6701,6 +7221,22 @@ class Panel(QMainWindow):
             }
             for role, w in self._spec_widgets.items()
         }
+        _mind = cfg.setdefault("mind", {})
+        _mind["selfdev_mode"] = str(self.cmb_selfdev_mode.currentData() or "background_first")
+        try:
+            _mind["idle_wait_sec"] = max(15, int(self.ed_selfdev_idle.text()))
+        except ValueError:
+            pass
+        _em = cfg.setdefault("email", {})
+        _em["enabled"] = self.cb_email_on.isChecked()
+        _em["preset"] = self.cmb_email_preset.currentText().strip() or "yandex"
+        _em["address"] = self.ed_email_addr.text().strip()
+        _em["password"] = self.ed_email_pass.text()
+        _em["imap_host"] = self.ed_email_imap.text().strip() or "imap.yandex.ru"
+        _em["smtp_host"] = self.ed_email_smtp.text().strip() or "smtp.yandex.ru"
+        _sec = cfg.setdefault("security", {})
+        _vt = _sec.setdefault("virustotal", {})
+        _vt["api_key"] = self.ed_vt_key.text().strip()
         cfg["actions"]["confirm_all"] = self.cb_confirm_all.isChecked()
         cfg["privacy"]["block_cloud_on_card_numbers"] = self.cb_privacy.isChecked()
         try:
@@ -6738,6 +7274,8 @@ class Panel(QMainWindow):
         except ValueError:
             pass
         _v["stt_model"] = self.cmb_stt_model.currentText().strip() or "auto"
+        _v["stt_device"] = str(self.cmb_stt_device.currentData() or "auto")
+        _v["tts_device"] = str(self.cmb_tts_device.currentData() or "auto")
         _v["stt_gigaam"] = self.cb_stt_gigaam.isChecked()
         try:
             _v["app_volume"] = max(0.0, min(1.0, float(self.ed_app_vol.text())))
@@ -6758,14 +7296,18 @@ class Panel(QMainWindow):
                 self.speaker.app_volume = float(_v.get("app_volume", 1.0))
             except Exception:
                 pass
-        # Применяем движок речи сразу
+        # Применяем движок речи и выбранные устройства (GPU/CPU) сразу
+        _mouth_reloaded = False
         try:
-            if ve.ENGINE.mouth is not None:
-                # v0.36.4: рот один (Blue TTS v3) — обновляем скорость сразу
-                if hasattr(ve.ENGINE.mouth, "set_speed"):
-                    ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
+            if ve.ENGINE.ears is not None or ve.ENGINE.mouth is not None:
+                _reconf = ve.ENGINE.reconfigure(cfg)
+                _mouth_reloaded = bool(_reconf.get("mouth_changed"))
         except Exception:
-            pass
+            try:
+                if ve.ENGINE.mouth is not None and hasattr(ve.ENGINE.mouth, "set_speed"):
+                    ve.ENGINE.mouth.set_speed(float(_v.get("voice_speed", 1.0)))
+            except Exception:
+                pass
         # v0.36.4: выбранный голос — id голоса Blue TTS (voice.tts_voice)
         try:
             idx = self.cmb_voice.currentIndex()
@@ -6777,6 +7319,13 @@ class Panel(QMainWindow):
                     ve.ENGINE.mouth.set_voice(ids[idx])
         except Exception:
             pass
+        self._update_voice_status()
+        self._refresh_hw_status(force=False)
+        if _mouth_reloaded:
+            try:
+                QTimer.singleShot(1200, self._update_voice_status)
+            except Exception:
+                pass
         if self.speaker is not None:
             # v0.30.0 ФИКС: раньше рот отключался ВСЕГДА, когда снималась
             # галочка «Озвучивать напоминания» — и голосовые ответы тоже
@@ -7056,6 +7605,75 @@ class Panel(QMainWindow):
                         f"Аватар «{name}» установлен: {why}. Спрайты "
                         "состояний не сделаны — нужны trimesh и Pillow "
                         "(pip install trimesh Pillow).", 11000)
+
+    def _speaker_started(self) -> None:
+        try:
+            self.voice_mouth_busy.emit(True)
+        except Exception:
+            pass
+        self.bus.send({"type": "voice.mouth_start"})
+
+    def _speaker_idle(self) -> None:
+        try:
+            self.voice_mouth_busy.emit(False)
+        except Exception:
+            pass
+        self.bus.send({"type": "voice.mouth_end"})
+
+    def _on_mouth_busy(self, busy: bool) -> None:
+        if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
+            self.avatar.set_speaking(bool(busy))
+
+    def _refresh_persona_combo(self, items: list | None = None,
+                               active: str | None = None) -> None:
+        if not hasattr(self, "cmb_persona"):
+            return
+        if items is None or active is None:
+            try:
+                from noah import personas as _personas_mod
+                items = _personas_mod.list_personas()
+                active = _personas_mod.active_slug()
+            except Exception:
+                items = items or []
+                active = active or ""
+        self.cmb_persona.blockSignals(True)
+        try:
+            self.cmb_persona.clear()
+            self.cmb_persona.addItem("По умолчанию (обычный Ной)", "")
+            for it in items:
+                slug = str(it.get("slug") or "")
+                name = str(it.get("name") or slug)
+                if slug:
+                    self.cmb_persona.addItem(name, slug)
+            idx = self.cmb_persona.findData(str(active or ""))
+            self.cmb_persona.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.cmb_persona.blockSignals(False)
+
+    def _persona_changed(self, _idx: int) -> None:
+        if not hasattr(self, "cmb_persona"):
+            return
+        slug = str(self.cmb_persona.currentData() or "").strip()
+        if slug:
+            self.bus.send({"type": "persona.set", "slug": slug})
+        else:
+            self.bus.send({"type": "persona.off"})
+
+    def _persona_import(self) -> None:
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Импорт карточки персонажа (SillyTavern)",
+                str(Path.home()),
+                "Карточки персонажей (*.json *.png);;Все файлы (*)",
+            )
+        except Exception:
+            path = ""
+        if path:
+            self.bus.send({"type": "persona.import", "path": path})
+
+    def _persona_off(self) -> None:
+        self.bus.send({"type": "persona.off"})
 
     def _samurai_install(self) -> None:
         """Совместимость: старое имя кнопки — установка выбранной модели."""

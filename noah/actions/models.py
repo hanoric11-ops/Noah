@@ -30,11 +30,20 @@ def models_status() -> str:
                      f"{'(выбрана)' if m.selected else '(не выбрана)'}")
     if selected_model_id():
         h = health()
-        lines.append(f"llama.cpp сервер: binary={h['binary'] or 'не найден'} · "
+        flv = h.get("flavor") or "stock"
+        bld = f" b{h['build']}" if h.get("build") else ""
+        lines.append(f"llama.cpp сервер: binary={h['binary'] or 'не найден'} ({flv}{bld}) · "
                      f"работает={'да' if h['running'] else 'нет'} · порт {h['port']}")
     else:
         lines.append("llama.cpp сервер: локальная модель не выбрана")
     return "\n".join(lines)
+
+
+def models_setup_engine(force: bool = False) -> str:
+    """Скачать и установить адаптивный форк PrismML-Eng/llama.cpp под ОС и GPU (confirm)."""
+    from noah.llama_server import download_prismml_server
+    exe = download_prismml_server(force=bool(force))
+    return f"Форк PrismML llama.cpp установлен: {exe} (готов для Qwen3 и Ternary-Bonsai 2.5 27B Q2_0)."
 
 
 def models_recommend() -> str:
@@ -187,4 +196,17 @@ register(Action(
     parameters={"type": "object", "properties": {}},
     risk="confirm",
     func=models_wizard,
+))
+
+register(Action(
+    name="models_setup_engine",
+    description="Скачать и установить адаптивный бинарник PrismML-Eng/llama.cpp "
+                "(CUDA 12.4 / Vulkan / CPU под Windows и Linux) для обычных GGUF и "
+                "Ternary-Bonsai-2.5-27B Q2_0.",
+    parameters={
+        "type": "object",
+        "properties": {"force": {"type": "boolean", "description": "Переустановить поверх."}},
+    },
+    risk="confirm",
+    func=models_setup_engine,
 ))

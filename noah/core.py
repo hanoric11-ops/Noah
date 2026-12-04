@@ -12,6 +12,7 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 (noah/console.py). Прежнее одноразовое поведение доступно флагом
 --selftest.
 """
+import os
 import queue
 import threading
 import time
@@ -139,7 +140,7 @@ class NoahCore:
         # Применяем ДО первого app_data_dir() и пересваиваем noah.DATA_DIR
         # (у потребителей from noah import DATA_DIR — увидят новую папку).
         _cfg_data = str(self._config.get("paths", {}).get("data_dir") or "").strip()
-        if _cfg_data:
+        if _cfg_data and not os.environ.get("NOAH_DATA_DIR"):
             from noah.paths import set_data_dir_override
             set_data_dir_override(_cfg_data)
             import noah as _noah_mod
@@ -528,6 +529,11 @@ class NoahCore:
         except Exception as exc:
             journal_log("ядро", "router_reload_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
+        try:
+            from noah import llama_server as _ls
+            _ls.reconfigure_for_config()
+        except Exception:
+            pass
         # Зрение / ScreenWatcher
         ss = cfg.get("screensense", {}) or {}
         if getattr(self, "_screenwatcher", None) is not None:
@@ -819,14 +825,21 @@ class NoahCore:
             if m.get("role") == "user":
                 last_user = str(m.get("content", "") or "").strip().lower()
                 break
-        # Простые фразы — быстрый ответ без мозга
-        if last_user and len(last_user) < 40:
+        # Простые фразы — быстрый ответ без мозга (отключено при активной карточке
+        # личности, чтобы даже приветствие звучало в образе персонажа)
+        try:
+            from noah import personas as _personas_mod
+            _persona_slug = _personas_mod.active_slug() or ""
+        except Exception:
+            _persona_slug = ""
+        if last_user and len(last_user) < 40 and not _persona_slug:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
-        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю)
+        # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю и личности)
         prof_prefix = f"{scope_profile}::" if scope_profile else ""
-        cache_key = (prof_prefix + last_user[:200]) if last_user else ""
+        pers_prefix = f"persona={_persona_slug}::" if _persona_slug else ""
+        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if last_user else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -1234,6 +1247,8 @@ class NoahCore:
             )
 
             if msg_type == "chat":
+                if getattr(self, "_mind", None) is not None and hasattr(self._mind, "mark_user_activity"):
+                    self._mind.mark_user_activity()
                 # Выбираем изолированные память и разум для активного scope пользователя
                 if is_default_owner or scoped_mgr is None:
                     active_mind = self._mind
@@ -1336,17 +1351,41 @@ class NoahCore:
                                 "рамках текущего вопроса, не раскрывая личные сведения."
                             ),
                         })
+                    # Активная карточка личности (v0.37 шаг 1 №30 SillyTavern):
+                    # врезается напрямую в системный промпт ядра (даже без mind),
+                    # не дублируя блок, если mind.context_block уже вложил его.
+                    if (scope is None or scope.tier != "unverified") and not (
+                        kn and "ЛИЧНОСТЬ (" in str(kn)
+                    ):
+                        try:
+                            from noah import personas as _personas_mod
+                            _fast_p = bool(
+                                ((self._config.get("brains") or {}).get("local") or {}).get("fast", True)
+                            )
+                            _pb = _personas_mod.persona_block(fast=_fast_p)
+                            if _pb:
+                                chat_msgs.insert(0, {"role": "system", "content": _pb})
+                        except Exception:
+                            pass
                     # v0.32.2: релевантные системные навыки SKILL.md
                     sk = self._skills_context(str(content or ""))
                     if sk:
                         chat_msgs.insert(0, {"role": "system", "content": sk})
                     # v0.33.18: мобильный ассистент — адаптация под телефон
-                    if str(message.get("channel", "")).lower() in ("mobile", "phone"):
+                    _ch_low = str(message.get("channel", "")).lower()
+                    if _ch_low in ("mobile", "phone"):
                         chat_msgs.insert(0, {"role": "system", "content":
                             "Ты ассистент Ноя, который отвечает на телeeфоне. "
                             "Отвечай кратко и по делу (3-5 предложений, без "
                             "воды), предложи быстрые следующие действия, если "
                             "полезно. Пользователь на телефоне — учти это."})
+                    elif _ch_low == "voice":
+                        chat_msgs.insert(0, {"role": "system", "content":
+                            "Запрос задан голосом — твой ответ будет сразу "
+                            "озвучен вслух. Отвечай живо, разговорно и кратко "
+                            "(1–4 предложения), без блоков кода ```, таблиц, "
+                            "длинных списков и голых ссылок URL; если нужно "
+                            "дать большой вывод или код — кратко перескажи суть."})
 
                     # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
                     scope_prof = scope.profile if scope is not None else None
@@ -2501,6 +2540,13 @@ class VoiceService:
             self._cfg = new
             return
         self._cfg = new
+        if self._built:
+            try:
+                from noah import voice_engine as ve
+                ve.ENGINE.reconfigure(new)
+            except Exception as exc:                         # noqa: BLE001
+                journal_log("ядро", "voice_reconfigure_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
         with self._lock:
             running = self._wake is not None
         if not bool(self._voice_cfg().get("wake_enabled", True)):
@@ -2622,6 +2668,14 @@ _KNOWN_TYPES = frozenset((
     # Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост
     "agents.status", "agents.plan", "agents.run", "agents.cancel",
     "ipw.status", "mcp.list",
+    # v0.37 (шаг 1 №30 SillyTavern): выбор/импорт/сброс карточек личности
+    "persona.list", "persona.set", "persona.off", "persona.import", "persona.delete",
+    # v0.37 (шаг 6 OpenJarvis): hot-plug плагинов и навыков без перезапуска
+    "skills.plugins", "skills.reload", "skills.toggle", "skills.install", "skills.uninstall",
+    # v0.37 (шаг 7 №29 Airi): игровой мост
+    "game.status", "game.connect", "game.command", "game.state", "game.disconnect",
+    # Этап 2/5: мультипользовательский мессенджер-шлюз и A2A
+    "gateway.status", "gateway.inbound", "a2a.message",
 ))
 
 
@@ -2845,6 +2899,66 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             bus.send({"type": "personal.list", "kind": _kind, "items": items})
             return
 
+        if msg_type in ("persona.list", "persona.set", "persona.off",
+                        "persona.import", "persona.delete"):
+            from noah import personas as _personas_mod
+            if msg_type == "persona.list":
+                bus.send({
+                    "type": "persona.list",
+                    "items": _personas_mod.list_personas(),
+                    "active": _personas_mod.active_slug(),
+                })
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _p_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _p_scope.tier != "owner":
+                bus.send({"type": "persona.result", "ok": False,
+                          "message": "Управление личностью доступно только владельцу."})
+                return
+            ok = False
+            msg_out = ""
+            if msg_type == "persona.set":
+                slug = str(message.get("slug") or message.get("name") or "").strip()
+                ok = _personas_mod.set_active(slug)
+                msg_out = (f"Личность «{slug}» включена." if ok
+                           else f"Личность «{slug}» не найдена.")
+            elif msg_type == "persona.off":
+                _personas_mod.off()
+                ok = True
+                msg_out = "Личность сброшена (обычный Ной)."
+            elif msg_type == "persona.import":
+                fpath = str(message.get("path", "") or "").strip()
+                try:
+                    res = _personas_mod.import_card(fpath)
+                    ok = True
+                    msg_out = f"Карточка «{res['name']}» импортирована."
+                except Exception as exc:
+                    ok = False
+                    msg_out = str(exc)
+            elif msg_type == "persona.delete":
+                slug = str(message.get("slug") or message.get("name") or "").strip()
+                ok = _personas_mod.delete_persona(slug)
+                msg_out = ("Карточка удалена." if ok else "Карточка не найдена.")
+            if ok:
+                try:
+                    cache = getattr(core, "_answer_cache", None)
+                    if isinstance(cache, dict):
+                        cache.clear()
+                except Exception:
+                    pass
+            bus.send({"type": "persona.result", "ok": ok, "message": msg_out,
+                      "active": _personas_mod.active_slug()})
+            bus.send({
+                "type": "persona.list",
+                "items": _personas_mod.list_personas(),
+                "active": _personas_mod.active_slug(),
+            })
+            return
+
         if msg_type in ("prefs.add", "prefs.delete",
                         "contacts.add", "contacts.delete", "contacts.import",
                         "contacts.export",
@@ -2861,6 +2975,123 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                           "items": core._reminders.pending(limit=30)})
             bus.send(core._stats_payload())
             return
+
+        if msg_type in ("skills.plugins", "skills.reload", "skills.toggle",
+                        "skills.install", "skills.uninstall"):
+            from noah.skills import _registry as _sk_reg, reload_registry as _sk_reload
+            if msg_type == "skills.plugins":
+                reg = _sk_reg()
+                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                          "total_skills": len(reg.list_skills())})
+                return
+            if msg_type == "skills.reload":
+                reg = _sk_reload()
+                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                          "total_skills": len(reg.list_skills())})
+                bus.send({"type": "skills.hotplug_result", "ok": True,
+                          "message": f"Реестр навыков перезагружен ({len(reg.list_skills())})."})
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _sk_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _sk_scope.tier != "owner":
+                bus.send({"type": "skills.hotplug_result", "ok": False,
+                          "message": "Управление плагинами навыков доступно только владельцу."})
+                return
+            reg = _sk_reg()
+            ok = False
+            msg_out = ""
+            if msg_type == "skills.toggle":
+                ok, msg_out = reg.set_enabled(
+                    str(message.get("name", "") or ""),
+                    bool(message.get("enabled", True)),
+                )
+            elif msg_type == "skills.install":
+                ok, msg_out = reg.install_plugin(str(message.get("path", "") or ""))
+            elif msg_type == "skills.uninstall":
+                ok, msg_out = reg.uninstall_plugin(str(message.get("name", "") or ""))
+            bus.send({"type": "skills.hotplug_result", "ok": ok, "message": msg_out})
+            bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
+                      "total_skills": len(reg.list_skills())})
+            return
+
+        if msg_type in ("game.status", "game.connect", "game.command",
+                        "game.state", "game.disconnect"):
+            from noah.game_bridge import get_bridge as _get_game_bridge
+            gb = _get_game_bridge()
+            if msg_type == "game.status":
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            if msg_type == "game.state":
+                st = gb.update_state(message.get("state") or message)
+                bus.send({"type": "game.status", "state": st})
+                return
+            if msg_type == "game.disconnect":
+                ok, msg_out = gb.disconnect()
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            from noah.user_isolation import resolve_memory_scope
+            _g_scope = resolve_memory_scope(
+                message,
+                default_profile=getattr(core, "_profile", "default"),
+                data_dir=app_data_dir(),
+            )
+            if _g_scope.tier != "owner":
+                bus.send({"type": "game.result", "ok": False,
+                          "message": "Управление игровым мостом доступно только владельцу."})
+                return
+            if msg_type == "game.connect":
+                ok, msg_out = gb.connect(
+                    game=str(message.get("game", "minecraft") or "minecraft"),
+                    host=str(message.get("host", "127.0.0.1") or "127.0.0.1"),
+                    port=int(message.get("port", 25575) or 25575),
+                )
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+            if msg_type == "game.command":
+                ok, msg_out, item = gb.enqueue_command(
+                    command=str(message.get("command", "") or ""),
+                    args=message.get("args") if isinstance(message.get("args"), dict) else None,
+                )
+                bus.send({"type": "game.result", "ok": ok, "message": msg_out, "item": item})
+                bus.send({"type": "game.status", "state": gb.status()})
+                return
+
+        if msg_type in ("gateway.status", "gateway.inbound", "a2a.message"):
+            from noah.gateway import get_gateway as _get_gw, handle_a2a_envelope as _handle_a2a
+            gw = _get_gw(data_dir=app_data_dir())
+            if msg_type == "gateway.status":
+                bus.send({"type": "gateway.status", "state": gw.status()})
+                return
+            if msg_type == "gateway.inbound":
+                res = gw.dispatch_incoming(
+                    channel=str(message.get("channel") or "external"),
+                    sender_id=str(message.get("sender_id") or ""),
+                    text=str(message.get("text") or message.get("content") or ""),
+                    core=core,
+                    profile=str(message.get("profile") or ""),
+                    chat_id=str(message.get("chat_id") or ""),
+                    data_dir=app_data_dir(),
+                )
+                bus.send({"type": "gateway.reply", **res})
+                return
+            if msg_type == "a2a.message":
+                env = message.get("envelope") if isinstance(message.get("envelope"), dict) else message
+                sec = message.get("secret")
+                res = _handle_a2a(
+                    env,
+                    secret=str(sec) if sec is not None else None,
+                    core=core,
+                    data_dir=app_data_dir(),
+                    gateway=gw,
+                )
+                bus.send({"type": "a2a.reply", **res})
+                return
 
         if msg_type == "reminders.list":
             items = core._reminders.pending(limit=30) if core._reminders else []
@@ -3210,16 +3441,23 @@ def serve_forever(port: int) -> int:
     # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
     # llama.cpp сервер запускается сам, если в настройках выбрана
     # локальная модель (noah/llama_server.py). В фоне, без блокировки.
+    _llama_starting_bg = False
     try:
         from noah.llama_server import ensure_for_config as _ensure_llama
         _llama_info = _ensure_llama()
         if _llama_info.get("started"):
+            _llama_starting_bg = (_llama_info.get("reason") != "уже работает")
             journal_log("ядро", "llama_server",
                         detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
                                f"(порт {_llama_info.get('port')})")
     except Exception as _le:
         journal_log("ядро", "llama_server_error",
                     detail=f"{type(_le).__name__}: {_le}", level="w")
+    if not _llama_starting_bg and getattr(core, "_router", None) is not None:
+        try:
+            core._router.warmup_async(delay_s=0.5)
+        except Exception:
+            pass
     # v0.34.10 (пункт 2): фоновые службы (надзиратель, наблюдатель,
     # контроль нагрузки) — в адаптивном режиме: в простое редкие опросы
     # (цель 0–3%), при обработке запроса — интенсивные.

@@ -1,10 +1,34 @@
 # Текущий статус проекта «Ной»
 
-> Обновлено: 03.12.2026 (v0.37.0 — начат шаг 1 дорожной карты, карточки
-> персонажей №30 SillyTavern; до этого 02.12.2026 — код-аудит запуска
-> v0.36.6; 29.11.2026 — капа, 7 пунктов).
+> Обновлено: 03.12.2026 (v0.37.1 — завершены шаги 1–3 дорожной карты v0.37:
+> №30 SillyTavern UI+ядро, №29 Airi живость аватара, №42 bolt.diy + №43 onlook;
+> до этого 03.12.2026 — v0.37.0 старт №30 SillyTavern; 02.12.2026 — код-аудит).
 > Полная сверка реального состояния репозитория, кода и плана.
 > План — в `NOAH_PLAN.md`. Этот файл — статус на момент сверки.
+
+## 🚀 v0.37.1 — шаги 1–3 дорожной карты выполнены (03.12.2026)
+
+1. **Шаг 1 (№30 SillyTavern) — завершён (`noah/core.py`, `noah/ui/panel.py`)**:
+   - Врезка `persona_block` напрямую в системный промпт `NoahCore` (без дублирования, если `mind` уже подмешал блок) для доверенных каналов (`tier != "unverified"`);
+   - Отключение `_quick_reply` и изоляция `cache_key` при активной личности;
+   - Шинные команды `persona.list` / `persona.set` / `persona.off` / `persona.import` / `persona.delete` (изменения доступны только владельцу, очищают `_answer_cache`);
+   - Выбор личности в настройках панели (`cmb_persona`, `btn_persona_import`, `btn_persona_off`) с синхронизацией по шине.
+2. **Шаг 2 (№29 Airi) — живость аватара (`noah/ui/avatar.py`, `noah/ui/panel.py`)**:
+   - Состояние `"listening"` и палитра, естественное моргание (включая двойное), микросаккады взгляда, плавный наклон головы;
+   - Синхронизация с речью (`set_speaking()`, `voice_mouth_busy`, 5-полосный речевой эквалайзер и свечение в `Avatar`), временные микроэмоции (`neutral`, `happy`, `curious`, `focused`, `alert`) и `animation_snapshot()`.
+3. **Шаг 3 (№42 bolt.diy + №43 onlook) — генератор приложений (`noah/actions/appgen.py`)**:
+   - Шаблоны web-прототипов (`default`, `landing`, `dashboard`, `portfolio`, `tool`) на CSS-переменных;
+   - Итеративный цикл `bolt.diy`: автоматические снапшоты `.history/v1..vN`, `appgen_files`, `appgen_iterate` (`find/replace` или `content` с AST-проверкой `.py` до записи и защитой пути), `appgen_rollback`;
+   - Визуальный инспектор и дизайнер `onlook`: `appgen_inspect` (DOM-разбор `index.html` + CSS-токены) и `appgen_style` (темы `dark`/`light`/`ocean`/`emerald`/`sunset`, `--btn-fg` контраст кнопок, CSS-переменные, XSS-безопасная правка текста элемента), свободный подбор порта `appgen_open`.
+4. **Шаг 5 (№41 Qwen3-TTS) — мост `qwentts.cpp` и решётка синтезаторов (`noah/voice_director.py`, `noah/actions/voice_studio.py`)**:
+   - Офлайн-поддержка нативного бинарника `qwentts-cli` + `.gguf` весов рядом с пакетом `qwen_tts` с контролем VRAM ≤ 5.5 ГБ и честным фолбэком на Blue TTS v3; добавлено под-действие `voice_studio(action="synthesizers")`.
+5. **Шаг 6 (OpenJarvis / Hermes) — hot-plug навыков и плагинов (`noah/skills.py`, `noah/actions/skill_forge.py`, `noah/core.py`)**:
+   - Автоматическое отслеживание mtime без перезапуска, манифесты `plugin.json` (пакеты навыков и доп. ключевые слова), сохранение состояния вкл/выкл (`skills_plugins_state.json`), установка с проверкой надзирателя (`install_plugin`) и шинные команды `skills.plugins`/`skills.reload`/`skills.toggle`/`skills.install`/`skills.uninstall`.
+6. **Шаг 7 (№29 Airi игровой мост) — `noah/game_bridge.py`, `noah/actions/game_bridge.py`, `noah/core.py`**:
+   - Действия `game_status`/`game_connect`/`game_command`/`game_disconnect` + шина `game.*` (ограничение хоста до `127.0.0.1`/whitelist, фиксированный словарь команд, DLP-проверка реплик).
+7. **Безопасность Этапа 5 (`noah/actions/security_audit.py`) и Веб-компаньон (`noah/remote/__init__.py`)**:
+   - `check_url` (IDN/омоглифы, `@`-спуфинг, двойные расширения, опц. доменный запрос в `urlscan.io` без утечки query-секретов) и `reverse_audit` (статический PE/ELF/энтропия/строки/скрипты без запуска файла);
+   - В веб-пульте `remote` добавлены вкладка «Студия (Appgen Live Preview)» с cookie-доступом `/app/<slug>/...`, переключение личностей SillyTavern и визуальное выравнивание + Pillow-PNG фолбэк в `archmap.py`.
 
 ## 🎭 v0.37.0 — шаг 1 дорожной карты: карточки персонажей (03.12.2026)
 
@@ -846,3 +870,16 @@ config (`security.allowed_hosts_extra`, v0.33, с логированием; су
 правками — сначала `git stash`, потом `git pull`. В `config.json`
 рекомендуется обновить `num_predict` 16384 → 3072 (фикс обрывов
 длинных ответов v0.36.3).
+
+## 🚀 Продвижение по дорожной карте (03.12.2026, v0.37.1 → текущая ветка)
+
+Завершены и проверены автотестами + визуальным осмотром следующие блоки `NOAH_PLAN.md` и `ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md`:
+
+- **SillyTavern (`noah/personas.py`) + Airi-живость (`noah/ui/avatar.py`)**: выбор/импорт/сброс карточек в `panel.py` и `remote/`, изоляция `persona` в кэше ядра `NoahCore`, 5-полосная волна речи, моргание/микросаккады/микроэмоции аватара.
+- **Appgen (`noah/actions/appgen.py`) + Веб-пульт (`noah/remote/__init__.py`) + Archmap (`noah/actions/archmap.py`)**: цикл `iterate/rollback`, DOM-инспектор `inspect` и смена тем `style` (`--btn-fg` для светлой темы), встроенное live-превью `/app/<slug>/` через SameSite-cookie, выбор свободного порта `_pick_free_port(8000)`, top-aligned колонки и кириллический TTF в PNG `archmap`.
+- **Голосовая студия (`noah/voice_director.py`) + Hot-plug (`noah/skills.py`) + Безопасность (`noah/actions/security_audit.py`) + Игровой мост (`noah/game_bridge.py`)**: синтезаторы `blue_v3` / `qwen3_tts` (`qwentts-cli`), `plugin.json` hot-reload по mtime, `check_url` (`urlscan.io`), статический `reverse_audit`, безопасный локальный игровой мост `game.*`.
+- **Шлюз каналов + A2A HMAC (`noah/gateway.py`, `noah/actions/gateway.py`)**: единый `GatewayRouter` со скользящим rate-limit по `access_tiers`, DLP/маскировкой ответов и подписанными HMAC-SHA256 A2A-конвертами (анти-replay, шина `gateway.*` и `a2a.message`).
+- **Локальное дообучение QLoRA/Unsloth (`noah/mind/finetune.py`, `noah/actions/brain.py`)**: `recommend_qlora_plan` под бюджет VRAM (5–6 ГБ, `4bit-nf4` + экспорт GGUF `q4_k_m`), DLP-очистка обучающих пар и генерация `dataset.jsonl` + `train_unsloth.py` без автозапуска GPU.
+- **UX панели (`noah/ui/panel.py`)**: кнопка hot-plug плагинов `↻ Перечитать плагины` и форма быстрой проверки URL / реверс-аудита на вкладке Надзирателя (со строгим CRLF).
+- **Companion, LAN-обмен и анализ диска (`noah/remote/__init__.py`, `noah/actions/cleanup.py`, `noah/actions/sync_companion.py`)**: OpenAI-совместимый API (`/v1/models`, `/v1/chat/completions` с `Bearer`-авторизацией для Open-WebUI), LAN-обмен файлами в стиле PairDrop (`/api/share/*` + 4-я вкладка пульта без опасных расширений), поиск дубликатов `cleanup_duplicates` (SHA-256) и тяжёлых каталогов `cleanup_disk_top` (`MangoDisk`/`dua`), статус `Syncthing` и безопасные архивы переноса `sync_prepare_bundle` без секретов и токенов.
+

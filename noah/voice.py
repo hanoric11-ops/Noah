@@ -24,6 +24,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import uuid
@@ -93,24 +94,126 @@ def _normalize_gain(arr):
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2190-\u21FF"
     "\u2300-\u23FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\uFE0F\u200D]+")
-_MD_RE = re.compile(r"[*_`#>~\[\]]+")
-_WS_RE = re.compile(r"\s{2,}")
+_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?(?:```|$)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|mailto:|/)[^)]*\)")
+_ANGLE_URL_RE = re.compile(r"<(https?://[^>]+)>")
+_URL_RE = re.compile(r"https?://([^\s<>\"'()]+)")
+_TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+_MD_RE = re.compile(r"[*_`#>~\[\]|]+")
+_WS_RE = re.compile(r"\s+")
+
+
+def _url_to_host(match: re.Match) -> str:
+    raw = match.group(1)
+    trail = ""
+    while raw and raw[-1] in ".,!?;:":
+        trail = raw[-1] + trail
+        raw = raw[:-1]
+    host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if host.lower().startswith("www."):
+        host = host[4:]
+    return (host or "ссылка") + trail
 
 
 def clean_for_speech(text: str) -> str:
-    """Текст для рта: без эмодзи/разметки/служебных скобок и тегов эмоций."""
+    """Текст для рта: без кода, таблиц, длинных URL, эмодзи, разметки и тегов эмоций."""
     t = str(text or "")
     try:
         from noah.voice_director import strip_voice_markers
         t = strip_voice_markers(t)
     except Exception:
         pass
+    t = _CODE_BLOCK_RE.sub(" ", t)
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _ANGLE_URL_RE.sub(r"\1", t)
+    t = _URL_RE.sub(_url_to_host, t)
+    t = _TABLE_SEP_RE.sub(" ", t)
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"\[(?:✓|✖|ok|ok:|—)[^\]]*\]", " ", t, flags=re.IGNORECASE)
     t = _MD_RE.sub(" ", t)
     t = t.replace("№", "номер ").replace("→", " — ").replace("%", " процентов")
     t = _WS_RE.sub(" ", t).strip()
     return t
+
+
+_STREAM_CUT_RE = re.compile(r"(?:[.!?…]+(?=\s|\n|$)|\n{2,})")
+_STREAM_ABBR_RE = re.compile(
+    r"(?:^|[\s(])(?:т\.?\s*д|т\.?\s*п|т\.?\s*е|и\s+др|пр|см|стр|рис|"
+    r"сек|мин|руб|коп|шт|тыс|млн|млрд|г|ул|д|кв|в|гл|табл)\.$",
+    re.IGNORECASE,
+)
+_STREAM_LIST_NUM_RE = re.compile(r"(?:^|\n)\s*\d+\.$")
+_STREAM_INITIAL_RE = re.compile(r"(?:^|\s)[А-ЯЁA-Z]\.$")
+
+
+def next_voice_stream_step(buf: str, pos: int) -> tuple[str | None, int]:
+    """Следующий шаг потоковой озвучки: (текст_или_пусто, новая_позиция).
+
+    - None и pos == old_pos: пока рано озвучивать (копим токены или ждём конец ```).
+    - "" и new_pos > old_pos: пропущен блок кода ```...``` или короткий тег без озвучки.
+    - непустой str и new_pos > old_pos: законченная фраза для Speaker.
+    """
+    n = len(buf)
+    if pos >= n or buf.lstrip().startswith(("{", "[")):
+        return None, pos
+
+    rem = buf[pos:]
+    fence = rem.find("```")
+    if fence == 0:
+        end_fence = rem.find("```", 3)
+        if end_fence < 0:
+            return None, pos
+        new_pos = pos + end_fence + 3
+        while new_pos < n and buf[new_pos] in " \t\n\r":
+            new_pos += 1
+        return "", new_pos
+
+    work = rem[:fence] if fence > 0 else rem
+    if fence < 0 and len(work.strip()) < 14:
+        return None, pos
+
+    search_at = 0
+    chosen_end: int | None = None
+    while True:
+        m = _STREAM_CUT_RE.search(work, search_at)
+        if not m:
+            break
+        end = m.end()
+        if fence < 0 and end >= len(work) and not work.endswith(("\n", "!", "?", "…")):
+            break
+        cand = work[:end]
+        if cand.endswith("."):
+            if (
+                _STREAM_ABBR_RE.search(cand)
+                or _STREAM_LIST_NUM_RE.search(cand)
+                or _STREAM_INITIAL_RE.search(cand)
+            ):
+                search_at = end
+                continue
+        if len(cand.strip()) < 12:
+            next_m = _STREAM_CUT_RE.search(work, end)
+            if not next_m:
+                if fence > 0 and len(work.strip()) >= 8:
+                    chosen_end = len(work)
+                break
+            search_at = end
+            continue
+        chosen_end = end
+        break
+
+    if chosen_end is None:
+        if fence > 0:
+            chosen_end = len(work)
+        else:
+            return None, pos
+
+    chunk = work[:chosen_end].strip()
+    new_pos = pos + chosen_end
+    while new_pos < n and buf[new_pos] in " \t\n\r":
+        new_pos += 1
+    if fence > 0 and len(chunk) < 4:
+        return "", new_pos
+    return (chunk or None), new_pos
 
 
 def tmp_wav(kind: str = "noah") -> Path:
@@ -291,7 +394,9 @@ def default_input() -> tuple:
 # «Ной молчит». Теперь ползунок в Настройках управляет ЕЮ же.
 
 def _endpoint_device(device=None):
-    """WASAPI-устройство Windows, соответствующее выбранному в Ное."""
+    """WASAPI-устройство Windows, соответствующее выбранному в Ное (только Windows)."""
+    if sys.platform != "win32":
+        return None
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception:                                 # noqa: BLE001
@@ -363,6 +468,8 @@ _APP_VOL_LAST = None             # что прочитали в последни
 
 def app_sessions(hints=_APP_HINTS) -> list:
     """Аудиосессии этого приложения в микшере Windows (может быть 0..N)."""
+    if sys.platform != "win32":
+        return []
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception:                                 # noqa: BLE001
@@ -563,11 +670,16 @@ def write_wav_48k(out_wav: Path, data, src_rate: int,
         w.setsampwidth(2)
         w.setframerate(48000)
         if stereo:
-            st = _array.array("h")
-            for s in mono:
-                st.append(s)
-                st.append(s)
-            w.writeframes(st.tobytes())
+            try:
+                import numpy as np
+                arr_i = np.frombuffer(mono.tobytes(), dtype="<i2")
+                w.writeframes(np.column_stack([arr_i, arr_i]).tobytes())
+            except Exception:
+                st = _array.array("h")
+                for s in mono:
+                    st.append(s)
+                    st.append(s)
+                w.writeframes(st.tobytes())
         else:
             w.writeframes(mono.tobytes())
     return out_wav
@@ -647,6 +759,7 @@ class Speaker:
         self._abort = threading.Event()
         self._wakeup = threading.Event()
         self._last_text = ""
+        self._out_cache: tuple = (None, None, 0.0)
         self._alive = True
         self._worker = threading.Thread(target=self._run, daemon=True,
                                         name="noah-speaker")
@@ -726,6 +839,12 @@ class Speaker:
         """Перебить текущую фразу и вычистить очередь."""
         self._stop_evt.set()
         self._abort.set()             # v0.23.0: и конвейер синтеза тоже
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        self._last_text = ""
         self._wakeup.set()
         if wait_ms:
             time.sleep(wait_ms / 1000.0)
@@ -895,43 +1014,92 @@ class Speaker:
             if eng is not None:
                 eng.mouth_busy.clear()
 
+    def _get_output_device(self):
+        now = time.time()
+        key = self.output_device
+        c_key, c_idx, c_t = self._out_cache
+        if now - c_t < 10.0 and c_key == key:
+            return c_idx
+        dev_idx, _dn = _resolve_output(key)
+        self._out_cache = (key, dev_idx, now)
+        return dev_idx
+
     def _play(self, wav: Path) -> None:
-        """Играем 48 кГц стерео с возможностью перебоя (_stop_evt)."""
-        import array
+        """Играем 48 кГц стерео в памяти с возможностью перебоя (_stop_evt)."""
         try:
             import sounddevice as sd
         except Exception as e:
             self._fail(f"нет звуковой библиотеки sounddevice: {e}")
             return
-        data, rate = _wav_to_float_mono(wav)
-        path48 = wav
-        if data is not None and int(rate) != 48000:
-            path48 = write_wav_48k(tmp_wav("noah_play"), data, rate)
-        dev_idx, _dn = _resolve_output(self.output_device)
-        with wave.open(str(path48), "rb") as w:
-            fr, nch = w.getframerate(), w.getnchannels()
-            frames = w.readframes(w.getnframes())
-        a = array.array("h")
-        a.frombytes(frames)
-        vol = self.volume
-        if abs(vol - 1.0) > 0.01:
-            a = array.array("h", (max(-32768, min(32767, int(s * vol)))
-                                  for s in a))
-        chunk = fr // 10 * nch          # ~0,1 с
+
+        dev_idx = self._get_output_device()
+        vol = float(self.volume)
+        raw_bytes: bytes | None = None
+        play_fr, play_nch = 48000, 2
+
         try:
-            with sd.RawOutputStream(samplerate=fr, blocksize=0,
-                                    dtype="int16", channels=nch,
+            import numpy as np
+            with wave.open(str(wav), "rb") as w:
+                nch, sw, fr, n = (w.getnchannels(), w.getsampwidth(),
+                                  w.getframerate(), w.getnframes())
+                raw = w.readframes(n)
+            if sw == 2 and raw:
+                arr = np.frombuffer(raw, dtype="<i2")
+                if nch > 1:
+                    arr = arr.reshape(-1, nch)[:, 0]
+                if int(fr) != 48000:
+                    flt = arr.astype(np.float32) / 32768.0
+                    rs = np.asarray(resample_to_48k(flt, int(fr), 48000), dtype=np.float32)
+                    if abs(vol - 1.0) > 0.01:
+                        rs = rs * vol
+                    pcm = np.clip(rs * 32767.0, -32768.0, 32767.0).astype("<i2")
+                else:
+                    if abs(vol - 1.0) > 0.01:
+                        pcm = np.clip(arr.astype(np.float32) * vol, -32768.0, 32767.0).astype("<i2")
+                    else:
+                        pcm = arr
+                raw_bytes = np.column_stack([pcm, pcm]).tobytes()
+        except Exception:
+            raw_bytes = None
+
+        tmp_play: Path | None = None
+        try:
+            if raw_bytes is None:
+                import array
+                data, rate = _wav_to_float_mono(wav)
+                path48 = wav
+                if data is not None and int(rate) != 48000:
+                    tmp_play = write_wav_48k(tmp_wav("noah_play"), data, rate)
+                    path48 = tmp_play
+                with wave.open(str(path48), "rb") as w:
+                    play_fr, play_nch = w.getframerate(), w.getnchannels()
+                    frames = w.readframes(w.getnframes())
+                a = array.array("h")
+                a.frombytes(frames)
+                if abs(vol - 1.0) > 0.01:
+                    a = array.array("h", (max(-32768, min(32767, int(s * vol))) for s in a))
+                raw_bytes = a.tobytes()
+
+            chunk_bytes = max(4, (play_fr // 10) * play_nch * 2)
+            mv = memoryview(raw_bytes)
+            with sd.RawOutputStream(samplerate=play_fr, blocksize=0,
+                                    dtype="int16", channels=play_nch,
                                     device=dev_idx) as stream:
-                ensure_app_volume(self.app_volume)   # v0.25.0: микшер, не тишина
-                for i in range(0, len(a), chunk):
+                ensure_app_volume(self.app_volume, throttle=5.0)
+                for i in range(0, len(mv), chunk_bytes):
                     if self._stop_evt.is_set():
                         return
-                    stream.write(a[i:i + chunk].tobytes())
+                    stream.write(mv[i:i + chunk_bytes])
         except Exception as e:
-            # нестандартный путь — последний шанс: простой play_wav
             log.warning("прерываемая игра не удалась (%s) — простой путь", e)
             if not self._stop_evt.is_set():
-                play_wav(path48, device=self.output_device, volume=vol)
+                play_wav(tmp_play or wav, device=self.output_device, volume=vol)
+        finally:
+            if tmp_play is not None:
+                try:
+                    tmp_play.unlink(missing_ok=True)
+                except Exception:                         # noqa: BLE001
+                    pass
 
 
 # ------------------------------------------------------------------ Listener

@@ -34,7 +34,7 @@ def estimate_messages_tokens(messages: list[dict] | None) -> int:
 
 
 def estimate_model_vram_gb(model_name: str) -> float:
-    """Грубая оценка требуемой VRAM (в ГБ, Q4_K_M + KV-кэш) по имени модели."""
+    """Грубая оценка требуемой VRAM (в ГБ) по имени и квантованию модели."""
     name = str(model_name or "").strip().lower()
     if not name or name == "auto":
         return 3.5
@@ -42,8 +42,19 @@ def estimate_model_vram_gb(model_name: str) -> float:
     if not m:
         if "mini" in name or "tiny" in name or "flash" in name:
             return 2.0
+        if "bonsai" in name or "ternary" in name:
+            return 7.7
         return 3.5
     params_b = float(m.group(1))
+    # Тернарные / 1-2-битные кванты (PrismML PTQ1_0 / PQ2_0 / Q2_0) занимают в ~2.5-3 раза меньше VRAM
+    if "ptq1" in name or "iq1" in name:
+        return round(params_b * 0.22 + 0.5, 2)
+    if "pq2" in name:
+        return round(params_b * 0.27 + 0.5, 2)
+    if "q2_0" in name or "q2_k" in name or "iq2" in name or "bonsai" in name or "ternary" in name:
+        return round(params_b * 0.29 + 0.55, 2)
+    if "q3_" in name or "iq3" in name:
+        return round(params_b * 0.43 + 0.55, 2)
     # Для Q4_K_M: ~0.62 ГБ на 1B параметров + ~0.6 ГБ под контекст/активации
     return round(params_b * 0.62 + 0.6, 2)
 

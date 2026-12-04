@@ -160,3 +160,80 @@ def test_actions_registered():
         assert name in REGISTRY
     assert REGISTRY["persona_set"].risk == "safe"
     assert REGISTRY["persona_import"].risk == "confirm"
+
+
+def test_core_persona_bus_prompt_and_cache_isolation(tmp_path, monkeypatch):
+    """Интеграция SillyTavern в NoahCore: шина, промпт, quick-reply, кэш и защита."""
+    import sys as _sys
+    from pathlib import Path as _Path
+    tests_dir = str(_Path(__file__).resolve().parent)
+    if tests_dir not in _sys.path:
+        _sys.path.insert(0, tests_dir)
+    from test_ui_and_core_fixes import _make_core
+    from noah.core import _process_bus_message
+
+    core, bus, _cfgmod = _make_core(tmp_path, monkeypatch)
+
+    card_path = tmp_path / "sherlock.json"
+    card_path.write_text(json.dumps(_v2_card("Шерлок")), encoding="utf-8")
+
+    # 1. Гость (unverified) не может импортировать/переключать личность
+    _process_bus_message(core, bus, {
+        "type": "persona.import", "path": str(card_path),
+        "origin": "panel", "channel": "telegram", "sender_id": "stranger-999",
+    })
+    res_denied = [m for m in bus.sent if m.get("type") == "persona.result"][-1]
+    assert res_denied["ok"] is False
+
+    # 2. Владелец импортирует и включает карточку
+    bus.sent.clear()
+    _process_bus_message(core, bus, {
+        "type": "persona.import", "path": str(card_path), "origin": "panel",
+    })
+    res_imp = [m for m in bus.sent if m.get("type") == "persona.result"][-1]
+    assert res_imp["ok"] is True
+    assert any(m.get("type") == "persona.list" and len(m["items"]) == 1 for m in bus.sent)
+
+    slug = [m for m in bus.sent if m.get("type") == "persona.list"][-1]["items"][0]["slug"]
+    bus.sent.clear()
+    _process_bus_message(core, bus, {"type": "persona.set", "slug": slug, "origin": "panel"})
+    assert ps.active_slug() == slug
+
+    # 3. При активной личности быстрые ответы выключены, промпт содержит блок личности
+    seen_prompts = []
+
+    class _FakeBrain:
+        name = "test-persona-brain"
+        model = "test-persona"
+        supports_tools = False
+
+        def label(self):
+            return "test-persona-brain"
+
+        def chat(self, messages, tools=None, on_delta=None, **_kw):
+            seen_prompts.append(messages[0]["content"])
+            return (f"Элементарно ({len(seen_prompts)})!", [])
+
+    core._router.local = _FakeBrain()
+    core._router.cloud = None
+    # "привет" обычно ловится _quick_reply, но при активной личности идёт в мозг!
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "привет", "origin": "panel"})
+    assert len(seen_prompts) == 1
+    assert "ЛИЧНОСТЬ" in seen_prompts[0] and "Шерлок" in seen_prompts[0]
+    first_reply = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]["text"]
+    assert "Элементарно (1)!" in first_reply
+
+    # Повтор при той же личности берёт кэш (seen_prompts не растёт)
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "привет", "origin": "panel"})
+    assert len(seen_prompts) == 1
+
+    # 4. Сброс личности очищает кэш и возвращает обычного Ноя на тот же запрос «привет»
+    bus.sent.clear()
+    _process_bus_message(core, bus, {"type": "persona.off", "origin": "panel"})
+    assert ps.active_slug() == ""
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "привет", "origin": "panel"})
+    # _quick_reply отвечает сам без вызова _FakeBrain (или точно не отдаёт старый кэш Шерлока)
+    second_reply = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]["text"]
+    assert "Элементарно (1)!" not in second_reply
+    assert len(seen_prompts) == 1
+

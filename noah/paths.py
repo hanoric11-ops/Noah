@@ -92,14 +92,14 @@ def app_data_dir() -> Path:
     if not _app_data_done:
         _app_data_done = True
         try:
-            env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
-            if env:
-                p = Path(env)
+            if _config_override:
+                p = Path(_config_override)
                 p.mkdir(parents=True, exist_ok=True)
                 _app_data_cache = p
                 return p
-            if _config_override:
-                p = Path(_config_override)
+            env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
+            if env:
+                p = Path(env)
                 p.mkdir(parents=True, exist_ok=True)
                 _app_data_cache = p
                 return p

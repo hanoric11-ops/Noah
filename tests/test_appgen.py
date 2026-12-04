@@ -177,3 +177,92 @@ def test_fullstack_xss_escaped_in_html(tmp_path, monkeypatch):
     html = open(os.path.join(d, "index.html"), encoding="utf-8").read()
     assert "<script>alert" not in html  # экранировано
     assert "&lt;script&gt;" in html
+
+
+def test_appgen_bolt_and_onlook_actions_registered():
+    for n in ("appgen_files", "appgen_iterate", "appgen_rollback",
+              "appgen_inspect", "appgen_style"):
+        assert n in A.REGISTRY, f"не зарегистрировано {n}"
+    assert A.REGISTRY["appgen_files"].risk_for({}) == "safe"
+    assert A.REGISTRY["appgen_inspect"].risk_for({}) == "safe"
+    assert A.REGISTRY["appgen_iterate"].risk_for({}) == "confirm"
+    assert A.REGISTRY["appgen_rollback"].risk_for({}) == "confirm"
+    assert A.REGISTRY["appgen_style"].risk_for({}) == "confirm"
+
+
+def test_appgen_templates_and_bolt_iterate_rollback(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+
+    out = execute("appgen_generate", {
+        "name": "Дашборд", "description": "KPI", "kind": "web", "template": "dashboard",
+    })
+    assert "dashboard" in out and "готово" in out
+    files_out = execute("appgen_files", {"slug": "дашборд"})
+    assert "index.html" in files_out and "пока нет" in files_out
+
+    # Точечная правка + автоматический снапшот v1
+    it1 = execute("appgen_iterate", {
+        "slug": "дашборд", "file": "index.html",
+        "find": "Активные задачи", "replace": "Открытые задачи", "note": "rename KPI",
+    })
+    assert "обновлён" in it1 and "v1" in it1
+    html_p = os.path.join(str(tmp_path), "apps", "дашборд", "index.html")
+    assert "Открытые задачи" in open(html_p, encoding="utf-8").read()
+
+    # Путь вне папки / .history заблокирован
+    bad_path = execute("appgen_iterate", {
+        "slug": "дашборд", "file": "../secret.py", "content": "x = 1",
+    })
+    assert "недопустимый путь" in bad_path
+
+    # Синтаксическая ошибка в .py отклоняется ДО записи
+    bad_py = execute("appgen_iterate", {
+        "slug": "дашборд", "file": "helper.py", "content": "def broken(:\n  pass",
+    })
+    assert "синтаксическая ошибка" in bad_py
+    assert not os.path.exists(os.path.join(str(tmp_path), "apps", "дашборд", "helper.py"))
+
+    # Валидный .py принимается (создаёт v2)
+    ok_py = execute("appgen_iterate", {
+        "slug": "дашборд", "file": "helper.py", "content": "def ok():\n    return 42\n",
+    })
+    assert "обновлён" in ok_py and "v2" in ok_py
+
+    # Откат к v1 возвращает старый заголовок
+    rb = execute("appgen_rollback", {"slug": "дашборд", "version": 1})
+    assert "откачено к v1" in rb
+    assert "Активные задачи" in open(html_p, encoding="utf-8").read()
+
+
+def test_appgen_onlook_inspect_and_style(tmp_path):
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+
+    execute("appgen_generate", {
+        "name": "Лендинг", "description": "Промо", "kind": "web", "template": "landing",
+    })
+    insp = execute("appgen_inspect", {"slug": "лендинг"})
+    assert "CSS-палитра:" in insp and "h1" in insp and "--acc" in insp
+
+    # Запрещённая CSS-инъекция отклоняется
+    bad_css = execute("appgen_style", {"slug": "лендинг", "accent": "#fff;}</style>"})
+    assert "некорректное значение" in bad_css
+
+    # Тема ocean + безопасный текст с XSS и backslash
+    styled = execute("appgen_style", {
+        "slug": "лендинг", "theme": "ocean", "radius": "18px",
+        "selector": "#btn", "text": r"C:\Путь <script>alert(1)</script>",
+    })
+    assert "применены" in styled and "style.css" in styled and "index.html (#btn)" in styled
+
+    css = open(os.path.join(str(tmp_path), "apps", "лендинг", "style.css"), encoding="utf-8").read()
+    html = open(os.path.join(str(tmp_path), "apps", "лендинг", "index.html"), encoding="utf-8").read()
+    assert "#22d3ee" in css and "--radius:18px" in css
+    assert "&lt;script&gt;" in html and r"C:\Путь" in html
+
+    # Контраст кнопки в светлой теме (--btn-fg:#ffffff)
+    execute("appgen_style", {"slug": "лендинг", "theme": "light"})
+    css_light = open(os.path.join(str(tmp_path), "apps", "лендинг", "style.css"), encoding="utf-8").read()
+    assert "--btn-fg:#ffffff" in css_light
+

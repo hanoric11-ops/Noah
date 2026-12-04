@@ -33,7 +33,8 @@ import threading
 import time
 from pathlib import Path
 
-PULSE_S = 30 * 60            # пульс саморазвития: раз в 30 минут
+PULSE_S = 30 * 60            # совместимость: базовый период пульса
+PULSE_CHECK_S = 5 * 60       # как часто проверяем окно простоя для приоритетного фона selfdev
 GUARD_S = 15.0               # как часто проверяем живучесть задач
 
 TASK_TITLES = {
@@ -108,12 +109,13 @@ class TaskManager:
 
     # -------------------------------------------------------------- задачи
     def _selfdev_loop(self) -> None:
-        """Пульс саморазвития: раз в PULSE_S пишет живой статус на диск и
-        даёт Разуму шаг (цикл самоанализа — только когда хозяин включил
-        саморазвитие; код Разум не правит, только предложения).
+        """Пульс саморазвития: проверяет окно простоя каждые PULSE_CHECK_S.
+
+        Приоритет — фоновый анализ (пока ПК работает, без ожидания ночи);
+        ночной режим — вторичный. Код Разум не правит, только предложения.
         """
         first = True
-        while not self._stop.wait(2 if first else PULSE_S):
+        while not self._stop.wait(2 if first else PULSE_CHECK_S):
             first = False
             try:
                 self._selfdev_beats += 1
@@ -125,8 +127,6 @@ class TaskManager:
                                     "version": self._version,
                                     "mind": "v0.29.1 «Разум Ouroboros»"},
                                    ensure_ascii=False), encoding="utf-8")
-                    # v0.33.2: build_log — структурированный трекер саморазвития
-                    # (§5). Синхронизируем done/in-flight/next в build_log.md.
                     try:
                         from noah.build_log import BuildLog
                         bl = BuildLog(self.data_dir)
@@ -140,7 +140,7 @@ class TaskManager:
                 pass
             if self.mind is not None:
                 try:
-                    self.mind.pulse()        # цикл саморазвития — когда пора
+                    self.mind.pulse()        # фоновый (primary) + ночной (secondary)
                 except Exception:
                     pass
 

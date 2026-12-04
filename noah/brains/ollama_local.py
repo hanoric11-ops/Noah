@@ -201,20 +201,22 @@ class OllamaProvider:
     name = "local"
     supports_streaming = True  
     def __init__(self, base_url: str, model: str, num_ctx: int = 8192,
-                 temperature: float = 0.7, keep_alive: str = "10m",
-                 num_predict: int = 512, fast: bool = True):
+                 temperature: float = 0.7, keep_alive: str = "15m",
+                 num_predict: int = 512, fast: bool = True,
+                 num_gpu: int | None = None):
         self.base_url = (base_url or "http://localhost:11434").rstrip("/")
         self.requested_model = model or "auto"
         self.num_ctx = int(num_ctx or 8192)
         self.temperature = float(temperature or 0.7)
         # Сколько модель держится в видеопамяти после ответа (нагрузка в простое).
-        # "10m" — выгрузить через 10 минут; "5m" — быстрее; "keep" — держать всегда.
-        self.keep_alive = str(keep_alive or "10m")
+        # "15m" — выгрузить через 15 минут; "5m" — быстрее; "keep" — держать всегда.
+        self.keep_alive = str(keep_alive or "15m")
         # Предел длины ответа: без него модель-зрение может «зациклиться»
         # и генерировать кашу минутами (реальный случай у хозяина).
         self.num_predict = int(num_predict or 512)
         # v0.8.0 «Скорость»: без размышлений, короткий контекст и ответ.
         self.fast = bool(fast)
+        self.num_gpu = int(num_gpu) if num_gpu is not None else None
         self._resolved_model: str | None = None
         # возможности моделей по данным самого Ollama (/api/show) — «сама
         # определяет модель по api»: не надо угадывать, умеет ли модель tools
@@ -415,6 +417,8 @@ class OllamaProvider:
         if self.fast and self.num_predict > num_ctx:
             num_ctx = self.num_predict + 4096
         options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
+        if self.num_gpu is not None and self.num_gpu >= 0:
+            options["num_gpu"] = self.num_gpu
         if self.num_predict > 0:
             # v0.30.7: точное значение из настроек — без перехлёста.
             # v0.36.3: но ответ ОБЯЗАН влезать в окно. Дефолт «окно 4096 /
@@ -456,13 +460,23 @@ class OllamaProvider:
         try:
             if self.requested_model == "auto":
                 self.resolve_model()
-            self._post({
+            opts = {
+                "num_ctx": max(512, min(int(self.num_ctx or 2048), 2048)),
+                "num_predict": 1,
+            }
+            if self.num_gpu is not None and self.num_gpu >= 0:
+                opts["num_gpu"] = self.num_gpu
+            msg = "пинг /no_think" if (self.fast and self._is_thinking_model()) else "пинг"
+            payload = {
                 "model": self.model(),
-                "messages": [{"role": "user", "content": "пинг"}],
+                "messages": [{"role": "user", "content": msg}],
                 "stream": False,
-                "options": {"num_ctx": 512, "num_predict": 1},
+                "options": opts,
                 "keep_alive": self.keep_alive,
-            }, timeout=(10, 120))
+            }
+            if self.fast and self._is_thinking_model():
+                payload["think"] = False
+            self._post(payload, timeout=(4, 60))
             log.info("Модель %s прогрета (в памяти)", self.model())
         except Exception as e:
             log.info("Прогрев не удался (не страшно): %s", e)

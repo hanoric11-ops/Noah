@@ -314,3 +314,127 @@ def test_adaptive_device_profile():
     assert device_profile("Windows Chrome", 1920)["device"] == "desktop"
     phone = device_profile("iPhone", 390)
     assert phone["concise"] and phone["voice"]
+
+
+def test_remote_personas_and_appgen_live_preview(tmp_path):
+    """Веб-компаньон: /api/personas, /api/apps, /app/<slug>/ превью и Set-Cookie."""
+    import socket
+    from noah.actions import execute
+    from noah.paths import set_data_dir_override
+    from noah import personas as ps
+
+    set_data_dir_override(str(tmp_path))
+    ps.off()
+
+    card_p = tmp_path / "card.json"
+    card_p.write_text(json.dumps({"spec": "chara_card_v2", "data": {"name": "Мастер"}}), encoding="utf-8")
+    ps.import_card(str(card_p))
+    execute("appgen_generate", {"name": "PreviewApp", "description": "demo", "template": "landing"})
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    try:
+        # 1. Личности
+        c1, p_data = _get(f"http://127.0.0.1:{port}/api/personas", tok)
+        assert c1 == 200 and len(p_data["items"]) == 1
+        slug = p_data["items"][0]["slug"]
+        c2, p_set = _post(f"http://127.0.0.1:{port}/api/persona", {"action": "set", "slug": slug}, tok)
+        assert c2 == 200 and p_set["ok"] is True and p_set["active"] == slug
+        c3, p_off = _post(f"http://127.0.0.1:{port}/api/persona", {"action": "off"}, tok)
+        assert c3 == 200 and p_off["active"] == ""
+
+        # 2. Список приложений и live preview
+        c4, apps_d = _get(f"http://127.0.0.1:{port}/api/apps", tok)
+        assert c4 == 200 and any(a["slug"] == "previewapp" for a in apps_d["apps"])
+
+        # Без токена и cookie -> 401
+        c5, _ = _get(f"http://127.0.0.1:{port}/app/previewapp/index.html")
+        assert c5 == 401
+
+        # С токеном -> 200 + Set-Cookie; CSS по cookie -> 200
+        req_idx = urllib.request.Request(f"http://127.0.0.1:{port}/app/previewapp/index.html?token={tok}")
+        with urllib.request.urlopen(req_idx, timeout=5) as r:
+            html = r.read().decode("utf-8")
+            sc = r.headers.get("Set-Cookie", "")
+        assert "PreviewApp" in html and f"noah_tok={tok}" in sc
+
+        req_css = urllib.request.Request(f"http://127.0.0.1:{port}/app/previewapp/style.css")
+        req_css.add_header("Cookie", f"noah_tok={tok}")
+        with urllib.request.urlopen(req_css, timeout=5) as r2:
+            css = r2.read().decode("utf-8")
+        assert "--bg" in css
+
+        # Path traversal заблокирован (404)
+        c_trav, _ = _get(f"http://127.0.0.1:{port}/app/previewapp/../../secret.txt", tok)
+        assert c_trav == 404
+    finally:
+        srv.stop()
+
+
+def test_remote_openai_compat_and_pairdrop_share(tmp_path):
+    """OpenAI-совместимый API (/v1/models, /v1/chat/completions) + LAN PairDrop (/api/share)."""
+    import base64
+    import socket
+    from noah.paths import set_data_dir_override
+
+    set_data_dir_override(str(tmp_path))
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, tok = _start_server(port)
+    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    try:
+        # 1. Без токена -> 401
+        c0, _ = _get(f"http://127.0.0.1:{port}/v1/models")
+        assert c0 == 401
+
+        # 2. Bearer token -> /v1/models + /v1/chat/completions
+        req_m = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/models",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        with urllib.request.urlopen(req_m, timeout=5) as r:
+            mods = json.loads(r.read().decode("utf-8"))
+        assert mods["object"] == "list"
+        assert any(m["id"] == "noah-local" for m in mods["data"])
+
+        req_c = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "messages": [{"role": "user", "content": "привет"}]}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_c, timeout=5) as r2:
+            cmpl = json.loads(r2.read().decode("utf-8"))
+        assert cmpl["object"] == "chat.completion"
+        assert cmpl["choices"][0]["message"]["content"] == "echo:привет"
+
+        # 3. PairDrop LAN-обмен (/api/share)
+        c_bad, d_bad = _post(f"http://127.0.0.1:{port}/api/share/upload", {"name": "virus.exe", "text": "MZ"}, tok)
+        assert c_bad == 400 and "запрещено" in d_bad["message"]
+
+        payload_b64 = base64.b64encode(b"hello lan file").decode("ascii")
+        c_up, d_up = _post(f"http://127.0.0.1:{port}/api/share/upload", {"name": "../notes_share.txt", "content_b64": payload_b64}, tok)
+        assert c_up == 200 and d_up["ok"] is True and d_up["name"] == "notes_share.txt"
+
+        c_ls, d_ls = _get(f"http://127.0.0.1:{port}/api/share", tok)
+        assert c_ls == 200 and any(f["name"] == "notes_share.txt" and len(f["sha256"]) == 16 for f in d_ls["files"])
+
+        req_dl = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/share/notes_share.txt",
+            headers={"X-Noah-Token": tok},
+        )
+        with urllib.request.urlopen(req_dl, timeout=5) as r_dl:
+            assert r_dl.read() == b"hello lan file"
+
+        c_del, d_del = _post(f"http://127.0.0.1:{port}/api/share/delete", {"name": "notes_share.txt"}, tok)
+        assert c_del == 200 and d_del["ok"] is True
+    finally:
+        srv.stop()
+
+

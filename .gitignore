@@ -27,3 +27,8 @@ dist/
 Noah.exe
 downloads.json
 hwprobe.json
+.venv/
+.pytest_cache/
+ci_artifacts/
+bin/
+

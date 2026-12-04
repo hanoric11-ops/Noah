@@ -53,10 +53,18 @@ requests = _LazyRequests()
 
 
 def _cfg() -> dict:
-    sec = (_load_cfg() or {}).get("browser_use") or {}
+    cfg = _load_cfg() or {}
+    sec = cfg.get("browser_use") or {}
+    local = ((cfg.get("brains") or {}).get("local") or {})
+    default_base = "http://127.0.0.1:11434/v1"
+    default_model = "qwen3.5:9b"
+    if str(local.get("provider", "")).lower() == "llamacpp":
+        port = int(local.get("port") or 8080)
+        default_base = f"http://127.0.0.1:{port}/v1"
+        default_model = str(local.get("model") or "Qwen3-4B-Q4_K_M.gguf")
     return {
-        "llm_base": str(sec.get("llm_base_url") or "http://127.0.0.1:11434/v1"),
-        "model": str(sec.get("model") or "qwen3.5:9b"),
+        "llm_base": str(sec.get("llm_base_url") or default_base),
+        "model": str(sec.get("model") or default_model),
         "headless": bool(sec.get("headless", True)),
         "max_steps": int(sec.get("max_steps") or 15),
         "timeout": int(sec.get("timeout") or 120),

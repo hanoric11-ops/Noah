@@ -59,3 +59,24 @@ def test_archmap_invalid_fmt_falls_back(tmp_path):
     out = execute("archmap_generate", {"fmt": "gif"})
     assert "готово" in out
     assert os.path.isfile(os.path.join(str(tmp_path), "archmap", "archmap.svg"))
+
+
+def test_archmap_png_fallback_and_svg_bounds(tmp_path):
+    import re
+    from noah.paths import set_data_dir_override
+    set_data_dir_override(str(tmp_path))
+    out = execute("archmap_generate", {"fmt": "png"})
+    assert "готово" in out
+    svg_p = os.path.join(str(tmp_path), "archmap", "archmap.svg")
+    png_p = os.path.join(str(tmp_path), "archmap", "archmap.png")
+    svg = open(svg_p, encoding="utf-8").read()
+    m = re.search(r'width="(\d+)"', svg)
+    assert m is not None
+    total_w = int(m.group(1))
+    # Все узлы rect x+width должны полностью помещаться внутри total_w
+    for rx in re.finditer(r'<rect x="(\d+)"[^>]*width="(\d+)"', svg):
+        x, w = int(rx.group(1)), int(rx.group(2))
+        assert x + w <= total_w, f"узел x={x}+w={w} выходит за width={total_w}"
+    # Pillow доступен → PNG реально сгенерирован
+    assert os.path.isfile(png_p) and os.path.getsize(png_p) > 5000
+

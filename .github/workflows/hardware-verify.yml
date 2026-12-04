@@ -1,0 +1,215 @@
+name: Noah Hardware Verify (self-hosted PC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      setup_prismml:
+        description: "Скачать и проверить бинарник PrismML llama-server (cuda-12.4 / vulkan / cpu)"
+        required: false
+        type: boolean
+        default: true
+      run_full_pytest:
+        description: "Прогнать весь набор pytest tests/"
+        required: false
+        type: boolean
+        default: true
+      download_bonsai_27b:
+        description: "Скачать Ternary-Bonsai-2.5-27B-Q2_0.gguf (~7.67 ГБ) в кэш и замерить VRAM/RAM"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - 'arena/3cf795d2-noah'
+    paths:
+      - 'noah/**'
+      - 'tests/**'
+      - 'scripts/verify_hardware.py'
+      - 'scripts/ci_runner.py'
+      - '.github/workflows/hardware-verify.yml'
+      - 'requirements.txt'
+      - 'run_noah.py'
+
+permissions:
+  contents: write
+
+jobs:
+  verify-on-pc:
+    runs-on: self-hosted
+    timeout-minutes: 25
+    env:
+      PYTHONIOENCODING: "utf-8"
+      VERIFY_RUN_SERVER_TEST: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Prepare Python & dependencies (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          function Set-GhEnv($k, $v) {
+            [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$k=$v`n", $utf8NoBom)
+          }
+
+          $dataDir = ($env:RUNNER_TEMP + "\noah-ci-data")
+          $ciCache = ($env:RUNNER_TOOL_CACHE + "\_noah_ci_cache")
+          $artDir = ($env:GITHUB_WORKSPACE + "\ci_artifacts")
+          Set-GhEnv "NOAH_DATA_DIR" $dataDir
+          Set-GhEnv "NOAH_CI_CACHE" $ciCache
+          Set-GhEnv "VERIFY_ARTIFACTS_DIR" $artDir
+
+          $cacheRoot = Join-Path $env:RUNNER_TOOL_CACHE "_noah_ci_env"
+          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+          $venvDir = Join-Path $cacheRoot "venv"
+          $siteDir = Join-Path $cacheRoot "site"
+          $stampFile = Join-Path $cacheRoot ".deps_v2"
+
+          $sysPy = $null
+          foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
+            $exe = $cand[0]
+            $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
+            if (-not $cmdInfo) { continue }
+            $extraArgs = @()
+            if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
+            $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+            $ver = & $exe @extraArgs 2>$null
+            if ($LASTEXITCODE -eq 0 -and $ver) {
+              $sysPy = ($ver | Select-Object -First 1).Trim()
+              break
+            }
+          }
+
+          if ($sysPy) {
+            Write-Host "Selected system Python: $sysPy"
+            $pyExe = Join-Path $venvDir "Scripts\python.exe"
+            if (-not (Test-Path $pyExe)) {
+              Write-Host "Creating CI venv in $venvDir"
+              & $sysPy -m venv $venvDir
+              if ($LASTEXITCODE -ne 0) { throw "venv creation failed" }
+            }
+            Set-GhEnv "NOAH_PY" $pyExe
+            if (-not (Test-Path $stampFile)) {
+              & $pyExe -m pip install --upgrade pip
+              & $pyExe -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf
+              if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed" }
+              [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
+            }
+          } else {
+            $rtPy = Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe"
+            if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner" }
+            Write-Host "Selected bundled runtime Python: $rtPy"
+            New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
+            Set-GhEnv "NOAH_PY" $rtPy
+            Set-GhEnv "PYTHONPATH" "$siteDir;$env:GITHUB_WORKSPACE"
+            if (-not (Test-Path $stampFile)) {
+              & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf
+              if ($LASTEXITCODE -ne 0) { throw "pip install --target failed" }
+              [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
+            }
+          }
+
+      - name: Prepare Python & dependencies (Linux bash)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-ci-data" >> "$GITHUB_ENV"
+          echo "NOAH_CI_CACHE=$RUNNER_TOOL_CACHE/_noah_ci_cache" >> "$GITHUB_ENV"
+          echo "VERIFY_ARTIFACTS_DIR=$GITHUB_WORKSPACE/ci_artifacts" >> "$GITHUB_ENV"
+          CACHE_ROOT="$RUNNER_TOOL_CACHE/_noah_ci_env"
+          VENV_DIR="$CACHE_ROOT/venv"
+          STAMP="$CACHE_ROOT/.deps_v2"
+          mkdir -p "$CACHE_ROOT"
+          if [ ! -x "$VENV_DIR/bin/python" ]; then
+            python3 -m venv "$VENV_DIR"
+          fi
+          echo "NOAH_PY=$VENV_DIR/bin/python" >> "$GITHUB_ENV"
+          if [ ! -f "$STAMP" ]; then
+            "$VENV_DIR/bin/python" -m pip install --upgrade pip
+            "$VENV_DIR/bin/python" -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice python-docx openpyxl python-pptx pypdf
+            touch "$STAMP"
+          fi
+
+      - name: Run hardware verification & pytest (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
+        run: |
+          & $env:NOAH_PY scripts/ci_runner.py
+          exit $LASTEXITCODE
+
+      - name: Run hardware verification & pytest (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
+        run: |
+          "$NOAH_PY" scripts/ci_runner.py
+
+      - name: Upload hardware screenshots & logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: "noah-hardware-verify-${{ github.run_number }}"
+          path: ci_artifacts/
+          if-no-files-found: ignore
+
+      - name: Post hardware report comment to commit
+        uses: actions/github-script@v7
+        if: always()
+        env:
+          JOB_STATUS: "${{ job.status }}"
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const art = process.env.VERIFY_ARTIFACTS_DIR || path.join(process.env.GITHUB_WORKSPACE, 'ci_artifacts');
+            const parts = [
+              `### Итог проверки на железе (\`${process.env.RUNNER_OS}\` · статус job: **${process.env.JOB_STATUS}**)`,
+              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+            ];
+            const repFile = path.join(art, 'verify_report.md');
+            const outFile = path.join(art, 'verify_stdout.txt');
+            if (fs.existsSync(repFile)) {
+              parts.push(fs.readFileSync(repFile, 'utf8').slice(0, 35000));
+            } else if (fs.existsSync(outFile)) {
+              parts.push('#### Лог verify_hardware.py:\n```\n' + fs.readFileSync(outFile, 'utf8').slice(-8000) + '\n```');
+            }
+            const pfFile = path.join(art, 'pyflakes.log');
+            if (fs.existsSync(pfFile)) {
+              const pfLines = fs.readFileSync(pfFile, 'utf8').split(/\r?\n/).filter(l => l.trim());
+              const undef = pfLines.filter(l => /undefined name/i.test(l));
+              if (undef.length) {
+                parts.push('#### pyflakes undefined names:\n```\n' + undef.slice(0, 30).join('\n') + '\n```');
+              } else {
+                parts.push(`- \`pyflakes noah\`: **0 undefined names** (всего строк: ${pfLines.length})`);
+              }
+            }
+            const ptFile = path.join(art, 'pytest_out.txt');
+            if (fs.existsSync(ptFile)) {
+              const rawPt = fs.readFileSync(ptFile, 'utf8');
+              const lines = rawPt.split(/\r?\n/);
+              const errIdx = lines.findIndex(l => /^=+\s*(ERRORS|FAILURES)\s*=+/.test(l));
+              const snippet = errIdx >= 0 ? lines.slice(errIdx).join('\n').slice(0, 18000) : lines.slice(-100).join('\n');
+              parts.push('## 5. Pytest\n```\n' + snippet + '\n```');
+            }
+            const files = fs.existsSync(art) ? fs.readdirSync(art).sort() : [];
+            parts.push(`- Артефакты в \`ci_artifacts\`: \`${files.length ? files.join(', ') : 'нет'}\``);
+            const body = parts.join('\n\n').slice(0, 62000);
+            await github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body,
+            });

@@ -25,6 +25,7 @@ Detroit: Become Human), нарисованный средствами QPainter (
 """
 import json
 import math
+import random
 import time
 from pathlib import Path
 
@@ -39,10 +40,22 @@ POS_FILE = Path(DATA_DIR) / "avatar_pos.json"
 
 STATE_COLORS = {
     "idle":            QColor("#22d3ee"),   # голубой
+    "listening":       QColor("#38bdf8"),   # небесно-голубой (слушает)
     "thinking":        QColor("#a78bfa"),   # фиолетовый
     "acting":          QColor("#f59e0b"),   # янтарный
     "waiting_confirm": QColor("#f472b6"),   # розовый
     "error":           QColor("#ef4444"),   # красный
+}
+
+VALID_EMOTIONS = ("neutral", "happy", "curious", "focused", "alert")
+
+_STATE_DEFAULT_EMOTION = {
+    "idle": "neutral",
+    "listening": "alert",
+    "thinking": "curious",
+    "acting": "focused",
+    "waiting_confirm": "alert",
+    "error": "alert",
 }
 
 
@@ -64,6 +77,22 @@ class Avatar(QWidget):
         self._drag_off = QPoint()
         self._dragging = False
         self._moved = False
+
+        # v0.37 Шаг 2 (№29 Airi): живость — моргание, взгляд, речь и микроэмоции
+        self._speaking = False
+        self._speech_level = 0.0
+        self._emotion = "neutral"
+        self._emotion_until = 0.0
+        self._blink_t0 = 0.0
+        self._blink_dur = 0.16
+        self._blink_next_t = self._t0 + 2.8
+        self._blink_double = False
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
+        self._gaze_tx = 0.0
+        self._gaze_ty = 0.0
+        self._gaze_next_t = self._t0 + 1.5
+        self._tilt_deg = 0.0
 
         # v0.32.0: стиль аватару (android по умолчанию, samuarа — спрайты)
         self._style = "android"
@@ -94,12 +123,81 @@ class Avatar(QWidget):
         self.setMask(head | body)
 
     # ------------------------------------------------------------ поведение
+    def _blink_factor(self, now: float | None = None) -> float:
+        """Текущее закрытие глаз при моргании: 0.0 (открыто) .. 1.0 (закрыто)."""
+        t = time.time() if now is None else float(now)
+        if self._blink_t0 > 0.0:
+            elapsed = t - self._blink_t0
+            if 0.0 <= elapsed <= self._blink_dur:
+                phase = elapsed / max(0.05, self._blink_dur)
+                return math.sin(phase * math.pi)
+        return 0.0
+
+    def _step_liveness(self, now: float | None = None) -> None:
+        """Обновить моргание, микросаккады взгляда, речь и наклон головы."""
+        t = time.time() if now is None else float(now)
+        # 1) Затухание временной эмоции в базовую эмоцию текущего состояния
+        if self._emotion_until > 0.0 and t >= self._emotion_until:
+            self._emotion_until = 0.0
+            self._emotion = _STATE_DEFAULT_EMOTION.get(self._state, "neutral")
+
+        # 2) Цикл естественного моргания (иногда двойной)
+        if t >= self._blink_next_t:
+            self._blink_t0 = t
+            self._blink_dur = 0.15 if self._state != "thinking" else 0.19
+            if self._blink_double:
+                self._blink_double = False
+                self._blink_next_t = t + 0.28
+            else:
+                self._blink_double = (random.random() < 0.18)
+                self._blink_next_t = t + random.uniform(3.0, 5.8)
+
+        # 3) Взгляд (микросаккады и плавное слежение)
+        if t >= self._gaze_next_t:
+            if self._state == "thinking":
+                self._gaze_tx = random.choice((-0.55, 0.55))
+                self._gaze_ty = -0.35
+                self._gaze_next_t = t + random.uniform(1.4, 2.6)
+            elif self._state in ("waiting_confirm", "listening"):
+                self._gaze_tx = random.uniform(-0.12, 0.12)
+                self._gaze_ty = random.uniform(-0.08, 0.08)
+                self._gaze_next_t = t + random.uniform(1.8, 3.2)
+            else:
+                self._gaze_tx = random.uniform(-0.42, 0.42)
+                self._gaze_ty = random.uniform(-0.18, 0.18)
+                self._gaze_next_t = t + random.uniform(1.6, 3.8)
+        self._gaze_x += (self._gaze_tx - self._gaze_x) * 0.18
+        self._gaze_y += (self._gaze_ty - self._gaze_y) * 0.18
+
+        # 4) Речевая огибающая и живой наклон головы
+        rel_t = t - self._t0
+        if self._speaking:
+            # Естественная пульсация слогов, если внешняя громкость не подана
+            wave = 0.55 + 0.25 * math.sin(rel_t * 15.0) + 0.20 * math.sin(rel_t * 23.0 + 1.1)
+            target_lvl = max(0.25, min(1.0, wave if self._speech_level <= 0.05 else self._speech_level))
+            self._speech_level += (target_lvl - self._speech_level) * 0.45
+            target_tilt = math.sin(rel_t * 2.4) * 2.8
+        else:
+            self._speech_level *= 0.72
+            if self._speech_level < 0.02:
+                self._speech_level = 0.0
+            if self._emotion == "curious":
+                target_tilt = 3.8 + math.sin(rel_t * 1.1) * 0.7
+            elif self._state == "thinking":
+                target_tilt = -2.2 + math.sin(rel_t * 1.3) * 0.8
+            else:
+                target_tilt = math.sin(rel_t * 0.9) * 0.9
+        self._tilt_deg += (target_tilt - self._tilt_deg) * 0.16
+
     def _tick(self) -> None:
         speed = {
-            "idle": 0.7, "thinking": 2.6, "acting": 3.4,
+            "idle": 0.7, "listening": 1.6, "thinking": 2.6, "acting": 3.4,
             "waiting_confirm": 1.8, "error": 1.0,
         }.get(self._state, 0.9)
+        if self._speaking:
+            speed = max(speed, 2.2)
         self._rot = (self._rot + speed) % 360
+        self._step_liveness()
         self.update()
 
     # ------------------------------------------------------------ стиль
@@ -166,7 +264,54 @@ class Avatar(QWidget):
     def set_state(self, state: str) -> None:
         if state in STATE_COLORS:
             self._state = state
+            if time.time() >= self._emotion_until:
+                self._emotion_until = 0.0
+                self._emotion = _STATE_DEFAULT_EMOTION.get(state, "neutral")
             self.update()
+
+    def set_speaking(self, speaking: bool, level: float | None = None) -> None:
+        """Включить/выключить реакцию аватара на речь (губы, волна, наклон)."""
+        self._speaking = bool(speaking)
+        if level is not None:
+            self._speech_level = max(0.0, min(1.0, float(level)))
+        elif not self._speaking:
+            self._speech_level = 0.0
+        self.update()
+
+    def set_emotion(self, emotion: str, duration_s: float = 4.0) -> None:
+        """Задать микроэмоцию аватара (neutral/happy/curious/focused/alert)."""
+        em = str(emotion or "neutral").strip().lower()
+        if em not in VALID_EMOTIONS:
+            em = "neutral"
+        self._emotion = em
+        self._emotion_until = (time.time() + max(0.5, float(duration_s))) if em != "neutral" else 0.0
+        self.update()
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def emotion(self) -> str:
+        return self._emotion
+
+    @property
+    def speaking(self) -> bool:
+        return self._speaking
+
+    def animation_snapshot(self) -> dict:
+        """Текущие параметры живости (для отладки и автотестов)."""
+        lvl = round(float(self._speech_level), 3)
+        return {
+            "state": self._state,
+            "speaking": bool(self._speaking),
+            "mouth": lvl,
+            "speech_level": lvl,
+            "emotion": self._emotion,
+            "blink": round(self._blink_factor(), 3),
+            "gaze": (round(self._gaze_x, 3), round(self._gaze_y, 3)),
+            "tilt_deg": round(self._tilt_deg, 2),
+        }
 
     def place_default(self) -> None:
         # восстановить запомненное место (если влезает в текущий экран)
@@ -228,28 +373,46 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ отрисовка
     def paintEvent(self, _event) -> None:
-        # v0.32.0: samuarа-стиль — спрайт по состоянию
+        now = time.time()
+        blink = self._blink_factor(now)
+        speak_lvl = self._speech_level if self._speaking else self._speech_level * 0.5
+
+        # v0.32.0: samuarа-стиль — спрайт по состоянию + звуковая аура при речи
         if self._style != "android" and self._sprites:
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
                 p = QPainter(self)
                 p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-                p.drawPixmap(0, 0, self.width(), self.height(), pm)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                w, h = self.width(), self.height()
+                if speak_lvl > 0.04:
+                    color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                    ring_c = QColor(color); ring_c.setAlphaF(min(0.65, 0.25 + speak_lvl * 0.4))
+                    p.setPen(QPen(ring_c, max(1.5, w * (0.012 + speak_lvl * 0.018))))
+                    p.setBrush(Qt.NoBrush)
+                    pad = max(2.0, w * (0.04 - speak_lvl * 0.015))
+                    p.drawEllipse(QRectF(pad, pad, w - 2 * pad, h - 2 * pad))
+                p.save()
+                p.translate(w / 2, h / 2)
+                p.rotate(self._tilt_deg * 0.5)
+                p.translate(-w / 2, -h / 2)
+                p.drawPixmap(0, 0, w, h, pm)
+                p.restore()
                 p.end()
                 return
         # v0.36.4: библиотека Grab3D без спрайтов — портрет модели.
-        # Живость даёт не картинка, а рамка/свечение цвета состояния.
+        # Живость даёт рамка, дыхание, лёгкий наклон и звуковая волна речи.
         if self._style != "android" and self._portrait is not None:
             p = QPainter(self)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-            t = time.time() - self._t0
-            pulse = 0.35 + 0.20 * math.sin(t * 2.2)
+            t = now - self._t0
+            pulse = 0.35 + 0.20 * math.sin(t * 2.2) + speak_lvl * 0.28
             ring = QRadialGradient(w / 2, h / 2, w * 0.52)
             rc = QColor(color)
-            rc.setAlphaF(pulse)
+            rc.setAlphaF(min(0.95, pulse))
             r0 = QColor(color)
             r0.setAlphaF(0.0)
             ring.setColorAt(0.72, rc)
@@ -257,18 +420,21 @@ class Avatar(QWidget):
             p.setBrush(QBrush(ring))
             p.setPen(Qt.NoPen)
             p.drawEllipse(self.rect())
-            # сам портрет — вписан в круг, чуть «дышит» по вертикали
+            # сам портрет — вписан в круг, чуть «дышит» и наклоняется при речи
             bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
-            pad = max(2.0, w * 0.045)
+            pad = max(2.0, w * (0.045 - speak_lvl * 0.008))
             target = QRectF(pad, pad + bob, w - 2 * pad, h - 2 * pad)
             path = QPainterPath()
             path.addEllipse(target)
             p.save()
+            p.translate(w / 2, h / 2)
+            p.rotate(self._tilt_deg * 0.45)
+            p.translate(-w / 2, -h / 2)
             p.setClipPath(path)
             p.drawPixmap(target, self._portrait,
                          QRectF(self._portrait.rect()))
             p.restore()
-            pen = QPen(color, max(1.6, w * 0.012))
+            pen = QPen(color, max(1.6, w * (0.012 + speak_lvl * 0.016)))
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(target)
@@ -280,15 +446,17 @@ class Avatar(QWidget):
         w, h = self.width(), self.height()
         cx = w / 2
         color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-        t = time.time() - self._t0
+        if self._emotion == "happy":
+            color = QColor("#34d399")
+        t = now - self._t0
 
         # лёгкое «дыхание» персонажа по вертикали
         bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.012)
 
-        # 1) мягкое свечение позади (пульс)
-        pulse = 0.28 + 0.16 * math.sin(t * 2.2)
+        # 1) мягкое свечение позади (пульс + всплеск при речи)
+        pulse = 0.28 + 0.16 * math.sin(t * 2.2) + speak_lvl * 0.22
         glow = QRadialGradient(cx, h * 0.52, w * 0.62)
-        gc = QColor(color); gc.setAlphaF(pulse)
+        gc = QColor(color); gc.setAlphaF(min(0.9, pulse))
         gc2 = QColor(color); gc2.setAlphaF(0.0)
         glow.setColorAt(0.45, gc)
         glow.setColorAt(1.0, gc2)
@@ -331,8 +499,8 @@ class Avatar(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
 
-        # ядро на груди (пульсирует)
-        core_r = w * (0.050 + 0.008 * math.sin(t * 3.1))
+        # ядро на груди (пульсирует + реагирует на речь)
+        core_r = w * (0.050 + 0.008 * math.sin(t * 3.1) + speak_lvl * 0.018)
         core_g = QRadialGradient(cx, h * 0.87 + bob * 0.4, core_r * 2.4)
         c1 = QColor("white"); c1.setAlphaF(0.95)
         c2 = QColor(color); c2.setAlphaF(0.9)
@@ -348,9 +516,14 @@ class Avatar(QWidget):
         p.setBrush(QColor("#0f0c1a"))
         p.drawRect(int(cx - w * 0.055), int(h * 0.60 + bob), int(w * 0.11), int(h * 0.12))
 
-        # 5) голова-шлем
+        # 5) голова-шлем (с живым микро-наклоном головы Airi)
         head_cy = h * 0.40 + bob
         hx, hy = w * 0.30, h * 0.30
+        p.save()
+        p.translate(cx, head_cy)
+        p.rotate(self._tilt_deg)
+        p.translate(-cx, -head_cy)
+
         head_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
         head_g.setColorAt(0.0, QColor("#3a3157"))   # шлем в тон тёмно-фиолетовой темы
         head_g.setColorAt(0.5, QColor("#221c38"))
@@ -364,21 +537,48 @@ class Avatar(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QPoint(int(cx), int(head_cy)), int(hx), int(hy))
 
-        # 6) визор — светящийся «глаз»
+        # 6) визор + живые глаза (моргание + взгляд + эмоции)
         vw, vh = hx * 1.18, hy * 0.34
         vis_g = QLinearGradient(cx - vw / 2, head_cy, cx + vw / 2, head_cy)
         vc = QColor(color)
         vis_g.setColorAt(0.0, QColor(vc.red(), vc.green(), vc.blue(), 60))
-        vis_g.setColorAt(0.5, QColor(vc.red(), vc.green(), vc.blue(), 230))
+        vis_g.setColorAt(0.5, QColor(vc.red(), vc.green(), vc.blue(), 220))
         vis_g.setColorAt(1.0, QColor(vc.red(), vc.green(), vc.blue(), 60))
         p.setBrush(QBrush(vis_g))
         p.setPen(Qt.NoPen)
-        p.drawRoundedRect(int(cx - vw / 2), int(head_cy - vh / 2), int(vw), int(vh), int(vh / 2), int(vh / 2))
-        # белая сердцевина визора
-        wc = QColor("white"); wc.setAlphaF(0.55 + 0.2 * math.sin(t * 2.0))
+        eye_open = max(0.08, 1.0 - blink * 0.92)
+        cur_vh = max(2.0, vh * eye_open)
+        p.drawRoundedRect(int(cx - vw / 2), int(head_cy - cur_vh / 2), int(vw), int(cur_vh),
+                          int(cur_vh / 2), int(cur_vh / 2))
+
+        # Два живых глаза/зрачка внутри визора (следят и моргают)
+        eye_dx = vw * 0.24
+        gx = self._gaze_x * (vw * 0.10)
+        gy = self._gaze_y * (vh * 0.22)
+        ew = vw * 0.15
+        eh = max(1.5, vh * 0.56 * eye_open)
+        wc = QColor("white"); wc.setAlphaF(0.75 + 0.18 * math.sin(t * 2.0))
         p.setBrush(wc)
-        p.drawRoundedRect(int(cx - vw * 0.30), int(head_cy - vh * 0.16), int(vw * 0.60), int(vh * 0.32),
-                          int(vh * 0.16), int(vh * 0.16))
+        for side in (-1, 1):
+            ex = cx + side * eye_dx + gx
+            ey = head_cy + gy
+            p.drawRoundedRect(int(ex - ew / 2), int(ey - eh / 2), int(ew), int(eh),
+                              int(min(ew, eh) / 2), int(min(ew, eh) / 2))
+
+        # 6b) голосовой эквалайзер / рот на нижней части шлема во время речи
+        if speak_lvl > 0.03:
+            mouth_y = head_cy + hy * 0.56
+            bar_w = max(2.0, w * 0.018)
+            gap = w * 0.032
+            for bi in (-2, -1, 0, 1, 2):
+                weight = 1.0 - abs(bi) * 0.24
+                bh = max(2.0, hy * 0.26 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                bx = cx + bi * gap - bar_w / 2
+                mc = QColor("white" if abs(bi) <= 1 else color)
+                mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                p.setBrush(mc)
+                p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                  int(bar_w / 2), int(bar_w / 2))
 
         # 7) LED-кольцо на виске (как у андроидов) — вращающийся сектор
         led_r = w * 0.052
@@ -394,6 +594,7 @@ class Avatar(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 140), max(1.0, w * 0.008)))
         p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
                   int((-self._rot + 150) * 16), int(40 * 16))
+        p.restore()
 
         # 8) бегущая искра по внешней орбите
         orb_r = w * 0.46

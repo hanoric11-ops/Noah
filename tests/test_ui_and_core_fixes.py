@@ -700,4 +700,923 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     assert bm.speak_wav("Привет").is_file()
 
 
+def test_ru_g2p_morphological_stress_standard_and_slang():
+    """Морфолого-суффиксальные ударения и авто-ё для стандартной и обсценной/разговорной лексики."""
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+
+    g = RuG2P()
+
+    def _stress_pos(word: str) -> int | None:
+        w = _restore_yo(word.lower())
+        if w in _STRESS_WORDS:
+            return _STRESS_WORDS[w]
+        for i, c in enumerate(w):
+            if c == "ё":
+                return i
+        return _guess_stress_smart(w, list(w))
+
+    expected_vowels = [
+        # Приставка вы- (сов. vs несов. вид)
+        ("выбросить", 1),
+        ("выкидывать", 3),
+        ("выебать", 1),
+        ("выебываться", 2),
+        # Глагольные суффиксы (-ива-/-ыва-, -ировать, -ануть, -ашить/-ячить, -еть/-ел, 2-сл.)
+        ("показываешь", 3),
+        ("заёбывает", 2),
+        ("оптимизировать", 7),
+        ("ебануть", 4),
+        ("пизданулся", 6),
+        ("хуярить", 2),
+        ("херачу", 3),
+        ("ебашит", 2),
+        ("офигел", 4),
+        ("напиздел", 6),
+        ("служу", 4),
+        ("заебись", 4),
+        ("наебались", 4),
+        ("улыбнулась", 5),
+        # Именные и оценочные суффиксы + падежи + сленг/мат
+        ("мудака", 5),
+        ("писюн", 3),
+        ("писюна", 5),
+        ("движуха", 4),
+        ("бродяга", 4),
+        ("компьютерик", 5),
+        ("пидорас", 5),
+        ("уёбище", 1),
+        ("чудовище", 3),
+        ("охуенно", 3),
+        ("пиздато", 4),
+        ("пиздатее", 4),
+        ("быстрее", 5),
+        ("херово", 3),
+        ("топовый", 1),
+        ("похуистический", 9),
+        # Автовосстановление ё
+        ("отчет", 3),
+        ("пошел", 3),
+        ("пиздеж", 4),
+        ("долбоеб", 5),
+        ("хуевый", 2),
+        ("ебнутый", 0),
+    ]
+    for word, exp_idx in expected_vowels:
+        got = _stress_pos(word)
+        assert got == exp_idx, f"{word}: got stress idx {got}, expected {exp_idx}"
+
+    # Полная фраза _voice_test: Служу -> sɫʊʐˈu (ударное у), пользователь, точно в срок
+    phrase = "Привет! Голос Шира на связи, пользователь. Служу верно — напоминания скажу точно в срок."
+    ipa, oov = g.phonemize(phrase)
+    assert not oov
+    assert "sɫʊʐˈu" in ipa, ipa
+    assert "pˈolʲzəvətʲɪlʲ" in ipa, ipa
+    assert "f srˈok" in ipa, ipa
+
+
+def test_gpu_acceleration_and_streaming_tts(tmp_path, monkeypatch):
+    """GPU ORT-провайдеры + fallback на CPU, CUDA для LocalEars, num_gpu, wake hint и поток речи."""
+    import sys as _sys
+    import types as _types
+    from noah import _blue_shim as bs
+    from noah.brains.ollama_local import OllamaProvider
+    from noah.stt_gigaam import GigaAMEars
+    from noah.voice_engine import LocalEars
+    from noah.wake import WakeListener
+
+    # 1. _blue_shim.select_ort_providers + resolve_vector_estimator_path(GPU fp32 vs CPU int8)
+    onnx_d = tmp_path / "gpu_test"
+    onnx_d.mkdir()
+    fp32_f = onnx_d / "vector_estimator.onnx"
+    fp32_f.write_bytes(b"0" * 16)
+    int8_f = onnx_d / "vector_estimator.int8.onnx"
+    int8_f.write_bytes(b"1" * 1_100_000)
+
+    class _FakeSessOpts:
+        def __init__(self):
+            self.enable_mem_pattern = True
+
+    sess_calls = []
+
+    class _FakeOrt:
+        SessionOptions = _FakeSessOpts
+
+        @staticmethod
+        def get_available_providers():
+            return ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+
+        @staticmethod
+        def InferenceSession(path, sess_options=None, providers=None):
+            sess_calls.append((path, getattr(sess_options, "enable_mem_pattern", True), list(providers or [])))
+            if providers and providers[0] != "CPUExecutionProvider":
+                raise RuntimeError("simulated GPU init error")
+            return object()
+
+    monkeypatch.setitem(_sys.modules, "onnxruntime", _FakeOrt())
+    assert bs.select_ort_providers("auto") == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert bs.select_ort_providers("dml") == ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert bs.select_ort_providers("cpu") == ["CPUExecutionProvider"]
+
+    # На GPU оставляем fp32; на CPU берём int8
+    assert bs.resolve_vector_estimator_path(onnx_d, providers=["CUDAExecutionProvider", "CPUExecutionProvider"]) == fp32_f
+    assert bs.resolve_vector_estimator_path(onnx_d, providers=["CPUExecutionProvider"]) == int8_f
+
+    # load_onnx: при падении DML автоматически отключает mem_pattern и откатывается на CPU
+    sess = bs.load_onnx(str(fp32_f), providers=["DmlExecutionProvider", "CPUExecutionProvider"])
+    assert sess is not None
+    assert sess_calls[0][1] is False and sess_calls[0][2] == ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert sess_calls[1][2] == ["CPUExecutionProvider"]
+
+    # 2. GigaAMEars с GPU fallback
+    g_dir = tmp_path / "gigaam"
+    g_dir.mkdir()
+    (g_dir / GigaAMEars.MODEL_NAME).write_bytes(b"0" * 32)
+    (g_dir / GigaAMEars.VOCAB_NAME).write_text("▁ 0\nа 1\n<blk> 2\n", encoding="utf-8")
+    g = GigaAMEars(g_dir, threads=2, device="auto")
+    g._ensure()
+    assert g.ready is True
+
+    # 3. LocalEars.resolve() при auto выбирает CUDA если доступно
+    monkeypatch.setitem(_sys.modules, "ctranslate2", _types.SimpleNamespace(get_cuda_device_count=lambda: 1))
+    assert LocalEars(device="auto").resolve()[1] == "cuda"
+    monkeypatch.setitem(_sys.modules, "ctranslate2", _types.SimpleNamespace(get_cuda_device_count=lambda: 0))
+    assert LocalEars(device="auto").resolve()[1] == "cpu"
+
+    # 4. OllamaProvider: num_gpu передаётся в options
+    prov = OllamaProvider("http://127.0.0.1:11434", "qwen3:4b", num_gpu=99)
+    pl = prov._build_payload([{"role": "user", "content": "привет"}], tools=None, stream=True)
+    assert pl["options"]["num_gpu"] == 99
+
+    # 5. WakeListener.has_wake_hint
+    assert WakeListener.has_wake_hint("мой поставь таймер на пять минут", "ной") is True
+    assert WakeListener.has_wake_hint("проверка системы работает вполне отлично", "ной") is False
+    assert WakeListener.has_wake_hint("время", "ной") is True
+
+    # 6. Потоковая озвучка предложений в panel.py (проверка контракта кода)
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "_pump_voice_stream" in panel_src
+    assert "_voice_stream_active" in panel_src
+    assert "self._pump_voice_stream()" in panel_src
+    assert "self.speaker.stop()" in panel_src
+
+
+def test_g2p_participles_numerals_human_audio_fast_and_llamacpp_warmup(tmp_path, monkeypatch):
+    """Расширенные правила G2P (-тельн-, -ена/-ено, числит., сш/зж), voice_human, быстрый _play и llamacpp.warmup."""
+    import sys as _sys
+    import types as _types
+    import wave as _wave
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+    from noah.voice_human import ensure_one_language, humanize_punctuation
+    from noah.voice import Speaker
+    from noah.brains import Router
+    from noah.brains.llamacpp import LlamaCppProvider
+    import noah.llama_server as ls
+
+    g = RuG2P()
+
+    def _stress_pos(word: str) -> int | None:
+        w = _restore_yo(word.lower())
+        if w in _STRESS_WORDS:
+            return _STRESS_WORDS[w]
+        for i, c in enumerate(w):
+            if c == "ё":
+                return i
+        return _guess_stress_smart(w, list(w))
+
+    cases = [
+        ("действительно", 6),
+        ("охуительный", 3),
+        ("обязательно", 4),
+        ("включена", 7),
+        ("отключено", 8),
+        ("подключено", 9),
+        ("удален", 4),
+        ("позвонит", 6),
+        ("обновит", 5),
+        ("пятнадцатого", 4),
+        ("двадцатого", 5),
+        ("тридцатый", 5),
+        ("сорокового", 7),
+        ("пиздобол", 6),
+        ("хуесос", 4),
+        ("рукожопый", 5),
+        ("распиздяй", 7),
+        ("ебанат", 4),
+        ("хуеплет", 5),
+    ]
+    for word, exp in cases:
+        got = _stress_pos(word)
+        assert got == exp, f"{word}: got {got}, expected {exp}"
+
+    assert g.phonemize("бесшумно")[0] == "bʲɪʂˈumnə"
+    assert g.phonemize("позже")[0] == "pˈoʐə"
+
+    # 2. voice_human: современные термины и единицы/валюты/диапазоны
+    spoken = humanize_punctuation(ensure_one_language("CUDA на RTX: рост 25%, цена $10, версия v0.37.1, 10-15 мс", "ru"))
+    assert "куда" in spoken.lower() and "ар-ти-экс" in spoken.lower()
+    assert "25 процентов" in spoken and "10 долларов" in spoken
+    assert "0 37 1" in spoken and "10, 15" in spoken
+
+    # 3. Speaker._play: потоковый ресемпл в RAM (без создания tmp noah_play_*.wav)
+    wav_44k = tmp_path / "src44k.wav"
+    samples = (np.sin(np.linspace(0, 20, 4410)) * 8000).astype("<i2")
+    with _wave.open(str(wav_44k), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(44100)
+        wf.writeframes(samples.tobytes())
+
+    written = []
+    opened = []
+
+    class _FakeStream:
+        def __init__(self, samplerate, blocksize, dtype, channels, device):
+            opened.append((samplerate, dtype, channels))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def write(self, data):
+            written.append(len(bytes(data)))
+
+    monkeypatch.setitem(_sys.modules, "sounddevice", _types.SimpleNamespace(
+        RawOutputStream=_FakeStream,
+        query_devices=lambda *a, **kw: ({"index": 0, "name": "Fake"} if kw else []),
+    ))
+    sp = Speaker.__new__(Speaker)
+    sp.volume = 0.8
+    sp.app_volume = 1.0
+    sp.output_device = None
+    sp._out_cache = (None, 0, 10**12)
+    import threading as _thr
+    sp._stop_evt = _thr.Event()
+    sp._fail = lambda msg: (_ for _ in ()).throw(AssertionError(msg))
+    sp._play(wav_44k)
+    assert opened == [(48000, "int16", 2)]
+    assert sum(written) > 10_000
+    assert not list(tmp_path.glob("noah_play_*.wav"))
+
+    # 4. LlamaCppProvider.warmup() + BrainRouter.warmup() + llama_server flags
+    posted = []
+    monkeypatch.setattr("noah.brains.llamacpp.requests", _types.SimpleNamespace(
+        post=lambda url, json=None, timeout=None: (posted.append((url, json)), _types.SimpleNamespace(status_code=200))[1]
+    ))
+    router = Router({"local": {"enabled": True, "provider": "llamacpp", "base_url": "http://127.0.0.1:8080/v1", "model": "qwen3"}})
+    assert isinstance(router.local, LlamaCppProvider)
+    router.warmup()
+    assert len(posted) == 1 and posted[0][1]["max_tokens"] == 1
+
+    captured_cmd = []
+    monkeypatch.setattr(ls, "find_server_binary", lambda: Path("/tmp/fake-llama-server.py"))
+    monkeypatch.setattr(ls.subprocess, "Popen", lambda cmd, **kw: captured_cmd.append(cmd) or object())
+    ls._spawn(Path("/tmp/m.gguf"), 8080, "127.0.0.1", 4096)
+    assert "--parallel" in captured_cmd[0] and "--threads" in captured_cmd[0]
+
+
+def test_g2p_suffix_morphology_stress_and_dictionaries():
+    """Обобщённые суффиксные правила ударений, контекстные омографы и орфоэпические словари."""
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+    from noah.accents import apply_accents
+
+    g = RuG2P()
+
+    def _marked(word: str) -> str:
+        wy = _restore_yo(word.lower())
+        ch = list(wy)
+        if wy in _STRESS_WORDS:
+            idx = _STRESS_WORDS[wy]
+        elif any(c == "ё" for c in ch):
+            idx = next(i for i, c in enumerate(ch) if c == "ё")
+        else:
+            idx = _guess_stress_smart(wy, ch)
+        return "".join(("+" + c if i == idx else c) for i, c in enumerate(ch))
+
+    expected = [
+        # Причастия (-ущ-/-ющ-, -ем-, -анн-/-янн-, -вш-)
+        ("работающий", "раб+отающий"),
+        ("думающий", "д+умающий"),
+        ("следующий", "сл+едующий"),
+        ("рекомендуемый", "рекоменд+уемый"),
+        ("используемый", "исп+ользуемый"),
+        ("прочитанный", "проч+итанный"),
+        ("написанная", "нап+исанная"),
+        ("сделанный", "сд+еланный"),
+        ("придуманный", "прид+уманный"),
+        ("названный", "н+азванный"),
+        # Деепричастия
+        ("работая", "раб+отая"),
+        ("думая", "д+умая"),
+        ("говоря", "говор+я"),
+        ("глядя", "гл+ядя"),
+        ("проснувшись", "просн+увшись"),
+        ("заебавшись", "заеб+авшись"),
+        # Прошедшее время ж.р. и приставка вы-
+        ("поняла", "понял+а"),
+        ("приняла", "принял+а"),
+        ("взяла", "взял+а"),
+        ("начала", "начал+а"),
+        ("отдала", "отдал+а"),
+        ("передала", "передал+а"),
+        ("создала", "создал+а"),
+        ("выключила", "в+ыключила"),
+        ("выполнить", "в+ыполнить"),
+        # Косвенные падежи существительных, уменьшительные и заимствования
+        ("кнопками", "кн+опками"),
+        ("файлами", "ф+айлами"),
+        ("папками", "п+апками"),
+        ("проблемами", "пробл+емами"),
+        ("настройками", "настр+ойками"),
+        ("ошибками", "ош+ибками"),
+        ("улыбками", "ул+ыбками"),
+        ("суффиксами", "с+уффиксами"),
+        ("минутой", "мин+утой"),
+        ("секундой", "сек+ундой"),
+        ("собакой", "соб+акой"),
+        ("собаки", "соб+аки"),
+        ("программисткой", "программ+исткой"),
+        ("девочка", "д+евочка"),
+        ("лестница", "л+естница"),
+        ("пердунья", "перд+унья"),
+        ("новостей", "новост+ей"),
+        ("скоростей", "скорост+ей"),
+        ("словаря", "словар+я"),
+        ("словари", "словар+и"),
+        ("интерфейс", "интерф+ейс"),
+        ("дедлайн", "дедл+айн"),
+        ("апдейт", "апд+ейт"),
+        ("городом", "г+ородом"),
+        ("городам", "город+ам"),
+        # -еж vs ё
+        ("свеж", "св+еж"),
+        ("мятеж", "мят+еж"),
+        ("чертеж", "черт+ёж"),
+        ("подъеб", "подъ+ёб"),
+        ("вранье", "врань+ё"),
+        # 2-сложные сущ. Д.п. vs 2-сложные глаголы 1 л.
+        ("брату", "бр+ату"),
+        ("другу", "др+угу"),
+        ("файлу", "ф+айлу"),
+        ("коду", "к+оду"),
+        ("иду", "ид+у"),
+        ("пишу", "пиш+у"),
+        ("люблю", "любл+ю"),
+        # Орфоэпический словарь
+        ("обеспечение", "обесп+ечение"),
+        ("договоры", "догов+оры"),
+        ("тортов", "т+ортов"),
+        ("жалюзи", "жалюз+и"),
+        ("облегчить", "облегч+ить"),
+        ("кухонный", "к+ухонный"),
+    ]
+    for word, exp in expected:
+        assert _marked(word) == exp, f"{word}: got {_marked(word)}, expected {exp}"
+
+    # Контекстные омографы и дефисные наречия
+    ipa_po, oov_po = g.phonemize("по-моему к моему дому и к другу")
+    assert not oov_po
+    assert "pə-mˈojɪmʊ" in ipa_po and "mɐjˈemʊ" in ipa_po and "dˈomʊ" in ipa_po
+
+    ipa_yo, oov_yo = g.phonemize("по-твоему о твоем и о моем деле")
+    assert not oov_yo
+    assert "pə-tvˈojɪmʊ" in ipa_yo and "tvɐjˈom" in ipa_yo and "mɐjˈom" in ipa_yo
+
+    ipa_gen, oov_gen = g.phonemize("у дома из города без берега два часа три шага")
+    assert not oov_gen
+    assert "dˈomə" in ipa_gen and "ɡˈorədə" in ipa_gen and "bʲˈerʲɪɡə" in ipa_gen
+    assert "ʧɐsˈa" in ipa_gen and "ʂɐɡˈa" in ipa_gen
+
+    # Словарь акцентов для Silero/настроек
+    acc = apply_accents("По-моему, звонит в обеспечение договора, тортов и жалюзи.")
+    assert "По-м+оему" in acc and "звон+ит" in acc and "обесп+ечение" in acc and "т+ортов" in acc and "жалюз+и" in acc
+
+
+def test_g2p_full_vocabulary_verbs_units_and_text_normalization():
+    """Полнота словаря: подвижные глаголы, -ия/-ика/-ирование, единицы СИ, Д.п. -ану/-ону, омограф стоит, 11–19 тысяч."""
+    from noah.g2p_ru import RuG2P, _restore_yo, _STRESS_WORDS, _guess_stress_smart
+    from noah.voice_engine import BlueMouth, _num_word
+
+    bm = BlueMouth()
+    g = RuG2P()
+
+    def _marked(word: str) -> str:
+        wy = _restore_yo(word.lower())
+        ch = list(wy)
+        if wy in _STRESS_WORDS:
+            idx = _STRESS_WORDS[wy]
+        elif any(c == "ё" for c in ch):
+            idx = next(i for i, c in enumerate(ch) if c == "ё")
+        else:
+            idx = _guess_stress_smart(wy, ch)
+        return "".join(("+" + c if i == idx else c) for i, c in enumerate(ch))
+
+    cases = [
+        # Подвижные глаголы во всех лицах и формах
+        ("любит", "л+юбит"), ("любят", "л+юбят"), ("ходит", "х+одит"), ("носит", "н+осит"),
+        ("смотрит", "см+отрит"), ("держит", "д+ержит"), ("пишет", "п+ишет"), ("скажет", "ск+ажет"),
+        ("купит", "к+упит"), ("просит", "пр+осит"), ("бросит", "бр+осит"), ("платит", "пл+атит"),
+        ("получит", "пол+учит"), ("положит", "пол+ожит"), ("перепишет", "переп+ишет"), ("вручит", "вруч+ит"),
+        ("работаю", "раб+отаю"), ("работают", "раб+отают"), ("слушают", "сл+ушают"),
+        # -ия, -ика, -ирование, -итет/-ультет, краткие -ан/-ана, заимствования
+        ("химия", "х+имия"), ("линия", "л+иния"), ("история", "ист+ория"), ("станция", "ст+анция"),
+        ("инструкция", "инстр+укция"), ("фотография", "фотогр+афия"), ("логика", "л+огика"),
+        ("физика", "ф+изика"), ("экономика", "экон+омика"), ("математика", "матем+атика"),
+        ("кэширование", "кэш+ирование"), ("тестирование", "тест+ирование"), ("планирование", "план+ирование"),
+        ("университет", "университ+ет"), ("факультет", "факульт+ет"), ("кабинет", "кабин+ет"),
+        ("приоритет", "приорит+ет"), ("материал", "матери+ал"), ("терминал", "термин+ал"),
+        ("аудио", "+аудио"), ("видео", "в+идео"), ("метро", "метр+о"), ("такси", "такс+и"),
+        ("браузер", "бр+аузер"), ("менеджер", "м+енеджер"), ("маркетинг", "м+аркетинг"),
+        ("написан", "нап+исан"), ("написана", "нап+исана"), ("сделана", "сд+елана"), ("прочитана", "проч+итана"),
+        # Сущ. Д.п. на -ану/-ону (не перехватываются -нуть/-ану) и единицы СИ
+        ("экрану", "экр+ану"), ("дивану", "див+ану"), ("карману", "карм+ану"),
+        ("району", "рай+ону"), ("телефону", "телеф+ону"), ("микрофону", "микроф+ону"),
+        ("гигабайт", "гигаб+айт"), ("мегабайт", "мегаб+айт"), ("килобайт", "килоб+айт"),
+        ("килограмм", "килогр+амм"), ("километр", "килом+етр"), ("мегагерц", "мегаг+ерц"),
+        ("киловатт", "килов+атт"), ("градусов", "гр+адусов"),
+        # Прилагательные с ударным окончанием, местоимения, числительные
+        ("крутая", "крут+ая"), ("простая", "прост+ая"), ("прямая", "прям+ая"),
+        ("смешная", "смешн+ая"), ("остальные", "остальн+ые"), ("дорогая", "дорог+ая"),
+        ("она", "он+а"), ("оно", "он+о"), ("они", "он+и"), ("ему", "ем+у"),
+        ("одного", "одног+о"), ("шести", "шест+и"), ("двадцати", "двадцат+и"), ("сорока", "сорок+а"), ("четырем", "четыр+ём"),
+    ]
+    for word, exp in cases:
+        assert _marked(word) == exp, f"{word}: got {_marked(word)}, expected {exp}"
+
+    # 11-19 тысяч/миллионов без «тысяча/тысячи»
+    assert _num_word(11000) == "одиннадцать тысяч"
+    assert _num_word(12000) == "двенадцать тысяч"
+    assert _num_word(14000000) == "четырнадцать миллионов"
+
+    # Единый пайплайн: единицы, -5°C, 3.12, сокращения, транслитерация и контекстный омограф «стоит»
+    from noah.accents import strip_plus
+    prep1 = bm._prepare_text("VRAM 24ГБ, -5°C, Python 3.12, pytest, 12,5% и т.д.")
+    assert "гигаб+айт" in prep1 and "гр+адусов" in prep1
+    prep1_plain = strip_plus(prep1)
+    assert "двадцать четыре гигабайт" in prep1_plain
+    assert "минус пять градусов" in prep1_plain
+    assert "три и двенадцать" in prep1_plain and "пайтест" in prep1_plain
+    assert "двенадцать и пять процентов" in prep1_plain and "и так далее" in prep1_plain
+    _, oov1 = g.phonemize(prep1)
+    assert not oov1
+
+    prep2 = bm._prepare_text("Это стоит 1500 руб., но он стоит у дома.")
+    ipa2, oov2 = g.phonemize(prep2)
+    assert not oov2
+    assert "stˈoɪt" in ipa2 and "stɐˈit" in ipa2
+
+
+def test_hardware_device_selectors_and_live_reconfigure(monkeypatch, tmp_path):
+    """Пункт 1: выбор GPU/CPU в UI (stt_device, tts_device, num_gpu), живая перестройка и статус железа."""
+    import noah.hardware as hwmod
+    import noah.llama_server as ls
+    import noah.voice_engine as ve
+    from noah.core import VoiceService
+
+    # 1. noah/hardware.py: без Voicebox, с device_capabilities и hardware_status_line
+    hw_src = (ROOT / "noah" / "hardware.py").read_text(encoding="utf-8")
+    assert "Voicebox" not in hw_src
+    monkeypatch.setattr(hwmod, "profile", lambda force=False: {
+        "gpu_name": "NVIDIA GeForce RTX 4070",
+        "gpu_vram_gb": 12.0,
+        "ram_gb": 32.0,
+        "cpu": "16 ядер / x86_64",
+        "disk_free_gb": 120.0,
+    })
+    monkeypatch.setattr(hwmod.hwprobe, "nvidia_load", lambda: {
+        "util_pct": 18.0, "vram_used_mb": 2048.0, "vram_total_mb": 12288.0,
+    })
+    caps = hwmod.device_capabilities()
+    assert caps["gpu_name"] == "NVIDIA GeForce RTX 4070"
+    assert caps["gpu_vram_gb"] == 12.0
+    status = hwmod.hardware_status_line()
+    assert "RTX 4070" in status and "12.0 ГБ VRAM" in status and "ОЗУ: 32 ГБ" in status
+
+    # 2. noah/llama_server.py: проброс brains.local.num_gpu в --n-gpu-layers
+    assert ls._gpu_layers_arg(None) == "auto"
+    assert ls._gpu_layers_arg(-1) == "auto"
+    assert ls._gpu_layers_arg("auto") == "auto"
+    assert ls._gpu_layers_arg(0) == "0"
+    assert ls._gpu_layers_arg(24) == "24"
+
+    spawned_cmds = []
+
+    class _DummyProc:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ls, "find_server_binary", lambda: Path("/tmp/llama-server"))
+    monkeypatch.setattr(ls, "_server_help", lambda _b: "")
+    monkeypatch.setattr(ls.subprocess, "Popen", lambda cmd, **kw: spawned_cmds.append(cmd) or _DummyProc())
+    ls._spawn(Path("model.gguf"), 8080, "127.0.0.1", 4096, n_gpu_layers=24)
+    assert "--n-gpu-layers" in spawned_cmds[0]
+    idx_ngl = spawned_cmds[0].index("--n-gpu-layers")
+    assert spawned_cmds[0][idx_ngl + 1] == "24"
+
+    # ensure_for_config пробрасывает num_gpu из config.json
+    model_file = tmp_path / "m.gguf"
+    model_file.write_bytes(b"gguf")
+    seen_start = {}
+    monkeypatch.setattr("noah.config.load", lambda: {
+        "brains": {"local": {"enabled": True, "provider": "llamacpp", "port": 8089, "num_ctx": 4096, "num_gpu": 16}}
+    })
+    monkeypatch.setattr("noah.modelstore.model_path_for_selected", lambda: model_file)
+    monkeypatch.setattr(ls, "is_up", lambda port=8080, host="127.0.0.1", timeout=1.5: False)
+    monkeypatch.setattr(ls, "start", lambda p, port=8080, host="127.0.0.1", ctx=4096, n_gpu_layers=None: seen_start.update({"ngl": n_gpu_layers}))
+    res = ls.ensure_for_config()
+    assert res["started"] is True
+    assert ls._managed_thread is not None
+    ls._managed_thread.join(timeout=2)
+    assert seen_start["ngl"] == 16
+
+    # 3. noah/voice_engine.py: BlueMouth/LocalEars.set_device и Engine.reconfigure
+    mouth = ve.BlueMouth(voice="maya", device="auto")
+    mouth._tts = object()
+    mouth._style = object()
+    mouth._loaded_voice = "maya"
+    assert mouth.set_device("auto") is False
+    assert mouth.set_device("cuda") is True
+    assert mouth.device == "cuda"
+    assert mouth._tts is None and mouth._style is None and mouth._loaded_voice is None
+    assert mouth.set_device("invalid") is True and mouth.device == "auto"
+
+    ears = ve.LocalEars(model="small", device="auto", use_gigaam=True)
+    ears._m = object()
+    ears._gigaam = object()
+    assert ears.set_device("auto") is False
+    assert ears.set_device("dml") is True
+    assert ears.device == "dml"
+    assert ears._m is None and ears._gigaam is None
+
+    eng = ve.Engine()
+    eng.ears = ears
+    eng.mouth = mouth
+    reconf = eng.reconfigure({
+        "voice": {
+            "language": "ru",
+            "stt_device": "cpu",
+            "tts_device": "cpu",
+            "stt_model": "base",
+            "stt_gigaam": False,
+            "tts_voice": "adam",
+            "voice_speed": 1.1,
+        }
+    })
+    assert reconf["ears_changed"] is True
+    assert reconf["mouth_changed"] is True
+    assert eng.ears.device == "cpu" and eng.mouth.device == "cpu"
+    assert eng.mouth.voice == "adam" and eng.mouth.speed == 1.1
+    assert "[cpu" in eng.status_line()
+
+    # 4. noah/core.py: VoiceService.on_config_updated переконфигурирует ve.ENGINE
+    reconf_calls = []
+    monkeypatch.setattr(ve.ENGINE, "reconfigure", lambda cfg: reconf_calls.append(cfg) or {})
+    monkeypatch.setattr("noah.config.load", lambda: {
+        "voice": {"wake_enabled": False, "stt_device": "cuda"},
+        "ui": {},
+    })
+    vs = VoiceService({"voice": {"wake_enabled": False, "stt_device": "cpu"}, "ui": {}}, lambda _m: None)
+    vs._built = True
+    vs.on_config_updated()
+    assert len(reconf_calls) == 1 and reconf_calls[0]["voice"]["stt_device"] == "cuda"
+
+    # 5. noah/ui/panel.py: CRLF, виджеты stt_device / tts_device / num_gpu / lbl_hw_status и автосохранение
+    raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
+    assert b"\r\n" in raw and (raw.count(b"\n") == raw.count(b"\r\n"))
+    src = raw.decode("utf-8")
+    for token in (
+        "self.cmb_num_gpu",
+        "self.cmb_stt_device",
+        "self.cmb_tts_device",
+        "self.lbl_hw_status",
+        "self.btn_hw_refresh",
+        "hw_status_ready = Signal(str)",
+        "def _selected_num_gpu",
+        "def _refresh_hw_status",
+        "def _apply_hw_status",
+        'cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()',
+        '_v["stt_device"] = str(self.cmb_stt_device.currentData() or "auto")',
+        '_v["tts_device"] = str(self.cmb_tts_device.currentData() or "auto")',
+        "ve.ENGINE.reconfigure(cfg)",
+    ):
+        assert token in src, f"В panel.py отсутствует {token!r}"
+
+
+def test_brain_warmup_voice_channel_clean_speech_and_stream_step(monkeypatch, tmp_path):
+    """Пункт 2: автоподбор LLM по VRAM, прогрев мозга, голосовой промпт и чистый поток речи."""
+    import noah.hardware as hwmod
+    from noah.brains import Router
+    from noah.brains.ollama_local import OllamaProvider
+    from noah.voice import clean_for_speech
+
+    # 1. Автоподбор параметров локального LLM под реальную VRAM
+    rec_cpu = hwmod.recommend_local_llm_settings("qwen3:4b", prof={"gpu_name": None, "gpu_vram_gb": 0.0, "ram_gb": 16.0})
+    assert rec_cpu["mode"] == "cpu" and rec_cpu["num_gpu"] == 0
+
+    rec_gpu = hwmod.recommend_local_llm_settings("qwen3:4b", prof={"gpu_name": "RTX 4070", "gpu_vram_gb": 12.0, "ram_gb": 32.0})
+    assert rec_gpu["mode"] == "gpu" and rec_gpu["num_gpu"] == -1 and rec_gpu["num_ctx"] == 8192
+
+    rec_hyb = hwmod.recommend_local_llm_settings("qwen3:8b", prof={"gpu_name": "GTX 1650", "gpu_vram_gb": 4.0, "ram_gb": 16.0})
+    assert rec_hyb["mode"] == "hybrid" and 6 <= rec_hyb["num_gpu"] <= 28
+
+    # 2. OllamaProvider.warmup() учитывает num_gpu и отключает think для qwen3; Router.warmup_async()
+    seen_payloads = []
+    prov = OllamaProvider("http://127.0.0.1:11434", "qwen3:4b", num_ctx=4096, fast=True, num_gpu=0)
+    monkeypatch.setattr(prov, "_post", lambda pl, timeout=None: seen_payloads.append(pl) or {})
+    prov.warmup()
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["options"]["num_gpu"] == 0
+    assert seen_payloads[0]["think"] is False
+
+    router = Router({"local": {"enabled": True, "provider": "ollama", "model": "qwen3:4b", "num_gpu": 16},
+                     "roles": {"selfdev": "llama3:8b"}})
+    role_prov = router._local_for_role("selfdev")
+    assert role_prov is not None and role_prov.num_gpu == 16
+
+    warmed = []
+    monkeypatch.setattr(router, "warmup", lambda: warmed.append(True))
+    th = router.warmup_async()
+    assert th is not None
+    th.join(timeout=2)
+    assert warmed == [True]
+
+    # 3. NoahCore при channel="voice" вставляет инструкцию живой речи
+    core_dir = tmp_path / "core_voice"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    core, _bus, _cfgmod = _make_core(core_dir, monkeypatch)
+    try:
+        captured_msgs = []
+        monkeypatch.setattr(core, "_do_chat", lambda msgs, **kw: captured_msgs.append(list(msgs)) or {"role": "assistant", "content": "Готово."})
+        core.handle_message({"type": "chat", "content": "Как обновить пакет?", "channel": "voice"})
+        assert captured_msgs
+        sys_txt = "\n".join(str(m.get("content", "")) for m in captured_msgs[0] if m.get("role") == "system")
+        assert "Запрос задан голосом" in sys_txt
+
+        captured_msgs.clear()
+        core.handle_message({"type": "chat", "content": "Привет, расскажи анекдот"})
+        sys_txt_text = "\n".join(str(m.get("content", "")) for m in captured_msgs[0] if m.get("role") == "system")
+        assert "Запрос задан голосом" not in sys_txt_text
+    finally:
+        core.stop()
+
+    # 4. clean_for_speech: код, Markdown-ссылки, длинные URL и таблицы не уходят в рот
+    dirty = (
+        "Вот [репозиторий Ноя](https://github.com/hanoric11-ops/Noah/issues/12) "
+        "и ссылка https://docs.python.org/3/library/re.html.\n"
+        "| Имя | Значение |\n| --- | --- |\n| Статус | ОК |\n"
+        "```python\nprint('secret syntax')\n```\n"
+        "Запусти `pytest` — всё готово!"
+    )
+    cleaned = clean_for_speech(dirty)
+    assert "print(" not in cleaned and "secret syntax" not in cleaned
+    assert "https://" not in cleaned and "issues/12" not in cleaned and "library/re.html" not in cleaned
+    assert "репозиторий Ноя" in cleaned and "docs.python.org." in cleaned
+    assert "---" not in cleaned and "pytest" in cleaned and "всё готово!" in cleaned
+    assert clean_for_speech("```json\n{\"a\": 1}\n```") == ""
+    assert clean_for_speech("Смотри <https://github.com/user/repo>.") == "Смотри github.com."
+
+    # 4b. Speaker.stop() вычищает очередь и сбрасывает _last_text
+    from noah.voice import Speaker
+    sp = Speaker.__new__(Speaker)
+    import queue as _qmod
+    import threading as _thmod
+    sp.enabled = True
+    sp._q = _qmod.Queue()
+    sp._stop_evt = _thmod.Event()
+    sp._abort = _thmod.Event()
+    sp._wakeup = _thmod.Event()
+    sp._last_text = "Предыдущая фраза"
+    sp.say("Первая фраза для очереди", force=True)
+    sp.say("Вторая фраза для очереди", force=True)
+    assert sp._q.qsize() == 2
+    sp.stop()
+    assert sp._q.empty() and sp._last_text == ""
+    assert sp._stop_evt.is_set() and sp._abort.is_set()
+
+    # 4c. llama_server._proc_lock является RLock (нет self-deadlock при _stop из start)
+    import noah.llama_server as lsmod
+    assert type(lsmod._proc_lock) is type(_thmod.RLock())
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "_voice_stream_spoken" in panel_src
+    assert 'elif not (prefix_ok and was_spoken) and final_text.strip():' in panel_src
+
+    # 5. next_voice_stream_step из noah.voice: сокращения, списки и пропуск ```...```
+    from noah.voice import next_voice_stream_step as step
+
+    # Не режем на 15 сек. и т.д.
+    s_abbr = "Загрузка заняла 15 сек. и т.д. Но система уже готова! "
+    ch, p1 = step(s_abbr, 0)
+    assert ch == "Загрузка заняла 15 сек. и т.д. Но система уже готова!"
+    assert p1 == len(s_abbr)
+
+    # Не режем нумерованный список «1. ...»
+    s_list = "1. Первый шаг полностью выполнен. "
+    ch_l, p_l = step(s_list, 0)
+    assert ch_l == "1. Первый шаг полностью выполнен." and p_l == len(s_list)
+
+    # Ждём незакрытый блок кода, затем перепрыгиваем закрытый и читаем дальше
+    s_open = "Ок:\n```python\nx = 1"
+    ch0, p0 = step(s_open, 0)
+    assert ch0 == "" and p0 == 4  # слишком короткий префикс до ``` не зависает
+    ch_wait, p_wait = step(s_open, p0)
+    assert ch_wait is None and p_wait == p0
+
+    s_intro = "Вот пример:\n```python\nx = 1\n```\nВсё работает отлично! "
+    ch_i, pi = step(s_intro, 0)
+    assert ch_i == "Вот пример:" and pi == 12
+    ch_skip, p_skip = step(s_intro, pi)
+    assert ch_skip == "" and p_skip > pi
+    ch_after, p_after = step(s_intro, p_skip)
+    assert ch_after == "Всё работает отлично!" and p_after == len(s_intro)
+
+
+def test_airi_avatar_liveness_and_panel_v037_hooks():
+    """Блок A+B (v0.37): живая мимика аватара + контролы личности в panel.py + строгий CRLF."""
+    import sys
+    import types
+
+    # Стаб PySide6 для проверки логики noah.ui.avatar без установленного PySide6
+    saved = {k: sys.modules.get(k) for k in list(sys.modules) if k.startswith("PySide6")}
+    try:
+        ps_mod = types.ModuleType("PySide6")
+        qt_core = types.ModuleType("PySide6.QtCore")
+        qt_gui = types.ModuleType("PySide6.QtGui")
+        qt_widgets = types.ModuleType("PySide6.QtWidgets")
+
+        class _Qt:
+            FramelessWindowHint = 1
+            WindowStaysOnTopHint = 2
+            Tool = 4
+            WindowTransparentForInput = 8
+            TranslucentBackground = 16
+            WA_TranslucentBackground = 32
+            NoPen = 64
+            Antialiasing = 128
+            SmoothPixmapTransform = 256
+
+        class _Sig:
+            def __init__(self, *_a):
+                pass
+
+            def emit(self, *_a):
+                pass
+
+            def connect(self, *_a):
+                pass
+
+        class _Timer:
+            def __init__(self, *_a, **_k):
+                self.timeout = types.SimpleNamespace(connect=lambda _fn: None)
+
+            def start(self, *_a):
+                pass
+
+            def stop(self):
+                pass
+
+        class _Region:
+            Ellipse = 1
+
+            def __init__(self, *_a):
+                pass
+
+            def __or__(self, _other):
+                return self
+
+        class _Widget:
+            def __init__(self, *_a, **_k):
+                self._w = 100
+                self._h = 100
+
+            def setWindowFlags(self, *_a):
+                pass
+
+            def setAttribute(self, *_a):
+                pass
+
+            def setFixedSize(self, w, h):
+                self._w, self._h = w, h
+
+            def width(self):
+                return self._w
+
+            def height(self):
+                return self._h
+
+            def clearMask(self):
+                pass
+
+            def setMask(self, *_a):
+                pass
+
+            def setToolTip(self, *_a):
+                pass
+
+            def update(self):
+                pass
+
+            def hide(self):
+                pass
+
+            def show(self):
+                pass
+
+        qt_core.Qt = _Qt
+        qt_core.QPoint = lambda x=0, y=0: (x, y)
+        qt_core.QPointF = lambda x=0, y=0: (x, y)
+        qt_core.QRectF = lambda *a: a
+        qt_core.QTimer = _Timer
+        qt_core.Signal = _Sig
+        qt_gui.QColor = lambda *a: a
+        qt_gui.QFont = lambda *a: a
+        qt_gui.QPainter = object
+        qt_gui.QPen = lambda *a: a
+        qt_gui.QBrush = lambda *a: a
+        qt_gui.QLinearGradient = object
+        qt_gui.QPainterPath = object
+        qt_gui.QRegion = _Region
+        qt_gui.QPixmap = object
+        qt_gui.QRadialGradient = object
+        qt_widgets.QWidget = _Widget
+        qt_widgets.QMenu = object
+        qt_widgets.QApplication = object
+
+        ps_mod.QtCore = qt_core
+        ps_mod.QtGui = qt_gui
+        ps_mod.QtWidgets = qt_widgets
+        sys.modules["PySide6"] = ps_mod
+        sys.modules["PySide6.QtCore"] = qt_core
+        sys.modules["PySide6.QtGui"] = qt_gui
+        sys.modules["PySide6.QtWidgets"] = qt_widgets
+        sys.modules.pop("noah.ui.avatar", None)
+
+        import time as _time
+        import noah.ui.avatar as av_mod
+        assert "listening" in av_mod.STATE_COLORS
+        assert {"neutral", "happy", "curious", "focused", "alert"} <= set(av_mod.VALID_EMOTIONS)
+
+        av = av_mod.Avatar(size=100)
+        assert av.emotion == "neutral" and av.speaking is False
+
+        av.set_state("thinking")
+        assert av.emotion == "curious"
+        av.set_state("acting")
+        assert av.emotion == "focused"
+        av.set_state("listening")
+        assert av.state == "listening" and av.emotion == "alert"
+
+        av.set_emotion("happy", duration_s=5.0)
+        assert av.emotion == "happy"
+
+        t_now = _time.time()
+        av.set_speaking(True, level=0.8)
+        for i in range(1, 9):
+            av._step_liveness(t_now + i * 0.04)
+        snap = av.animation_snapshot()
+        assert snap["speaking"] is True
+        assert snap["mouth"] > 0.25
+        assert 0.0 <= snap["blink"] <= 1.0
+
+        av.set_speaking(False)
+        for i in range(1, 25):
+            av._step_liveness(t_now + 0.4 + i * 0.05)
+        assert av.animation_snapshot()["mouth"] < 0.05
+    finally:
+        sys.modules.pop("noah.ui.avatar", None)
+        for k in list(sys.modules):
+            if k.startswith("PySide6"):
+                sys.modules.pop(k, None)
+        for k, v in saved.items():
+            if v is not None:
+                sys.modules[k] = v
+
+    # Проверка контракта panel.py (строгий CRLF + UI личности + mouth_busy)
+    panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
+    assert panel_bytes.count(b"\n") == panel_bytes.count(b"\r\n"), "panel.py должен иметь строгий CRLF"
+    panel_src = panel_bytes.decode("utf-8")
+    for marker in (
+        "voice_mouth_busy = Signal(bool)",
+        "self.voice_mouth_busy.connect(self._on_mouth_busy)",
+        "self.cmb_persona = QComboBox()",
+        "self.btn_persona_import",
+        "self.btn_persona_off",
+        'elif mtype == "persona.list":',
+        'elif mtype == "persona.result":',
+        "def _on_mouth_busy(self, busy: bool)",
+        'self.avatar.set_emotion("happy"',
+        'self.avatar.set_state("listening")',
+    ):
+        assert marker in panel_src, f"Отсутствует в panel.py: {marker}"
+
+
+
+
+
+
+
+
+
 

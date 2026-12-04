@@ -22,18 +22,25 @@ def _free_port() -> int:
 
 @pytest.fixture
 def stub_server(tmp_path, monkeypatch):
-    """Фейковый llama-server: слушает порт и спит — как реальный сервер."""
+    """Фейковый llama-server: слушает порт и принимает тестовые подключения."""
     script = tmp_path / "fake_llama_server.py"
     script.write_text(textwrap.dedent('''
         #!/usr/bin/env python3
-        import socket, sys, time
+        import socket, sys
         port = int(sys.argv[sys.argv.index("--port") + 1])
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", port))
-        s.listen(1)
+        s.listen(16)
+        s.settimeout(0.5)
         while True:
-            time.sleep(0.5)
+            try:
+                conn, _ = s.accept()
+                conn.close()
+            except TimeoutError:
+                pass
+            except OSError:
+                break
     ''').lstrip(), encoding="utf-8")
     script.chmod(0o755)
     monkeypatch.setenv("NOAH_LLAMA_SERVER", str(script))
@@ -67,9 +74,11 @@ def test_start_and_stop(stub_server):
     port = _free_port()
     proc = ls.start(Path(__file__).resolve().parent.parent / "VERSION.txt",
                     port=port, ctx=4096)
-    assert ls.is_up(port=port), "сервер должен подняться"
-    assert proc.poll() is None
-    ls.stop()
+    try:
+        assert ls.is_up(port=port), "сервер должен подняться"
+        assert proc.poll() is None
+    finally:
+        ls.stop()
     time.sleep(0.2)
     assert ls.is_up(port=port, timeout=0.3) is False
 

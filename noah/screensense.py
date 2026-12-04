@@ -16,6 +16,7 @@
 """
 import base64
 import logging
+import sys
 import threading
 import time
 from collections import deque
@@ -145,18 +146,41 @@ class ScreenWatcher:
 
     def _capture_full(self, save_path: Path) -> Path | None:
         """Полный снимок экрана в файл (JPEG, уменьшенный до 1280 px по ширине)."""
+        img = None
         try:
             import mss
             from PIL import Image
-        except Exception:
-            return None
-        try:
             with mss.mss() as sct:
                 mon = sct.monitors[1]
                 raw = sct.grab(mon)
                 img = Image.frombytes("RGB", raw.size, raw.rgb)
         except Exception as e:
-            log.warning("Не удалось сделать полный снимок: %s", e)
+            log.debug("mss capture failed: %s", e)
+            img = None
+        if img is None and sys.platform != "win32":
+            import shutil as _sh
+            import subprocess as _sp
+            tmp_png = save_path.with_suffix(".tmp.png")
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            for cmd in (
+                ["grim", str(tmp_png)],
+                ["gnome-screenshot", "-f", str(tmp_png)],
+                ["scrot", str(tmp_png)],
+            ):
+                if _sh.which(cmd[0]):
+                    try:
+                        _sp.run(cmd, capture_output=True, timeout=15)
+                        if tmp_png.exists():
+                            from PIL import Image
+                            img = Image.open(tmp_png).convert("RGB")
+                            break
+                    except Exception:
+                        pass
+            try:
+                tmp_png.unlink(missing_ok=True)
+            except Exception:
+                pass
+        if img is None:
             return None
         if img.width > 1280:
             h = int(img.height * 1280 / img.width)
@@ -221,7 +245,7 @@ class ScreenWatcher:
             "после этого спроси «что на экране?» ещё раз."
         )
 
-    # --- локальная модель зрения (только Ollama, только свой компьютер) ---
+    # --- локальная модель зрения (Ollama или локальный OpenAI-compatible сервер) ---
     def _vision(self, img_path: Path, question: str, base_url: str) -> str:
         try:
             import requests
@@ -245,20 +269,56 @@ class ScreenWatcher:
         }
         try:
             r = requests.post(url, json=payload, timeout=180)
+            if r.status_code == 200:
+                txt = (r.json().get("message") or {}).get("content", "").strip()
+                if txt:
+                    return txt
+            if r.status_code in (404, 405):
+                # Fallback для локального llama-server OpenAI /v1/chat/completions (vision mmproj)
+                oa_url = base_url.rstrip("/") + "/v1/chat/completions"
+                oa_payload = {
+                    "model": model,
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        ],
+                    }],
+                    "stream": False,
+                    "temperature": 0.4,
+                    "max_tokens": 512,
+                }
+                r2 = requests.post(oa_url, json=oa_payload, timeout=180)
+                if r2.status_code == 200:
+                    choices = r2.json().get("choices") or []
+                    if choices:
+                        return str((choices[0].get("message") or {}).get("content") or "").strip()
         except Exception:
-            return ""  # Ollama не запущена — тихо уходим к OCR
-        if r.status_code != 200:
-            return ""
-        try:
-            return (r.json().get("message") or {}).get("content", "").strip()
-        except Exception:
-            return ""
+            return ""  # локальный сервер не запущен — тихо уходим к OCR
+        return ""
 
-    # --- встроенный OCR Windows (бесплатный, локальный, без зависимостей) ---
+    # --- встроенный OCR (Windows WinRT OCR или Linux tesseract) ---
     def _ocr(self, img_path: Path) -> str:
+        import shutil
         import subprocess
         import sys
         if sys.platform != "win32":
+            tess = shutil.which("tesseract")
+            if not tess:
+                return ""
+            for langs in ("rus+eng", "eng"):
+                try:
+                    r = subprocess.run(
+                        [tess, str(img_path), "stdout", "-l", langs],
+                        capture_output=True, timeout=45,
+                    )
+                    if r.returncode == 0:
+                        txt = r.stdout.decode("utf-8", errors="replace").strip()
+                        if txt:
+                            return txt[:4000]
+                except Exception:
+                    pass
             return ""
         ps = r'''
 $ErrorActionPreference = 'Stop'

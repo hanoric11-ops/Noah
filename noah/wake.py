@@ -401,6 +401,31 @@ class WakeListener:
                              ("на", "й"), ("но", "э")})
 
     @classmethod
+    def has_wake_hint(cls, text: str, word: str) -> bool:
+        """Быстрая проверка: есть ли шанс, что GigaAM исказила имя-будильник.
+
+        Исключает холостой запуск тяжёлого второго прохода Whisper на любой
+        посторонней речи в комнате (экономит 2–3 с CPU на каждой реплике).
+        """
+        toks = re.findall(r"[а-яёa-z]+", str(text or "").lower())
+        if not toks:
+            return False
+        w = str(word or "ной").strip().lower()
+        if len(toks) <= 2:
+            return True
+        if w == "ной":
+            first = toks[0]
+            if len(first) <= 5 and (
+                first.startswith(("н", "м", "л", "р", "д", "о", "э"))
+                or first.endswith(("ой", "ей", "ай", "ну", "но"))
+            ):
+                return True
+            if len(toks) >= 2 and toks[1] in ("ой", "и", "й", "но", "ну"):
+                return True
+            return False
+        return any(tk.startswith(w[:1]) or (len(tk) <= 5 and _lev1(tk[:len(w)], w)) for tk in toks[:2])
+
+    @classmethod
     def name_span(cls, text: str, word: str) -> int:
         """Сколько слов в начале фразы занимает имя («но и …» — два, иначе 1/0)."""
         toks = re.findall(r"[а-яёa-z0-9]+", str(text or "").lower())
@@ -559,9 +584,11 @@ class WakeListener:
                 except Exception:                         # noqa: BLE001
                     _ears = None
                 _giga = bool(getattr(_ears, "_use_gigaam", lambda: False)())
+                _dur_s = len(audio) / 16000.0
                 if (text and _giga and self._stt_fallback and not self.wake_ok(text)
                         and confident(meta, 0.55, -1.0)
-                        and 0.3 <= len(audio) / 16000.0 <= 3.5):
+                        and 0.3 <= _dur_s <= 2.4
+                        and self.has_wake_hint(text, self._word)):
                     try:
                         meta2 = self._transcribe_meta(audio, backend="whisper")
                         t2 = str(meta2.get("text") or "").strip()

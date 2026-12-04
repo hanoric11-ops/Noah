@@ -30,18 +30,23 @@ DEFAULTS: dict = {
             # на каждом длинном ответе (жалоба хозяина 30.11, 02:03).
             "num_predict": 3072,
             "temperature": 0.7,
-            "keep_alive": "10m",
-            "fast": True
+            "keep_alive": "15m",
+            "num_gpu": -1,
+            "fast": True,
+            "flavor": "auto",        # auto | prismml | stock (адаптивный формат llama-server)
+            "selfdev_port": 8081,    # отдельный порт для локальной модели selfdev
+            "selfdev_swap_if_tight": True,  # при нехватке VRAM — подмена на время анализа
         },
         # v0.27.0 «Модели по ролям»: какую ЛОКАЛЬНУЮ модель брать для какой
         # работы. Пусто — как основная модель выше. Ной модели НЕ скачивает:
         # список в Настройках показывает только то, что уже есть (ollama list).
         "roles": {
             "main": "",                  # разговор, действия, навыки — «главный мозг»
-            "selfdev": "",               # отчёты о развитии, самоанализ
+            "selfdev": "",               # отчёты о развитии, самоанализ (напр. bonsai-2.5-27b-q2)
             "planner": "",               # декомпозиция сложных задач и пул под-агентов (Этап 2)
         },
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
+        "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
         "cloud": {
             "enabled": True,
             "provider": "groq",          # groq | openrouter | glm | glm_bigmodel
@@ -91,7 +96,8 @@ DEFAULTS: dict = {
         "index_max_files": 80000,        # v0.9.2: 40000 → 80000 — индекс видел не всё
         "index_depth": 6,                # v0.9.2: глубина обхода папок (было 4)
         "index_exclude": ["node_modules", "__pycache__", ".git", "$RECYCLE.BIN",
-                          "Windows", "AppData", "system volume information"],
+                          "Windows", "AppData", "system volume information",
+                          ".cache", "lost+found"],
     },
     "privacy": {
         # не отправлять в облако сообщения, похожие на номера банковских карт
@@ -157,7 +163,8 @@ DEFAULTS: dict = {
         "vad_noise_factor": 2.4,   # речь = громче шума комнаты во столько раз
         "volume": 1.0,             # громкость голоса Ноя (0.0–1.0)
         "stt_model": "auto",      # запасные уши whisper: auto = small ≥8 ГБ ОЗУ / base
-        "stt_device": "cpu",      # v0.20.0: cpu (по умолчанию — бережём VRAM) | auto | cuda
+        "stt_device": "auto",     # auto (CUDA если доступна, иначе CPU) | cpu | cuda | dml
+        "tts_device": "auto",     # auto (CUDA/DirectML GPU если доступны, иначе CPU int8) | cpu | cuda | dml
         # v0.36.4: быстрые уши GigaAM-v3 (Сбер) — включены по умолчанию,
         # как и должно было быть с самого начала: файлы качает сам Ной.
         "stt_gigaam": True,
@@ -228,9 +235,48 @@ DEFAULTS: dict = {
         "enabled": True,
         "evolve": False,             # саморазвитие: включается командой хозяина
         "evolve_interval_min": 60,   # период лёгких циклов самоанализа, мин
+        "selfdev_mode": "background_first",  # background_first | background_only | night_only
+        "background_interval_min": 45,       # приоритетный фоновый цикл (пока ПК включён)
+        "idle_wait_sec": 180,                # ждать покоя диалога перед тяжёлым анализом
+        "night_secondary_enabled": True,     # ночной глубокий цикл — вторичный (если ПК не выключен)
+        "night_start_hour": 23,
+        "night_end_hour": 7,
         "memory_top_k": 6,           # сколько фактов подкладывать в диалог
         "reviews_keep": 20,          # сколько отчётов самоанализа хранить
         "modules_dir": "",           # своя папка модулей (пусто = data/mind/modules)
+    },
+    # Стандартная почта по IMAP/SMTP (пресет для Яндекс.Почты и др., все ключи остаются).
+    "email": {
+        "enabled": True,
+        "preset": "yandex",          # yandex | mailru | custom
+        "address": "",
+        "password": "",              # пароль приложения Яндекс ID (id.yandex.ru)
+        "imap_host": "imap.yandex.ru",
+        "imap_port": 993,
+        "smtp_host": "smtp.yandex.ru",
+        "smtp_port": 465,
+        "use_ssl": True,
+    },
+    # Интеграции обмена сообщениями и проверка хэшей VirusTotal (все ключи сохраняются).
+    "telegram": {
+        "bot_token": "",
+        "chat_id": "",
+    },
+    "discord": {
+        "bot_token": "",
+        "channel_id": "",
+    },
+    "gmail": {
+        "access_token": "",
+        "refresh_token": "",
+        "client_id": "",
+        "client_secret": "",
+        "user_email": "me",
+    },
+    "security": {
+        "virustotal": {
+            "api_key": "",
+        },
     },
     # Фаза 4 «Зрение»: Ной видит экран и понимает, что на нём — всё локально
     "screensense": {

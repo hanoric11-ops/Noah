@@ -1,13 +1,15 @@
-"""Действия Ной: программы, процессы, PowerShell, система. Фаза 2 «Руки».
+"""Действия Ной: программы, процессы, Shell/PowerShell, система (Windows + Linux).
 
 Безопасность:
-  • run_powershell и close_process — риск confirm (всегда спрашивают);
+  • run_shell / run_powershell и close_process — риск confirm (всегда спрашивают);
   • start_program — safe без аргументов, но confirm, если переданы аргументы;
-  • действия, доступные только на Windows, честно сообщают об этом на других ОС.
+  • кроссплатформенно работает на Windows (PowerShell/Win32/pycaw) и Linux
+    (bash/XDG/PipeWire-PulseAudio/systemd).
 """
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -30,7 +32,7 @@ def _is_windows() -> bool:
 
 
 def _ps_error() -> str:
-    return "Это действие доступно только на Windows (здесь другая операционная система)."
+    return "Это действие предназначено для Windows (на Linux используйте run_shell или кроссплатформенные команды)."
 
 
 # ---------------------------------------------------------------- запуск программ
@@ -105,8 +107,27 @@ def _norm_program_name(program: str) -> str:
     return _PROGRAM_ALIASES.get(name, name)
 
 
+# Типичные имена программ на Linux (X11/Wayland)
+_LINUX_PROGRAM_CANDIDATES = {
+    "calc": ["gnome-calculator", "kcalc", "galculator", "mate-calculator", "xfce4-calculator", "xcalc"],
+    "notepad": ["gedit", "kate", "mousepad", "xed", "leafpad", "pluma", "nano"],
+    "mspaint": ["kolourpaint", "pinta", "drawing", "gimp", "krita"],
+    "taskmgr": ["gnome-system-monitor", "plasma-systemmonitor", "ksysguard", "xfce4-taskmanager", "htop"],
+    "cmd": ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"],
+    "explorer": ["xdg-open", "nautilus", "dolphin", "thunar", "nemo", "pcmanfm"],
+    "control": ["gnome-control-center", "systemsettings", "xfce4-settings-manager"],
+    "chrome": ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
+    "firefox": ["firefox", "firefox-esr"],
+    "msedge": ["microsoft-edge", "microsoft-edge-stable"],
+    "opera": ["opera"],
+    "telegram": ["telegram-desktop", "Telegram"],
+    "steam": ["steam"],
+    "yandex": ["yandex-browser", "yandex-browser-stable"],
+}
+
+
 def _resolve_program(program: str) -> Path | None:
-    """Ищет программу: путь / имя в PATH / типичная папка Windows."""
+    """Ищет программу: путь / имя в PATH / папка Windows или Linux-кандидаты."""
     name = _norm_program_name(program)
     p = _norm(program)
     if p.is_file():
@@ -128,6 +149,11 @@ def _resolve_program(program: str) -> Path | None:
             cand = Path(base) / str(name) / f"{name}.exe"
             if cand.is_file():
                 return cand
+    else:
+        for cand_bin in _LINUX_PROGRAM_CANDIDATES.get(name, []):
+            w = shutil_which(cand_bin)
+            if w:
+                return Path(w)
     return None
 
 
@@ -177,22 +203,35 @@ def is_process_running(name: str) -> tuple[bool, list[int]]:
             return bool(found), found
         except Exception:
             return False, []
+    else:
+        pgrep = shutil_which("pgrep")
+        if pgrep:
+            try:
+                out = subprocess.run([pgrep, "-x", target], capture_output=True, text=True, timeout=5)
+                found = [int(x) for x in (out.stdout or "").split() if x.isdigit()]
+                return bool(found), found
+            except Exception:
+                pass
     return False, []
 
 
 def _launch_calc() -> str | None:
-    """Запуск калькулятора на Windows по-настоящему.
-
-    В современных Windows calc.exe — лишь заглушка со ссылкой ms-calculator:
-    если приложение «Калькулятор» из Microsoft Store удалено, пользователь
-    видит системную ошибку «Вам потребуется новое приложение…». Поэтому:
-      1) ищем калькулятор в меню «Пуск» (Get-StartApps) и запускаем по AppID;
-      2) пробуем классический calc.exe;
-      3) ничего не нашли — открываем встроенный HTML-калькулятор в браузере
-         и честно объясняем, как вернуть обычный.
-    Вне Windows возвращает None (пойдёт в общий путь запуска).
-    """
+    """Запуск калькулятора на Windows или Linux (или встроенный HTML в браузере)."""
     if not _is_windows():
+        exe = _resolve_program("calc")
+        if exe is not None:
+            try:
+                subprocess.Popen([str(exe)])
+                return f"Калькулятор запущен ({exe.name})."
+            except Exception:
+                pass
+        html_calc = BASE_DIR / "assets" / "calculator.html"
+        if html_calc.exists():
+            try:
+                webbrowser.open(html_calc.as_uri())
+                return "Открыл встроенный калькулятор в браузере."
+            except Exception:
+                pass
         return None
     appid = ""
     try:
@@ -504,12 +543,45 @@ def run_powershell_details(args: dict) -> list[str]:
     return ["Команда PowerShell:", str(args.get("command", ""))[:600]]
 
 
+def run_shell(command: str, timeout: int = 60) -> str:
+    """Выполнить команду системной оболочки (Windows PowerShell или Linux bash)."""
+    if _is_windows():
+        return run_powershell(command, timeout=timeout)
+    cmd = str(command or "").strip()
+    if not cmd:
+        return "Ошибка: пустая команда."
+    timeout = max(5, min(int(timeout or 60), 300))
+    shell_bin = shutil_which("bash") or "/bin/sh"
+    try:
+        r = subprocess.run([shell_bin, "-lc", cmd], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"Ошибка: команда не завершилась за {timeout} с и была оставлена."
+    except Exception as e:
+        return f"Ошибка запуска shell: {e}"
+    out = (r.stdout or b"").decode("utf-8", errors="replace").strip()
+    err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+    if len(out) > 4000:
+        out = out[:4000] + " …(обрезано)"
+    parts = []
+    if out:
+        parts.append(out)
+    if err:
+        parts.append("ОШИБКИ:\n" + err[:2000])
+    if not parts:
+        parts.append("(команда выполнена, вывод пуст)" if r.returncode == 0
+                     else f"(команда завершилась с кодом {r.returncode})")
+    return "\n".join(parts)
+
+
+def run_shell_details(args: dict) -> list[str]:
+    kind = "PowerShell" if _is_windows() else "bash"
+    return [f"Команда {kind}:", str(args.get("command", ""))[:600]]
+
+
 # ---------------------------------------------------------------- скриншот
 
 def take_screenshot(save_path: str = "") -> str:
-    """Сделать снимок всего экрана и сохранить в PNG."""
-    if not _is_windows():
-        return _ps_error()
+    """Сделать снимок всего экрана и сохранить в PNG (Windows и Linux)."""
     if save_path:
         p = _norm(save_path)
         if p.suffix.lower() != ".png":
@@ -521,6 +593,36 @@ def take_screenshot(save_path: str = "") -> str:
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.exists():
         p = p.with_name(f"{p.stem}_{datetime.now().strftime('%H%M%S')}{p.suffix}")
+
+    if not _is_windows():
+        # Linux / POSIX: mss+Pillow (X11), либо grim (Wayland) / gnome-screenshot / scrot / import
+        try:
+            import mss
+            from PIL import Image
+            with mss.mss() as sct:
+                mon = sct.monitors[0] if len(sct.monitors) > 0 else sct.monitors[1]
+                raw = sct.grab(mon)
+                img = Image.frombytes("RGB", raw.size, raw.rgb)
+                img.save(str(p), format="PNG")
+                return f"Скриншот сохранён: {p} ({raw.width}x{raw.height}, {_fmt_size(p.stat().st_size)})"
+        except Exception:
+            pass
+        for tool_cmd in (
+            ("grim", [str(p)]),
+            ("gnome-screenshot", ["-f", str(p)]),
+            ("scrot", [str(p)]),
+            ("import", ["-window", "root", str(p)]),
+        ):
+            exe = shutil_which(tool_cmd[0])
+            if exe:
+                try:
+                    subprocess.run([exe, *tool_cmd[1]], capture_output=True, timeout=20)
+                    if p.exists():
+                        return f"Скриншот сохранён ({tool_cmd[0]}): {p} ({_fmt_size(p.stat().st_size)})"
+                except Exception:
+                    pass
+        return ("Не удалось сделать скриншот на Linux: установите mss+Pillow (для X11) "
+                "или grim / gnome-screenshot / scrot (для Wayland/X11).")
     script = (
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
         "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; "
@@ -570,13 +672,42 @@ def _ps_run(cmd: str, timeout: int = 20) -> str:
 # ---------------------------------------------------------------- громкость и система
 
 def set_volume(level: int) -> str:
-    """Установить общую громкость Windows (0–100)."""
-    if not _is_windows():
-        return _ps_error()
+    """Установить общую громкость системы (0–100, Windows и Linux)."""
     try:
         level = max(0, min(100, int(level)))
     except (TypeError, ValueError):
         return "Ошибка: уровень громкости должен быть числом 0–100."
+    if not _is_windows():
+        wpctl = shutil_which("wpctl")
+        if wpctl:
+            try:
+                subprocess.run([wpctl, "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], capture_output=True, timeout=5)
+                r = subprocess.run([wpctl, "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level / 100.0:.2f}"], capture_output=True, timeout=5)
+                if r.returncode == 0:
+                    return f"Громкость установлена на {level}% (PipeWire)."
+            except Exception:
+                pass
+        pactl = shutil_which("pactl")
+        if pactl:
+            try:
+                subprocess.run([pactl, "set-sink-mute", "@DEFAULT_SINK@", "0"], capture_output=True, timeout=5)
+                r = subprocess.run([pactl, "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"], capture_output=True, timeout=5)
+                if r.returncode == 0:
+                    return f"Громкость установлена на {level}% (PulseAudio)."
+            except Exception:
+                pass
+        amixer = shutil_which("amixer")
+        if amixer:
+            try:
+                r = subprocess.run([amixer, "-D", "pulse", "sset", "Master", f"{level}%", "unmute"], capture_output=True, timeout=5)
+                if r.returncode != 0:
+                    r = subprocess.run([amixer, "sset", "Master", f"{level}%"], capture_output=True, timeout=5)
+                if r.returncode == 0:
+                    return f"Громкость установлена на {level}% (ALSA)."
+            except Exception:
+                pass
+        return ("Не удалось управлять громкостью на Linux: не найдены wpctl (PipeWire), "
+                "pactl (PulseAudio) или amixer (ALSA).")
     try:  # pycaw — только Windows, ленивый импорт
         from ctypes import POINTER, cast
         from comtypes import CLSCTX_ALL
@@ -635,9 +766,31 @@ def network_info() -> str:
 
 
 def empty_recycle_bin() -> str:
-    """Очистить корзину Windows (необратимо)."""
+    """Очистить корзину (Windows и Linux XDG Trash, необратимо)."""
     if not _is_windows():
-        return _ps_error()
+        gio = shutil_which("gio")
+        if gio:
+            try:
+                r = subprocess.run([gio, "trash", "--empty"], capture_output=True, timeout=30)
+                if r.returncode == 0:
+                    return "Корзина Linux очищена (gio trash)."
+            except Exception:
+                pass
+        trash_root = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "Trash"
+        removed = 0
+        for sub in ("files", "info"):
+            d = trash_root / sub
+            if d.is_dir():
+                for entry in d.iterdir():
+                    try:
+                        if entry.is_dir() and not entry.is_symlink():
+                            shutil.rmtree(entry, ignore_errors=True)
+                        else:
+                            entry.unlink(missing_ok=True)
+                        removed += 1
+                    except Exception:
+                        pass
+        return f"Корзина Linux очищена (удалено объектов: {removed})." if removed else "Корзина Linux уже пуста."
     try:
         out = _ps_run("Clear-RecycleBin -Force -ErrorAction SilentlyContinue; Write-Output OK", timeout=60)
         return "Корзина очищена." if "OK" in out else "Корзина очищена (с предупреждениями)."
@@ -669,14 +822,58 @@ def _find_pythonw() -> str | None:
     return None
 
 
+def autostart_desktop_path() -> Path:
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "autostart" / "noah.desktop"
+
+
+def _find_linux_python() -> str:
+    for cand in (
+        BASE_DIR / ".venv" / "bin" / "python3",
+        BASE_DIR / ".venv" / "bin" / "python",
+        BASE_DIR / "venv" / "bin" / "python3",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return sys.executable or "python3"
+
+
 def autostart_enabled() -> bool:
-    return autostart_bat_path().exists() if _is_windows() else False
+    if _is_windows():
+        return autostart_bat_path().exists()
+    return autostart_desktop_path().exists()
 
 
 def setup_autostart(enable: bool = True) -> str:
-    """Включить/выключить автозапуск Ной вместе с Windows (скрыто, в трее)."""
+    """Включить/выключить автозапуск Ной вместе с ОС (Windows Startup или Linux XDG autostart)."""
     if not _is_windows():
-        return _ps_error()
+        desktop = autostart_desktop_path()
+        if not enable:
+            if desktop.exists():
+                desktop.unlink()
+                return "Автозапуск Ной в Linux выключен."
+            return "Автозапуск и так был выключен."
+        desktop.parent.mkdir(parents=True, exist_ok=True)
+        py = _find_linux_python()
+        icon = BASE_DIR / "Noah.png"
+        exec_line = (
+            f"\"{sys.executable}\" --hidden"
+            if getattr(sys, "frozen", False)
+            else f"\"{py}\" \"{BASE_DIR / 'run_noah.py'}\" --hidden"
+        )
+        content = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Noah AI Assistant\n"
+            "Name[ru]=Ной — локальный ИИ-ассистент\n"
+            f"Exec={exec_line}\n"
+            f"Path={BASE_DIR}\n"
+            + (f"Icon={icon}\n" if icon.exists() else "")
+            + "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n"
+        )
+        desktop.write_text(content, encoding="utf-8")
+        return f"Автозапуск Ной в Linux включён ({desktop})."
     bat = autostart_bat_path()
     if not enable:
         if bat.exists():
@@ -710,9 +907,10 @@ def setup_autostart(enable: bool = True) -> str:
 
 def setup_autostart_details(args: dict) -> list[str]:
     enable = bool(args.get("enable", True))
+    target = autostart_bat_path() if _is_windows() else autostart_desktop_path()
     if enable:
-        return ["Ной будет автоматически запускаться (скрыто, в трее) при входе в Windows.",
-                f"Файл автозапуска: {autostart_bat_path()}"]
+        return ["Ной будет автоматически запускаться (скрыто, в трее) при входе в систему.",
+                f"Файл автозапуска: {target}"]
     return ["Файл автозапуска будет удалён, Ной перестанет стартовать сам."]
 
 
@@ -844,7 +1042,7 @@ register(Action(
 
 register(Action(
     name="set_volume",
-    description="Установить общую громкость Windows в процентах (0–100).",
+    description="Установить общую громкость системы в процентах (0–100, Windows/Linux).",
     parameters={
         "type": "object",
         "properties": {
@@ -858,7 +1056,7 @@ register(Action(
 
 register(Action(
     name="empty_recycle_bin",
-    description="Очистить корзину Windows (необратимо).",
+    description="Очистить корзину (Windows или Linux Trash, необратимо).",
     parameters={"type": "object", "properties": {}},
     risk="confirm",
     func=empty_recycle_bin,
@@ -866,7 +1064,7 @@ register(Action(
 
 register(Action(
     name="setup_autostart",
-    description="Включить или выключить автозапуск Ной вместе с Windows (скрыто, в трее).",
+    description="Включить или выключить автозапуск Ной вместе с ОС (Windows Startup или Linux XDG autostart).",
     parameters={
         "type": "object",
         "properties": {
@@ -879,12 +1077,42 @@ register(Action(
     details_fn=setup_autostart_details,
 ))
 
+register(Action(
+    name="run_shell",
+    description="Выполнить команду системной оболочки (PowerShell на Windows, bash на Linux/macOS).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Команда оболочки"},
+            "timeout": {"type": "integer", "description": "Таймаут в секундах (5–300)"},
+        },
+        "required": ["command"],
+    },
+    risk="confirm",
+    func=run_shell,
+    details_fn=run_shell_details,
+))
+
 # ------------------------------------------------- экран и питание (Фаза 4)
 
 def lock_screen() -> str:
-    """Заблокировать экран Windows (пользователь останется в системе)."""
+    """Заблокировать экран (Windows Win+L или Linux loginctl/xdg-screensaver)."""
     if not _is_windows():
-        return _ps_error()
+        for cmd in (
+            ("loginctl", ["lock-session"]),
+            ("xdg-screensaver", ["lock"]),
+            ("dm-tool", ["lock"]),
+            ("gnome-screensaver-command", ["-l"]),
+        ):
+            exe = shutil_which(cmd[0])
+            if exe:
+                try:
+                    r = subprocess.run([exe, *cmd[1]], capture_output=True, timeout=10)
+                    if r.returncode == 0:
+                        return f"Экран заблокирован ({cmd[0]})."
+                except Exception:
+                    pass
+        return "Не удалось заблокировать экран на Linux: не найдены loginctl/xdg-screensaver/dm-tool."
     try:
         subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"],
                        capture_output=True, timeout=10)
@@ -894,9 +1122,20 @@ def lock_screen() -> str:
 
 
 def sleep_pc() -> str:
-    """Усыпить компьютер (ждущий режим)."""
+    """Усыпить компьютер (ждущий режим, Windows или Linux systemd)."""
     if not _is_windows():
-        return _ps_error()
+        for cmd in (
+            ("systemctl", ["suspend"]),
+            ("loginctl", ["suspend"]),
+        ):
+            exe = shutil_which(cmd[0])
+            if exe:
+                try:
+                    subprocess.Popen([exe, *cmd[1]])
+                    return f"Укладываю компьютер спать ({cmd[0]} suspend)."
+                except Exception:
+                    pass
+        return "Не удалось перевести Linux в сон: не найдены systemctl или loginctl."
     try:
         subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0"])
         return "Укладываю компьютер спать."
@@ -911,7 +1150,7 @@ def sleep_pc_details(args: dict) -> list[str]:
 
 register(Action(
     name="lock_screen",
-    description="Заблокировать экран Windows (Win+L).",
+    description="Заблокировать экран (Win+L на Windows или блокировка сессии Linux).",
     parameters={"type": "object", "properties": {}},
     risk="confirm",
     func=lock_screen,

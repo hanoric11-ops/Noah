@@ -24,7 +24,9 @@ SKILL.md — портативный формат навыков (Agent Skills op
 """
 from __future__ import annotations
 
+import json
 import re
+import shutil
 from pathlib import Path
 
 from noah.config import load as _load_cfg
@@ -576,7 +578,7 @@ def _valid_name(name: str) -> bool:
 
 
 class SkillRegistry:
-    """Реестр системных навыков SKILL.md."""
+    """Реестр системных навыков SKILL.md и hot-plug плагинов (v0.37)."""
 
     def __init__(self, skills_dir: str | Path | None = None):
         cfg = (_load_cfg() or {}).get("skills") or {}
@@ -584,58 +586,322 @@ class SkillRegistry:
             skills_dir = cfg.get("dir") if isinstance(cfg, dict) else None
         if skills_dir:
             self.dirs = [Path(skills_dir)]
+            self._user_dir = Path(skills_dir)
+            self._state_file = Path(skills_dir) / ".plugins_state.json"
         else:
             from noah.paths import app_data_dir
-            dirs = [Path(app_data_dir()) / "skills"]
+            app_d = Path(app_data_dir())
+            dirs = [app_d / "skills", app_d / "plugins"]
             base_data_skills = BASE_DIR / "data" / "skills"
             if base_data_skills not in dirs:
                 dirs.append(base_data_skills)
             dirs.append(BASE_DIR / "docs" / "skills")
             self.dirs = dirs
+            self._user_dir = app_d / "skills"
+            self._state_file = app_d / "skills_plugins_state.json"
         self._cache: dict[str, dict] = {}
+        self._plugins: dict[str, dict] = {}
+        self._plugin_keywords: dict[str, list[str]] = {}
         self._loaded = False
+        self._last_sig: tuple = ()
+
+    # ------------------------------------------------------------- состояние и hot-reload
+    def _read_state(self) -> dict:
+        try:
+            if self._state_file.is_file():
+                data = json.loads(self._state_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    dis = [str(x).strip().lower() for x in (data.get("disabled") or []) if str(x).strip()]
+                    return {"disabled": sorted(set(dis))}
+        except Exception:
+            pass
+        return {"disabled": []}
+
+    def _write_state(self, state: dict) -> None:
+        self._state_file.parent.mkdir(parents=True, exist_ok=True)
+        self._state_file.write_text(
+            json.dumps({"disabled": sorted(set(state.get("disabled") or []))}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _dir_signature(self) -> tuple:
+        """Быстрая сигнатура mtime папок/манифестов для hot-reload без перезапуска."""
+        count = 0
+        max_mt = 0
+        try:
+            if self._state_file.is_file():
+                max_mt = max(max_mt, self._state_file.stat().st_mtime_ns)
+        except Exception:
+            pass
+        for d in self.dirs:
+            dp = Path(d)
+            if not dp.is_dir():
+                continue
+            try:
+                max_mt = max(max_mt, dp.stat().st_mtime_ns)
+                for sub in dp.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    count += 1
+                    try:
+                        max_mt = max(max_mt, sub.stat().st_mtime_ns)
+                    except Exception:
+                        pass
+                    for fname in ("SKILL.md", "plugin.json"):
+                        fp = sub / fname
+                        if fp.is_file():
+                            count += 1
+                            try:
+                                max_mt = max(max_mt, fp.stat().st_mtime_ns)
+                            except Exception:
+                                pass
+                    pskills = sub / "skills"
+                    if pskills.is_dir():
+                        try:
+                            max_mt = max(max_mt, pskills.stat().st_mtime_ns)
+                            for ps in pskills.iterdir():
+                                sf = ps / "SKILL.md"
+                                if sf.is_file():
+                                    count += 1
+                                    max_mt = max(max_mt, sf.stat().st_mtime_ns)
+                        except Exception:
+                            pass
+            except Exception:
+                continue
+        return (count, max_mt)
+
+    def _register_skill_dir(
+        self,
+        sub: Path,
+        found: dict[str, dict],
+        disabled: set[str],
+        *,
+        plugin_name: str = "",
+        extra_keywords: list[str] | None = None,
+    ) -> str | None:
+        f = sub / "SKILL.md"
+        if not f.is_file():
+            return None
+        try:
+            text = f.read_text(encoding="utf-8")
+        except Exception:
+            return None
+        fields, body = _parse_frontmatter(text)
+        name = fields.get("name") or sub.name
+        desc = fields.get("description", "")
+        if not _valid_name(name):
+            return None
+        if plugin_name and plugin_name in disabled:
+            return name
+        if name in disabled:
+            return name
+        if name not in found:  # первый совпавший приоритетен
+            found[name] = {
+                "name": name,
+                "description": desc,
+                "body": body.strip(),
+                "path": str(f),
+                "dir": str(sub),
+                "plugin": plugin_name,
+            }
+            if extra_keywords:
+                self._plugin_keywords[name] = [str(k).lower() for k in extra_keywords if str(k).strip()]
+        return name
 
     # ------------------------------------------------------------- загрузка
     def _scan(self) -> dict[str, dict]:
         found: dict[str, dict] = {}
+        self._plugins = {}
+        self._plugin_keywords = {}
+        disabled = set(self._read_state().get("disabled") or [])
+
         for d in self.dirs:
             d = Path(d)
             if not d.is_dir():
                 continue
-            for sub in d.iterdir():
+            is_builtin = (d.resolve() == (BASE_DIR / "docs" / "skills").resolve())
+            for sub in sorted(d.iterdir(), key=lambda p: p.name):
                 if not sub.is_dir():
                     continue
-                f = sub / "SKILL.md"
-                if not f.is_file():
+                manifest_p = sub / "plugin.json"
+                if manifest_p.is_file():
+                    try:
+                        m = json.loads(manifest_p.read_text(encoding="utf-8"))
+                        if not isinstance(m, dict):
+                            m = {}
+                    except Exception:
+                        m = {}
+                    pname = str(m.get("name") or sub.name).strip().lower()
+                    if not _valid_name(pname):
+                        pname = sub.name.lower()
+                    p_kws = m.get("keywords") or []
+                    if not isinstance(p_kws, list):
+                        p_kws = []
+                    p_enabled = (pname not in disabled) and bool(m.get("enabled", True))
+                    ps_skills: list[str] = []
+                    # Сам корень плагина может содержать SKILL.md
+                    if (sub / "SKILL.md").is_file():
+                        s_name = self._register_skill_dir(
+                            sub, found, set() if p_enabled else {pname},
+                            plugin_name=pname if not p_enabled else pname,
+                            extra_keywords=p_kws,
+                        )
+                        if s_name:
+                            ps_skills.append(s_name)
+                    # И/или подпапка skills/<slug>/SKILL.md (пакет навыков)
+                    pack_dir = sub / "skills"
+                    if pack_dir.is_dir():
+                        for psub in sorted(pack_dir.iterdir(), key=lambda p: p.name):
+                            if psub.is_dir():
+                                s_name = self._register_skill_dir(
+                                    psub, found, disabled if p_enabled else (disabled | {pname}),
+                                    plugin_name=pname,
+                                    extra_keywords=p_kws,
+                                )
+                                if s_name:
+                                    ps_skills.append(s_name)
+                    if pname not in self._plugins:
+                        self._plugins[pname] = {
+                            "name": pname,
+                            "version": str(m.get("version") or "1.0.0"),
+                            "description": str(m.get("description") or ""),
+                            "enabled": p_enabled,
+                            "skills": ps_skills,
+                            "path": str(sub),
+                            "builtin": is_builtin,
+                        }
                     continue
-                try:
-                    text = f.read_text(encoding="utf-8")
-                except Exception:
-                    continue
-                fields, body = _parse_frontmatter(text)
-                name = fields.get("name") or sub.name
-                desc = fields.get("description", "")
-                if not _valid_name(name):
-                    continue
-                if name not in found:  # первый совпавший приоритетен
-                    found[name] = {
-                        "name": name,
-                        "description": desc,
-                        "body": body.strip(),
-                        "path": str(f),
-                        "dir": str(sub),
+
+                # Обычная папка навыка <slug>/SKILL.md
+                s_name = self._register_skill_dir(sub, found, disabled)
+                if s_name and not is_builtin and s_name not in self._plugins:
+                    self._plugins[s_name] = {
+                        "name": s_name,
+                        "version": "1.0.0",
+                        "description": (found[s_name]["description"] if s_name in found else ""),
+                        "enabled": (s_name not in disabled),
+                        "skills": [s_name],
+                        "path": str(sub),
+                        "builtin": False,
                     }
         return found
 
     def _ensure(self) -> dict[str, dict]:
-        if not self._loaded:
+        sig = self._dir_signature()
+        if not self._loaded or sig != self._last_sig:
             self._cache = self._scan()
             self._loaded = True
+            self._last_sig = sig
         return self._cache
 
     def reload(self) -> None:
         self._loaded = False
         self._cache = {}
+        self._last_sig = ()
+        self._ensure()
+
+    # ------------------------------------------------------------- hot-plug API
+    def list_plugins(self) -> list[dict]:
+        """Список плагинов и пользовательских навыков с их статусом."""
+        self._ensure()
+        return [dict(v) for v in sorted(self._plugins.values(), key=lambda x: x["name"])]
+
+    def set_enabled(self, name: str, enabled: bool) -> tuple[bool, str]:
+        """Включить/выключить плагин или навык без перезапуска Ноя."""
+        key = str(name or "").strip().lower()
+        if not _valid_name(key):
+            return False, "Некорректное имя навыка/плагина (ожидается kebab-case)."
+        st = self._read_state()
+        dis = set(st.get("disabled") or [])
+        if enabled:
+            dis.discard(key)
+        else:
+            dis.add(key)
+        self._write_state({"disabled": sorted(dis)})
+        self.reload()
+        return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска."
+
+    def install_plugin(self, src_path: str | Path) -> tuple[bool, str]:
+        """Горячая установка плагина или папки навыка из локальной директории."""
+        src = Path(str(src_path or "").strip()).expanduser()
+        if not src.is_dir():
+            return False, f"Папка плагина не найдена: {src}"
+
+        manifest_p = src / "plugin.json"
+        root_skill = src / "SKILL.md"
+        pack_dir = src / "skills"
+        if not manifest_p.is_file() and not root_skill.is_file() and not pack_dir.is_dir():
+            return False, "В папке нет ни SKILL.md, ни plugin.json, ни подпапки skills/."
+
+        raw_name = src.name.lower()
+        if manifest_p.is_file():
+            try:
+                m = json.loads(manifest_p.read_text(encoding="utf-8"))
+                if isinstance(m, dict) and m.get("name"):
+                    raw_name = str(m["name"]).strip().lower()
+            except Exception as exc:
+                return False, f"Не удалось прочитать plugin.json: {exc}"
+
+        slug = re.sub(r"[^a-z0-9-]+", "-", raw_name).strip("-")[:64].strip("-")
+        if not _valid_name(slug):
+            return False, f"Некорректное имя плагина «{raw_name}»."
+
+        # Собираем и проверяем все SKILL.md в источнике ДО копирования
+        md_files: list[Path] = []
+        if root_skill.is_file():
+            md_files.append(root_skill)
+        if pack_dir.is_dir():
+            for psub in pack_dir.iterdir():
+                if psub.is_dir() and (psub / "SKILL.md").is_file():
+                    md_files.append(psub / "SKILL.md")
+        if not md_files:
+            return False, "В плагине не найдено ни одного файла SKILL.md."
+
+        try:
+            from noah.supervisor import inspect_outgoing_text
+        except Exception:
+            inspect_outgoing_text = None
+
+        for mf in md_files:
+            try:
+                txt = mf.read_text(encoding="utf-8")
+            except Exception as exc:
+                return False, f"Ошибка чтения {mf.name}: {exc}"
+            if inspect_outgoing_text is not None:
+                ok_s, reason = inspect_outgoing_text(txt)
+                if not ok_s and ("надзирател" in reason or "запрещённая цель" in reason):
+                    return False, f"Плагин отклонён надзирателем: {reason}"
+
+        self._user_dir.mkdir(parents=True, exist_ok=True)
+        dst = (self._user_dir / slug).resolve()
+        base_r = self._user_dir.resolve()
+        if not str(dst).startswith(str(base_r) + "/") and not str(dst).startswith(str(base_r) + "\\"):
+            return False, "Небезопасный путь назначения плагина."
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        self.reload()
+        return True, f"Плагин «{slug}» горячо установлен ({len(md_files)} SKILL.md) и активен без перезапуска."
+
+    def uninstall_plugin(self, name: str) -> tuple[bool, str]:
+        """Удалить пользовательский плагин/навык из data/skills (встроенные защищены)."""
+        key = str(name or "").strip().lower()
+        if not _valid_name(key):
+            return False, "Некорректное имя плагина."
+        target = (self._user_dir / key).resolve()
+        base_r = self._user_dir.resolve()
+        if not str(target).startswith(str(base_r) + "/") and not str(target).startswith(str(base_r) + "\\"):
+            return False, "Небезопасный путь удаления."
+        if not target.is_dir():
+            return False, f"Пользовательский плагин «{key}» не найден в {self._user_dir} (встроенные удалять нельзя)."
+        shutil.rmtree(target)
+        st = self._read_state()
+        dis = set(st.get("disabled") or [])
+        if key in dis:
+            dis.discard(key)
+            self._write_state({"disabled": sorted(dis)})
+        self.reload()
+        return True, f"Пользовательский плагин «{key}» удалён без перезапуска."
 
     # ------------------------------------------------------------- API
     def list_skills(self) -> list[dict]:
@@ -690,6 +956,8 @@ class SkillRegistry:
                 score += 3
             if any(kw in low for kw in skill_ru.get(name, [])):
                 score += 5
+            if any(kw in low for kw in self._plugin_keywords.get(name, [])):
+                score += 6
             # BM25-like: частота вхождений ключевых слов в запрос.
             for w in low.split():
                 if len(w) > 3 and w in name_l:
@@ -787,9 +1055,10 @@ def _registry() -> SkillRegistry:
 
 def reload_registry() -> SkillRegistry:
     """Перезагрузить кэш реестра навыков после создания/изменения SKILL.md."""
-    reg = _registry()
-    reg.reload()
-    return reg
+    global _REG
+    _REG = SkillRegistry()
+    _REG.reload()
+    return _REG
 
 
 _REG: SkillRegistry | None = None

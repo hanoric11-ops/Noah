@@ -55,6 +55,7 @@ class EvolutionEngine:
         self.base_dir = Path(base_dir) if base_dir else None
         self._busy = threading.Lock()            # один самоанализ за раз
         self._state_lock = threading.Lock()
+        self._last_user_activity = 0.0           # когда пользователь последний раз писал в чат
         self._ideas_conn = sqlite3.connect(str(self.dir / "ideas.db"),
                                            timeout=10, check_same_thread=False)
         self._ideas_conn.execute("""
@@ -254,10 +255,34 @@ class EvolutionEngine:
         st["cycles"] = int(st.get("cycles", 0)) + 1
         st["evolve"] = bool(st.get("evolve", False))
         st.setdefault("interval_min", int(self._cfg.get("evolve_interval_min", 60)))
+        is_night_trig = "ноч" in str(trigger or "").lower()
+        if is_night_trig:
+            st["night_cycles"] = int(st.get("night_cycles", 0)) + 1
+            st["last_night_cycle"] = now
+            st["last_mode"] = "night"
+        else:
+            st["background_cycles"] = int(st.get("background_cycles", 0)) + 1
+            st["last_background_cycle"] = now
+            st["last_mode"] = "background"
         self._save_state(st)
         _jlog("разум", "review_done",
-              detail=f"уроки: {len(new_lessons)}, идеи: {len(new_ideas)}")
+              detail=f"режим: {st['last_mode']}, уроки: {len(new_lessons)}, идеи: {len(new_ideas)}")
         return report_body
+
+    def mark_user_activity(self, ts: float | None = None) -> None:
+        """Отметить активность пользователя (чтобы фоновый анализ не мешал диалогу)."""
+        self._last_user_activity = float(ts if ts is not None else time.time())
+
+    def _is_night_hour(self, now: float | None = None) -> bool:
+        """Проверить, попадает ли текущее время в вторичное ночное окно."""
+        start_h = int(self._cfg.get("night_start_hour", 23)) % 24
+        end_h = int(self._cfg.get("night_end_hour", 7)) % 24
+        hour = _dt.datetime.fromtimestamp(now if now is not None else time.time()).hour
+        if start_h == end_h:
+            return False
+        if start_h < end_h:
+            return start_h <= hour < end_h
+        return hour >= start_h or hour < end_h
 
     def _prune_reviews(self, keep: int | None = None) -> None:
         try:
@@ -268,18 +293,57 @@ class EvolutionEngine:
         except Exception:
             pass
 
-    def pulse(self) -> dict | None:
-        """Пульс из TaskManager: цикл саморазвития, когда пора и включён."""
+    def pulse(self, now: float | None = None, user_busy: bool = False) -> dict | None:
+        """Пульс из TaskManager: приоритет — фоновый анализ, ночной — вторичный.
+
+        1) background_first (по умолчанию): в приоритете регулярный фоновый
+           самоанализ во время работы ПК (после небольшой паузы в диалоге).
+           Если ПК остался включённым ночью, дополнительно проводится ночной
+           вторичный цикл (не чаще раза за ночь).
+        2) background_only: только фоновые циклы.
+        3) night_only: только ночные циклы.
+        """
         st = self._load_state()
         if not st.get("evolve", False):
             return None
-        interval = max(5, int(st.get("interval_min",
-                                     self._cfg.get("evolve_interval_min", 60)))) * 60
-        last = float(st.get("last_cycle", 0))
-        if time.time() - last < interval:
+        cur_ts = float(now if now is not None else time.time())
+        mode = str(self._cfg.get("selfdev_mode", "background_first") or "background_first").strip().lower()
+        idle_wait = max(0, int(self._cfg.get("idle_wait_sec", 180)))
+
+        # Если пользователь прямо сейчас в диалоге — фоновый цикл мягко уступает ему GPU/CPU
+        if user_busy or (self._last_user_activity > 0.0 and (cur_ts - self._last_user_activity) < idle_wait):
             return None
-        text = self._run_cycle_safe("пульс")
-        return {"cycles": int(self._load_state().get("cycles", 0)), "text": text}
+
+        # 1. Приоритет: фоновый анализ (работает днём/вечером, не зависит от ночного простоя)
+        if mode in ("background_first", "background_only"):
+            bg_min = self._cfg.get("background_interval_min") or st.get("interval_min") or self._cfg.get("evolve_interval_min", 60)
+            interval = max(5, int(bg_min)) * 60
+            last_bg = float(st.get("last_background_cycle") or st.get("last_cycle") or 0.0)
+            if cur_ts - last_bg >= interval:
+                text = self._run_cycle_safe("пульс-фон")
+                st2 = self._load_state()
+                return {
+                    "mode": "background",
+                    "cycles": int(st2.get("cycles", 0)),
+                    "background_cycles": int(st2.get("background_cycles", 0)),
+                    "text": text,
+                }
+
+        # 2. Вторичный режим: ночной анализ (дополнительный проход, если ПК не выключен)
+        night_on = bool(self._cfg.get("night_secondary_enabled", True))
+        if mode in ("background_first", "night_only") and (mode == "night_only" or night_on):
+            if self._is_night_hour(cur_ts):
+                last_night = float(st.get("last_night_cycle") or 0.0)
+                if cur_ts - last_night >= 8 * 3600:
+                    text = self._run_cycle_safe("ночь (вторичный)")
+                    st2 = self._load_state()
+                    return {
+                        "mode": "night",
+                        "cycles": int(st2.get("cycles", 0)),
+                        "night_cycles": int(st2.get("night_cycles", 0)),
+                        "text": text,
+                    }
+        return None
 
     # ------------------------------------------------------------------ идеи
     def _ideas_conn_check(self) -> None:
@@ -379,10 +443,19 @@ class EvolutionEngine:
     def status_summary(self) -> str:
         st = self._load_state()
         cycles = int(st.get("cycles", 0))
+        bg_cycles = int(st.get("background_cycles", 0))
+        night_cycles = int(st.get("night_cycles", 0))
         last = st.get("last_cycle", 0)
         stats = self.ideas_stats()
         ideas_txt = ", ".join(f"{k}: {v}" for k, v in stats.items()) or "нет идей"
         last_txt = _iso(last) if last else "ещё не было"
         mode = "включено" if st.get("evolve", False) else "выключено (включить: «включи саморазвитие»)"
-        return (f"Саморазвитие: {mode}; циклов: {cycles}; последний: {last_txt}; "
+        sched = str(self._cfg.get("selfdev_mode", "background_first") or "background_first")
+        sched_ru = {
+            "background_first": "приоритет: фоновый; ночной: вторичный",
+            "background_only": "только фоновый",
+            "night_only": "только ночной",
+        }.get(sched, sched)
+        return (f"Саморазвитие: {mode} ({sched_ru}); циклов: {cycles} "
+                f"(фон: {bg_cycles}, ночь: {night_cycles}); последний: {last_txt}; "
                 f"идеи — {ideas_txt}")

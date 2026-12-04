@@ -24,12 +24,28 @@ import difflib
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
 
 # Папки, которые сканируем по умолчанию (если не заданы index_roots)
 def default_roots() -> list[Path]:
+    if sys.platform != "win32":
+        home = Path(os.environ.get("HOME") or str(Path.home()))
+        roots = [
+            home / "Desktop", home / "Downloads", home / "Documents",
+            home / "Pictures", home / "Videos", home / "Music",
+            home / "Projects",
+            home / ".local" / "share" / "applications",
+            Path("/usr/share/applications"),
+        ]
+        # На случай русских XDG-директорий в Ubuntu/Debian добавим их, если существуют
+        for ru_dir in ("Рабочий стол", "Загрузки", "Документы", "Изображения", "Видео", "Музыка"):
+            p = home / ru_dir
+            if p.exists():
+                roots.append(p)
+        return [r for r in roots if str(r) and r != Path(".")]
     home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or ".")
     pf = os.environ.get("ProgramFiles", r"C:\Program Files")
     pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
