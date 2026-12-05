@@ -252,6 +252,24 @@ class ScreenWatcher:
         }
 
     # ------------------------------------------------------------ анализ экрана
+    def describe_image(self, image_path: str | Path, question: str = "",
+                       base_url: str = "http://localhost:11434") -> str:
+        """Локальный анализ выбранного файла изображения (VLM или OCR)."""
+        path = Path(str(image_path or "")).expanduser()
+        if not path.is_file():
+            return "Файл изображения не найден."
+        if self.cfg.get("vision_enabled", True):
+            answer = self._vision_local_llamacpp(path, question)
+            if answer:
+                return answer
+            answer = self._vision(path, question, base_url)
+            if answer:
+                return answer
+        ocr = self._ocr(path)
+        if ocr:
+            return "Текст, распознанный на изображении (локальный OCR):\n" + ocr
+        return "Изображение приложено, но локальная модель зрения не загружена и текст на нём не распознан."
+
     def describe(self, question: str = "", base_url: str = "http://localhost:11434") -> str:
         """«Что на экране?» — снимок + ЛОКАЛЬНЫЙ анализ.
 

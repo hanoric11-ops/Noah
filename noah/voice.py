@@ -726,7 +726,7 @@ def _wav_to_float_mono(path: Path) -> tuple:
 # ------------------------------------------------------------------ Speaker
 
 class Speaker:
-    """Рот Ной: очередь фраз → Voicebox (Chatterbox) → устройство.
+    """Рот Ноя: очередь фраз → Blue TTS v3 → аудиовыход.
 
     Всё тяжёлое — в фоновом потоке: интерфейс никогда не ждёт синтеза.
     Повтор фразы подряд не дублируется; текущую фразу можно перебить
@@ -776,12 +776,12 @@ class Speaker:
 
     @property
     def engine(self) -> str:
-        """Совместимость со старыми настройками: движок теперь один."""
-        return "voicebox"
+        """Совместимость со старыми настройками: движок теперь один (Blue TTS)."""
+        return "bluetts"
 
     @engine.setter
     def engine(self, value) -> None:
-        pass  # легаси-движки удалены; всё говорит Voicebox
+        pass  # легаси-движки удалены; всё говорит Blue TTS v3
 
     # --------------------------------------------------------------- API
     def say(self, text: str, force: bool = False) -> None:
@@ -910,7 +910,7 @@ class Speaker:
         if mouth is None:
             self._fail("движок речи не собран — перезапустите Ной")
             return
-        limit = int(getattr(mouth, "chunk_limit", 240))
+        limit = int(getattr(mouth, "chunk_limit", 600))
         plan_items: list[tuple[str, str, float, float | None, float | None, float]] = []
         try:
             from noah.voice_director import parse_speech_script

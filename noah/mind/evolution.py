@@ -31,6 +31,18 @@ except Exception:                       # pragma: no cover — песочниц�
         pass
 
 _STATUSES = ("новая", "одобрена", "отклонена", "сделана")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
+
+
+def _has_bad_lang(text: str) -> bool:
+    s = str(text or "")
+    if not s.strip():
+        return False
+    if _CJK_RE.search(s):
+        return True
+    cyr = len(re.findall(r"[а-яА-ЯёЁ]", s))
+    lat = len(re.findall(r"[A-Za-z]", s))
+    return cyr < 8 and lat >= 25
 
 
 def _iso(ts: float) -> str:
@@ -184,18 +196,18 @@ class EvolutionEngine:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ цикл
-    def review_now(self, trigger: str = "хозяин", background: bool = True) -> str:
+    def review_now(self, trigger: str = "пользователь", background: bool = True) -> str:
         """Запустить самоанализ. По умолчанию — в фоне, не блокируя чат."""
         if self._busy.locked():
             return "Самоанализ уже идёт — подождите немного, потом скажите «что ты надумал»."
         if background:
-            threading.Thread(target=self._run_cycle_safe, daemon=True,
+            threading.Thread(target=self._run_cycle_safe, args=(trigger,), daemon=True,
                              name="noah-mind-review").start()
             return ("Принято — провожу самоанализ. Это займёт минуту: "
                     "потом скажите «что ты надумал», отчёт сохранится в памяти.")
         return self._run_cycle_safe(trigger)
 
-    def _run_cycle_safe(self, trigger: str = "хозяин") -> str:
+    def _run_cycle_safe(self, trigger: str = "пользователь") -> str:
         try:
             with self._busy:
                 return self._cycle(trigger)
@@ -223,27 +235,55 @@ class EvolutionEngine:
                 "состояния системы (ошибки журнала, память, идеи, циклы пульса). "
                 "Размер кодовой базы (модулей кода) — это просто архитектура, "
                 "НЕ оценивай его как «низкую или высокую активность». "
+                "ВАЖНО: ОТВЕЧАЙ СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
+                "Запрещены любые китайские иероглифы, английские фразы, разметка и код.\n"
                 "Ответь СТРОГО строками вида:\n"
-                "ВЫВОД: <1–2 законченных предложения по существу состояния системы>\n"
-                "УРОК: <что учесть на будущее>\n"
-                "ИДЕЯ: <конкретное улучшение | детали>\n"
-                "Максимум 3 УРОКА и 3 ИДЕИ. По-русски, ясно, без разметки и кода."
+                "ВЫВОД: <1–2 законченных предложения на русском языке по существу состояния системы>\n"
+                "УРОК: <что учесть на будущее, на русском>\n"
+                "ИДЕЯ: <конкретное улучшение на русском | детали на русском>\n"
+                "Максимум 3 УРОКА и 3 ИДЕИ."
             )
+            facts_prompt = self._facts_text(facts, lessons)
             try:
-                report_body = str(self._brain(system, self._facts_text(facts, lessons)) or "")
+                report_body = str(self._brain(system, facts_prompt) or "")
             except Exception as exc:
                 report_body = ""
                 _jlog("разум", "brain_error",
                       detail=f"{type(exc).__name__}: {exc}", level="e")
+            if report_body and _has_bad_lang(report_body):
+                try:
+                    fixed = str(self._brain(
+                        "Перепиши и переведи следующий отчёт СТРОГО НА РУССКИЙ ЯЗЫК "
+                        "(только кириллица, сохраняя строки ВЫВОД:, УРОК:, ИДЕЯ: и формат `название | детали`). "
+                        "Ни одного китайского иероглифа и английских фраз быть не должно.",
+                        report_body,
+                    ) or "")
+                    if fixed and not _has_bad_lang(fixed):
+                        report_body = fixed
+                    else:
+                        report_body = _CJK_RE.sub("", fixed or report_body).strip()
+                except Exception:
+                    report_body = _CJK_RE.sub("", report_body).strip()
+            if report_body and _has_bad_lang(report_body):
+                report_body = (
+                    "ВЫВОД: система работает штатно; проверка выполнена по локальным метрикам "
+                    f"(ошибок в хвосте журнала: {facts.get('journal_errors_tail', 0)}, "
+                    f"заметок памяти: {(facts.get('memory') or {}).get('notes', 0)})."
+                )
             for raw in report_body.splitlines():
-                line = raw.strip()
+                line = _CJK_RE.sub("", raw).strip()
+                if not line:
+                    continue
                 if line.upper().startswith("УРОК:"):
-                    new_lessons.append(line[5:].strip()[:300])
+                    val = line[5:].strip()[:300]
+                    if val and re.search(r"[а-яА-ЯёЁ]", val):
+                        new_lessons.append(val)
                 elif line.upper().startswith("ИДЕЯ:"):
                     rest = line[5:].strip()[:400]
                     title, _, detail = rest.partition("|")
-                    new_ideas.append((title.strip()[:120] or "Идея",
-                                      detail.strip()[:400]))
+                    if re.search(r"[а-яА-ЯёЁ]", rest):
+                        new_ideas.append((title.strip()[:120] or "Идея",
+                                          detail.strip()[:400]))
         if not report_body:
             report_body = ("ВЫВОД: мозг недоступен — собраны только факты, "
                            "размышление будет в следующий раз, когда мозг ответит.")
@@ -413,7 +453,7 @@ class EvolutionEngine:
                 "SELECT status, COUNT(*) FROM ideas GROUP BY status").fetchall()
         return {r[0]: r[1] for r in rows}
 
-    def idea_approve(self, idea_id: int, by: str = "хозяин") -> dict:
+    def idea_approve(self, idea_id: int, by: str = "пользователь") -> dict:
         """Одобрить идею → файл-предложение. КОД НЕ МЕНЯЕТСЯ (порядок Ной)."""
         with self._state_lock:
             row = self._ideas_conn.execute(
@@ -438,7 +478,7 @@ class EvolutionEngine:
         _jlog("разум", "idea_approved", detail=f"№{idea_id} → {p.name}")
         return {"status": "ok", "id": int(idea_id), "proposal": str(p)}
 
-    def idea_reject(self, idea_id: int, by: str = "хозяин") -> bool:
+    def idea_reject(self, idea_id: int, by: str = "пользователь") -> bool:
         with self._state_lock:
             cur = self._ideas_conn.execute(
                 "UPDATE ideas SET status = 'отклонена', decided = ?, note = ? "

@@ -6,21 +6,21 @@ from noah.agents import AgentBudget, get_agent_pool
 
 
 def agent_plan(action: str = "status", goal: str = "",
-               task_id: str = "", max_steps: int = 6,
+               task_id: str = "", max_steps: int = 0,
                allow_confirm: bool = False) -> str:
     """Управление планировщиком и пулом под-агентов Ноя."""
     pool = get_agent_pool()
     act = str(action or "status").strip().lower()
 
     if act == "status":
-        snap = pool.status_snapshot(limit=10)
+        snap = pool.status_snapshot(limit=0)
         c = snap["counts"]
         lines = [
             f"Пул агентов (роли: {', '.join(snap['roles'].keys())}): "
             f"задач={c['total']}, в работе={c['running']}, "
             f"ожидают подтверждения={c['waiting_confirm']}, завершено={c['done']}"
         ]
-        for t in snap["tasks"][:6]:
+        for t in snap["tasks"][:20]:
             lines.append(
                 f"- {t['task_id']} [{t['status']}] ({len(t['steps'])} шаг., {t['elapsed_s']}с): "
                 f"{t['goal'][:80]}"
@@ -31,9 +31,9 @@ def agent_plan(action: str = "status", goal: str = "",
         if not str(goal or "").strip():
             return "Укажите цель (goal) для декомпозиции."
         try:
-            ms = max(1, min(8, int(max_steps or 6)))
+            ms = max(0, int(max_steps or 0))
         except (TypeError, ValueError):
-            ms = 6
+            ms = 0
         task = pool.create_plan(goal, max_steps=ms, use_llm=True)
         lines = [f"План {task.task_id} ({len(task.steps)} шагов) для «{task.goal}»:"]
         for s in task.steps:
@@ -45,9 +45,9 @@ def agent_plan(action: str = "status", goal: str = "",
         if not str(goal or "").strip():
             return "Укажите цель (goal) для запуска пула агентов."
         try:
-            ms = max(1, min(8, int(max_steps or 6)))
+            ms = max(0, int(max_steps or 0))
         except (TypeError, ValueError):
-            ms = 6
+            ms = 0
         task = pool.run_task(
             goal,
             budget=AgentBudget(max_steps=ms, allow_confirm_actions=bool(allow_confirm)),
@@ -93,7 +93,7 @@ register(Action(
             },
             "goal": {"type": "string", "description": "Цель задачи."},
             "task_id": {"type": "string", "description": "ID задачи для отмены."},
-            "max_steps": {"type": "integer", "description": "Максимум шагов (1–8).", "default": 6},
+            "max_steps": {"type": "integer", "description": "Необязательный лимит шагов (0 — без ограничений).", "default": 0},
             "allow_confirm": {"type": "boolean", "default": False},
         },
         "required": ["action"],

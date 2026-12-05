@@ -162,7 +162,7 @@ class Mind:
                      low)
         if m:
             content = m.group(1).strip()
-            nid = self.knowledge.remember(content, source="хозяин")
+            nid = self.knowledge.remember(content, source="пользователь")
             if nid:
                 return (f"Запомнил в постоянную память: «{content[:160]}». "
                         "Переживёт любой перезапуск.")
@@ -185,7 +185,7 @@ class Mind:
         if re.search(r"(проверь|проверьте)\s+(себя|себя,?\s*ноя|себя\s*ноя)", low) \
                 or low in ("самоанализ", "отчёт о развитии", "самообследование") \
                 or re.search(r"(?:сделай|запусти)\s+самоанализ", low):
-            return self.evolution.review_now(trigger="хозяин")
+            return self.evolution.review_now(trigger="пользователь")
 
         # 4) результат самоанализа
         if low in ("что ты надумал", "что надумал", "результат самоанализа",
@@ -196,7 +196,7 @@ class Mind:
         # 5) идеи: список / принять / отклонить / сделано
         if re.search(r"(?:приня(?:ть|л)|одобри(?:ть|л)?)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
             num = int(re.search(r"№?\s*(\d+)", low).group(1))
-            res = self.evolution.idea_approve(num, by="хозяин")
+            res = self.evolution.idea_approve(num, by="пользователь")
             if res.get("status") == "ok":
                 return (f"Идея №{num} одобрена: файл-предложение готов в "
                         "data/mind/proposals. Код сам не правлю — реализуем "
@@ -439,7 +439,7 @@ class Mind:
             if a == "idea_add":
                 nid = self.evolution.idea_add(str(kw.get("title", "")),
                                               str(kw.get("detail", "")),
-                                              origin=str(kw.get("origin", "хозяин")))
+                                              origin=str(kw.get("origin", "пользователь")))
                 return {"status": "ok", "id": nid} if nid else {"status": "ignored"}
             if a == "approve_idea":
                 return self.evolution.idea_approve(int(kw["id"]), by="ядро")

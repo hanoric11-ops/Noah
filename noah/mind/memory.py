@@ -62,7 +62,7 @@ class KnowledgeStore:
                 content TEXT NOT NULL,
                 kind TEXT NOT NULL DEFAULT 'факт',
                 importance INTEGER NOT NULL DEFAULT 1,
-                source TEXT NOT NULL DEFAULT 'хозяин',
+                source TEXT NOT NULL DEFAULT 'пользователь',
                 version INTEGER NOT NULL DEFAULT 1,
                 created REAL NOT NULL,
                 updated REAL NOT NULL
@@ -278,7 +278,7 @@ class KnowledgeStore:
     # ------------------------------------------------------------------ заметки
     def remember(self, content: str, topic: str | None = None,
                  kind: str = "факт", importance: int = 1,
-                 source: str = "хозяин", profile: str | None = None) -> int:
+                 source: str = "пользователь", profile: str | None = None) -> int:
         """Запомнить факт. Дубликат по содержанию не плодится."""
         content = str(content or "").strip()[:2000]
         if not content:
@@ -420,7 +420,7 @@ class KnowledgeStore:
         hits = self.search(query, top_k=top_k)
         if not hits:
             return None
-        lines = ["Память Ной (долговременные факты о хозяине и доме, не выдумывай):"]
+        lines = ["Память Ноя (долговременные факты о пользователе и доме, не выдумывай):"]
         total = len(lines[0])
         used = 0
         for n in hits:

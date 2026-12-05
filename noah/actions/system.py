@@ -687,7 +687,22 @@ def take_screenshot(save_path: str = "") -> str:
                     pass
         return ("Не удалось сделать скриншот на Linux: установите mss+Pillow (для X11) "
                 "или grim / gnome-screenshot / scrot (для Wayland/X11).")
+    if _is_windows():
+        try:
+            import mss
+            from PIL import Image
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
+                mon = sct.monitors[0]
+                raw = sct.grab(mon)
+                Image.frombytes("RGB", raw.size, raw.rgb).save(str(p), "PNG")
+                if p.exists():
+                    return f"Скриншот сохранён: {p} ({raw.width}x{raw.height}, {_fmt_size(p.stat().st_size)})"
+        except Exception:
+            pass
     script = (
+        "Add-Type -TypeDefinition 'using System.Runtime.InteropServices;"
+        "public static class Dpi { [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }'; "
+        "[void][Dpi]::SetProcessDPIAware(); "
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
         "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; "
         "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; "

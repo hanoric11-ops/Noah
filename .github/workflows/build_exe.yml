@@ -5,8 +5,22 @@ name: Build Noah.exe (Windows)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Опубликовать бинарники в GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Тег релиза (например v0.37.2)'
+        required: false
+        type: string
+        default: 'v0.37.2'
   push:
     tags: ['v*']
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -52,10 +66,12 @@ jobs:
             data/release/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Приложить к релизу (на теге v*)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Приложить к релизу (на теге v* или по флагу publish_release)
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/Noah.exe
             build/Noah_Setup.iss

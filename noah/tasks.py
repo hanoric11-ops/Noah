@@ -180,7 +180,7 @@ class TaskManager:
         """Текст в чат: «какие задачи работают?»."""
         st = self.status()
         alive = sum(1 for v in st.values() if v.get("running"))
-        lines = [f"Работаю по плану хозяина: {alive} из 4 задач живы."]
+        lines = [f"Работаю по плану пользователя: {alive} из 4 задач живы."]
         for key in ("interface", "selfdev", "supervisor", "systemwatch"):
             mark = "●" if st[key].get("running") else "○"
             lines.append(f"{mark} {TASK_TITLES[key]} — {st[key].get('info')}")

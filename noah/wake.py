@@ -73,6 +73,24 @@ def _lev1(a: str, b: str) -> bool:
     return True
 
 
+_BARGE_STOP_WORDS = frozenset({
+    "стоп", "стой", "хватит", "замолчи", "молчи",
+    "тихо", "перестань", "прекрати", "достаточно", "stop",
+})
+
+
+def is_barge_in_stop(text: str, wake_word: str = "ной") -> bool:
+    """Короткая команда экстренной остановки голоса («Стоп!», «Ной, хватит!»)."""
+    toks = re.findall(r"[а-яёa-z0-9]+", str(text or "").lower())
+    if not toks or len(toks) > 4:
+        return False
+    w = str(wake_word or "ной").strip().lower()
+    core_toks = [t for t in toks if t != w and not _lev1(t, w) and t not in ("эй", "ну", "а", "пожалуйста")]
+    if not core_toks or len(core_toks) > 2:
+        return False
+    return any(t in _BARGE_STOP_WORDS for t in core_toks)
+
+
 class WakeListener:
     """Постоянное слушание: будим на имя, собираем команду, отдаём ядру.
 
@@ -82,11 +100,12 @@ class WakeListener:
     """
 
     def __init__(self, on_command, on_status=None, on_partial=None,
-                 input_device=None, cfg: dict | None = None):
+                 input_device=None, cfg: dict | None = None, on_barge_in=None):
         v = (cfg or {}).get("voice", {}) if isinstance((cfg or {}).get("voice"), dict) else {}
         self._on_command = on_command
         self._on_status = on_status or (lambda s: None)
         self._on_partial = on_partial or (lambda s: None)
+        self._on_barge_in = on_barge_in
         self._device = input_device
         self._word = str(v.get("wake_word", "ной")).strip().lower() or "ной"
         self._silence_finish = max(1.0, float(v.get("silence_finish_s", 2.0)))
@@ -530,6 +549,10 @@ class WakeListener:
         cmd_started_t = 0.0
         cooldown = 0.0
         frame_s = _FRAME_MS / 1000.0
+        barge_seg: list = []
+        barge_voice = False
+        barge_sil_frames = 0
+        was_mouth_busy = False
 
         transcribe_meta = lambda a: self._transcribe_meta(a)  # noqa: E731
 
@@ -729,10 +752,52 @@ class WakeListener:
             a = self._to_float(raw)
             if self._rate != 16000:
                 a = self._resample(a, self._rate, 16000)
-            # анти-эхо: пока рот занят — глухо и таймер команды не тикает
+            # Пока рот занят: обычные команды не слушаем (анти-эхо), но ловим явный перебой «Стоп / Хватит!»
             from noah import voice_engine
             if voice_engine.ENGINE.mouth_busy.is_set():
+                was_mouth_busy = True
+                if self._on_barge_in is not None:
+                    b_rms = (float(np.sqrt(np.mean(a * a)) * 32768.0) if len(a) else 0.0)
+                    b_noise = noise if noise is not None else max(b_rms, 5.0)
+                    b_thr = max(b_noise * max(self._noise_factor, 2.7), abs_min * 1.35)
+                    if b_rms > b_thr:
+                        if not barge_voice:
+                            barge_voice = True
+                            barge_seg = list(preroll[-6:])
+                        barge_seg.append(a)
+                        barge_sil_frames = 0
+                    elif barge_voice:
+                        barge_sil_frames += 1
+                        barge_seg.append(a)
+                    else:
+                        preroll.append(a)
+                        if len(preroll) > _PREROLL_FRAMES:
+                            preroll.pop(0)
+                    barge_len_s = sum(len(x) for x in barge_seg) / 16000.0
+                    if barge_voice and (barge_sil_frames * frame_s >= 0.42 or barge_len_s >= 1.5):
+                        b_audio = np.concatenate(barge_seg) if len(barge_seg) > 1 else barge_seg[0]
+                        barge_seg, barge_voice, barge_sil_frames = [], False, 0
+                        if len(b_audio) >= int(16000 * 0.25):
+                            try:
+                                b_audio = self._normalize_segment(b_audio)
+                                b_meta = transcribe_meta(b_audio)
+                                b_text = str(b_meta.get("text") or "").strip()
+                                if b_text and confident(b_meta, 0.55, -1.0) and is_barge_in_stop(b_text, self._word):
+                                    journal.log("будилка", f"голосовой перебой (стоп): «{b_text[:60]}»")
+                                    voice_engine.ENGINE.mouth_busy.clear()
+                                    cooldown = time.time() + 0.45
+                                    try:
+                                        self._on_barge_in(b_text)
+                                    except Exception as _be:  # noqa: BLE001
+                                        journal.error("будилка", "ошибка barge-in", exc=_be)
+                            except Exception:
+                                pass
                 continue
+            if was_mouth_busy:
+                was_mouth_busy = False
+                barge_seg, barge_voice, barge_sil_frames = [], False, 0
+                preroll.clear()
+                cooldown = max(cooldown, time.time() + 0.35)
             # v0.24.0 «Тихий микрофон»: РЕШЕНИЕ «речь/шум» считаем по СЫРОМУ
             # сигналу, а автогейн применяем только к тому, что уедет в Whisper.
             # Раньше гейн стоял ДО порога, и усиленная тишина объявляла себя

@@ -29,6 +29,36 @@ import threading
 import time
 from pathlib import Path
 
+def _windows_local_drives() -> list[Path]:
+    """Все локальные/съёмные логические диски Windows (C:\\, D:\\, E:\\…)."""
+    drives: list[Path] = []
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        mask = int(k32.GetLogicalDrives())
+        for idx in range(26):
+            if not (mask & (1 << idx)):
+                continue
+            letter = chr(ord("A") + idx)
+            root = f"{letter}:\\"
+            dtype = int(k32.GetDriveTypeW(root))
+            # 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED (пропускаем CD-ROM/сетевые)
+            if dtype in (2, 3):
+                drives.append(Path(root))
+        if drives:
+            return drives
+    except Exception:
+        pass
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        p = Path(f"{letter}:\\")
+        try:
+            if p.exists():
+                drives.append(p)
+        except OSError:
+            continue
+    return drives
+
+
 # Папки, которые сканируем по умолчанию (если не заданы index_roots)
 def default_roots() -> list[Path]:
     if sys.platform != "win32":
@@ -37,6 +67,7 @@ def default_roots() -> list[Path]:
             home / "Desktop", home / "Downloads", home / "Documents",
             home / "Pictures", home / "Videos", home / "Music",
             home / "Projects",
+            home,
             home / ".local" / "share" / "applications",
             Path("/usr/share/applications"),
         ]
@@ -45,34 +76,39 @@ def default_roots() -> list[Path]:
             p = home / ru_dir
             if p.exists():
                 roots.append(p)
-        return [r for r in roots if str(r) and r != Path(".")]
+        uniq: list[Path] = []
+        for r in roots:
+            if str(r) and r != Path(".") and r not in uniq:
+                uniq.append(r)
+        return uniq
     home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or ".")
     pf = os.environ.get("ProgramFiles", r"C:\Program Files")
     pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
     la = os.environ.get("LOCALAPPDATA", "")
     roots = [
         home / "Desktop", home / "Downloads", home / "Documents",
-        Path("C:/Games"), Path("D:/Games"), Path("E:/Games"),
         home / "Pictures", home / "Videos", home / "Music",
+        home,
     ]
     if la:
         roots.append(Path(la) / "Programs")
     roots.extend([
         Path(pf) / "Steam" / "steamapps" / "common",
         Path(pf86) / "Steam" / "steamapps" / "common",
-        # v0.9.2: программы из Program Files — после личных/игровых папок,
-        # чтобы быстрые корни индексировались в первую очередь
-        Path(pf), Path(pf86),
     ])
-    return [r for r in roots if str(r) and r != Path(".")]
+    roots.extend(_windows_local_drives())
+    uniq_w: list[Path] = []
+    for r in roots:
+        if str(r) and r != Path(".") and r not in uniq_w:
+            uniq_w.append(r)
+    return uniq_w
 
 # глубина рекурсии по умолчанию — не уходить в бесконечные деревья
-# v0.9.2: 4 → 6 (файл хозяина лежал глубже, чем «видел» индекс)
-DEFAULT_DEPTH = 6
-MAX_DEPTH = 6                 # совместимость: переопределяется через cfg
-SCAN_PAUSE_S = 0.02          # короткая пауза — не тормозит обход C:/Games
+DEFAULT_DEPTH = 16
+MAX_DEPTH = 32
+SCAN_PAUSE_S = 0.01
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
-DEFAULT_MAX_FILES = 80000    # v0.9.2: 40000 → 80000 (индекс видел не всё)
+DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
 
 
 # ================================================================ v0.9.2: умный запрос
@@ -200,6 +236,11 @@ class FileIndex:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.cfg = cfg or {}
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        except Exception:
+            pass
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS files (
                 path TEXT PRIMARY KEY,
@@ -248,13 +289,12 @@ class FileIndex:
         self.last_scan = 0.0
         self._count = 0                      # живой счётчик — без COUNT(*) на каждый файл
         self._roots_cache: list[Path] = []
-        self._exclude = [str(e).lower() for e in
-                         (self.cfg.get("index_exclude") or [])]
-        # v0.9.2: конфиги со старым дефолтом 40000 считаем «не заданным» —
-        # индекс хозяина вырос вдвое (раньше «не весь индекс видит»)
+        self._exclude = {str(e).strip().lower() for e in
+                         (self.cfg.get("index_exclude") or []) if str(e).strip()}
         cfg_max = int(self.cfg.get("index_max_files") or 0)
-        self._max_files = max(cfg_max, DEFAULT_MAX_FILES) if cfg_max <= 40000 else cfg_max
-        self._depth = max(3, min(10, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
+        # Старые дефолтные лимиты 40000 / 80000 считаем «без потолка» (0)
+        self._max_files = 0 if cfg_max in (0, 40000, 80000) else max(0, cfg_max)
+        self._depth = max(3, min(32, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
 
     # ------------------------------------------------------------------ API
     def start(self) -> None:
@@ -327,14 +367,15 @@ class FileIndex:
                         for entry in it:
                             if added >= limit_files or self._stop.is_set():
                                 return
-                            if self._excluded(entry.name):
-                                continue
                             try:
-                                if entry.is_file(follow_symlinks=False):
+                                is_d = entry.is_dir(follow_symlinks=False)
+                                if self._excluded(entry.name, is_dir=is_d):
+                                    continue
+                                if not is_d and entry.is_file(follow_symlinks=False):
                                     st = entry.stat(follow_symlinks=False)
                                     self._upsert(entry.path, entry.name, st)
                                     added += 1
-                                elif entry.is_dir(follow_symlinks=False) and d < max_depth:
+                                elif is_d and d < max_depth:
                                     _walk(Path(entry.path), d + 1)
                             except OSError:
                                 continue
@@ -360,10 +401,10 @@ class FileIndex:
     def reconfigure(self, cfg: dict) -> None:
         """После config.updated — новые корни/исключения; индекс перезапускаем."""
         self.cfg = cfg or {}
-        self._exclude = [str(e).lower() for e in (self.cfg.get("index_exclude") or [])]
+        self._exclude = {str(e).strip().lower() for e in (self.cfg.get("index_exclude") or []) if str(e).strip()}
         cfg_max = int(self.cfg.get("index_max_files") or 0)
-        self._max_files = max(cfg_max, DEFAULT_MAX_FILES) if cfg_max <= 40000 else cfg_max
-        self._depth = max(3, min(10, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
+        self._max_files = 0 if cfg_max in (0, 40000, 80000) else max(0, cfg_max)
+        self._depth = max(3, min(32, int(self.cfg.get("index_depth") or DEFAULT_DEPTH)))
         if bool(self.cfg.get("index_enabled", True)):
             self._rescan.set()
             self.start()
@@ -482,16 +523,49 @@ class FileIndex:
             self._rescan.wait(RESCHEDULE_S)
             self._rescan.clear()
 
-    def _excluded(self, name: str) -> bool:
+    def _excluded(self, name: str, is_dir: bool = False) -> bool:
         low = name.lower()
-        return any(ex and (ex in low or low == ex) for ex in self._exclude)
+        if low in self._exclude:
+            return True
+        if is_dir and low in (
+            "system volume information", "$recycle.bin", "winsxs",
+            "recovery", "perflogs", "msocache", "config.msi",
+            "node_modules", "__pycache__", ".git", ".venv",
+        ):
+            return True
+        return False
+
+    def _flush_batch(self, batch: list[tuple], existing_mtimes: dict[str, float]) -> None:
+        if not batch:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET name = excluded.name, "
+                "name_low = excluded.name_low, ext = excluded.ext, "
+                "dir = excluded.dir, dir_low = excluded.dir_low, "
+                "size = excluded.size, mtime = excluded.mtime",
+                batch,
+            )
+            self._conn.commit()
+        for row in batch:
+            p = row[0]
+            if p not in existing_mtimes:
+                self._count += 1
+            existing_mtimes[p] = float(row[7])
+        batch.clear()
 
     def _scan_all(self, prune: bool = False) -> None:
         self._roots_cache = self.roots()
         with self._lock:
-            self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+            rows_mt = self._conn.execute("SELECT path, mtime FROM files").fetchall()
+        existing_mtimes: dict[str, float] = {r[0]: float(r[1] or 0.0) for r in rows_mt}
+        self._count = len(existing_mtimes)
         count = 0
         seen: set[str] | None = set() if prune else None
+        done_roots: set[str] = set()
+        batch: list[tuple] = []
         scanned_any_root = False
         for root in self._roots_cache:
             if self._stop.is_set():
@@ -502,8 +576,17 @@ class FileIndex:
             except OSError:
                 continue
             scanned_any_root = True
-            count += self._scan_dir(root, depth=0, seen=seen)
+            count += self._scan_dir(
+                root, depth=0, seen=seen,
+                done_roots=done_roots, existing_mtimes=existing_mtimes, batch=batch,
+            )
+            try:
+                done_roots.add(os.path.normcase(os.path.abspath(str(root))))
+            except Exception:
+                pass
+            self._flush_batch(batch, existing_mtimes)
             time.sleep(SCAN_PAUSE_S)
+        self._flush_batch(batch, existing_mtimes)
         if prune and scanned_any_root and seen is not None and not self._stop.is_set():
             with self._lock:
                 rows = self._conn.execute("SELECT path FROM files").fetchall()
@@ -514,30 +597,58 @@ class FileIndex:
                 self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         self.scanned = count
 
-    def _scan_dir(self, d: Path, depth: int, seen: set[str] | None = None) -> int:
+    def _scan_dir(self, d: Path, depth: int, seen: set[str] | None = None,
+                  done_roots: set[str] | None = None,
+                  existing_mtimes: dict[str, float] | None = None,
+                  batch: list[tuple] | None = None) -> int:
         if self._stop.is_set() or depth > self._depth:
             return 0
         n = 0
+        mt_map = existing_mtimes if existing_mtimes is not None else {}
         try:
             with os.scandir(d) as it:
                 for entry in it:
                     if self._stop.is_set():
                         return n
-                    if self._excluded(entry.name):
-                        continue
                     try:
-                        if entry.is_file(follow_symlinks=False):
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        if self._excluded(entry.name, is_dir=is_dir):
+                            continue
+                        if not is_dir and entry.is_file(follow_symlinks=False):
                             st = entry.stat(follow_symlinks=False)
-                            self._upsert(entry.path, entry.name, st)
                             if seen is not None:
                                 seen.add(entry.path)
+                            prev_mt = mt_map.get(entry.path)
+                            if prev_mt is None or abs(prev_mt - st.st_mtime) >= 1.0:
+                                if batch is not None:
+                                    parent = str(Path(entry.path).parent)
+                                    batch.append((
+                                        entry.path, entry.name,
+                                        entry.name.lower().replace("ё", "е"),
+                                        os.path.splitext(entry.name)[1][:12],
+                                        parent, parent.lower(),
+                                        int(st.st_size), st.st_mtime,
+                                    ))
+                                    if len(batch) >= 500:
+                                        self._flush_batch(batch, mt_map)
+                                else:
+                                    self._upsert(entry.path, entry.name, st)
                             n += 1
                             if n % 500 == 0:
                                 time.sleep(SCAN_PAUSE_S)
-                            if self._count > self._max_files:
+                            if self._max_files > 0 and self._count >= self._max_files:
                                 return n
-                        elif entry.is_dir(follow_symlinks=False):
-                            n += self._scan_dir(Path(entry.path), depth + 1, seen=seen)
+                        elif is_dir:
+                            if done_roots:
+                                norm_d = os.path.normcase(os.path.abspath(entry.path))
+                                if norm_d in done_roots:
+                                    continue
+                            n += self._scan_dir(
+                                Path(entry.path), depth + 1, seen=seen,
+                                done_roots=done_roots, existing_mtimes=mt_map, batch=batch,
+                            )
+                            if self._max_files > 0 and self._count >= self._max_files:
+                                return n
                     except OSError:
                         continue
         except OSError:

@@ -124,7 +124,7 @@ def can(tier: str, capability: str) -> bool:
 
 def tier_label(tier: str) -> str:
     return {
-        OWNER: "хозяин",
+        OWNER: "владелец",
         VERIFIED: "проверенный",
         UNVERIFIED: "неизвестный",
     }.get(tier, tier or "неизвестный")
@@ -142,7 +142,7 @@ def tier_can_receive(tier: str, content: str) -> tuple[bool, str]:
     allowed, why = inspect_outgoing_text(content)
     if not allowed:
         return False, f"tier «{tier_label(tier)}»: {why}"
-    return False, f"tier «{tier_label(tier)}»: персональный контекст только для хозяина"
+    return False, f"tier «{tier_label(tier)}»: персональный контекст только для владельца"
 
 
 def apply_tier_to_task(channel: str, sender_id: str,

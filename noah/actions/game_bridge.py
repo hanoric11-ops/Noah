@@ -40,7 +40,10 @@ register(Action(
 
 register(Action(
     name="game_connect",
-    description="Подключить игровой мост к локальному игровому боту (127.0.0.1 / разрешённые хосты).",
+    description=(
+        "Подключить игровой мост к локальному игровому боту (Minecraft и т.п.). "
+        "Вызывай ТОЛЬКО когда пользователь явно просит подключиться к игре."
+    ),
     parameters={
         "type": "object",
         "properties": {

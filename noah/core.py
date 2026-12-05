@@ -14,6 +14,7 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 """
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from noah.brains import Router
-from noah.config import load as load_config
+from noah.config import load as load_config, save as save_config
 from noah.journal import log as journal_log
 from noah.memory import Memory
 from noah.cliplog import ClipStore
@@ -95,6 +96,53 @@ def _migrate_mind_db(data_dir) -> None:
         pass
 
 
+_STOP_VOICE_WORDS = frozenset({
+    "стоп", "стой", "хватит", "замолчи", "молчи",
+    "тихо", "перестань", "прекрати", "достаточно", "stop",
+})
+
+_CJK_RE_CORE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
+
+
+def _save_action_override_to_config(name: str, approved: bool) -> dict:
+    """Сохранить политику подтверждения действия ('safe' / 'deny') в config.json."""
+    cfg = load_config()
+    cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = "safe" if approved else "deny"
+    save_config(cfg)
+    return cfg
+
+
+def _is_stop_command(text: str, wake_word: str = "ной") -> bool:
+    """Явная короткая команда остановки речи/ответа («стоп», «ной, хватит!»)."""
+    toks = re.findall(r"[а-яёa-z0-9]+", str(text or "").lower())
+    if not toks or len(toks) > 4:
+        return False
+    w = str(wake_word or "ной").strip().lower()
+    core = [t for t in toks if t != w and t not in ("эй", "ну", "а", "пожалуйста")]
+    return 1 <= len(core) <= 2 and any(t in _STOP_VOICE_WORDS for t in core)
+
+
+def _needs_russian_retry(reply: str, user_text: str, want_lang: str = "ru") -> bool:
+    """True, если ответ при ru-режиме уехал в китайский или чистый английский."""
+    if str(want_lang or "ru").lower() != "ru":
+        return False
+    s = str(reply or "").strip()
+    if not s:
+        return False
+    if _CJK_RE_CORE.search(s):
+        return True
+    q = str(user_text or "")
+    # Не трогаем, если пользователь сам попросил перевод или написал полностью на латинице
+    q_low = q.lower()
+    if any(k in q_low for k in ("на английск", "in english", "translate", "переведи")):
+        return False
+    cyr = len(re.findall(r"[а-яА-ЯёЁ]", s))
+    lat = len(re.findall(r"[A-Za-z]", s))
+    if cyr < 8 and lat >= 20:
+        return True
+    return False
+
+
 def _quick_reply(text: str) -> str | None:
     """v0.32.0 «Скорость как у Алисы»: быстрый ответ без вызова мозга.
 
@@ -102,31 +150,42 @@ def _quick_reply(text: str) -> str | None:
     вопросы о состояниях) обрабатываются напрямую — мгновенный ответ,
     как у голосовых помощников. Возвращает None, если фраза требует мозга.
     """
-    t = (text or "").strip().lower()
+    raw = (text or "").strip().lower().replace("ё", "е")
+    if not raw:
+        return None
+    t = re.sub(r"[,!?;:—–\-.\"'«»]+", " ", raw)
+    t = re.sub(r"\s+", " ", t).strip()
     if not t:
         return None
+    # Приветствие + «как дела»
+    if t in ("привет как дела", "привет нои как дела", "привет как ты",
+             "здравствуй как дела", "здравствуйте как дела",
+             "хай как дела", "приветствую как дела"):
+        return "Привет! Всё отлично, готов помочь. Что сделаем?"
     # Приветствие
-    if t in ("привет", "здравствуй", "здравствуйте", "хай", "хей",
-             "приветствую", "добрый день", "добрый вечер", "доброе утро"):
-        return "Привет! Я Ной — готов помочь: задайте вопрос, попросите вспомнить что-либо или попросите выполнить действие."
+    if t in ("привет", "привет нои", "здравствуй", "здравствуй нои",
+             "здравствуйте", "хай", "хей", "приветствую",
+             "добрый день", "добрый вечер", "доброе утро",
+             "доброго утра", "доброго дня", "доброго вечера"):
+        return "Привет! Я Ной — готов помочь: задайте вопрос, попросите вспомнить что-либо или выполнить действие."
     # Благодарность
-    if t in ("спасибо", "хорошо", "хорош", "отлично", " great",
-             "спасибо большое", "благодарствую"):
+    if t in ("спасибо", "хорошо", "хорош", "отлично", "great",
+             "спасибо большое", "благодарствую", "супер", "класс"):
         return "Всегда пожалуйста! Если что-то ещё понадобится — обращайтесь."
     # Прощание
     if t in ("пока", "до свидания", "до встречи", "бай", "увидимся"):
         return "До встречи! Я здесь, когда понадоблюсь."
     # Краткие вопросы о состоянии
-    if t in ("как дела", "как ты", "что нового", "что происходит"):
-        return "Всё в порядке — готова к работе. Задайте вопрос или попросите что-то сделать."
+    if t in ("как дела", "как ты", "как сам", "что нового", "что происходит"):
+        return "Всё в порядке — готов к работе. Задайте вопрос или попросите что-то сделать."
     if t in ("что умеешь", "какие функции", "что ты умеешь"):
         return "Я могу разговаривать, запоминать, напоминать, искать информацию, управлять программами и файлами — спросите, что вам нужно."
     if t in ("как тебя зовут", "кто ты"):
         return "Я Ной — личный ИИ-помощник, работающий локально на вашем компьютере."
     # Короткие подтверждения
-    if t in ("да", "ок", "окей", "хорошо", "верно", "так"):
-        return "Поняла."
-    if t in ("нет", "нет, не нужно"):
+    if t in ("да", "ок", "окей", "верно", "так", "ага", "угу"):
+        return "Понял."
+    if t in ("нет", "нет не нужно", "не надо"):
         return "Хорошо, как вы пожелаете."
     return None
 
@@ -537,8 +596,35 @@ class NoahCore:
         if entry is None:
             return False
         entry["approved"] = bool(msg.get("approved"))
+        entry["remember"] = bool(msg.get("remember"))
         entry["event"].set()
         return True
+
+    def _save_action_override(self, name: str, policy: str) -> None:
+        """Сохранить решение пользователя по действию («safe» / «deny») в config.json."""
+        if not name or policy not in ("safe", "deny"):
+            return
+        try:
+            cfg = load_config()
+            cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = policy
+            save_config(cfg)
+            self._config = cfg
+            bus = getattr(self, "_bus", None)
+            if bus is not None:
+                items = []
+                overrides = (cfg.get("actions") or {}).get("overrides") or {}
+                for a in (self._actions_registry() or []):
+                    risk = a.risk_for({}) if hasattr(a, "risk_for") else a.risk
+                    items.append({
+                        "name": a.name,
+                        "description": a.description,
+                        "risk": risk if isinstance(risk, str) else "динамический",
+                        "policy": str(overrides.get(a.name, "auto") or "auto"),
+                    })
+                bus.send({"type": "actions.list", "items": items})
+                bus.send({"type": "config.updated", "from": "core"})
+        except Exception:
+            pass
 
     def _request_confirm_via_bus(self, name: str, args: dict) -> bool | None:
         """Запросить подтверждение опасного действия у подключённой панели/консоли."""
@@ -549,7 +635,7 @@ class NoahCore:
         import uuid as _uuid
         req_id = f"conf_{_uuid.uuid4().hex[:8]}"
         ev = threading.Event()
-        entry = {"event": ev, "approved": None}
+        entry = {"event": ev, "approved": None, "remember": False}
         with self._confirm_lock:
             self._pending_confirms[req_id] = entry
         try:
@@ -569,7 +655,10 @@ class NoahCore:
                 if self._chat_cancel_event.is_set() or time.time() >= deadline:
                     break
                 ev.wait(timeout=0.15)
-            return entry.get("approved")
+            approved = entry.get("approved")
+            if entry.get("remember") and approved is not None:
+                self._save_action_override(str(name), "safe" if approved else "deny")
+            return approved
         except Exception:
             return None
         finally:
@@ -831,7 +920,7 @@ class NoahCore:
                 first = content[:60].replace("\n", " ")
                 if len(content) > 60:
                     first += "…"
-                label = "хозяин" if role == "user" else "Ной"
+                label = "пользователь" if role == "user" else "Ной"
                 lines.append(f"- {label}: {first}")
             return "\n".join(lines)
 
@@ -869,8 +958,117 @@ class NoahCore:
             for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
                 cache.pop(old_key, None)
 
+    _BASE_TOOLS = frozenset({
+        "whats_on_screen", "take_screenshot", "get_weather", "web_search",
+        "files", "reminders", "start_program", "open_url", "system",
+        "set_volume", "clipboard", "office", "run_shell", "run_powershell",
+        "agent_plan",
+    })
+
+    @classmethod
+    def _select_tools_for_query(cls, tools: list[dict] | None, query: str,
+                                has_attachments: bool = False) -> list[dict] | None:
+        """Оставить компактный релевантный набор инструментов вместо всех 109 сразу.
+
+        4096-контекст локальной модели не переполняется, а модель не путает
+        «что на экране?» с игровым мостом Minecraft.
+        """
+        if not tools:
+            return tools
+        low = str(query or "").lower().replace("ё", "е")
+        is_game = any(k in low for k in ("игр", "майнкрафт", "minecraft", "game", "игровой мост"))
+        game_tools = {"game_connect", "game_command", "game_status", "game_disconnect"}
+        filtered = tools if is_game else [
+            t for t in tools if (t.get("function") or {}).get("name") not in game_tools
+        ]
+        if len(filtered) <= 22:
+            return filtered
+        keep = set(cls._BASE_TOOLS)
+        if has_attachments:
+            keep.update({"office", "analyze_code", "files"})
+        # Игры включаются ТОЛЬКО по явному запросу
+        if is_game:
+            keep.update(game_tools)
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart"})
+        if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
+            keep.update({"mail", "gmail"})
+        if any(k in low for k in ("телеграм", "telegram", "дискорд", "discord", "мессендж", "шлюз", "сообщени")):
+            keep.update({"telegram", "discord", "gateway_status", "gateway_dispatch", "a2a_send"})
+        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli")):
+            keep.update({"analyze_code", "code_action", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "check_url", "reverse_audit", "list_skills", "skill_forge", "mcp_bridge", "cli_hands"})
+        if any(k in low for k in ("картинк", "рису", "изображ", "видео", "музык", "приложен", "сайт", "аватар", "персонаж", "роль", "голос", "озвуч", "студ")):
+            keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "appgen_generate", "appgen_list", "appgen_status", "avatar_list", "avatar_select", "persona_list", "persona_set", "persona_off", "voice_studio"})
+        if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "модел", "оллам", "ollama", "мозг", "vram", "ваканс", "работ", "резюме", "n8n", "браузер", "синхрон", "архитект")):
+            keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "models_status", "models_recommend", "models_install", "models_select", "brain_info", "brain_ipw", "brain_route", "job_search", "n8n", "browser_search", "browser_status", "sync_status", "archmap_status"})
+        if any(k in low for k in ("разум", "память", "запомн", "иде", "саморазвит", "самоанализ")):
+            keep.add("mind")
+
+        selected = [t for t in filtered if (t.get("function") or {}).get("name") in keep]
+        return selected or filtered[:22]
+
+    def _extract_attachments_context(self, attachments: list | None, question: str = "") -> tuple[str, list[str]]:
+        """Прочитать прикреплённые в чате файлы (текст/офис/код/изображения)."""
+        if not attachments:
+            return "", []
+        blocks: list[str] = []
+        labels: list[str] = []
+        img_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+        text_exts = {
+            ".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml",
+            ".html", ".htm", ".css", ".js", ".ts", ".jsx", ".tsx", ".py",
+            ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs", ".sql",
+            ".ini", ".cfg", ".conf", ".toml", ".log", ".bat", ".sh", ".ps1",
+        }
+        office_exts = {".docx", ".xlsx", ".xlsm", ".pptx", ".pdf"}
+        for raw in list(attachments)[:6]:
+            if isinstance(raw, dict):
+                p_str = str(raw.get("path") or "").strip()
+                name = str(raw.get("name") or (Path(p_str).name if p_str else "файл"))
+            else:
+                p_str = str(raw or "").strip()
+                name = Path(p_str).name if p_str else "файл"
+            if not p_str:
+                continue
+            p = Path(p_str).expanduser()
+            labels.append(name)
+            if not p.is_file():
+                blocks.append(f"Вложение «{name}»: файл не найден ({p_str}).")
+                continue
+            ext = p.suffix.lower()
+            if ext in img_exts:
+                try:
+                    from noah.screensense import ScreenWatcher
+                    watcher = getattr(self, "_screenwatcher", None) or ScreenWatcher(self._config, app_data_dir())
+                    desc = watcher.describe_image(p, question=question)
+                except Exception as exc:
+                    desc = f"Не удалось проанализировать изображение: {exc}"
+                blocks.append(f"Вложенное изображение «{name}» ({p}):\n{desc}")
+            elif ext in office_exts:
+                try:
+                    from noah.actions.office import read_office
+                    txt = str(read_office(str(p), max_chars=9000) or "")
+                except Exception as exc:
+                    txt = f"Не удалось прочитать документ: {exc}"
+                blocks.append(f"Содержимое документа «{name}» ({p}):\n{txt[:9000]}")
+            elif ext in text_exts or p.stat().st_size <= 512_000:
+                txt = ""
+                for enc in ("utf-8", "utf-8-sig", "cp1251", "latin-1"):
+                    try:
+                        txt = p.read_text(encoding=enc)
+                        break
+                    except Exception:
+                        continue
+                if txt:
+                    blocks.append(f"Содержимое файла «{name}» ({p}):\n{txt[:9000]}")
+                else:
+                    blocks.append(f"Вложен бинарный файл «{name}» ({p}, {p.stat().st_size} байт).")
+            else:
+                blocks.append(f"Вложен крупный файл «{name}» ({p}, {p.stat().st_size} байт).")
+        return "\n\n".join(blocks), labels
+
     def _do_chat(self, messages: list[dict], scope_profile: str | None = None,
-                 scope_tier: str | None = None) -> str | dict:
+                 scope_tier: str | None = None, has_attachments: bool = False) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
         v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
@@ -879,7 +1077,7 @@ class NoahCore:
         вызовы действий, они исполняются реестром noah.actions и результат
         уходит модели обратно (до 3 кругов). Действия с риском «confirm»
         из чата НЕ исполняются молча: модель получает просьбу подтвердить,
-        хозяин решает сам (безопасность Фазы 2 сохранена).
+        пользователь решает сам (безопасность Фазы 2 сохранена).
 
         v0.30.2 «Меньше нагрузки, стабильный ответ»: потоковые дельты
         передаются в панель (chat.delta), чтобы ответ появлялся по частям —
@@ -896,20 +1094,20 @@ class NoahCore:
                 last_user = str(m.get("content", "") or "").strip().lower()
                 break
         # Простые фразы — быстрый ответ без мозга (отключено при активной карточке
-        # личности, чтобы даже приветствие звучало в образе персонажа)
+        # личности и при вложениях, чтобы вложения всегда анализировались).
         try:
             from noah import personas as _personas_mod
             _persona_slug = _personas_mod.active_slug() or ""
         except Exception:
             _persona_slug = ""
-        if last_user and len(last_user) < 40 and not _persona_slug:
+        if last_user and len(last_user) < 40 and not _persona_slug and not has_attachments:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
         # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю и личности)
         prof_prefix = f"{scope_profile}::" if scope_profile else ""
         pers_prefix = f"persona={_persona_slug}::" if _persona_slug else ""
-        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if last_user else ""
+        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if (last_user and not has_attachments) else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -936,6 +1134,8 @@ class NoahCore:
                 _allowed_names = {"web_search", "get_weather", "list_skills", "job_search"}
             if tools and _allowed_names is not None:
                 tools = [t for t in tools if (t.get("function") or {}).get("name") in _allowed_names] or None
+            elif tools:
+                tools = self._select_tools_for_query(tools, last_user, has_attachments=has_attachments)
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
@@ -962,6 +1162,7 @@ class NoahCore:
 
             # исполнение действий, которые вызвал мозг (максимум 3 круга)
             rounds = 0
+            denied_in_turn: set[str] = set()
             while tcs and self._action_execute is not None and rounds < 3:
                 if _cancel_ev is not None and _cancel_ev.is_set():
                     return {"role": "assistant",
@@ -983,6 +1184,15 @@ class NoahCore:
                             "content": out,
                         })
                         continue
+                    if name in denied_in_turn:
+                        out = (f"Пользователь уже отклонил действие «{name}» в этом запросе. "
+                               "НЕ вызывай его повторно, кратко сообщи об отмене.")
+                        tool_results.append({
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or "call_0"),
+                            "content": out,
+                        })
+                        continue
                     try:
                         from noah.actions import effective_risk
                         risk = effective_risk(name, args, self._config)
@@ -994,7 +1204,8 @@ class NoahCore:
                         except Exception:
                             risk = "safe"
                     if risk == "deny":
-                        out = (f"Действие «{name}» запрещено настройками разрешений хозяина.")
+                        denied_in_turn.add(name)
+                        out = (f"Действие «{name}» запрещено настройками разрешений пользователя.")
                         journal_log("ядро", "tool_denied_policy", detail=name)
                     elif risk == "confirm":
                         approved = self._request_confirm_via_bus(name, args)
@@ -1002,10 +1213,12 @@ class NoahCore:
                             out = str(self._action_execute(name, args))
                             journal_log("ядро", "tool_call_confirmed", detail=name)
                         elif approved is False:
-                            out = f"Пользователь запретил действие «{name}»."
+                            denied_in_turn.add(name)
+                            out = (f"Пользователь отклонил действие «{name}». "
+                                   "Не запрашивай его повторно.")
                             journal_log("ядро", "tool_confirm_denied", detail=name)
                         else:
-                            out = (f"Действие «{name}» требует подтверждения хозяина. "
+                            out = (f"Действие «{name}» требует подтверждения пользователя. "
                                    "Не выполняй его молча: спроси разрешение и "
                                    "дождись согласия человека.")
                             journal_log("ядро", "tool_confirm_needed", detail=name)
@@ -1027,7 +1240,7 @@ class NoahCore:
                     break
                 messages = messages + [
                     {"role": "assistant",
-                     "content": text_response or " выполнить действие",
+                     "content": text_response or "выполнить действие",
                      "tool_calls": tcs},
                 ] + tool_results
                 if _cancel_ev is not None and _cancel_ev.is_set():
@@ -1043,15 +1256,49 @@ class NoahCore:
                 )
                 text_response = response[0]
                 tcs = response[1] if len(response) > 1 else []
+                # Если модель упорно вызывает уже отклонённое действие — выходим без повторных диалогов
+                if tcs and all(str(tc.get("name") or "") in denied_in_turn for tc in tcs):
+                    tcs = []
+                    if not (text_response or "").strip():
+                        text_response = "Хорошо, действие отменено."
 
             if tcs:
-                # модель три круга настаивала на вызове — не молчим: честно
-                # сообщаем, что действие требует подтверждения хозяина
                 names = ", ".join(sorted({str(tc.get("name") or "?") for tc in tcs if tc.get("name")}))
                 if names:
                     text_response = ((text_response or "").strip()
                                      + ("\n" if (text_response or "").strip() else "")
-                                     + f"[Ной] Не выполнил действие(я): {names} — требуется подтверждение хозяина.")
+                                     + f"[Ной] Не выполнил действие(я): {names} — требуется подтверждение пользователя.")
+
+            # Языковая защита: при языке интерфейса "ru" переводим свалившийся английский/китайский ответ
+            want_lang = str(((self._config.get("voice") or {}).get("language") or "ru"))
+            if (text_response and _needs_russian_retry(text_response, last_user, want_lang)
+                    and not (_cancel_ev is not None and _cancel_ev.is_set())):
+                try:
+                    _on_delta(None)
+                    fix_msgs = [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Ты отвечаешь пользователю СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
+                                "Перепиши следующий черновик ответа на живом, понятном русском языке. "
+                                "Нельзя оставлять китайские иероглифы или целые фразы на английском."
+                            ),
+                        },
+                        {"role": "user", "content": f"Вопрос пользователя: {last_user[:300]}\n\nЧерновик ответа: {text_response[:1500]}"},
+                    ]
+                    fixed_resp = self._router.chat(
+                        messages=fix_msgs,
+                        tools=None,
+                        role="main",
+                        on_delta=_on_delta,
+                        **_chat_kw,
+                    )
+                    if fixed_resp and str(fixed_resp[0] or "").strip():
+                        text_response = str(fixed_resp[0])
+                except Exception:
+                    pass
+            if want_lang == "ru" and text_response and _CJK_RE_CORE.search(text_response):
+                text_response = _CJK_RE_CORE.sub("", text_response).strip() or "Готов помочь — уточните запрос по-русски."
 
             if cache_key and text_response:
                 self._answer_cache_put(cache_key, text_response)
@@ -1417,11 +1664,28 @@ class NoahCore:
                         compact = None
                         recent_msgs = formatted
                     history = recent_msgs
+                    # Вложения чата (изображения/документы/файлы)
+                    attachments = message.get("attachments") or []
+                    att_ctx, att_labels = self._extract_attachments_context(
+                        attachments, question=str(content or "")
+                    )
+                    user_for_model = str(content or "")
+                    if att_ctx:
+                        user_for_model = (
+                            f"{user_for_model}\n\n[Прикреплённые файлы]\n{att_ctx}"
+                            if user_for_model.strip()
+                            else f"Проанализируй прикреплённые файлы:\n\n{att_ctx}"
+                        )
+                    user_for_history = (
+                        f"{str(content or '').strip()} [Вложения: {', '.join(att_labels)}]".strip()
+                        if att_labels else str(content or "")
+                    )
+
                     chat_msgs = []
                     if compact:
                         chat_msgs.append({"role": "system",
                                           "content": compact})
-                    chat_msgs = chat_msgs + history + [{"role": "user", "content": content}]
+                    chat_msgs = chat_msgs + history + [{"role": "user", "content": user_for_model}]
                     # Долговременные факты + граф знаний строго в scope пользователя
                     if is_default_owner:
                         kn = self._mind_context(str(content or ""))
@@ -1444,21 +1708,18 @@ class NoahCore:
                             ),
                         })
                     # Активная карточка личности (v0.37 шаг 1 №30 SillyTavern):
-                    # врезается напрямую в системный промпт ядра (даже без mind),
-                    # не дублируя блок, если mind.context_block уже вложил его.
-                    if (scope is None or scope.tier != "unverified") and not (
-                        kn and "ЛИЧНОСТЬ (" in str(kn)
-                    ):
+                    # всегда прикладываем к единому главному системному промпту (messages[0]),
+                    # чтобы личность не терялась в хвосте и всегда была в messages[0].
+                    _pb = ""
+                    if scope is None or scope.tier != "unverified":
                         try:
                             from noah import personas as _personas_mod
                             _fast_p = bool(
                                 ((self._config.get("brains") or {}).get("local") or {}).get("fast", True)
                             )
-                            _pb = _personas_mod.persona_block(fast=_fast_p)
-                            if _pb:
-                                chat_msgs.insert(0, {"role": "system", "content": _pb})
+                            _pb = _personas_mod.persona_block(fast=_fast_p) or ""
                         except Exception:
-                            pass
+                            _pb = ""
                     # v0.32.2: релевантные системные навыки SKILL.md
                     sk = self._skills_context(str(content or ""))
                     if sk:
@@ -1479,6 +1740,28 @@ class NoahCore:
                             "длинных списков и голых ссылок URL; если нужно "
                             "дать большой вывод или код — кратко перескажи суть."})
 
+                    # Главный системный промпт Ноя (русский язык, правила инструментов, дата, личность)
+                    try:
+                        from noah.prompts import build_system_prompt
+                        _fast_sys = bool(
+                            ((self._config.get("brains") or {}).get("local") or {}).get("fast", True)
+                        )
+                        _uname = "" if (scope is not None and not scope.can_read_long_term) else self._profile_user_name()
+                        _sys_prompt = build_system_prompt(user_name=_uname, fast=_fast_sys)
+                        try:
+                            _profs = ((self._config.get("profiles") or {}).get("data") or {})
+                            _ucity = str(((_profs.get(self._profile) or {}).get("user_city")) or "").strip()
+                            if _ucity and (scope is None or scope.can_read_long_term):
+                                _sys_prompt += f"\nГород пользователя по умолчанию: {_ucity}."
+                        except Exception:
+                            pass
+                        if _pb:
+                            _sys_prompt += f"\n\n{_pb}"
+                        chat_msgs.insert(0, {"role": "system", "content": _sys_prompt})
+                    except Exception:
+                        if _pb:
+                            chat_msgs.insert(0, {"role": "system", "content": _pb})
+
                     # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
                     scope_prof = scope.profile if scope is not None else None
                     scope_tier = scope.tier if scope is not None else None
@@ -1491,7 +1774,7 @@ class NoahCore:
                             elif scope_tier == "verified":
                                 _t_cnt = 4
                             else:
-                                _t_cnt = len(getattr(self, "_tools_schema", []) or [])
+                                _t_cnt = min(24, len(getattr(self, "_tools_schema", []) or []))
                             budget = ContextBudget.from_config(
                                 self._config,
                                 tools_count=_t_cnt,
@@ -1503,7 +1786,8 @@ class NoahCore:
                             pass
 
                     response = self._do_chat(
-                        chat_msgs, scope_profile=scope_prof, scope_tier=scope_tier
+                        chat_msgs, scope_profile=scope_prof, scope_tier=scope_tier,
+                        has_attachments=bool(att_ctx),
                     )
 
                     if isinstance(response, str):
@@ -1511,11 +1795,11 @@ class NoahCore:
 
                     result = response
                     if is_default_owner or scoped_mgr is None:
-                        self._memory.add("user", content)
+                        self._memory.add("user", user_for_history)
                         self._memory.add("assistant", response.get("content", ""),
                                          brain="main")
                     else:
-                        scoped_mgr.record_turn(scope, "user", str(content or ""))
+                        scoped_mgr.record_turn(scope, "user", user_for_history)
                         scoped_mgr.record_turn(scope, "assistant", response.get("content", ""),
                                                brain="main")
 
@@ -2552,7 +2836,8 @@ class VoiceService:
                     on_status=self._on_status,
                     on_partial=self._on_partial,
                     input_device=self._input_device(),
-                    cfg=self._cfg)
+                    cfg=self._cfg,
+                    on_barge_in=self._on_barge_in)
                 if not wake.start():
                     self._fail_wake("микрофон не открылся — уши не включились "
                                     "(проверьте выбор микрофона в Настройках)")
@@ -2662,6 +2947,26 @@ class VoiceService:
                             detail="настройки ушей изменились")
         self.start_wake()
 
+    def _on_barge_in(self, text: str = "") -> None:
+        """Экстренная остановка речи и ответа при голосовой команде «Стоп»."""
+        try:
+            from noah import voice_engine as ve
+            ve.ENGINE.mouth_busy.clear()
+        except Exception:
+            pass
+        try:
+            self._send({"type": "voice.stop"})
+        except Exception:
+            pass
+        cancel_msg = {"type": "chat.cancel"}
+        try:
+            if self._local_dispatch is not None:
+                self._local_dispatch(cancel_msg)
+            else:
+                self._send(cancel_msg)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ команда
     def _on_command(self, text: str) -> None:
         """Команда от будилки — в диалог и в мозг (с каналом «voice»)."""
@@ -2671,6 +2976,15 @@ class VoiceService:
             # как у Алисы («повторите»), вместо выдумки или молчания.
             self._send({"type": "voice.speak",
                         "text": "Не расслышал — повторите, пожалуйста."})
+            return
+        word = str(self._voice_cfg().get("wake_word", "ной") or "ной")
+        if _is_stop_command(text, wake_word=word):
+            self._on_barge_in(text)
+            try:
+                self._send({"type": "chat.user_echo", "text": text})
+                self._send({"type": "chat.status", "state": "idle", "detail": "остановлен"})
+            except Exception:
+                pass
             return
         try:
             self._send({"type": "chat.user_echo", "text": text})
@@ -2873,13 +3187,32 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
     if msg_type in ("chat.user", "chat"):
         text = str(message.get("text", message.get("content", "")) or "").strip()
-        if not text:
+        attachments = message.get("attachments") or []
+        if not text and not attachments:
             return
         try:
             from noah import journal
             journal.log("ядро", f"получил chat.user channel={message.get('channel')} «{text[:60]}»")
         except Exception:
             pass
+        if text and not attachments and _is_stop_command(text):
+            try:
+                from noah import voice_engine as ve
+                ve.ENGINE.mouth_busy.clear()
+            except Exception:
+                pass
+            core.cancel_chat()
+            bus.send({"type": "voice.stop"})
+            bus.send({"type": "chat.status", "state": "idle", "detail": "остановлен"})
+            bus.send({
+                "type": "chat.assistant",
+                "text": "Остановился.",
+                "brain": "система",
+                "ts": time.time(),
+                "channel": "text",
+                "rid": message.get("rid"),
+            })
+            return
         core._chat_cancel_event.clear()
         my_seq = core._chat_seq
         bus.send({"type": "chat.status", "state": "thinking",
@@ -2888,6 +3221,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "type": "chat",
             "content": text,
             "channel": message.get("channel"),
+            "attachments": attachments,
         }
         for _k in ("sender_id", "user_id", "profile", "tier"):
             if _k in message and message.get(_k) is not None:
@@ -3387,9 +3721,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                               "message": "Укажите цель задачи."})
                     return
                 try:
-                    _ms = max(1, min(8, int(message.get("max_steps", 6) or 6)))
+                    _ms = max(0, int(message.get("max_steps", 0) or 0))
                 except (TypeError, ValueError):
-                    _ms = 6
+                    _ms = 0
                 task = pool.create_plan(
                     goal,
                     profile=scope.profile,
@@ -3412,9 +3746,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                               "message": "Укажите цель задачи."})
                     return
                 try:
-                    _ms = max(1, min(8, int(message.get("max_steps", 6) or 6)))
+                    _ms = max(0, int(message.get("max_steps", 0) or 0))
                 except (TypeError, ValueError):
-                    _ms = 6
+                    _ms = 0
                 task = pool.run_task(
                     goal,
                     profile=scope.profile,

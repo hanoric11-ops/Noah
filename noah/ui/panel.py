@@ -1129,6 +1129,7 @@ class Panel(QMainWindow):
         # мгновенно и бар вообще не показывался (жалоба #4).
         self._boot_pending = 0
         self._boot_done = False
+        self._pending_attachments: list[dict] = []
         self._sidebar_collapsed = False
         self._sidebar_user_choice = False    # пользователь сам выбрал режим
         # v0.9.1: запасной ресайз мышью (края/углы) и свет у курсора
@@ -1243,6 +1244,43 @@ class Panel(QMainWindow):
         obj.installEventFilter(self)
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if obj in (getattr(self, "chat_view", None), getattr(self, "input", None), getattr(self, "_chat_panel", None)):
+            et = ev.type()
+            if et in (QEvent.DragEnter, QEvent.DragMove):
+                md = ev.mimeData() if hasattr(ev, "mimeData") else None
+                if md is not None and md.hasUrls():
+                    ev.acceptProposedAction()
+                    return True
+            elif et == QEvent.Drop:
+                md = ev.mimeData() if hasattr(ev, "mimeData") else None
+                if md is not None and md.hasUrls():
+                    paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+                    if paths:
+                        self._add_attachments(paths)
+                    ev.acceptProposedAction()
+                    return True
+            elif et == QEvent.KeyPress and obj is getattr(self, "input", None):
+                if (ev.modifiers() & Qt.ControlModifier) and ev.key() == Qt.Key_V:
+                    try:
+                        cb = QApplication.clipboard()
+                        md = cb.mimeData() if cb is not None else None
+                        if md is not None and md.hasImage() and not md.hasText():
+                            img = cb.image()
+                            if not img.isNull():
+                                from noah.paths import app_data_dir
+                                att_dir = app_data_dir() / "attachments"
+                                att_dir.mkdir(parents=True, exist_ok=True)
+                                fpath = att_dir / f"paste_{int(time.time() * 1000)}.png"
+                                if img.save(str(fpath), "PNG"):
+                                    self._add_attachments([str(fpath)])
+                                    return True
+                        if md is not None and md.hasUrls() and not md.hasText():
+                            paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+                            if paths:
+                                self._add_attachments(paths)
+                                return True
+                    except Exception:
+                        pass
         if (self._frameless and not self.isMaximized()
                 and obj in (self.centralWidget(), getattr(self, "titlebar", None))):
             t = ev.type()
@@ -1721,8 +1759,8 @@ class Panel(QMainWindow):
             return
         if not bool(self.cfg.get("ui", {}).get("voice_input", False)):
             self._toast(APP_NAME, "Голосовой ввод выключен. Включите галочку "
-                                  "«Голосовой ввод» в Настройках — распознавать "
-                                  "будет Whisper в Voicebox, всё локально.", 7000)
+                                  "«Голосовой ввод» в Настройках — распознавание "
+                                  "работает локально через GigaAM-v3 и faster-whisper.", 7000)
             self._switch_page(self.PAGE_SETTINGS)
             return
         self._voice_setup_busy = True
@@ -2141,8 +2179,8 @@ class Panel(QMainWindow):
             self.speaker.output_device = self._selected_output_device()
         _vdict = getattr(ve, "BLUE_VOICES", {})
         label = _vdict.get(vid, {}).get("label", vid).split(" — ")[0]
-        self.speaker.say(f"Привет! Голос {label} на связи, пользователь. "
-                         f"Служу верно — напоминания скажу точно в срок.",
+        self.speaker.say(f"Привет! Голос {label} на связи. "
+                         f"Напоминания и ответы теперь звучат ровно и чисто.",
                          force=True)
 
     def _voice_diag(self) -> None:
@@ -3265,21 +3303,55 @@ class Panel(QMainWindow):
         h.addWidget(side)
 
         chatw = QWidget()
+        self._chat_panel = chatw
+        chatw.setAcceptDrops(True)
+        chatw.installEventFilter(self)
         cv = QVBoxLayout(chatw)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(10)
 
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
+        self.chat_view.setAcceptDrops(True)
+        self.chat_view.installEventFilter(self)
         self.chat_view.setStyleSheet(
             f"background:rgba(16,16,28,0.72); border:1px solid {BORDER}; border-radius:14px; padding:6px;")
         cv.addWidget(self.chat_view, 1)
 
+        self.attach_bar = QFrame()
+        self.attach_bar.setStyleSheet(
+            "background:rgba(139,92,246,0.12); border:1px solid rgba(139,92,246,0.32); border-radius:10px;")
+        ab_lay = QHBoxLayout(self.attach_bar)
+        ab_lay.setContentsMargins(10, 5, 8, 5)
+        ab_lay.setSpacing(8)
+        self.attach_lbl = QLabel("")
+        self.attach_lbl.setWordWrap(True)
+        self.attach_lbl.setStyleSheet("border:none; background:transparent;")
+        self.attach_clear_btn = QPushButton("✕")
+        self.attach_clear_btn.setObjectName("ghost")
+        self.attach_clear_btn.setCursor(Qt.PointingHandCursor)
+        self.attach_clear_btn.setFixedSize(26, 26)
+        self.attach_clear_btn.setToolTip("Убрать прикреплённые файлы")
+        self.attach_clear_btn.clicked.connect(self._clear_attachments)
+        ab_lay.addWidget(self.attach_lbl, 1)
+        ab_lay.addWidget(self.attach_clear_btn, 0)
+        self.attach_bar.setVisible(False)
+        cv.addWidget(self.attach_bar)
+
         row = QHBoxLayout()
         row.setSpacing(8)
+        self.attach_btn = QPushButton("📎")
+        self.attach_btn.setObjectName("ghost")
+        self.attach_btn.setCursor(Qt.PointingHandCursor)
+        self.attach_btn.setFixedWidth(42)
+        self.attach_btn.setFixedHeight(42)
+        self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
+        self.attach_btn.clicked.connect(self._attach_files_clicked)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Спросите о чём угодно или попросите сделать — Enter отправит")
+        self.input.setPlaceholderText("Спросите о чём угодно или прикрепите файл (Ctrl+V / 📎) — Enter отправит")
         self.input.setFixedHeight(42)
+        self.input.setAcceptDrops(True)
+        self.input.installEventFilter(self)
         self.input.returnPressed.connect(self._send)
         self.send_btn = QPushButton("➤")
         self.send_btn.setCursor(Qt.PointingHandCursor)
@@ -3290,9 +3362,10 @@ class Panel(QMainWindow):
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
         self.cancel_btn.setFixedHeight(42)
-        self.cancel_btn.setToolTip("Остановить текущую генерацию ответа")
+        self.cancel_btn.setToolTip("Остановить текущую генерацию ответа и речь")
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
+        row.addWidget(self.attach_btn)
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
@@ -4318,6 +4391,19 @@ class Panel(QMainWindow):
         self.ed_vram_cap.setPlaceholderText("8.0 (лимит VRAM на массовых ПК с оффлоадом в RAM)")
         fl.addRow("Потолок VRAM (ГБ):", self.ed_vram_cap)
         self.ed_base_url = QLineEdit(self.cfg["brains"]["local"]["base_url"])
+
+        def _sync_local_base_url(prov: str) -> None:
+            p_low = str(prov or "").strip().lower()
+            cur = self.ed_base_url.text().strip()
+            ollama_defs = {"", "http://localhost:11434", "http://127.0.0.1:11434"}
+            llama_defs = {"", "http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "http://127.0.0.1:8080"}
+            if p_low == "llamacpp" and cur.rstrip("/") in ollama_defs:
+                self.ed_base_url.setText("http://127.0.0.1:8080/v1")
+            elif p_low == "ollama" and cur.rstrip("/") in llama_defs:
+                self.ed_base_url.setText("http://localhost:11434")
+
+        self.cmb_local_provider.currentTextChanged.connect(_sync_local_base_url)
+        _sync_local_base_url(self.cmb_local_provider.currentText())
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
         _no_wheel(self.cb_model)
@@ -4873,17 +4959,16 @@ class Panel(QMainWindow):
                                   "Закрыть можно крестиком или голосом — «закрой напоминание» "
                                   "(кнопка «Говорить» уже работает).")
         flu.addRow(self.cb_bubble)
-        # v0.9.4 «Говорящий Ной»: рот и уши — v0.12.0: всё через Voicebox
+        # v0.36.4 «Говорящий Ной»: всё локально (Blue TTS v3 + GigaAM/whisper)
         self.cb_voice_rem = QCheckBox("Озвучивать напоминания голосом (локальный синтез речи, без интернета)")
         self.cb_voice_rem.setChecked(bool(self.cfg.get("ui", {}).get("voice_reminders", True)))
-        self.cb_voice_rem.setToolTip("Сработавшее напоминание Ной произнесёт вслух голосом Voicebox "
-                                     "(Chatterbox — включая клонированный голос пользователя) — "
-                                     "работает даже когда панель свёрнута в трей.")
+        self.cb_voice_rem.setToolTip("Сработавшее напоминание Ной произнесёт вслух локальным "
+                                     "голосом Blue TTS v3 — работает даже когда панель свёрнута в трей.")
         flu.addRow(self.cb_voice_rem)
-        self.cb_voice_in = QCheckBox("Голосовой ввод — кнопка «Говорить» (Whisper в Voicebox)")
+        self.cb_voice_in = QCheckBox("Голосовой ввод — кнопка «Говорить» (локальное распознавание речи)")
         self.cb_voice_in.setChecked(bool(self.cfg.get("ui", {}).get("voice_input", False)))
         self.cb_voice_in.setToolTip("Нажали «Говорить» — говорите фразу, она уйдёт в диалог. "
-                                    "Распознавание локальное (Whisper на сервере Voicebox). "
+                                    "Распознавание локальное (GigaAM-v3 / faster-whisper). "
                                     "«Закрой это напоминание» закрывает облачко без клавиатуры.")
         flu.addRow(self.cb_voice_in)
         # v0.36.4 «Студийный голос»: рот — Blue TTS v3 (15 голосов,
@@ -5203,9 +5288,9 @@ class Panel(QMainWindow):
         return w
 
     def _open_journal_folder(self) -> None:
-        """Открыть папку с журналом и crash-отчётами (для «прислать хозяину»)."""
+        """Открыть папку с журналом и crash-отчётами (для отправки в диагностику)."""
         try:
-            journal.log("панель", "хозяин открыл папку журналов")
+            journal.log("панель", "пользователь открыл папку журналов")
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._journal_path.parent)))
         except Exception as e:
             journal.error("панель", "не удалось открыть папку журналов", exc=e)
@@ -6447,12 +6532,59 @@ class Panel(QMainWindow):
         self._flush_pending = False
         self.chat_view.clear()
 
+    def _attach_files_clicked(self) -> None:
+        try:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self,
+                "Прикрепить файлы к сообщению",
+                str(Path.home()),
+                "Поддерживаемые (*.png *.jpg *.jpeg *.webp *.bmp *.txt *.md *.pdf *.docx *.xlsx *.pptx *.csv *.json *.py *.js *.log);;Все файлы (*)",
+            )
+        except Exception:
+            paths = []
+        if paths:
+            self._add_attachments(paths)
+
+    def _add_attachments(self, paths: list[str]) -> None:
+        existing = {a.get("path") for a in self._pending_attachments}
+        for raw in paths:
+            p_str = str(raw or "").strip()
+            if not p_str or p_str in existing:
+                continue
+            p = Path(p_str)
+            if not p.is_file():
+                continue
+            self._pending_attachments.append({"path": str(p), "name": p.name})
+            existing.add(str(p))
+            if len(self._pending_attachments) >= 6:
+                break
+        self._refresh_attach_bar()
+
+    def _clear_attachments(self) -> None:
+        self._pending_attachments.clear()
+        self._refresh_attach_bar()
+
+    def _refresh_attach_bar(self) -> None:
+        if not hasattr(self, "attach_bar"):
+            return
+        if not self._pending_attachments:
+            self.attach_bar.setVisible(False)
+            self.attach_lbl.setText("")
+            return
+        names = ", ".join(a.get("name", "файл") for a in self._pending_attachments)
+        self.attach_lbl.setText(f"📎 Прикреплено ({len(self._pending_attachments)}): {names}")
+        self.attach_bar.setVisible(True)
+
     def _send(self, channel: str | None = None) -> None:
         text = self.input.text().strip()
-        if not text:
+        atts = list(getattr(self, "_pending_attachments", []) or [])
+        if not text and not atts:
             return
         self.input.clear()
-        self._append_bubble("user", text, ts=time.time())
+        self._clear_attachments()
+        att_note = f"📎 {', '.join(a.get('name', 'файл') for a in atts)}" if atts else ""
+        bubble_text = f"{text}\n[{att_note}]".strip() if (text and att_note) else (text or f"[{att_note}]")
+        self._append_bubble("user", bubble_text, ts=time.time())
         self._await_stream = True
         self._voice_stream_active = (str(channel or "") == "voice")
         self._voice_stream_pos = 0
@@ -6460,7 +6592,9 @@ class Panel(QMainWindow):
         self._set_status("thinking", "отправлен запрос…")
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
-        msg = {"type": "chat.user", "text": text}
+        msg: dict = {"type": "chat.user", "text": text or "Проанализируй прикреплённые файлы."}
+        if atts:
+            msg["attachments"] = atts
         if channel:
             msg["channel"] = channel
         self.bus.send(msg)
@@ -6473,6 +6607,15 @@ class Panel(QMainWindow):
         self._voice_stream_pos = 0
         self._voice_stream_spoken = False
         self._flush_pending = False
+        if self.speaker is not None:
+            try:
+                self.speaker.stop()
+            except Exception:
+                pass
+        try:
+            ve.ENGINE.mouth_busy.clear()
+        except Exception:
+            pass
         self.bus.send({"type": "chat.cancel"})
         self._set_status("idle")
         self._flush_chat()
@@ -6681,6 +6824,21 @@ class Panel(QMainWindow):
             # прямая реплика Ной голосом (подтверждения будилки)
             if self.speaker is not None:
                 self.speaker.say(str(msg.get("text", "")), force=True)
+        elif mtype == "voice.stop":
+            self._voice_stream_active = False
+            self._voice_stream_pos = 0
+            self._voice_stream_spoken = False
+            if self.speaker is not None:
+                try:
+                    self.speaker.stop()
+                except Exception:
+                    pass
+            try:
+                ve.ENGINE.mouth_busy.clear()
+            except Exception:
+                pass
+            if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
+                self.avatar.set_speaking(False)
         elif mtype == "chat.delta":
             # v0.8.0: живой ответ — текст появляется по мере генерации
             # v0.30.4: delta приходит как ИНКРЕМЕНТ (новый кусок),
@@ -7163,11 +7321,17 @@ class Panel(QMainWindow):
         box.setIcon(QMessageBox.Question)
         box.setText(str(msg.get("title", "Разрешить действие?")))
         box.setInformativeText(details)
+        cb_rem = QCheckBox("Запомнить мой выбор для этого действия")
+        box.setCheckBox(cb_rem)
         yes = box.addButton("Разрешить", QMessageBox.YesRole)
         box.addButton("Запретить", QMessageBox.NoRole)
         box.exec()
-        self.bus.send({"type": "action.confirm_response",
-                       "id": msg.get("id"), "approved": box.clickedButton() is yes})
+        self.bus.send({
+            "type": "action.confirm_response",
+            "id": msg.get("id"),
+            "approved": box.clickedButton() is yes,
+            "remember": cb_rem.isChecked(),
+        })
 
     # ================================================================== НАСТРОЙКИ
     def _refresh_models(self) -> None:
@@ -7580,7 +7744,9 @@ class Panel(QMainWindow):
             "index_enabled": self.cb_index.isChecked(),
             "index_roots": [p.strip() for p in self.ed_index_roots.text().split(",")
                             if p.strip()],
-            "index_max_files": int((cfg.get("files", {}) or {}).get("index_max_files", 40000)),
+            "index_max_files": 0 if int((cfg.get("files", {}) or {}).get("index_max_files", 0) or 0) in (0, 40000, 80000)
+                               else int((cfg.get("files", {}) or {}).get("index_max_files", 0)),
+            "index_depth": int((cfg.get("files", {}) or {}).get("index_depth", 16) or 16),
             "index_exclude": (cfg.get("files", {}) or {}).get("index_exclude", []),
         }
         cfgmod.save(cfg)
@@ -8127,6 +8293,15 @@ class Panel(QMainWindow):
         self._avatar_install()
 
     def _show_avatar(self, show: bool) -> None:
+        # Гарантия одного окна-аватара на экране (чистим любые осиротевшие копии)
+        try:
+            for w in list(QApplication.topLevelWidgets()):
+                if isinstance(w, Avatar) and w is not self.avatar:
+                    w.hide()
+                    w.close()
+                    w.deleteLater()
+        except Exception:
+            pass
         if show and self.avatar is None:
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))

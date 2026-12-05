@@ -83,8 +83,8 @@
   "files": {
     "index_enabled": true,
     "index_roots": [],
-    "index_max_files": 80000,
-    "index_depth": 6,
+    "index_max_files": 0,
+    "index_depth": 16,
     "index_exclude": [
       "node_modules",
       "__pycache__",
@@ -154,9 +154,9 @@
     "silero_pause": 0.25,
     "accents": {},
     "tts_idle_unload_min": 0,
-    "voice_length_scale": 1.04,
-    "voice_sentence_silence": 0.36,
-    "voice_speed": 0.94,
+    "voice_length_scale": 1.0,
+    "voice_sentence_silence": 0.12,
+    "voice_speed": 1.0,
     "voice_dsp": false,
     "experimental_voices": false
   },

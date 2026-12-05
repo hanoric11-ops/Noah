@@ -10,7 +10,7 @@ import datetime
 
 
 def build_system_prompt(user_name: str = "", fast: bool = False) -> str:
-    who = f"Хозяина зовут: {user_name}." if user_name else ""
+    who = f"Пользователя зовут: {user_name}." if user_name else ""
     now = datetime.datetime.now()
     if fast:
         return f"""Ты — Ной, живой ИИ-ассистент на домашнем компьютере. {who}

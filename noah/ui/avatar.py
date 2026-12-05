@@ -128,7 +128,7 @@ class Avatar(QWidget):
             if self._sprites:
                 self.clearMask()
             elif self._portrait is not None:
-                pad = max(2, int(w * 0.03))
+                pad = max(14, int(w * 0.17))
                 self.setMask(QRegion(pad, pad, max(1, w - 2 * pad), max(1, h - 2 * pad), QRegion.Ellipse))
             else:
                 self.clearMask()
@@ -395,49 +395,106 @@ class Avatar(QWidget):
         blink = self._blink_factor(now)
         speak_lvl = self._speech_level if self._speaking else self._speech_level * 0.5
 
-        # v0.32.0: 3D-модель (спрайты состояний) — чистая фигура без голубого фона/рамки
+        # v0.32.0: 3D-модель (спрайты состояний) — соразмерна андроиду и с живой реакцией
         if self._style != "android" and self._sprites:
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
                 p = QPainter(self)
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(self.rect(), Qt.transparent)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
                 p.setRenderHint(QPainter.SmoothPixmapTransform, True)
                 p.setRenderHint(QPainter.Antialiasing, True)
                 w, h = self.width(), self.height()
                 t = now - self._t0
-                bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
+                breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
+                bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+                pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
+                sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
+                sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+                dx = self._gaze_x * (w * 0.018)
+                dy = self._gaze_y * (h * 0.012)
+                target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
                 p.save()
-                p.translate(w / 2, h / 2 + bob)
-                p.rotate(self._tilt_deg * 0.5)
+                p.translate(w / 2 + dx, h / 2 + bob + dy)
+                p.rotate(self._tilt_deg * 0.85)
+                p.scale(sx, sy)
                 p.translate(-w / 2, -h / 2)
-                p.drawPixmap(0, 0, w, h, pm)
+                p.drawPixmap(target, pm, QRectF(pm.rect()))
+                if speak_lvl > 0.03:
+                    color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                    mouth_y = h - pad * 0.72
+                    bar_w = max(2.0, w * 0.018)
+                    gap = w * 0.032
+                    p.setPen(Qt.NoPen)
+                    for bi in (-2, -1, 0, 1, 2):
+                        weight = 1.0 - abs(bi) * 0.22
+                        bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                        bx = w / 2 + bi * gap - bar_w / 2
+                        mc = QColor("white" if abs(bi) <= 1 else color)
+                        mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                        p.setBrush(mc)
+                        p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                          int(bar_w / 2), int(bar_w / 2))
                 p.restore()
                 p.end()
                 return
-        # v0.36.4: библиотека Grab3D без спрайтов — чистый портрет модели без
+        # v0.36.4: библиотека Grab3D без спрайтов — соразмерный живой портрет без
         # голубого ореола и рамки (голубое свечение оставлено только для android).
         if self._style != "android" and self._portrait is not None:
             p = QPainter(self)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect(), Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
-            bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
-            pad = max(2.0, w * (0.035 - speak_lvl * 0.006))
-            target = QRectF(pad, pad + bob, w - 2 * pad, h - 2 * pad)
+            breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
+            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+            pad = max(14.0, w * (0.17 - speak_lvl * 0.012))
+            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
+            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+            dx = self._gaze_x * (w * 0.018)
+            dy = self._gaze_y * (h * 0.012)
+            target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
             path = QPainterPath()
             path.addEllipse(target)
             p.save()
-            p.translate(w / 2, h / 2)
-            p.rotate(self._tilt_deg * 0.45)
+            p.translate(w / 2 + dx, h / 2 + bob + dy)
+            p.rotate(self._tilt_deg * 0.85)
+            p.scale(sx, sy)
             p.translate(-w / 2, -h / 2)
             p.setClipPath(path)
             p.drawPixmap(target, self._portrait,
                          QRectF(self._portrait.rect()))
+            if blink > 0.12:
+                lid = QColor(14, 12, 26, int(min(170, blink * 155)))
+                p.fillRect(QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.32 * blink), lid)
+            p.setClipping(False)
+            if speak_lvl > 0.03:
+                color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                mouth_y = h - pad * 0.70
+                bar_w = max(2.0, w * 0.018)
+                gap = w * 0.032
+                p.setPen(Qt.NoPen)
+                for bi in (-2, -1, 0, 1, 2):
+                    weight = 1.0 - abs(bi) * 0.22
+                    bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                    bx = w / 2 + bi * gap - bar_w / 2
+                    mc = QColor("white" if abs(bi) <= 1 else color)
+                    mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                    p.setBrush(mc)
+                    p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                      int(bar_w / 2), int(bar_w / 2))
             p.restore()
             p.end()
             return
 
         p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
         cx = w / 2

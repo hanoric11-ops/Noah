@@ -132,8 +132,8 @@ DEFAULTS: dict = {
     "files": {
         "index_enabled": True,
         "index_roots": [],               # доп. папки для индекса (например, D:\Игры)
-        "index_max_files": 80000,        # v0.9.2: 40000 → 80000 — индекс видел не всё
-        "index_depth": 6,                # v0.9.2: глубина обхода папок (было 4)
+        "index_max_files": 0,            # 0 = без искусственного потолка (полный индекс ПК)
+        "index_depth": 16,               # глубина обхода папок (16 — видит вложенные проекты)
         "index_exclude": ["node_modules", "__pycache__", ".git", "$RECYCLE.BIN",
                           "Windows", "AppData", "system volume information",
                           ".cache", "lost+found"],
@@ -227,9 +227,9 @@ DEFAULTS: dict = {
         # Работает поверх встроенных правок (noah/accents.py).
         # v0.30.8: знак «+» РЕАЛЬНО применяется встроенным G2P.
         "accents": {},
-        "voice_length_scale": 1.04,  # v0.38: >1 — спокойная размеренная речь без торопливости
-        "voice_sentence_silence": 0.36,  # v0.38: естественная логическая пауза между предложениями, сек
-        "voice_speed": 0.94,                # v0.38: спокойный темп речи (0.7–1.4)
+        "voice_length_scale": 1.0,   # естественная длительность слогов (без затягивания)
+        "voice_sentence_silence": 0.12,  # чистая естественная пауза между предложениями, сек
+        "voice_speed": 1.0,                 # живой естественный темп речи (0.7–1.4)
         # v0.36.4: настройки прежнего голосового движка (живая отделка
         # voice_dsp и экспериментальные гибриды «англ. тембр + ru») вместе
         # с ним удалены из проекта — ключи больше ни на что не влияют.
@@ -391,11 +391,12 @@ def load() -> dict:
         _migrate_profiles(cfg)
     except Exception:
         cfg["profiles"] = deep_merge(DEFAULTS["profiles"], {})
-    # v0.9.2 миграция: старое значение 40000 было нашим дефолтом — индекс
-    # хозяина «видел не всё». Поднимаем до нового дефолта автоматически.
+    # Полная индексация без старого потолка 40000/80000 и мелкой глубины <= 6
     try:
-        if int(cfg["files"].get("index_max_files") or 0) <= 40000:
-            cfg["files"]["index_max_files"] = 80000
+        if int(cfg["files"].get("index_max_files") or 0) in (40000, 80000):
+            cfg["files"]["index_max_files"] = 0
+        if 0 < int(cfg["files"].get("index_depth") or 0) <= 6:
+            cfg["files"]["index_depth"] = 16
     except Exception:
         pass
     # v0.13.1 миграция: старые keep_alive (10m/30m) остывали — после паузы
@@ -437,16 +438,22 @@ def load() -> dict:
         _voice = str(_v.get("tts_voice", "maya") or "maya").strip().lower()
         if _voice not in BLUE_VOICES:
             _v["tts_voice"] = "maya"
-        # v0.38: миграция прежних ускоренных дефолтов речи (1.0 / 0.95 / 0.12..0.25)
-        # на спокойный темп и естественные паузы; ручные правки хозяина не трогаем.
+        # Миграция прежних затянутых дефолтов с длинными паузами (0.36/0.94 и 0.95/0.12..0.25)
+        # на чистую естественную речь (1.0 / 0.12 / 1.0).
         if (
-            _v.get("voice_length_scale") == 0.95
-            and _v.get("voice_sentence_silence") in (0.12, 0.2, 0.25)
-            and _v.get("voice_speed") == 1.0
+            (
+                _v.get("voice_length_scale") == 0.95
+                and _v.get("voice_sentence_silence") in (0.12, 0.2, 0.25)
+                and _v.get("voice_speed") == 1.0
+            )
+            or (
+                float(_v.get("voice_sentence_silence") or 0.0) >= 0.30
+                and float(_v.get("voice_speed") or 1.0) <= 0.96
+            )
         ):
-            _v["voice_length_scale"] = 1.04
-            _v["voice_sentence_silence"] = 0.36
-            _v["voice_speed"] = 0.94
+            _v["voice_length_scale"] = 1.0
+            _v["voice_sentence_silence"] = 0.12
+            _v["voice_speed"] = 1.0
     except Exception:
         pass
     return cfg

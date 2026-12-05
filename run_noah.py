@@ -290,12 +290,12 @@ def _port_busy(port: int) -> bool:
 
 
 def _kill_bus_holders(port: int) -> None:
-    """v0.20.0: убить зомби-экземпляр, держащий порт шины (Windows и Linux)."""
-    if not _port_busy(port):
-        return
+    """v0.20.0: убить зомби-экземпляр, держащий порт шины или старое окно панели (Windows и Linux)."""
     if sys.platform != "win32":
         import shutil as _sh
         import signal as _sig
+        if not _port_busy(port):
+            return
         journal.log("запуск", f"порт шины {port} занят — проверяю старый экземпляр на Linux…")
         pids: set[int] = set()
         for tool_cmd in (
@@ -321,21 +321,40 @@ def _kill_bus_holders(port: int) -> None:
         if pids:
             time.sleep(0.6)
         return
-    journal.log("запуск", f"порт шины {port} занят — ищу и закрываю прошлый "
-                          "экземпляр Ной…")
     pids: set[str] = set()
+    my_pid = str(os.getpid())
+    parent_pid = str(os.getppid()) if hasattr(os, "getppid") else ""
     try:
         out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
                              capture_output=True, text=True, timeout=15)
         for line in (out.stdout or "").splitlines():
             parts = line.split()
-            if len(parts) >= 5 and parts[1].endswith(f":{port}") \
+            if len(parts) >= 5 and (parts[1].endswith(f":{port}") or parts[2].endswith(f":{port}")) \
                     and parts[-1].isdigit():
                 pids.add(parts[-1])
     except Exception as _ne:                              # noqa: BLE001
         journal.log("запуск", f"netstat не ответил ({_ne}) — продолжаю как есть")
+    # Добиваем и осиротевшие экземпляры Noah.exe / noah.ui.panel, чтобы не плодилось 2 аватара
+    try:
+        import psutil
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                p_id = str(proc.info.get("pid") or "")
+                if not p_id or p_id in (my_pid, parent_pid, "0", "4"):
+                    continue
+                pname = str(proc.info.get("name") or "").lower()
+                cmd = " ".join(proc.info.get("cmdline") or []).lower()
+                if ("noah.exe" in pname or "ной.exe" in pname
+                        or "noah.ui.panel" in cmd or "noah.core" in cmd):
+                    pids.add(p_id)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if pids:
+        journal.log("запуск", f"завершаю предыдущие процессы Ной ({len(pids)})…")
     for pid in pids:
-        if pid == str(os.getpid()):
+        if pid in (my_pid, parent_pid, "0", "4"):
             continue
         try:
             subprocess.run(["taskkill", "/F", "/PID", pid],
@@ -343,7 +362,8 @@ def _kill_bus_holders(port: int) -> None:
             journal.log("запуск", f"закрыл прошлый экземпляр (PID {pid})")
         except Exception as _ke:                          # noqa: BLE001
             journal.log("запуск", f"не смог закрыть PID {pid}: {_ke}")
-    time.sleep(0.6)
+    if pids:
+        time.sleep(0.6)
     if _port_busy(port):
         journal.error("запуск",
                       f"порт {port} всё ещё занят после чистки — держит "

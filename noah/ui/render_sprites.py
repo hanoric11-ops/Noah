@@ -67,7 +67,8 @@ def _render_one(trimesh, scene, out: Path, size: int, cam_angle: float) -> bool:
     # Размер кадра
     bounds = m.bounds
     center = (bounds[0] + bounds[1]) / 2
-    scale = (size * 0.8) / max(1.0, (bounds[1] - bounds[0])[0])
+    max_ext = max(1.0, float(max(bounds[1] - bounds[0])))
+    scale = (size * 0.58) / max_ext
     m.apply_translation(-center)
     m.apply_scale(scale)
     # Поворот для разных состояний (иллюзия движения)

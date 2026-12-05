@@ -693,7 +693,7 @@ def test_bluev3_russian_g2p_accents_and_chunking(tmp_path, monkeypatch):
     assert out_wav.is_file()
     assert called["lang"] == "ru" and called["total_step"] == 6
     assert called["ipa"] == "prʲɪvʲˈet"
-    assert abs(called["speed"] - ((0.94 / 1.04) * 0.96)) < 1e-4
+    assert abs(called["speed"] - 1.0) < 1e-4
 
     # И проверка не-пустого set oov без TypeError на срезе
     bm._g2p = lambda t: ("prʲɪvʲˈet.", {"x", "y"})

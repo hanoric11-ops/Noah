@@ -16,13 +16,12 @@
 ## ⬇️ Готовые сборки (скачать)
 
 Установочные и переносимые пакеты собираются на облачных раннерах GitHub Actions
-(`.github/workflows/build_exe.yml` и `.github/workflows/build_apk.yml` — не нагружают ПК пользователя).
-Прямые ссылки работают после публикации первого релиза по тегу `v*`:
+(`.github/workflows/build_exe.yml` и `.github/workflows/build_apk.yml` — не нагружают ПК пользователя):
 
 | Файл | Платформа | Скачать (последний релиз) |
 |---|---|---|
 | **Noah.exe** — приложение / установщик на ПК | Windows 10/11 x64 | [`Скачать Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/latest/download/Noah.exe) |
-| **Noah-v0.37.2-portable.zip** — чистый переносимый архив | Windows / Linux | [`Releases`](https://github.com/hanoric11-ops/Noah/releases) |
+| **Noah-v0.37.2-portable.zip** — чистый переносимый архив | Windows / Linux | [`Скачать Portable ZIP`](https://github.com/hanoric11-ops/Noah/releases/latest/download/Noah-v0.37.2-portable.zip) |
 | **NoahMobile.apk** — ИИ-ассистент на Android | Android 7.0+ | [`Скачать NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/latest/download/NoahMobile.apk) |
 
 Страница всех релизов: **[Releases](https://github.com/hanoric11-ops/Noah/releases)**.

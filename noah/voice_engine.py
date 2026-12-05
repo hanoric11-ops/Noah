@@ -438,20 +438,21 @@ class BlueMouth:
     # Blue TTS operating point (6 Euler steps — оптимально на CPU, CFG 4.0)
     _DEFAULT_STEPS = 6
     _DEFAULT_CFG = 4.0
-    _DEFAULT_SILENCE = 0.34  # с логической паузы между предложениями
+    _DEFAULT_SILENCE = 0.12  # с естественной паузы между предложениями
+    chunk_limit = 600
 
-    def __init__(self, voice: str = "maya", length_scale: float = 1.04,
-                 sentence_silence: float = 0.36, speed: float = 0.94,
+    def __init__(self, voice: str = "maya", length_scale: float = 1.0,
+                 sentence_silence: float = 0.12, speed: float = 1.0,
                  device: str = "auto"):
         self._voice = str(voice or "maya").strip().lower()
         if self._voice not in BLUE_VOICES:
             self._voice = "maya"
-        ls = float(length_scale if length_scale is not None else 1.04)
-        ss = float(sentence_silence if sentence_silence is not None else 0.36)
-        spd = float(speed if speed is not None else 0.94)
-        # Мягкий апгрейд для старых нетронутых конфигов (0.95 / 0.12 / 1.0)
-        if ls == 0.95 and ss == 0.12 and spd == 1.0:
-            ls, ss, spd = 1.04, 0.36, 0.94
+        ls = float(length_scale if length_scale is not None else 1.0)
+        ss = float(sentence_silence if sentence_silence is not None else 0.12)
+        spd = float(speed if speed is not None else 1.0)
+        # Миграция прежнего замедленного дефолта (1.04 / 0.36 / 0.94)
+        if ls == 1.04 and ss == 0.36 and spd == 0.94:
+            ls, ss, spd = 1.0, 0.12, 1.0
         self._ls = max(0.5, min(1.5, ls))
         self._ss = max(0.0, min(1.2, ss))
         self._speed = max(0.6, min(1.6, spd))
@@ -878,14 +879,7 @@ class BlueMouth:
     # ------------------------------------------------------------ синтез
     @staticmethod
     def _split_prosody_segments(raw_text: str, base_silence: float) -> list[tuple[str, float]]:
-        """Разбить текст на интонационные сегменты с логическими паузами.
-
-        Возвращает список ``(фраза, пауза_после_в_сек)``:
-          - граница абзаца (``\\n``): увеличенная пауза (``~1.4x``);
-          - конец предложения (``.!?…``): полная пауза ``base_silence``;
-          - внутри длинного предложения (``; : — ,`` с частями >= 16 симв.):
-            короткая смысловая пауза (``~0.48x``, 0.14..0.24 с).
-        """
+        """Разбить текст на цельные предложения/абзацы без рваных пауз внутри фраз."""
         text = str(raw_text or "").strip()
         if not text:
             return []
@@ -895,11 +889,9 @@ class BlueMouth:
         except Exception:
             pass
 
-        sent_sil = max(0.0, float(base_silence))
-        para_sil = max(0.44, sent_sil * 1.4) if sent_sil > 0 else 0.0
-        clause_sil = max(0.14, min(0.24, sent_sil * 0.48)) if sent_sil > 0 else 0.0
+        sent_sil = max(0.0, min(0.6, float(base_silence)))
+        para_sil = min(0.24, sent_sil * 1.5) if sent_sil > 0 else 0.0
 
-        # Сначала убираем блоки кода до деления на абзацы, чтобы не рвать их по строкам
         text = re.sub(r"```[\s\S]*?(?:```|$)", " ", text)
         paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
         if not paragraphs:
@@ -911,7 +903,6 @@ class BlueMouth:
             raw_sents = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", para) if x.strip()]
             sents: list[str] = []
             for rs in raw_sents:
-                # Короткие аббревиатуры/маркеры вроде «1.» или «т.» не выносим в отдельный сегмент
                 if sents and len(sents[-1]) < 8:
                     sents[-1] = f"{sents[-1]} {rs}".strip()
                 else:
@@ -925,41 +916,26 @@ class BlueMouth:
                 after_sent = 0.0 if (is_last_para and is_last_sent) else (
                     para_sil if is_last_sent else sent_sil
                 )
-
-                # Если предложение длинное — разбиваем на осмысленные клаузы
-                # по ';', ':', '—', или запятой (когда обе стороны достаточно полные)
-                if len(s) >= 52 and clause_sil > 0:
-                    parts: list[str] = []
-                    buf = s
-                    while len(buf) >= 52:
-                        # Ищем ближайший разделитель примерно в диапазоне 18..len-18
-                        split_at = -1
-                        for pat in (r"[;:]\s+", r"\s+[—–]\s+", r",\s+"):
-                            for m in re.finditer(pat, buf):
-                                pos = m.end()
-                                left_len = m.start()
-                                right_len = len(buf) - pos
-                                if left_len >= 16 and right_len >= 16:
-                                    split_at = pos
-                                    break
-                            if split_at > 0:
-                                break
-                        if split_at <= 0:
-                            break
-                        parts.append(buf[:split_at].strip())
-                        buf = buf[split_at:].strip()
-                    if buf:
-                        parts.append(buf)
-                    for k_idx, part in enumerate(parts):
-                        p_pause = after_sent if (k_idx == len(parts) - 1) else clause_sil
-                        segments.append((part, p_pause))
-                else:
-                    segments.append((s, after_sent))
+                segments.append((s, after_sent))
 
         if segments:
             last_txt, _ = segments[-1]
             segments[-1] = (last_txt, 0.0)
         return segments
+
+    @staticmethod
+    def _trim_edge_silence(arr, sr: int, pad_ms: float = 18.0, thresh: float = 0.008):
+        """Убрать лишние хвостовые паузы вокодера, чтобы паузы между фразами не удваивались."""
+        import numpy as _np
+        if arr.size == 0:
+            return arr
+        active = _np.flatnonzero(_np.abs(arr) > thresh)
+        if active.size == 0:
+            return arr
+        pad = max(0, int(round(sr * pad_ms / 1000.0)))
+        lo = max(0, int(active[0]) - pad)
+        hi = min(arr.size, int(active[-1]) + 1 + pad)
+        return arr[lo:hi]
 
     def speak_wav(
         self,
@@ -1026,9 +1002,7 @@ class BlueMouth:
             _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
             if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
                 _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
-            # Спокойный, разборчивый естественный темп на русском (~0.88–0.92x)
-            _pace_boost = 0.96 if _has_ru else 1.0
-            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _pace_boost * _smul)))
+            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _smul)))
             _env_steps = int(os.environ.get("NOAH_BLUE_STEPS") or 0)
             _cfg_steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
             _steps = _env_steps if _env_steps > 0 else min(self._DEFAULT_STEPS, max(1, _cfg_steps))
@@ -1037,6 +1011,7 @@ class BlueMouth:
             _sil = base_sil if len(prepared_segments) == 1 else 0.0
             t0 = time.time()
             _lang_arg = "ru" if _has_ru else "en"
+            _voice_seed = 20260404 + sum(ord(ch) for ch in v) * 97
 
             import numpy as _np
             chunks_audio: list = []
@@ -1047,12 +1022,21 @@ class BlueMouth:
                     journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
                 if not ipa:
                     continue
-                seg_wav, sr = self._tts(
-                    ipa, lang=_lang_arg, style=self._style,
-                    total_step=max(1, _steps),
-                    speed=speed, cfg_scale=_cfg,
-                    silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
-                    text_is_phonemes=True)
+                try:
+                    seg_wav, sr = self._tts(
+                        ipa, lang=_lang_arg, style=self._style,
+                        total_step=max(1, _steps),
+                        speed=speed, cfg_scale=_cfg,
+                        silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
+                        text_is_phonemes=True,
+                        seed=_voice_seed)
+                except TypeError:
+                    seg_wav, sr = self._tts(
+                        ipa, lang=_lang_arg, style=self._style,
+                        total_step=max(1, _steps),
+                        speed=speed, cfg_scale=_cfg,
+                        silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
+                        text_is_phonemes=True)
                 seg_arr = _np.asarray(seg_wav, dtype=_np.float32)
                 if seg_arr.ndim == 2:
                     seg_arr = seg_arr[0]
@@ -1065,6 +1049,7 @@ class BlueMouth:
                     _sr_ok = False
                 if _sr_ok:
                     sr_final = int(sr)
+                seg_arr = self._trim_edge_silence(seg_arr, sr_final)
                 # Плавный 4 мс fade-in / fade-out на стыках, чтобы паузы звучали чисто без щелчков
                 if len(prepared_segments) > 1 and seg_arr.size > 0:
                     fade_n = min(int(sr_final * 0.004), seg_arr.size // 4)

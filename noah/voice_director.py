@@ -72,6 +72,7 @@ _DEFAULT_SPEAKER_VOICES: dict[str, str] = {
     "сара": "sara",
     "sara": "sara",
     "собеседник": "adam",
+    "пользователь": "adam",
     "ведущий": "maya",
     "гость": "daniel",
     "хозяин": "adam",

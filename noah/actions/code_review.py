@@ -239,7 +239,7 @@ def analyze_code(path: str, deep: bool = False) -> str:
     lines.append("Рекомендация: " + (
         "файл можно использовать." if verdict == "clean" else
         "проверить в песочнице, не выполнять на основном ПК." if verdict == "suspicious" else
-        "НЕ выполнять — удалить и сообщить хозяину."))
+        "НЕ выполнять — удалить и сообщить пользователю."))
     return "\n".join(lines)
 
 
