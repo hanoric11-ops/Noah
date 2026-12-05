@@ -110,9 +110,15 @@ jobs:
               sudo chmod a+rw /dev/kvm || true
             fi
 
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_AVD_HOME="$HOME/.android/avd"
+            mkdir -p "$ANDROID_AVD_HOME"
+
             printf 'y\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMGR" --licenses >/dev/null 2>&1 || true
             "$SDKMGR" "emulator" "system-images;android-34;default;x86_64"
-            echo "no" | "$AVDMGR" create avd --force -n noah_avd -k "system-images;android-34;default;x86_64" --abi x86_64
+            echo "no" | "$AVDMGR" create avd --force -n noah_avd -k "system-images;android-34;default;x86_64" --abi x86_64 -p "$ANDROID_AVD_HOME/noah_avd.avd"
+            ls -la "$ANDROID_AVD_HOME"
+            "$EMU" -list-avds
 
             # Поднимаем реальный Python RemoteServer для живой проверки коннекта APK
             python - <<'PY' > emu_artifacts/remote_server.log 2>&1 &
@@ -161,8 +167,12 @@ jobs:
             }
             trap cleanup EXIT
 
-            "$ADB" wait-for-device
-            for i in $(seq 1 150); do
+            for i in $(seq 1 180); do
+              if ! kill -0 "$EMU_PID" 2>/dev/null; then
+                echo "Emulator exited prematurely!"
+                cat emu_artifacts/emulator.log || true
+                exit 1
+              fi
               BOOT="$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
               if [ "$BOOT" = "1" ]; then
                 echo "Android emulator booted at ${i}x2s"
