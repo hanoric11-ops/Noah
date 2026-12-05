@@ -353,8 +353,86 @@ class GatewayRouter:
             sender = str(frm.get("id") or "")
             sender_name = str(frm.get("username") or frm.get("first_name") or sender or "Telegram")
             chat_id = str((msg.get("chat") or {}).get("id") or "")
-            if not text or not sender or frm.get("is_bot"):
+            if not sender or frm.get("is_bot"):
                 continue
+
+            # Определяем уровень доступа отправителя (owner / verified / unverified)
+            scope = resolve_memory_scope(
+                {"channel": "telegram", "sender_id": sender},
+                data_dir=self._data_dir,
+            )
+
+            # Этап 4 (п. 4.2–4.3): приём документов/фото/голосовых от владельца в PairDrop
+            att_info = None
+            has_media = any(k in msg for k in ("document", "photo", "voice", "audio"))
+            if has_media and scope.tier == OWNER:
+                try:
+                    from noah.remote.telegram_bridge import download_telegram_attachment
+                    att_info = download_telegram_attachment(msg, cfg=cfg)
+                    if att_info.get("ok") and att_info.get("transcript") and not text:
+                        text = str(att_info["transcript"]).strip()
+                    if att_info.get("ok") and callable(on_notice):
+                        try:
+                            on_notice({
+                                "channel": "telegram",
+                                "title": f"Telegram файл · {sender_name}",
+                                "text": f"Получен файл в PairDrop: {att_info.get('name')}",
+                                "tier": scope.tier,
+                            })
+                        except Exception:
+                            pass
+                except Exception:
+                    att_info = None
+
+            # Слэш-команды удалённого управления ПК (паттерн telegram_owner_bot)
+            if text.startswith("/"):
+                try:
+                    from noah.remote.telegram_bridge import handle_owner_command
+                    cmd_res = handle_owner_command(
+                        text, tier=scope.tier, chat_id=chat_id, core=core,
+                    )
+                    if cmd_res and cmd_res.get("handled"):
+                        sent_cmd = False
+                        if reply_back and cmd_res.get("reply") and chat_id:
+                            s_ok, _ = tg._api(
+                                cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                                json={"chat_id": chat_id, "text": str(cmd_res["reply"])[:4000]},
+                            )
+                            sent_cmd = bool(s_ok)
+                        results.append({
+                            "update_id": uid,
+                            "tier": scope.tier,
+                            "ok": scope.tier == OWNER,
+                            "replied": sent_cmd,
+                            "owner_cmd": True,
+                        })
+                        continue
+                except Exception:
+                    pass
+
+            if not text:
+                if att_info is not None:
+                    reply_att = (
+                        f"📥 Принял в PairDrop: {att_info.get('name')} ({att_info.get('size', 0)} Б)."
+                        if att_info.get("ok")
+                        else f"⚠ Файл не принят: {att_info.get('error', 'ошибка')}"
+                    )
+                    sent_att = False
+                    if reply_back and chat_id:
+                        s_ok, _ = tg._api(
+                            cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                            json={"chat_id": chat_id, "text": reply_att[:4000]},
+                        )
+                        sent_att = bool(s_ok)
+                    results.append({
+                        "update_id": uid,
+                        "tier": scope.tier,
+                        "ok": bool(att_info.get("ok")),
+                        "replied": sent_att,
+                        "attachment": att_info.get("name", ""),
+                    })
+                continue
+
             r = self.dispatch_incoming("telegram", sender, text, core=core, chat_id=chat_id)
             sent_back = False
             if reply_back and core is not None and r.get("ok") and r.get("reply") and chat_id:

@@ -640,6 +640,21 @@ class NoahCore:
         entry["event"].set()
         return True
 
+    def list_pending_confirms(self) -> list[dict]:
+        """Текущие действия, ожидающие подтверждения (для телефона и Telegram)."""
+        with self._confirm_lock:
+            out = []
+            for rid, entry in self._pending_confirms.items():
+                if entry.get("approved") is not None:
+                    continue
+                out.append({
+                    "id": rid,
+                    "action": str(entry.get("action") or ""),
+                    "args": str(entry.get("args") or ""),
+                    "ts": float(entry.get("ts") or 0.0),
+                })
+            return out
+
     def _save_action_override(self, name: str, policy: str) -> None:
         """Сохранить решение пользователя по действию («safe» / «deny») в config.json."""
         if not name or policy not in ("safe", "deny"):
@@ -675,11 +690,18 @@ class NoahCore:
         import uuid as _uuid
         req_id = f"conf_{_uuid.uuid4().hex[:8]}"
         ev = threading.Event()
-        entry = {"event": ev, "approved": None, "remember": False}
+        args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
+        entry = {
+            "event": ev,
+            "approved": None,
+            "remember": False,
+            "action": str(name),
+            "args": args_preview,
+            "ts": time.time(),
+        }
         with self._confirm_lock:
             self._pending_confirms[req_id] = entry
         try:
-            args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
             bus.send({"type": "chat.status", "state": "waiting_confirm",
                       "detail": f"жду подтверждения: {name}"})
             bus.send({
@@ -2693,6 +2715,11 @@ class NoahCore:
                     "user_name": self._profile_user_name(), "is_new": False,
                     **self._profile_bindings()}
 
+    def switch_profile(self, name: str) -> str:
+        """Удобная текстовая обёртка переключения профиля (для мостов/ботов)."""
+        r = self._switch_profile(name)
+        return f"Активный профиль: {r.get('profile')} (язык {r.get('language', 'ru')})"
+
     def _reopen_stores(self, profile: str) -> None:
         """Переоткрыть memory/personal/reminders под новым профилем."""
         self._profile = str(profile or "default")
@@ -3346,6 +3373,8 @@ _KNOWN_TYPES = frozenset((
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+    # Этап 4: удалённый confirm-список и управление VPS-релеем
+    "action.confirm_list", "relay.status", "relay.reconnect",
 ))
 
 
@@ -3597,9 +3626,42 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type == "chat.open_session":
             sid = str(message.get("session", "") or "")
+            if sid and message.get("switch"):
+                try:
+                    core._memory.session = sid
+                except Exception:
+                    pass
             items = core._memory.get_history(sid, limit=200) if sid else []
             bus.send({"type": "memory.history", "items": items,
                       "session": sid})
+            return
+
+        if msg_type == "action.confirm_list":
+            bus.send({
+                "type": "action.confirm_list",
+                "items": core.list_pending_confirms(),
+                "rid": message.get("rid"),
+            })
+            return
+
+        if msg_type in ("relay.status", "relay.reconnect"):
+            from noah.remote import configure_relay, get_relay_status
+            if msg_type == "relay.reconnect":
+                cfg = load_config() or {}
+                rel = ((cfg.get("remote") or {}).get("relay") or {})
+                configure_relay(
+                    enabled=bool(rel.get("enabled", False)),
+                    url=str(rel.get("url") or ""),
+                    secret=str(rel.get("secret") or ""),
+                    node_id=str(rel.get("node_id") or "default"),
+                    trusted_devices=list(rel.get("trusted_devices") or []),
+                    client_key=str(rel.get("client_key") or ""),
+                )
+            bus.send({
+                "type": "relay.status",
+                "relay": get_relay_status(),
+                "rid": message.get("rid"),
+            })
             return
 
         if msg_type == "memory.session.delete":
@@ -4648,6 +4710,7 @@ def serve_forever(port: int) -> int:
                 token=_HUB_TOKEN,
             )
             _r_msg = remote_srv.start()
+            core._remote_srv = remote_srv
             journal_log("ядро", "remote_started", detail=_r_msg)
         except Exception as _re:
             journal_log("ядро", "remote_start_error",

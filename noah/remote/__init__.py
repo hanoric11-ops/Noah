@@ -1,29 +1,22 @@
-"""Мобильный ассистент Ноя (t3code — интеграция «пульт с телефона»).
+"""Мобильный ассистент Ноя (Этап 4: полная синхронизация, VPS-релей, PairDrop, тяжелые фичи).
 
-Полноценный ассистент на телефоне, не просто пульт: общая память с ПК,
-адаптация под железо и привычки, самосовершенствование.
-
-Локальный HTTP-сервер (без внешних зависимостей) + шины Ноя:
-- диалог с Ноем (чат идёт в шины ядра — как от панели, DLP + надзиратель);
-- общая память: факты и размышления Разума — одна база для ПК и телефона;
-- адаптация под железо: профиль устройства (телефон/планшет/десктоп),
-  краткий режим ответов, лимит длины, голосовой ввод (Web Speech API);
-- быстрые команды (один тап) и список действий;
-- привычки: использование телефона (вопросы, действия) записывается в
-  Разум — отчёты-размышления и факты о привычках (видны на ПК и
-  телефоне, учитываются в саморазвитии).
-
-Безопасность:
-- сервер слушает локальную сеть (0.0.0.0 на заданном порту);
-- токен-аутентификация (токен шины, data/noah.token);
-- действия с риском confirm требуют явного confirmed (тап — подтверждение);
-- чат проходит через ядро — DLP-фильтры и надзиратель применяются.
+Локальный HTTP-сервер (без внешних зависимостей) + шина Ноя + опциональный
+исходящий туннель к минимальному VPS-релею (noah/remote/relay_client.py):
+- диалог с Ноем с синхронизацией сессий чата ПК ↔ телефон;
+- полная синхронизация (профили, память, напоминания, контакты, проекты,
+  привычки, монитор ПК, скриншоты, бэкапы, подтверждения confirm-действий);
+- удалённый запуск тяжёлых фич ПК (Studio, AppGen, ArchMap, RAG, Fine-tune,
+  Code Review, Skill Forge, Browser Use) с получением готовых файлов;
+- локальный и вне-LAN обмен файлами PairDrop (прямой, чанковый через VPS и
+  через Telegram Bot API);
+- локальный веб-офис Univer, превью Appgen и OpenAI-совместимый API (/v1/*).
 
 Запуск: RemoteServer(port=...) — start()/stop(). В build: python -m noah.remote.
 """
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import json
 import os
@@ -32,13 +25,36 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from noah import __version__
-from noah.bus import BusClient
 from noah.actions import REGISTRY
+from noah.bus import BusClient
 from noah.paths import app_data_dir
 from noah.remote.adaptive import UsageTracker, device_profile
+from noah.remote.sync import (  # noqa: F401
+    backups_list,
+    capture_pc_screenshot,
+    collect_full_sync,
+    create_pc_backup,
+    delete_chat_session,
+    get_heavy_artifact_path,
+    get_heavy_job,
+    get_session_messages,
+    list_chat_sessions,
+    list_heavy_jobs,
+    memory_snapshot,
+    mutate_personal,
+    mutate_reminder,
+    personal_snapshot,
+    profiles_snapshot,
+    remember_fact,
+    reminders_snapshot,
+    resolve_screenshot_file,
+    save_share_chunk,
+    start_heavy_job,
+    switch_profile_local,
+)
 
 DEFAULT_PORT = 8800
 CHAT_WAIT_S = 30.0
@@ -48,6 +64,10 @@ _FORBIDDEN_SHARE_EXTS = {
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf",
     ".scr", ".msi", ".dll", ".sys", ".com", ".pif", ".sh", ".hta",
 }
+
+_STATE_LOCK = threading.Lock()
+_ACTIVE_SERVER: "RemoteServer | None" = None
+_ACTIVE_RELAY = None
 
 
 def _share_dir() -> Path:
@@ -110,7 +130,8 @@ def read_office_document(raw_path: str) -> dict:
         import csv
         with p.open("r", encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f))
-        return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p), "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
+        return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p),
+                "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
     if ext == ".xlsx":
         try:
             import openpyxl
@@ -118,7 +139,8 @@ def read_office_document(raw_path: str) -> dict:
             ws = wb.active
             rows = [[("" if c is None else str(c)) for c in row] for row in ws.iter_rows(values_only=True)]
             wb.close()
-            return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p), "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
+            return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p),
+                    "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
         except Exception as exc:
             return {"ok": False, "message": f"Ошибка чтения xlsx: {exc}"}
     if ext == ".docx":
@@ -128,7 +150,8 @@ def read_office_document(raw_path: str) -> dict:
             return {"ok": True, "kind": "doc", "name": p.name, "path": str(p), "text": txt}
         except Exception as exc:
             return {"ok": False, "message": f"Ошибка чтения docx: {exc}"}
-    return {"ok": True, "kind": "doc", "name": p.name, "path": str(p), "text": p.read_text(encoding="utf-8", errors="replace")}
+    return {"ok": True, "kind": "doc", "name": p.name, "path": str(p),
+            "text": p.read_text(encoding="utf-8", errors="replace")}
 
 
 def save_office_document(raw_path: str, *, rows: list | None = None, text: str | None = None) -> dict:
@@ -171,7 +194,6 @@ def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
     name = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
     if not name or name in (".", "..") or name.startswith("."):
         return False, "", "Недопустимое имя файла."
-    # Разрешаем только безопасные символы и кириллицу/латиницу
     cleaned = re.sub(r"[^A-Za-zА-Яа-яЁё0-9._\-\s()]", "_", name).strip()
     if not cleaned or cleaned in (".", ".."):
         return False, "", "Имя файла пустое после нормализации."
@@ -182,7 +204,7 @@ def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
 
 
 def list_shared_files() -> list[dict]:
-    """Список файлов в локальной папке LAN-обмена data/share/."""
+    """Список файлов в локальной папке LAN/удалённого обмена data/share/."""
     sdir = _share_dir()
     items = []
     for entry in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
@@ -205,25 +227,126 @@ def list_shared_files() -> list[dict]:
     return items
 
 
+# ---------------------------------------------------------------- управление релеем
+def get_relay_status() -> dict:
+    """Текущий статус исходящего VPS-релей туннеля."""
+    with _STATE_LOCK:
+        rel = _ACTIVE_RELAY
+    if rel is not None:
+        st = rel.status()
+        st["enabled"] = True
+        return st
+    try:
+        from noah.config import load as load_cfg
+        from noah.remote.relay_client import extract_relay_host, relay_http_base_url, relay_ws_url
+        cfg = (load_cfg() or {}).get("remote") or {}
+        rc = cfg.get("relay") or {}
+        url = str(rc.get("url") or "").strip()
+        sec = str(rc.get("secret") or "").strip()
+        return {
+            "enabled": bool(rc.get("enabled", False)),
+            "configured": bool(url and sec),
+            "connected": False,
+            "ws_url": relay_ws_url(url),
+            "public_url": relay_http_base_url(url),
+            "node_id": str(rc.get("node_id") or "default"),
+            "host": extract_relay_host(url),
+            "host_allowed": False,
+            "last_error": "",
+            "last_connected_ts": 0.0,
+            "requests_proxied": 0,
+            "bytes_rx": 0,
+            "bytes_tx": 0,
+        }
+    except Exception:
+        return {"enabled": False, "configured": False, "connected": False}
+
+
+def configure_relay(
+    *,
+    enabled: bool = True,
+    url: str = "",
+    secret: str = "",
+    node_id: str = "default",
+    trusted_devices: list[str] | None = None,
+    client_key: str = "",
+    local_port: int | None = None,
+    local_token: str = "",
+) -> dict:
+    """Запустить, перенастроить или остановить исходящий VPS-туннель."""
+    global _ACTIVE_RELAY
+    from noah.remote.relay_client import RelayTunnelClient
+
+    with _STATE_LOCK:
+        srv = _ACTIVE_SERVER
+        prev = _ACTIVE_RELAY
+
+    port = int(local_port or (srv.port if srv is not None else DEFAULT_PORT))
+    tok = str(local_token or (srv.state._token if srv is not None else "")).strip()
+    if not tok:
+        try:
+            from noah.hub import _TOKEN
+            tok = _TOKEN
+        except Exception:
+            tok = ""
+
+    if not enabled or not str(url or "").strip() or not str(secret or "").strip():
+        if prev is not None:
+            prev.stop()
+        with _STATE_LOCK:
+            _ACTIVE_RELAY = None
+        return get_relay_status()
+
+    if prev is not None:
+        prev.stop()
+
+    client = RelayTunnelClient(
+        url=url,
+        secret=secret,
+        node_id=node_id or "default",
+        local_port=port,
+        local_token=tok,
+        trusted_devices=list(trusted_devices or []),
+        client_key=client_key,
+    )
+    client.start()
+    with _STATE_LOCK:
+        _ACTIVE_RELAY = client
+    return client.status()
+
+
+def push_mobile_event(event: dict) -> bool:
+    """Отправить push-событие в локальный буфер и на подключённые через VPS мобильные клиенты."""
+    with _STATE_LOCK:
+        srv = _ACTIVE_SERVER
+        rel = _ACTIVE_RELAY
+    if srv is not None:
+        srv.state.push_event(event)
+    if rel is not None and rel.connected:
+        return bool(rel.push_event(event))
+    return False
+
+
 class _RemoteState:
-    """Состояние мобильного ассистента: шина + ожидание ответа + привычки."""
+    """Состояние мобильного ассистента: шина + ожидание ответа + привычки + confirm."""
 
     def __init__(self, bus_url: str, token: str):
         self.bus = BusClient(bus_url, "remote", on_message=self._on_bus)
         self._pending: dict[str, dict] = {}
+        self._confirms: dict[str, dict] = {}
+        self._confirm_list_wait: dict[str, dict] = {}
+        self._events: collections.deque = collections.deque(maxlen=80)
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._token = token
-        # привычки телефонного использования → общая память (Разум)
         self.usage = UsageTracker(mind=None)
-        self._profile = device_profile()  # дефолтный профиль устройства
+        self._profile = device_profile()
 
     def set_device_profile(self, profile: dict) -> None:
         self._profile = profile
 
     def start(self) -> None:
         self.bus.start()
-        # дожидаемся подключения к шине (с тайм-аутом)
         for _ in range(50):
             if self.bus.connected:
                 break
@@ -232,6 +355,16 @@ class _RemoteState:
 
     def stop(self) -> None:
         self.bus.stop()
+
+    def push_event(self, ev: dict) -> None:
+        item = dict(ev or {})
+        item.setdefault("ts", round(time.time(), 3))
+        with self._lock:
+            self._events.append(item)
+
+    def events_since(self, since_ts: float = 0.0) -> list[dict]:
+        with self._lock:
+            return [dict(e) for e in self._events if float(e.get("ts") or 0) > since_ts]
 
     def _on_bus(self, msg: dict) -> None:
         mtype = str(msg.get("type", ""))
@@ -242,9 +375,88 @@ class _RemoteState:
             if pend is not None:
                 pend["msg"] = msg
                 pend["done"].set()
+            if mtype == "chat.assistant":
+                ev = {"type": "chat.assistant", "text": str(msg.get("text") or ""), "rid": rid}
+                self.push_event(ev)
+                try:
+                    with _STATE_LOCK:
+                        rel = _ACTIVE_RELAY
+                    if rel is not None and rel.connected:
+                        rel.push_event(ev)
+                except Exception:
+                    pass
+        elif mtype == "action.confirm_request":
+            req_id = str(msg.get("id") or "")
+            if req_id:
+                entry = {
+                    "id": req_id,
+                    "action": str(msg.get("action") or ""),
+                    "title": str(msg.get("title") or ""),
+                    "details": list(msg.get("details") or []),
+                    "ts": round(time.time(), 2),
+                }
+                with self._lock:
+                    self._confirms[req_id] = entry
+                self.push_event({"type": "action.confirm_request", **entry})
+                try:
+                    with _STATE_LOCK:
+                        rel = _ACTIVE_RELAY
+                    if rel is not None and rel.connected:
+                        rel.push_event({"type": "action.confirm_request", **entry})
+                except Exception:
+                    pass
+        elif mtype == "action.confirm_response":
+            req_id = str(msg.get("id") or "")
+            with self._lock:
+                self._confirms.pop(req_id, None)
+        elif mtype == "action.confirm_list":
+            rid = str(msg.get("rid") or "")
+            with self._lock:
+                waiter = self._confirm_list_wait.get(rid)
+            if waiter is not None:
+                waiter["items"] = list(msg.get("items") or [])
+                waiter["done"].set()
+        elif mtype == "notify.show":
+            self.push_event({
+                "type": "notify.show",
+                "title": str(msg.get("title") or "Уведомление"),
+                "text": str(msg.get("text") or ""),
+            })
+
+    def list_confirms(self) -> list[dict]:
+        if self.bus.connected:
+            rid = f"cl_{int(time.time() * 1000)}"
+            ev = threading.Event()
+            with self._lock:
+                self._confirm_list_wait[rid] = {"done": ev, "items": []}
+            self.bus.send({"type": "action.confirm_list", "rid": rid})
+            if ev.wait(1.0):
+                with self._lock:
+                    w = self._confirm_list_wait.pop(rid, {})
+                return list(w.get("items") or [])
+            with self._lock:
+                self._confirm_list_wait.pop(rid, None)
+        with self._lock:
+            return list(self._confirms.values())
+
+    def resolve_confirm(self, req_id: str, approved: bool, remember: bool = False) -> dict:
+        rid = str(req_id or "").strip()
+        if not rid:
+            return {"ok": False, "error": "Укажите id подтверждения."}
+        with self._lock:
+            existed = self._confirms.pop(rid, None) is not None
+        if self.bus.connected:
+            self.bus.send({
+                "type": "action.confirm_response",
+                "id": rid,
+                "approved": bool(approved),
+                "remember": bool(remember),
+            })
+            return {"ok": True, "id": rid, "approved": bool(approved), "sent": True}
+        return {"ok": existed, "id": rid, "approved": bool(approved), "sent": False}
 
     def send_mind(self, action: str, **kw) -> dict:
-        """Команда в Разум через шины (общая память ПК + телефон)."""
+        """Команда в Разум через шину (общая память ПК + телефон)."""
         self.bus.send({"type": "mind", "content": {"action": action, **kw}})
         return {"status": "sent"}
 
@@ -254,7 +466,6 @@ class _RemoteState:
         st = self.usage._flush_if_due(force=True)
         if st.get("ok"):
             report = st.get("report", "")
-            # отчёт привычек в общую память (видно и на ПК)
             self.send_mind("reflection_add", kind="mobile_usage",
                            title="Мобильное использование", body=report)
             self.send_mind("remember_mobile",
@@ -264,12 +475,13 @@ class _RemoteState:
             return st
         return {"ok": False, "buffered": self.usage.stats()["buffered"]}
 
-    def ask_chat(self, text: str, rid: str) -> dict:
+    def ask_chat(self, text: str, rid: str, session_id: str = "") -> dict:
         """Отправить чат и подождать ответа (с тайм-аутом)."""
+        if session_id and self.bus.connected:
+            self.bus.send({"type": "chat.open_session", "session": str(session_id), "switch": True})
         done = threading.Event()
         with self._lock:
             self._pending[rid] = {"done": done, "msg": None}
-        # channel=mobile — ядро подставляет краткий режим (адаптация)
         self.bus.send({"type": "chat.user", "text": text, "rid": rid,
                        "channel": "mobile"})
         if done.wait(CHAT_WAIT_S):
@@ -278,7 +490,6 @@ class _RemoteState:
             m = p.get("msg") or {}
             if m.get("type") == "chat.assistant":
                 answer = str(m.get("text", ""))
-                # адаптация под железо: обрезка длинных ответов для телефона
                 max_chars = int(self._profile.get("max_chars", 900))
                 if self._profile.get("concise") and len(answer) > max_chars:
                     answer = answer[:max_chars].rstrip() + "…"
@@ -288,8 +499,7 @@ class _RemoteState:
             return {"ok": True, "answer": ""}
         with self._lock:
             self._pending.pop(rid, None)
-        return {"ok": False, "answer": "Ной не ответил за 30 с — проверьте, "
-                                      "что ядро работает."}
+        return {"ok": False, "answer": "Ной не ответил за 30 с — проверьте, что ядро работает."}
 
     def run_action(self, name: str, args: dict, confirmed: bool) -> str:
         """Выполнить действие из registry."""
@@ -308,7 +518,7 @@ class _RemoteState:
 
 
 def _html_page(token: str) -> str:
-    """Мобильный / веб-ассистент Ноя: чат + личности + превью Appgen + память + голос."""
+    """Полностью автономный мобильный клиент (работает по LAN, через VPS и внутри NoahMobile.apk)."""
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -316,42 +526,52 @@ def _html_page(token: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Ассистент Ной</title>
 <style>
-:root{{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--card:#1a2233;--ok:#34d399}}
+:root{{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--card:#1a2233;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
 *{{box-sizing:border-box}}
-body{{margin:0 auto;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);padding:12px;max-width:720px}}
+body{{margin:0 auto;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);padding:12px;max-width:780px}}
 h1{{font-size:18px;color:var(--acc);margin:4px 0}}
-#status{{font-size:12px;opacity:.8;margin:4px 0 10px}}
+#status{{font-size:12px;opacity:.85;margin:4px 0 10px}}
 .tabs{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}}
-.tabs button{{padding:7px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:var(--card);color:var(--fg);cursor:pointer;font-size:13px}}
+.tabs button{{padding:7px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:var(--card);color:var(--fg);cursor:pointer;font-size:12.5px}}
 .tabs button.active{{background:var(--acc);color:#08111f;border-color:var(--acc);font-weight:600}}
 .card{{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}}
 .row{{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}}
+input[type=text],textarea,select{{padding:9px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.14);background:#0b1119;color:var(--fg);font-size:14px}}
 #chat input{{flex:1;padding:12px;border-radius:22px;border:0;background:#0b1119;color:var(--fg);font-size:16px;min-width:160px}}
-#chat button{{padding:12px 18px;border:0;border-radius:22px;background:var(--acc);color:#08111f;cursor:pointer;font-size:16px}}
+#chat button{{padding:11px 16px;border:0;border-radius:22px;background:var(--acc);color:#08111f;cursor:pointer;font-size:15px}}
 #mic{{background:transparent;color:var(--acc);font-size:20px;border:0;cursor:pointer}}
 #log{{margin-top:10px;font-size:15px;line-height:1.5;word-break:break-word;max-height:46vh;overflow-y:auto}}
-#log .me{{color:var(--acc);text-align:right;margin:4px 0}}
-#log .noah{{color:var(--fg);margin:4px 0}}
-#log .sys{{opacity:.6;font-size:12px;text-align:center}}
+#log .me{{color:var(--acc);text-align:right;margin:5px 0}}
+#log .noah{{color:var(--fg);margin:5px 0;background:rgba(255,255,255,.03);padding:6px 9px;border-radius:10px}}
+#log .sys{{opacity:.7;font-size:12px;text-align:center;margin:4px 0}}
 #quick{{display:flex;flex-wrap:wrap;gap:8px}}
-#quick button,.pill{{padding:8px 14px;border:0;border-radius:18px;background:#0b1119;color:var(--fg);cursor:pointer;font-size:13px}}
+#quick button,.pill{{padding:7px 13px;border:0;border-radius:18px;background:#0b1119;color:var(--fg);cursor:pointer;font-size:13px}}
+.pill.acc{{background:var(--acc);color:#08111f;font-weight:600}}
+.pill.ok{{background:var(--ok);color:#06231a;font-weight:600}}
+.pill.danger{{background:#e03131;color:#fff}}
 #memory{{font-size:13px;opacity:.85}}
-select{{padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:#0b1119;color:var(--fg);font-size:13px}}
 iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:#090d16;margin-top:8px}}
-.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)}}
+.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.06)}}
 .act b{{font-size:13px;font-weight:600}}
-.act span{{font-size:11px;opacity:.7}}
-.act button{{padding:6px 12px;border:0;border-radius:8px;background:var(--acc);color:#08111f;cursor:pointer;font-size:12px}}
+.act span{{font-size:11.5px;opacity:.72}}
+.act button{{padding:6px 11px;border:0;border-radius:8px;background:var(--acc);color:#08111f;cursor:pointer;font-size:12px}}
 .act button.danger{{background:#e03131;color:#fff}}
+.grid2{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:8px}}
+.statbox{{background:#0b1119;border-radius:9px;padding:9px;font-size:12.5px}}
+.statbox b{{display:block;font-size:15px;color:var(--acc);margin-top:2px}}
+#confirmBanner{{background:#3b1e0a;border:1px solid var(--warn);border-radius:10px;padding:10px;margin-bottom:10px}}
 .hidden{{display:none}}
 </style>
 </head>
 <body>
 <h1>🧠 Ассистент Ной</h1>
 <div id="status">подключение…</div>
+<div id="confirmBanner" class="hidden"></div>
 
 <div class="tabs">
   <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
+  <button id="tab-btn-heavy" onclick="showTab('heavy-tab', this)">Тяжёлые фичи</button>
+  <button id="tab-btn-sync" onclick="showTab('sync-tab', this)">Синхронизация ПК</button>
   <button id="tab-btn-office" onclick="showTab('office-tab', this)">Офис (Univer)</button>
   <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
   <button id="tab-btn-share" onclick="showTab('share-tab', this)">Файлы (PairDrop)</button>
@@ -359,12 +579,22 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 </div>
 
 <div id="chat-tab">
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <select id="sessSel" style="flex:1"><option value="">Текущий диалог…</option></select>
+      <button class="pill acc" onclick="newSession()">+ Новый</button>
+      <button class="pill" onclick="loadSyncSnapshot()">↻ Синхр.</button>
+    </div>
+  </div>
   <div class="card" id="chat">
-    <b>Диалог</b>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b>Диалог с ПК</b>
+      <label style="font-size:12px;opacity:.8"><input id="ttsAuto" type="checkbox"> 🔊 Озвучивать ответы</label>
+    </div>
     <div id="log"><span style="opacity:.6">общая память с ПК — задайте вопрос…</span></div>
     <div class="row">
       <input id="q" type="text" placeholder="Спросите…" autocomplete="off">
-      <button id="mic" title="Голосовой ввод">🎤</button>
+      <button id="mic" title="Голосовой ввод" onclick="startVoiceInput()">🎤</button>
       <button onclick="send()">Отпр.</button>
     </div>
   </div>
@@ -389,12 +619,91 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   </div>
 </div>
 
+<div id="heavy-tab" class="hidden">
+  <div class="card">
+    <b>🚀 Тяжёлые фичи ПК (Studio · AppGen · ArchMap · RAG · Fine-tune)</b>
+    <div class="row">
+      <select id="heavyKind">
+        <option value="studio:book">📚 Studio: написать книгу</option>
+        <option value="studio:image">🎨 Studio: генерация картинки</option>
+        <option value="studio:video">🎬 Studio: видео (Wan/SVD)</option>
+        <option value="studio:text">✍ Studio: длинный текст</option>
+        <option value="appgen:generate">🛠 AppGen: создать приложение</option>
+        <option value="archmap:svg">🗺 ArchMap: карта архитектуры</option>
+        <option value="rag:query">🔎 RAG: поиск по базе знаний</option>
+        <option value="finetune:check">🧬 Fine-tune: диагностика</option>
+        <option value="finetune:prepare">📦 Fine-tune: собрать датасет</option>
+        <option value="review:code">🛡 Код-ревью проекта</option>
+        <option value="browser:search">🌐 Браузер-агент</option>
+      </select>
+      <button class="pill acc" onclick="runHeavyTask()">Запустить на ПК</button>
+      <button class="pill" onclick="takePcScreenshot()">📸 Скриншот ПК</button>
+    </div>
+    <div class="row">
+      <input id="heavyPrompt" type="text" placeholder="Тема, промпт, имя приложения или поисковый запрос…" style="flex:1">
+    </div>
+    <div id="heavyNote" style="font-size:12px;opacity:.75;margin-top:6px">Задачи выполняются на мощностях вашего ПК (CPU/GPU), результаты и файлы доступны здесь.</div>
+    <div id="shotWrap" class="hidden" style="margin-top:8px">
+      <img id="shotImg" style="max-width:100%;border-radius:10px;border:1px solid rgba(255,255,255,.15)" alt="Скриншот ПК">
+    </div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b>Журнал тяжёлых задач</b>
+      <button class="pill" onclick="loadHeavyJobs()">↻ Обновить</button>
+    </div>
+    <div id="heavyList" style="margin-top:8px"><span style="opacity:.7">пока нет задач…</span></div>
+  </div>
+</div>
+
+<div id="sync-tab" class="hidden">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b>🖥 Монитор и профили ПК</b>
+      <button class="pill" onclick="loadSyncSnapshot()">↻ Синхронизировать</button>
+    </div>
+    <div class="grid2" id="monGrid"></div>
+    <div class="row">
+      <span>Профиль:</span>
+      <select id="profSel"></select>
+      <button class="pill acc" onclick="switchProfile()">Переключить</button>
+    </div>
+  </div>
+  <div class="card">
+    <b>⏰ Напоминания</b>
+    <div class="row">
+      <input id="remText" type="text" placeholder="через 30 мин позвонить маме" style="flex:1">
+      <button class="pill acc" onclick="addReminder()">+ Напомнить</button>
+    </div>
+    <div id="remList" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <b>🧠 Долгосрочная память и факты</b>
+    <div class="row">
+      <input id="memAdd" type="text" placeholder="Запомнить важный факт…" style="flex:1">
+      <button class="pill acc" onclick="rememberFact()">Запомнить</button>
+    </div>
+    <div id="memItems" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <b>👥 Контакты · 📁 Проекты · 🔁 Привычки</b>
+    <div id="persSummary" style="margin-top:8px;font-size:13px"></div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b>💾 Резервные копии ПК</b>
+      <button class="pill ok" onclick="createBackup()">+ Создать бэкап</button>
+    </div>
+    <div id="backupList" style="margin-top:8px"></div>
+  </div>
+</div>
+
 <div id="office-tab" class="hidden">
   <div class="card">
     <b>Локальный веб-офис Univer (Таблицы + Документы оффлайн)</b>
     <div class="row">
       <select id="offSel"><option value="">Выберите файл…</option></select>
-      <input id="offNewName" type="text" placeholder="budget.csv или notes.md" style="flex:1;min-width:140px;padding:7px;border-radius:8px;border:1px solid rgba(255,255,255,.15);background:#0b1119;color:var(--fg)">
+      <input id="offNewName" type="text" placeholder="budget.csv или notes.md" style="flex:1;min-width:140px">
       <button class="pill" onclick="officeCreate()">+ Создать</button>
       <button class="pill" onclick="officeSave()">💾 Сохранить</button>
     </div>
@@ -406,7 +715,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
       </div>
       <table id="offGrid" style="border-collapse:collapse;width:100%;font-size:13px"></table>
     </div>
-    <textarea id="offDoc" class="hidden" rows="12" style="width:100%;background:#0b1119;color:var(--fg);border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:10px;font-family:monospace"></textarea>
+    <textarea id="offDoc" class="hidden" rows="12" style="width:100%;font-family:monospace"></textarea>
   </div>
 </div>
 
@@ -427,13 +736,13 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <div id="share-tab" class="hidden">
   <div class="card">
-    <b>LAN-обмен файлами (PairDrop без облака)</b>
+    <b>📦 Обмен файлами PairDrop (LAN · VPS-релей · Telegram)</b>
     <div class="row">
       <input id="shareFile" type="file" style="font-size:13px">
-      <button class="pill" onclick="uploadSharedFile()">Отправить на Ной</button>
+      <button class="pill acc" onclick="uploadSharedFile()">Отправить на ПК</button>
       <button class="pill" onclick="loadSharedFiles()">↻ Обновить</button>
     </div>
-    <div id="shareNote" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся только локально в data/share/ (до 25 МБ).</div>
+    <div id="shareNote" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся в data/share/ (до 25 МБ). Крупные файлы передаются чанками, есть отправка в Telegram.</div>
     <div id="shareList" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
   </div>
 </div>
@@ -447,33 +756,360 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <script>
 const TOKEN = {json.dumps(token)};
+const RELAY_KEY = new URLSearchParams(location.search).get('relay_key') || '';
+const _authHdr = () => {{
+  const h = {{'X-Noah-Token': TOKEN}};
+  if (RELAY_KEY) h['X-Relay-Key'] = RELAY_KEY;
+  return h;
+}};
 const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 let profile = {{device: 'desktop'}};
+let _curSession = '';
+let _lastEvTs = 0;
 
 function showTab(tabId, btn) {{
-  ['chat-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
+  ['chat-tab', 'heavy-tab', 'sync-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (tabId === 'heavy-tab') loadHeavyJobs();
+  if (tabId === 'sync-tab') loadSyncSnapshot();
   if (tabId === 'office-tab') officeLoadList();
   if (tabId === 'apps-tab') loadApps();
   if (tabId === 'share-tab') loadSharedFiles();
 }}
 
-// Локальный веб-офис Univer (таблицы с формулами + документы)
+async function apiGet(path) {{
+  const r = await fetch(path, {{headers: _authHdr()}});
+  return r.json();
+}}
+
+async function api(path, body) {{
+  const r = await fetch(path, {{
+    method: 'POST',
+    headers: {{'Content-Type': 'application/json', ..._authHdr()}},
+    body: JSON.stringify(body || {{}})
+  }});
+  return r.json();
+}}
+
+// ---------- TTS / STT (Android bridge или браузер) ----------
+function speakText(text) {{
+  const t = String(text || '').trim();
+  if (!t) return;
+  if (window.NoahAndroid && typeof window.NoahAndroid.speak === 'function') {{
+    window.NoahAndroid.speak(t.slice(0, 900));
+    return;
+  }}
+  if (window.speechSynthesis) {{
+    try {{
+      const u = new SpeechSynthesisUtterance(t.slice(0, 900));
+      u.lang = 'ru-RU';
+      window.speechSynthesis.speak(u);
+    }} catch (e) {{}}
+  }}
+}}
+
+window.onNoahVoiceResult = function(txt) {{
+  const q = document.getElementById('q');
+  if (q && txt) {{ q.value = txt; send(txt); }}
+}};
+
+function startVoiceInput() {{
+  if (window.NoahAndroid && typeof window.NoahAndroid.startVoice === 'function') {{
+    window.NoahAndroid.startVoice();
+    return;
+  }}
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {{ addLog('🎤 Голосовой ввод не поддерживается браузером.', 'sys'); return; }}
+  const rec = new SR();
+  rec.lang = 'ru-RU';
+  rec.interimResults = false;
+  rec.onresult = e => {{
+    const t = e.results[0][0].transcript;
+    document.getElementById('q').value = t;
+    send(t);
+  }};
+  try {{ rec.start(); }} catch (e) {{}}
+}}
+
+// ---------- Диалог и сессии ----------
+function addLog(text, cls) {{
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = text;
+  const log = document.getElementById('log');
+  if (log.firstChild && log.firstChild.style && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}}
+
+async function send(text) {{
+  const q = document.getElementById('q');
+  const t = (text || q.value).trim();
+  if (!t) return;
+  q.value = '';
+  addLog('Я: ' + t, 'me');
+  const r = await api('/api/chat', {{text: t, rid: rid(), session_id: _curSession}});
+  const ans = r.answer || '(нет ответа)';
+  addLog(ans, r.ok ? 'noah' : 'sys');
+  if (r.ok && document.getElementById('ttsAuto')?.checked) speakText(ans);
+}}
+
+document.getElementById('q').addEventListener('keydown', e => {{
+  if (e.key === 'Enter') send();
+}});
+
+async function newSession() {{
+  const r = await api('/api/sessions', {{action: 'new'}});
+  _curSession = r.session || '';
+  document.getElementById('log').innerHTML = '<span style="opacity:.6">новый диалог начат…</span>';
+  await loadSyncSnapshot();
+}}
+
+// ---------- Баннер подтверждений ----------
+function renderConfirms(items) {{
+  const box = document.getElementById('confirmBanner');
+  if (!items || !items.length) {{
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }}
+  box.classList.remove('hidden');
+  box.innerHTML = '<b>⚠ Требуется подтверждение на ПК:</b>';
+  items.forEach(c => {{
+    const row = document.createElement('div');
+    row.className = 'row';
+    const sp = document.createElement('span');
+    sp.style.flex = '1';
+    sp.textContent = (c.action || c.title || c.id) + (c.args ? ' ' + c.args : '');
+    const okBtn = document.createElement('button');
+    okBtn.className = 'pill ok';
+    okBtn.textContent = '✅ Разрешить';
+    okBtn.onclick = async () => {{ await api('/api/confirm', {{id: c.id, approved: true}}); loadSyncSnapshot(); }};
+    const noBtn = document.createElement('button');
+    noBtn.className = 'pill danger';
+    noBtn.textContent = '🚫 Отклонить';
+    noBtn.onclick = async () => {{ await api('/api/confirm', {{id: c.id, approved: false}}); loadSyncSnapshot(); }};
+    row.appendChild(sp); row.appendChild(okBtn); row.appendChild(noBtn);
+    box.appendChild(row);
+  }});
+}}
+
+// ---------- Полная синхронизация ПК ----------
+async function loadSyncSnapshot() {{
+  try {{
+    const d = await apiGet('/api/sync?session=' + encodeURIComponent(_curSession || ''));
+    if (!d.ok) return;
+    if (!_curSession && d.active_session) _curSession = d.active_session;
+    renderConfirms(d.pending_confirms || []);
+
+    // Сессии
+    const sSel = document.getElementById('sessSel');
+    sSel.innerHTML = '';
+    (d.sessions || []).forEach(s => {{
+      const o = document.createElement('option');
+      o.value = s.session;
+      o.textContent = (s.title || s.session) + ' (' + s.messages + ')';
+      if (s.session === _curSession) o.selected = true;
+      sSel.appendChild(o);
+    }});
+    sSel.onchange = async () => {{
+      _curSession = sSel.value;
+      const h = await apiGet('/api/sessions/' + encodeURIComponent(_curSession) + '/messages');
+      const log = document.getElementById('log');
+      log.innerHTML = '';
+      (h.messages || []).forEach(m => addLog((m.role === 'user' ? 'Я: ' : '') + m.content, m.role === 'user' ? 'me' : 'noah'));
+    }};
+
+    // Монитор ПК
+    const mon = d.monitor || {{}};
+    const rel = d.relay || {{}};
+    const mg = document.getElementById('monGrid');
+    mg.innerHTML = '';
+    [
+      ['CPU', (mon.cpu_pct ?? '?') + '%'],
+      ['RAM', (mon.ram_used_gb ?? '?') + '/' + (mon.ram_total_gb ?? '?') + ' ГБ'],
+      ['Диск свободно', (mon.disk_free_gb ?? '?') + ' ГБ'],
+      ['Мозг', mon.local_model || 'auto'],
+      ['VPS-релей', rel.connected ? '🟢 онлайн' : (rel.configured ? '🟡 ждёт' : '⚪ выкл')],
+      ['Профиль', (d.profile && d.profile.active) || 'default'],
+    ].forEach(([k, v]) => {{
+      const b = document.createElement('div');
+      b.className = 'statbox';
+      b.innerHTML = '<span></span><b></b>';
+      b.querySelector('span').textContent = k;
+      b.querySelector('b').textContent = String(v);
+      mg.appendChild(b);
+    }});
+
+    // Профили
+    const pSel = document.getElementById('profSel');
+    pSel.innerHTML = '';
+    const pInfo = d.profile || {{active: 'default', known: ['default']}};
+    (pInfo.known || ['default']).forEach(nm => {{
+      const o = document.createElement('option');
+      o.value = nm; o.textContent = nm;
+      if (nm === pInfo.active) o.selected = true;
+      pSel.appendChild(o);
+    }});
+
+    // Напоминания
+    const rBox = document.getElementById('remList');
+    rBox.innerHTML = '';
+    const rems = d.reminders || [];
+    if (!rems.length) rBox.innerHTML = '<span style="opacity:.65">Активных напоминаний нет.</span>';
+    rems.forEach(it => {{
+      const row = document.createElement('div');
+      row.className = 'act';
+      row.innerHTML = '<div><b></b><br><span></span></div>';
+      row.querySelector('b').textContent = it.text;
+      row.querySelector('span').textContent = it.due_str || '';
+      const b = document.createElement('button');
+      b.textContent = '✓ Готово';
+      b.onclick = async () => {{ await api('/api/reminders', {{action: 'done', id: it.id}}); loadSyncSnapshot(); }};
+      row.appendChild(b);
+      rBox.appendChild(row);
+    }});
+
+    // Память
+    const mem = d.memory || {{}};
+    document.getElementById('memory').textContent =
+      mem.note || ('Фактов: ' + mem.facts + ' · размышлений: ' + mem.reflections + ' (синхронизировано с ПК)');
+    const mBox = document.getElementById('memItems');
+    mBox.innerHTML = '';
+    (mem.items || []).slice(0, 10).forEach(it => {{
+      const p = document.createElement('div');
+      p.style.cssText = 'padding:5px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px';
+      p.textContent = '• [' + (it.topic || 'память') + '] ' + (it.content || '');
+      mBox.appendChild(p);
+    }});
+
+    // Контакты, проекты, привычки
+    document.getElementById('persSummary').textContent =
+      'Контактов: ' + (d.contacts || []).length +
+      ' · Проектов: ' + (d.projects || []).length +
+      ' · Привычек: ' + (d.habits || []).length;
+
+    // Бэкапы
+    const bBox = document.getElementById('backupList');
+    bBox.innerHTML = '';
+    (d.backups || []).forEach(bk => {{
+      const row = document.createElement('div');
+      row.style.cssText = 'padding:4px 0;font-size:12.5px';
+      row.textContent = '• ' + bk.name + ' (' + bk.size_kb + ' КБ)';
+      bBox.appendChild(row);
+    }});
+  }} catch (e) {{}}
+}}
+
+async function switchProfile() {{
+  const nm = document.getElementById('profSel').value;
+  if (!nm) return;
+  await api('/api/profiles', {{name: nm}});
+  loadSyncSnapshot();
+}}
+async function addReminder() {{
+  const inp = document.getElementById('remText');
+  const txt = (inp.value || '').trim();
+  if (!txt) return;
+  await api('/api/reminders', {{action: 'add', text: txt}});
+  inp.value = '';
+  loadSyncSnapshot();
+}}
+async function rememberFact() {{
+  const inp = document.getElementById('memAdd');
+  const txt = (inp.value || '').trim();
+  if (!txt) return;
+  await api('/api/memory', {{action: 'remember', text: txt}});
+  inp.value = '';
+  loadSyncSnapshot();
+}}
+async function createBackup() {{
+  const r = await api('/api/backups', {{tag: 'mobile'}});
+  document.getElementById('status').textContent = r.message || 'Бэкап создан';
+  loadSyncSnapshot();
+}}
+
+// ---------- Тяжёлые фичи ПК ----------
+async function runHeavyTask() {{
+  const raw = document.getElementById('heavyKind').value || 'studio:book';
+  const [kind, mode] = raw.split(':');
+  const prompt = (document.getElementById('heavyPrompt').value || '').trim();
+  document.getElementById('heavyNote').textContent = 'Отправка задачи на ПК…';
+  const r = await api('/api/heavy', {{
+    kind, prompt, params: {{mode}}, confirmed: true, sync_wait_s: 2.0
+  }});
+  document.getElementById('heavyNote').textContent =
+    'Задача ' + (r.job_id || '') + ' (' + (r.status || 'запущена') + ')';
+  loadHeavyJobs();
+  setTimeout(loadHeavyJobs, 2500);
+}}
+
+async function loadHeavyJobs() {{
+  const d = await apiGet('/api/heavy');
+  const box = document.getElementById('heavyList');
+  box.innerHTML = '';
+  const items = d.jobs || [];
+  if (!items.length) {{ box.innerHTML = '<span style="opacity:.7">пока нет задач…</span>'; return; }}
+  items.forEach(j => {{
+    const card = document.createElement('div');
+    card.style.cssText = 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)';
+    const hdr = document.createElement('div');
+    hdr.innerHTML = '<b></b> <span style="opacity:.7;font-size:12px"></span>';
+    hdr.querySelector('b').textContent = '[' + j.kind + '] ' + (j.prompt || j.job_id);
+    hdr.querySelector('span').textContent = ' · ' + j.status + (j.elapsed_s ? ' (' + j.elapsed_s + 'с)' : '');
+    const sm = document.createElement('div');
+    sm.style.cssText = 'font-size:12.5px;opacity:.9;white-space:pre-wrap;margin-top:4px';
+    sm.textContent = j.summary || j.error || '';
+    card.appendChild(hdr); card.appendChild(sm);
+    (j.artifacts || []).forEach(a => {{
+      const b = document.createElement('button');
+      b.className = 'pill acc';
+      b.style.marginTop = '6px';
+      b.textContent = '⬇ ' + a.name + ' (' + Math.ceil(a.size / 1024) + ' КБ)';
+      b.onclick = () => downloadWithToken(a.url, a.name);
+      card.appendChild(b);
+    }});
+    box.appendChild(card);
+  }});
+}}
+
+async function takePcScreenshot() {{
+  document.getElementById('heavyNote').textContent = 'Делаю снимок экрана ПК…';
+  const d = await apiGet('/api/screenshot');
+  if (!d.ok) {{ document.getElementById('heavyNote').textContent = d.message || 'Ошибка'; return; }}
+  const resp = await fetch(d.url, {{headers: _authHdr()}});
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  document.getElementById('shotImg').src = url;
+  document.getElementById('shotWrap').classList.remove('hidden');
+  document.getElementById('heavyNote').textContent = '📸 Снимок получен: ' + d.name;
+}}
+
+async function downloadWithToken(url, filename) {{
+  const resp = await fetch(url, {{headers: _authHdr()}});
+  if (!resp.ok) return;
+  const blob = await resp.blob();
+  const obj = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = obj; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(obj), 1500);
+}}
+
+// ---------- Локальный веб-офис Univer ----------
 let _offCurPath = '';
 let _offCurKind = '';
 let _offRows = [['Товар', 'Цена', 'Кол-во', 'Сумма'], ['Сервер', '12000', '1', '=B2*C2'], ['Итого', '', '', '=SUM(D2:D2)']];
-
 function _colName(idx) {{
   let s = '', n = idx;
   while (n >= 0) {{ s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1; }}
   return s;
 }}
 function _cellRefToRC(ref) {{
-  const m = /^([A-Z]+)(\d+)$/i.exec(ref.trim());
+  const m = /^([A-Z]+)(\\d+)$/i.exec(ref.trim());
   if (!m) return null;
   let col = 0;
   for (const ch of m[1].toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64);
@@ -495,7 +1131,7 @@ function _evalFormula(raw, depth = 0) {{
     }}
     return vals;
   }};
-  const fnM = /^(SUM|AVG|MIN|MAX)\(([^)]+)\)$/i.exec(expr);
+  const fnM = /^(SUM|AVG|MIN|MAX)\\(([^)]+)\\)$/i.exec(expr);
   if (fnM) {{
     const vals = rangeVals(fnM[2]);
     if (!vals.length) return '0';
@@ -505,13 +1141,13 @@ function _evalFormula(raw, depth = 0) {{
     if (op === 'MIN') return String(Math.min(...vals));
     if (op === 'MAX') return String(Math.max(...vals));
   }}
-  const arith = expr.replace(/\b([A-Z]+\d+)\b/gi, (_, ref) => {{
+  const arith = expr.replace(/\\b([A-Z]+\\d+)\\b/gi, (_, ref) => {{
     const rc = _cellRefToRC(ref);
     if (!rc) return '0';
     const v = parseFloat(_evalFormula((_offRows[rc[0]] || [])[rc[1]] ?? '0', depth + 1));
     return isNaN(v) ? '0' : String(v);
   }});
-  if (/^[0-9+\-*/().\s]+$/.test(arith)) {{
+  if (/^[0-9+\\-*/().\\s]+$/.test(arith)) {{
     try {{ return String(Function('"use strict";return (' + arith + ')')()); }} catch (e) {{}}
   }}
   return s;
@@ -556,8 +1192,7 @@ function _renderGrid() {{
   }});
 }}
 async function officeLoadList() {{
-  const r = await fetch('/api/office/list', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/office/list');
   const sel = document.getElementById('offSel');
   sel.innerHTML = '<option value="">Выберите файл…</option>';
   (d.files || []).forEach(f => {{
@@ -570,19 +1205,13 @@ async function officeLoadList() {{
   sel.onchange = () => {{ if (sel.value) officeOpen(sel.value); }};
 }}
 async function officeOpen(name) {{
-  const r = await fetch('/api/office/open?path=' + encodeURIComponent(name), {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/office/open?path=' + encodeURIComponent(name));
   if (!d.ok) {{ document.getElementById('offNote').textContent = d.message || 'Ошибка'; return; }}
-  _offCurPath = d.name;
-  _offCurKind = d.kind;
+  _offCurPath = d.name; _offCurKind = d.kind;
   document.getElementById('offSheetWrap').classList.toggle('hidden', d.kind !== 'sheet');
   document.getElementById('offDoc').classList.toggle('hidden', d.kind !== 'doc');
-  if (d.kind === 'sheet') {{
-    _offRows = d.rows || [['']];
-    _renderGrid();
-  }} else {{
-    document.getElementById('offDoc').value = d.text || '';
-  }}
+  if (d.kind === 'sheet') {{ _offRows = d.rows || [['']]; _renderGrid(); }}
+  else {{ document.getElementById('offDoc').value = d.text || ''; }}
   document.getElementById('offNote').textContent = 'Открыт: ' + d.name;
 }}
 function officeCreate() {{
@@ -592,12 +1221,8 @@ function officeCreate() {{
   _offCurKind = isSheet ? 'sheet' : 'doc';
   document.getElementById('offSheetWrap').classList.toggle('hidden', !isSheet);
   document.getElementById('offDoc').classList.toggle('hidden', isSheet);
-  if (isSheet) {{
-    _offRows = [['Колонка A', 'Колонка B', 'Сумма'], ['10', '20', '=SUM(A2:B2)']];
-    _renderGrid();
-  }} else {{
-    document.getElementById('offDoc').value = '# ' + nm + '\n\n';
-  }}
+  if (isSheet) {{ _offRows = [['Колонка A', 'Колонка B', 'Сумма'], ['10', '20', '=SUM(A2:B2)']]; _renderGrid(); }}
+  else {{ document.getElementById('offDoc').value = '# ' + nm + '\\n\\n'; }}
   document.getElementById('offNote').textContent = 'Новый файл: ' + nm + ' (нажмите Сохранить)';
 }}
 function officeAddRow() {{ _offRows.push(new Array(_offRows[0]?.length || 4).fill('')); _renderGrid(); }}
@@ -612,91 +1237,14 @@ async function officeSave() {{
   officeLoadList();
 }}
 
-async function api(path, body) {{
-  const r = await fetch(path, {{
-    method: 'POST',
-    headers: {{'Content-Type': 'application/json', 'X-Noah-Token': TOKEN}},
-    body: JSON.stringify(body || {{}})
-  }});
-  return r.json();
-}}
-
-function addLog(text, cls) {{
-  const d = document.createElement('div');
-  d.className = cls;
-  d.textContent = text;
-  const log = document.getElementById('log');
-  if (log.firstChild && log.firstChild.style && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
-  log.appendChild(d);
-  log.scrollTop = log.scrollHeight;
-}}
-
-async function send(text) {{
-  const q = document.getElementById('q');
-  const t = (text || q.value).trim();
-  if (!t) return;
-  q.value = '';
-  addLog('Я: ' + t, 'me');
-  const r = await api('/api/chat', {{text: t, rid: rid()}});
-  addLog(r.answer || '(нет ответа)', r.ok ? 'noah' : 'sys');
-}}
-
-document.getElementById('q').addEventListener('keydown', e => {{
-  if (e.key === 'Enter') send();
-}});
-
-// голосовой ввод (Web Speech API — на телефоне, без нагрузки на ПК)
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (SR) {{
-  const rec = new SR();
-  rec.lang = 'ru-RU';
-  rec.interimResults = false;
-  rec.onresult = e => {{
-    const t = e.results[0][0].transcript;
-    document.getElementById('q').value = t;
-    send(t);
-  }};
-  document.getElementById('mic').onclick = () => {{
-    if (rec.starting) return;
-    try {{ rec.start(); }} catch (e) {{}}
-  }};
-}} else {{
-  document.getElementById('mic').style.opacity = '.3';
-}}
-
-// адаптация под железо (UA + ширина экрана)
-(async function() {{
-  const r = await fetch('/api/hardware?ua=' + encodeURIComponent(navigator.userAgent) + '&width=' + window.innerWidth,
-      {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
-  profile = d.profile || profile;
-  document.getElementById('status').textContent =
-    '📱 ' + profile.device + ' · ' + (profile.concise ? 'краткий режим' : 'полный режим');
-}})();
-
-// быстрые команды
-(async function() {{
-  const r = await fetch('/api/quick', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
-  const box = document.getElementById('quick');
-  (d.quick || []).forEach(q => {{
-    const b = document.createElement('button');
-    b.textContent = q;
-    b.onclick = () => send(q);
-    box.appendChild(b);
-  }});
-}})();
-
-// личности SillyTavern
+// ---------- Личности и Appgen ----------
 async function loadPersonas() {{
-  const r = await fetch('/api/personas', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/personas');
   const sel = document.getElementById('personaSel');
   sel.innerHTML = '<option value="">По умолчанию (обычный Ной)</option>';
   (d.items || []).forEach(it => {{
     const o = document.createElement('option');
-    o.value = it.slug;
-    o.textContent = it.name || it.slug;
+    o.value = it.slug; o.textContent = it.name || it.slug;
     if (d.active && it.slug === d.active) o.selected = true;
     sel.appendChild(o);
   }});
@@ -711,19 +1259,14 @@ async function resetPersona() {{
   const r = await api('/api/persona', {{action: 'off'}});
   addLog('🎭 ' + (r.message || 'личность сброшена'), 'sys');
 }}
-loadPersonas();
-
-// приложения Appgen (живое превью + темы)
 async function loadApps() {{
-  const r = await fetch('/api/apps', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/apps');
   const sel = document.getElementById('appSel');
   const cur = sel.value;
   sel.innerHTML = '<option value="">Выберите приложение…</option>';
   (d.apps || []).forEach(a => {{
     const o = document.createElement('option');
-    o.value = a.slug;
-    o.textContent = a.slug + ' (' + a.kind + ')';
+    o.value = a.slug; o.textContent = a.slug + ' (' + a.kind + ')';
     if (a.slug === cur) o.selected = true;
     sel.appendChild(o);
   }});
@@ -732,11 +1275,7 @@ function openAppPreview() {{
   const slug = document.getElementById('appSel').value;
   const fr = document.getElementById('appFrame');
   const note = document.getElementById('appNote');
-  if (!slug) {{
-    fr.classList.add('hidden');
-    note.textContent = 'Выберите приложение из списка.';
-    return;
-  }}
+  if (!slug) {{ fr.classList.add('hidden'); note.textContent = 'Выберите приложение из списка.'; return; }}
   fr.src = '/app/' + encodeURIComponent(slug) + '/index.html?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
   fr.classList.remove('hidden');
   note.textContent = 'Превью: ' + slug;
@@ -749,27 +1288,13 @@ async function styleAppTheme(theme) {{
   openAppPreview();
 }}
 
-// общая память
-(async function() {{
-  const r = await fetch('/api/memory', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
-  const mem = d.memory || {{}};
-  document.getElementById('memory').textContent =
-    mem.note || ('Фактов: ' + mem.facts + ' · размышлений: ' + mem.reflections +
-                 ' (общая база с ПК)');
-}})();
-
-// LAN-обмен файлами (PairDrop)
+// ---------- PairDrop (LAN + VPS чанками + Telegram) ----------
 async function loadSharedFiles() {{
-  const r = await fetch('/api/share', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/share');
   const box = document.getElementById('shareList');
   box.innerHTML = '';
   const items = d.files || [];
-  if (!items.length) {{
-    box.innerHTML = '<span style="opacity:.7">Общая папка пуста.</span>';
-    return;
-  }}
+  if (!items.length) {{ box.innerHTML = '<span style="opacity:.7">Общая папка пуста.</span>'; return; }}
   items.forEach(f => {{
     const row = document.createElement('div');
     row.className = 'act';
@@ -778,64 +1303,80 @@ async function loadSharedFiles() {{
     meta.querySelector('b').textContent = f.name;
     meta.querySelector('span').textContent = (f.size / 1024).toFixed(1) + ' КБ';
     const btns = document.createElement('div');
-    btns.style.display = 'flex';
-    btns.style.gap = '6px';
+    btns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
     const dl = document.createElement('button');
     dl.textContent = 'Скачать';
-    dl.onclick = async () => {{
-      const resp = await fetch('/api/share/' + encodeURIComponent(f.name), {{
-        headers: {{'X-Noah-Token': TOKEN}}
-      }});
-      if (!resp.ok) return;
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = f.name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    dl.onclick = () => downloadWithToken('/api/share/' + encodeURIComponent(f.name), f.name);
+    const tg = document.createElement('button');
+    tg.textContent = '📨 В TG';
+    tg.onclick = async () => {{
+      const r = await api('/api/share/telegram', {{name: f.name}});
+      document.getElementById('shareNote').textContent = r.message || (r.ok ? 'Отправлено' : 'Ошибка');
     }};
     const del = document.createElement('button');
     del.textContent = 'Удалить';
     del.className = 'danger';
-    del.onclick = async () => {{
-      await api('/api/share/delete', {{name: f.name}});
-      loadSharedFiles();
-    }};
-    btns.appendChild(dl);
-    btns.appendChild(del);
-    row.appendChild(meta);
-    row.appendChild(btns);
+    del.onclick = async () => {{ await api('/api/share/delete', {{name: f.name}}); loadSharedFiles(); }};
+    btns.appendChild(dl); btns.appendChild(tg); btns.appendChild(del);
+    row.appendChild(meta); row.appendChild(btns);
     box.appendChild(row);
   }});
 }}
+
 async function uploadSharedFile() {{
   const inp = document.getElementById('shareFile');
   const note = document.getElementById('shareNote');
-  if (!inp.files || !inp.files.length) {{
-    note.textContent = 'Выберите файл для отправки.';
-    return;
-  }}
+  if (!inp.files || !inp.files.length) {{ note.textContent = 'Выберите файл для отправки.'; return; }}
   const f = inp.files[0];
-  if (f.size > 25 * 1024 * 1024) {{
-    note.textContent = 'Файл больше 25 МБ — лимит LAN-обмена.';
-    return;
-  }}
+  if (f.size > 25 * 1024 * 1024) {{ note.textContent = 'Файл больше 25 МБ — лимит обмена.'; return; }}
   const reader = new FileReader();
   reader.onload = async () => {{
     const dataUrl = String(reader.result || '');
     const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-    const r = await api('/api/share/upload', {{name: f.name, content_b64: b64}});
-    note.textContent = r.message || (r.ok ? 'Загружено' : 'Ошибка');
-    if (r.ok) {{ inp.value = ''; loadSharedFiles(); }}
+    const CHUNK = 480 * 1024;
+    if (b64.length <= CHUNK) {{
+      const r = await api('/api/share/upload', {{name: f.name, content_b64: b64}});
+      note.textContent = r.message || (r.ok ? 'Загружено' : 'Ошибка');
+      if (r.ok) {{ inp.value = ''; loadSharedFiles(); }}
+      return;
+    }}
+    const uid = 'u_' + Date.now();
+    const total = Math.ceil(b64.length / CHUNK);
+    for (let i = 0; i < total; i++) {{
+      note.textContent = 'Передача чанка ' + (i + 1) + '/' + total + '…';
+      const part = b64.slice(i * CHUNK, (i + 1) * CHUNK);
+      const r = await api('/api/share/chunk', {{upload_id: uid, name: f.name, seq: i, total, data_b64: part}});
+      if (!r.ok) {{ note.textContent = r.message || 'Ошибка передачи'; return; }}
+      if (!r.partial) {{
+        note.textContent = r.message || 'Загружено';
+        inp.value = '';
+        loadSharedFiles();
+      }}
+    }}
   }};
   reader.readAsDataURL(f);
 }}
 
-// действия
+// ---------- Инициализация и поллинг событий ----------
 (async function() {{
-  const r = await fetch('/api/actions', {{headers: {{'X-Noah-Token': TOKEN}}}});
-  const d = await r.json();
+  const d = await apiGet('/api/hardware?ua=' + encodeURIComponent(navigator.userAgent) + '&width=' + window.innerWidth);
+  profile = d.profile || profile;
+  document.getElementById('status').textContent =
+    '📱 ' + profile.device + ' · ' + (profile.concise ? 'краткий режим' : 'полный режим');
+}})();
+
+(async function() {{
+  const d = await apiGet('/api/quick');
+  const box = document.getElementById('quick');
+  (d.quick || []).forEach(q => {{
+    const b = document.createElement('button');
+    b.textContent = q; b.onclick = () => send(q);
+    box.appendChild(b);
+  }});
+}})();
+
+(async function() {{
+  const d = await apiGet('/api/actions');
   const box = document.getElementById('actions');
   box.innerHTML = '';
   (d.actions || []).forEach(a => {{
@@ -854,11 +1395,25 @@ async function uploadSharedFile() {{
       btn.textContent = a.risk === 'confirm' ? 'Запустить' : 'Выполнить';
       addLog('🔧 ' + a.name + ': ' + (res.result || ''), 'sys');
     }};
-    row.appendChild(meta);
-    row.appendChild(btn);
+    row.appendChild(meta); row.appendChild(btn);
     box.appendChild(row);
   }});
 }})();
+
+loadPersonas();
+loadSyncSnapshot();
+setInterval(async () => {{
+  try {{
+    const c = await apiGet('/api/confirms');
+    renderConfirms(c.items || []);
+    const ev = await apiGet('/api/events?since=' + _lastEvTs);
+    (ev.events || []).forEach(it => {{
+      _lastEvTs = Math.max(_lastEvTs, Number(it.ts || 0));
+      if (it.type === 'notify.show') addLog('🔔 ' + it.title + ': ' + it.text, 'sys');
+      if (it.type === 'heavy.done') loadHeavyJobs();
+    }});
+  }} catch (e) {{}}
+}}, 4000);
 </script>
 </body>
 </html>
@@ -870,9 +1425,6 @@ class _Handler(BaseHTTPRequestHandler):
     state: _RemoteState = None  # type: ignore[assignment]
 
     def _token_ok(self, parsed, *, allow_app_cookie: bool = False) -> bool:
-        # hmac.compare_digest — защита от timing-attack (пункт 6: сверка
-        # защиты). Поддерживаются X-Noah-Token, Authorization: Bearer <tok>,
-        # URL-параметр ?token= и (только для /app/) HttpOnly cookie.
         import hmac
         tok = self.headers.get("X-Noah-Token") or ""
         if tok:
@@ -910,6 +1462,21 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_file_bytes(self, file_path: Path, ctype: str = "application/octet-stream", *, attachment: bool = True) -> None:
+        raw_bytes = file_path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        if attachment:
+            ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", file_path.name) or "file.bin"
+            utf8_name = quote(file_path.name, safe="")
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}',
+            )
+        self.send_header("Content-Length", str(len(raw_bytes)))
+        self.end_headers()
+        self.wfile.write(raw_bytes)
+
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         if parsed.path == "/":
@@ -937,8 +1504,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "токен"})
                 return
             q = parse_qs(parsed.query)
-            raw_p = q.get("path", [""])[0]
-            self._json(200, read_office_document(raw_p))
+            self._json(200, read_office_document(q.get("path", [""])[0]))
             return
         if parsed.path.startswith("/api/webhook/"):
             if not self._token_ok(parsed):
@@ -946,20 +1512,162 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             rule_id = unquote(parsed.path[len("/api/webhook/"):]).strip("/")
             from noah.actions.n8n import trigger_local_rule
-            res = trigger_local_rule(rule_id, payload={"method": "GET"})
-            self._json(200, res)
+            self._json(200, trigger_local_rule(rule_id, payload={"method": "GET"}))
             return
         if parsed.path == "/api/status":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            self._json(200, {"ok": True, "version": __version__,
-                             "core": self.state.bus.connected,
-                             "actions": len(REGISTRY),
-                             "device": self.state._profile.get("device")})
+            self._json(200, {
+                "ok": True,
+                "version": __version__,
+                "core": self.state.bus.connected,
+                "actions": len(REGISTRY),
+                "device": self.state._profile.get("device"),
+                "relay": get_relay_status(),
+            })
+            return
+        if parsed.path == "/api/relay/status":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "relay": get_relay_status()})
+            return
+        if parsed.path == "/api/sync":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            q = parse_qs(parsed.query)
+            sid = q.get("session", [""])[0]
+            self._json(200, collect_full_sync(
+                pending_confirms=self.state.list_confirms(),
+                relay_status=get_relay_status(),
+                session_id=sid,
+            ))
+            return
+        if parsed.path == "/api/monitor":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            from noah.remote.telegram_bridge import collect_pc_monitor
+            self._json(200, {
+                **collect_pc_monitor(),
+                "pending_confirms": len(self.state.list_confirms()),
+                "core_connected": self.state.bus.connected,
+            })
+            return
+        if parsed.path == "/api/sessions":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "sessions": list_chat_sessions(limit=40)})
+            return
+        if parsed.path.startswith("/api/sessions/") and parsed.path.endswith("/messages"):
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            sid = unquote(parsed.path[len("/api/sessions/"):-len("/messages")]).strip("/")
+            self._json(200, {"ok": True, "session": sid, "messages": get_session_messages(sid, limit=200)})
+            return
+        if parsed.path == "/api/profiles":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, profiles_snapshot())
+            return
+        if parsed.path == "/api/reminders":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, reminders_snapshot())
+            return
+        if parsed.path in ("/api/contacts", "/api/projects", "/api/habits", "/api/personal"):
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            pers = personal_snapshot()
+            if parsed.path == "/api/personal":
+                self._json(200, {"ok": True, **pers})
+            else:
+                key = parsed.path.rsplit("/", 1)[-1]
+                self._json(200, {"ok": True, key: pers.get(key) or []})
+            return
+        if parsed.path == "/api/confirms":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "items": self.state.list_confirms()})
+            return
+        if parsed.path == "/api/events":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            q = parse_qs(parsed.query)
+            try:
+                since = float(q.get("since", ["0"])[0] or 0.0)
+            except ValueError:
+                since = 0.0
+            self._json(200, {"ok": True, "events": self.state.events_since(since)})
+            return
+        if parsed.path == "/api/screenshot":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            q = parse_qs(parsed.query)
+            raw_flag = q.get("raw", ["0"])[0] in ("1", "true", "yes")
+            fname = q.get("file", [""])[0]
+            if fname:
+                f = resolve_screenshot_file(fname)
+                if f is None:
+                    self._json(404, {"ok": False, "message": "Скриншот не найден."})
+                    return
+                self._send_file_bytes(f, "image/png", attachment=False)
+                return
+            shot = capture_pc_screenshot()
+            if raw_flag and shot.get("ok") and shot.get("path"):
+                self._send_file_bytes(Path(shot["path"]), "image/png", attachment=False)
+                return
+            shot.pop("path", None)
+            self._json(200 if shot.get("ok") else 500, shot)
+            return
+        if parsed.path == "/api/backups":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "items": backups_list()})
+            return
+        if parsed.path == "/api/heavy":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "jobs": list_heavy_jobs()})
+            return
+        if parsed.path.startswith("/api/heavy/"):
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            tail = parsed.path[len("/api/heavy/"):].strip("/")
+            parts = tail.split("/")
+            job_id = unquote(parts[0])
+            if len(parts) == 3 and parts[1] == "artifact":
+                try:
+                    idx = int(parts[2])
+                except ValueError:
+                    self._json(400, {"ok": False, "error": "Неверный индекс артефакта."})
+                    return
+                ap = get_heavy_artifact_path(job_id, idx)
+                if ap is None:
+                    self._json(404, {"ok": False, "error": "Артефакт не найден."})
+                    return
+                self._send_file_bytes(ap)
+                return
+            job = get_heavy_job(job_id)
+            if job is None:
+                self._json(404, {"ok": False, "error": "Задача не найдена."})
+                return
+            self._json(200, {"ok": True, "job": job})
             return
         if parsed.path == "/api/hardware":
-            """Адаптация под железо: UA + ширина экрана → профиль устройства."""
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
@@ -971,42 +1679,33 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "profile": profile})
             return
         if parsed.path == "/api/memory":
-            """Общая память: факты/размышления/диалоги — одна база для ПК и телефона."""
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            mem = {"facts": 0, "reflections": 0, "note": ""}
+            q = parse_qs(parsed.query)
+            query_str = q.get("q", [""])[0]
             try:
-                from noah.mind.memory import KnowledgeStore
-                from noah.paths import app_data_dir
-                import os as _os
-                db = _os.path.join(str(app_data_dir()), "mind", "memory.db")
-                if _os.path.isfile(db):
-                    store = KnowledgeStore(db)
-                    st = store.stats()
-                    mem["facts"] = int(st.get("notes", 0))
-                    mem["reflections"] = int(st.get("reflections", 0))
-                    store.close()
-            except Exception as exc:
-                mem["note"] = f"разум недоступен: {exc}"
-            self._json(200, {"ok": True, "memory": mem})
+                limit = max(1, min(100, int(q.get("limit", ["20"])[0] or 20)))
+            except ValueError:
+                limit = 20
+            self._json(200, {"ok": True, "memory": memory_snapshot(query=query_str, limit=limit)})
             return
         if parsed.path == "/api/quick":
-            """Быстрые команды для телефона (один тап)."""
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            self._json(200, {"ok": True,
-                             "quick": self.state._profile.get("quick", []),
-                             "device": self.state._profile.get("device")})
+            self._json(200, {
+                "ok": True,
+                "quick": self.state._profile.get("quick", []),
+                "device": self.state._profile.get("device"),
+            })
             return
         if parsed.path == "/api/actions":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            items = [{"name": a.name, "risk": a.risk_for({}),
-                      "args": {}} for a in sorted(REGISTRY.values(),
-                                                  key=lambda x: (x.risk_for({}), x.name))]
+            items = [{"name": a.name, "risk": a.risk_for({}), "args": {}}
+                     for a in sorted(REGISTRY.values(), key=lambda x: (x.risk_for({}), x.name))]
             self._json(200, {"ok": True, "actions": items})
             return
         if parsed.path == "/api/personas":
@@ -1028,14 +1727,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "токен"})
                 return
             try:
-                import os as _os
                 from noah.actions.appgen import _app_kind, _apps_dir
                 ad = _apps_dir()
                 apps = []
-                if _os.path.isdir(ad):
-                    for slug in sorted(_os.listdir(ad)):
-                        full = _os.path.join(ad, slug)
-                        if _os.path.isdir(full):
+                if os.path.isdir(ad):
+                    for slug in sorted(os.listdir(ad)):
+                        full = os.path.join(ad, slug)
+                        if os.path.isdir(full):
                             apps.append({"slug": slug, "kind": _app_kind(full)})
                 self._json(200, {"ok": True, "apps": apps})
             except Exception as exc:
@@ -1045,18 +1743,17 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed, allow_app_cookie=True):
                 self._json(401, {"error": "токен"})
                 return
-            import os as _os
             from noah.actions.appgen import _apps_dir, _safe_app_file, _slug
             tail = parsed.path[len("/app/"):]
             parts = tail.split("/", 1)
             raw_slug = unquote(parts[0] or "")
             rel = unquote(parts[1]) if len(parts) > 1 and parts[1] else "index.html"
-            app_dir = _os.path.join(_apps_dir(), _slug(raw_slug))
-            target = _safe_app_file(app_dir, rel) if _os.path.isdir(app_dir) else None
-            if not target or not _os.path.isfile(target):
+            app_dir = os.path.join(_apps_dir(), _slug(raw_slug))
+            target = _safe_app_file(app_dir, rel) if os.path.isdir(app_dir) else None
+            if not target or not os.path.isfile(target):
                 self._json(404, {"error": "файл приложения не найден"})
                 return
-            ext = _os.path.splitext(target)[1].lower()
+            ext = os.path.splitext(target)[1].lower()
             ctype = {
                 ".html": "text/html; charset=utf-8",
                 ".css": "text/css; charset=utf-8",
@@ -1064,7 +1761,7 @@ class _Handler(BaseHTTPRequestHandler):
                 ".svg": "image/svg+xml",
                 ".json": "application/json; charset=utf-8",
             }.get(ext, "text/plain; charset=utf-8")
-            raw_bytes = open(target, "rb").read()
+            raw_bytes = Path(target).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             if rel == "index.html":
@@ -1107,13 +1804,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not target.is_file():
                 self._json(404, {"error": "файл не найден"})
                 return
-            raw_bytes = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Disposition", f'attachment; filename="{clean_name}"')
-            self.send_header("Content-Length", str(len(raw_bytes)))
-            self.end_headers()
-            self.wfile.write(raw_bytes)
+            self._send_file_bytes(target)
             return
         self._json(404, {"error": "нет такого пути"})
 
@@ -1128,30 +1819,119 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             self._json(400, {"error": "плохой JSON"})
             return
+
+        if parsed.path == "/api/relay/reconnect":
+            from noah.config import load as load_cfg
+            rc = ((load_cfg() or {}).get("remote") or {}).get("relay") or {}
+            st = configure_relay(
+                enabled=bool(body.get("enabled", rc.get("enabled", True))),
+                url=str(body.get("url") or rc.get("url") or ""),
+                secret=str(body.get("secret") or rc.get("secret") or ""),
+                node_id=str(body.get("node_id") or rc.get("node_id") or "default"),
+                trusted_devices=list(body.get("trusted_devices") if "trusted_devices" in body else (rc.get("trusted_devices") or [])),
+                client_key=str(body.get("client_key") or rc.get("client_key") or ""),
+            )
+            self._json(200, {"ok": True, "relay": st})
+            return
         if parsed.path == "/api/office/save":
             raw_p = str(body.get("path") or body.get("name") or "")
-            res = save_office_document(
-                raw_p,
-                rows=body.get("rows"),
-                text=body.get("text"),
-            )
+            res = save_office_document(raw_p, rows=body.get("rows"), text=body.get("text"))
             self._json(200 if res.get("ok") else 400, res)
             return
         if parsed.path.startswith("/api/webhook/"):
             rule_id = unquote(parsed.path[len("/api/webhook/"):]).strip("/")
             from noah.actions.n8n import trigger_local_rule
-            res = trigger_local_rule(rule_id, payload=body if isinstance(body, dict) else {})
-            self._json(200, res)
+            self._json(200, trigger_local_rule(rule_id, payload=body if isinstance(body, dict) else {}))
             return
         if parsed.path == "/api/chat":
             text = str(body.get("text", "") or "").strip()
             if not text:
                 self._json(400, {"ok": False, "answer": "пустой текст"})
                 return
-            # привычка: вопрос с телефона
             self.state.record_usage("chat", text[:60])
-            r = self.state.ask_chat(text, str(body.get("rid") or "r"))
+            r = self.state.ask_chat(
+                text,
+                str(body.get("rid") or "r"),
+                session_id=str(body.get("session_id") or ""),
+            )
             self._json(200, r)
+            return
+        if parsed.path == "/api/sessions":
+            act = str(body.get("action") or "new").lower()
+            sid = str(body.get("session") or "")
+            if act == "new":
+                import uuid
+                new_sid = uuid.uuid4().hex[:12]
+                if self.state.bus.connected:
+                    self.state.bus.send({"type": "chat.new_session"})
+                self._json(200, {"ok": True, "session": new_sid})
+                return
+            if act == "switch" and sid:
+                if self.state.bus.connected:
+                    self.state.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
+                self._json(200, {"ok": True, "session": sid, "messages": get_session_messages(sid)})
+                return
+            if act == "delete" and sid:
+                n_del = delete_chat_session(sid)
+                if self.state.bus.connected:
+                    self.state.bus.send({"type": "memory.session.delete", "session": sid})
+                self._json(200, {"ok": True, "deleted": n_del})
+                return
+            self._json(400, {"ok": False, "error": "Некорректное действие для сессии."})
+            return
+        if parsed.path == "/api/profiles":
+            name = str(body.get("name") or "").strip()
+            res = switch_profile_local(name)
+            if res.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "profile.switch", "name": name})
+            self._json(200 if res.get("ok") else 400, res)
+            return
+        if parsed.path == "/api/reminders":
+            act = str(body.get("action") or "add").lower()
+            res = mutate_reminder(act, body)
+            if res.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "reminders.list"})
+            self._json(200 if res.get("ok") else 400, res)
+            return
+        if parsed.path == "/api/memory":
+            act = str(body.get("action") or "remember").lower()
+            if act == "remember":
+                res = remember_fact(str(body.get("text") or ""), topic=str(body.get("topic") or "мобильный"))
+                self._json(200 if res.get("ok") else 400, res)
+                return
+            self._json(400, {"ok": False, "error": f"Неизвестное действие памяти: {act}"})
+            return
+        if parsed.path in ("/api/contacts", "/api/projects", "/api/habits"):
+            kind = parsed.path.rsplit("/", 1)[-1]
+            act = str(body.get("action") or "add").lower()
+            res = mutate_personal(kind, act, body)
+            self._json(200 if res.get("ok") else 400, res)
+            return
+        if parsed.path == "/api/confirm":
+            res = self.state.resolve_confirm(
+                str(body.get("id") or ""),
+                bool(body.get("approved")),
+                bool(body.get("remember", False)),
+            )
+            self._json(200 if res.get("ok") else 404, res)
+            return
+        if parsed.path == "/api/backups":
+            res = create_pc_backup(tag=str(body.get("tag") or "mobile"))
+            self._json(200 if res.get("ok") else 500, res)
+            return
+        if parsed.path == "/api/heavy":
+            kind = str(body.get("kind") or "").strip().lower()
+            if not kind:
+                self._json(400, {"ok": False, "error": "Укажите kind тяжёлой задачи."})
+                return
+            job = start_heavy_job(
+                kind=kind,
+                prompt=str(body.get("prompt") or ""),
+                params=body.get("params") if isinstance(body.get("params"), dict) else {},
+                confirmed=bool(body.get("confirmed", False)),
+                sync_wait_s=max(0.0, min(25.0, float(body.get("sync_wait_s") or 0.0))),
+            )
+            self._json(200, {"ok": True, **job})
             return
         if parsed.path == "/api/action":
             name = str(body.get("name", "") or "")
@@ -1162,7 +1942,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "result": result})
             return
         if parsed.path == "/api/usage":
-            """Сброс привычек телефонного использования → общая память."""
             kind = str(body.get("kind", "mobile") or "mobile")
             detail = str(body.get("detail", "") or "")
             st = self.state.record_usage(kind, detail)
@@ -1251,6 +2030,35 @@ class _Handler(BaseHTTPRequestHandler):
                 "message": f"Файл «{clean_name}» ({len(raw)} Б) сохранён локально.",
             })
             return
+        if parsed.path == "/api/share/chunk":
+            res = save_share_chunk(
+                upload_id=str(body.get("upload_id") or ""),
+                name=str(body.get("name") or ""),
+                seq=int(body.get("seq") or 0),
+                total=int(body.get("total") or 0),
+                data_b64=str(body.get("data_b64") or ""),
+                max_bytes=MAX_SHARE_BYTES,
+            )
+            self._json(200 if res.get("ok") else 400, res)
+            return
+        if parsed.path == "/api/share/telegram":
+            raw_name = str(body.get("name") or "")
+            ok_name, clean_name, err = _safe_share_name(raw_name)
+            if not ok_name:
+                self._json(400, {"ok": False, "message": err})
+                return
+            target = _share_dir() / clean_name
+            if not target.is_file():
+                self._json(404, {"ok": False, "message": "Файл не найден в PairDrop."})
+                return
+            from noah.remote.telegram_bridge import send_telegram_file
+            ok_tg, msg_tg = send_telegram_file(
+                target,
+                caption=str(body.get("caption") or f"PairDrop: {clean_name}"),
+                as_photo=bool(body.get("as_photo", False)),
+            )
+            self._json(200 if ok_tg else 400, {"ok": ok_tg, "message": msg_tg})
+            return
         if parsed.path == "/api/share/delete":
             raw_name = str(body.get("name") or "")
             ok_name, clean_name, err = _safe_share_name(raw_name)
@@ -1291,34 +2099,79 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class RemoteServer:
-    """Пульт с телефона: локальный HTTP-сервер + шины Ноя."""
+    """Пульт с телефона: локальный HTTP-сервер + шина + опциональный VPS-туннель."""
 
-    def __init__(self, port: int = DEFAULT_PORT, bus_url: str = "ws://127.0.0.1:8765",
-                 token: str = ""):
+    def __init__(
+        self,
+        port: int = DEFAULT_PORT,
+        bus_url: str = "ws://127.0.0.1:8765",
+        token: str = "",
+        relay_cfg: dict | None = None,
+    ):
         self.port = int(port)
         self._http: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._relay_cfg = dict(relay_cfg) if isinstance(relay_cfg, dict) else None
         self.state = _RemoteState(bus_url, token)
         _Handler.state = self.state
 
     def start(self) -> str:
+        global _ACTIVE_SERVER
         if self._http is not None:
             return f"Пульт уже запущен на порту {self.port}"
         self.state.start()
         try:
             self._http = ThreadingHTTPServer(("0.0.0.0", self.port), _Handler)
+            self.port = int(self._http.server_address[1])
         except OSError as exc:
             self.state.stop()
             return f"Пульт: не удалось запустить порт {self.port} — {exc}"
-        self._thread = threading.Thread(target=self._http.serve_forever,
-                                        daemon=True, name="noah-remote")
+        self._thread = threading.Thread(
+            target=self._http.serve_forever, daemon=True, name="noah-remote",
+        )
         self._thread.start()
+        with _STATE_LOCK:
+            _ACTIVE_SERVER = self
+
+        relay_msg = ""
+        rc = self._relay_cfg
+        if rc is None:
+            try:
+                from noah.config import load as load_cfg
+                rc = ((load_cfg() or {}).get("remote") or {}).get("relay") or {}
+            except Exception:
+                rc = {}
+        if bool(rc.get("enabled", False)) and rc.get("url") and rc.get("secret"):
+            st = configure_relay(
+                enabled=True,
+                url=str(rc.get("url") or ""),
+                secret=str(rc.get("secret") or ""),
+                node_id=str(rc.get("node_id") or "default"),
+                trusted_devices=list(rc.get("trusted_devices") or []),
+                client_key=str(rc.get("client_key") or ""),
+                local_port=self.port,
+                local_token=self.state._token,
+            )
+            relay_msg = f" VPS-релей: {st.get('ws_url')}."
+
         return (f"Пульт запущен: http://<IP-Ноя>:{self.port}/ "
-                f"(токен: data/noah.token). Мобильная страница открыта на телефоне.")
+                f"(токен: data/noah.token). Мобильная страница открыта на телефоне.{relay_msg}")
 
     def stop(self) -> None:
+        global _ACTIVE_SERVER, _ACTIVE_RELAY
+        with _STATE_LOCK:
+            if _ACTIVE_SERVER is self:
+                _ACTIVE_SERVER = None
+            rel = _ACTIVE_RELAY
+            _ACTIVE_RELAY = None
+        if rel is not None:
+            try:
+                rel.stop()
+            except Exception:
+                pass
         if self._http is not None:
             self._http.shutdown()
+            self._http.server_close()
             self._http = None
         self.state.stop()
 

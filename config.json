@@ -237,7 +237,15 @@
   "remote": {
     "enabled": true,
     "port": 8800,
-    "host": "0.0.0.0"
+    "host": "0.0.0.0",
+    "relay": {
+      "enabled": false,
+      "url": "",
+      "secret": "",
+      "client_key": "",
+      "node_id": "default",
+      "trusted_devices": []
+    }
   },
   "gateway": {
     "poll_enabled": true,

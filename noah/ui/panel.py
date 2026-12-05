@@ -5665,6 +5665,36 @@ class Panel(QMainWindow):
         iv.addWidget(gb_bak)
         self._settings_extra.append(gb_bak)
 
+        # Этап 4: Удалённый доступ вне LAN через минимальный VPS-релей
+        gb_relay = QGroupBox("Удалённый доступ вне дома (VPS-релей)")
+        frl = QFormLayout(gb_relay)
+        _rcfg = ((self.cfg.get("remote") or {}).get("relay") or {})
+        self.cb_relay_on = QCheckBox("Включить исходящий VPS-туннель (без белого IP)")
+        self.cb_relay_on.setChecked(bool(_rcfg.get("enabled", False)))
+        frl.addRow(self.cb_relay_on)
+        self.ed_relay_url = QLineEdit(str(_rcfg.get("url") or ""))
+        self.ed_relay_url.setPlaceholderText("<домен-релея> или wss://<домен-релея>/ws/pc")
+        frl.addRow("Адрес релея:", self.ed_relay_url)
+        self.ed_relay_secret = QLineEdit(str(_rcfg.get("secret") or ""))
+        self.ed_relay_secret.setEchoMode(QLineEdit.Password)
+        self.ed_relay_secret.setPlaceholderText("NOAH_RELAY_SECRET")
+        frl.addRow("Секрет релея:", self.ed_relay_secret)
+        _rl_row = QHBoxLayout()
+        self.ed_relay_node = QLineEdit(str(_rcfg.get("node_id") or "default"))
+        self.ed_relay_node.setPlaceholderText("default")
+        btn_relay_conn = QPushButton("Разрешить хост и подключить")
+        btn_relay_conn.setCursor(Qt.PointingHandCursor)
+        btn_relay_conn.clicked.connect(self._relay_reconnect_clicked)
+        _rl_row.addWidget(self.ed_relay_node, 1)
+        _rl_row.addWidget(btn_relay_conn)
+        frl.addRow("ID узла / запуск:", _rl_row)
+        self.lbl_relay_status = QLabel("Статус релея: выключен (резерв — Telegram Bot API).")
+        self.lbl_relay_status.setObjectName("pageSub")
+        self.lbl_relay_status.setWordWrap(True)
+        frl.addRow(self.lbl_relay_status)
+        iv.addWidget(gb_relay)
+        self._settings_extra.append(gb_relay)
+
         # v0.33 (пункт дипсику №7): панель белого списка сетевых host.
         # Базовые host — код (не обходятся правками конфига); пользователь
         # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
@@ -5743,6 +5773,7 @@ class Panel(QMainWindow):
             self.ed_followup, self.ed_app_vol, self.ed_voice_vol,
             self.ed_voice_speed, self.ed_index_roots,
             self.ed_speaches_url, self.ed_speaches_model, self.ed_speaches_voice,
+            self.ed_relay_url, self.ed_relay_secret, self.ed_relay_node,
         ]
         for w in self._spec_widgets.values():
             edits.extend([w["key"], w["model"], w["base_url"]])
@@ -5753,7 +5784,8 @@ class Panel(QMainWindow):
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
             self.cb_email_on,
             self.cb_confirm_all, self.cb_privacy, self.cb_ss_on, self.cb_vision_on,
-            self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_avatar, self.cb_avatar_pin,
+            self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
+            self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
             self.cb_tray, self.cb_autostart, self.cb_index,
         ]
@@ -7949,6 +7981,19 @@ class Panel(QMainWindow):
         elif mtype == "mind_pro.result":
             if hasattr(self, "mind_pro_out"):
                 self.mind_pro_out.setPlainText(str(msg.get("message") or ""))
+        elif mtype == "relay.status":
+            rel = msg.get("relay") or {}
+            if hasattr(self, "lbl_relay_status"):
+                if rel.get("connected"):
+                    self.lbl_relay_status.setText(
+                        f"Статус релея: онлайн ({rel.get('ws_url') or ''}, запросов: {rel.get('requests_proxied', 0)})."
+                    )
+                elif rel.get("last_error"):
+                    self.lbl_relay_status.setText(f"Статус релея: {rel.get('last_error')}")
+                elif rel.get("configured"):
+                    self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}).")
+                else:
+                    self.lbl_relay_status.setText("Статус релея: выключен (резерв — Telegram Bot API).")
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -8192,6 +8237,19 @@ class Panel(QMainWindow):
                            .get("active", "default")), {})
                   .get("user_name", "")) or ""
         self.bus.send({"type": "supervisor.host_add", "host": host, "who": who})
+
+    def _relay_reconnect_clicked(self) -> None:
+        raw_url = (self.ed_relay_url.text() or "").strip() if hasattr(self, "ed_relay_url") else ""
+        if raw_url:
+            try:
+                from noah.remote.relay_client import extract_relay_host
+                host = extract_relay_host(raw_url)
+                if host:
+                    self.bus.send({"type": "supervisor.host_add", "host": host, "who": "owner_relay"})
+            except Exception:
+                pass
+        self._save_settings(silent=True)
+        self.bus.send({"type": "relay.reconnect"})
 
     def _host_remove_clicked(self) -> None:
         host = (self.ed_host_remove.text() or "").strip()
@@ -8459,6 +8517,13 @@ class Panel(QMainWindow):
             "index_depth": int((cfg.get("files", {}) or {}).get("index_depth", 16) or 16),
             "index_exclude": (cfg.get("files", {}) or {}).get("index_exclude", []),
         }
+        if hasattr(self, "cb_relay_on"):
+            _rem = cfg.setdefault("remote", {})
+            _rel = _rem.setdefault("relay", {})
+            _rel["enabled"] = bool(self.cb_relay_on.isChecked())
+            _rel["url"] = self.ed_relay_url.text().strip()
+            _rel["secret"] = self.ed_relay_secret.text().strip()
+            _rel["node_id"] = self.ed_relay_node.text().strip() or "default"
         cfgmod.save(cfg)
         self.bus.send({"type": "config.updated"})
         _pd = cfg.get("profiles", {}).get("data", {}).get(_active, {})

@@ -212,6 +212,14 @@ def sanitize_commercial_config(raw_cfg: dict | None = None) -> dict:
         base["gmail"]["user_email"] = "me"
     if isinstance(base.get("email"), dict):
         base["email"]["address"] = ""
+    if isinstance(base.get("remote"), dict):
+        rel = base["remote"].get("relay")
+        if isinstance(rel, dict):
+            rel["enabled"] = False
+            rel["url"] = ""
+            rel["secret"] = ""
+            rel["client_key"] = ""
+            rel["trusted_devices"] = []
     if isinstance(base.get("ui"), dict):
         base["ui"]["audio_output_device"] = None
         base["ui"]["audio_input_device"] = None

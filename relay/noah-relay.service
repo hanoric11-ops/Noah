@@ -1,0 +1,21 @@
+[Unit]
+Description=Noah Relay Server (Minimal VPS Tunnel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/noah-relay
+Environment="NOAH_RELAY_HOST=127.0.0.1"
+Environment="NOAH_RELAY_PORT=8780"
+EnvironmentFile=/etc/noah-relay.env
+ExecStart=/usr/bin/python3 /opt/noah-relay/noah_relay.py
+Restart=always
+RestartSec=3
+MemoryMax=256M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

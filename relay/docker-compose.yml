@@ -1,0 +1,14 @@
+services:
+  noah-relay:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    container_name: noah-relay
+    restart: unless-stopped
+    ports:
+      - "8780:8780"
+    environment:
+      NOAH_RELAY_SECRET: "${NOAH_RELAY_SECRET:?Укажите NOAH_RELAY_SECRET}"
+      NOAH_RELAY_CLIENT_KEY: "${NOAH_RELAY_CLIENT_KEY:-}"
+      NOAH_RELAY_MAX_MB: "36"
+    mem_limit: 256m

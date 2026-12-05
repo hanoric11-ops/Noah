@@ -170,8 +170,9 @@ def telegram_send_message(text: str, chat_id: str | None = None) -> str:
 
 def telegram(action: str = "status", text: str = "", chat_id: str = "",
                   channel_id: str = "", to: str = "", subject: str = "",
-                  limit: int = 0, max_results: int = 0, offset: int = 0) -> str:
-    """Единый фасад telegram. send требует подтверждения."""
+                  limit: int = 0, max_results: int = 0, offset: int = 0,
+                  file_path: str = "", as_photo: bool = False) -> str:
+    """Единый фасад telegram. send и send_file требуют подтверждения."""
     a = str(action or "status").strip().lower()
     if a == "status":
         return telegram_status()
@@ -179,29 +180,42 @@ def telegram(action: str = "status", text: str = "", chat_id: str = "",
         return telegram_get_updates(limit=limit or 20, offset=offset or None)
     if a == "send":
         return telegram_send_message(text, chat_id=chat_id)
+    if a == "send_file":
+        from noah.remote.telegram_bridge import send_telegram_file
+        _ok, msg = send_telegram_file(
+            file_path, chat_id=chat_id, caption=text, as_photo=bool(as_photo),
+        )
+        return msg
     return (f"telegram: неизвестное под-действие «{a}». "
-            "Доступны: status, updates, send.")
+            "Доступны: status, updates, send, send_file.")
 
 
 def _telegram_risk(a: dict) -> str:
-    return "confirm" if str(a.get("action", "")).strip().lower() == "send" else "safe"
+    return "confirm" if str(a.get("action", "")).strip().lower() in ("send", "send_file") else "safe"
 
 
 register(Action(
     name="telegram",
-    description="telegram: статус, получение и отправка. Под-действия: "
-                "status, updates, send.",
+    description="telegram: статус, получение, отправка текста и файлов. Под-действия: "
+                "status, updates, send, send_file.",
     parameters={
         "type": "object",
         "properties": {
-"action": {"type": "string", "description": "status/updates/send.", "default": "status"},
-            "text": {"type": "string", "description": "Текст сообщения."},
+            "action": {"type": "string", "description": "status/updates/send/send_file.", "default": "status"},
+            "text": {"type": "string", "description": "Текст сообщения или подпись к файлу."},
             "chat_id": {"type": "string", "description": "Чат (по умолчанию — из конфига)."},
+            "file_path": {"type": "string", "description": "Путь к отправляемому файлу (для send_file)."},
+            "as_photo": {"type": "boolean", "description": "Отправить как фото (для send_file).", "default": False},
             "limit": {"type": "integer", "description": "Лимит списка."},
         },
         "required": [],
     },
     risk=_telegram_risk,
     func=telegram,
-    details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Текст: {str(a.get('text', ''))[:200]}", f"Чат: {a.get('chat_id', '')}"],
+    details_fn=lambda a: [
+        f"Под-действие: {a.get('action', 'status')}",
+        f"Текст: {str(a.get('text', ''))[:200]}",
+        f"Чат: {a.get('chat_id', '')}",
+        f"Файл: {a.get('file_path', '')}",
+    ],
 ))

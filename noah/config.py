@@ -295,6 +295,15 @@ DEFAULTS: dict = {
         "enabled": True,             # автостарт локального web/mobile пульта (порт 8800)
         "port": 8800,
         "host": "0.0.0.0",
+        # Этап 4: минимальный VPS-релей для доступа к ПК вне LAN без белого IP
+        "relay": {
+            "enabled": False,
+            "url": "",               # адрес релея (wss://<host>/ws/pc)
+            "secret": "",            # общий HMAC-секрет с relay/noah_relay.py
+            "client_key": "",        # опциональный заголовок X-Relay-Key
+            "node_id": "default",
+            "trusted_devices": [],   # необязательный список ID доверенных устройств
+        },
     },
     "gateway": {
         "poll_enabled": True,        # фоновый опрос мессенджеров и почты (Telegram/Discord/IMAP/Gmail)
