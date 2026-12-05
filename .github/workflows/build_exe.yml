@@ -123,15 +123,19 @@ jobs:
         with:
           path: release_assets
 
-      - name: Опубликовать GitHub Release (атомарно)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+      - name: Подготовить плоский каталог файлов релиза
         run: |
           mkdir -p flat_assets
           find release_assets -type f -exec cp {} flat_assets/ \;
           ls -lh flat_assets/
-          gh release create "$REL_TAG" flat_assets/* \
-            --target "$GITHUB_SHA" \
-            --title "$REL_TAG" \
-            --notes "Релиз Ной $REL_TAG: Windows (Noah.exe, Portable ZIP, Noah_Setup.iss), Android (NoahMobile.apk) и SHA256SUMS.txt."
+
+      - name: Опубликовать GitHub Release (атомарно)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          body: "Релиз Ной — Windows (Noah.exe, Portable ZIP, Noah_Setup.iss), Android (NoahMobile.apk) и SHA256SUMS.txt."
+          files: flat_assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
