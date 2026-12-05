@@ -61,7 +61,16 @@ jobs:
           gradle-version: '8.7'
 
       - name: JUnit-тесты Android-транспорта (testDebugUnitTest)
-        run: gradle -p android testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle -p android testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG="$(grep -E -A 4 "Execution failed|What went wrong:|Caused by:|error:|FAILED" gradle_build.log | head -n 30 | tr '\n' ' ')"
+            echo "::error::${ERR_MSG:-$(tail -n 30 gradle_build.log | tr '\n' ' ')}"
+            exit "$rc"
+          fi
 
       - name: Сборка APK (Gradle, android/)
         run: |

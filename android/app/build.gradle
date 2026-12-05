@@ -26,6 +26,13 @@ android {
     }
     testOptions {
         unitTests.returnDefaultValues = true
+        unitTests.all { t ->
+            t.doFirst {
+                def jsonJars = t.classpath.filter { it.name.startsWith("json-") && it.name.endsWith(".jar") }
+                def others = t.classpath.filter { !(it.name.startsWith("json-") && it.name.endsWith(".jar")) }
+                t.classpath = jsonJars + others
+            }
+        }
     }
 }
 

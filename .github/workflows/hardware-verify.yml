@@ -78,7 +78,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
           $venvDir = Join-Path $cacheRoot "venv"
           $siteDir = Join-Path $cacheRoot "site"
-          $stampFile = Join-Path $cacheRoot ".deps_v2"
+          $stampFile = Join-Path $cacheRoot ".deps_v3"
 
           $sysPy = $null
           foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
@@ -106,7 +106,7 @@ jobs:
             Set-GhEnv "NOAH_PY" $pyExe
             if (-not (Test-Path $stampFile)) {
               & $pyExe -m pip install --upgrade pip
-              & $pyExe -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf
+              & $pyExe -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf fpdf2
               if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed" }
               [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
             }
@@ -118,7 +118,7 @@ jobs:
             Set-GhEnv "NOAH_PY" $rtPy
             Set-GhEnv "PYTHONPATH" "$siteDir;$env:GITHUB_WORKSPACE"
             if (-not (Test-Path $stampFile)) {
-              & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf
+              & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf fpdf2
               if ($LASTEXITCODE -ne 0) { throw "pip install --target failed" }
               [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
             }
@@ -134,7 +134,7 @@ jobs:
           echo "VERIFY_ARTIFACTS_DIR=$GITHUB_WORKSPACE/ci_artifacts" >> "$GITHUB_ENV"
           CACHE_ROOT="$RUNNER_TOOL_CACHE/_noah_ci_env"
           VENV_DIR="$CACHE_ROOT/venv"
-          STAMP="$CACHE_ROOT/.deps_v2"
+          STAMP="$CACHE_ROOT/.deps_v3"
           mkdir -p "$CACHE_ROOT"
           if [ ! -x "$VENV_DIR/bin/python" ]; then
             python3 -m venv "$VENV_DIR"
@@ -142,7 +142,7 @@ jobs:
           echo "NOAH_PY=$VENV_DIR/bin/python" >> "$GITHUB_ENV"
           if [ ! -f "$STAMP" ]; then
             "$VENV_DIR/bin/python" -m pip install --upgrade pip
-            "$VENV_DIR/bin/python" -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice python-docx openpyxl python-pptx pypdf
+            "$VENV_DIR/bin/python" -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice python-docx openpyxl python-pptx pypdf fpdf2
             touch "$STAMP"
           fi
 

@@ -730,7 +730,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
 def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
     lines.append("## 6. Этап 5 (Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery)")
     from noah.memory import Memory
-    from noah.mind.evolution import UpdateRecovery
+    from noah.mind.evolution import EvolutionEngine, UpdateRecovery
     from noah.mind.memory import KnowledgeStore, MemoryConsolidator
     from noah.ui import avatar as avmod, avatar_lib as alib
     from noah.voice_director import Qwen3TTSStudio, VoiceLatencyProfiler
@@ -792,17 +792,17 @@ def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> 
     hits = mem.search_dialogues("видеокарту", limit=5)
     mem.close()
 
-    ks = KnowledgeStore(str(data_dir / "s5_know.db"))
+    ks = KnowledgeStore(str(data_dir / "s5_know.db"), profile="hw")
     ks.remember("Тестовый факт этапа 5", topic="stage5", kind="факт", importance=3, profile="hw")
-    cons = MemoryConsolidator(ks).consolidate(profile="hw")
+    cons = MemoryConsolidator().consolidate(ks)
     ks.close()
 
-    ur = UpdateRecovery(data_dir / "s5_rec", backup_root=data_dir / "s5_bkp")
-    boot_st = ur.check_and_recover_on_startup()
-    s5_ok = bool(hits) and cons.get("ok", False) and (boot_st.get("action") == "noop")
+    ur = UpdateRecovery(EvolutionEngine(data_dir / "s5_ev"))
+    boot_st = ur.startup_begin_boot()
+    s5_ok = bool(hits) and (cons.get("status") == "ok") and (boot_st.get("status") == "clean")
     if not s5_ok:
         ok = False
-    lines.append(f"- Память и самовосстановление: search_hits=`{len(hits)}`, consolidate=`{cons.get('ok')}`, recovery=`{boot_st.get('action')}`\n")
+    lines.append(f"- Память и самовосстановление: search_hits=`{len(hits)}`, consolidate=`{cons.get('status')}`, recovery=`{boot_st.get('status')}`\n")
     return ok
 
 

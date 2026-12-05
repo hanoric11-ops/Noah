@@ -468,8 +468,17 @@ def test_stage53_worktree_supervisor_triad_checkpoints_and_recovery(tmp_path, mo
         mind.close()
 
 
-def test_stage5_avatar_shutdown_and_emotion_decay_contract():
+def test_stage5_avatar_shutdown_and_emotion_decay_contract(tmp_path):
     src = (ROOT / "noah" / "ui" / "avatar.py").read_text(encoding="utf-8")
     assert "self._web_view = None" in src
     assert "self._web_overlay = None" in src
     assert "self._push_web3d_emotion()" in src
+
+    import sys as _sys
+    if str(ROOT / "scripts") not in _sys.path:
+        _sys.path.insert(0, str(ROOT / "scripts"))
+    import verify_hardware as vh
+    lines = []
+    art = tmp_path / "art"
+    art.mkdir(parents=True, exist_ok=True)
+    assert vh.check_stage5_subsystems(lines, tmp_path / "hw", art) is True
