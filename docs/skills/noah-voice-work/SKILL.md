@@ -1,6 +1,7 @@
 ---
 name: noah-voice-work
-description: Works with Noah's voice system: ears, mouth, diagnostics. Use when the user asks about or works with voice.
+title: Голосовой тракт Ноя
+description: Работа с голосом и слухом Ноя: будилка, синтез речи Blue TTS, распознавание ушей и диагностика.
 ---
 
 1. Уши — stt_gigaam.py / faster-whisper (распознавание), валидатор

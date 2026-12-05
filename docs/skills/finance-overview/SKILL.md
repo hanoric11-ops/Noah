@@ -1,6 +1,7 @@
 ---
 name: finance-overview
-description: Creates a complete personal finance overview: income, expenses, net, trends. Use when the user wants a full finance picture.
+title: Общая картина личных финансов
+description: Сводный обзор финансового состояния: доходы, расходы, чистый остаток и финансовые цели.
 ---
 
 1. Собери доходы и расходы (по категориям).

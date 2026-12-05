@@ -438,17 +438,23 @@ class BlueMouth:
     # Blue TTS operating point (6 Euler steps — оптимально на CPU, CFG 4.0)
     _DEFAULT_STEPS = 6
     _DEFAULT_CFG = 4.0
-    _DEFAULT_SILENCE = 0.08  # с паузы между чанками
+    _DEFAULT_SILENCE = 0.34  # с логической паузы между предложениями
 
-    def __init__(self, voice: str = "maya", length_scale: float = 0.95,
-                 sentence_silence: float = 0.12, speed: float = 1.0,
+    def __init__(self, voice: str = "maya", length_scale: float = 1.04,
+                 sentence_silence: float = 0.36, speed: float = 0.94,
                  device: str = "auto"):
         self._voice = str(voice or "maya").strip().lower()
         if self._voice not in BLUE_VOICES:
             self._voice = "maya"
-        self._ls = max(0.5, min(1.5, float(length_scale or 0.95)))
-        self._ss = max(0.0, min(1.0, float(sentence_silence or 0.12)))
-        self._speed = max(0.6, min(1.6, float(speed or 1.0)))
+        ls = float(length_scale if length_scale is not None else 1.04)
+        ss = float(sentence_silence if sentence_silence is not None else 0.36)
+        spd = float(speed if speed is not None else 0.94)
+        # Мягкий апгрейд для старых нетронутых конфигов (0.95 / 0.12 / 1.0)
+        if ls == 0.95 and ss == 0.12 and spd == 1.0:
+            ls, ss, spd = 1.04, 0.36, 0.94
+        self._ls = max(0.5, min(1.5, ls))
+        self._ss = max(0.0, min(1.2, ss))
+        self._speed = max(0.6, min(1.6, spd))
         self._device = str(device or "auto").strip().lower()
         self._active_provider = "CPUExecutionProvider"
         self._lock = threading.Lock()
@@ -870,6 +876,91 @@ class BlueMouth:
         return t
 
     # ------------------------------------------------------------ синтез
+    @staticmethod
+    def _split_prosody_segments(raw_text: str, base_silence: float) -> list[tuple[str, float]]:
+        """Разбить текст на интонационные сегменты с логическими паузами.
+
+        Возвращает список ``(фраза, пауза_после_в_сек)``:
+          - граница абзаца (``\\n``): увеличенная пауза (``~1.4x``);
+          - конец предложения (``.!?…``): полная пауза ``base_silence``;
+          - внутри длинного предложения (``; : — ,`` с частями >= 16 симв.):
+            короткая смысловая пауза (``~0.48x``, 0.14..0.24 с).
+        """
+        text = str(raw_text or "").strip()
+        if not text:
+            return []
+        try:
+            from noah.voice_director import strip_voice_markers
+            text = strip_voice_markers(text)
+        except Exception:
+            pass
+
+        sent_sil = max(0.0, float(base_silence))
+        para_sil = max(0.44, sent_sil * 1.4) if sent_sil > 0 else 0.0
+        clause_sil = max(0.14, min(0.24, sent_sil * 0.48)) if sent_sil > 0 else 0.0
+
+        # Сначала убираем блоки кода до деления на абзацы, чтобы не рвать их по строкам
+        text = re.sub(r"```[\s\S]*?(?:```|$)", " ", text)
+        paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+        if not paragraphs:
+            return []
+
+        segments: list[tuple[str, float]] = []
+        for p_idx, para in enumerate(paragraphs):
+            is_last_para = (p_idx == len(paragraphs) - 1)
+            raw_sents = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", para) if x.strip()]
+            sents: list[str] = []
+            for rs in raw_sents:
+                # Короткие аббревиатуры/маркеры вроде «1.» или «т.» не выносим в отдельный сегмент
+                if sents and len(sents[-1]) < 8:
+                    sents[-1] = f"{sents[-1]} {rs}".strip()
+                else:
+                    sents.append(rs)
+            sents = sents or [para]
+            for s_idx, sent in enumerate(sents):
+                s = sent.strip()
+                if not s:
+                    continue
+                is_last_sent = (s_idx == len(sents) - 1)
+                after_sent = 0.0 if (is_last_para and is_last_sent) else (
+                    para_sil if is_last_sent else sent_sil
+                )
+
+                # Если предложение длинное — разбиваем на осмысленные клаузы
+                # по ';', ':', '—', или запятой (когда обе стороны достаточно полные)
+                if len(s) >= 52 and clause_sil > 0:
+                    parts: list[str] = []
+                    buf = s
+                    while len(buf) >= 52:
+                        # Ищем ближайший разделитель примерно в диапазоне 18..len-18
+                        split_at = -1
+                        for pat in (r"[;:]\s+", r"\s+[—–]\s+", r",\s+"):
+                            for m in re.finditer(pat, buf):
+                                pos = m.end()
+                                left_len = m.start()
+                                right_len = len(buf) - pos
+                                if left_len >= 16 and right_len >= 16:
+                                    split_at = pos
+                                    break
+                            if split_at > 0:
+                                break
+                        if split_at <= 0:
+                            break
+                        parts.append(buf[:split_at].strip())
+                        buf = buf[split_at:].strip()
+                    if buf:
+                        parts.append(buf)
+                    for k_idx, part in enumerate(parts):
+                        p_pause = after_sent if (k_idx == len(parts) - 1) else clause_sil
+                        segments.append((part, p_pause))
+                else:
+                    segments.append((s, after_sent))
+
+        if segments:
+            last_txt, _ = segments[-1]
+            segments[-1] = (last_txt, 0.0)
+        return segments
+
     def speak_wav(
         self,
         text: str,
@@ -881,12 +972,28 @@ class BlueMouth:
     ) -> Path:
         """Синтезировать WAV (44100 Гц моно). Блокирующий, из потока Speaker.
 
-        Текст → предобработка → IPA (g2p_ru) → Blue TTS synthesize
-        (text_is_phonemes=True) → аудио float32 → WAV.
+        Текст → просодические сегменты → предобработка → IPA (g2p_ru) →
+        Blue TTS synthesize (text_is_phonemes=True) → аудио float32 → WAV.
         """
-        text = self._prepare_text(text)
-        if not text:
+        raw_input = str(text or "").strip()
+        if not raw_input:
             raise EngineError("Пустой текст — озвучивать нечего.")
+        base_sil = self._ss if silence_duration is None else max(0.0, min(1.2, float(silence_duration)))
+        raw_segments = self._split_prosody_segments(raw_input, base_sil)
+        prepared_segments: list[tuple[str, float]] = []
+        for seg_raw, seg_pause in raw_segments:
+            prep = self._prepare_text(seg_raw)
+            if prep:
+                prepared_segments.append((prep, seg_pause))
+        if not prepared_segments:
+            single = self._prepare_text(raw_input)
+            if not single:
+                raise EngineError("Пустой текст — озвучивать нечего.")
+            prepared_segments = [(single, 0.0)]
+        else:
+            last_p, _ = prepared_segments[-1]
+            prepared_segments[-1] = (last_p, 0.0)
+
         v = str(voice_name or "").strip().lower()
         if v not in BLUE_VOICES:
             v = self._voice
@@ -907,12 +1014,7 @@ class BlueMouth:
                 self._load_style(v)
             except EngineError:
                 raise
-            # G2P: текст → IPA
-            ipa, oov = self._g2p(text)
-            if oov:
-                journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
-            if not ipa:
-                raise EngineError("G2P вернул пустой телефонный список")
+
             # Blue TTS synthesize с text_is_phonemes=True
             try:
                 _smul = max(0.75, min(1.35, float(speed_mul or 1.0)))
@@ -920,41 +1022,70 @@ class BlueMouth:
                 _smul = 1.0
             _tts_cfgs = getattr(self._tts, "cfgs", None)
             _rel = (_tts_cfgs.get("blue_release") or {}) if isinstance(_tts_cfgs, dict) else {}
-            _inf = (_rel.get("inference") or {}) if isinstance(_rel, dict) else {}
+            _inf = (_rel.get("inference") or {}) if isinstance(_tts_cfgs, dict) else {}
             _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
             if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
                 _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
-            # Бодрый естественный темп на русском (~1.18x при дефолтных настройках)
-            _pace_boost = 1.12 if _has_ru else 1.0
+            # Спокойный, разборчивый естественный темп на русском (~0.88–0.92x)
+            _pace_boost = 0.96 if _has_ru else 1.0
             speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _pace_boost * _smul)))
             _env_steps = int(os.environ.get("NOAH_BLUE_STEPS") or 0)
             _cfg_steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
             _steps = _env_steps if _env_steps > 0 else min(self._DEFAULT_STEPS, max(1, _cfg_steps))
             _default_cfg = float(_inf.get("cfg_scale", self._DEFAULT_CFG)) if isinstance(_inf, dict) else self._DEFAULT_CFG
             _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
-            _sil = self._DEFAULT_SILENCE if silence_duration is None else max(0.0, min(0.8, float(silence_duration)))
+            _sil = base_sil if len(prepared_segments) == 1 else 0.0
             t0 = time.time()
             _lang_arg = "ru" if _has_ru else "en"
-            audio, sr = self._tts(
-                ipa, lang=_lang_arg, style=self._style,
-                total_step=max(1, _steps),
-                speed=speed, cfg_scale=_cfg,
-                silence_duration=_sil,
-                text_is_phonemes=True)
+
             import numpy as _np
-            audio = _np.asarray(audio, dtype=_np.float32)
-            if audio.ndim == 2:
-                audio = audio[0]
-            audio = audio.reshape(-1)
+            chunks_audio: list = []
+            sr_final = int(getattr(self._tts, "sample_rate", 44100))
+            for idx, (seg_txt, seg_pause) in enumerate(prepared_segments):
+                ipa, oov = self._g2p(seg_txt)
+                if oov:
+                    journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
+                if not ipa:
+                    continue
+                seg_wav, sr = self._tts(
+                    ipa, lang=_lang_arg, style=self._style,
+                    total_step=max(1, _steps),
+                    speed=speed, cfg_scale=_cfg,
+                    silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
+                    text_is_phonemes=True)
+                seg_arr = _np.asarray(seg_wav, dtype=_np.float32)
+                if seg_arr.ndim == 2:
+                    seg_arr = seg_arr[0]
+                seg_arr = seg_arr.reshape(-1)
+                if seg_arr.size == 0 or not _np.isfinite(seg_arr).all():
+                    continue
+                try:
+                    _sr_ok = isinstance(sr, (int, float)) and _np.ndim(sr) == 0 and int(sr) >= 8000
+                except Exception:
+                    _sr_ok = False
+                if _sr_ok:
+                    sr_final = int(sr)
+                # Плавный 4 мс fade-in / fade-out на стыках, чтобы паузы звучали чисто без щелчков
+                if len(prepared_segments) > 1 and seg_arr.size > 0:
+                    fade_n = min(int(sr_final * 0.004), seg_arr.size // 4)
+                    if fade_n > 1:
+                        ramp = _np.linspace(0.0, 1.0, fade_n, dtype=_np.float32)
+                        seg_arr = seg_arr.copy()
+                        seg_arr[:fade_n] *= ramp
+                        seg_arr[-fade_n:] *= ramp[::-1]
+                chunks_audio.append(seg_arr)
+                if seg_pause > 0.0 and idx < len(prepared_segments) - 1:
+                    chunks_audio.append(_np.zeros(int(round(sr_final * seg_pause)), dtype=_np.float32))
+
+            if not chunks_audio:
+                journal.error("bluetts", "некорректный аудиосигнал при синтезе (пустой/NaN результат)")
+                raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
+
+            audio = _np.concatenate(chunks_audio) if len(chunks_audio) > 1 else chunks_audio[0]
+            sr = sr_final
             if audio.size == 0 or not _np.isfinite(audio).all():
                 journal.error("bluetts", f"некорректный аудиосигнал при синтезе (len={audio.size}, finite={bool(_np.isfinite(audio).all())})")
                 raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
-            # поддержка как возврата (wav, 44100), так и (wav, dur_onnx) в оригинальном blue_onnx
-            try:
-                _sr_ok = isinstance(sr, (int, float)) and _np.ndim(sr) == 0 and int(sr) >= 8000
-            except Exception:
-                _sr_ok = False
-            sr = int(sr) if _sr_ok else int(getattr(self._tts, "sample_rate", 44100))
             # peak limit до 0.95 (как в addon engine.py)
             peak = float(_np.max(_np.abs(audio)))
             if peak > 0.95:
@@ -968,8 +1099,8 @@ class BlueMouth:
                 w.writeframes(_np.clip(audio * 32767.0, -32768.0, 32767.0).astype(_np.int16).tobytes())
             dt = time.time() - t0
             secs = len(audio) / float(sr)
-            log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f)",
-                     secs, dt, v, speed)
+            log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f, сегм=%d)",
+                     secs, dt, v, speed, len(prepared_segments))
             return out
 
 
@@ -1588,9 +1719,9 @@ class Engine:
                 # G2P через text_is_phonemes=True + noah/g2p_ru.py.
                 self.mouth = BlueMouth(
                     voice=_blue_voice,
-                    length_scale=float(v.get("voice_length_scale", 0.95)),
-                    sentence_silence=float(v.get("voice_sentence_silence", 0.12)),
-                    speed=float(v.get("voice_speed", 1.0)),
+                    length_scale=float(v.get("voice_length_scale", 1.04)),
+                    sentence_silence=float(v.get("voice_sentence_silence", 0.36)),
+                    speed=float(v.get("voice_speed", 0.94)),
                     device=str(v.get("tts_device", "auto")))
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
@@ -1621,7 +1752,7 @@ class Engine:
 
         mouth.set_voice(str(v.get("tts_voice", DEFAULT_BLUE_VOICE)))
         try:
-            mouth.set_speed(float(v.get("voice_speed", 1.0)))
+            mouth.set_speed(float(v.get("voice_speed", 0.94)))
         except (TypeError, ValueError):
             pass
         if mouth.set_device(str(v.get("tts_device", "auto"))):

@@ -1,6 +1,7 @@
 ---
 name: git-workflow
-description: Performs Git operations: branching, commits, merges, rebase, diff. Use when the user asks to work with a Git repository.
+title: Работа с Git
+description: Операции в Git: ветвление, коммиты, слияния, rebase, просмотр diff и решение конфликтов.
 ---
 
 1. Сначала проверь состояние: git status, git branch, git log.

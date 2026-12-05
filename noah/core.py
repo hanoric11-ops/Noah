@@ -372,6 +372,10 @@ class NoahCore:
         self._chat_cancel_event = threading.Event()
         self._chat_lock = threading.Lock()
         self._chat_seq = 0
+        self._confirm_lock = threading.Lock()
+        self._pending_confirms: dict[str, dict] = {}
+        self._ui_bus_seen = False
+        self._confirm_timeout_s = 45.0
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
@@ -411,8 +415,7 @@ class NoahCore:
                 inbox: "_queue.Queue[dict]" = _queue.Queue()
 
                 def _on_msg(m: dict) -> None:
-                    if isinstance(m, dict) and m.get("type") == "chat.cancel":
-                        self.cancel_chat()
+                    self._on_bus_early(m)
                     inbox.put(m)
 
                 bus = BusClient(f"ws://{bind_address}:{self._port}",
@@ -515,10 +518,74 @@ class NoahCore:
             journal_log("ядро", "core_stopped")
         print("[NoahCore] Ядро Noah остановлено.")
 
+    def _on_bus_early(self, m: dict) -> None:
+        """Ранний перехват отмены и ответа подтверждения до очереди serve_loop."""
+        if not isinstance(m, dict):
+            return
+        mtype = str(m.get("type", "") or "")
+        if mtype == "chat.cancel":
+            self.cancel_chat()
+        elif mtype == "action.confirm_response":
+            self._resolve_confirm_response(m)
+
+    def _resolve_confirm_response(self, msg: dict) -> bool:
+        req_id = str(msg.get("id") or "")
+        if not req_id:
+            return False
+        with self._confirm_lock:
+            entry = self._pending_confirms.get(req_id)
+        if entry is None:
+            return False
+        entry["approved"] = bool(msg.get("approved"))
+        entry["event"].set()
+        return True
+
+    def _request_confirm_via_bus(self, name: str, args: dict) -> bool | None:
+        """Запросить подтверждение опасного действия у подключённой панели/консоли."""
+        bus = getattr(self, "_bus", None)
+        if bus is None or not getattr(self, "_ui_bus_seen", False):
+            return None
+        import json as _json
+        import uuid as _uuid
+        req_id = f"conf_{_uuid.uuid4().hex[:8]}"
+        ev = threading.Event()
+        entry = {"event": ev, "approved": None}
+        with self._confirm_lock:
+            self._pending_confirms[req_id] = entry
+        try:
+            args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
+            bus.send({"type": "chat.status", "state": "waiting_confirm",
+                      "detail": f"жду подтверждения: {name}"})
+            bus.send({
+                "type": "action.confirm_request",
+                "id": req_id,
+                "action": str(name),
+                "title": f"Разрешить действие «{name}»?",
+                "details": [f"Действие: {name}", f"Параметры: {args_preview}"],
+            })
+            timeout_s = float(getattr(self, "_confirm_timeout_s", 45.0) or 45.0)
+            deadline = time.time() + timeout_s
+            while not ev.is_set():
+                if self._chat_cancel_event.is_set() or time.time() >= deadline:
+                    break
+                ev.wait(timeout=0.15)
+            return entry.get("approved")
+        except Exception:
+            return None
+        finally:
+            with self._confirm_lock:
+                self._pending_confirms.pop(req_id, None)
+
     def cancel_chat(self) -> None:
         """Немедленно прервать текущую генерацию ответа мозга."""
         self._chat_seq += 1
         self._chat_cancel_event.set()
+        with self._confirm_lock:
+            pending = list(self._pending_confirms.values())
+        for entry in pending:
+            if entry.get("approved") is None:
+                entry["approved"] = False
+            entry["event"].set()
 
     def reload_runtime_config(self) -> None:
         """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
@@ -531,7 +598,9 @@ class NoahCore:
                         detail=f"{type(exc).__name__}: {exc}", level="w")
         try:
             from noah import llama_server as _ls
-            _ls.reconfigure_for_config()
+            reconf = _ls.reconfigure_for_config()
+            if not reconf.get("restarted"):
+                _ls.ensure_for_config()
         except Exception:
             pass
         # Зрение / ScreenWatcher
@@ -541,6 +610,7 @@ class NoahCore:
                 self._screenwatcher.interval = max(5, int(ss.get("watch_interval_sec", 20)))
                 self._screenwatcher.cfg = ss
                 want_ss = bool(ss.get("enabled", True))
+                self._screenwatcher.enabled = want_ss
                 alive = bool(self._screenwatcher._thread and self._screenwatcher._thread.is_alive())
                 if want_ss and not alive:
                     try:
@@ -927,10 +997,18 @@ class NoahCore:
                         out = (f"Действие «{name}» запрещено настройками разрешений хозяина.")
                         journal_log("ядро", "tool_denied_policy", detail=name)
                     elif risk == "confirm":
-                        out = (f"Действие «{name}» требует подтверждения хозяина. "
-                               "Не выполняй его молча: спроси разрешение и "
-                               "дождись согласия человека.")
-                        journal_log("ядро", "tool_confirm_needed", detail=name)
+                        approved = self._request_confirm_via_bus(name, args)
+                        if approved is True:
+                            out = str(self._action_execute(name, args))
+                            journal_log("ядро", "tool_call_confirmed", detail=name)
+                        elif approved is False:
+                            out = f"Пользователь запретил действие «{name}»."
+                            journal_log("ядро", "tool_confirm_denied", detail=name)
+                        else:
+                            out = (f"Действие «{name}» требует подтверждения хозяина. "
+                                   "Не выполняй его молча: спроси разрешение и "
+                                   "дождись согласия человека.")
+                            journal_log("ядро", "tool_confirm_needed", detail=name)
                     elif name == "job_search" and scope_profile:
                         _scoped_args = dict(args)
                         if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
@@ -1201,6 +1279,20 @@ class NoahCore:
                 lines.append(f"• {it.get('name', '?')} — {it.get('path', '')}")
             return "\n".join(lines)
 
+        # 5) Закрыть облачко уведомления / напоминания («закрой это напоминание»)
+        if _re.fullmatch(
+            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:закрой|убери|скрой|спрячь)\s+"
+            r"(?:это\s+|все\s+|всё\s+)?(?:напоминани[ея]|уведомлени[ея]|облачко|баннер)\s*[.!?]*",
+            low,
+        ):
+            bus = getattr(self, "_bus", None)
+            if bus is not None:
+                try:
+                    bus.send({"type": "notify.close_all"})
+                except Exception:
+                    pass
+            return "Закрыл уведомление на экране."
+
         return None
 
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
@@ -1375,7 +1467,7 @@ class NoahCore:
                     _ch_low = str(message.get("channel", "")).lower()
                     if _ch_low in ("mobile", "phone"):
                         chat_msgs.insert(0, {"role": "system", "content":
-                            "Ты ассистент Ноя, который отвечает на телeeфоне. "
+                            "Ты ассистент Ноя, который отвечает на телефоне. "
                             "Отвечай кратко и по делу (3-5 предложений, без "
                             "воды), предложи быстрые следующие действия, если "
                             "полезно. Пользователь на телефоне — учти это."})
@@ -2369,9 +2461,10 @@ class VoiceService:
     «Панель — отдельный процесс от ядра; каждый собирает движок сам»).
     """
 
-    def __init__(self, cfg: dict, send) -> None:
+    def __init__(self, cfg: dict, send, local_dispatch=None) -> None:
         self._cfg = cfg
         self._send = send
+        self._local_dispatch = local_dispatch
         self._wake = None           # WakeListener
         self._lock = threading.Lock()
         self._busy = False          # старт ушей в фоне — не блокировать цикл
@@ -2589,8 +2682,14 @@ class VoiceService:
             journal.log("голос", f"команда в мозг: «{text[:60]}»")
         except Exception:
             pass
+        cmd_msg = {"type": "chat.user", "text": text, "channel": "voice"}
         try:
-            self._send({"type": "chat.user", "text": text, "channel": "voice"})
+            # v0.38: hub не возвращает пакеты отправителю (if client is ws: continue),
+            # поэтому команда от ядрового VoiceService должна идти напрямую в локальный inbox!
+            if self._local_dispatch is not None:
+                self._local_dispatch(cmd_msg)
+            else:
+                self._send(cmd_msg)
         except Exception as _e:
             try:
                 from noah import journal
@@ -2662,6 +2761,7 @@ _KNOWN_TYPES = frozenset((
     "profile.switch", "profiles.edit", "profiles.delete",
     "quick.run", "files.open", "files.search", "files.smart_search",
     "files.rescan", "files.status", "clip.copied",
+    "action.confirm_response",
     "supervisor.host_add", "supervisor.host_remove",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
@@ -2726,6 +2826,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     if str(message.get("origin", "")) == "core" and not (
         msg_type == "chat.user" and str(message.get("channel", "")) == "voice"
     ):
+        return
+    if str(message.get("origin", "")) in ("ui", "ui-console"):
+        core._ui_bus_seen = True
+
+    if msg_type == "action.confirm_response":
+        core._resolve_confirm_response(message)
         return
 
     # ---- v0.30.0: голосовой тракт из интерфейса (см. VoiceService) ----
@@ -3438,6 +3544,22 @@ def serve_forever(port: int) -> int:
         return 2
 
     core = NoahCore(int(port))
+    # Авто-подхват уже установленных локальных GGUF (или оптимального диска),
+    # если config всё ещё указывает на отключённую Ollama/gemma3:4b-it-qat
+    try:
+        from noah import firstrun as _fr_boot, modelstore as _ms_boot
+        _loc_boot = ((core._config.get("brains") or {}).get("local") or {})
+        if (
+            _loc_boot.get("enabled", True)
+            and str(_loc_boot.get("provider") or "").lower() == "ollama"
+            and not _fr_boot._ollama_reachable(0.25)
+        ):
+            _chat_inst = [s for s in _ms_boot.installed_models() if s.role_hint != "vision"]
+            if _chat_inst:
+                _ms_boot.select(_chat_inst[0].id)
+                core.reload_runtime_config()
+    except Exception:
+        pass
     # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
     # llama.cpp сервер запускается сам, если в настройках выбрана
     # локальная модель (noah/llama_server.py). В фоне, без блокировки.
@@ -3473,8 +3595,7 @@ def serve_forever(port: int) -> int:
     inbox: "queue.Queue[dict]" = queue.Queue()
 
     def _on_bus_msg(m: dict) -> None:
-        if isinstance(m, dict) and m.get("type") == "chat.cancel":
-            core.cancel_chat()
+        core._on_bus_early(m)
         inbox.put(m)
 
     bus = BusClient(f"ws://127.0.0.1:{int(port)}", origin="core",
@@ -3491,7 +3612,7 @@ def serve_forever(port: int) -> int:
     # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт (будилка,
     # анти-эхо, follow-up) живёт в службе ядра — уши работают сразу
     # после старта и не зависят от открытой панели.
-    voice = VoiceService(core._config, bus.send)
+    voice = VoiceService(core._config, bus.send, local_dispatch=inbox.put)
     core.voice = voice
 
     label = _chat_model_label(core)
@@ -3533,6 +3654,30 @@ def serve_forever(port: int) -> int:
         except Exception as exc:
             journal_log("ядро", "screensense_start_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
+
+    # Фоновый автоподбор и загрузка моделей под железо (если панель не перехватила)
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
+        def _headless_autoprovision_check() -> None:
+            time.sleep(6.0)
+            try:
+                from noah import firstrun as _fr
+                if _fr.is_provision_running() or not _fr.needs_auto_provision():
+                    return
+                def _on_core_prov_done(res: dict) -> None:
+                    if not (isinstance(res, dict) and res.get("skipped")):
+                        try:
+                            inbox.put({"type": "config.updated"})
+                        except Exception:
+                            pass
+                _fr.auto_provision_async(on_done=_on_core_prov_done)
+            except Exception as exc:
+                journal_log("ядро", "autoprovision_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+        threading.Thread(
+            target=_headless_autoprovision_check,
+            daemon=True,
+            name="noah-core-autoprovision",
+        ).start()
 
     # Запускаем фоновый файловый индекс (Проводник) при включённой опции
     if getattr(core, "_fileindex", None) is not None and bool((core._config.get("files") or {}).get("index_enabled", True)):

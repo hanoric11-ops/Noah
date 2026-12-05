@@ -39,7 +39,10 @@ import json
 import threading
 import time
 from datetime import datetime
+import http.client
 from pathlib import Path
+import re
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from noah import journal
@@ -124,16 +127,22 @@ def entry(key: str) -> dict:
     return _load_state().get(key) or {}
 
 
+def _parse_content_range_total(header_val: str | None) -> int:
+    """Извлечь общий размер файла из Content-Range: bytes 0-99/1000 или */1000."""
+    m = re.search(r"/(\d+)\s*$", str(header_val or "").strip())
+    return int(m.group(1)) if m else 0
+
+
 def download(key: str, url: str, dst: Path, *, min_size: int = 1,
              progress=None, on_done=None, force: bool = False,
-             note_done: str = "уже скачано") -> Path:
-    """Скачать url в dst (атомарно) с журналом; вернуть путь к файлу.
+             note_done: str = "уже скачано", max_retries: int = 6) -> Path:
+    """Скачать url в dst (атомарно, с HTTP Range-докачкой и повторами); вернуть путь.
 
     Гарантии:
       • уже скачано (журнал done + файл живой) → мгновенный возврат;
       • файл есть, журнала нет → усыновляем (не перекачиваем);
-      • иначе качаем в dst.part → переименование → журнал done;
-      • любая ошибка → журнал error с причиной + RuntimeError по-русски.
+      • при обрыве сохраняем .part и докачиваем с Range: bytes=<offset>-;
+      • любая неисправимая ошибка → журнал error + RuntimeError по-русски.
     """
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -165,42 +174,107 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
         title = f"Загрузка: {dst.name}"
         emit("start", title=title, p=0.0, note=f"качаю {dst.name}…")
         part = dst.with_name(dst.name + ".part")
-        try:
-            req = Request(url, headers={"User-Agent": UA})
-            with urlopen(req, timeout=120) as resp, open(part, "wb") as f:
-                total = int(resp.headers.get("Content-Length") or 0)
-                done = 0
-                stamp = time.time()
-                while True:
-                    chunk = resp.read(1 << 18)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    done += len(chunk)
-                    now = time.time()
-                    if now - stamp >= 0.4:
-                        stamp = now
-                        if total:
-                            note = (f"{dst.name}: {done >> 20}/"
-                                    f"{total >> 20} МБ")
-                            if progress:
-                                progress(done / total, note)
-                            # v0.26.1: та же доля — в полоску панели
-                            emit("progress", title=title, p=done / total,
-                                 note=note)
-                        else:
-                            emit("progress", title=title, p=-1,
-                                 note=f"{dst.name}: {done >> 20} МБ")
-            if total and done < total:
-                raise RuntimeError(f"скачано {done} из {total} байт — обрыв")
-            if done < min_size:
-                raise RuntimeError(f"файл подозрительно мал ({done} байт)")
-            part.replace(dst)
-        except Exception as e:
+        if force:
             try:
                 part.unlink(missing_ok=True)
             except Exception:
                 pass
+        attempts = max(1, int(max_retries or 1))
+        wipe_part_on_fail = False
+        try:
+            done = 0
+            total = 0
+            last_err: Exception | None = None
+            for attempt in range(attempts):
+                existing = part.stat().st_size if part.is_file() else 0
+                headers = {"User-Agent": UA}
+                if existing > 0:
+                    headers["Range"] = f"bytes={existing}-"
+                try:
+                    req = Request(url, headers=headers)
+                    with urlopen(req, timeout=120) as resp:
+                        status_code = int(getattr(resp, "status", 200) or 200)
+                        cr_total = _parse_content_range_total(
+                            resp.headers.get("Content-Range") if getattr(resp, "headers", None) else ""
+                        )
+                        cl_val = int((resp.headers.get("Content-Length") if getattr(resp, "headers", None) else 0) or 0)
+                        if status_code == 206 and existing > 0:
+                            mode = "ab"
+                            done = existing
+                            total = cr_total or (existing + cl_val if cl_val else 0)
+                        else:
+                            mode = "wb"
+                            done = 0
+                            total = cl_val or cr_total
+                        stamp = time.time()
+                        with open(part, mode) as f:
+                            while True:
+                                chunk = resp.read(1 << 20)
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                done += len(chunk)
+                                now = time.time()
+                                if now - stamp >= 0.4:
+                                    stamp = now
+                                    if total:
+                                        note = (f"{dst.name}: {done >> 20}/"
+                                                f"{total >> 20} МБ")
+                                        if progress:
+                                            progress(min(0.999, done / total), note)
+                                        emit("progress", title=title, p=min(0.999, done / total),
+                                             note=note)
+                                    else:
+                                        emit("progress", title=title, p=-1,
+                                             note=f"{dst.name}: {done >> 20} МБ")
+                    if total and done < total:
+                        last_err = RuntimeError(f"скачано {done} из {total} байт — обрыв")
+                        if attempt + 1 < attempts:
+                            time.sleep(min(8.0, 1.5 * (attempt + 1)))
+                            continue
+                        raise last_err
+                    if done < min_size:
+                        wipe_part_on_fail = True
+                        raise RuntimeError(f"файл подозрительно мал ({done} байт)")
+                    last_err = None
+                    break
+                except HTTPError as he:
+                    if he.code == 416 and existing > 0:
+                        cr_tot = _parse_content_range_total(he.headers.get("Content-Range") if he.headers else "")
+                        if cr_tot and existing >= cr_tot and existing >= min_size:
+                            done = existing
+                            total = cr_tot
+                            last_err = None
+                            break
+                        try:
+                            part.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                        if attempt + 1 < attempts:
+                            continue
+                    if he.code in (400, 401, 403, 404, 410):
+                        wipe_part_on_fail = True
+                        raise
+                    last_err = he
+                    if attempt + 1 < attempts:
+                        time.sleep(min(8.0, 1.5 * (attempt + 1)))
+                        continue
+                    raise
+                except (URLError, OSError, TimeoutError, EOFError, http.client.HTTPException) as ne:
+                    last_err = ne
+                    if attempt + 1 < attempts:
+                        time.sleep(min(8.0, 1.5 * (attempt + 1)))
+                        continue
+                    raise
+            if last_err is not None:
+                raise last_err
+            part.replace(dst)
+        except Exception as e:
+            if wipe_part_on_fail:
+                try:
+                    part.unlink(missing_ok=True)
+                except Exception:
+                    pass
             _record(key, url=url, dst=str(dst), status="error",
                     note=f"{type(e).__name__}: {e}")
             # v0.9.17: причина ошибки загрузки — в чёрный ящик (для хозяина)

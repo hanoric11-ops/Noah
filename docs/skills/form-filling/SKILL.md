@@ -1,6 +1,7 @@
 ---
 name: form-filling
-description: Guides form filling: documents, fields, accuracy. Use when the user needs to fill forms.
+title: Заполнение анкет и форм
+description: Помощь при заполнении официальных бланков, анкет и заявлений с проверкой корректности полей.
 ---
 
 1. Определи форму и данные.

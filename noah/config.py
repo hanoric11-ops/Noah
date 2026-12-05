@@ -3,11 +3,46 @@
 # анкета-знакомство, контакты/навыки/проекты — личные разделы.
 import copy
 import json
+import os
 import threading
+from pathlib import Path
 
-from noah import BASE_DIR
+from noah import BASE_DIR, RESOURCE_DIR
+from noah.paths import app_data_dir
 
 CONFIG_PATH = BASE_DIR / "config.json"
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
+
+
+def _resolve_read_path() -> Path:
+    """Выбрать config.json для чтения с поддержкой frozen .exe и read-only установки."""
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return CONFIG_PATH
+    env_p = str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()
+    if env_p:
+        return Path(env_p)
+    user_p = Path(app_data_dir()) / "config.json"
+    if CONFIG_PATH.exists():
+        # При frozen-сборке в read-only каталоге предпочтём пользовательскую копию в app_data_dir
+        if RESOURCE_DIR != BASE_DIR and user_p.exists():
+            return user_p
+        return CONFIG_PATH
+    if user_p.exists():
+        return user_p
+    for cand in (RESOURCE_DIR / "config.default.json", RESOURCE_DIR / "config.json"):
+        if cand.exists():
+            return cand
+    return CONFIG_PATH
+
+
+def _resolve_write_path() -> Path:
+    """Выбрать записываемый путь config.json (уважая подмену CONFIG_PATH в тестах)."""
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return CONFIG_PATH
+    env_p = str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()
+    if env_p:
+        return Path(env_p)
+    return CONFIG_PATH
 
 DEFAULTS: dict = {
     "hub_port": 8765,
@@ -20,10 +55,9 @@ DEFAULTS: dict = {
             "enabled": True,
             "provider": "llamacpp",  # или "ollama"
             "base_url": "http://127.0.0.1:8080/v1",
-            # v0.30.2 «Меньше нагрузки»: qwen3:4b — лёгкая чат-модель
-            # с инструментами, без размышлений в fast-режиме. Раньше
-            # gpt-oss-20b с num_ctx 131072 физически перегружал ЦП.
-            "model": "qwen3:4b",
+            # v0.38: "auto" — локальный GGUF под железо через llama.cpp
+            # (либо пользовательская модель Ollama при provider="ollama").
+            "model": "auto",
             "num_ctx": 4096,
             # v0.36.3: ответ больше окна — гарантированный «контекст
             # переполнен». 16384 при окне 4096 заставляло qwen3:4b обрываться
@@ -47,6 +81,11 @@ DEFAULTS: dict = {
         },
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
+        "models_dir": "",                # авто-выбор лучшего диска (пусто → анализ дисков)
+        "exo": {                         # опциональный LAN-кластер вывода (Этап 6)
+            "enabled": False,
+            "nodes": ["http://127.0.0.1:52415"],
+        },
         "cloud": {
             "enabled": True,
             "provider": "groq",          # groq | openrouter | glm | glm_bigmodel
@@ -188,9 +227,9 @@ DEFAULTS: dict = {
         # Работает поверх встроенных правок (noah/accents.py).
         # v0.30.8: знак «+» РЕАЛЬНО применяется встроенным G2P.
         "accents": {},
-        "voice_length_scale": 0.95,  # v0.30.6: <1 — речь бодрее, паузы между словами короче
-        "voice_sentence_silence": 0.12,  # v0.30.6: тишина между предложениями, сек (v0.30.8: реально применяется)
-        "voice_speed": 1.0,                # v0.30.6: скорость речи (0.8–1.3)
+        "voice_length_scale": 1.04,  # v0.38: >1 — спокойная размеренная речь без торопливости
+        "voice_sentence_silence": 0.36,  # v0.38: естественная логическая пауза между предложениями, сек
+        "voice_speed": 0.94,                # v0.38: спокойный темп речи (0.7–1.4)
         # v0.36.4: настройки прежнего голосового движка (живая отделка
         # voice_dsp и экспериментальные гибриды «англ. тембр + ru») вместе
         # с ним удалены из проекта — ключи больше ни на что не влияют.
@@ -285,7 +324,7 @@ DEFAULTS: dict = {
         "change_threshold": 8.0,     # 0..100 — насколько должна смениться картинка
         "max_events": 60,
         "vision_enabled": True,      # анализ экрана локальной моделью зрения
-        "vision_model": "moondream", # ollama pull moondream (1.7 ГБ) / llava:7b / minicpm-v
+        "vision_model": "auto",      # auto (под железо: qwen25-vl-3b-vision / smolvlm-500m-vision)
     },
     # Фаза 4.6 «Интернет»: поиск в сети (DuckDuckGo + Википедия, без ключей).
     # В поисковик уходит ТОЛЬКО текст запроса — никаких личных данных.
@@ -341,9 +380,10 @@ def _migrate_profiles(cfg: dict) -> None:
 def load() -> dict:
     with _LOCK:
         raw = {}
-        if CONFIG_PATH.exists():
+        rpath = _resolve_read_path()
+        if rpath.exists():
             try:
-                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                raw = json.loads(rpath.read_text(encoding="utf-8"))
             except Exception:
                 raw = {}
         cfg = deep_merge(DEFAULTS, raw)
@@ -397,13 +437,31 @@ def load() -> dict:
         _voice = str(_v.get("tts_voice", "maya") or "maya").strip().lower()
         if _voice not in BLUE_VOICES:
             _v["tts_voice"] = "maya"
+        # v0.38: миграция прежних ускоренных дефолтов речи (1.0 / 0.95 / 0.12..0.25)
+        # на спокойный темп и естественные паузы; ручные правки хозяина не трогаем.
+        if (
+            _v.get("voice_length_scale") == 0.95
+            and _v.get("voice_sentence_silence") in (0.12, 0.2, 0.25)
+            and _v.get("voice_speed") == 1.0
+        ):
+            _v["voice_length_scale"] = 1.04
+            _v["voice_sentence_silence"] = 0.36
+            _v["voice_speed"] = 0.94
     except Exception:
         pass
     return cfg
 
 
 def save(cfg: dict) -> None:
+    payload = json.dumps(cfg, ensure_ascii=False, indent=2)
     with _LOCK:
-        CONFIG_PATH.write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        wpath = _resolve_write_path()
+        try:
+            wpath.parent.mkdir(parents=True, exist_ok=True)
+            wpath.write_text(payload, encoding="utf-8")
+        except OSError:
+            if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+                raise
+            fallback = Path(app_data_dir()) / "config.json"
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            fallback.write_text(payload, encoding="utf-8")

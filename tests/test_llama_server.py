@@ -117,3 +117,29 @@ def test_ensure_for_config_no_model(monkeypatch):
     out = ls.ensure_for_config()
     assert out["started"] is False
     assert "не установлена" in out["reason"]
+
+
+def test_spawn_uses_no_webui_only_when_supported(monkeypatch):
+    """_spawn не передаёт несуществующий --no-web-ui, а использует --no-webui из --help."""
+    cmds: list[list[str]] = []
+    monkeypatch.setattr(ls, "find_server_binary", lambda flavor="auto": Path("/tmp/llama-server"))
+    monkeypatch.setattr(ls.subprocess, "Popen", lambda cmd, **kw: cmds.append(cmd) or object())
+
+    monkeypatch.setattr(ls, "_server_help", lambda _b: "  --no-webui    disable web UI\n  --flash-attn [on|off|auto]\n")
+    ls._spawn(Path("m.gguf"), 8080, "127.0.0.1", 4096)
+    assert "--no-webui" in cmds[-1]
+    assert "--no-web-ui" not in cmds[-1]
+    assert ["--flash-attn", "on"] == cmds[-1][cmds[-1].index("--flash-attn"):cmds[-1].index("--flash-attn") + 2]
+
+
+def test_start_crash_includes_stderr_tail(tmp_path, monkeypatch):
+    """При падении llama-server start() добавляет хвост stderr в RuntimeError."""
+    bad = tmp_path / "bad_server.py"
+    bad.write_text("import sys; sys.stderr.write('invalid argument: --bad\\n'); sys.exit(2)\n", encoding="utf-8")
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    monkeypatch.setenv("NOAH_LLAMA_SERVER", str(bad))
+    port = _free_port()
+    with pytest.raises(RuntimeError, match="invalid argument: --bad"):
+        ls.start(model, port=port, ctx=512)
+

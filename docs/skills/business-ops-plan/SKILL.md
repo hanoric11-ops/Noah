@@ -1,6 +1,7 @@
 ---
 name: business-ops-plan
-description: Creates a business operations plan: processes, resources, efficiency. Use when the user needs an ops plan.
+title: Операционный план бизнеса
+description: Планирование операционной деятельности: процессы, ресурсы и повышение эффективности.
 ---
 
 1. Определи процессы и ресурсы.

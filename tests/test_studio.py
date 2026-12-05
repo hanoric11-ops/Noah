@@ -193,3 +193,61 @@ def test_studio_movie_generates_and_records(tmp_path, monkeypatch):
     assert "готово" in out and "task-1" in out
     out = execute("studio_history", {})
     assert "фильм" in out and "ролик о коте" in out
+
+
+def test_studio_text_uses_router_and_reports_errors_honestly(tmp_path, monkeypatch):
+    """studio_text не запускает повторно NoahCore и не пишет «готово» на ошибке мозга."""
+    from noah.paths import set_data_dir_override
+    import noah.config as cfg_mod
+    import noah.brains as brains_mod
+    import noah.core as core_mod
+
+    set_data_dir_override(str(tmp_path))
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", tmp_path / "config.json")
+    cfg_mod.save({"brains": {"local": {"enabled": True, "provider": "ollama"}}})
+
+    def _forbid_core(*a, **kw):
+        raise AssertionError("studio_text не должен поднимать второй NoahCore")
+
+    monkeypatch.setattr(core_mod, "NoahCore", _forbid_core)
+
+    assert "пустой" in execute("studio_text", {"prompt": "   "}).lower()
+
+    # 1) BrainError -> честный «мозг недоступен», не «готово»
+    class _FailingRouter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, *a, **kw):
+            raise brains_mod.BrainError("тестовый отказ мозга")
+
+    monkeypatch.setattr(brains_mod, "Router", _FailingRouter)
+    err_out = execute("studio_text", {"prompt": "Напиши абзац"})
+    assert "готово" not in err_out.lower()
+    assert "недоступен" in err_out.lower() and "BrainError" in err_out
+
+    # 2) Ошибка в тексте ответа -> честный «недоступен»
+    class _ErrStrRouter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, *a, **kw):
+            return "[ОШИБКА] тест", [], "mock"
+
+    monkeypatch.setattr(brains_mod, "Router", _ErrStrRouter)
+    err_str_out = execute("studio_text", {"prompt": "Напиши абзац"})
+    assert "готово" not in err_str_out.lower()
+    assert "недоступен" in err_str_out.lower()
+
+    # 3) Успешный ответ -> готово и соблюдение лимита max_words
+    class _OkRouter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, messages, *a, **kw):
+            return " ".join(f"слово{i}" for i in range(25)), [], "mock"
+
+    monkeypatch.setattr(brains_mod, "Router", _OkRouter)
+    ok_out = execute("studio_text", {"prompt": "Рассказ", "max_words": 12})
+    assert ok_out.startswith("Студия-текст: готово")
+    assert "слово11" in ok_out and "слово12" not in ok_out

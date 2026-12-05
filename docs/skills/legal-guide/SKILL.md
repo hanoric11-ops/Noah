@@ -1,6 +1,7 @@
 ---
 name: legal-guide
-description: Explains general legal concepts and documents: contracts, rights, procedures. Use when the user asks about law or documents.
+title: Правовая грамотность и документы
+description: Пояснение общих юридических понятий, условий договоров, прав и типовых процедур.
 ---
 
 1. Определи вопрос и юридический аспект.

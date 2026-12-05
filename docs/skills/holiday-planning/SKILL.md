@@ -1,6 +1,7 @@
 ---
 name: holiday-planning
-description: Plans holidays and special days: traditions, gifts, food. Use when the user needs to plan a holiday.
+title: Подготовка к праздникам
+description: Планирование праздников и торжеств: традиции, меню, подарки, декор и график подготовки.
 ---
 
 1. Определи праздник и цели.

@@ -1,6 +1,7 @@
 ---
 name: language-exchange
-description: Plans language exchange practice: partners, topics, sessions. Use when the user wants language exchange.
+title: Языковой обмен и разговорная практика
+description: Организация языковой практики с носителями: темы для беседы, формат созвонов и задания.
 ---
 
 1. Определи язык и цель.

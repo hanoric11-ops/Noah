@@ -1,53 +1,419 @@
-"""Визард первого запуска Ной (пункт 1: standalone exe + авто-модель).
+"""Визард первого запуска и автоподбор комплекта Ной под железо.
 
-Пользовательский сценарий (29.11.2026, пункт 1):
-  1) при первом запуске Ной сверяется с железом пользователя;
-  2) РЕКОМЕНДУЕТ локальную модель, лучше подходящую для его функционала;
-  3) пользователь выбирает модель — начинается автоматическая загрузка
-     модели в корень программы (прогресс в панели по закону dlman);
-  4) после установки Ной работает с этой моделью БЕЗ Ollama
-     (llama.cpp сервер запускается сам — noah/llama_server.py);
+Пользовательский сценарий:
+  1) при запуске Ной анализирует ресурсы ПК (ЦП, ОЗУ, VRAM) и все диски;
+  2) выбирает оптимальный диск для хранения моделей с достаточным свободным
+     местом (сохраняется в config.brains.models_dir);
+  3) автоматически подбирает полный комплект моделей под ресурсы ПК:
+       • локальный мозг (GGUF чат-модель под ОЗУ/VRAM/диск),
+       • модель зрения (Qwen2.5-VL 3B или SmolVLM 500M + mmproj),
+       • движок llama-server (PrismML / llama.cpp),
+       • голос и слух (Blue TTS v3 + GigaAM-v3 + Whisper);
+  4) при отсутствии готовых моделей автоматически скачивает выбранный
+     комплект в фоне (с полоской прогресса dlman) без Ollama;
   5) в настройках можно отказаться от облачных (route_mode = local_only)
-     или наоборот — cloud_first / local_first.
-
-Функции:
-  • needs_wizard()      — показать визард? (см. modelstore.needs_wizard);
-  • wizard_plan()       — железо + рекомендации (для отображения);
-  • run_wizard()        — оркестрация: probe → рекомендации → выбор →
-                          установка → выбор модели → route-mode → done.
-                          Колбэки progress(p, note) и choose(ids) позволяют
-                          вешать это на GUI/консоль без повторной логики.
+     или использовать облачные (cloud_first / local_first).
 """
 from __future__ import annotations
 
 import logging
+import os
+import socket
+import threading
 
 from noah import hwprobe
-from noah.modelstore import (hardware_line, install, model,
-                             recommend, select, status_line)
+from noah.modelstore import (
+    discover_storage_candidates,
+    hardware_line,
+    install,
+    is_installed,
+    model,
+    recommend,
+    select,
+    select_optimal_models_dir,
+    status_line,
+)
 from noah import modelstore as _ms
 
 log = logging.getLogger("noah.firstrun")
+_provision_lock = threading.Lock()
+_provision_thread: threading.Thread | None = None
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        if os.name == "nt":
+            import ctypes
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _provision_lock_path():
+    from noah.config import app_data_dir
+    return app_data_dir() / ".autoprovision.lock"
+
+
+def _acquire_cross_process_lock() -> bool:
+    """Межпроцессный lock между ядром и панелью, чтобы не качать одно и то же дважды."""
+    import json
+    import time as _t
+    lp = _provision_lock_path()
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                payload = json.dumps({"pid": os.getpid(), "ts": _t.time()}).encode("utf-8")
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                raw = json.loads(lp.read_text(encoding="utf-8"))
+                pid = int(raw.get("pid") or 0)
+                ts = float(raw.get("ts") or 0.0)
+                if pid == os.getpid():
+                    return True
+                if _pid_alive(pid) and (_t.time() - ts) < 7200:
+                    return False
+                lp.unlink(missing_ok=True)
+            except Exception:
+                try:
+                    lp.unlink(missing_ok=True)
+                except Exception:
+                    return False
+        except Exception:
+            return True
+    return False
+
+
+def _release_cross_process_lock() -> None:
+    try:
+        import json
+        lp = _provision_lock_path()
+        if not lp.exists():
+            return
+        try:
+            raw = json.loads(lp.read_text(encoding="utf-8"))
+            if int(raw.get("pid") or 0) == os.getpid():
+                lp.unlink(missing_ok=True)
+        except Exception:
+            lp.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _ollama_reachable(timeout_s: float = 0.35) -> bool:
+    """Быстрая проверка: запущен ли локальный Ollama-сервер на 11434."""
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def _pick_whisper_model(ram_gb: float) -> str:
+    if ram_gb >= 12.0:
+        return "small"
+    if ram_gb >= 6.0:
+        return "base"
+    return "tiny"
+
+
+def build_full_stack_plan(prof: dict | None = None, *, persist_dir: bool = False) -> dict:
+    """Подобрать полный комплект моделей (мозг, зрение, голос, слух) и лучший диск."""
+    p = dict(prof or hwprobe.probe())
+    storage_cands = discover_storage_candidates()
+    best_disk_gb = max(
+        [float(p.get("disk_free_gb") or 0.0)]
+        + [float(c.get("free_gb") or 0.0) for c in storage_cands]
+    )
+    eff_prof = dict(p)
+    eff_prof["disk_free_gb"] = best_disk_gb
+
+    import inspect as _insp
+    _rec_params = _insp.signature(recommend).parameters
+    if "role" in _rec_params:
+        main_recs = recommend(eff_prof, limit=3, role="main")
+        vision_recs = recommend(eff_prof, limit=2, role="vision")
+    else:
+        main_recs = recommend(eff_prof, limit=3)
+        vision_recs = []
+    main_spec, main_reason = main_recs[0] if main_recs else (None, "не хватает ресурсов ОЗУ/диска")
+    vis_spec, vis_reason = vision_recs[0] if vision_recs else (None, "не хватает ресурсов ОЗУ/диска")
+
+    # Размер для подбора диска: чат + зрение + голос
+    need_gb = 1.0
+    if main_spec is not None:
+        need_gb += float(main_spec.disk_gb)
+    if vis_spec is not None:
+        need_gb += float(vis_spec.disk_gb)
+
+    chosen_dir, dir_info = select_optimal_models_dir(
+        required_gb=need_gb,
+        persist=persist_dir,
+        candidates=storage_cands if storage_cands else None,
+    )
+
+    ram_gb = float(p.get("ram_gb") or 0.0)
+    whisper_tier = _pick_whisper_model(ram_gb)
+
+    try:
+        from noah.llama_server import find_server_binary
+        need_server = find_server_binary() is None
+    except Exception:
+        need_server = False
+
+    return {
+        "hardware": p,
+        "hardware_line": hardware_line(eff_prof),
+        "storage_candidates": storage_cands,
+        "models_dir": str(chosen_dir),
+        "models_dir_reason": dir_info.get("reason", ""),
+        "models_dir_free_gb": float(dir_info.get("free_gb") or best_disk_gb),
+        "main_model": {
+            "id": main_spec.id,
+            "name": main_spec.name,
+            "size_gb": main_spec.size_gb,
+            "reason": main_reason,
+            "installed": is_installed(main_spec.id),
+        } if main_spec else None,
+        "vision_model": {
+            "id": vis_spec.id,
+            "name": vis_spec.name,
+            "size_gb": vis_spec.size_gb,
+            "reason": vis_reason,
+            "installed": is_installed(vis_spec.id),
+        } if vis_spec else None,
+        "voice": {
+            "mouth": "Blue TTS v3 (ONNX, 44.1 кГц)",
+            "ears_primary": "GigaAM-v3 (ONNX int8)",
+            "ears_fallback": f"faster-whisper ({whisper_tier})",
+        },
+        "needs_server_binary": need_server,
+        "recommendations": [
+            {"id": spec.id, "name": spec.name, "description": spec.description,
+             "size_gb": spec.size_gb, "reason": reason}
+            for spec, reason in main_recs
+        ],
+    }
+
+
+def needs_auto_provision() -> bool:
+    """Нужно ли автоматически доустановить базовый локальный стек (мозг или зрение)."""
+    from noah.config import load as _load_cfg
+    cfg = _load_cfg()
+    local = (cfg.get("brains") or {}).get("local") or {}
+    if not local.get("enabled", True):
+        return False
+    prov = str(local.get("provider") or "llamacpp").strip().lower()
+    # Если пользователь явно поднял живую Ollama с моделью — не перебиваем её
+    if prov == "ollama" and _ollama_reachable():
+        return False
+    need_main = _ms.needs_wizard()
+    # Если хотя бы одна vision-модель уже установлена, её не качаем повторно
+    need_vision = not any(is_installed(v.id) for v in _ms.vision_models())
+    return bool(need_main or need_vision)
+
+
+def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None = None) -> dict:
+    """Автоматически настроить оптимальный диск, модели (мозг + глаза) и скачать недостающее."""
+    from noah.config import load as _load_cfg, save as _save_cfg
+
+    plan = build_full_stack_plan(persist_dir=True)
+    cfg = _load_cfg()
+    brains = cfg.setdefault("brains", {})
+    local = brains.setdefault("local", {})
+    prov = str(local.get("provider") or "llamacpp").strip().lower()
+
+    # Убираем устаревшие ссылки на ollama / несуществующую gemma3:4b-it-qat, если Ollama нет
+    if prov == "ollama" and not _ollama_reachable():
+        local["provider"] = "llamacpp"
+        cur_base = str(local.get("base_url") or "").strip().rstrip("/")
+        if not cur_base or cur_base in ("http://127.0.0.1:11434", "http://localhost:11434"):
+            local["base_url"] = "http://127.0.0.1:8080/v1"
+        _save_cfg(cfg)
+
+    def _emit(stage: str, msg: str, frac: float | None = None) -> None:
+        log.info("автоподбор [%s]: %s", stage, msg)
+        if progress is not None and frac is not None:
+            try:
+                progress(frac, msg)
+            except Exception:
+                pass
+        if on_step is not None:
+            try:
+                on_step(stage, msg)
+            except Exception:
+                pass
+
+    _emit("plan", f"Хранилище: {plan['models_dir']} ({plan['models_dir_reason']})", 0.02)
+
+    installed_any: list[str] = []
+    errors: list[str] = []
+
+    # 1. Бинарник llama-server (если ещё не установлен)
+    if plan.get("needs_server_binary"):
+        _emit("engine", "Скачиваю встроенный движок llama-server…")
+        try:
+            from noah.llama_server import download_prismml_server
+            download_prismml_server(progress=progress)
+            installed_any.append("llama-server")
+        except Exception as exc:
+            errors.append(f"llama-server: {exc}")
+
+    # 2. Основной чат-мозг под железо
+    main_info = plan.get("main_model")
+    if main_info and not main_info.get("installed"):
+        mid = main_info["id"]
+        _emit("main", f"Устанавливаю локальный мозг: {main_info['name']} (~{main_info['size_gb']:.1f} ГБ)…")
+        try:
+            install(mid, progress=progress)
+            eff_route = route_mode or str(brains.get("route_mode") or "local_first")
+            select(mid, route_mode=eff_route)
+            installed_any.append(mid)
+        except Exception as exc:
+            errors.append(f"{mid}: {exc}")
+    elif main_info and main_info.get("installed"):
+        # Убеждаемся, что модель выбрана вместо старых заглушек (вроде gemma3:4b-it-qat)
+        cur_m = str(local.get("model") or "")
+        spec_m = model(main_info["id"])
+        if spec_m and (not cur_m or ":" in cur_m or _ms.resolve_model_path(cur_m) is None):
+            select(main_info["id"], route_mode=route_mode or str(brains.get("route_mode") or "local_first"))
+
+    # 3. Локальная VLM-модель зрения (глаза + mmproj)
+    vis_info = plan.get("vision_model")
+    if vis_info and not vis_info.get("installed"):
+        vid = vis_info["id"]
+        _emit("vision", f"Устанавливаю модель зрения: {vis_info['name']} (~{vis_info['size_gb']:.2f} ГБ)…")
+        try:
+            install(vid, progress=progress)
+            select(vid)
+            installed_any.append(vid)
+        except Exception as exc:
+            errors.append(f"{vid}: {exc}")
+    elif vis_info and vis_info.get("installed"):
+        cfg_now = _load_cfg()
+        ss = cfg_now.setdefault("screensense", {})
+        if not ss.get("vision_model") or ss.get("vision_model") in ("moondream", "auto"):
+            select(vis_info["id"])
+
+    # 4. Запуск локального llama-server, если чат-модель на месте
+    try:
+        from noah.llama_server import ensure_for_config
+        ensure_for_config()
+    except Exception:
+        pass
+
+    _emit("done", "Автоподбор и загрузка завершены." if not errors else "Завершено с предупреждениями.", 1.0)
+    return {
+        "ok": len(errors) == 0,
+        "chat_model": (main_info or {}).get("id", ""),
+        "vision_model": (vis_info or {}).get("id", ""),
+        "models_dir": plan.get("models_dir", ""),
+        "plan": plan,
+        "installed": installed_any,
+        "errors": errors,
+    }
+
+
+def is_provision_running() -> bool:
+    """True, пока идёт фоновое авто-скачивание моделей (в этом или другом процессе Ной)."""
+    with _provision_lock:
+        if _provision_thread is not None and _provision_thread.is_alive():
+            return True
+    try:
+        import json
+        import time as _t
+        lp = _provision_lock_path()
+        if lp.exists():
+            raw = json.loads(lp.read_text(encoding="utf-8"))
+            pid = int(raw.get("pid") or 0)
+            ts = float(raw.get("ts") or 0.0)
+            if _pid_alive(pid) and (_t.time() - ts) < 7200:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def auto_provision_async(
+    *,
+    progress=None,
+    on_step=None,
+    on_done=None,
+    force: bool = False,
+) -> threading.Thread | None:
+    """Запустить автоподбор и скачивание комплекта в фоне (не блокируя GUI и не дублируясь)."""
+    if not force and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
+        return None
+    global _provision_thread
+    with _provision_lock:
+        if _provision_thread is not None and _provision_thread.is_alive():
+            return _provision_thread
+        if not force and not needs_auto_provision():
+            if on_done is not None:
+                try:
+                    on_done({"ok": True, "skipped": True})
+                except Exception:
+                    pass
+            return None
+        if not _acquire_cross_process_lock():
+            if on_done is not None:
+                try:
+                    on_done({"ok": True, "skipped": True})
+                except Exception:
+                    pass
+            return None
+
+        def _worker() -> None:
+            res: dict = {}
+            try:
+                res = auto_provision_stack(progress=progress, on_step=on_step)
+            except Exception as exc:
+                res = {"ok": False, "error": str(exc), "errors": [str(exc)]}
+            finally:
+                _release_cross_process_lock()
+            if on_done is not None:
+                try:
+                    on_done(res)
+                except Exception:
+                    pass
+
+        _provision_thread = threading.Thread(
+            target=_worker, daemon=True, name="noah-auto-provision"
+        )
+        _provision_thread.start()
+        return _provision_thread
 
 
 def needs_wizard() -> bool:
-    """Нужно ли показывать визард первого запуска (см. modelstore)."""
+    """Нужно ли показать визард первого запуска (см. modelstore)."""
     return _ms.needs_wizard()
 
 
 def wizard_plan() -> dict:
-    """Железо + рекомендации + состояние — для панели/консоли."""
-    prof = hwprobe.probe()
-    recs = recommend(prof)
+    """Железо + рекомендации + оптимальный диск + состояние — для панели/консоли."""
+    full = build_full_stack_plan(persist_dir=False)
     return {
         "needed": needs_wizard(),
-        "hardware": prof,
-        "hardware_line": hardware_line(prof),
-        "recommendations": [
-            {"id": spec.id, "name": spec.name, "description": spec.description,
-             "size_gb": spec.size_gb, "reason": reason}
-            for spec, reason in recs
-        ],
+        "hardware": full["hardware"],
+        "hardware_line": full["hardware_line"],
+        "models_dir": full["models_dir"],
+        "models_dir_reason": full["models_dir_reason"],
+        "vision_model": full["vision_model"],
+        "voice": full["voice"],
+        "recommendations": full["recommendations"],
         "status": status_line(),
     }
 

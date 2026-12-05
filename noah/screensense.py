@@ -34,7 +34,7 @@ DEFAULTS = {
     "change_threshold": 8.0,      # 0..100: насколько должна смениться картинка
     "max_events": 60,             # сколько последних изменений помнить
     "vision_enabled": True,       # анализ через локальную модель зрения
-    "vision_model": "moondream",  # ollama pull moondream (1.7 ГБ) / llava:7b / minicpm-v
+    "vision_model": "auto",       # auto (под железо: qwen25-vl-3b-vision / smolvlm-500m-vision) или конкретная модель
 }
 
 
@@ -68,6 +68,10 @@ class ScreenWatcher:
         if not self.enabled:
             log.info("Зрение выключено в настройках (screensense.enabled=false)")
             return
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._failed = False
         self._thread = threading.Thread(target=self._loop, daemon=True, name="screen-watcher")
         self._thread.start()
         log.info("Наблюдатель экрана запущен (каждые %d с, порог %.1f)", self.interval, self.threshold)
@@ -77,24 +81,50 @@ class ScreenWatcher:
 
     # ------------------------------------------------------------ цикл взгляда
     def _loop(self) -> None:
-        # mss и PIL импортируем лениво: без них Ной работает, но без зрения
         try:
-            import mss  # noqa: F401
-            from PIL import Image  # noqa: F401
+            import PIL.Image as _pil_img  # noqa: F401
+            del _pil_img
         except Exception as e:
-            log.warning("Зрение недоступно (нет mss/Pillow): %s", e)
+            log.warning("Зрение недоступно (нет Pillow): %s", e)
             self._failed = True
             return
 
-        # первый взгляд сразу, дальше — по интервалу
+        # первый взгляд сразу, дальше — по интервалу; не умираем из-за единичного сбоя захвата (UAC/блокировка)
+        consec_fails = 0
         while not self._stop.is_set():
             try:
-                self._tick()
+                thumb = self._capture_thumb()
+                if thumb is not None:
+                    consec_fails = 0
+                    self._failed = False
+                    with self._lock:
+                        prev = self._prev_thumb
+                        self._prev_thumb = thumb
+                    if prev is not None:
+                        diff = images_diff(prev, thumb)
+                        if diff >= self.threshold:
+                            now = time.time()
+                            with self._lock:
+                                self._events.append(now)
+                                self._total_changes += 1
+                                self._last_change_ts = now
+                            self._save_latest()
+                            log.debug("Экран изменился (diff=%.1f)", diff)
+                            if self.on_change:
+                                try:
+                                    self.on_change(now, diff)
+                                except Exception:
+                                    pass
+                else:
+                    consec_fails += 1
+                    if consec_fails >= 3:
+                        self._failed = True
             except Exception:
-                if not self._failed:
-                    log.exception("Сбой взгляда на экран — отключаю наблюдение")
-                self._failed = True
-                return
+                consec_fails += 1
+                if consec_fails == 1:
+                    log.exception("Сбой взгляда на экран — повторю позже")
+                if consec_fails >= 3:
+                    self._failed = True
             self._stop.wait(self.interval)
 
     def _tick(self) -> None:
@@ -123,23 +153,33 @@ class ScreenWatcher:
                     pass
 
     # ------------------------------------------------------------ съёмка
+    @staticmethod
+    def _grab_pil_image():
+        """Снять экран через mss, либо fallback на PIL.ImageGrab."""
+        from PIL import Image
+        try:
+            import mss
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
+                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                raw = sct.grab(mon)
+                return Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception:
+            pass
+        try:
+            from PIL import ImageGrab
+            return ImageGrab.grab()
+        except Exception:
+            return None
+
     def _capture_thumb(self):
         """Карликовый ч/б снимок экрана (для сравнения). None, если не вышло."""
         try:
-            import mss
-            from PIL import Image
-        except Exception:
-            self._failed = True
-            return None
-        try:
-            with mss.mss() as sct:
-                mon = sct.monitors[1]  # основной монитор
-                raw = sct.grab(mon)
-                img = Image.frombytes("RGB", raw.size, raw.rgb)
+            img = self._grab_pil_image()
         except Exception as e:
             if not self._failed:
                 log.warning("Не удалось снять экран: %s", e)
-            self._failed = True
+            return None
+        if img is None:
             return None
         self._failed = False
         return to_thumb(img)
@@ -148,14 +188,9 @@ class ScreenWatcher:
         """Полный снимок экрана в файл (JPEG, уменьшенный до 1280 px по ширине)."""
         img = None
         try:
-            import mss
-            from PIL import Image
-            with mss.mss() as sct:
-                mon = sct.monitors[1]
-                raw = sct.grab(mon)
-                img = Image.frombytes("RGB", raw.size, raw.rgb)
+            img = self._grab_pil_image()
         except Exception as e:
-            log.debug("mss capture failed: %s", e)
+            log.debug("screen capture failed: %s", e)
             img = None
         if img is None and sys.platform != "win32":
             import shutil as _sh
@@ -220,8 +255,11 @@ class ScreenWatcher:
     def describe(self, question: str = "", base_url: str = "http://localhost:11434") -> str:
         """«Что на экране?» — снимок + ЛОКАЛЬНЫЙ анализ.
 
-        Порядок: модель зрения Ollama (если включена и установлена) →
-        встроенный OCR Windows. Облако не используется никогда.
+        Порядок:
+          1) локальный VLM-сервер Ноя (llama-server с --mmproj на базе
+             Qwen2.5-VL-3B или SmolVLM-500M — автоподъём без Ollama);
+          2) внешний/локальный сервер Ollama (если указан и отвечает);
+          3) встроенный OCR (WinRT OCR / tesseract).
         """
         now_png = self.screen_dir / "now.jpg"
         path = self._capture_full(now_png)
@@ -230,6 +268,9 @@ class ScreenWatcher:
                     "(возможно, нет доступа к рабочему столу).")
 
         if self.cfg.get("vision_enabled", True):
+            answer = self._vision_local_llamacpp(path, question)
+            if answer:
+                return answer
             answer = self._vision(path, question, base_url)
             if answer:
                 return answer
@@ -238,12 +279,70 @@ class ScreenWatcher:
             head = "Вот что я прочитал на экране (локальный OCR):\n"
             return head + ocr
         return (
-            "Пока не могу разобрать экран: ни модель зрения, ни OCR не доступны.\n"
-            "Чтобы я научился понимать экран, установи модель зрения (она маленькая и локальная):\n"
-            "    ollama pull moondream\n"
-            f"(модель из настроек: {self.cfg.get('vision_model', 'moondream')}) — "
-            "после этого спроси «что на экране?» ещё раз."
+            "Пока не могу разобрать экран: локальная модель зрения ещё не "
+            "загружена, а текст через OCR не найден.\n"
+            "Ной может сам скачать компактную модель зрения под ваше железо "
+            "(SmolVLM 500M или Qwen2.5-VL 3B) — откройте Настройки → Модели "
+            "или нажмите «Подобрать и скачать всё»."
         )
+
+    def _vision_local_llamacpp(self, img_path: Path, question: str) -> str:
+        """Локальный VLM через встроенный llama-server (--mmproj)."""
+        try:
+            from noah.llama_server import ensure_vision_server
+            res = ensure_vision_server(str(self.cfg.get("vision_model", "") or ""))
+            if not res.get("ok") or not res.get("base_url"):
+                return ""
+            return self._vision_openai_v1(
+                img_path,
+                question,
+                base_url=str(res["base_url"]),
+                model=str(res.get("model") or "vision"),
+            )
+        except Exception:
+            return ""
+
+    def _vision_openai_v1(self, img_path: Path, question: str, *, base_url: str, model: str) -> str:
+        try:
+            import requests
+        except Exception:
+            return ""
+        prompt = (question or "").strip() or (
+            "Опиши по-русски, что сейчас на экране компьютера: какие окна или программы "
+            "открыты, что на них видно. Кратко, 2-4 предложения, по делу."
+        )
+        try:
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        except Exception:
+            return ""
+        oa_url = base_url.rstrip("/")
+        if not oa_url.endswith("/chat/completions"):
+            if oa_url.endswith("/v1"):
+                oa_url += "/chat/completions"
+            else:
+                oa_url += "/v1/chat/completions"
+        oa_payload = {
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                ],
+            }],
+            "stream": False,
+            "temperature": 0.4,
+            "max_tokens": 512,
+        }
+        try:
+            r2 = requests.post(oa_url, json=oa_payload, timeout=180)
+            if r2.status_code == 200:
+                choices = r2.json().get("choices") or []
+                if choices:
+                    return str((choices[0].get("message") or {}).get("content") or "").strip()
+        except Exception:
+            return ""
+        return ""
 
     # --- локальная модель зрения (Ollama или локальный OpenAI-compatible сервер) ---
     def _vision(self, img_path: Path, question: str, base_url: str) -> str:
@@ -252,6 +351,8 @@ class ScreenWatcher:
         except Exception:
             return ""
         model = str(self.cfg.get("vision_model", "moondream") or "moondream").strip()
+        if model == "auto":
+            model = "moondream"
         prompt = (question or "").strip() or (
             "Опиши по-русски, что сейчас на экране компьютера: какие окна или программы "
             "открыты, что на них видно. Кратко, 2-4 предложения, по делу."
@@ -274,26 +375,7 @@ class ScreenWatcher:
                 if txt:
                     return txt
             if r.status_code in (404, 405):
-                # Fallback для локального llama-server OpenAI /v1/chat/completions (vision mmproj)
-                oa_url = base_url.rstrip("/") + "/v1/chat/completions"
-                oa_payload = {
-                    "model": model,
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        ],
-                    }],
-                    "stream": False,
-                    "temperature": 0.4,
-                    "max_tokens": 512,
-                }
-                r2 = requests.post(oa_url, json=oa_payload, timeout=180)
-                if r2.status_code == 200:
-                    choices = r2.json().get("choices") or []
-                    if choices:
-                        return str((choices[0].get("message") or {}).get("content") or "").strip()
+                return self._vision_openai_v1(img_path, question, base_url=base_url, model=model)
         except Exception:
             return ""  # локальный сервер не запущен — тихо уходим к OCR
         return ""

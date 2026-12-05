@@ -1,6 +1,7 @@
 ---
 name: baking-guide
-description: Guides baking: recipes, techniques, troubleshooting. Use when the user wants to bake.
+title: Выпечка и кондитерское дело
+description: Рецепты и технологии выпечки: тесто, температурный режим, решение типичных проблем.
 ---
 
 1. Определи блюдо и опыт.

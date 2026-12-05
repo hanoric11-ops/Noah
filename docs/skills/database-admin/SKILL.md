@@ -1,6 +1,7 @@
 ---
 name: database-admin
-description: Manages databases: backup, queries, performance. Use when the user needs database administration.
+title: Администрирование баз данных
+description: Работа с БД: проектирование таблиц, оптимизация запросов, резервное копирование и производительность.
 ---
 
 1. Определи задачу и СУБД.

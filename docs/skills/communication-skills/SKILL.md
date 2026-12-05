@@ -1,6 +1,7 @@
 ---
 name: communication-skills
-description: Improves communication: clarity, active listening, feedback. Use when the user wants to communicate better.
+title: Навыки общения
+description: Улучшение коммуникации: ясность изложения, активное слушание и конструктивная обратная связь.
 ---
 
 1. Определи ситуацию и цель.

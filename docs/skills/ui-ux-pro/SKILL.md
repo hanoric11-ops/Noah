@@ -1,6 +1,7 @@
 ---
 name: ui-ux-pro
-description: Designs and critiques interfaces for visual hierarchy, spacing, typography, accessibility contrast, keyboard ergonomics and polish. Use when reviewing or designing UI, web layouts, desktop panels, or UX flows.
+title: UI/UX дизайн и аудит интерфейсов
+description: Проектирование и разбор интерфейсов: визуальная иерархия, отступы, контраст, удобство клавиатуры и эргономика.
 ---
 
 Профессиональный UI/UX-аудит и дизайн интерфейсов (`ui-ux-pro`).

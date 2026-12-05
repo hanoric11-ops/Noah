@@ -1,6 +1,7 @@
 ---
 name: invitation-draft
-description: Drafts invitations and messages for events: wording, tone. Use when the user needs to invite someone.
+title: Тексты приглашений
+description: Написание приглашений на встречи, праздники и деловые мероприятия в подходящем стиле.
 ---
 
 1. Определи мероприятие и тон.

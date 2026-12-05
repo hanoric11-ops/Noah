@@ -1,6 +1,7 @@
 ---
 name: layout-design
-description: Designs layouts: grid, spacing, structure. Use when the user needs to arrange content or a page.
+title: Вёрстка и дизайн макетов
+description: Проектирование макетов страниц и экранов: модульная сетка, отступы, баланс и визуальная структура.
 ---
 
 1. Определи содержание и структуру.

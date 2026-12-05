@@ -1,6 +1,7 @@
 ---
 name: travel-research
-description: Researches destinations: attractions, transport, tips. Use when the user asks about a place to visit.
+title: Изучение направлений для поездок
+description: Сбор информации о городах и странах: достопримечательности, транспорт, бюджет и местные особенности.
 ---
 
 1. Определи место и интересы.

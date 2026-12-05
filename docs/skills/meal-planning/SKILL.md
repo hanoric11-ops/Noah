@@ -1,6 +1,7 @@
 ---
 name: meal-planning
-description: Plans meals for a week: variety, budget, nutrition. Use when the user wants to plan meals.
+title: Меню и план питания на неделю
+description: Составление сбалансированного меню на неделю с учётом бюджета, вкусов и разнообразия блюд.
 ---
 
 1. Определи задачи, время, бюджет.

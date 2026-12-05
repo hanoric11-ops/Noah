@@ -1,6 +1,7 @@
 ---
 name: game-recommendation
-description: Recommends games: genre, platform, difficulty. Use when the user wants game recommendations.
+title: Подбор компьютерных игр
+description: Рекомендация игр по любимому жанру, платформе, сложности и атмосфере.
 ---
 
 1. Определи жанр, платформу и уровень.

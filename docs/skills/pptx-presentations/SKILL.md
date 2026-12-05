@@ -1,6 +1,7 @@
 ---
 name: pptx-presentations
-description: Creates and edits PowerPoint presentations: slides, layout, text, images. Use when the user asks to build a presentation or slides.
+title: Создание презентаций PowerPoint
+description: Разработка презентаций (.pptx): структура слайдов, тезисы, макет и визуальные акценты.
 ---
 
 1. Создавай презентацию через python-pptx: каждый слайд как Layout (заголовок, титры, пустой).

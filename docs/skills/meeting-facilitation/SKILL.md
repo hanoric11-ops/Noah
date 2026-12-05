@@ -1,6 +1,7 @@
 ---
 name: meeting-facilitation
-description: Facilitates meetings: agenda, engagement, outcomes. Use when the user needs to run a meeting.
+title: Проведение совещаний и встреч
+description: Организация продуктивных встреч: повестка, тайминг, вовлечение участников и фиксация итогов.
 ---
 
 1. Определи цели и участников.

@@ -1,6 +1,7 @@
 ---
 name: tax-basics
-description: Explains tax basics: types, deductions, deadlines. Use when the user asks about taxes.
+title: Основы налогообложения
+description: Понятное объяснение видов налогов, налоговых вычетов, ставок и сроков подачи деклараций.
 ---
 
 1. Определи страну и ситуацию.

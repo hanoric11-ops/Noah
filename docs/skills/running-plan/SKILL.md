@@ -1,6 +1,7 @@
 ---
 name: running-plan
-description: Creates a running plan: distance, pace, progression. Use when the user wants to start or improve running.
+title: План беговых тренировок
+description: Составление программы для бега: дистанция, темп, постепенный прогресс и восстановление.
 ---
 
 1. Определи уровень и цель.

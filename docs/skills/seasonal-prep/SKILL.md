@@ -1,6 +1,7 @@
 ---
 name: seasonal-prep
-description: Plans seasonal preparations: home, garden, supplies. Use when the user needs to prepare for a season.
+title: Сезонная подготовка
+description: Чек-листы подготовки дома, гардероба, техники и участка к смене времени года.
 ---
 
 1. Определи сезон и задачи.

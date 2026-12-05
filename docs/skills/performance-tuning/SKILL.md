@@ -1,6 +1,7 @@
 ---
 name: performance-tuning
-description: Optimizes system and application performance: CPU, memory, startup. Use when the user asks to speed up or optimize.
+title: Оптимизация производительности ПК
+description: Ускорение системы и программ: анализ нагрузки на процессор, память, диски и автозапуск.
 ---
 
 1. Определь bottleneck: что тормозит (приложение, запуск, память).

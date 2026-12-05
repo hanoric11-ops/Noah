@@ -1,6 +1,7 @@
 ---
 name: math-problems
-description: Solves math problems step by step: arithmetic, algebra, geometry. Use when the user asks to solve a math problem.
+title: Решение математических задач
+description: Пошаговое решение задач по арифметике, алгебре, геометрии и высшей математике с пояснениями.
 ---
 
 1. Понимай задачу: что дано, что найти.

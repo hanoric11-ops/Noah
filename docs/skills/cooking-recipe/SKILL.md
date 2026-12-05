@@ -1,6 +1,7 @@
 ---
 name: cooking-recipe
-description: Creates and adapts recipes: ingredients, steps, tips. Use when the user wants a recipe or cooking help.
+title: Кулинарные рецепты
+description: Подбор и адаптация рецептов под имеющиеся продукты: ингредиенты, шаги и кулинарные советы.
 ---
 
 1. Определи блюдо и количество.

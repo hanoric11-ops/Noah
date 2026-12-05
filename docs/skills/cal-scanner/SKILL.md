@@ -1,6 +1,7 @@
 ---
 name: cal-scanner
-description: Estimates meal calories, macronutrients (protein, fat, carbs) and portion assumptions from a meal description or screen/photo input. Use when the user asks to count calories or analyze a dish.
+title: Счётчик калорий и КБЖУ
+description: Оценка калорийности и БЖУ блюд по описанию, фото или скриншоту с учётом размера порции.
 ---
 
 Оценка калорийности и БЖУ блюд (`cal-scanner`).

@@ -1,6 +1,7 @@
 ---
 name: knitting-guide
-description: Guides knitting and needlework: patterns, techniques, troubleshooting. Use when the user wants to knit.
+title: Вязание и рукоделие
+description: Помощь по вязанию спицами и крючком: разбор схем, подбор пряжи и исправление ошибок.
 ---
 
 1. Определи проект и уровень.

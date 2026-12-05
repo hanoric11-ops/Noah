@@ -1,6 +1,7 @@
 ---
 name: repair-guide
-description: Guides minor home repairs and fixes: diagnosis, steps, tools. Use when the user asks how to fix something at home.
+title: Мелкий домашний ремонт
+description: Инструкции по простому бытовому ремонту: диагностика поломки, нужные инструменты и безопасный порядок работ.
 ---
 
 1. Выясни, что не работает и как ведёт себя.

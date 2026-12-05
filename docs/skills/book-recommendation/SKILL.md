@@ -1,6 +1,7 @@
 ---
 name: book-recommendation
-description: Recommends books: genre, level, mood. Use when the user wants book recommendations.
+title: Рекомендации книг
+description: Подбор книг под настроение, жанр, интересы и уровень подготовки.
 ---
 
 1. Определи жанр и тон.

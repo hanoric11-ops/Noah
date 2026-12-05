@@ -1,6 +1,7 @@
 ---
 name: project-planning
-description: Plans projects: scope, milestones, risks, tasks. Use when the user asks to plan a project.
+title: Управление и планирование проектов
+description: Детальное планирование проектной работы: цели, этапы, распределение ресурсов и контроль рисков.
 ---
 
 1. Определи цель и результат.

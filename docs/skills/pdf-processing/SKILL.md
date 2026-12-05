@@ -1,7 +1,9 @@
 ---
 name: pdf-processing
-description: Extracts text and tables from PDF files, fills PDF forms. Use when working with PDF documents or document extraction.
+title: Работа с PDF-документами
+description: Извлечение текста и таблиц из PDF-файлов, анализ содержания и помощь в заполнении форм.
 ---
+
 1. Открой PDF с помощью read_text_file или action для файлов.
 2. Выдели текст по частям — каждый отрывок до 1000 символов.
 3. Для таблиц переведи ячейки в строки.

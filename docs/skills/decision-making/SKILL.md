@@ -1,6 +1,7 @@
 ---
 name: decision-making
-description: Guides decision-making: criteria, options, evaluation. Use when the user needs to make a decision.
+title: Принятие решений
+description: Структурирование сложных решений: критерии выбора, сравнение вариантов и оценка последствий.
 ---
 
 1. Определи решение и критерии.

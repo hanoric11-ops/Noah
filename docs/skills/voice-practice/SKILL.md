@@ -1,6 +1,7 @@
 ---
 name: voice-practice
-description: Guides voice and speech practice: exercises, tone, clarity. Use when the user wants to improve voice.
+title: Постановка голоса и дикция
+description: Упражнения для голоса, дыхания, дикции и выразительности речи.
 ---
 
 1. Определи задачу.

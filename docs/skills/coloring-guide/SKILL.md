@@ -1,6 +1,7 @@
 ---
 name: coloring-guide
-description: Guides coloring and illustration: technique, tools, progression. Use when the user wants to color or illustrate.
+title: Раскрашивание и иллюстрация
+description: Советы по раскрашиванию и иллюстрации: выбор материалов, светотень и пошаговая техника.
 ---
 
 1. Определи стиль и инструмент.

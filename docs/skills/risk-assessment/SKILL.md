@@ -1,6 +1,7 @@
 ---
 name: risk-assessment
-description: Assesses risks: identification, evaluation, mitigation. Use when the user needs a risk assessment.
+title: Оценка рисков
+description: Выявление возможных рисков проекта или решения, оценка вероятности и разработка мер защиты.
 ---
 
 1. Определи область и риски.

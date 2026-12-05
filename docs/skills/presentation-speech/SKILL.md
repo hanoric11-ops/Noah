@@ -1,6 +1,7 @@
 ---
 name: presentation-speech
-description: Writes a speech for a presentation: structure, timing, delivery tips. Use when the user needs to speak publicly.
+title: Речь для выступления с презентацией
+description: Подготовка текста защитной или презентационной речи с расчётом хронометража и акцентами.
 ---
 
 1. Определи тему, аудиторию и время выступления.

@@ -1,6 +1,7 @@
 ---
 name: tech-setup
-description: Sets up and configures software and devices: installation, settings, troubleshooting. Use when the user needs to set up or configure technology.
+title: Настройка программ и техники
+description: Пошаговая помощь с установкой и настройкой программ, систем и гаджетов.
 ---
 
 1. Определи цель и устройство/программу.

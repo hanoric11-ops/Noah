@@ -1,6 +1,7 @@
 ---
 name: public-speaking
-description: Prepares for public speaking: structure, delivery, confidence. Use when the user needs to speak in public.
+title: Подготовка к публичным выступлениям
+description: Советы по ораторскому мастерству: структура речи, уверенная подача и работа с аудиторией.
 ---
 
 1. Определи аудиторию и тему.

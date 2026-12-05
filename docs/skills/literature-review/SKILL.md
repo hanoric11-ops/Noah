@@ -1,6 +1,7 @@
 ---
 name: literature-review
-description: Conducts a structured literature review on a topic. Use when the user asks to research a topic or review literature.
+title: Обзор научной литературы
+description: Системный обзор публикаций и исследований по теме: ключевые выводы, сравнение подходов и пробелы.
 ---
 
 1. Формулируй вопрос исследования и ключевые термины.

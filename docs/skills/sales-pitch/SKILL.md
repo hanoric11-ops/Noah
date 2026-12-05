@@ -1,6 +1,7 @@
 ---
 name: sales-pitch
-description: Drafts a sales pitch or offer: value, objections, closing. Use when the user needs to sell or pitch.
+title: Презентация продукта и питч продаж
+description: Подготовка убедительного коммерческого предложения: ценность продукта, ответы на возражения и призыв к действию.
 ---
 
 1. Определи аудиторию и главную ценность.

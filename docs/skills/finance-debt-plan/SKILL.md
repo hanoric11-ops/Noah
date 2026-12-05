@@ -1,6 +1,7 @@
 ---
 name: finance-debt-plan
-description: Creates a debt repayment plan: priorities, amounts, negotiation. Use when the user needs to handle debts.
+title: План закрытия долгов
+description: Пошаговый график погашения кредитов и задолженностей с расчётом приоритетов.
 ---
 
 1. Собери долги и структуру (процент, срок).

@@ -1,6 +1,7 @@
 ---
 name: email-drafting
-description: Drafts emails: formal, business, personal. Use when the user asks to write an email or message.
+title: Написание электронных писем
+description: Составление деловых, официальных и личных писем с точным тоном и ясной структурой.
 ---
 
 1. Определь цель письма и адресата (формальный/неформальный).

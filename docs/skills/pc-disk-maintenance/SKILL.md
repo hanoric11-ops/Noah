@@ -1,6 +1,7 @@
 ---
 name: pc-disk-maintenance
-description: Maintains disk space: cleanup, recycle bin, space analysis. Use when the user needs to free disk space.
+title: Очистка и контроль места на дисках
+description: Анализ занятого пространства на дисках, поиск крупных файлов и безопасное освобождение места.
 ---
 
 1. Сначала проверь free space: disk_space.

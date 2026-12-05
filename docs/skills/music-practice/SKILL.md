@@ -1,6 +1,7 @@
 ---
 name: music-practice
-description: Guides music practice: schedule, exercises, progress. Use when the user wants to practice music.
+title: Занятия музыкой
+description: Составление графика музыкальных репетиций и упражнений на инструменте или вокале.
 ---
 
 1. Определи инструмент и уровень.

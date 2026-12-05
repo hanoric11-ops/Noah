@@ -1,6 +1,7 @@
 ---
 name: script-writing
-description: Writes scripts for film, video, theater: structure, dialogue, scenes. Use when the user needs a script.
+title: Написание сценариев
+description: Создание сценариев для кино, видео, сцены или подкаста: структура сцен, реплики и динамика.
 ---
 
 1. Определи жанр и формат.

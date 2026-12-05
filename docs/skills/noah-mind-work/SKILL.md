@@ -1,6 +1,7 @@
 ---
 name: noah-mind-work
-description: Works with Noah's mind: memory, evolution, modules. Use when the user interacts with the mind/self-development.
+title: Разум и саморазвитие Ноя
+description: Работа с подсистемами разума Ноя: память, граф знаний, циклы самоанализа и идеи развития.
 ---
 
 1. Память — mind/memory.py (SQLite data/mind/memory.db): факты,

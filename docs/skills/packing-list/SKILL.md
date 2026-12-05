@@ -1,6 +1,7 @@
 ---
 name: packing-list
-description: Creates a packing list for a trip: categories, essentials. Use when the user asks what to pack.
+title: Список вещей в поездку
+description: Составление чек-листа вещей в дорогу с учётом климата, транспорта и длительности поездки.
 ---
 
 1. Уточни вид поездки, срок и условия.

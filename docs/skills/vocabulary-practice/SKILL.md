@@ -1,6 +1,7 @@
 ---
 name: vocabulary-practice
-description: Builds vocabulary practice: word lists, flashcards, context. Use when the user wants to expand vocabulary.
+title: Расширение словарного запаса
+description: Упражнения и подборки слов для активного пополнения словарного запаса на родном или иностранном языке.
 ---
 
 1. Определи язык и темы.

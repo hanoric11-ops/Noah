@@ -1,6 +1,7 @@
 ---
 name: fitness-plan
-description: Creates a fitness plan: exercises, schedule, progression. Use when the user wants to train or improve fitness.
+title: План тренировок и фитнеса
+description: Составление программы физических тренировок: подбор упражнений, график и плавный рост нагрузки.
 ---
 
 1. Уточни уровень, цели и ограничения (время, оборудование, здоровье).

@@ -1,6 +1,7 @@
 ---
 name: security-hardening
-description: Hardens system security: permissions, updates, audit. Use when the user needs to improve security.
+title: Усиление защиты системы
+description: Рекомендации по повышению безопасности ОС, сервисов и приложений: права, обновления и настройки.
 ---
 
 1. Определи систему и уровни.

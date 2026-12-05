@@ -1,6 +1,7 @@
 ---
 name: fact-vs-opinion
-description: Distinguishes facts from opinion and helps evaluate claims. Use when the user wants to evaluate a claim.
+title: Разделение фактов и мнений
+description: Помощь в разграничении подтверждённых фактов, оценочных суждений и манипуляций в тексте.
 ---
 
 1. Выдели утверждение.

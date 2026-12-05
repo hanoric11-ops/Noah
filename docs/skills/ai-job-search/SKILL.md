@@ -1,6 +1,7 @@
 ---
 name: ai-job-search
-description: Helps with end-to-end job search: candidate profile, vacancy tracking, skill-gap matching, tailored cover letters, interview preparation and safe search links. Use when the user searches for a job, analyzes a vacancy, prepares a resume or cover letter, or tracks applications.
+title: Поиск работы (ИИ-помощник)
+description: Комплексный поиск работы: профиль соискателя, учёт вакансий, анализ совпадения навыков, сопроводительные письма, подготовка к собеседованию и безопасный поиск.
 ---
 
 Системный навык поиска работы (`ai-job-search`, приоритет Этапа 1).

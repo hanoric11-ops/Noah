@@ -1,6 +1,7 @@
 ---
 name: child-routine
-description: Builds routines for children: schedule, activities, sleep. Use when the user needs a child routine.
+title: Распорядок дня для ребёнка
+description: Составление детского режима дня: учёба, игры, кружки и здоровый сон.
 ---
 
 1. Определи возраст и задачи.

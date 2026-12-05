@@ -59,7 +59,7 @@ _THEMES: dict[str, dict[str, str]] = {
     "sunset":  {"bg": "#1a1118", "fg": "#fdf2f8", "acc": "#fb7185", "btn-fg": "#1f0810", "card": "#2a1b26", "radius": "14px"},
 }
 
-_VALID_TEMPLATES = ("default", "landing", "dashboard", "portfolio", "tool")
+_VALID_TEMPLATES = ("default", "landing", "dashboard", "portfolio", "tool", "store")
 
 
 def _apps_dir() -> str:
@@ -207,6 +207,21 @@ def _web_app(slug: str, name: str, description: str,
     <div class="row"><button id="btn">Выполнить</button></div>
     <pre id="out" class="out"></pre>
   </section>
+</main>"""
+    elif template == "store":
+        from noah.payments import create_platega_order, payment_widget_html
+        sample_order = create_platega_order(title=name, amount=990.0, currency="RUB")
+        pay_html = payment_widget_html(sample_order)
+        body = f"""<main class="app">
+  <header class="hero">
+    <h1>{title}</h1>
+    <p class="desc">{desc or 'Витрина продукта с оплатой через Platega.'}</p>
+  </header>
+  <section class="grid">
+    <article class="card" id="plan-1"><h3>Базовый доступ</h3><p>Быстрый старт и поддержка.</p></article>
+    <article class="card" id="plan-2"><h3>Профессиональный</h3><p>Расширенные сценарии и приоритет.</p></article>
+  </section>
+  {pay_html}
 </main>"""
     else:
         body = f"""<main class="app">
@@ -889,7 +904,7 @@ register(Action(
             "name": {"type": "string", "description": "Имя приложения."},
             "description": {"type": "string", "description": "Описание приложения."},
             "kind": {"type": "string", "description": "Тип: web, fullstack или python.", "default": "web"},
-            "template": {"type": "string", "description": "Шаблон для web: default, landing, dashboard, portfolio, tool.", "default": "default"},
+            "template": {"type": "string", "description": "Шаблон для web: default, landing, dashboard, portfolio, tool, store.", "default": "default"},
         },
         "required": ["name"],
     },
@@ -1005,3 +1020,50 @@ register(Action(
     risk="confirm",
     func=appgen_open,
 ))
+
+
+def appgen_payment_snippet(
+    title: str,
+    amount: float,
+    order_id: str = "",
+    currency: str = "RUB",
+    merchant_id: str = "",
+) -> str:
+    """Сформировать безопасную ссылку и HTML-сниппет оплаты Platega (safe)."""
+    from noah.payments import create_platega_order, payment_widget_html
+
+    res = create_platega_order(
+        title=title,
+        amount=amount,
+        order_id=order_id,
+        currency=currency,
+        merchant_id=merchant_id,
+    )
+    if not res.get("ok"):
+        return f"Platega ошибка: {res.get('error', 'некорректные параметры')}"
+    snippet = payment_widget_html(res)
+    return (
+        f"Platega заказ {res['order_id']} ({res['amount']:.2f} {res['currency']}):\n"
+        f"• Ссылка оплаты: {res['checkout_url']}\n"
+        f"• HTML-блок:\n{snippet.strip()}"
+    )
+
+
+register(Action(
+    name="appgen_payment_snippet",
+    description="Создать платёжную ссылку и XSS-безопасный HTML-блок оплаты Platega для сайта/приложения.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "Название товара или услуги."},
+            "amount": {"type": "number", "description": "Сумма оплаты (> 0)."},
+            "order_id": {"type": "string", "description": "Номер заказа (опционально).", "default": ""},
+            "currency": {"type": "string", "description": "Валюта: RUB, USD или EUR.", "default": "RUB"},
+            "merchant_id": {"type": "string", "description": "ID мерчанта Platega (опционально).", "default": ""},
+        },
+        "required": ["title", "amount"],
+    },
+    risk="safe",
+    func=appgen_payment_snippet,
+))
+

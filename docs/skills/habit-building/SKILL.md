@@ -1,6 +1,7 @@
 ---
 name: habit-building
-description: Builds habits: routines, triggers, tracking. Use when the user wants to build or change a habit.
+title: Формирование полезных привычек
+description: Методики внедрения новых привычек и отказа от нежелательных: триггеры, рутины и трекер.
 ---
 
 1. Определи привычку и причину.

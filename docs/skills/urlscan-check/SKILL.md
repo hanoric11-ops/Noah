@@ -1,6 +1,7 @@
 ---
 name: urlscan-check
-description: Evaluates suspicious URLs and domains for phishing signs, homoglyphs, redirect tricks, unsafe schemes and host whitelist compliance. Use when checking a link before opening or integrating an external endpoint.
+title: Проверка безопасности ссылок и доменов
+description: Анализ подозрительных URL на признаки фишинга, подмену символов, опасные редиректы и соответствие белым спискам.
 ---
 
 Безопасный разбор ссылок и доменов (`urlscan-check`, паттерн `urlscan.io`).

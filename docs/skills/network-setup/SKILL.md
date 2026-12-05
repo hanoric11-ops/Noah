@@ -1,6 +1,7 @@
 ---
 name: network-setup
-description: Sets up networks: Wi-Fi, routers, ports, VPN. Use when the user needs to configure a network.
+title: Настройка компьютерных сетей
+description: Помощь в настройке Wi-Fi, роутеров, локальной сети, портов и VPN-подключений.
 ---
 
 1. Определи тип сети и устройства.

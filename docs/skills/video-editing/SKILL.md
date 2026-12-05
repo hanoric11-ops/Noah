@@ -1,6 +1,7 @@
 ---
 name: video-editing
-description: Guides video editing: cuts, transitions, effects. Use when the user needs to edit video.
+title: Видеомонтаж
+description: Советы по монтажу видео: склейки, переходы, цветокоррекция, звук и экспорт.
 ---
 
 1. Определи задачу и инструмент.

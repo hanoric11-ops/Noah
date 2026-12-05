@@ -1,6 +1,7 @@
 ---
 name: video-script
-description: Writes a video script: hook, structure, timing, CTA. Use when the user wants to script a video.
+title: Сценарии для видео и роликов
+description: Написание сценария видео: сильное начало (хук), структура подачи, тайминг и призыв к действию.
 ---
 
 1. Определи тему, длительность и аудиторию.

@@ -1,6 +1,7 @@
 ---
 name: icon-design
-description: Designs icons and visual elements: style, size, consistency. Use when the user needs icons or graphics.
+title: Дизайн иконок и графики
+description: Разработка иконок и интерфейсной графики: единый стиль, сетка, размеры и читаемость.
 ---
 
 1. Определи стиль и размеры.

@@ -1,6 +1,7 @@
 ---
 name: security-audit
-description: Auditing security: vulnerabilities, permissions, exposed data. Use when the user asks to check security or audit.
+title: Аудит информационной безопасности
+description: Поиск уязвимостей, слабых прав доступа и рисков утечки данных в системе или проекте.
 ---
 
 1. Определь объект аудита: системы, файлы, настройки, код.

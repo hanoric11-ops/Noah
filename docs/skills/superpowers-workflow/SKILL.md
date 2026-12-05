@@ -1,6 +1,7 @@
 ---
 name: superpowers-workflow
-description: Applies disciplined engineering workflow: clarify scope, write step-by-step implementation plan, follow test-driven development, debug root cause and verify with real checks. Use when building features, refactoring, or fixing bugs.
+title: Дисциплинированная разработка (TDD)
+description: Строгий инженерный цикл разработки: уточнение требований, пошаговый план, тесты (TDD), отладка и реальная проверка.
 ---
 
 Дисциплинированный цикл разработки (`superpowers-workflow`, паттерн `obra/superpowers`).

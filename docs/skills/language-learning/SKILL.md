@@ -1,6 +1,7 @@
 ---
 name: language-learning
-description: Guides language learning: methods, schedule, practice. Use when the user wants to learn a language.
+title: Изучение иностранных языков
+description: Составление плана освоения языка: эффективные методики, словарный запас и регулярная практика.
 ---
 
 1. Определи язык и цель.

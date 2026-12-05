@@ -801,7 +801,7 @@ class TextToSpeech:
                 part, style=style, lang=lang, total_step=total_step,
                 speed=speed, cfg_scale=cfg_scale,
             )
-            wav = _apply_edge_fade(wav, int(sr), ms=2.0)
+            wav = _apply_edge_fade(wav, int(sr), ms=4.0)
             chunks.append(wav)
             if idx < len(parts) - 1 and sil.size:
                 chunks.append(sil)

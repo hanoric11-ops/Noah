@@ -1,6 +1,7 @@
 ---
 name: car-maintenance
-description: Tracks car maintenance: services, mileage, reminders. Use when the user asks about car care or service.
+title: Обслуживание автомобиля
+description: Учёт обслуживания автомобиля: плановые ТО, пробег и напоминания о сервисе.
 ---
 
 1. Разбейте данные: типы работ, пробег, даты.

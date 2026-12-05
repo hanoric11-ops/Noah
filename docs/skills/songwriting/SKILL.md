@@ -1,6 +1,7 @@
 ---
 name: songwriting
-description: Writes and develops songs: lyrics, melody, structure. Use when the user wants to write a song.
+title: Написание песен
+description: Помощь в создании текстов песен, куплетов, припевов, ритма и общей идеи композиции.
 ---
 
 1. Определи тему, структуру и тон.

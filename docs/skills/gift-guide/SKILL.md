@@ -1,6 +1,7 @@
 ---
 name: gift-guide
-description: Suggests and organizes gifts: ideas, budget, occasion. Use when the user needs to choose a gift.
+title: Подбор подарков
+description: Поиск оригинальных идей подарков под повод, характер получателя и заданный бюджет.
 ---
 
 1. Определи человека, событие, бюджет.

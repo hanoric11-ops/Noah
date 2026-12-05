@@ -1,6 +1,7 @@
 ---
 name: art-style
-description: Explores and develops art styles: techniques, mood, references. Use when the user wants to explore an art style or technique.
+title: Художественные стили
+description: Исследование и подбор художественных стилей: техники, настроение, референсы.
 ---
 
 1. Определи стиль или технику.

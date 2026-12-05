@@ -1,6 +1,7 @@
 ---
 name: conflict-resolution
-description: Handles conflicts: approach, dialogue, resolution. Use when the user needs to resolve a conflict.
+title: Разрешение конфликтов
+description: Тактики урегулирования спорных ситуаций: конструктивный диалог, поиск компромиссов и снятие напряжения.
 ---
 
 1. Определи суть и стороны.

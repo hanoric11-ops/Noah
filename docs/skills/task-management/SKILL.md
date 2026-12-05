@@ -1,6 +1,7 @@
 ---
 name: task-management
-description: Organizes tasks: priorities, tools, review. Use when the user needs to manage tasks.
+title: Управление задачами
+description: Наведение порядка в текущих задачах: приоритизация, трекинг статусов и контроль сроков.
 ---
 
 1. Определи задачи и приоритеты.

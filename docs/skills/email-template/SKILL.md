@@ -1,6 +1,7 @@
 ---
 name: email-template
-description: Creates email templates: structure, tone, reuse. Use when the user needs email templates.
+title: Шаблоны писем
+description: Создание переиспользуемых шаблонов для типовых писем и регулярных рассылок.
 ---
 
 1. Определи тип письма.

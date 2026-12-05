@@ -1,6 +1,7 @@
 ---
 name: interview-prep
-description: Prepares for job interviews: questions, answers, practice. Use when the user wants to prepare for an interview.
+title: Подготовка к собеседованию
+description: Тренировка прохождения интервью: типовые вопросы, разбор ответов по методике STAR и вопросы компании.
 ---
 
 1. Определи роль и компанию.

@@ -30,7 +30,7 @@ import shutil
 from pathlib import Path
 
 from noah.config import load as _load_cfg
-from noah import BASE_DIR
+from noah import BASE_DIR, RESOURCE_DIR
 
 CONFIG = _load_cfg()
 
@@ -596,6 +596,9 @@ class SkillRegistry:
             if base_data_skills not in dirs:
                 dirs.append(base_data_skills)
             dirs.append(BASE_DIR / "docs" / "skills")
+            res_skills = RESOURCE_DIR / "docs" / "skills"
+            if res_skills not in dirs:
+                dirs.append(res_skills)
             self.dirs = dirs
             self._user_dir = app_d / "skills"
             self._state_file = app_d / "skills_plugins_state.json"
@@ -612,15 +615,23 @@ class SkillRegistry:
                 data = json.loads(self._state_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     dis = [str(x).strip().lower() for x in (data.get("disabled") or []) if str(x).strip()]
-                    return {"disabled": sorted(set(dis))}
+                    ena = [str(x).strip().lower() for x in (data.get("enabled") or []) if str(x).strip()]
+                    return {"disabled": sorted(set(dis)), "enabled": sorted(set(ena))}
         except Exception:
             pass
-        return {"disabled": []}
+        return {"disabled": [], "enabled": []}
 
     def _write_state(self, state: dict) -> None:
         self._state_file.parent.mkdir(parents=True, exist_ok=True)
         self._state_file.write_text(
-            json.dumps({"disabled": sorted(set(state.get("disabled") or []))}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {
+                    "disabled": sorted(set(state.get("disabled") or [])),
+                    "enabled": sorted(set(state.get("enabled") or [])),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
 
@@ -688,6 +699,7 @@ class SkillRegistry:
             return None
         fields, body = _parse_frontmatter(text)
         name = fields.get("name") or sub.name
+        title = fields.get("title") or name
         desc = fields.get("description", "")
         if not _valid_name(name):
             return None
@@ -698,6 +710,7 @@ class SkillRegistry:
         if name not in found:  # первый совпавший приоритетен
             found[name] = {
                 "name": name,
+                "title": title,
                 "description": desc,
                 "body": body.strip(),
                 "path": str(f),
@@ -713,13 +726,19 @@ class SkillRegistry:
         found: dict[str, dict] = {}
         self._plugins = {}
         self._plugin_keywords = {}
-        disabled = set(self._read_state().get("disabled") or [])
+        state = self._read_state()
+        disabled = set(state.get("disabled") or [])
+        enabled_ovr = set(state.get("enabled") or [])
 
         for d in self.dirs:
             d = Path(d)
             if not d.is_dir():
                 continue
-            is_builtin = (d.resolve() == (BASE_DIR / "docs" / "skills").resolve())
+            builtin_dirs = {
+                (BASE_DIR / "docs" / "skills").resolve(),
+                (RESOURCE_DIR / "docs" / "skills").resolve(),
+            }
+            is_builtin = d.resolve() in builtin_dirs
             for sub in sorted(d.iterdir(), key=lambda p: p.name):
                 if not sub.is_dir():
                     continue
@@ -737,13 +756,15 @@ class SkillRegistry:
                     p_kws = m.get("keywords") or []
                     if not isinstance(p_kws, list):
                         p_kws = []
-                    p_enabled = (pname not in disabled) and bool(m.get("enabled", True))
+                    p_enabled = (pname in enabled_ovr) or (
+                        (pname not in disabled) and bool(m.get("enabled", True))
+                    )
                     ps_skills: list[str] = []
                     # Сам корень плагина может содержать SKILL.md
                     if (sub / "SKILL.md").is_file():
                         s_name = self._register_skill_dir(
                             sub, found, set() if p_enabled else {pname},
-                            plugin_name=pname if not p_enabled else pname,
+                            plugin_name=pname,
                             extra_keywords=p_kws,
                         )
                         if s_name:
@@ -813,11 +834,14 @@ class SkillRegistry:
             return False, "Некорректное имя навыка/плагина (ожидается kebab-case)."
         st = self._read_state()
         dis = set(st.get("disabled") or [])
+        ena = set(st.get("enabled") or [])
         if enabled:
             dis.discard(key)
+            ena.add(key)
         else:
+            ena.discard(key)
             dis.add(key)
-        self._write_state({"disabled": sorted(dis)})
+        self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
         return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска."
 
@@ -897,17 +921,25 @@ class SkillRegistry:
         shutil.rmtree(target)
         st = self._read_state()
         dis = set(st.get("disabled") or [])
-        if key in dis:
+        ena = set(st.get("enabled") or [])
+        if key in dis or key in ena:
             dis.discard(key)
-            self._write_state({"disabled": sorted(dis)})
+            ena.discard(key)
+            self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
         return True, f"Пользовательский плагин «{key}» удалён без перезапуска."
 
     # ------------------------------------------------------------- API
     def list_skills(self) -> list[dict]:
-        """Список навыков: name + description (без тела — дешевле)."""
-        return [{"name": s["name"], "description": s["description"]}
-                for s in self._ensure().values()]
+        """Список навыков: name, title + description (без тела — дешевле)."""
+        return [
+            {
+                "name": s["name"],
+                "title": s.get("title") or s["name"],
+                "description": s["description"],
+            }
+            for s in self._ensure().values()
+        ]
 
     def get_skill(self, name: str) -> dict | None:
         """Полный навык (с телом) по имени."""
@@ -949,8 +981,11 @@ class SkillRegistry:
         for name, s in names.items():
             score = 0
             name_l = name.lower()
+            title_l = str(s.get("title") or "").lower()
             if name_l in low or any(part in low for part in name_l.split("-") if part):
                 score += 10
+            if title_l and (title_l in low or any(w in low for w in title_l.split() if len(w) > 3)):
+                score += 5
             desc = (s["description"] or "").lower()
             if any(w in low for w in desc.split() if len(w) > 3):
                 score += 3

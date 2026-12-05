@@ -1,6 +1,7 @@
 ---
 name: gardening-guide
-description: Guides gardening and plant care: soil, watering, schedule. Use when the user wants to garden or care for plants.
+title: Садоводство и уход за участком
+description: Советы по садоводству и огороду: подготовка почвы, полив, посадка и сезонный уход.
 ---
 
 1. Определи растения и условия.

@@ -1,6 +1,7 @@
 ---
 name: system-diagnostics
-description: Diagnoses computer problems: performance, processes, errors. Use when the user asks to diagnose, troubleshoot or check the system.
+title: Диагностика работы компьютера
+description: Выявление причин тормозов и сбоев ПК: проверка процессов, загрузки ресурсов, дисков и логов.
 ---
 
 1. Выясни symptoms: что не работает, как ведёт себя, что менялось.

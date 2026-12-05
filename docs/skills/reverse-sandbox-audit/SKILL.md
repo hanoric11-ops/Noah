@@ -1,6 +1,7 @@
 ---
 name: reverse-sandbox-audit
-description: Performs static, read-only security inspection of unfamiliar binaries, scripts or configs inside an isolated sandbox without executing untrusted payloads. Use when auditing unknown files or suspicious code safely.
+title: Безопасный статический аудит файлов
+description: Статическая проверка незнакомых файлов, скриптов и конфигов без их запуска в изолированной среде.
 ---
 
 Безопасный статический аудит файлов в песочнице (`reverse-sandbox-audit`).

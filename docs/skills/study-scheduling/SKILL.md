@@ -1,6 +1,7 @@
 ---
 name: study-scheduling
-description: Schedules study sessions: topics, frequency, review. Use when the user needs a study schedule.
+title: Расписание учёбы
+description: Планирование учебных занятий и повторения материала без перегрузки и авралов.
 ---
 
 1. Определи предметы и цели.

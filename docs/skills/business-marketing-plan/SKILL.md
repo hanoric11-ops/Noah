@@ -1,6 +1,7 @@
 ---
 name: business-marketing-plan
-description: Creates a marketing plan for business: audience, channels, funnel. Use when the user needs a marketing plan.
+title: Маркетинговый план бизнеса
+description: Составление бизнес-плана маркетинга: целевая аудитория, каналы продвижения и воронка.
 ---
 
 1. Определи аудиторию и цель.

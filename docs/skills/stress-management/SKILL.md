@@ -1,6 +1,7 @@
 ---
 name: stress-management
-description: Guides stress management: techniques, routines, support. Use when the user feels stressed or overwhelmed.
+title: Управление стрессом
+description: Практические приёмы снижения стресса и эмоциональной усталости: режим, перерывы и релаксация.
 ---
 
 1. Определи причины и симптомы.

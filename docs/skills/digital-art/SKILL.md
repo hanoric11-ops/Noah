@@ -1,6 +1,7 @@
 ---
 name: digital-art
-description: Guides digital art: tools, workflow, techniques. Use when the user wants to create digital art.
+title: Цифровое рисование
+description: Рекомендации по цифровому рисунку: графические редакторы, кисти, слои и этапы работы.
 ---
 
 1. Определи стиль и инструмент.

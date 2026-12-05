@@ -1,6 +1,7 @@
 ---
 name: trip-planning
-description: Plans a trip: destinations, itinerary, budget, packing. Use when the user asks to plan a journey or vacation.
+title: Планирование путешествий
+description: Полная подготовка поездки: маршрут по дням, жильё, транспорт, бюджет и список вещей.
 ---
 
 1. Уточни место, даты, бюджет и интересы.

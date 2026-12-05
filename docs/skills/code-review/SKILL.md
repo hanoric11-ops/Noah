@@ -1,6 +1,7 @@
 ---
 name: code-review
-description: Reviews code for bugs, security and quality, with concrete fixes. Use when the user asks to review, check, or improve code.
+title: Ревью кода
+description: Проверка кода на ошибки, уязвимости безопасности и качество с конкретными рекомендациями по исправлению.
 ---
 
 1. Прочитай код целиком, понимая контекст и задачу.

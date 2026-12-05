@@ -1,6 +1,7 @@
 ---
 name: event-recap
-description: Summarizes events and experiences: highlights, lessons. Use when the user wants to summarize an event.
+title: Итоги мероприятий
+description: Подведение итогов прошедших событий и проектов: главные результаты, выводы и заметки.
 ---
 
 1. Определи мероприятие и суть.

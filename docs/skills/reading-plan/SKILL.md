@@ -1,6 +1,7 @@
 ---
 name: reading-plan
-description: Creates a reading plan: books, schedule, notes. Use when the user wants to read more.
+title: План чтения книг
+description: Составление личного списка и ритма чтения с ведением заметок о прочитанном.
 ---
 
 1. Определи список и цель.

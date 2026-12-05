@@ -1,6 +1,7 @@
 ---
 name: finance-invoice-tracker
-description: Tracks invoices and payments: due dates, amounts, status. Use when the user manages invoices.
+title: Контроль счетов и платежей
+description: Ведение учёта выставленных и входящих счетов, сумм, сроков оплаты и статусов.
 ---
 
 1. Собери счета и даты.

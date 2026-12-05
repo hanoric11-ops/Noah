@@ -1,6 +1,7 @@
 ---
 name: card-writing
-description: Writes greeting cards and messages: tone, wording, warmth. Use when the user needs a card or note.
+title: Тексты открыток и поздравлений
+description: Написание тёплых поздравлений, открыток и личных пожеланий с нужной интонацией.
 ---
 
 1. Определи событие и тон.

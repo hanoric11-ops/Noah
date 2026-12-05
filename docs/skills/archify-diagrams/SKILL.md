@@ -1,6 +1,7 @@
 ---
 name: archify-diagrams
-description: Creates clear system architecture maps, component diagrams, data flows and sequence charts in Mermaid or ASCII. Use when explaining architecture, designing subsystems, or documenting workflows.
+title: Схемы и диаграммы архитектуры
+description: Создание наглядных архитектурных схем, диаграмм компонентов, потоков данных и последовательностей в Mermaid или ASCII.
 ---
 
 Архитектурные схемы и диаграммы (`archify-diagrams`, паттерн `archify`).

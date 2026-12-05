@@ -1,6 +1,7 @@
 ---
 name: cloud-sync
-description: Configures cloud storage and synchronization: files, backup, sharing. Use when the user needs to sync or store data in the cloud.
+title: Облачное хранение и синхронизация
+description: Настройка облачных хранилищ и синхронизации файлов, резервных копий и совместного доступа.
 ---
 
 1. Определи нужный сервис и цель синхронизации.

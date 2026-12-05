@@ -1,6 +1,7 @@
 ---
 name: plan-task-breakdown
-description: Breaks down big tasks into steps: structure, dependencies, time. Use when the user needs to split a task.
+title: Декомпозиция сложных задач
+description: Разбивка большой непонятной задачи на мелкие понятные шаги с учётом зависимостей и времени.
 ---
 
 1. Определи задачу и результат.

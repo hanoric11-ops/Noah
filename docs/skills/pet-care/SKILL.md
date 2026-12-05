@@ -1,6 +1,7 @@
 ---
 name: pet-care
-description: Guides pet care: feeding, exercise, health. Use when the user needs pet care advice.
+title: Уход за домашними питомцами
+description: Советы по содержанию питомцев: рацион, прогулки, уход, гигиена и профилактика здоровья.
 ---
 
 1. Определи животное и нужды.

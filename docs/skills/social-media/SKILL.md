@@ -1,6 +1,7 @@
 ---
 name: social-media
-description: Manages social media content: posts, scheduling, engagement. Use when the user wants to plan or improve social media.
+title: Ведение соцсетей
+description: Контент-планы, идеи публикаций, рубрики и вовлечение подписчиков в социальных сетях.
 ---
 
 1. Определи платформу, аудиторию и цель.

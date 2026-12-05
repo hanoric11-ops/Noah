@@ -1,6 +1,7 @@
 ---
 name: finance-budget-builder
-description: Builds a structured budget: categories, limits, savings. Use when the user needs a budget.
+title: Конструктор личного бюджета
+description: Построение детализированного финансового плана: лимиты категорий, обязательные платежи и сбережения.
 ---
 
 1. Определи доходы и расходы.

@@ -469,37 +469,42 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
 def studio_text(prompt: str, max_words: int = 500) -> str:
     """Генерация текста через мозг Ноя (safe; честный пропуск без мозга).
 
-    Полный текст/книги — задача мозга (оллама/облачный). Здесь мост:
-    если мозг Ноя настроен, генерация идёт через handle_message (как
-    обычной чат); иначе — честный пропуск с инструкцией.
+    Полный текст/книги — задача мозга (llama.cpp / ollama / облако). Здесь
+    лёгкий вызов через Router без повторного подъёма NoahCore/Hub.
     """
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия: пустой запрос текста."
     try:
-        from noah.core import NoahCore
+        from noah.brains import Router
         from noah.config import load as _load_cfg
         cfg = _load_cfg() or {}
         brains = cfg.get("brains") or {}
         if not brains:
             return ("Студия-текст: мозг не настроен (brains в config.json). "
                     "Включите мозг для генерации текста/книг.")
-        core = NoahCore()
-        core.start()
-        try:
-            result = core.handle_message({"type": "chat", "content": prompt})
-            if isinstance(result, dict):
-                answer = result.get("content") or result.get("text") or ""
-            elif result:
-                answer = str(result)
-            else:
-                answer = ""
-            if answer:
-                return (f"Студия-текст: готово ({len(str(answer))} симв.):\n"
-                        f"{str(answer)[:max_words]}")
-            return "Студия-текст: мозг пустой ответ."
-        finally:
-            core.stop()
+        router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
+        limit_words = max(10, int(max_words or 500))
+        answer, _, _ = router.chat(
+            messages=[
+                {
+                    "role": "system",
+                    "content": f"Ответь по-русски и по существу (примерно до {limit_words} слов).",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            tools=None,
+            role="main",
+        )
+        answer_s = str(answer or "").strip()
+        if answer_s.startswith("[ОШИБКА]"):
+            return f"Студия-текст: мозг недоступен — {answer_s}"
+        if answer_s:
+            words = answer_s.split()
+            if len(words) > limit_words:
+                answer_s = " ".join(words[:limit_words])
+            return f"Студия-текст: готово ({len(answer_s)} симв.):\n{answer_s}"
+        return "Студия-текст: мозг пустой ответ."
     except Exception as exc:
         return f"Студия-текст: мозг недоступен — {type(exc).__name__}: {exc}"
 

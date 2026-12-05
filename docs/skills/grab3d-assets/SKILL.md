@@ -1,6 +1,7 @@
 ---
 name: grab3d-assets
-description: Helps select, inspect, optimize and integrate 3D assets, avatars and textures (GLB, FBX, OBJ, blend) for desktop avatars and scenes. Use when working with 3D models, rigging, polygon budgets, or asset export.
+title: 3D-ассеты и аватары (Grab3D)
+description: Подбор, проверка, оптимизация и подключение 3D-моделей, аватаров и текстур (GLB, FBX, OBJ) для сцены и рабочего стола.
 ---
 
 Подбор и подготовка 3D-ассетов (`grab3d-assets`, паттерн `grab3d`).

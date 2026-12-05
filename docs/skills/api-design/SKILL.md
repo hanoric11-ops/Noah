@@ -1,6 +1,7 @@
 ---
 name: api-design
-description: Designs REST and RPC APIs: endpoints, payloads, errors, auth. Use when the user asks to design or document an API.
+title: Проектирование API
+description: Проектирование REST и RPC API: эндпоинты, структуры данных, обработка ошибок, авторизация. Используется при разработке или документировании API.
 ---
 
 1. Определь ресурсы и их эндпоинты (GET/POST/PUT/DELETE).

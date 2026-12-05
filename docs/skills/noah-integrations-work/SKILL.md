@@ -1,6 +1,7 @@
 ---
 name: noah-integrations-work
-description: Works with Noah's integrations: n8n workflows, browser-use, code review, web. Use when the user uses or configures integrations.
+title: Интеграции Ноя
+description: Настройка и работа с внешними интеграциями Ноя: потоки n8n, браузерный агент, почта и веб.
 ---
 
 1. n8n — actions/n8n.py: список потоков (n8n_list_workflows), запуск

@@ -1,6 +1,7 @@
 ---
 name: debt-management
-description: Guides debt management: plan, prioritization, negotiation. Use when the user needs to manage debts.
+title: Управление долгами и кредитами
+description: Составление стратегии погашения долгов: расстановка приоритетов, расчёт платежей и переговоры.
 ---
 
 1. Определи долги и структуру.

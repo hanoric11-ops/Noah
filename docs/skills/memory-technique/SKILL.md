@@ -1,6 +1,7 @@
 ---
 name: memory-technique
-description: Improves memory: techniques, mnemonics, review. Use when the user wants to improve memory.
+title: Техники развития памяти
+description: Упражнения и приёмы улучшения памяти: мнемоника, ассоциации и интервальное повторение.
 ---
 
 1. Определи задачу.

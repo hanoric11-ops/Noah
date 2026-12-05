@@ -1,6 +1,7 @@
 ---
 name: news-summary
-description: Summarizes news and current events: key points, sources. Use when the user wants a news summary.
+title: Краткая сводка новостей
+description: Выжимка главных событий и новостей по теме с опорой на источники без лишней воды.
 ---
 
 1. Определи тему и окно.

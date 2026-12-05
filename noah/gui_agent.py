@@ -190,7 +190,7 @@ class GUIAgent:
             from noah.paths import app_data_dir
             out = Path(app_data_dir()) / "gui_observe.png"
             out.parent.mkdir(parents=True, exist_ok=True)
-            with mss.mss() as sct:
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
                 sct.shot(output=str(out))
             info["screenshot_path"] = str(out)
             info["ok"] = True

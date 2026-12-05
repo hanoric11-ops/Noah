@@ -1,6 +1,7 @@
 ---
 name: noah-self-management
-description: Manages Noah itself: configuration, modules, skills, evolution. Use when the user or Noah needs to manage its own capabilities.
+title: Самоуправление Ноя
+description: Настройка собственных параметров Ноя: конфигурация, модули разума, навыки и поведение.
 ---
 
 1. Конфигурация — config.json (роли мозга, навыки, настройки).

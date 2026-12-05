@@ -210,3 +210,64 @@ register(Action(
     risk="confirm",
     func=models_setup_engine,
 ))
+
+
+def models_quant_plan(params_b: float = 4.0, vram_gb: float = 5.5, ctx: int = 4096) -> str:
+    """Подобрать оптимальное квантование GGUF под бюджет видеопамяти (Model-Optimizer, safe)."""
+    from noah.model_optimizer import recommend_quant_for_vram
+
+    res = recommend_quant_for_vram(params_b=params_b, vram_gb=vram_gb, ctx=ctx)
+    rec = res["recommended"]
+    mode = (
+        "целиком в VRAM"
+        if res["fits_full_gpu"]
+        else f"гибридно (~{res['est_gpu_offload_pct']}% слоёв в VRAM, остаток в ОЗУ)"
+    )
+    return (
+        f"План квантования GGUF для модели {rec['params_b']}B при бюджете {res['budget_gb']} ГБ VRAM:\n"
+        f"• Рекомендуемый квант: {rec['quant']} — {rec['total_vram_gb']} ГБ "
+        f"(веса {rec['weights_gb']} ГБ + KV {rec['kv_cache_gb']} ГБ + 0.45 ГБ), {mode}\n"
+        f"• Примечание: {rec['note']}"
+    )
+
+
+def models_quantize(input_path: str, quant: str = "Q4_K_M", output_path: str = "") -> str:
+    """Квантовать локальную GGUF-модель через llama-quantize (confirm)."""
+    from noah.model_optimizer import quantize_gguf
+
+    _ok, msg = quantize_gguf(input_path=input_path, quant=quant, output_path=output_path)
+    return msg
+
+
+register(Action(
+    name="models_quant_plan",
+    description="Подобрать оптимальный формат квантования GGUF (Q2_K..Q8_0) под бюджет VRAM 5–6 ГБ.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "params_b": {"type": "number", "description": "Размер модели в млрд параметров (напр. 4.0, 8.0, 27.0).", "default": 4.0},
+            "vram_gb": {"type": "number", "description": "Бюджет видеопамяти в ГБ (по умолчанию 5.5).", "default": 5.5},
+            "ctx": {"type": "integer", "description": "Размер контекста (по умолчанию 4096).", "default": 4096},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=models_quant_plan,
+))
+
+register(Action(
+    name="models_quantize",
+    description="Квантовать GGUF-модель внутри каталога моделей через llama-quantize (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "input_path": {"type": "string", "description": "Путь к исходному .gguf внутри каталога моделей."},
+            "quant": {"type": "string", "description": "Целевой квант: Q2_K, IQ3_M, Q3_K_M, Q4_K_M, Q5_K_M, Q6_K, Q8_0.", "default": "Q4_K_M"},
+            "output_path": {"type": "string", "description": "Выходной путь .gguf (опционально).", "default": ""},
+        },
+        "required": ["input_path"],
+    },
+    risk="confirm",
+    func=models_quantize,
+))
+

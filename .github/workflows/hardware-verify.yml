@@ -18,6 +18,24 @@ on:
         required: false
         type: boolean
         default: false
+      download_test_model:
+        description: "Скачать компактную SmolVLM 500M Q8 (~440 МБ) для живой GPU CUDA-проверки llama-server"
+        required: false
+        type: boolean
+        default: false
+      swarm_pass:
+        description: "Прогон роя на живом ПК (none | pass1 | pass2 | pass3 | pass4 | pass5 | all)"
+        required: false
+        type: choice
+        options:
+          - none
+          - pass1
+          - pass2
+          - pass3
+          - pass4
+          - pass5
+          - all
+        default: none
   push:
     branches:
       - 'arena/3cf795d2-noah'
@@ -36,7 +54,7 @@ permissions:
 jobs:
   verify-on-pc:
     runs-on: self-hosted
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       PYTHONIOENCODING: "utf-8"
       VERIFY_RUN_SERVER_TEST: "1"
@@ -142,7 +160,10 @@ jobs:
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
+          SWARM_PASS: "${{ (github.event_name == 'workflow_dispatch' && inputs.swarm_pass) || 'none' }}"
+          VERIFY_RUN_HARDWARE: "${{ (github.event_name != 'workflow_dispatch' || !inputs.swarm_pass || inputs.swarm_pass == 'none' || inputs.swarm_pass == 'pass5' || inputs.swarm_pass == 'all') && '1' || '0' }}"
         run: |
           & $env:NOAH_PY scripts/ci_runner.py
           exit $LASTEXITCODE
@@ -153,7 +174,10 @@ jobs:
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
+          VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
+          SWARM_PASS: "${{ (github.event_name == 'workflow_dispatch' && inputs.swarm_pass) || 'none' }}"
+          VERIFY_RUN_HARDWARE: "${{ (github.event_name != 'workflow_dispatch' || !inputs.swarm_pass || inputs.swarm_pass == 'none' || inputs.swarm_pass == 'pass5' || inputs.swarm_pass == 'all') && '1' || '0' }}"
         run: |
           "$NOAH_PY" scripts/ci_runner.py
 
@@ -181,6 +205,19 @@ jobs:
             ];
             const repFile = path.join(art, 'verify_report.md');
             const outFile = path.join(art, 'verify_stdout.txt');
+            for (const swName of ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']) {
+              const swFile = path.join(art, swName);
+              if (fs.existsSync(swFile)) {
+                parts.push(fs.readFileSync(swFile, 'utf8').slice(0, 18000));
+              }
+            }
+            for (const swLog of ['swarm_pass1_stdout.txt', 'swarm_pass2_stdout.txt', 'swarm_pass3_stdout.txt', 'swarm_pass4_stdout.txt', 'swarm_pass5_stdout.txt']) {
+              const logFile = path.join(art, swLog);
+              const mdFile = path.join(art, swLog.replace('_stdout.txt', '.md'));
+              if (fs.existsSync(logFile) && !fs.existsSync(mdFile)) {
+                parts.push(`#### Хвост ${swLog}:\n\`\`\`\n` + fs.readFileSync(logFile, 'utf8').slice(-4000) + '\n```');
+              }
+            }
             if (fs.existsSync(repFile)) {
               parts.push(fs.readFileSync(repFile, 'utf8').slice(0, 35000));
             } else if (fs.existsSync(outFile)) {

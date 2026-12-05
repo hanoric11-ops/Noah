@@ -1,6 +1,7 @@
 ---
 name: typography
-description: Chooses and applies typography: fonts, sizes, hierarchy. Use when the user needs font or text styling.
+title: Типографика и шрифты
+description: Подбор шрифтовых пар, размеров, интерлиньяжа и текстовой иерархии для дизайна и документов.
 ---
 
 1. Определи задачу и стиль.

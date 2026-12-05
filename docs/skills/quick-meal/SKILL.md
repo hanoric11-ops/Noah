@@ -1,6 +1,7 @@
 ---
 name: quick-meal
-description: Suggests quick meals: ingredients, time, simplicity. Use when the user wants a fast meal.
+title: Быстрые блюда на скорую руку
+description: Идеи вкусных и простых блюд из доступных продуктов за 10–20 минут.
 ---
 
 1. Определи время и доступные продукты.

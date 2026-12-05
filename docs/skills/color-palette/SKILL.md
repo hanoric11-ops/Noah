@@ -1,6 +1,7 @@
 ---
 name: color-palette
-description: Creates color palettes for projects: harmony, contrast, accessibility. Use when the user needs colors for a design.
+title: Подбор цветовой палитры
+description: Создание гармоничных цветовых палитр с учётом контраста, стиля и доступности интерфейса.
 ---
 
 1. Определи тон и назначение палитры.

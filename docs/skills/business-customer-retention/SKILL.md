@@ -1,6 +1,7 @@
 ---
 name: business-customer-retention
-description: Plans customer retention: engagement, feedback, loyalty. Use when the user needs to retain customers.
+title: Удержание клиентов бизнеса
+description: Стратегии удержания клиентов: вовлечение, обратная связь и программы лояльности.
 ---
 
 1. Определи аудиторию и тревоги.

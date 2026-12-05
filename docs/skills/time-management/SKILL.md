@@ -1,6 +1,7 @@
 ---
 name: time-management
-description: Helps organize time: priorities, schedule, focus. Use when the user asks to manage time or plan a day.
+title: Тайм-менеджмент
+description: Эффективное управление временем: расстановка приоритетов, борьба с прокрастинацией и планирование.
 ---
 
 1. Уточни задачи и сроки.

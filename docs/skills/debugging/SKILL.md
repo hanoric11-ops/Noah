@@ -1,6 +1,7 @@
 ---
 name: debugging
-description: Finds and fixes software bugs systematically. Use when the user asks to fix an error, crash, or unexpected behavior.
+title: Поиск и исправление ошибок (отладка)
+description: Системная отладка программ: поиск первопричины сбоев, анализ логов и исправление багов.
 ---
 
 1. Получи точное сообщение ошибки и воспроизведи её.

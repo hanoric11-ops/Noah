@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""Подготовка релиза Ной для коммерческого продукта (пункт 7, финал).
+"""Подготовка релиза и коммерческая упаковка Ной (пункт 7, Этап 6).
 
-Скрипт собирает релиз без личных данных автора/владельца:
-  1) проверка чистоты дерева (личные следы исключены из git);
-  2) скан реестра действий — действие даёт честный отчёт;
-  3) build-манифест runtime (runtime_check.build_manifest);
-  4) сводка по ресурсам (навыки, документы, иконки);
-  5) итоговый отчёт: что в релиз, что проверено.
+Скрипт собирает коммерческий релиз без личных данных автора/владельца:
+  1) проверка чистоты дерева (личные следы исключены из git, версии синхронизированы);
+  2) скан реестра действий (`REGISTRY`) и валидация навыков (`docs/skills/`);
+  3) сборка чистого переносимого ZIP-архива `--pack` с очищенным `config.json`
+     и `SHA256SUMS.txt` (без `data/`, `logs/`, `runtime/`, токенов и ключей);
+  4) build-манифест runtime (`runtime_check.build_manifest`);
+  5) итоговый отчёт `data/release/release_report.json`.
 
 Использование (с ПК):
-    python scripts/prepare_release.py            # подготовка в data/release/
-    python scripts/prepare_release.py --check    # только проверка
-    python scripts/prepare_release.py --clean    # очистка предыдущего
-
-Ничего личного в релиз НЕ попадает: downloads.json, hwprobe.json,
-data/, runtime/, journal.log — исключены (runtime-следы ПК).
+    python scripts/prepare_release.py            # отчёт в data/release/
+    python scripts/prepare_release.py --check    # строгая проверка готовности
+    python scripts/prepare_release.py --pack     # проверка + коммерческий ZIP + SHA256
+    python scripts/prepare_release.py --clean    # очистка data/release/
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,29 +33,81 @@ if str(ROOT) not in sys.path:
 # Следы ПК, которые НЕ должны попасть в релиз (по git-tracked-файлам).
 _FORBIDDEN = (
     "downloads.json", "hwprobe.json", "journal.log",
-    "noah.lock",
+    "noah.lock", "noah.token", ".env", "secrets.json",
 )
+
+_PACK_ROOT_FILES = (
+    "VERSION.txt",
+    "LICENSE",
+    "README.md",
+    "requirements.txt",
+    "run_noah.py",
+    "check_voice.py",
+    "Noah.ico",
+    "Noah.png",
+    "Noah.bat",
+    "Noah_GUI.bat",
+    "Noah_FixPython.bat",
+    "Noah_Selftest.bat",
+    "Noah_VoiceDiag.bat",
+    "noah_setup_linux.sh",
+    "noah_gui.sh",
+    "noah_console.sh",
+)
+
+_PACK_DIRS = ("noah", "docs", "assets", "scripts")
+_SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
+_SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+
+
+def _version() -> str:
+    try:
+        from noah import __version__
+        return __version__
+    except Exception:
+        v = ROOT / "VERSION.txt"
+        if v.is_file():
+            for line in v.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("0."):
+                    return line.strip()
+        return "unknown"
 
 
 def _check_tree() -> list[str]:
-    """Проверка: личные следы не коммитятся / не входят в релиз.
-
-    Проверяется только git-tracked-файлы — untracked-runtime-следы
-    на диске разработчика (downloads.json, hwprobe.json после
-    `git rm --cached`) НЕ ломают релиз, но в релиз их тоже не включают.
-    """
-    problems = []
+    """Проверка: личные следы не коммитятся, версия согласована."""
+    problems: list[str] = []
     try:
-        import subprocess
-        out = subprocess.run(["git", "ls-files"], capture_output=True,
-                             text=True, cwd=str(ROOT), timeout=30)
+        out = subprocess.run(
+            ["git", "ls-files"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(ROOT),
+            timeout=30,
+        )
         if out.returncode == 0:
-            tracked = out.stdout.splitlines()
+            tracked = set(out.stdout.splitlines())
             for f in _FORBIDDEN:
                 if f in tracked:
                     problems.append(f"личный след в git: {f}")
+            for t in tracked:
+                if t.startswith("data/") and t.endswith((".db", ".sqlite", ".log")):
+                    problems.append(f"runtime-файл в git: {t}")
     except Exception:
         pass
+
+    vfile = ROOT / "VERSION.txt"
+    if vfile.is_file():
+        vtxt = vfile.read_text(encoding="utf-8").strip()
+        try:
+            from noah import __version__ as mod_ver
+            if vtxt != mod_ver:
+                problems.append(f"разнобой версий: VERSION.txt={vtxt!r} != noah.__version__={mod_ver!r}")
+        except Exception as exc:
+            problems.append(f"ошибка импорта noah: {exc}")
+    else:
+        problems.append("VERSION.txt отсутствует")
     return problems
 
 
@@ -85,20 +140,43 @@ def _icons_summary() -> dict:
         return {"count": 0, "error": str(e)}
 
 
+def _pyflakes_check() -> list[str]:
+    """Проверить неопределённые имена в noah/ через pyflakes (если установлен)."""
+    try:
+        import pyflakes  # noqa: F401
+    except ImportError:
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pyflakes", str(ROOT / "noah")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        return [
+            ln for ln in (proc.stdout or "").splitlines()
+            if "undefined name" in ln or "is not defined" in ln
+        ]
+    except Exception as exc:
+        return [f"pyflakes error: {exc}"]
+
+
 def build_report(check_only: bool = False) -> dict:
     """Сборка отчёта релиза."""
     report = {
         "version": _version(),
         "tree_check": _check_tree(),
+        "pyflakes_undefined": _pyflakes_check(),
         "actions": _actions_summary(),
         "skills": _skills_summary(),
         "icons": _icons_summary(),
         "runtime": {},
     }
-    # runtime-манифест
     try:
         from noah.runtime_check import build_manifest, runtime_dir
-        if runtime_dir().is_dir():
+        if runtime_dir().is_dir() and not check_only:
             mp = build_manifest()
             report["runtime"] = {"manifest": str(mp),
                                  "dir": str(runtime_dir())}
@@ -107,25 +185,104 @@ def build_report(check_only: bool = False) -> dict:
     return report
 
 
-def _version() -> str:
-    try:
-        from noah import __version__
-        return __version__
-    except Exception:
-        v = ROOT / "VERSION.txt"
-        if v.is_file():
-            for line in v.read_text(encoding="utf-8").splitlines():
-                if line.strip().startswith("0."):
-                    return line.strip()
-        return "unknown"
+def sanitize_commercial_config(raw_cfg: dict | None = None) -> dict:
+    """Глубокая очистка config.json для коммерческой дистрибуции (без ключей и профилей)."""
+    import copy
+    from noah.backup import _sanitize_config
+    from noah.config import DEFAULTS
+
+    base = _sanitize_config(copy.deepcopy(raw_cfg if isinstance(raw_cfg, dict) else DEFAULTS))
+    base["user_name"] = ""
+    base["user_city"] = ""
+    prof = dict(base.get("profiles") or {})
+    prof["active"] = "default"
+    prof["known"] = ["default"]
+    prof["data"] = {"default": {"user_name": "", "user_city": ""}}
+    base["profiles"] = prof
+    base["firstrun"] = {"done": False, "chosen_model": "", "hardware": {}}
+    if isinstance(base.get("brains"), dict):
+        base["brains"]["models_dir"] = ""
+    if isinstance(base.get("files"), dict):
+        base["files"]["index_roots"] = []
+    if isinstance(base.get("telegram"), dict):
+        base["telegram"]["chat_id"] = ""
+    if isinstance(base.get("discord"), dict):
+        base["discord"]["channel_id"] = ""
+    if isinstance(base.get("gmail"), dict):
+        base["gmail"]["user_email"] = "me"
+    if isinstance(base.get("email"), dict):
+        base["email"]["address"] = ""
+    if isinstance(base.get("ui"), dict):
+        base["ui"]["audio_output_device"] = None
+        base["ui"]["audio_input_device"] = None
+        base["ui"]["audio_output_device_name"] = ""
+        base["ui"]["audio_input_device_name"] = ""
+    return base
+
+
+def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]:
+    """Собрать чистый коммерческий portable-ZIP без личных данных и токенов."""
+    from noah.config import DEFAULTS
+
+    ver = _version()
+    dest_dir = Path(out_dir) if out_dir is not None else (ROOT / "data" / "release")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dest_dir / f"Noah-v{ver}-portable.zip"
+    root_prefix = f"Noah-v{ver}"
+
+    raw_cfg = DEFAULTS
+    cfg_file = ROOT / "config.json"
+    if cfg_file.is_file():
+        try:
+            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw_cfg = loaded
+        except Exception:
+            raw_cfg = DEFAULTS
+    clean_cfg = sanitize_commercial_config(raw_cfg)
+
+    files_count = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            f"{root_prefix}/config.json",
+            json.dumps(clean_cfg, ensure_ascii=False, indent=2) + "\n",
+        )
+        files_count += 1
+
+        for fname in _PACK_ROOT_FILES:
+            fp = ROOT / fname
+            if fp.is_file():
+                zf.write(fp, f"{root_prefix}/{fname}")
+                files_count += 1
+
+        for dname in _PACK_DIRS:
+            dp = ROOT / dname
+            if not dp.is_dir():
+                continue
+            for r, dirs, files in os.walk(dp):
+                dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIR_NAMES)
+                for fn in sorted(files):
+                    fp = Path(r) / fn
+                    if fn in _FORBIDDEN or fp.suffix.lower() in _SKIP_SUFFIXES:
+                        continue
+                    rel = fp.relative_to(ROOT).as_posix()
+                    zf.write(fp, f"{root_prefix}/{rel}")
+                    files_count += 1
+
+    sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    sums_path = dest_dir / "SHA256SUMS.txt"
+    sums_path.write_text(f"{sha}  {zip_path.name}\n", encoding="utf-8")
+    return zip_path, sums_path, files_count
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Подготовка релиза Ной")
     ap.add_argument("--check", action="store_true",
                     help="только проверка, без записи")
+    ap.add_argument("--pack", action="store_true",
+                    help="собрать чистый коммерческий portable-ZIP и SHA256SUMS.txt")
     ap.add_argument("--clean", action="store_true",
-                    help="очистить предыдущий отчёт")
+                    help="очистить предыдущий релизный вывод")
     args = ap.parse_args()
 
     if args.clean:
@@ -137,9 +294,8 @@ def main() -> int:
         return 0
 
     report = build_report(check_only=args.check)
+    problems = list(report["tree_check"]) + list(report.get("pyflakes_undefined") or [])
 
-    # вывод
-    problems = report["tree_check"]
     print(f"=== Подготовка релиза Ной (v{report['version']}) ===")
     print(f"Действий: {report['actions'].get('total', '?')}")
     print(f"Навыков: {report['skills'].get('count', '?')}")
@@ -151,6 +307,9 @@ def main() -> int:
     for p in problems:
         print(f"  - {p}")
 
+    if problems:
+        return 1
+
     if not args.check:
         out_dir = ROOT / "data" / "release"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -159,7 +318,14 @@ def main() -> int:
             json.dumps(report, ensure_ascii=False, indent=2),
             encoding="utf-8")
         print(f"Отчёт: {out_file}")
-    return 1 if problems else 0
+
+    if args.pack:
+        zpath, sums_path, cnt = pack_portable_release()
+        sz_mb = zpath.stat().st_size / (1024 * 1024)
+        print(f"Пакет: {zpath} ({sz_mb:.2f} МБ, файлов: {cnt})")
+        print(f"SHA256: {sums_path}")
+
+    return 0
 
 
 if __name__ == "__main__":

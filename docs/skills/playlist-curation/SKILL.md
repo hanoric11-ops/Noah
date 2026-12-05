@@ -1,6 +1,7 @@
 ---
 name: playlist-curation
-description: Creates playlists for occasions: mood, theme, activity. Use when the user wants a playlist.
+title: Подбор музыкальных плейлистов
+description: Составление музыкальных подборок под настроение, тренировку, работу или вечеринку.
 ---
 
 1. Определи тему и цель.

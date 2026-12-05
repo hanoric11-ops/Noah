@@ -1,6 +1,7 @@
 ---
 name: proofreading
-description: Proofreads and edits text for grammar, spelling and consistency. Use when the user asks to check or correct a text.
+title: Корректура и вычитка текста
+description: Проверка текста на орфографические, пунктуационные и стилистические ошибки и опечатки.
 ---
 
 1. Проверь по пунктам: орфография, грамматика, пунктуация.

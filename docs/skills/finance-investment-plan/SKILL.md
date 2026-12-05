@@ -1,6 +1,7 @@
 ---
 name: finance-investment-plan
-description: Creates an investment plan: goals, risk, diversification, horizon. Use when the user wants to plan investments.
+title: Инвестиционный план
+description: Планирование инвестиций: постановка целей, баланс риска, диверсификация и горизонт вложений.
 ---
 
 1. Определи цели, срок и толерантность к риску.

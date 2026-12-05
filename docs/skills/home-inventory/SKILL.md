@@ -1,6 +1,7 @@
 ---
 name: home-inventory
-description: Organizes home inventory: items, locations, maintenance. Use when the user wants to inventory household items.
+title: Инвентаризация домашних вещей
+description: Учёт техники, инструментов и вещей дома: места хранения, гарантия и обслуживание.
 ---
 
 1. Разбейте дом по помещениям или категориям.

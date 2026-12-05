@@ -1,6 +1,7 @@
 ---
 name: email-organization
-description: Organizes email: inbox, folders, rules, efficiency. Use when the user needs to manage email.
+title: Организация электронной почты
+description: Наведение порядка во входящих письмах: папки, фильтры, правила сортировки и быстрый разбор.
 ---
 
 1. Определи объем и проблемы.

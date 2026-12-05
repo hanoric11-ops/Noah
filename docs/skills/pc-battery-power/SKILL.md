@@ -1,6 +1,7 @@
 ---
 name: pc-battery-power
-description: Manages PC power and battery: status, power settings. Use when the user asks about battery or power.
+title: Питание и батарея ПК
+description: Контроль состояния аккумулятора ноутбука, режимов энергосбережения и схемы электропитания.
 ---
 
 1. Заряд — battery_status (safe).

@@ -1,6 +1,7 @@
 ---
 name: plan-meeting
-description: Plans and runs a meeting: agenda, participants, outcomes. Use when the user needs to organize a meeting.
+title: Подготовка встречи
+description: Подготовка повестки, состава участников и списка желаемых результатов перед совещанием.
 ---
 
 1. Определи цели и участников.
