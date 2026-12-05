@@ -172,6 +172,7 @@ def main() -> int:
                                 on_delta=chunks.append,
                             )
                             assert txt.strip(), "пустой стриминг-ответ"
+                            assert "Ð" not in txt and "Ñ" not in txt, f"mojibake в SSE-стриминге: {txt[:80]!r}"
                             assert len(chunks) >= 2, f"ожидался потоковый SSE из >=2 чанков, пришло {len(chunks)}"
                             assert calls == []
                             return f"стриминг отдал {len(chunks)} чанков: {txt.strip()[:60]!r}"

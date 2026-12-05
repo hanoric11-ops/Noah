@@ -258,7 +258,7 @@ class NoahCore:
         self._journal_path = _data_dir / "journal.log"
         self._cliplog_path = _data_dir / "cliplog.db"
         self._journal_file = self._journal_path
-        self._router = Router()
+        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
         self._port = port
 
         # Модуль «Разум»: долговременная память, саморазвитие,
@@ -3004,7 +3004,7 @@ class BrainManager:
     
     def __init__(self, config=None):
         self._config = load_config() if config is None else config
-        self._router = Router()
+        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
     
     def get_model_for_role(self, role: str) -> str:
         """Получить модель для конкретной роли."""

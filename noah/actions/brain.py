@@ -9,7 +9,9 @@ from noah.actions import Action, register
 
 def _router():
     from noah.brains import Router
-    return Router()
+    from noah.config import load
+    cfg = load() or {}
+    return Router(cfg.get("brains"), cfg.get("privacy"))
 
 
 def brain_route(task: str, apply: bool = False) -> str:

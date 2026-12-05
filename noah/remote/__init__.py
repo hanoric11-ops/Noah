@@ -1929,7 +1929,9 @@ class _Handler(BaseHTTPRequestHandler):
             models = [{"id": "noah-local", "object": "model", "created": int(time.time()), "owned_by": "noah"}]
             try:
                 from noah.brains import Router
-                info = Router().info()
+                from noah.config import load as _load_cfg
+                _rcfg = _load_cfg() or {}
+                info = Router(_rcfg.get("brains"), _rcfg.get("privacy")).info()
                 mname = str(info.get("chat_model") or info.get("local_model") or "").strip()
                 if mname and mname != "noah-local":
                     models.append({"id": mname, "object": "model", "created": int(time.time()), "owned_by": "local"})

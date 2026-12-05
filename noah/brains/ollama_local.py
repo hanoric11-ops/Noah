@@ -285,6 +285,7 @@ class OllamaProvider:
                 pass
             return False, f"Ollama: HTTP {r.status_code}: {body}"
         journal.log("мозг", f"скачиваю модель {name} (по кнопке хозяина)")
+        r.encoding = "utf-8"
         try:
             for raw in r.iter_lines(decode_unicode=True):
                 if cancelled is not None and cancelled.is_set():

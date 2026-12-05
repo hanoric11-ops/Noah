@@ -122,15 +122,17 @@ class LlamaCppProvider(OpenAICompatProvider):
             raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
         if r.status_code != 200:
             raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {(r.text or '')[:200]}")
+        r.encoding = "utf-8"
 
         parts: list[str] = []
         tcs_raw: dict[int, dict] = {}
         try:
-            for raw_line in r.iter_lines(decode_unicode=True):
+            for raw_item in r.iter_lines(decode_unicode=False):
                 if cancel_event is not None and cancel_event.is_set():
                     raise GenerationCancelled("Остановлено пользователем")
-                if not raw_line:
+                if not raw_item:
                     continue
+                raw_line = raw_item.decode("utf-8", errors="replace") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
                 line = raw_line.strip()
                 if not line.startswith("data:"):
                     continue

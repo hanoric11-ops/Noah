@@ -282,3 +282,47 @@ def test_game_saves_same_timestamp_collision_and_llamacpp_tools_fallback(tmp_pat
     assert len(calls) == 2
     assert "tools" in calls[0] and "tools" not in calls[1]
     assert out_txt == "Принято" and out_tcs == []
+
+    # 3. NoahCore.__init__ сразу инициализирует Router из config.json (без пустого Ollama)
+    from noah import core as core_mod
+    from noah import config as cfg_mod
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", tmp_path / "config.json")
+    (tmp_path / "config.json").write_text(
+        json.dumps({
+            "brains": {
+                "route_mode": "local_only",
+                "local": {
+                    "enabled": True,
+                    "provider": "llamacpp",
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "model": "test-custom.gguf",
+                },
+            }
+        }),
+        encoding="utf-8",
+    )
+    c = core_mod.NoahCore(port=0)
+    try:
+        assert isinstance(c._router.local, lc_mod.LlamaCppProvider)
+        assert c._router.local.model == "test-custom.gguf"
+        assert c._router.route_mode == "local_only"
+    finally:
+        c.stop()
+
+    # 4. SSE-стриминг llama.cpp в UTF-8 байтах не искажает кириллицу как Latin-1
+    class _StreamResp:
+        status_code = 200
+        encoding = None
+
+        def iter_lines(self, decode_unicode=False):
+            chunk = b'data: {"choices":[{"delta":{"content":"\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82, \xd0\xbc\xd0\xb8\xd1\x80!"}}]}\n'
+            yield chunk.decode("latin-1") if decode_unicode else chunk
+            yield "[DONE]" if decode_unicode else b"data: [DONE]"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lc_mod.requests, "post", lambda *a, **kw: _StreamResp())
+    deltas = []
+    st_txt, st_tcs = prov.chat([{"role": "user", "content": "тест"}], tools=None, on_delta=deltas.append)
+    assert st_txt == "Привет, мир!" and st_tcs == [] and deltas == ["Привет, мир!"]
