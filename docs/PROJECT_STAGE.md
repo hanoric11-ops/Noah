@@ -1,13 +1,10 @@
-# Noah — этап проекта и структура (05.12.2026, v0.37.2)
+# Noah — этап проекта и структура (06.12.2026, v0.38.0)
 
 ## 📌 Этап
 
-**Этапы 1–6 дорожной карты и коммерческая упаковка в коде завершены.**
-Выполнена полная автоматическая проверка в облачной песочнице и на живом
-ПК с GPU (Windows 11 + GTX 1080 Ti CUDA0: `Pass 1–5` — 30/30, `mind.selftest` —
-34/34, `pytest` — 379 passed). Проект ждёт финальной **живой проверки
-владельцем** (голосовое общение, экран, телефон, `Noah.exe` / portable ZIP
-на чистой среде) и сборки/публикации релиза по тегу `v0.37.2`.
+**Все этапы дорожной карты (Этапы 1–5 + коммерческая упаковка + NoahMobile Android) завершены.**
+Выполнены локальные, облачные (`windows-latest` + `ubuntu-latest`) и GPU-проверки.
+Версия ПК и Android-приложения `NoahMobile.apk` синхронизирована до **v0.38.0**.
 
 ### Готово (ключевые вехи)
 | Версия | Содержание |
@@ -15,8 +12,9 @@
 | v0.33.x–v0.33.29 | старт-фикс, §7 чистка, студия (LTX/ComfyUI/MoneyPrinterTurbo), панель «Разум» + `mind.*`, office-действия, «Пульт с телефона», граф знаний, песочница, адаптивный мозг |
 | v0.34.0–v0.34.9 | объединение действий; ленивые `requests` (старт −55%); 41 SVG-иконка; защита (header-токен, path-guard, `compare_digest`); деперсонализация; визард первого запуска; адаптивный `llama-server` и фоновые службы |
 | v0.35.0–v0.36.6 | аудит API-ключей, фиксы `panel`/`core`, один студийный рот Blue TTS v3 (без Kokoro), уши GigaAM-v3, библиотека 39 аватаров Grab3D + свои модели (`.glb/.gltf/.obj/.fbx`), `LoadGuard` с GPU, автоснятие устаревшего `noah.lock` |
-| v0.37.0–v0.37.1 | **Этапы 1–4**: карточки `SillyTavern` (`personas.py`), живость аватара (`Airi`), `appgen` (`bolt.diy` + `onlook`), `Qwen3-TTS`/`VoiceDirector`, hot-plug `SKILL.md` (`plugin.json`, 219 навыков), `game_bridge`, `Planner`+`AgentPool`, `CodeAction`, `IPW`, `MCP`, `QLoRA`, `ai-job-search`, `ContextCompressor`, `GatewayRouter`+`A2A`, `check_url`+`reverse_audit`, `Open-WebUI` `/v1/*` + `PairDrop` + `Syncthing`, `PrismML` (`<= 8 ГБ VRAM`, `Bonsai 27B`), `selfdev` (`8081`), Яндекс Почта IMAP/SMTP, Linux-поддержка, 5-прогонный рой CI |
-| **v0.37.2** | **Этапы 5–6 и финал коммерческой упаковки**: frozen `.exe` ресурсы/конфиг/навыки (`RESOURCE_DIR`, `app_data_dir()`), `build_exe.py` (`VSVersionInfo`, корректные `--add-data`, Inno Setup `build/Noah_Setup.iss`, `--dry-run`), `prepare_release.py --pack` (очищенный portable ZIP + `SHA256SUMS.txt`), `payments.py` (`Platega` + шаблон `store` + HMAC-вебхуки + строгий DLP), `model_optimizer.py` (подбор квантов GGUF + защищённый `llama-quantize`), `exo_cluster.py` (опц. LAN-кластер), поиск действий и быстрые плитки в панели |
+| v0.37.0–v0.37.1 | карточки `SillyTavern`, живость аватара (`Airi`), `appgen`, `Qwen3-TTS`/`VoiceDirector`, hot-plug `SKILL.md` (`plugin.json`), `game_bridge`, `Planner`+`AgentPool`, `CodeAction`, `IPW`, `MCP`, `QLoRA`, `ai-job-search`, `ContextCompressor`, `GatewayRouter`+`A2A`, `Open-WebUI` `/v1/*` + `PairDrop` + `Syncthing`, `PrismML` (`<= 8 ГБ VRAM`, `Bonsai 27B`), `selfdev`, Яндекс Почта IMAP/SMTP |
+| v0.37.2 | frozen `.exe` ресурсы/конфиг/навыки (`RESOURCE_DIR`, `app_data_dir()`), `build_exe.py` (`VSVersionInfo`, Inno Setup `Noah_Setup.iss`), `prepare_release.py --pack` (portable ZIP + `SHA256SUMS.txt`), `payments.py` (`Platega` + HMAC), `model_optimizer.py`, `exo_cluster.py` |
+| **v0.38.0** | **Этапы 1–5 полностью**: **1–3** архитектура ядра/памяти/навыков; **4** VPS-релей (`relay/noah_relay.py`, HMAC + PairDrop чанки + Telegram fallback + полная синхронизация ПК + Android `NoahMobile.apk` с `noah://connect`, `saveBase64File`, пробросом `node_id`/`device_id`, JUnit + эмулятор-чекапом); **5** оффлайн Web3D VRM/Three.js (`QtWebEngineView` + `Web3DAssetServer`), `VoiceLatencyProfiler` + `Qwen3TTSStudio` + авто-эмоции TTS, инвертированный индекс диалогов + `MemoryConsolidator` + `EvolutionWorktree` + `triad_review` + `UpdateRecovery` |
 
 ### Остаток (личная проверка владельцем и публикация релиза)
 1. **Живая пользовательская проверка** (чек-лист в `Ной_проверка_на_железе.txt` на Google Диске):
@@ -25,14 +23,14 @@
    окончания обучения модели — `Ternary-Bonsai-27B`, `train_unsloth.py`, `llama-quantize`.
 2. **Облачная и локальная релизная сборка**: запуск `.github/workflows/build_exe.yml`
    и `.github/workflows/build_apk.yml` (облачные раннеры) + проверка чистого старта
-   `Noah.exe` / `Noah-v0.37.2-portable.zip` / `Noah_Setup.iss`.
+   `Noah.exe` / `Noah-v0.38.0-portable.zip` / `Noah_Setup.iss`.
 
 ## 🗂 Структура проекта
 
 ```
 Noah/
 ├── run_noah.py            # лаунчер: GUI/hidden/console, single-instance, frozen exe-режим
-├── VERSION.txt            # версия (0.37.2)
+├── VERSION.txt            # версия (0.38.0)
 ├── config.json            # чистая конфигурация по умолчанию (merge с DEFAULTS)
 ├── requirements.txt       # зависимости (Windows/Linux)
 ├── .github/workflows/     # checkup.yml (облако), build_exe.yml, build_apk.yml, hardware-verify.yml (ручной)
@@ -91,7 +89,7 @@ Noah/
 4. **Надзиратель** (`supervisor`): неприкосновенный whitelist (53 хоста) + DLP-фильтры + `socket_guard` — защищает исходящий трафик, файлы, веб-пульт и платёжные витрины.
 5. **Данные и релиз**: пользовательские базы и логи лежат в `data/` (или `app_data_dir()`); коммерческие сборки (`prepare_release.py --pack` и `build_exe.py`) автоматически вычищают ключи, профили, пути и историю устройств.
 
-## ✅ Состояние чекапов (v0.37.2)
+## ✅ Состояние чекапов (v0.38.0)
 
 - **Тесты (облако/песочница):** 373 passed, 6 skipped (`tests/`).
 - **Тесты и рой на реальном ПК (`noah-pc`, Windows 11 + GTX 1080 Ti CUDA0):**

@@ -63,7 +63,7 @@ def _clean_artifacts() -> int:
 
 
 def _parse_version_quad(version_str: str) -> tuple[int, int, int, int]:
-    """Преобразовать строку версии вроде '0.37.2' в кортеж (0, 37, 2, 0)."""
+    """Преобразовать строку версии вроде '0.38.0' в кортеж (0, 38, 0, 0)."""
     nums = [int(m) for m in re.findall(r"\d+", str(version_str or "0.0.0"))][:4]
     while len(nums) < 4:
         nums.append(0)

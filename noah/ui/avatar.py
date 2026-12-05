@@ -354,7 +354,23 @@ class Avatar(QWidget):
         )
 
     def shutdown_web3d(self) -> None:
-        """Остановить локальный asset-сервер 3D-аватара."""
+        """Остановить локальный asset-сервер 3D-аватара и освободить WebEngine."""
+        self._web_ready = False
+        if self._web_overlay is not None:
+            try:
+                self._web_overlay.hide()
+                self._web_overlay.deleteLater()
+            except Exception:
+                pass
+            self._web_overlay = None
+        if self._web_view is not None:
+            try:
+                self._web_view.hide()
+                self._web_view.stop()
+                self._web_view.deleteLater()
+            except Exception:
+                pass
+            self._web_view = None
         if self._web_server is not None:
             try:
                 self._web_server.stop()
@@ -421,6 +437,7 @@ class Avatar(QWidget):
         if self._emotion_until > 0.0 and t >= self._emotion_until:
             self._emotion_until = 0.0
             self._emotion = _STATE_DEFAULT_EMOTION.get(self._state, "neutral")
+            self._push_web3d_emotion()
 
         # 2) Цикл естественного моргания (иногда двойной)
         if t >= self._blink_next_t:
@@ -659,6 +676,8 @@ class Avatar(QWidget):
     def showEvent(self, event) -> None:
         if not self._timer.isActive():
             self._timer.start()
+        if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
+            self._sync_web3d_backend()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:

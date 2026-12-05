@@ -12,10 +12,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Тег релиза (например v0.37.2)'
+        description: 'Тег релиза (например v0.38.0)'
         required: false
         type: string
-        default: 'v0.37.2'
+        default: 'v0.38.0'
       include_apk:
         description: 'Также собрать и приложить NoahMobile.apk к релизу'
         required: false
@@ -99,8 +99,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Сборка NoahMobile.apk (Gradle, android/)
+      - name: Сборка и тесты NoahMobile.apk (Gradle, android/)
         run: |
+          gradle -p android testDebugUnitTest --no-daemon --stacktrace
           gradle -p android assembleDebug --no-daemon --stacktrace
           cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 

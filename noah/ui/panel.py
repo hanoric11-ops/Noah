@@ -5727,14 +5727,22 @@ class Panel(QMainWindow):
         self.ed_relay_secret.setEchoMode(QLineEdit.Password)
         self.ed_relay_secret.setPlaceholderText("NOAH_RELAY_SECRET")
         frl.addRow("Секрет релея:", self.ed_relay_secret)
+        self.ed_relay_client_key = QLineEdit(str(_rcfg.get("client_key") or ""))
+        self.ed_relay_client_key.setEchoMode(QLineEdit.Password)
+        self.ed_relay_client_key.setPlaceholderText("X-Relay-Key (необязательно)")
+        frl.addRow("Ключ клиента релея:", self.ed_relay_client_key)
         _rl_row = QHBoxLayout()
         self.ed_relay_node = QLineEdit(str(_rcfg.get("node_id") or "default"))
         self.ed_relay_node.setPlaceholderText("default")
         btn_relay_conn = QPushButton("Разрешить хост и подключить")
         btn_relay_conn.setCursor(Qt.PointingHandCursor)
         btn_relay_conn.clicked.connect(self._relay_reconnect_clicked)
+        btn_pair_mobile = QPushButton("Конфиг для телефона")
+        btn_pair_mobile.setCursor(Qt.PointingHandCursor)
+        btn_pair_mobile.clicked.connect(self._copy_mobile_pairing_clicked)
         _rl_row.addWidget(self.ed_relay_node, 1)
         _rl_row.addWidget(btn_relay_conn)
+        _rl_row.addWidget(btn_pair_mobile)
         frl.addRow("ID узла / запуск:", _rl_row)
         self.lbl_relay_status = QLabel("Статус релея: выключен (резерв — Telegram Bot API).")
         self.lbl_relay_status.setObjectName("pageSub")
@@ -5821,7 +5829,7 @@ class Panel(QMainWindow):
             self.ed_followup, self.ed_app_vol, self.ed_voice_vol,
             self.ed_voice_speed, self.ed_index_roots,
             self.ed_speaches_url, self.ed_speaches_model, self.ed_speaches_voice,
-            self.ed_relay_url, self.ed_relay_secret, self.ed_relay_node,
+            self.ed_relay_url, self.ed_relay_secret, self.ed_relay_client_key, self.ed_relay_node,
         ]
         for w in self._spec_widgets.values():
             edits.extend([w["key"], w["model"], w["base_url"]])
@@ -8311,6 +8319,28 @@ class Panel(QMainWindow):
         self._save_settings(silent=True)
         self.bus.send({"type": "relay.reconnect"})
 
+    def _copy_mobile_pairing_clicked(self) -> None:
+        self._save_settings(silent=True)
+        try:
+            from noah.remote import build_mobile_connect_uri, lan_ip_candidates
+            uri = build_mobile_connect_uri(
+                relay_url=(self.ed_relay_url.text() or "").strip() if hasattr(self, "ed_relay_url") else "",
+                relay_key=(self.ed_relay_client_key.text() or "").strip() if hasattr(self, "ed_relay_client_key") else "",
+                node_id=(self.ed_relay_node.text() or "").strip() if hasattr(self, "ed_relay_node") else "default",
+            )
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(uri)
+            lan_ip = lan_ip_candidates()[0]
+            if hasattr(self, "lbl_relay_status"):
+                self.lbl_relay_status.setText(
+                    f"Ссылка noah://connect скопирована в буфер (LAN: {lan_ip}). "
+                    "В приложении NoahMobile нажмите «Вставить конфиг с ПК»."
+                )
+        except Exception as exc:
+            if hasattr(self, "lbl_relay_status"):
+                self.lbl_relay_status.setText(f"Не удалось собрать конфиг для телефона: {exc}")
+
     def _host_remove_clicked(self) -> None:
         host = (self.ed_host_remove.text() or "").strip()
         if not host:
@@ -8585,6 +8615,7 @@ class Panel(QMainWindow):
             _rel["enabled"] = bool(self.cb_relay_on.isChecked())
             _rel["url"] = self.ed_relay_url.text().strip()
             _rel["secret"] = self.ed_relay_secret.text().strip()
+            _rel["client_key"] = self.ed_relay_client_key.text().strip()
             _rel["node_id"] = self.ed_relay_node.text().strip() or "default"
         cfgmod.save(cfg)
         self.bus.send({"type": "config.updated"})

@@ -7,8 +7,13 @@
     <string name="hint_relay">Адрес VPS-релея (вне дома), например https://&lt;домен&gt;</string>
     <string name="hint_token">Токен шины (файл data/noah.token на ПК)</string>
     <string name="hint_relay_key">Ключ клиента релея X-Relay-Key (если задан, необязательно)</string>
+    <string name="hint_node">ID узла ПК (по умолчанию default)</string>
+    <string name="hint_device_id">ID этого телефона (для trusted_devices на ПК, необязательно)</string>
     <string name="hint_tg_token">Резервный Telegram Bot Token (работает без VPS и дома)</string>
     <string name="hint_tg_chat">Ваш Telegram Chat ID (владелец)</string>
+    <string name="paste_config">Вставить конфиг с ПК</string>
+    <string name="config_applied">Конфиг Ноя с ПК применён</string>
+    <string name="config_invalid">В буфере нет ссылки noah://connect или JSON-конфига Ноя</string>
     <string name="connect">Подключиться</string>
     <string name="connecting">Поиск Ноя (LAN → VPS → Telegram)…</string>
     <string name="err_empty_address">Укажите адрес LAN, VPS-релея или Telegram-бота</string>

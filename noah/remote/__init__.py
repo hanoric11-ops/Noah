@@ -21,11 +21,12 @@ import hashlib
 import json
 import os
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from noah import __version__
 from noah.actions import REGISTRY
@@ -225,6 +226,99 @@ def list_shared_files() -> list[dict]:
         except OSError:
             continue
     return items
+
+
+# ---------------------------------------------------------------- авто-спаривание NoahMobile
+def lan_ip_candidates() -> list[str]:
+    """Определить локальные IPv4-адреса ПК в домашней сети (без внешнего трафика)."""
+    found: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0] or "").strip()
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = str(s.getsockname()[0] or "").strip()
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in found:
+                found.insert(0, ip)
+    except OSError:
+        pass
+    return found or ["127.0.0.1"]
+
+
+def build_mobile_connect_uri(
+    *,
+    lan_host: str = "",
+    port: int | None = None,
+    token: str = "",
+    relay_url: str = "",
+    relay_key: str = "",
+    node_id: str = "default",
+    device_id: str = "",
+    tg_token: str = "",
+    tg_chat_id: str = "",
+    mode: str = "auto",
+) -> str:
+    """Собрать ссылку noah://connect?... для 1-кликовой настройки NoahMobile.apk."""
+    try:
+        from noah.config import load as load_cfg
+        cfg = load_cfg() or {}
+    except Exception:
+        cfg = {}
+    rem = cfg.get("remote") or {}
+    rc = rem.get("relay") or {}
+    tg = cfg.get("telegram") or {}
+
+    use_port = int(port or rem.get("port") or DEFAULT_PORT)
+    ip = str(lan_host or "").strip() or lan_ip_candidates()[0]
+    lan_addr = ip if ":" in ip else f"{ip}:{use_port}"
+
+    tok = str(token or "").strip()
+    if not tok:
+        with _STATE_LOCK:
+            srv = _ACTIVE_SERVER
+        if srv is not None:
+            tok = str(srv.state._token or "").strip()
+    if not tok:
+        try:
+            from noah.hub import _TOKEN
+            tok = str(_TOKEN or "").strip()
+        except Exception:
+            tok = ""
+
+    raw_relay = str(relay_url or rc.get("url") or "").strip()
+    if raw_relay:
+        try:
+            from noah.remote.relay_client import relay_http_base_url
+            raw_relay = relay_http_base_url(raw_relay) or raw_relay
+        except Exception:
+            pass
+
+    params: list[tuple[str, str]] = [("mode", str(mode or "auto").strip() or "auto")]
+    if lan_addr:
+        params.append(("lan", lan_addr))
+    if raw_relay:
+        params.append(("relay", raw_relay))
+    if tok:
+        params.append(("token", tok))
+    rkey = str(relay_key or rc.get("client_key") or "").strip()
+    if rkey:
+        params.append(("relay_key", rkey))
+    nid = str(node_id or rc.get("node_id") or "default").strip() or "default"
+    if nid and nid != "default":
+        params.append(("node", nid))
+    if str(device_id or "").strip():
+        params.append(("device", str(device_id).strip()))
+    tgt = str(tg_token or tg.get("bot_token") or "").strip()
+    tgc = str(tg_chat_id or tg.get("chat_id") or "").strip()
+    if tgt and tgc:
+        params.append(("tg_token", tgt))
+        params.append(("tg_chat", tgc))
+    return "noah://connect?" + urlencode(params)
 
 
 # ---------------------------------------------------------------- управление релеем
@@ -587,9 +681,12 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
     </div>
   </div>
   <div class="card" id="chat">
-    <div style="display:flex;justify-content:space-between;align-items:center">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>Диалог с ПК</b>
-      <label style="font-size:12px;opacity:.8"><input id="ttsAuto" type="checkbox"> 🔊 Озвучивать ответы</label>
+      <div style="display:flex;align-items:center;gap:8px">
+        <label style="font-size:12px;opacity:.8"><input id="ttsAuto" type="checkbox"> 🔊 Озвучивать</label>
+        <button class="pill" style="padding:3px 9px;font-size:11.5px" onclick="stopSpeak()" title="Остановить озвучку">⏹</button>
+      </div>
     </div>
     <div id="log"><span style="opacity:.6">общая память с ПК — задайте вопрос…</span></div>
     <div class="row">
@@ -756,10 +853,15 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <script>
 const TOKEN = {json.dumps(token)};
-const RELAY_KEY = new URLSearchParams(location.search).get('relay_key') || '';
+const _qs = new URLSearchParams(location.search);
+const RELAY_KEY = _qs.get('relay_key') || '';
+const NODE_ID = _qs.get('node') || '';
+const DEVICE_ID = _qs.get('device_id') || '';
 const _authHdr = () => {{
   const h = {{'X-Noah-Token': TOKEN}};
   if (RELAY_KEY) h['X-Relay-Key'] = RELAY_KEY;
+  if (NODE_ID) h['X-Noah-Node'] = NODE_ID;
+  if (DEVICE_ID) h['X-Noah-Device-Id'] = DEVICE_ID;
   return h;
 }};
 const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
@@ -812,6 +914,15 @@ function speakText(text) {{
   }}
 }}
 
+function stopSpeak() {{
+  if (window.NoahAndroid && typeof window.NoahAndroid.stopSpeak === 'function') {{
+    window.NoahAndroid.stopSpeak();
+  }}
+  if (window.speechSynthesis) {{
+    try {{ window.speechSynthesis.cancel(); }} catch (e) {{}}
+  }}
+}}
+
 window.onNoahVoiceResult = function(txt) {{
   const q = document.getElementById('q');
   if (q && txt) {{ q.value = txt; send(txt); }}
@@ -839,7 +950,18 @@ function startVoiceInput() {{
 function addLog(text, cls) {{
   const d = document.createElement('div');
   d.className = cls;
-  d.textContent = text;
+  const span = document.createElement('span');
+  span.textContent = text;
+  d.appendChild(span);
+  if (cls === 'noah' && String(text || '').trim()) {{
+    const spk = document.createElement('button');
+    spk.className = 'pill';
+    spk.style.cssText = 'margin-left:8px;padding:2px 7px;font-size:11px;vertical-align:middle';
+    spk.textContent = '🔊';
+    spk.title = 'Озвучить ответ';
+    spk.onclick = () => speakText(text);
+    d.appendChild(spk);
+  }}
   const log = document.getElementById('log');
   if (log.firstChild && log.firstChild.style && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
   log.appendChild(d);
@@ -1093,6 +1215,16 @@ async function downloadWithToken(url, filename) {{
   const resp = await fetch(url, {{headers: _authHdr()}});
   if (!resp.ok) return;
   const blob = await resp.blob();
+  if (window.NoahAndroid && typeof window.NoahAndroid.saveBase64File === 'function') {{
+    const reader = new FileReader();
+    reader.onload = () => {{
+      const res = String(reader.result || '');
+      const b64 = res.includes(',') ? res.split(',')[1] : res;
+      window.NoahAndroid.saveBase64File(filename || 'noah_file.bin', blob.type || 'application/octet-stream', b64);
+    }};
+    reader.readAsDataURL(blob);
+    return;
+  }}
   const obj = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = obj; a.download = filename; a.click();
@@ -1276,7 +1408,11 @@ function openAppPreview() {{
   const fr = document.getElementById('appFrame');
   const note = document.getElementById('appNote');
   if (!slug) {{ fr.classList.add('hidden'); note.textContent = 'Выберите приложение из списка.'; return; }}
-  fr.src = '/app/' + encodeURIComponent(slug) + '/index.html?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
+  let url = '/app/' + encodeURIComponent(slug) + '/index.html?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
+  if (RELAY_KEY) url += '&relay_key=' + encodeURIComponent(RELAY_KEY);
+  if (NODE_ID) url += '&node=' + encodeURIComponent(NODE_ID);
+  if (DEVICE_ID) url += '&device_id=' + encodeURIComponent(DEVICE_ID);
+  fr.src = url;
   fr.classList.remove('hidden');
   note.textContent = 'Превью: ' + slug;
 }}
@@ -1532,6 +1668,22 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "токен"})
                 return
             self._json(200, {"ok": True, "relay": get_relay_status()})
+            return
+        if parsed.path == "/api/pairing":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            with _STATE_LOCK:
+                srv = _ACTIVE_SERVER
+            cur_port = srv.port if srv is not None else DEFAULT_PORT
+            rel = get_relay_status()
+            self._json(200, {
+                "ok": True,
+                "lan_ips": lan_ip_candidates(),
+                "port": cur_port,
+                "relay": rel,
+                "uri": build_mobile_connect_uri(port=cur_port, token=self.state._token),
+            })
             return
         if parsed.path == "/api/sync":
             if not self._token_ok(parsed):

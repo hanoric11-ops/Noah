@@ -504,11 +504,18 @@ def test_stage4_packaging_sanitization_and_android_integrity():
     ma_src = (ROOT / "android" / "app" / "src" / "main" / "java" / "ru" / "noah" / "mobile" / "MainActivity.java").read_text(encoding="utf-8")
     nt_src = (ROOT / "android" / "app" / "src" / "main" / "java" / "ru" / "noah" / "mobile" / "NoahTransport.java").read_text(encoding="utf-8")
     assert "NoahAndroid" in ma_src
+    assert "saveBase64File" in ma_src
+    assert "onReceivedHttpError" in ma_src
+    assert "cleanupTransportViews" in ma_src
     assert "onShowFileChooser" in ma_src
     assert "TextToSpeech" in ma_src
     assert "sendTelegramDocument" in nt_src
-    for key in ("hint_relay", "hint_tg_token", "hint_tg_chat", "connecting"):
+    assert "probeStatusDetailed" in nt_src
+    assert "parseConnectConfig" in nt_src
+    for key in ("hint_relay", "hint_tg_token", "hint_tg_chat", "connecting", "hint_node", "hint_device_id", "paste_config"):
         assert key in defined
+    assert (ROOT / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_noah.xml").is_file()
+    assert (ROOT / "android" / "app" / "src" / "test" / "java" / "ru" / "noah" / "mobile" / "NoahTransportTest.java").is_file()
 
     # Удаляем build/, если prepare_build_inputs оставил временные артефакты (в .gitignore, но чистим)
     assert os.path.isfile(ROOT / "relay" / "Dockerfile")
@@ -606,6 +613,24 @@ def test_stage4_ws_push_core_bus_and_sync_mutations(tmp_path, monkeypatch):
         _process_bus_message(core, bus, {"type": "relay.status", "rid": "r_rs", "origin": "panel"})
         assert any(m.get("type") == "relay.status" and m.get("rid") == "r_rs" for m in bus.sent)
         core.stop()
+
+        # 5. Авто-спаривание /api/pairing и проброс NODE_ID / saveBase64File в мобильный HTML
+        from noah.remote import _html_page, build_mobile_connect_uri
+        uri = build_mobile_connect_uri(
+            lan_host="192.168.1.44",
+            port=srv.port,
+            token=noah_token,
+            relay_url=f"https://127.0.0.1:{rport}",
+            relay_key=client_key,
+            node_id="pc-push",
+            device_id="pixel-8",
+        )
+        assert uri.startswith("noah://connect?") and "node=pc-push" in uri and "relay_key=" in uri
+        c_pr, _, r_pr = _http_req(f"{base}/api/pairing", headers=hdrs)
+        assert c_pr == 200 and json.loads(r_pr)["uri"].startswith("noah://connect?")
+        page_html = _html_page(noah_token)
+        assert "X-Noah-Node" in page_html and "X-Noah-Device-Id" in page_html
+        assert "saveBase64File" in page_html and "stopSpeak" in page_html
     finally:
         srv.stop()
         runner.stop()
