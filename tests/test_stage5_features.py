@@ -127,6 +127,20 @@ def test_stage51_profile_avatar_binding_and_config_defaults():
     spec = (ROOT / "scripts" / "build_exe.py").read_text(encoding="utf-8")
     assert "noah/ui/web3d" in spec
     assert "PySide6.QtWebEngineWidgets" in spec
+    assert "noah.actions.voice_studio" in spec
+
+
+def test_stage5_portable_pack_includes_web3d_and_relay(tmp_path):
+    import zipfile
+    from scripts import prepare_release as pr
+
+    zpath, sums_path, cnt = pr.pack_portable_release(out_dir=tmp_path)
+    assert zpath.is_file() and sums_path.is_file() and cnt >= 250
+    with zipfile.ZipFile(zpath, "r") as zf:
+        names = set(zf.namelist())
+    assert any(n.endswith("/noah/ui/web3d/index.html") for n in names)
+    assert any(n.endswith("/noah/ui/web3d/vendor/three-vrm.module.min.js") for n in names)
+    assert any(n.endswith("/relay/noah_relay.py") for n in names)
 
 
 def test_stage51_avatar_widget_fallback_without_webengine():

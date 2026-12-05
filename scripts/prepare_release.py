@@ -55,7 +55,7 @@ _PACK_ROOT_FILES = (
     "noah_console.sh",
 )
 
-_PACK_DIRS = ("noah", "docs", "assets", "scripts")
+_PACK_DIRS = ("noah", "docs", "assets", "scripts", "relay")
 _SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
 

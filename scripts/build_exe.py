@@ -200,9 +200,16 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         "noah.actions",
         "noah.brains",
         "noah.mind",
+        "noah.mind.memory",
+        "noah.mind.evolution",
+        "noah.mind.modules",
         "noah.mind.finetune",
         "noah.mind.knowledge",
+        "noah.context_manager",
+        "noah.user_isolation",
+        "noah.speaches_client",
         "noah.ui",
+        "noah.actions.voice_studio",
         "noah.remote",
         "noah.remote.relay_client",
         "noah.remote.telegram_bridge",
@@ -255,8 +262,8 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
             cmd += ["--add-data", f"{root_file}{os.pathsep}."]
     cmd += ["--add-data", f"{cfg_default}{os.pathsep}."]
 
-    # Бинарники llama.cpp и квантователь в _MEIPASS/bin/ (если собраны рядом)
-    for bname in ("llama-server.exe", "llama-server", "llama-quantize.exe", "llama-quantize"):
+    # Бинарники llama.cpp, квантователь и опциональный qwentts-cli в _MEIPASS/bin/ (если собраны рядом)
+    for bname in ("llama-server.exe", "llama-server", "llama-quantize.exe", "llama-quantize", "qwentts-cli.exe", "qwentts-cli"):
         bpath = ROOT / "bin" / bname
         if bpath.is_file():
             cmd += ["--add-data", f"bin/{bname}{os.pathsep}bin"]
