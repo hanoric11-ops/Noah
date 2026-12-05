@@ -1,15 +1,19 @@
 package ru.noah.mobile;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpHandler;
-import com.sun.net.httpserver.HttpServer;
-
 import org.junit.Test;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -81,38 +85,70 @@ public class NoahTransportTest {
         final AtomicReference<String> gotKey = new AtomicReference<>("");
         final AtomicReference<String> gotNode = new AtomicReference<>("");
         final AtomicReference<String> gotDev = new AtomicReference<>("");
+        final AtomicBoolean running = new AtomicBoolean(true);
 
-        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        srv.createContext("/api/status", new HttpHandler() {
+        final ServerSocket srv = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        Thread serverThread = new Thread(new Runnable() {
             @Override
-            public void handle(HttpExchange ex) throws IOException {
-                gotTok.set(ex.getRequestHeaders().getFirst("X-Noah-Token"));
-                gotKey.set(ex.getRequestHeaders().getFirst("X-Relay-Key"));
-                gotNode.set(ex.getRequestHeaders().getFirst("X-Noah-Node"));
-                gotDev.set(ex.getRequestHeaders().getFirst("X-Noah-Device-Id"));
+            public void run() {
+                while (running.get() && !srv.isClosed()) {
+                    try (Socket sock = srv.accept()) {
+                        BufferedReader br = new BufferedReader(
+                                new InputStreamReader(sock.getInputStream(), StandardCharsets.US_ASCII));
+                        String reqLine = br.readLine();
+                        if (reqLine == null) {
+                            continue;
+                        }
+                        Map<String, String> headers = new HashMap<>();
+                        String line;
+                        while ((line = br.readLine()) != null && !line.isEmpty()) {
+                            int col = line.indexOf(':');
+                            if (col > 0) {
+                                headers.put(
+                                        line.substring(0, col).trim().toLowerCase(Locale.US),
+                                        line.substring(col + 1).trim());
+                            }
+                        }
+                        gotTok.set(headers.getOrDefault("x-noah-token", ""));
+                        gotKey.set(headers.getOrDefault("x-relay-key", ""));
+                        gotNode.set(headers.getOrDefault("x-noah-node", ""));
+                        gotDev.set(headers.getOrDefault("x-noah-device-id", ""));
 
-                int code = 200;
-                String body = "{\"ok\":true}";
-                if (!"good-tok".equals(gotTok.get())) {
-                    code = 401;
-                    body = "{\"ok\":false,\"error\":\"bad token\"}";
-                } else if ("blocked-dev".equals(gotDev.get())) {
-                    code = 403;
-                    body = "{\"ok\":false,\"error\":\"untrusted device\"}";
-                } else if ("offline-pc".equals(gotNode.get())) {
-                    code = 503;
-                    body = "{\"ok\":false,\"error\":\"pc offline\"}";
-                }
-                byte[] out = body.getBytes(StandardCharsets.UTF_8);
-                ex.sendResponseHeaders(code, out.length);
-                try (OutputStream os = ex.getResponseBody()) {
-                    os.write(out);
+                        int code = 200;
+                        String reason = "OK";
+                        String body = "{\"ok\":true}";
+                        if (!"good-tok".equals(gotTok.get())) {
+                            code = 401;
+                            reason = "Unauthorized";
+                            body = "{\"ok\":false,\"error\":\"bad token\"}";
+                        } else if ("blocked-dev".equals(gotDev.get())) {
+                            code = 403;
+                            reason = "Forbidden";
+                            body = "{\"ok\":false,\"error\":\"untrusted device\"}";
+                        } else if ("offline-pc".equals(gotNode.get())) {
+                            code = 503;
+                            reason = "Service Unavailable";
+                            body = "{\"ok\":false,\"error\":\"pc offline\"}";
+                        }
+                        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                        String head = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                                + "Content-Type: application/json\r\n"
+                                + "Content-Length: " + payload.length + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                        OutputStream os = sock.getOutputStream();
+                        os.write(head.getBytes(StandardCharsets.US_ASCII));
+                        os.write(payload);
+                        os.flush();
+                    } catch (IOException ignored) {
+                    }
                 }
             }
         });
-        srv.start();
+        serverThread.setDaemon(true);
+        serverThread.start();
+
         try {
-            String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+            String base = "http://127.0.0.1:" + srv.getLocalPort();
 
             NoahTransport.ProbeResult ok = NoahTransport.probeStatusDetailed(
                     base, "good-tok", "rk-1", "home-pc", "pixel-8", 2000);
@@ -138,7 +174,12 @@ public class NoahTransportTest {
             assertFalse(offline.ok);
             assertEquals(503, offline.statusCode);
         } finally {
-            srv.stop(0);
+            running.set(false);
+            try {
+                srv.close();
+            } catch (IOException ignored) {
+            }
+            serverThread.join(1000);
         }
     }
 

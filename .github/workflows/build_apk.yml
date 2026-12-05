@@ -163,18 +163,27 @@ jobs:
 
           "$ADB" install -r android/app/build/outputs/apk/debug/NoahMobile.apk
           "$ADB" logcat -c
+          "$ADB" shell 'input keyevent 82' >/dev/null 2>&1 || true
+          "$ADB" shell 'wm dismiss-keyguard' >/dev/null 2>&1 || true
 
           # 1. Экран первичной настройки
           "$ADB" shell 'am start -W -n ru.noah.mobile/.MainActivity'
-          sleep 3
-          "$ADB" shell uiautomator dump /sdcard/ui_setup.xml >/dev/null 2>&1 || true
+          sleep 4
+          "$ADB" shell 'uiautomator dump /sdcard/ui_setup.xml' >/dev/null 2>&1 || true
           "$ADB" pull /sdcard/ui_setup.xml emu_artifacts/ui_setup.xml >/dev/null 2>&1 || true
 
           # 2. Deeplink подключение к живому RemoteServer (10.0.2.2:8800)
           "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel"'
           sleep 8
-          "$ADB" shell uiautomator dump /sdcard/ui_web.xml >/dev/null 2>&1 || true
-          "$ADB" pull /sdcard/ui_web.xml emu_artifacts/ui_web.xml >/dev/null 2>&1 || true
+          for attempt in 1 2 3; do
+            if "$ADB" shell 'uiautomator dump /sdcard/ui_web.xml' >/dev/null 2>&1; then
+              "$ADB" pull /sdcard/ui_web.xml emu_artifacts/ui_web.xml >/dev/null 2>&1 || true
+              if grep -q "LAN" emu_artifacts/ui_web.xml 2>/dev/null; then
+                break
+              fi
+            fi
+            sleep 3
+          done
           "$ADB" exec-out screencap -p > emu_artifacts/emu_screen.png || true
 
           "$ADB" logcat -d -v time > emu_artifacts/logcat.txt
