@@ -87,7 +87,7 @@
 
     <!-- Marketing tagline -->
     <text x="0" y="130" fill="#f1f5f9" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="20.5" font-weight="700">Ваш персональный ИИ-ассистент на ПК и смартфоне</text>
-    <text x="0" y="159" fill="#b8b5d0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Живой русский голос · Зрение экрана · Долгосрочная память · 3D-аватар</text>
+    <text x="0" y="159" fill="#b8b5d0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Голос на 7 языках · Зрение экрана · Память · Живой 3D-аватар</text>
     <text x="0" y="182" fill="#94a3b8" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Работает офлайн без подписок, под защитой Надзирателя и DLP-фильтра</text>
 
     <!-- 4 feature metric pills -->
