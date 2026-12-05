@@ -83,10 +83,16 @@ jobs:
 
       - name: Приложить к релизу (на теге v* или по флагу publish_release)
         if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
-          target_commitish: ${{ github.sha }}
-          files: android/app/build/outputs/apk/debug/NoahMobile.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" android/app/build/outputs/apk/debug/NoahMobile.apk --clobber
+          else
+            gh release create "$REL_TAG" \
+              android/app/build/outputs/apk/debug/NoahMobile.apk \
+              --target "$GITHUB_SHA" \
+              --title "$REL_TAG" \
+              --notes "Сборка Ной $REL_TAG (Windows x64 + Portable + Android APK)."
+          fi
