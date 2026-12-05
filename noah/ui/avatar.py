@@ -28,6 +28,7 @@ import math
 import random
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QRectF, Signal
 from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion, QPixmap
@@ -35,8 +36,48 @@ from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
 from noah.ui import avatar_lib as alib
+from noah.ui.avatar_lib import Web3DAssetServer
+
+try:
+    from PySide6.QtCore import QUrl as _RawQUrl
+    from PySide6.QtWebEngineWidgets import QWebEngineView as _RawWebEngineView
+    from PySide6.QtWebEngineCore import QWebEngineSettings as _RawWebEngineSettings
+    _HAS_WEBENGINE = (
+        isinstance(QWidget, type)
+        and isinstance(_RawWebEngineView, type)
+        and issubclass(_RawWebEngineView, QWidget)
+    )
+except Exception:
+    _RawQUrl = None
+    _RawWebEngineView = None
+    _RawWebEngineSettings = None
+    _HAS_WEBENGINE = False
 
 POS_FILE = Path(DATA_DIR) / "avatar_pos.json"
+
+
+class _AvatarMouseOverlay(QWidget):
+    """Прозрачная прослойка над QWebEngineView: перехватывает клики и drag окна."""
+
+    def __init__(self, owner: "Avatar") -> None:
+        super().__init__(owner)
+        self._owner = owner
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._owner.mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._owner.mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._owner.mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self._owner.mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        self._owner.contextMenuEvent(event)
 
 STATE_COLORS = {
     "idle":            QColor("#22d3ee"),   # голубой
@@ -64,7 +105,8 @@ class Avatar(QWidget):
     hideRequested = Signal()
     quitRequested = Signal()
 
-    def __init__(self, size: int = 150, fps: int = 20, parent=None):
+    def __init__(self, size: int = 150, fps: int = 20, parent=None,
+                 renderer: str | None = None):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self.setWindowFlags(
@@ -94,17 +136,254 @@ class Avatar(QWidget):
         self._gaze_next_t = self._t0 + 1.5
         self._tilt_deg = 0.0
 
-        # v0.32.0: стиль аватару (android по умолчанию, samuarа — спрайты)
+        # Этап 5.1: QtWebEngine + Three.js + @pixiv/three-vrm с честным откатом на QPainter
+        self._web_view = None
+        self._web_overlay = None
+        self._web_server: Web3DAssetServer | None = None
+        self._web_ready = False
+        self._web_failed = False
+        if renderer is None:
+            try:
+                from noah import config as cfgmod
+                renderer = str(cfgmod.load().get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            except Exception:
+                renderer = "auto"
+        rnorm = str(renderer or "auto").strip().lower()
+        self._renderer_pref = rnorm if rnorm in ("auto", "web3d", "qpainter") else "auto"
+
+        # v0.32.0: стиль аватара (android / aria-3d / Grab3D / свой .vrm/.glb)
         self._style = "android"
         self._sprites: dict[str, QPixmap] = {}
         self._portrait: QPixmap | None = None
         self._load_style()
+        self._sync_web3d_backend()
 
         self._apply_click_through()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(max(16, int(1000 / max(5, int(fps or 20)))))
+
+    def _style_uses_web3d(self, style: str | None = None) -> bool:
+        st = style if style is not None else self._style
+        if alib.is_builtin(st):
+            return True
+        mp = alib.resolve_3d_model_path(st)
+        return bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+
+    def renderer_mode(self) -> str:
+        """Текущий активный режим отрисовки: 'web3d' или 'qpainter'."""
+        if (
+            self._web_view is not None
+            and not self._web_failed
+            and self._renderer_pref != "qpainter"
+            and self._style_uses_web3d()
+        ):
+            return "web3d"
+        return "qpainter"
+
+    def set_renderer(self, renderer: str) -> str:
+        """Переключить режим рендера на лету ('auto' | 'web3d' | 'qpainter')."""
+        rnorm = str(renderer or "auto").strip().lower()
+        self._renderer_pref = rnorm if rnorm in ("auto", "web3d", "qpainter") else "auto"
+        if self._renderer_pref != "qpainter":
+            self._web_failed = False
+        self._sync_web3d_backend()
+        self._apply_click_through()
+        self.update()
+        return self.renderer_mode()
+
+    def _sync_web3d_backend(self) -> None:
+        """Поднять или скрыть QtWebEngine 3D-виджет в зависимости от настроек и стиля."""
+        want_web = (
+            _HAS_WEBENGINE
+            and self._renderer_pref != "qpainter"
+            and not self._web_failed
+            and self._style_uses_web3d()
+            and alib.web3d_ready()
+        )
+        if not want_web:
+            if self._web_view is not None:
+                try:
+                    self._web_view.hide()
+                except Exception:
+                    pass
+            if self._web_overlay is not None:
+                try:
+                    self._web_overlay.hide()
+                except Exception:
+                    pass
+            return
+
+        if self._web_view is None:
+            try:
+                srv = Web3DAssetServer()
+                port = srv.start()
+                view = _RawWebEngineView(self)
+                view.setGeometry(0, 0, self.width(), self.height())
+                view.setAttribute(Qt.WA_TranslucentBackground, True)
+                view.setStyleSheet("background: transparent;")
+                page = view.page()
+                page.setBackgroundColor(Qt.transparent)
+                if _RawWebEngineSettings is not None:
+                    try:
+                        st = view.settings()
+                        st.setAttribute(_RawWebEngineSettings.WebGLEnabled, True)
+                        st.setAttribute(_RawWebEngineSettings.Accelerated2dCanvasEnabled, True)
+                    except Exception:
+                        pass
+
+                def _on_loaded(ok: bool) -> None:
+                    if not ok:
+                        self._fallback_to_qpainter("страница 3D-сцены не загрузилась")
+                        return
+                    self._web_ready = True
+                    self._probe_webgl_and_sync()
+
+                def _on_crashed(*_a) -> None:
+                    self._fallback_to_qpainter("процесс WebEngine завершился — откат на QPainter")
+
+                view.loadFinished.connect(_on_loaded)
+                try:
+                    view.renderProcessTerminated.connect(_on_crashed)
+                except Exception:
+                    pass
+
+                overlay = _AvatarMouseOverlay(self)
+                overlay.setGeometry(0, 0, self.width(), self.height())
+                overlay.show()
+                overlay.raise_()
+
+                self._web_server = srv
+                self._web_view = view
+                self._web_overlay = overlay
+                qurl = f"http://127.0.0.1:{port}/?style={quote(self._style)}"
+                mp = alib.resolve_3d_model_path(self._style)
+                if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+                    murl = srv.model_url_for_path(mp)
+                    if murl:
+                        qurl += f"&model={quote(murl)}"
+                view.load(_RawQUrl(qurl))
+            except Exception as e:
+                self._fallback_to_qpainter(f"ошибка инициализации WebEngine: {e}")
+                return
+
+        if self._web_view is not None and not self._web_failed:
+            self._web_view.setGeometry(0, 0, self.width(), self.height())
+            self._web_view.show()
+            if self._web_overlay is not None:
+                self._web_overlay.setGeometry(0, 0, self.width(), self.height())
+                self._web_overlay.show()
+                self._web_overlay.raise_()
+            if self._web_ready:
+                self._push_web3d_style()
+
+    def _fallback_to_qpainter(self, reason: str) -> None:
+        self._web_failed = True
+        self._web_ready = False
+        if self._web_view is not None:
+            try:
+                self._web_view.hide()
+            except Exception:
+                pass
+        if self._web_overlay is not None:
+            try:
+                self._web_overlay.hide()
+            except Exception:
+                pass
+        try:
+            from noah import journal
+            journal.log("аватар", reason)
+        except Exception:
+            pass
+        self._apply_click_through()
+        self.update()
+
+    def _run_js(self, code: str, cb=None) -> None:
+        if self._web_view is None or self._web_failed or not self._web_ready:
+            return
+        try:
+            page = self._web_view.page()
+            if cb is not None:
+                page.runJavaScript(code, cb)
+            else:
+                page.runJavaScript(code)
+        except Exception:
+            pass
+
+    def _probe_webgl_and_sync(self) -> None:
+        def _after_probe(has_gl) -> None:
+            if has_gl is False:
+                self._fallback_to_qpainter("WebGL недоступен в драйвере — откат на QPainter")
+                return
+            self._push_web3d_state()
+            self._push_web3d_emotion()
+            self._push_web3d_speaking()
+
+        self._run_js(
+            "Boolean(window.NoahAvatarAPI && window.NoahAvatarAPI.hasWebGL())",
+            _after_probe,
+        )
+
+    def _push_web3d_style(self) -> None:
+        if self._web_server is None:
+            return
+        mp = alib.resolve_3d_model_path(self._style)
+        murl = ""
+        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+            murl = self._web_server.model_url_for_path(mp)
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setStyle("
+            f"{json.dumps(self._style)}, {json.dumps(murl)});"
+        )
+
+    def _push_web3d_state(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setState({json.dumps(self._state)});"
+        )
+
+    def _push_web3d_emotion(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setEmotion({json.dumps(self._emotion)});"
+        )
+
+    def _push_web3d_speaking(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setSpeaking("
+            f"{'true' if self._speaking else 'false'}, {float(self._speech_level):.3f});"
+        )
+
+    def shutdown_web3d(self) -> None:
+        """Остановить локальный asset-сервер 3D-аватара и освободить WebEngine."""
+        self._web_ready = False
+        if self._web_overlay is not None:
+            try:
+                self._web_overlay.hide()
+                self._web_overlay.deleteLater()
+            except Exception:
+                pass
+            self._web_overlay = None
+        if self._web_view is not None:
+            try:
+                self._web_view.hide()
+                self._web_view.stop()
+                self._web_view.deleteLater()
+            except Exception:
+                pass
+            self._web_view = None
+        if self._web_server is not None:
+            try:
+                self._web_server.stop()
+            except Exception:
+                pass
+            self._web_server = None
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.shutdown_web3d()
+        try:
+            super().closeEvent(event)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ маска кликов
     def _apply_click_through(self) -> None:
@@ -124,11 +403,14 @@ class Avatar(QWidget):
             self.clearMask()
             return
         w, h = self.width(), self.height()
-        if self._style != "android":
+        if self.renderer_mode() == "web3d":
+            self.clearMask()
+            return
+        if not alib.is_builtin(self._style):
             if self._sprites:
                 self.clearMask()
             elif self._portrait is not None:
-                pad = max(2, int(w * 0.03))
+                pad = max(14, int(w * 0.17))
                 self.setMask(QRegion(pad, pad, max(1, w - 2 * pad), max(1, h - 2 * pad), QRegion.Ellipse))
             else:
                 self.clearMask()
@@ -155,6 +437,7 @@ class Avatar(QWidget):
         if self._emotion_until > 0.0 and t >= self._emotion_until:
             self._emotion_until = 0.0
             self._emotion = _STATE_DEFAULT_EMOTION.get(self._state, "neutral")
+            self._push_web3d_emotion()
 
         # 2) Цикл естественного моргания (иногда двойной)
         if t >= self._blink_next_t:
@@ -228,7 +511,7 @@ class Avatar(QWidget):
         style = alib.active_style()
         self._style = style
         self._portrait = None
-        if style != "android":
+        if not alib.is_builtin(style):
             d = alib.sprite_dir(style)
             for state in alib.STATES:
                 p = d / f"{state}.png"
@@ -249,11 +532,13 @@ class Avatar(QWidget):
                             self._portrait = pm
                     except Exception:
                         self._portrait = None
-            if not self._sprites and self._portrait is None:
+            mp = alib.resolve_3d_model_path(style)
+            has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+            if not self._sprites and self._portrait is None and not has_3d:
                 try:
                     from noah import journal
                     journal.log("аватар", f"модель «{style}» не готова — "
-                                         "нет ни спрайтов, ни портрета, "
+                                         "нет ни спрайтов, ни портрета, ни 3D-модели, "
                                          "показываю встроенного андроида")
                 except Exception:
                     pass
@@ -262,10 +547,11 @@ class Avatar(QWidget):
 
     def set_style(self, style: str) -> bool:
         """Сменить стиль аватару (через UI/настройки)."""
-        if style == "android":
-            self._style = "android"
+        if alib.is_builtin(style):
+            self._style = style
             self._sprites = {}
             self._portrait = None
+            self._sync_web3d_backend()
             self._apply_click_through()
             self.update()
             return True
@@ -274,7 +560,35 @@ class Avatar(QWidget):
         self._style = style
         self._sprites = {}
         self._portrait = None
-        self._load_style()
+        d = alib.sprite_dir(style)
+        for state in alib.STATES:
+            p = d / f"{state}.png"
+            if p.exists():
+                try:
+                    pm = QPixmap(str(p))
+                    if not pm.isNull():
+                        self._sprites[state] = pm
+                except Exception:
+                    pass
+        if len(self._sprites) < 3:
+            self._sprites = {}
+            pp = alib.portrait_path(style)
+            if pp is not None:
+                try:
+                    pm = QPixmap(str(pp))
+                    if not pm.isNull():
+                        self._portrait = pm
+                except Exception:
+                    self._portrait = None
+        mp = alib.resolve_3d_model_path(style)
+        has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+        if not self._sprites and self._portrait is None and not has_3d:
+            self._style = "android"
+            self._sync_web3d_backend()
+            self._apply_click_through()
+            self.update()
+            return False
+        self._sync_web3d_backend()
         self._apply_click_through()
         self.update()
         return self._style == style
@@ -285,6 +599,8 @@ class Avatar(QWidget):
             if time.time() >= self._emotion_until:
                 self._emotion_until = 0.0
                 self._emotion = _STATE_DEFAULT_EMOTION.get(state, "neutral")
+            self._push_web3d_state()
+            self._push_web3d_emotion()
             self.update()
 
     def set_speaking(self, speaking: bool, level: float | None = None) -> None:
@@ -294,6 +610,7 @@ class Avatar(QWidget):
             self._speech_level = max(0.0, min(1.0, float(level)))
         elif not self._speaking:
             self._speech_level = 0.0
+        self._push_web3d_speaking()
         self.update()
 
     def set_emotion(self, emotion: str, duration_s: float = 4.0) -> None:
@@ -303,6 +620,7 @@ class Avatar(QWidget):
             em = "neutral"
         self._emotion = em
         self._emotion_until = (time.time() + max(0.5, float(duration_s))) if em != "neutral" else 0.0
+        self._push_web3d_emotion()
         self.update()
 
     @property
@@ -322,6 +640,8 @@ class Avatar(QWidget):
         lvl = round(float(self._speech_level), 3)
         return {
             "state": self._state,
+            "style": self._style,
+            "renderer": self.renderer_mode(),
             "speaking": bool(self._speaking),
             "mouth": lvl,
             "speech_level": lvl,
@@ -356,6 +676,8 @@ class Avatar(QWidget):
     def showEvent(self, event) -> None:
         if not self._timer.isActive():
             self._timer.start()
+        if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
+            self._sync_web3d_backend()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
@@ -391,53 +713,112 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ отрисовка
     def paintEvent(self, _event) -> None:
+        if self.renderer_mode() == "web3d":
+            return
         now = time.time()
         blink = self._blink_factor(now)
         speak_lvl = self._speech_level if self._speaking else self._speech_level * 0.5
 
-        # v0.32.0: 3D-модель (спрайты состояний) — чистая фигура без голубого фона/рамки
-        if self._style != "android" and self._sprites:
+        # v0.32.0: 3D-модель (спрайты состояний) — соразмерна андроиду и с живой реакцией
+        if not alib.is_builtin(self._style) and self._sprites:
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
                 p = QPainter(self)
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(self.rect(), Qt.transparent)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
                 p.setRenderHint(QPainter.SmoothPixmapTransform, True)
                 p.setRenderHint(QPainter.Antialiasing, True)
                 w, h = self.width(), self.height()
                 t = now - self._t0
-                bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
+                breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
+                bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+                pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
+                sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
+                sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+                dx = self._gaze_x * (w * 0.018)
+                dy = self._gaze_y * (h * 0.012)
+                target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
                 p.save()
-                p.translate(w / 2, h / 2 + bob)
-                p.rotate(self._tilt_deg * 0.5)
+                p.translate(w / 2 + dx, h / 2 + bob + dy)
+                p.rotate(self._tilt_deg * 0.85)
+                p.scale(sx, sy)
                 p.translate(-w / 2, -h / 2)
-                p.drawPixmap(0, 0, w, h, pm)
+                p.drawPixmap(target, pm, QRectF(pm.rect()))
+                if speak_lvl > 0.03:
+                    color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                    mouth_y = h - pad * 0.72
+                    bar_w = max(2.0, w * 0.018)
+                    gap = w * 0.032
+                    p.setPen(Qt.NoPen)
+                    for bi in (-2, -1, 0, 1, 2):
+                        weight = 1.0 - abs(bi) * 0.22
+                        bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                        bx = w / 2 + bi * gap - bar_w / 2
+                        mc = QColor("white" if abs(bi) <= 1 else color)
+                        mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                        p.setBrush(mc)
+                        p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                          int(bar_w / 2), int(bar_w / 2))
                 p.restore()
                 p.end()
                 return
-        # v0.36.4: библиотека Grab3D без спрайтов — чистый портрет модели без
+        # v0.36.4: библиотека Grab3D без спрайтов — соразмерный живой портрет без
         # голубого ореола и рамки (голубое свечение оставлено только для android).
-        if self._style != "android" and self._portrait is not None:
+        if not alib.is_builtin(self._style) and self._style != "android" and self._portrait is not None:
             p = QPainter(self)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect(), Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
-            bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.008)
-            pad = max(2.0, w * (0.035 - speak_lvl * 0.006))
-            target = QRectF(pad, pad + bob, w - 2 * pad, h - 2 * pad)
+            breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
+            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+            pad = max(14.0, w * (0.17 - speak_lvl * 0.012))
+            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
+            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+            dx = self._gaze_x * (w * 0.018)
+            dy = self._gaze_y * (h * 0.012)
+            target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
             path = QPainterPath()
             path.addEllipse(target)
             p.save()
-            p.translate(w / 2, h / 2)
-            p.rotate(self._tilt_deg * 0.45)
+            p.translate(w / 2 + dx, h / 2 + bob + dy)
+            p.rotate(self._tilt_deg * 0.85)
+            p.scale(sx, sy)
             p.translate(-w / 2, -h / 2)
             p.setClipPath(path)
             p.drawPixmap(target, self._portrait,
                          QRectF(self._portrait.rect()))
+            if blink > 0.12:
+                lid = QColor(14, 12, 26, int(min(170, blink * 155)))
+                p.fillRect(QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.32 * blink), lid)
+            p.setClipping(False)
+            if speak_lvl > 0.03:
+                color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                mouth_y = h - pad * 0.70
+                bar_w = max(2.0, w * 0.018)
+                gap = w * 0.032
+                p.setPen(Qt.NoPen)
+                for bi in (-2, -1, 0, 1, 2):
+                    weight = 1.0 - abs(bi) * 0.22
+                    bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                    bx = w / 2 + bi * gap - bar_w / 2
+                    mc = QColor("white" if abs(bi) <= 1 else color)
+                    mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                    p.setBrush(mc)
+                    p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                      int(bar_w / 2), int(bar_w / 2))
             p.restore()
             p.end()
             return
 
         p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
         cx = w / 2

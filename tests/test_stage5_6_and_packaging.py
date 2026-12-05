@@ -1,4 +1,4 @@
-"""Тесты Этапов 5–6, frozen .exe ресурсов и коммерческой упаковки (v0.37.2)."""
+"""Тесты Этапов 5–6, frozen .exe ресурсов и коммерческой упаковки."""
 from __future__ import annotations
 
 import ast
@@ -20,6 +20,8 @@ def test_version_sync():
 
     vtxt = (ROOT / "VERSION.txt").read_text(encoding="utf-8").strip()
     assert vtxt == __version__
+    gradle_txt = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
+    assert f'versionName "{__version__}"' in gradle_txt
 
 
 def test_frozen_config_and_skills_resolution(tmp_path, monkeypatch):
@@ -58,12 +60,14 @@ def test_frozen_config_and_skills_resolution(tmp_path, monkeypatch):
 
 
 def test_build_exe_dry_run_and_vsversioninfo():
+    from noah import __version__
     from scripts import build_exe as be
 
-    ver_txt = be._render_vs_version_info("0.37.2")
+    ver_txt = be._render_vs_version_info(__version__)
     ast.parse(ver_txt)
     assert "ProductVersion" in ver_txt
-    assert "(0, 37, 2, 0)" in ver_txt
+    parts = tuple(int(x) for x in __version__.split(".")[:3])
+    assert f"({parts[0]}, {parts[1]}, {parts[2]}, 0)" in ver_txt
 
     cmd, ver_file, cfg_default = be.prepare_build_inputs(console=False)
     try:
@@ -78,10 +82,10 @@ def test_build_exe_dry_run_and_vsversioninfo():
         assert cfg["user_name"] == ""
         assert cfg["profiles"]["known"] == ["default"]
 
-        iss = be.write_installer_script("0.37.2")
+        iss = be.write_installer_script(__version__)
         assert iss.is_file()
         iss_body = iss.read_text(encoding="utf-8")
-        assert "Noah-Setup-v0.37.2" in iss_body
+        assert f"Noah-Setup-v{__version__}" in iss_body
         assert "PrivilegesRequired=lowest" in iss_body
 
         proc = subprocess.run(

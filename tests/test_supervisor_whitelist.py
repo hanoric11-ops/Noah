@@ -15,10 +15,12 @@ _SCAN_EXTS = (".py", ".md")
 
 
 def _project_hosts() -> set[str]:
-    """Все host-имена из кода и документации проекта."""
+    """Все host-имена из кода и основной документации проекта (без сторонних docs/skills)."""
+    repo_root = Path(__file__).resolve().parent.parent
+    skills_dir = (repo_root / "docs" / "skills").resolve()
     roots = []
     for r in _SCAN_ROOTS:
-        p = Path(__file__).resolve().parent.parent / r
+        p = repo_root / r
         if p.exists():
             roots.append(p)
     hosts: set[str] = set()
@@ -26,6 +28,8 @@ def _project_hosts() -> set[str]:
         for f in root.rglob("*"):
             if f.is_file() and f.suffix.lower() in _SCAN_EXTS and "__pycache__" not in f.parts:
                 try:
+                    if f.resolve().is_relative_to(skills_dir):
+                        continue
                     text = f.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue

@@ -64,10 +64,31 @@ def brain_ipw() -> str:
         return f"IPW недоступен: {exc}"
 
 
-def brain_finetune_plan(vram_gb: float = 5.5) -> str:
+def brain_adaptive_status(profile: str = "chat", query: str = "") -> str:
+    """Адаптивный подбор модели для профиля задачи (chat/code/appgen/studio/rag/planner)."""
+    from noah.ipw import recommend_model_for_task
+    from noah.loadguard import is_unlimited_heavy_mode
+    r = recommend_model_for_task(profile or "chat", query=query)
+    unlim = is_unlimited_heavy_mode()
+    return (
+        f"Адаптивный мозг [{r['profile']}]: бэкенд={r['backend']} ({r['provider']}), "
+        f"модель={r['model'] or 'auto'}, режим={r['mode']}, "
+        f"безлимитный режим={'ВКЛ' if unlim else 'выкл'}.\n"
+        f"Причина: {r['reason']}"
+    )
+
+
+def brain_release_vram() -> str:
+    """Выгрузить локальную LLM (llama-server / Ollama), освободив VRAM под Студию."""
+    from noah.loadguard import release_vram_for_studio
+    res = release_vram_for_studio()
+    return str(res.get("message") or "VRAM освобождена.")
+
+
+def brain_finetune_plan(vram_gb: float = 5.5, unlimited: bool = False) -> str:
     """Подобрать профиль квантования (Model-Optimizer) и QLoRA (Unsloth) под VRAM."""
     from noah.mind.finetune import recommend_qlora_plan
-    p = recommend_qlora_plan(vram_gb)
+    p = recommend_qlora_plan(vram_gb, unlimited=bool(unlimited))
     return (
         f"План QLoRA/Model-Optimizer (бюджет {p['vram_budget_gb']} ГБ VRAM):\n"
         f"• Базовая модель: {p['base_model']} ({p['quantization']})\n"
@@ -82,6 +103,8 @@ def brain_finetune_prepare(
     vram_gb: float = 5.5,
     fmt: str = "sharegpt",
     include_skills: bool = True,
+    include_journal: bool = True,
+    unlimited: bool = False,
 ) -> str:
     """Собрать DLP-очищенный датасет и скрипт train_unsloth.py в data/mind/finetune/."""
     from noah.mind.finetune import export_sft_dataset
@@ -89,6 +112,8 @@ def brain_finetune_prepare(
         vram_gb=vram_gb,
         fmt=fmt,
         include_skills=bool(include_skills),
+        include_journal=bool(include_journal),
+        unlimited=bool(unlimited),
     )
     return (
         f"Пакет дообучения подготовлен ({res['format']}):\n"
@@ -98,6 +123,28 @@ def brain_finetune_prepare(
         f"• Скрипт: {res['script_path']}\n"
         f"• Целевой GGUF: {res['plan']['export_gguf']} (~{res['plan']['est_peak_vram_gb']} ГБ VRAM)"
     )
+
+
+def brain_finetune_check() -> str:
+    """Проверить GPU, VRAM, WSL2 (на Windows) и библиотеки Unsloth/TRL."""
+    from noah.mind.finetune import check_finetune_environment
+    env = check_finetune_environment()
+    lines = [
+        f"Готовность дообучения (Unsloth/QLoRA): {env['ready_mode']} — {env['summary']}",
+        f"• ОС: {env['os']} · GPU: {env.get('gpu_name') or 'не обнаружена'} · VRAM: {env.get('vram_total_gb', 0)} ГБ",
+        f"• CUDA: {'да' if env.get('cuda_available') else 'нет'} · WSL2: {env.get('wsl2_status', 'n/a')}",
+        "• Пакеты: " + ", ".join(f"{k}={'OK' if v else 'нет'}" for k, v in (env.get("packages") or {}).items()),
+    ]
+    if env.get("install_hint"):
+        lines.append(f"• Установка: {env['install_hint']}")
+    return "\n".join(lines)
+
+
+def brain_finetune_run(script_path: str = "", use_wsl: bool = False, dry_run: bool = False) -> str:
+    """Запустить сгенерированный скрипт дообучения Unsloth/QLoRA."""
+    from noah.mind.finetune import launch_finetune
+    res = launch_finetune(script_path=script_path, use_wsl=bool(use_wsl), dry_run=bool(dry_run))
+    return str(res.get("message") or res)
 
 
 register(Action(
@@ -132,12 +179,36 @@ register(Action(
 ))
 
 register(Action(
+    name="brain_adaptive_status",
+    description="Показать адаптивный выбор модели для профиля задачи (chat/code/appgen/studio/rag/planner).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "profile": {"type": "string", "description": "Профиль: chat, code, appgen, studio, rag, planner.", "default": "chat"},
+            "query": {"type": "string", "description": "Пример запроса для оценки сложности.", "default": ""},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=brain_adaptive_status,
+))
+
+register(Action(
+    name="brain_release_vram",
+    description="Освободить видеопамять (выгрузить локальную LLM / llama-server под Студию).",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="confirm",
+    func=brain_release_vram,
+))
+
+register(Action(
     name="brain_finetune_plan",
     description="Подобрать профиль QLoRA и квантования (Unsloth/Model-Optimizer) под бюджет VRAM.",
     parameters={
         "type": "object",
         "properties": {
             "vram_gb": {"type": "number", "description": "Бюджет видеопамяти в ГБ (по умолчанию 5.5)", "default": 5.5},
+            "unlimited": {"type": "boolean", "description": "Снять потолки rank/seq_len.", "default": False},
         },
         "required": [],
     },
@@ -154,9 +225,35 @@ register(Action(
             "vram_gb": {"type": "number", "description": "Бюджет VRAM в ГБ", "default": 5.5},
             "fmt": {"type": "string", "description": "Формат датасета: sharegpt или chatml", "default": "sharegpt"},
             "include_skills": {"type": "boolean", "description": "Добавить примеры системных навыков SKILL.md", "default": True},
+            "include_journal": {"type": "boolean", "description": "Добавить факты и уроки из памяти/журнала", "default": True},
+            "unlimited": {"type": "boolean", "description": "Снять потолок примеров и эпох обучения", "default": False},
         },
         "required": [],
     },
     risk="confirm",
     func=brain_finetune_prepare,
+))
+
+register(Action(
+    name="brain_finetune_check",
+    description="Проверить совместимость GPU, CUDA, WSL2 и пакетов Unsloth/QLoRA.",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="safe",
+    func=brain_finetune_check,
+))
+
+register(Action(
+    name="brain_finetune_run",
+    description="Запустить подготовленный скрипт дообучения Unsloth/QLoRA (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "script_path": {"type": "string", "description": "Путь к train_unsloth.py (пусто — по умолчанию)."},
+            "use_wsl": {"type": "boolean", "description": "Запустить внутри WSL2 на Windows.", "default": False},
+            "dry_run": {"type": "boolean", "description": "Только проверить команду без запуска.", "default": False},
+        },
+        "required": [],
+    },
+    risk="confirm",
+    func=brain_finetune_run,
 ))

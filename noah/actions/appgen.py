@@ -101,13 +101,15 @@ def appgen_status() -> str:
 
 
 def appgen_generate(name: str, description: str = "", kind: str = "web",
-                    template: str = "default") -> str:
+                    template: str = "default", use_llm: bool = True,
+                    progress_cb=None) -> str:
     """Создать приложение по описанию (confirm).
 
     kind: 'web' (статичный HTML/CSS/JS прототип), 'fullstack' (веб-приложение
-    с формой/таблицей + Python-сервер с JSON-хранением) или 'python'
-    (консольный). template: 'default', 'landing', 'dashboard', 'portfolio', 'tool'.
-    Описание экранируется в вывод; имя sanitize в slug.
+    с формой/таблицей + Python-сервер с JSON/SQLite-хранением) или 'python'
+    (консольный). template: 'default', 'landing', 'dashboard', 'portfolio', 'tool', 'store'.
+    При наличии мозга (use_llm=True) пробует сгенерировать кастомный код с
+    двухфазным код-ревью и откатывается к шаблону при недоступности LLM.
     """
     name = str(name or "").strip()
     description = str(description or "").strip()
@@ -128,21 +130,63 @@ def appgen_generate(name: str, description: str = "", kind: str = "web",
     except Exception as exc:
         return f"Генератор: не удалось создать папку — {type(exc).__name__}: {exc}"
 
-    if kind == "web":
-        files = _web_app(slug, name, description, template=tpl)
-    elif kind == "fullstack":
-        files = _fullstack_app(slug, name, description)
-    else:
-        files = _python_app(slug, name, description)
+    if progress_cb:
+        progress_cb(10, f"Подготовка структуры проекта «{slug}» ({kind}/{tpl})…")
+
+    files: dict[str, str] | None = None
+    used_llm = False
+    if use_llm and description and tpl == "default":
+        if progress_cb:
+            progress_cb(30, "Запрашиваю LLM для генерации кастомного кода…")
+        llm_files = _try_llm_generate(slug, name, description, kind, tpl)
+        if llm_files and _validate_generated_bundle(llm_files, kind):
+            files = llm_files
+            used_llm = True
+
+    if files is None:
+        if progress_cb:
+            progress_cb(55, f"Сборка каркаса ({kind}, шаблон {tpl})…")
+        if kind == "web":
+            files = _web_app(slug, name, description, template=tpl)
+        elif kind == "fullstack":
+            files = _fullstack_app(slug, name, description)
+        else:
+            files = _python_app(slug, name, description)
+
+    if progress_cb:
+        progress_cb(80, "Прогон двухфазного код-ревью (AST + DLP)…")
+    # Гейт двухфазного код-ревью (3.5): гарантирует отсутствие синтаксических ошибок и утечек
+    if used_llm:
+        for fname, content in files.items():
+            try:
+                from noah.actions.code_review import two_phase_code_review
+                rev = two_phase_code_review(code=content, path=fname, use_llm=False)
+                if rev.get("verdict") == "block":
+                    used_llm = False
+                    if kind == "web":
+                        files = _web_app(slug, name, description, template=tpl)
+                    elif kind == "fullstack":
+                        files = _fullstack_app(slug, name, description)
+                    else:
+                        files = _python_app(slug, name, description)
+                    break
+            except Exception:
+                pass
+
     for fname, content in files.items():
         try:
-            with open(os.path.join(target, fname), "w", encoding="utf-8") as f:
+            full = os.path.join(target, fname)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
                 f.write(content)
         except Exception as exc:
             return f"Генератор: ошибка записи {fname} — {exc}"
+    if progress_cb:
+        progress_cb(100, f"Проект «{slug}» собран ({len(files)} файлов).")
+    mode_tag = "LLM + ревью" if used_llm else f"шаблон: {tpl}"
     return (f"Генератор: приложение '{slug}' готово в {target} "
-            f"({kind}, шаблон: {tpl}, файлы: {', '.join(sorted(files))}). "
-            f"Доработка: appgen_iterate / appgen_style; запуск: appgen_open.")
+            f"({kind}, {mode_tag}, файлы: {', '.join(sorted(files))}). "
+            f"Доработка: appgen_iterate / appgen_style / appgen_autofix; запуск: appgen_open.")
 
 
 def _web_app(slug: str, name: str, description: str,
@@ -653,6 +697,18 @@ def appgen_iterate(slug: str, file: str, content: str = "",
         except SyntaxError as exc:
             return f"Генератор: синтаксическая ошибка Python в '{file}' (строка {exc.lineno}): {exc.msg}"
 
+    # Двухфазное код-ревью (3.5) перед записью правки
+    try:
+        from noah.actions.code_review import two_phase_code_review
+        rev = two_phase_code_review(
+            code=new_text, path=target, project_dir=app_dir, use_llm=False,
+        )
+        if rev.get("verdict") == "block":
+            return ("Генератор: правка отклонена двухфазным код-ревью — "
+                    + "; ".join(rev.get("issues") or ["критическая проблема"]))
+    except Exception:
+        pass
+
     snap_v = _snapshot(app_dir, note=note or f"iterate {file}")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as f:
@@ -1065,5 +1121,390 @@ register(Action(
     },
     risk="safe",
     func=appgen_payment_snippet,
+))
+
+
+# =============================================================================
+# Этап 3 (3.3): LLM-генерация + живой раннер/логи + Dyad autofix + ветки дизайна
+# =============================================================================
+
+_APP_PROCS: dict[str, dict] = {}
+
+
+def _try_llm_generate(slug: str, name: str, description: str, kind: str,
+                      template: str) -> dict[str, str] | None:
+    """Попробовать сгенерировать кастомные файлы приложения через Router (task_profile='appgen')."""
+    try:
+        from noah.brains import Router
+        from noah.config import load as _load_cfg
+        cfg = _load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        if not brains:
+            return None
+        local_on = bool((brains.get("local") or {}).get("enabled", True))
+        cloud_on = bool((brains.get("cloud") or {}).get("enabled", False)
+                        and str((brains.get("cloud") or {}).get("api_key") or "").strip())
+        if not local_on and not cloud_on:
+            return None
+        router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
+        want_files = (
+            "index.html, style.css, app.js, server.py (stdlib http.server + sqlite3 или JSON-хранение)"
+            if kind == "fullstack" else
+            ("main.py" if kind == "python" else "index.html, style.css, app.js")
+        )
+        prompt = (
+            f"Создай аккуратное {kind}-приложение «{name}».\n"
+            f"Описание: {description}\n"
+            f"Нужны файлы: {want_files}.\n"
+            "Верни строго JSON-объект вида {\"files\": {\"index.html\": \"...\", ...}} "
+            "без лишних пояснений. Без внешних CDN, всё локально и безопасно."
+        )
+        ans, _, _ = router.chat(
+            [
+                {"role": "system", "content": "Ты опытный full-stack разработчик. Возвращай валидный JSON с кодом файлов."},
+                {"role": "user", "content": prompt},
+            ],
+            tools=None,
+            role="main",
+            task_profile="appgen",
+        )
+        raw = str(ans or "").strip()
+        m = re.search(r"\{[\s\S]*\}", raw)
+        if not m:
+            return None
+        parsed = json.loads(m.group(0))
+        files = parsed.get("files") if isinstance(parsed, dict) else None
+        if not isinstance(files, dict) or not files:
+            return None
+        clean: dict[str, str] = {}
+        for k, v in files.items():
+            rk = str(k or "").strip().replace("\\", "/").lstrip("/")
+            if ".." in rk or not any(rk.lower().endswith(ext) for ext in _ALLOWED_EXTS):
+                continue
+            clean[rk] = str(v or "")
+        return clean or None
+    except Exception:
+        return None
+
+
+def _validate_generated_bundle(files: dict[str, str], kind: str) -> bool:
+    if not files:
+        return False
+    if kind == "python" and "main.py" not in files:
+        return False
+    if kind in ("web", "fullstack") and "index.html" not in files:
+        return False
+    if kind == "fullstack" and "server.py" not in files:
+        return False
+    for fn, src in files.items():
+        if fn.lower().endswith(".py"):
+            try:
+                ast.parse(src)
+            except SyntaxError:
+                return False
+    return True
+
+
+def appgen_start(slug: str, port: int = 0) -> dict:
+    """Запустить приложение в управляемом режиме с захватом логов stdout/stderr."""
+    import collections
+    import subprocess
+    import sys
+    import threading
+    slug = _slug(slug)
+    app_dir = _path(slug)
+    if not os.path.isdir(app_dir):
+        return {"ok": False, "message": f"Приложение '{slug}' не найдено."}
+    existing = _APP_PROCS.get(slug)
+    if existing and existing.get("proc") and existing["proc"].poll() is None:
+        return {
+            "ok": True,
+            "slug": slug,
+            "port": existing.get("port", 0),
+            "url": existing.get("url", ""),
+            "pid": existing["proc"].pid,
+            "message": f"Приложение '{slug}' уже работает: {existing.get('url') or 'PID ' + str(existing['proc'].pid)}",
+        }
+    k = _app_kind(app_dir)
+    chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
+    if k == "fullstack":
+        cmd = [sys.executable, "-u", os.path.join(app_dir, "server.py"), str(chosen_port)]
+        url = f"http://127.0.0.1:{chosen_port}"
+    elif k == "web":
+        cmd = [sys.executable, "-u", "-m", "http.server", str(chosen_port), "--directory", app_dir]
+        url = f"http://127.0.0.1:{chosen_port}"
+    elif k == "python":
+        cmd = [sys.executable, "-u", os.path.join(app_dir, "main.py")]
+        url = ""
+    else:
+        return {"ok": False, "message": f"Неизвестный тип приложения '{slug}'."}
+
+    logs: collections.deque[str] = collections.deque(maxlen=200)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=app_dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "message": f"Не удалось запустить '{slug}': {exc}"}
+
+    def _pump():
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    logs.append(line.rstrip("\r\n"))
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_pump, daemon=True, name=f"noah-appgen-{slug}")
+    t.start()
+    _APP_PROCS[slug] = {
+        "proc": proc,
+        "port": chosen_port if url else 0,
+        "url": url,
+        "kind": k,
+        "logs": logs,
+        "started_at": time.time(),
+    }
+    return {
+        "ok": True,
+        "slug": slug,
+        "kind": k,
+        "port": chosen_port if url else 0,
+        "url": url,
+        "pid": proc.pid,
+        "message": f"Приложение '{slug}' ({k}) запущено: {url or 'PID ' + str(proc.pid)}",
+    }
+
+
+def appgen_stop(slug: str) -> str:
+    """Остановить запущенное приложение генератора (confirm)."""
+    slug = _slug(slug)
+    entry = _APP_PROCS.get(slug)
+    if not entry or not entry.get("proc"):
+        return f"Генератор: процесс '{slug}' не запущен."
+    proc = entry["proc"]
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=4)
+        except Exception:
+            proc.kill()
+    return f"Генератор: приложение '{slug}' остановлено."
+
+
+def appgen_logs(slug: str, tail: int = 50) -> str:
+    """Статус и последние логи stdout/stderr запущенного приложения (safe)."""
+    slug = _slug(slug)
+    entry = _APP_PROCS.get(slug)
+    if not entry:
+        return f"Генератор: для '{slug}' ещё нет запусков в текущей сессии."
+    proc = entry["proc"]
+    running = proc.poll() is None
+    st = f"работает (PID {proc.pid}, {entry.get('url') or entry.get('kind')})" if running else f"остановлен (код {proc.returncode})"
+    lines = list(entry["logs"])[-max(1, min(int(tail or 50), 200)):]
+    body = "\n".join(lines) if lines else "(логов пока нет)"
+    return f"Приложение '{slug}' — {st}:\n{body}"
+
+
+def appgen_autofix(slug: str, error_log: str = "", file: str = "") -> str:
+    """Кнопка «Исправить ошибку» (как в Dyad, confirm): анализ ошибки и автоправка."""
+    slug = _slug(slug)
+    app_dir = _path(slug)
+    if not os.path.isdir(app_dir):
+        return f"Генератор: приложение '{slug}' не найдено."
+    err_txt = str(error_log or "").strip()
+    if not err_txt:
+        entry = _APP_PROCS.get(slug)
+        if entry and entry.get("logs"):
+            err_txt = "\n".join(list(entry["logs"])[-40:])
+    files = _list_app_files(app_dir)
+    if not files:
+        return f"Генератор: в приложении '{slug}' нет файлов для исправления."
+
+    target_rel = str(file or "").strip()
+    if not target_rel:
+        for cand in ("server.py", "main.py", "app.js", "index.html"):
+            if cand in files:
+                target_rel = cand
+                break
+        if not target_rel:
+            target_rel = files[0]
+    target_full = _safe_app_file(app_dir, target_rel)
+    if not target_full or not os.path.isfile(target_full):
+        return f"Генератор: файл '{target_rel}' не найден."
+
+    src = open(target_full, encoding="utf-8", errors="replace").read()
+
+    # 1. Пробуем LLM-фикс (профиль code)
+    fixed = ""
+    try:
+        from noah.brains import Router
+        from noah.config import load as _load_cfg
+        cfg = _load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        local_on = bool((brains.get("local") or {}).get("enabled", True))
+        cloud_on = bool((brains.get("cloud") or {}).get("enabled", False)
+                        and str((brains.get("cloud") or {}).get("api_key") or "").strip())
+        if brains and (local_on or cloud_on):
+            router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
+            prompt = (
+                f"Исправь ошибку в файле `{target_rel}` приложения `{slug}`.\n"
+                f"Лог ошибки:\n{err_txt[:1500] or '(синтаксическая/логическая проверка)'}\n\n"
+                f"Текущий код файла:\n```\n{src[:5000]}\n```\n"
+                "Верни ТОЛЬКО исправленное содержимое файла целиком (без markdown-ограждений, либо в одном code-блоке)."
+            )
+            ans, _, _ = router.chat(
+                [{"role": "user", "content": prompt}],
+                tools=None,
+                role="main",
+                task_profile="code",
+            )
+            raw = str(ans or "").strip()
+            m = re.search(r"```[a-zA-Z0-9]*\n([\s\S]*?)```", raw)
+            fixed = m.group(1) if m else raw
+    except Exception:
+        fixed = ""
+
+    # 2. Локальный детерминированный автофикс частых ошибок (если LLM недоступна)
+    if not fixed:
+        fixed = src
+        if target_rel.endswith(".py"):
+            if "HTTPServer" in fixed and "from http.server import" not in fixed:
+                fixed = "from http.server import HTTPServer, BaseHTTPRequestHandler\n" + fixed
+            if "json." in fixed and "import json" not in fixed:
+                fixed = "import json\n" + fixed
+            fixed = fixed.replace("HTTPServer((\"0.0.0.0\"", "HTTPServer((\"127.0.0.1\"")
+
+    if target_rel.endswith(".py"):
+        try:
+            ast.parse(fixed)
+        except SyntaxError as exc:
+            return f"Автофикс: не удалось устранить синтаксическую ошибку в '{target_rel}' (строка {exc.lineno}: {exc.msg})."
+
+    try:
+        from noah.actions.code_review import two_phase_code_review
+        rev = two_phase_code_review(code=fixed, path=target_full, project_dir=app_dir, use_llm=False)
+        if rev.get("verdict") == "block":
+            return "Автофикс: исправление отклонено двухфазным код-ревью — " + "; ".join(rev.get("issues") or [])
+    except Exception:
+        pass
+
+    if fixed == src:
+        return f"Автофикс: критических проблем в '{target_rel}' не обнаружено (ревью пройдено)."
+
+    snap_v = _snapshot(app_dir, note=f"autofix {target_rel}")
+    with open(target_full, "w", encoding="utf-8") as fh:
+        fh.write(fixed)
+    return f"Автофикс (Dyad): файл '{target_rel}' исправлен и проверен (снапшот до правки: v{snap_v})."
+
+
+def appgen_branch(slug: str, action: str = "list", branch: str = "variant-1",
+                  theme: str = "") -> str:
+    """Управление ветками/вариантами дизайна приложения (.branches/<name>/)."""
+    slug = _slug(slug)
+    app_dir = _path(slug)
+    if not os.path.isdir(app_dir):
+        return f"Генератор: приложение '{slug}' не найдено."
+    bdir = os.path.join(app_dir, ".branches")
+    os.makedirs(bdir, exist_ok=True)
+    act = str(action or "list").strip().lower()
+    bname = _slug(branch)
+
+    if act == "list":
+        branches = sorted(d for d in os.listdir(bdir) if os.path.isdir(os.path.join(bdir, d)))
+        return (
+            f"Ветки дизайна '{slug}': " + (", ".join(branches) if branches else "пока нет")
+        )
+
+    if act in ("save", "create"):
+        dst_dir = os.path.join(bdir, bname)
+        os.makedirs(dst_dir, exist_ok=True)
+        for rel in _list_app_files(app_dir):
+            s = os.path.join(app_dir, rel)
+            d = os.path.join(dst_dir, rel)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copy2(s, d)
+        if act == "create" and theme and theme.lower() in _THEMES:
+            appgen_style(slug=slug, theme=theme.lower())
+        return f"Генератор: ветка/вариант '{bname}' для '{slug}' создана/сохранена."
+
+    if act == "switch":
+        src_dir = os.path.join(bdir, bname)
+        if not os.path.isdir(src_dir):
+            return f"Генератор: ветка '{bname}' не найдена в '{slug}'."
+        snap_v = _snapshot(app_dir, note=f"switch branch {bname}")
+        for root, _dirs, files in os.walk(src_dir):
+            for fn in files:
+                s = os.path.join(root, fn)
+                rel = os.path.relpath(s, src_dir)
+                d = os.path.join(app_dir, rel)
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                shutil.copy2(s, d)
+        return f"Генератор: '{slug}' переключено на ветку '{bname}' (снапшот до переключения: v{snap_v})."
+
+    return f"Генератор: неизвестное действие ветки '{act}'. Доступно: list, save, create, switch."
+
+
+register(Action(
+    name="appgen_stop",
+    description="Остановить запущенное локальное приложение генератора.",
+    parameters={"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]},
+    risk="confirm",
+    func=appgen_stop,
+))
+
+register(Action(
+    name="appgen_logs",
+    description="Получить статус процесса и логи stdout/stderr приложения генератора.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "slug": {"type": "string"},
+            "tail": {"type": "integer", "default": 50},
+        },
+        "required": ["slug"],
+    },
+    risk="safe",
+    func=appgen_logs,
+))
+
+register(Action(
+    name="appgen_autofix",
+    description="Автоматически исправить ошибку в файле приложения (паттерн Dyad, со снапшотом и код-ревью).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "slug": {"type": "string"},
+            "error_log": {"type": "string", "default": ""},
+            "file": {"type": "string", "default": ""},
+        },
+        "required": ["slug"],
+    },
+    risk="confirm",
+    func=appgen_autofix,
+))
+
+register(Action(
+    name="appgen_branch",
+    description="Управление ветками/вариантами дизайна приложения (list, save, create, switch).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "slug": {"type": "string"},
+            "action": {"type": "string", "default": "list"},
+            "branch": {"type": "string", "default": "variant-1"},
+            "theme": {"type": "string", "default": ""},
+        },
+        "required": ["slug"],
+    },
+    risk=lambda args: "safe" if str((args or {}).get("action") or "list").lower() == "list" else "confirm",
+    func=appgen_branch,
 ))
 

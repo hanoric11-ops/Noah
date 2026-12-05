@@ -30,9 +30,9 @@ SUBAGENT_ROLES: dict[str, str] = {
 
 @dataclass
 class AgentBudget:
-    max_steps: int = 6
-    max_wall_s: float = 45.0
-    allow_confirm_actions: bool = False  # True только при явном подтверждении хозяина
+    max_steps: int = 0          # 0 = без искусственного ограничения числа шагов
+    max_wall_s: float = 0.0     # 0 = без искусственного таймаута пула
+    allow_confirm_actions: bool = False  # True только при явном подтверждении пользователя
 
 
 @dataclass
@@ -91,12 +91,16 @@ def _extract_json_array(text: str) -> list[dict] | None:
     return None
 
 
-def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
+def _heuristic_steps(goal: str, max_steps: int = 0) -> list[AgentStep]:
     """Детерминированная декомпозиция задачи (работает всегда, даже без LLM)."""
     g = str(goal or "").strip()
     low = g.lower()
     steps: list[AgentStep] = []
     idx = 1
+    cap = int(max_steps) if int(max_steps or 0) > 0 else 0
+
+    def _can_add_more() -> bool:
+        return cap <= 0 or len(steps) < cap - 1
 
     def _add(role: str, sgoal: str, deps: list[str] | None = None,
              tool_name: str = "", tool_args: dict | None = None, code: str = "") -> str:
@@ -121,7 +125,7 @@ def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
     # 2. Код / расчёты / парсинг / анализ данных (coder)
     code_kw = ("код", "скрипт", "python", "посчитай", "вычисл", "расчёт",
                "рассчитай", "парс", "json", "csv", "таблиц", "статистик", "алгоритм")
-    if any(k in low for k in code_kw) and len(steps) < max_steps - 1:
+    if any(k in low for k in code_kw) and _can_add_more():
         c_id = _add(
             "coder",
             f"Подготовить и проверить в песочнице вычисление/скрипт по задаче: {g[:140]}",
@@ -130,7 +134,7 @@ def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
         last_ids.append(c_id)
 
     # 3. Инструментальное действие через MCP (executor) при явных признаках
-    if any(k in low for k in ("ваканс", "резюме", "карьер", "поиск работы")) and len(steps) < max_steps - 1:
+    if any(k in low for k in ("ваканс", "резюме", "карьер", "поиск работы")) and _can_add_more():
         e_id = _add(
             "executor",
             "Проверить статус и профиль соискателя через MCP (job_search)",
@@ -139,7 +143,7 @@ def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
             tool_args={"action": "status"},
         )
         last_ids.append(e_id)
-    elif any(k in low for k in ("навык", "skill", "умеешь")) and len(steps) < max_steps - 1:
+    elif any(k in low for k in ("навык", "skill", "умеешь")) and _can_add_more():
         e_id = _add(
             "executor",
             "Проверить доступные системные навыки через MCP (list_skills)",
@@ -148,7 +152,7 @@ def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
             tool_args={},
         )
         last_ids.append(e_id)
-    elif any(k in low for k in ("vram", "ipw", "модел", "ресурс", "нагрузк")) and len(steps) < max_steps - 1:
+    elif any(k in low for k in ("vram", "ipw", "модел", "ресурс", "нагрузк")) and _can_add_more():
         e_id = _add(
             "executor",
             "Снять метрики IPW и бюджета VRAM 5–6 ГБ",
@@ -159,13 +163,13 @@ def _heuristic_steps(goal: str, max_steps: int = 6) -> list[AgentStep]:
         last_ids.append(e_id)
 
     # 4. Финальный обзор и синтез ответа (reviewer)
-    if len(steps) < max_steps:
+    if cap <= 0 or len(steps) < cap:
         _add(
             "reviewer",
             f"Проверить результаты под-агентов и собрать итог по задаче: {g[:140]}",
             deps=last_ids,
         )
-    return steps[:max_steps]
+    return steps[:cap] if cap > 0 else steps
 
 
 def _has_cycle(steps: list[AgentStep]) -> bool:
@@ -216,18 +220,19 @@ class Planner:
     def __init__(self, router=None):
         self._router = router
 
-    def decompose(self, goal: str, *, max_steps: int = 6,
+    def decompose(self, goal: str, *, max_steps: int = 0,
                   use_llm: bool = True) -> list[AgentStep]:
         clean = str(goal or "").strip()
         if not clean:
             return []
-        limit = max(1, min(8, int(max_steps)))
+        limit = max(1, int(max_steps)) if int(max_steps or 0) > 0 else 0
 
         if use_llm and self._router is not None:
             try:
+                step_hint = f"на {limit} или меньше чётких шагов" if limit > 0 else "на необходимое число чётких шагов (столько, сколько требуется задаче, без искусственного сокращения)"
                 sys_prompt = (
                     "Ты — планировщик Ноя (роль planner). Разбей сложную задачу пользователя "
-                    f"на {limit} или меньше чётких шагов в формате JSON-массива. "
+                    f"{step_hint} в формате JSON-массива. "
                     "Каждый элемент: {\"step_id\": \"s1\", \"role\": \"researcher|coder|executor|reviewer\", "
                     "\"goal\": \"...\", \"depends_on\": []}. Только JSON."
                 )
@@ -241,7 +246,8 @@ class Planner:
                 if arr:
                     parsed: list[AgentStep] = []
                     valid_ids: set[str] = set()
-                    for i, raw in enumerate(arr[:limit], 1):
+                    sliced = arr[:limit] if limit > 0 else arr
+                    for i, raw in enumerate(sliced, 1):
                         sid = str(raw.get("step_id") or f"s{i}").strip() or f"s{i}"
                         role = str(raw.get("role") or "researcher").strip().lower()
                         if role not in ("researcher", "coder", "executor", "reviewer"):
@@ -277,7 +283,7 @@ class AgentPool:
         mcp_bridge=None,
         code_executor=None,
         scoped_mem=None,
-        max_history: int = 30,
+        max_history: int = 0,
     ):
         self._router = router
         self._mind = mind
@@ -289,7 +295,7 @@ class AgentPool:
         self._tasks: dict[str, AgentTask] = {}
         self._task_order: list[str] = []
         self._cancel_flags: dict[str, threading.Event] = {}
-        self._max_history = max(5, int(max_history))
+        self._max_history = max(0, int(max_history or 0))
 
     def bind(self, *, router=None, mind=None, mcp_bridge=None,
              code_executor=None, scoped_mem=None) -> None:
@@ -323,10 +329,11 @@ class AgentPool:
             self._tasks[task.task_id] = task
             self._task_order.append(task.task_id)
             self._cancel_flags[task.task_id] = threading.Event()
-            while len(self._task_order) > self._max_history:
-                old_id = self._task_order.pop(0)
-                self._tasks.pop(old_id, None)
-                self._cancel_flags.pop(old_id, None)
+            if self._max_history > 0:
+                while len(self._task_order) > self._max_history:
+                    old_id = self._task_order.pop(0)
+                    self._tasks.pop(old_id, None)
+                    self._cancel_flags.pop(old_id, None)
 
     def create_plan(
         self,
@@ -334,7 +341,7 @@ class AgentPool:
         *,
         profile: str = "default",
         tier: str = "owner",
-        max_steps: int = 6,
+        max_steps: int = 0,
         use_llm: bool = True,
     ) -> AgentTask:
         now = time.time()
@@ -522,11 +529,12 @@ class AgentPool:
         outputs: list[tuple[str, str]] = []
         waiting_confirm = False
 
-        for step in _topo_sort_steps(task.steps[:b.max_steps]):
+        steps_list = task.steps[:b.max_steps] if (b.max_steps and b.max_steps > 0) else task.steps
+        for step in _topo_sort_steps(steps_list):
             if cancel_evt is not None and cancel_evt.is_set():
                 task.status = "cancelled"
                 break
-            if (time.monotonic() - t0) > b.max_wall_s:
+            if b.max_wall_s and b.max_wall_s > 0 and (time.monotonic() - t0) > b.max_wall_s:
                 step.status = "error"
                 step.output = f"Превышен лимит времени пула ({b.max_wall_s} с)."
                 task.status = "error"
@@ -595,9 +603,10 @@ class AgentPool:
             t = self._tasks.get(task_id)
             return t.to_dict() if t else None
 
-    def status_snapshot(self, limit: int = 12) -> dict:
+    def status_snapshot(self, limit: int = 0) -> dict:
         with self._lock:
-            ids = list(reversed(self._task_order[-max(1, int(limit)):]))
+            lim = int(limit or 0)
+            ids = list(reversed(self._task_order[-lim:] if lim > 0 else self._task_order))
             tasks = [self._tasks[tid].to_dict() for tid in ids if tid in self._tasks]
         running = sum(1 for t in tasks if t["status"] == "running")
         waiting = sum(1 for t in tasks if t["status"] == "waiting_confirm")

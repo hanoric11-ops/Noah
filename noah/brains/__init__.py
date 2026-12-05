@@ -26,7 +26,8 @@ log = logging.getLogger("noah.router")
 # 13–19 цифр, допускаются пробелы и дефисы между группами
 _CARD_RE = re.compile(r"(?:\d[ -]?){13,19}\d")
 
-ROLES = ("search", "selfdev", "planner")
+ROLES = ("search", "selfdev", "planner", "guard")
+TASK_PROFILES = ("chat", "code", "appgen", "studio", "rag", "planner", "selfdev", "guard")
 
 
 class BrainError(Exception):
@@ -37,10 +38,16 @@ class Router:
     def __init__(self, brains_cfg: dict | None = None, privacy_cfg: dict | None = None):
         self.route_mode = (brains_cfg or {}).get("route_mode", "local_first")
         self.privacy_block_cards = bool((privacy_cfg or {}).get("block_cloud_on_card_numbers", True))
+        self.unlimited_heavy_mode = bool((brains_cfg or {}).get("unlimited_heavy_mode", False))
 
         local_cfg = (brains_cfg or {}).get("local", {})
         cloud_cfg = (brains_cfg or {}).get("cloud", {})
         self._local_cfg = local_cfg
+        self.task_models: dict[str, dict] = {
+            str(k).lower(): dict(v)
+            for k, v in ((brains_cfg or {}).get("task_models") or {}).items()
+            if isinstance(v, dict)
+        }
 
         # v0.27.0 «Модели по ролям»: хозяин сам выбирает, какая модель для
         # какой работы (Настройки → Локальный мозг → Модели по ролям).
@@ -151,10 +158,18 @@ class Router:
             return "complex"
         return "simple"
 
-    def model_for_task(self, text: str) -> dict:
-        """Адаптивный выбор модели для задачи с контролем бюджета VRAM 5–6 ГБ (IPW)."""
+    def model_for_task(self, text: str, task_profile: str = "",
+                       unlimited: bool | None = None) -> dict:
+        """Адаптивный выбор модели для задачи с учётом бюджета VRAM (или без лимита)."""
         task = self.classify_task(text)
         base_model = self._model_of(self.local) or ""
+        unlim = self.unlimited_heavy_mode if unlimited is None else bool(unlimited)
+        if task_profile:
+            tm = self.task_models.get(str(task_profile).lower()) or {}
+            tm_local = str(tm.get("local_model") or "").strip()
+            if tm.get("mode") == "local" and tm_local:
+                return {"task": task, "profile": task_profile, "model": tm_local,
+                        "source": "task_models", "unlimited": unlim}
         try:
             from noah.ipw import get_tracker
             rec = get_tracker().recommend_model(
@@ -162,15 +177,35 @@ class Router:
                 routes=self.routes,
                 local_model=base_model,
                 budget_gb=getattr(self, "vram_budget_gb", 5.5),
+                unlimited=unlim,
             )
-            if rec.get("source") == "ipw_vram_guard":
+            if rec.get("source") in ("ipw_vram_guard", "unlimited"):
                 return rec
         except Exception:
             pass
         model = self.routes.get(task, "")
         if model:
-            return {"task": task, "model": model, "source": "routes"}
-        return {"task": task, "model": base_model, "source": "local"}
+            return {"task": task, "model": model, "source": "routes", "unlimited": unlim}
+        return {"task": task, "model": base_model, "source": "local", "unlimited": unlim}
+
+    def select_adaptive_backend(self, task_profile: str = "chat", query: str = "",
+                                unlimited: bool | None = None) -> dict:
+        """Вернуть адаптивную рекомендацию бэкенда для заданного профиля задачи."""
+        from noah.ipw import recommend_model_for_task
+        unlim = self.unlimited_heavy_mode if unlimited is None else bool(unlimited)
+        installed: list[str] = []
+        try:
+            if self.local and hasattr(self.local, "list_models"):
+                installed = list(self.local.list_models() or [])
+        except Exception:
+            installed = []
+        return recommend_model_for_task(
+            task_profile,
+            query=query,
+            cfg={"brains": self._brains_cfg},
+            installed_models=installed,
+            unlimited=unlim,
+        )
 
     def route_task(self, text: str) -> str:
         """Преобразовать задачу: переключить локальную модель с учётом routes и VRAM."""
@@ -210,11 +245,14 @@ class Router:
             ipw_summary = {}
         return {
             "route_mode": self.route_mode,
+            "unlimited_heavy_mode": self.unlimited_heavy_mode,
             "local_model": self._model_of(self.local),
             # v0.27.0: какая модель реально отвечает в чате (роль main)
             "chat_model": self._model_of(self._local_for_role("main")),
             "roles": {role: model for role, model in self.role_models.items()},
             "routes": dict(self.routes),
+            "task_models": dict(self.task_models),
+            "task_profiles": list(TASK_PROFILES),
             "vram_budget_gb": getattr(self, "vram_budget_gb", 5.5),
             "ipw": ipw_summary,
             "cloud_enabled": self.cloud is not None,
@@ -223,15 +261,20 @@ class Router:
                             for role, p in self.specialists.items()},
         }
 
-    def _local_for_role(self, role: str) -> OllamaProvider | LlamaCppProvider | None:
-        """Локальный мозг для роли: отдельная модель (Ollama или llama.cpp)."""
+    def _local_for_role(self, role: str, task_profile: str = "",
+                        unlimited: bool = False) -> OllamaProvider | LlamaCppProvider | None:
+        """Локальный мозг для роли/профиля задачи: отдельная модель (Ollama или llama.cpp)."""
         base = self.local
         if base is None:
             return None
-        model = self.role_models.get(role, "")
-        if not model or model.lower() == "auto" or model == self._model_of(base):
+        tm = self.task_models.get(str(task_profile or role).lower()) or {}
+        model = str(tm.get("local_model") or "").strip() if tm.get("mode") in ("local", "auto") else ""
+        if not model:
+            model = self.role_models.get(task_profile or role, "") or self.role_models.get(role, "")
+        if (not model or model.lower() == "auto" or model == self._model_of(base)) and not unlimited:
             return base
-        cache_key = f"{role}:{model}"
+        eff_model = model if (model and model.lower() != "auto") else (self._model_of(base) or "auto")
+        cache_key = f"{task_profile or role}:{eff_model}:{'u' if unlimited else 'std'}"
         prov = self._role_providers.get(cache_key)
         if prov is None:
             lc = self._local_cfg or {}
@@ -245,20 +288,23 @@ class Router:
                     )
                     prov = LlamaCppProvider(
                         base_url=burl,
-                        model=model,
-                        role=role,
+                        model=eff_model,
+                        role=task_profile or role,
                         temperature=float(lc.get("temperature", 0.7) or 0.7),
-                        max_tokens=int(lc.get("num_predict") or 0) or None,
+                        max_tokens=16384 if unlimited else (int(lc.get("num_predict") or 0) or None),
+                        timeout_s=360 if unlimited else None,
                     )
                 else:
+                    num_ctx = max(16384, int(lc.get("num_ctx", 8192) or 8192)) if unlimited else lc.get("num_ctx", 8192)
+                    num_pred = max(8192, int(lc.get("num_predict", 512) or 512)) if unlimited else lc.get("num_predict", 512)
                     prov = OllamaProvider(
                         base_url=lc.get("base_url", "http://localhost:11434"),
-                        model=model,
-                        num_ctx=lc.get("num_ctx", 8192),
+                        model=eff_model,
+                        num_ctx=num_ctx,
                         temperature=lc.get("temperature", 0.7),
                         keep_alive=lc.get("keep_alive", "1h"),
-                        num_predict=lc.get("num_predict", 512),
-                        fast=bool(lc.get("fast", True)),
+                        num_predict=num_pred,
+                        fast=False if unlimited else bool(lc.get("fast", True)),
                         num_gpu=lc.get("num_gpu"),
                     )
             except Exception:
@@ -321,10 +367,45 @@ class Router:
         """Грубая, но консервативная проверка: длинные числовые последовательности."""
         return bool(text and _CARD_RE.search(text))
 
-    def _order(self, force_local: bool, local: OllamaProvider | None = None) -> list:
+    def _cloud_for_profile(self, task_profile: str):
+        """Облачный провайдер для профиля задачи (если задан отдельный provider/model)."""
+        if not task_profile:
+            return self.cloud
+        tm = self.task_models.get(str(task_profile).lower()) or {}
+        if tm.get("mode") != "cloud":
+            return self.cloud
+        cloud_cfg = self._brains_cfg.get("cloud") or {}
+        prov_name = str(tm.get("cloud_provider") or cloud_cfg.get("provider") or "").strip()
+        mod_name = str(tm.get("cloud_model") or cloud_cfg.get("model") or "").strip()
+        api_key = str(cloud_cfg.get("api_key") or "").strip()
+        if not api_key and self.cloud is None:
+            return None
+        if self.cloud is not None and (not prov_name or prov_name == self.cloud.provider) and (not mod_name or mod_name == self.cloud.model):
+            return self.cloud
+        if api_key and prov_name:
+            try:
+                return OpenAICompatProvider(
+                    provider=prov_name,
+                    api_key=api_key,
+                    model=mod_name,
+                    base_url=str(cloud_cfg.get("base_url") or ""),
+                    role=task_profile,
+                )
+            except Exception:
+                return self.cloud
+        return self.cloud
+
+    def _order(self, force_local: bool, local: OllamaProvider | None = None,
+               task_profile: str = "") -> list:
         local = local if local is not None else self.local
-        cloud = None if force_local else self.cloud
-        if self.route_mode == "cloud_first":
+        cloud = None if force_local else self._cloud_for_profile(task_profile)
+        tm = self.task_models.get(str(task_profile or "").lower()) or {}
+        tm_mode = str(tm.get("mode") or "auto").lower()
+        if tm_mode == "cloud" and cloud is not None:
+            order = [cloud, local]
+        elif tm_mode == "local" and local is not None:
+            order = [local, cloud] if self.route_mode != "local_only" else [local]
+        elif self.route_mode == "cloud_first":
             order = [cloud, local]
         elif self.route_mode == "local_only":
             order = [local]
@@ -335,15 +416,20 @@ class Router:
     # ---------- основной вызов ----------
     def chat(self, messages: list[dict], tools: list[dict] | None,
              role: str = "main", on_delta=None,
-             cancel_event=None) -> tuple[str, list[dict], str]:
+             cancel_event=None, task_profile: str = "",
+             unlimited: bool | None = None) -> tuple[str, list[dict], str]:
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         user_text = str(last_user.get("content", ""))
         force_local = self.privacy_block_cards and self.has_card_data(user_text)
 
-        # v0.27.0: у роли может быть своя локальная модель (Настройки → роли)
-        local = self._local_for_role(role)
+        prof = str(task_profile or "").strip().lower()
+        is_heavy = prof in ("code", "appgen", "studio", "rag", "planner", "selfdev") or role in ("selfdev", "planner")
+        unlim = (self.unlimited_heavy_mode and is_heavy) if unlimited is None else bool(unlimited)
+
+        # v0.27.0 + Этап 3 (3.1): своя локальная модель для роли/профиля (и без лимита при unlim=True)
+        local = self._local_for_role(role, task_profile=prof, unlimited=unlim)
 
         # специалист по роли идёт первым; локальный llama.cpp-специалист работает даже в local_only / при блокировке облака
         spec = self.specialists.get(role) if role != "main" else None
@@ -351,7 +437,7 @@ class Router:
         order: list = []
         if spec is not None and (spec_is_local or (not force_local and self.route_mode != "local_only")):
             order.append(spec)
-        order += self._order(force_local, local)
+        order += self._order(force_local, local, task_profile=prof)
 
         if not order:
             raise BrainError(

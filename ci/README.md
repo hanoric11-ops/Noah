@@ -18,6 +18,6 @@
   бесплатных серверах GitHub и **не нагружают ПК и GPU владельца**.
 - Прогон на реальном железе (`Noah Hardware Verify`) запускается только по
   команде владельца через **Actions → Noah Hardware Verify (self-hosted PC) → Run workflow**.
-- При создании релиза (тег `v*`, например `v0.37.2`) `Noah.exe`,
+- При создании релиза (тег `v*`, например `v0.38.0`) `Noah.exe`,
   `Noah_Setup.iss`, `Noah-v*-portable.zip`, `SHA256SUMS.txt` и `NoahMobile.apk`
   автоматически прикрепляются к GitHub Release.

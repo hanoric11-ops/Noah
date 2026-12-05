@@ -79,23 +79,41 @@ class CodeActionResult:
     error: str = ""
     elapsed_s: float = 0.0
     violations: list[str] = field(default_factory=list)
+    review_verdict: str = ""
 
 
 class CodeActionExecutor:
-    """Исполнитель Code-as-action поверх AST-валидатора и sandbox_python."""
+    """Исполнитель Code-as-action поверх AST-валидатора, двухфазного ревью и sandbox_python."""
 
     def __init__(self, default_timeout: int = 15):
         self.default_timeout = max(1, min(60, int(default_timeout)))
 
     def validate(self, code: str) -> CodeActionResult:
         ok, violations = validate_code_ast(code)
-        if ok:
-            return CodeActionResult(ok=True, output="AST-проверка пройдена.")
-        return CodeActionResult(
-            ok=False,
-            error="; ".join(violations),
-            violations=violations,
-        )
+        if not ok:
+            return CodeActionResult(
+                ok=False,
+                error="; ".join(violations),
+                violations=violations,
+                review_verdict="block",
+            )
+        try:
+            from noah.actions.code_review import two_phase_code_review
+            rev = two_phase_code_review(code=code, use_llm=False)
+            if rev.get("verdict") == "block":
+                return CodeActionResult(
+                    ok=False,
+                    error="Код-ревью (Фаза 1) отклонило код: " + "; ".join(rev.get("issues") or []),
+                    violations=list(rev.get("issues") or []),
+                    review_verdict="block",
+                )
+            return CodeActionResult(
+                ok=True,
+                output="AST и гейт код-ревью пройдены.",
+                review_verdict=str(rev.get("verdict") or "clean"),
+            )
+        except Exception:
+            return CodeActionResult(ok=True, output="AST-проверка пройдена.", review_verdict="clean")
 
     def run(
         self,
@@ -103,6 +121,7 @@ class CodeActionExecutor:
         *,
         context: dict | list | str | None = None,
         timeout: int | None = None,
+        review_with_llm: bool = False,
     ) -> CodeActionResult:
         ok, violations = validate_code_ast(code)
         if not ok:
@@ -110,13 +129,30 @@ class CodeActionExecutor:
                 ok=False,
                 error="Код отклонён AST-фильтром: " + "; ".join(violations),
                 violations=violations,
+                review_verdict="block",
             )
+
+        review_verdict = "clean"
+        try:
+            from noah.actions.code_review import two_phase_code_review
+            rev = two_phase_code_review(code=code, use_llm=bool(review_with_llm))
+            review_verdict = str(rev.get("verdict") or "clean")
+            if review_verdict == "block":
+                return CodeActionResult(
+                    ok=False,
+                    error="Код отклонён двухфазным код-ревью: " + "; ".join(rev.get("issues") or []),
+                    violations=list(rev.get("issues") or []),
+                    review_verdict="block",
+                )
+        except Exception:
+            pass
 
         ctx_json = json.dumps(context if context is not None else {}, ensure_ascii=False)
         if len(ctx_json) > 32000:
             return CodeActionResult(
                 ok=False,
                 error="Переданный context превышает лимит 32000 символов.",
+                review_verdict=review_verdict,
             )
 
         wrapped = (
@@ -134,6 +170,7 @@ class CodeActionExecutor:
                 ok=False,
                 error=f"Ошибка песочницы: {type(exc).__name__}: {exc}",
                 elapsed_s=round(time.monotonic() - t0, 3),
+                review_verdict=review_verdict,
             )
         elapsed = round(time.monotonic() - t0, 3)
 
@@ -143,5 +180,5 @@ class CodeActionExecutor:
         if "Вывод:\n" in raw:
             body = raw.split("Вывод:\n", 1)[1].strip()
         if is_ok:
-            return CodeActionResult(ok=True, output=body, elapsed_s=elapsed)
-        return CodeActionResult(ok=False, output=body, error=raw, elapsed_s=elapsed)
+            return CodeActionResult(ok=True, output=body, elapsed_s=elapsed, review_verdict=review_verdict)
+        return CodeActionResult(ok=False, output=body, error=raw, elapsed_s=elapsed, review_verdict=review_verdict)

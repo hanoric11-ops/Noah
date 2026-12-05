@@ -254,12 +254,24 @@ class IPWTracker:
         local_model: str,
         budget_gb: float = DEFAULT_VRAM_BUDGET_GB,
         gpu_info: dict | None = None,
+        unlimited: bool = False,
     ) -> dict:
-        """Выбрать модель с учётом сложности задачи и жёсткого бюджета VRAM 5–6 ГБ."""
+        """Выбрать модель с учётом сложности задачи и бюджета VRAM (или без лимита при unlimited=True)."""
         vram = vram_headroom(budget_gb=budget_gb, gpu_info=gpu_info)
         preferred = str((routes or {}).get(task_type) or local_model or "qwen3:4b").strip()
         source = "routes" if (routes or {}).get(task_type) else "local"
         est_need = estimate_model_vram_gb(preferred)
+
+        if unlimited:
+            return {
+                "task": task_type,
+                "model": preferred,
+                "source": "unlimited" if source == "local" else source,
+                "est_vram_gb": est_need,
+                "downgraded_from": "",
+                "unlimited": True,
+                "vram": vram,
+            }
 
         # Если бюджет VRAM тесен или превышен — понижаем модель до лёгкой (simple / qwen3:4b)
         downgraded_from = ""
@@ -289,6 +301,7 @@ class IPWTracker:
             "source": source,
             "est_vram_gb": estimate_model_vram_gb(preferred),
             "downgraded_from": downgraded_from,
+            "unlimited": False,
             "vram": vram,
         }
 
@@ -322,3 +335,135 @@ _GLOBAL_TRACKER = IPWTracker()
 
 def get_tracker() -> IPWTracker:
     return _GLOBAL_TRACKER
+
+
+TASK_PROFILES: tuple[str, ...] = ("chat", "code", "appgen", "studio", "rag", "planner")
+
+
+def recommend_model_for_task(
+    task_profile: str,
+    query: str = "",
+    *,
+    cfg: dict | None = None,
+    installed_models: list[str] | None = None,
+    gpu_info: dict | None = None,
+    unlimited: bool | None = None,
+) -> dict:
+    """Адаптивный подбор локальной/облачной модели по профилю задачи и ресурсам ПК."""
+    if cfg is None:
+        try:
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg()
+        except Exception:
+            cfg = {}
+    brains = (cfg or {}).get("brains") or {}
+    unlim = bool(brains.get("unlimited_heavy_mode", False)) if unlimited is None else bool(unlimited)
+    prof = str(task_profile or "chat").strip().lower()
+    if prof not in TASK_PROFILES and prof not in ("selfdev", "guard"):
+        prof = "chat"
+
+    task_cfg = ((brains.get("task_models") or {}).get(prof)) or {}
+    mode = str(task_cfg.get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "local", "cloud"):
+        mode = "auto"
+
+    local_cfg = brains.get("local") or {}
+    cloud_cfg = brains.get("cloud") or {}
+    role_model = str((brains.get("roles") or {}).get(prof) or "").strip()
+    local_pref = str(task_cfg.get("local_model") or role_model or local_cfg.get("model") or "auto").strip()
+    cloud_prov = str(task_cfg.get("cloud_provider") or cloud_cfg.get("provider") or "groq").strip()
+    cloud_mod = str(task_cfg.get("cloud_model") or cloud_cfg.get("model") or "").strip()
+    cloud_ready = bool(cloud_cfg.get("enabled") and str(cloud_cfg.get("api_key") or "").strip())
+
+    # Оценка сложности запроса
+    q_low = str(query or "").lower()
+    heavy_kw = ("архитектур", "приложен", "fullstack", "fastapi", "книга", "глав", "рефактор",
+                "код-ревью", "review", "rag", "исслед", "план", "многошаг")
+    is_heavy = (
+        prof in ("code", "appgen", "studio", "rag", "planner", "selfdev")
+        or len(q_low) > 280
+        or any(k in q_low for k in heavy_kw)
+    )
+
+    vram = vram_headroom(
+        budget_gb=float(brains.get("vram_cap_gb") or brains.get("vram_budget_gb") or DEFAULT_VRAM_BUDGET_GB),
+        gpu_info=gpu_info,
+    )
+
+    if mode == "cloud":
+        return {
+            "profile": prof,
+            "mode": "cloud",
+            "backend": "cloud",
+            "provider": cloud_prov,
+            "model": cloud_mod or cloud_prov,
+            "unlimited": unlim,
+            "reason": f"Профиль «{prof}»: явно выбран облачный бэкенд {cloud_prov}.",
+            "vram": vram,
+        }
+
+    if mode == "local":
+        return {
+            "profile": prof,
+            "mode": "local",
+            "backend": "local",
+            "provider": str(local_cfg.get("provider") or "llamacpp"),
+            "model": local_pref,
+            "unlimited": unlim,
+            "reason": f"Профиль «{prof}»: явно выбрана локальная модель {local_pref}.",
+            "vram": vram,
+        }
+
+    # mode == "auto": подбор по сложности задачи, железу и доступным моделям
+    picked_local = local_pref
+    if installed_models and (not local_pref or local_pref.lower() == "auto"):
+        models_clean = [str(m).strip() for m in installed_models if str(m).strip()]
+        if models_clean:
+            if prof in ("code", "appgen", "rag"):
+                code_cands = [m for m in models_clean if any(k in m.lower() for k in ("coder", "qwen", "llama", "deepseek", "bonsai"))]
+                picked_local = (code_cands[-1] if is_heavy and code_cands else code_cands[0]) if code_cands else models_clean[0]
+            elif prof in ("studio", "planner", "selfdev"):
+                big_cands = sorted(models_clean, key=estimate_model_vram_gb, reverse=unlim or is_heavy)
+                picked_local = big_cands[0]
+            else:
+                picked_local = models_clean[0]
+
+    route_mode = str(brains.get("route_mode") or "local_first").strip().lower()
+    if route_mode == "cloud_first" and cloud_ready and is_heavy:
+        return {
+            "profile": prof,
+            "mode": "auto",
+            "backend": "cloud",
+            "provider": cloud_prov,
+            "model": cloud_mod or cloud_prov,
+            "unlimited": unlim,
+            "reason": f"Автоподбор (cloud_first, сложная задача «{prof}»): {cloud_prov}/{cloud_mod or 'default'}.",
+            "vram": vram,
+        }
+
+    # Если VRAM не хватает и снятие лимитов выключено, а облако настроено — предложим облако или лёгкую
+    if not unlim and vram.get("gpu_present") and vram.get("status") == "exceeded" and cloud_ready and is_heavy:
+        return {
+            "profile": prof,
+            "mode": "auto",
+            "backend": "cloud",
+            "provider": cloud_prov,
+            "model": cloud_mod or cloud_prov,
+            "unlimited": False,
+            "reason": "Автоподбор: VRAM загружена, перенаправлено в облако.",
+            "vram": vram,
+        }
+
+    return {
+        "profile": prof,
+        "mode": "auto",
+        "backend": "local",
+        "provider": str(local_cfg.get("provider") or "llamacpp"),
+        "model": picked_local,
+        "unlimited": unlim,
+        "reason": (
+            f"Автоподбор ({'без лимитов + оффлоад в ОЗУ' if unlim else 'по железу'}): "
+            f"локальная модель {picked_local}."
+        ),
+        "vram": vram,
+    }

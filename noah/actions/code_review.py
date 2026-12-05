@@ -239,7 +239,7 @@ def analyze_code(path: str, deep: bool = False) -> str:
     lines.append("Рекомендация: " + (
         "файл можно использовать." if verdict == "clean" else
         "проверить в песочнице, не выполнять на основном ПК." if verdict == "suspicious" else
-        "НЕ выполнять — удалить и сообщить хозяину."))
+        "НЕ выполнять — удалить и сообщить пользователю."))
     return "\n".join(lines)
 
 
@@ -261,4 +261,290 @@ register(Action(
     },
     risk="safe",  # только чтение и анализ
     func=analyze_code,
+))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Этап 3 (3.5): Двухфазное код-ревью (Alibaba OCR паттерн)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_NEIGHBOR_EXTS = {".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".json"}
+_CRITICAL_PATTERNS = (
+    re.compile(r"\bsubprocess\.[A-Za-z_]+\([^)]*shell\s*=\s*True", re.S),
+    re.compile(r"\bos\.system\s*\("),
+    re.compile(r"\b(?:eval|exec)\s*\("),
+    re.compile(r"__import__\s*\("),
+)
+
+
+def _collect_neighbor_context(
+    project_dir: Path | None,
+    skip_name: str = "",
+    max_files: int = 5,
+    max_chars_each: int = 1200,
+) -> list[dict]:
+    """Собрать компактный контекст соседних файлов проекта для Фазы 2 ревью."""
+    if project_dir is None or not project_dir.is_dir():
+        return []
+    out: list[dict] = []
+    try:
+        candidates = sorted(
+            p for p in project_dir.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in _NEIGHBOR_EXTS
+            and p.name != skip_name
+            and not p.name.startswith(".")
+        )
+    except Exception:
+        return []
+    for p in candidates[:max_files]:
+        try:
+            txt = p.read_text(encoding="utf-8", errors="replace")[:max_chars_each]
+            out.append({"name": p.name, "path": str(p), "snippet": txt})
+        except Exception:
+            continue
+    return out
+
+
+def _phase1_static_gate(
+    source: str,
+    *,
+    filename: str = "snippet.py",
+    path_obj: Path | None = None,
+    deep: bool = False,
+) -> dict:
+    """Фаза 1: AST/синтаксис, опасные вызовы, DLP и VirusTotal."""
+    ext = Path(filename).suffix.lower() or ".py"
+    issues: list[str] = []
+    critical: list[str] = []
+    ast_rep: dict = {
+        "lines": len(source.splitlines()),
+        "functions": 0, "classes": 0, "imports": [],
+        "dangerous_calls": [], "complexity": 0, "syntax_error": None,
+    }
+
+    if ext == ".py":
+        ast_rep = _analyze_python(source)
+        if ast_rep.get("syntax_error"):
+            critical.append(f"Синтаксическая ошибка: {ast_rep['syntax_error']}")
+        for call in ast_rep.get("dangerous_calls", []):
+            issues.append(call)
+        for pat in _CRITICAL_PATTERNS:
+            if pat.search(source):
+                critical.append(f"Критический вызов: {pat.pattern[:48]}")
+    elif ext == ".json":
+        try:
+            import json as _json
+            _json.loads(source)
+        except Exception as exc:
+            critical.append(f"Некорректный JSON: {exc}")
+
+    # Shell/batch угрозы
+    for m in _SHELL_DANGER_RE.finditer(source):
+        critical.append(f"Опасная команда: {m.group(0)}")
+    if deep and ext != ".py" and _BASE64_RE.search(source):
+        issues.append("Длинный base64-блок (проверьте содержимое)")
+
+    # DLP-проверка (секреты, токены, карты внутри кода)
+    try:
+        from noah.supervisor import inspect_outgoing_text
+        dlp_ok, dlp_why = inspect_outgoing_text(source)
+        if not dlp_ok:
+            critical.append(f"DLP: {dlp_why}")
+    except Exception:
+        pass
+
+    # VirusTotal для реального файла (если настроен ключ)
+    vt = _virustotal_check(path_obj) if (path_obj is not None and path_obj.is_file()) else {
+        "checked": False, "note": "проверка в памяти (без VT-хэша)",
+    }
+    if vt.get("checked") and not vt.get("clean", True):
+        critical.append(f"VirusTotal: вредоносно ({vt.get('malicious_engines')}/{vt.get('total_engines')})")
+
+    all_issues = critical + [i for i in issues if i not in critical]
+    if critical:
+        verdict = "block"
+    elif all_issues:
+        verdict = "warn"
+    else:
+        verdict = "clean"
+
+    return {
+        "ok": verdict != "block",
+        "verdict": verdict,
+        "critical": critical,
+        "issues": all_issues,
+        "ast": ast_rep,
+        "vt": vt,
+    }
+
+
+def _phase2_llm_review(
+    source: str,
+    *,
+    filename: str,
+    phase1: dict,
+    neighbors: list[dict],
+    diff: str = "",
+    use_llm: bool = True,
+) -> dict:
+    """Фаза 2: контекстное LLM-ревью кода/диффа с соседними файлами проекта."""
+    if not use_llm:
+        return {"llm_used": False, "verdict": phase1["verdict"], "notes": "LLM-фаза отключена."}
+    if phase1["verdict"] == "block":
+        return {
+            "llm_used": False,
+            "verdict": "block",
+            "notes": "Фаза 2 пропущена: Фаза 1 отклонила код (" + "; ".join(phase1["critical"]) + ").",
+        }
+
+    ctx_blocks = []
+    for nb in neighbors[:4]:
+        ctx_blocks.append(f"--- Соседний файл: {nb['name']} ---\n{nb['snippet']}")
+    ctx_txt = "\n\n".join(ctx_blocks) if ctx_blocks else "(соседних файлов нет)"
+
+    prompt = (
+        f"Проведи краткое инженерное код-ревью файла `{filename}` в стиле open-code-review.\n"
+        f"Итоги Фазы 1 (AST/DLP): {phase1['verdict']}, замечания: {phase1['issues'] or 'нет'}.\n\n"
+        f"Контекст проекта:\n{ctx_txt}\n\n"
+    )
+    if diff.strip():
+        prompt += f"Дифф изменений:\n{diff[:3500]}\n\n"
+    prompt += (
+        f"Проверяемый код:\n```\n{source[:4500]}\n```\n\n"
+        "Ответь коротко: 1) Вердикт (CLEAN / WARN / BLOCK), 2) Найденные баги/риски/несостыковки "
+        "с соседними файлами, 3) Что улучшить."
+    )
+
+    try:
+        from noah.config import load as _load_cfg
+        from noah.brains import Router
+        cfg = _load_cfg() or {}
+        router = Router(cfg.get("brains", {}), cfg.get("privacy", {}))
+        ans, _tcs, label = router.chat(
+            [
+                {"role": "system", "content": "Ты строгий и конструктивный ревьюер кода."},
+                {"role": "user", "content": prompt},
+            ],
+            tools=None,
+            role="main",
+            task_profile="code",
+        )
+        ans_s = str(ans or "").strip()
+        up = ans_s.upper()
+        llm_v = "block" if "VERDICT: BLOCK" in up or "ВЕРДИКТ: BLOCK" in up or "\nBLOCK" in up else (
+            "warn" if "WARN" in up else "clean"
+        )
+        return {"llm_used": True, "provider": label, "verdict": llm_v, "notes": ans_s[:2000]}
+    except Exception as exc:
+        return {
+            "llm_used": False,
+            "verdict": phase1["verdict"],
+            "notes": f"Локальное структурное ревью (LLM не использована: {type(exc).__name__}).",
+        }
+
+
+def two_phase_code_review(
+    *,
+    code: str = "",
+    path: str = "",
+    project_dir: str = "",
+    diff: str = "",
+    use_llm: bool = True,
+    deep: bool = False,
+) -> dict:
+    """Двухфазное код-ревью: (1) AST/синтаксис/опасные вызовы/DLP/VT + (2) LLM-ревью с контекстом."""
+    p_obj: Path | None = Path(path) if str(path or "").strip() else None
+    src = str(code or "")
+    filename = p_obj.name if p_obj is not None else "snippet.py"
+
+    if not src and p_obj is not None:
+        if not p_obj.is_file():
+            return {
+                "ok": False,
+                "verdict": "block",
+                "issues": [f"Файл не найден: {path}"],
+                "phase1": {"ok": False, "verdict": "block", "critical": [f"Файл не найден: {path}"], "issues": []},
+                "phase2": {"llm_used": False, "verdict": "block", "notes": ""},
+                "neighbors": [],
+                "summary": f"Файл не найден: {path}",
+            }
+        src = p_obj.read_text(encoding="utf-8", errors="replace")
+
+    if not src.strip():
+        return {
+            "ok": False,
+            "verdict": "block",
+            "issues": ["Пустой код для проверки."],
+            "phase1": {"ok": False, "verdict": "block", "critical": ["Пустой код."], "issues": []},
+            "phase2": {"llm_used": False, "verdict": "block", "notes": ""},
+            "neighbors": [],
+            "summary": "Пустой код для проверки.",
+        }
+
+    proj_p = Path(project_dir) if str(project_dir or "").strip() else (p_obj.parent if p_obj is not None else None)
+    neighbors = _collect_neighbor_context(proj_p, skip_name=filename)
+
+    p1 = _phase1_static_gate(src, filename=filename, path_obj=p_obj, deep=deep)
+    p2 = _phase2_llm_review(src, filename=filename, phase1=p1, neighbors=neighbors, diff=diff, use_llm=use_llm)
+
+    if p1["verdict"] == "block" or p2["verdict"] == "block":
+        final_v = "block"
+    elif p1["verdict"] == "warn" or p2["verdict"] == "warn":
+        final_v = "warn"
+    else:
+        final_v = "clean"
+
+    lines = [
+        f"Двухфазное код-ревью `{filename}`: **{final_v.upper()}**",
+        f"• Фаза 1 (AST/опасные вызовы/DLP/VT): {p1['verdict']} (замечаний: {len(p1['issues'])})",
+        f"• Контекст проекта: соседних файлов {len(neighbors)}",
+        f"• Фаза 2 (Alibaba OCR / LLM): {'проверена (' + str(p2.get('provider', 'LLM')) + ')' if p2.get('llm_used') else p2.get('notes', 'локальный режим')}",
+    ]
+    if p1["issues"]:
+        lines.append("• Находки Фазы 1: " + "; ".join(p1["issues"][:8]))
+    if p2.get("llm_used") and p2.get("notes"):
+        lines.append("• Комментарий Фазы 2:\n" + p2["notes"][:900])
+
+    return {
+        "ok": final_v != "block",
+        "verdict": final_v,
+        "issues": p1["issues"],
+        "phase1": p1,
+        "phase2": p2,
+        "neighbors": [n["name"] for n in neighbors],
+        "summary": "\n".join(lines),
+    }
+
+
+def code_review_gate(
+    path: str = "",
+    code: str = "",
+    project_dir: str = "",
+    diff: str = "",
+    use_llm: bool = True,
+) -> str:
+    """Выполнить двухфазное код-ревью файла или фрагмента кода с контекстом проекта (safe)."""
+    res = two_phase_code_review(
+        code=code, path=path, project_dir=project_dir, diff=diff, use_llm=bool(use_llm), deep=True,
+    )
+    return str(res.get("summary") or "")
+
+
+register(Action(
+    name="code_review_gate",
+    description="Двухфазное код-ревью (Фаза 1: AST/DLP/VirusTotal + Фаза 2: контекстное LLM-ревью с соседними файлами проекта).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Путь к проверяемому файлу."},
+            "code": {"type": "string", "description": "Исходный код (если проверяется фрагмент в памяти)."},
+            "project_dir": {"type": "string", "description": "Папка проекта для чтения соседних файлов."},
+            "diff": {"type": "string", "description": "Необязательный дифф изменений."},
+            "use_llm": {"type": "boolean", "description": "Запускать Фазу 2 (LLM-ревью).", "default": True},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=code_review_gate,
 ))

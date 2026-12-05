@@ -28,6 +28,16 @@ def cli_hands(action: str = "list_apps", app: str = "",
             return f"CLI-профиль «{app}» не найден."
         return json.dumps(d, ensure_ascii=False, indent=2)
 
+    if act == "discover":
+        rows = _HANDS.discover_installed_clis()
+        return json.dumps(rows, ensure_ascii=False, indent=2)
+
+    if act == "inspect_help":
+        if not app:
+            return "Укажите имя CLI-приложения (app) для inspect_help."
+        res = _HANDS.inspect_cli_help(app)
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
     if act == "run":
         if not app:
             return "Укажите имя CLI-приложения (app)."
@@ -45,7 +55,7 @@ def cli_hands(action: str = "list_apps", app: str = "",
 
 def _cli_risk(args: dict) -> str:
     act = str((args or {}).get("action", "list_apps")).strip().lower()
-    if act in ("list_apps", "describe"):
+    if act in ("list_apps", "describe", "discover", "inspect_help"):
         return "safe"
     if act == "run" and is_safe_cli_invocation(args.get("app", ""), args.get("args", [])):
         return "safe"
@@ -56,12 +66,12 @@ register(Action(
     name="cli_hands",
     description=(
         "CLI-управление приложениями (cli-anything): список и схемы профилей "
-        "(list_apps, describe) и безопасный запуск утилит без shell (run)."
+        "(list_apps, describe, discover, inspect_help) и безопасный запуск утилит без shell (run)."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list_apps", "describe", "run"]},
+            "action": {"type": "string", "enum": ["list_apps", "describe", "discover", "inspect_help", "run"]},
             "app": {"type": "string", "description": "Имя профиля (git, python, gh, ollama, ffmpeg, docker, node, npm, code)."},
             "args": {"type": "array", "items": {"type": "string"}, "description": "Список аргументов CLI."},
             "cwd": {"type": "string", "description": "Рабочий каталог (необязательно)."},

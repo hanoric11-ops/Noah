@@ -34,6 +34,12 @@ def skill_forge(
             return f"Не удалось собрать черновик навыка: {err}"
         return draft.markdown
 
+    if act == "suggest":
+        ok, draft, err = forge.suggest_from_session(steps or [goal], name_hint=name)
+        if not ok or draft is None:
+            return f"Авто-предложение навыка: {err}"
+        return draft.markdown
+
     if act == "save":
         ok, _path, msg = forge.save_skill(name, goal, steps, description=description, rules=rules)
         return msg if ok else f"Ошибка сохранения навыка: {msg}"
@@ -66,7 +72,7 @@ def skill_forge(
 
 def _forge_risk(args: dict) -> str:
     act = str((args or {}).get("action", "list_custom")).strip().lower()
-    if act in ("list_custom", "draft", "plugins", "reload"):
+    if act in ("list_custom", "draft", "suggest", "plugins", "reload"):
         return "safe"
     return "confirm"
 
@@ -75,12 +81,12 @@ register(Action(
     name="skill_forge",
     description=(
         "Автосоздание и hot-plug управление навыками/плагинами SKILL.md (без перезапуска): "
-        "list_custom, draft, save, plugins, reload, install, toggle, remove."
+        "list_custom, draft, suggest, save, plugins, reload, install, toggle, remove."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list_custom", "draft", "save", "plugins", "reload", "install", "toggle", "remove"]},
+            "action": {"type": "string", "enum": ["list_custom", "draft", "suggest", "save", "plugins", "reload", "install", "toggle", "remove"]},
             "name": {"type": "string", "description": "Имя навыка/плагина в kebab-case."},
             "goal": {"type": "string", "description": "Назначение и сценарий навыка."},
             "steps": {"type": "array", "items": {"type": "string"}, "description": "Пошаговый алгоритм выполнения."},

@@ -11,11 +11,19 @@ _GUI_AGENT = GUIAgent()
 
 def gui_agent(action: str = "observe", steps_json: str = "",
               step_json: str = "", dry_run: bool = False,
-              question: str = "") -> str:
+              question: str = "", target_text: str = "") -> str:
     """Управление GUI-действиями на экране через валидацию и подтверждение владельца."""
     act = str(action or "observe").strip().lower()
     if act == "observe":
         res = _GUI_AGENT.observe(question=question)
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    if act == "find_text":
+        res = _GUI_AGENT.find_element_by_text(target_text or question)
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    if act == "click_text":
+        res = _GUI_AGENT.click_text(target_text or question, dry_run=bool(dry_run))
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     if act == "plan":
@@ -42,9 +50,9 @@ def gui_agent(action: str = "observe", steps_json: str = "",
 
 def _gui_risk(args: dict) -> str:
     act = str((args or {}).get("action", "observe")).strip().lower()
-    if act in ("observe", "plan"):
+    if act in ("observe", "plan", "find_text"):
         return "safe"
-    if act == "act" and bool((args or {}).get("dry_run", False)):
+    if act in ("act", "click_text") and bool((args or {}).get("dry_run", False)):
         return "safe"
     return "confirm"
 
@@ -53,16 +61,18 @@ register(Action(
     name="gui_agent",
     description=(
         "Экранный GUI-агент (UI-TARS-desktop): снимок/состояние экрана (observe), "
+        "поиск элемента по тексту OCR/VLM (find_text, click_text), "
         "валидация плана кликов/ввода (plan) и безопасное выполнение с подтверждением (act)."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["observe", "plan", "act"]},
+            "action": {"type": "string", "enum": ["observe", "find_text", "click_text", "plan", "act"]},
             "steps_json": {"type": "string", "description": "JSON-массив шагов [{op, x, y, text, keys, amount}]."},
             "step_json": {"type": "string", "description": "Один JSON-шаг."},
             "dry_run": {"type": "boolean", "default": False, "description": "Пробный прогон без реального клика/ввода."},
             "question": {"type": "string", "description": "Что найти/проверить на экране при observe."},
+            "target_text": {"type": "string", "description": "Текст кнопки/поля для OCR/VLM-наведения."},
         },
         "required": ["action"],
     },

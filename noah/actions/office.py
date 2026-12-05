@@ -1,22 +1,23 @@
 """Office-действия Ноя (Work with office files: Word/Excel/PowerPoint/PDF).
 
-Работа с офисными файлами из действий Ноя — без внешней программы:
-- Word (.docx) — чтение текста, создание документа (python-docx);
-- Excel (.xlsx) — чтение таблицы, создание (openpyxl);
-- PowerPoint (.pptx) — создание презентации (python-pptx);
-- PDF — чтение текста (pypdf).
+Полноценная локальная работа с офисными файлами из действий Ноя — без внешней программы:
+- Word (.docx) — чтение, создание, редактирование (замена текста и добавление абзацев) через python-docx;
+- Excel (.xlsx) — чтение, создание, редактирование (ячейки/листы/добавление строк) через openpyxl;
+- PowerPoint (.pptx) — чтение слайдов, создание, редактирование/добавление слайдов через python-pptx;
+- PDF (.pdf) — чтение (pypdf), создание UTF-8/кириллических PDF (fpdf2), объединение (pdf_merge) и разделение (pdf_split).
 
-Библиотеки опциональные (опциональные зависимости Noah): если не
-установлена — честный пропуск с инструкцией по установке.office_status — safe: какие библиотеки доступны.
-office_docx_read / office_xlsx_read / office_pdf_read — safe: чтение.
-office_docx_create / office_xlsx_create / office_pptx_create — confirm:
-    создание файла (подпись/подтверждение — пишется файл на ПК).
+Библиотеки включены в requirements.txt и сборку; если на нестандартном окружении
+чего-то нет — возвращается честная подсказка.
 
-Безопасность: пути читаются/создаются в data/office/ (или переданный
-файл), ограничение размера (office_pdf_read — 200 страниц), внешних
-ссылок не раскрывается. Все действия локальны.
+Риски:
+- status / docx_read / xlsx_read / pptx_read / pdf_read — safe;
+- *_create / *_edit / pdf_merge / pdf_split — confirm.
 """
+from __future__ import annotations
+
+import json
 import os
+from pathlib import Path
 
 from noah.actions import Action, register
 from noah.paths import app_data_dir
@@ -58,7 +59,46 @@ def _libs() -> dict:
         "openpyxl": _have("openpyxl"),
         "python-pptx": _have("pptx"),
         "pypdf": _have("pypdf"),
+        "fpdf2": _have("fpdf"),
     }
+
+
+def _find_unicode_ttf() -> str | None:
+    """Найти системный TrueType шрифт с поддержкой кириллицы/Unicode."""
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+    ]
+    win_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidates.extend([
+        os.path.join(win_root, "Fonts", "arial.ttf"),
+        os.path.join(win_root, "Fonts", "segoeui.ttf"),
+        os.path.join(win_root, "Fonts", "calibri.ttf"),
+        os.path.join(win_root, "Fonts", "times.ttf"),
+    ])
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _parse_extra(extra: str | dict | None) -> dict:
+    if isinstance(extra, dict):
+        return dict(extra)
+    raw = str(extra or "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {"raw": raw}
 
 
 def office_status() -> str:
@@ -74,7 +114,7 @@ def office_status() -> str:
 
 
 def office_docx_read(path: str) -> str:
-    """Прочитать текст .docx (safe)."""
+    """Прочитать текст и таблицы .docx (safe)."""
     if not _have("docx"):
         return "Office: нет python-docx — pip install python-docx"
     try:
@@ -84,6 +124,11 @@ def office_docx_read(path: str) -> str:
             return f"Office: файл не найден — {p}"
         doc = Document(p)
         parts = [para.text for para in doc.paragraphs if para.text.strip()]
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                vals = [c.text.strip() for c in row.cells]
+                if any(vals):
+                    parts.append(" | ".join(vals))
         text = "\n".join(parts)
         return f"Office (docx): {p}\n{text[:LIMIT_CHARS]}" + (
             "… (обрезано)" if len(text) > LIMIT_CHARS else "")
@@ -98,6 +143,7 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
     try:
         from docx import Document
         p = _resolve_path(path)
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
         doc = Document()
         if title:
             doc.add_heading(str(title).strip()[:200], level=1)
@@ -108,6 +154,53 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
         return f"Office: документ готов — {p}"
     except Exception as exc:
         return f"Office (docx): ошибка — {type(exc).__name__}: {exc}"
+
+
+def office_docx_edit(
+    path: str,
+    append: str = "",
+    replace_from: str = "",
+    replace_to: str = "",
+    title: str = "",
+) -> str:
+    """Отредактировать существующий .docx: поиск/замена текста и/или добавление абзацев (confirm)."""
+    if not _have("docx"):
+        return "Office: нет python-docx — pip install python-docx"
+    try:
+        from docx import Document
+        p = _resolve_path(path)
+        if not os.path.isfile(p):
+            return f"Office: файл не найден — {p}"
+        doc = Document(p)
+        replaced = 0
+        src = str(replace_from or "")
+        dst = str(replace_to or "")
+        if src:
+            for para in doc.paragraphs:
+                if src in para.text:
+                    para.text = para.text.replace(src, dst)
+                    replaced += 1
+            for tbl in doc.tables:
+                for row in tbl.rows:
+                    for cell in row.cells:
+                        if src in cell.text:
+                            cell.text = cell.text.replace(src, dst)
+                            replaced += 1
+        added = 0
+        if title:
+            doc.add_heading(str(title).strip()[:200], level=2)
+            added += 1
+        for line in str(append or "").splitlines():
+            if line.strip():
+                doc.add_paragraph(line.strip())
+                added += 1
+        doc.save(p)
+        return (
+            f"Office: документ .docx обновлён — {p} "
+            f"(заменено блоков: {replaced}, добавлено абзацев: {added})."
+        )
+    except Exception as exc:
+        return f"Office (docx_edit): ошибка — {type(exc).__name__}: {exc}"
 
 
 def office_xlsx_read(path: str) -> str:
@@ -123,7 +216,7 @@ def office_xlsx_read(path: str) -> str:
         lines = []
         for sheet in wb.worksheets:
             lines.append(f"[{sheet.title}]")
-            for row in sheet.iter_rows(max_row=100, values_only=True):
+            for row in sheet.iter_rows(max_row=200, values_only=True):
                 vals = [str(v) if v is not None else "" for v in row]
                 if any(v.strip() for v in vals):
                     lines.append("  " + " | ".join(vals))
@@ -142,6 +235,7 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
     try:
         import openpyxl
         p = _resolve_path(path)
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = str(title).strip()[:30] or "Sheet"
@@ -155,6 +249,102 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
         return f"Office (xlsx): ошибка — {type(exc).__name__}: {exc}"
 
 
+def office_xlsx_edit(
+    path: str,
+    sheet: str = "",
+    cell: str = "",
+    value: str = "",
+    append_rows: str = "",
+) -> str:
+    """Редактировать .xlsx: изменить ячейки и/или добавить строки (confirm)."""
+    if not _have("openpyxl"):
+        return "Office: нет openpyxl — pip install openpyxl"
+    try:
+        import openpyxl
+        p = _resolve_path(path)
+        if not os.path.isfile(p):
+            return f"Office: файл не найден — {p}"
+        wb = openpyxl.load_workbook(p)
+        if sheet and sheet in wb.sheetnames:
+            ws = wb[sheet]
+        elif sheet:
+            ws = wb.create_sheet(title=str(sheet).strip()[:30])
+        else:
+            ws = wb.active
+
+        cells_updated = 0
+        if cell:
+            val: object = value
+            # Автоматически распознаём числа для корректных формул Excel
+            try:
+                if str(value).strip().lstrip("-").isdigit():
+                    val = int(str(value).strip())
+                else:
+                    val = float(str(value).strip())
+            except Exception:
+                val = value
+            ws[str(cell).strip().upper()] = val
+            cells_updated += 1
+
+        rows_added = 0
+        for line in str(append_rows or "").splitlines():
+            if not line.strip():
+                continue
+            parsed_row: list = []
+            for raw_c in line.split("|"):
+                s = raw_c.strip()
+                if s.lstrip("-").isdigit():
+                    parsed_row.append(int(s))
+                else:
+                    try:
+                        parsed_row.append(float(s))
+                    except Exception:
+                        parsed_row.append(s)
+            ws.append(parsed_row)
+            rows_added += 1
+
+        wb.save(p)
+        wb.close()
+        return (
+            f"Office: таблица .xlsx обновлена — {p} "
+            f"(лист={ws.title}, ячеек={cells_updated}, добавлено строк={rows_added})."
+        )
+    except Exception as exc:
+        return f"Office (xlsx_edit): ошибка — {type(exc).__name__}: {exc}"
+
+
+def office_pptx_read(path: str) -> str:
+    """Прочитать текст, заголовки и заметки презентации .pptx (safe)."""
+    if not _have("pptx"):
+        return "Office: нет python-pptx — pip install python-pptx"
+    try:
+        from pptx import Presentation
+        p = _resolve_path(path)
+        if not os.path.isfile(p):
+            return f"Office: файл не найден — {p}"
+        prs = Presentation(p)
+        lines = []
+        for idx, slide in enumerate(prs.slides, 1):
+            lines.append(f"[Слайд {idx}]")
+            for shape in slide.shapes:
+                if getattr(shape, "has_text_frame", False):
+                    txt = str(shape.text_frame.text or "").strip()
+                    if txt:
+                        lines.append("  " + txt.replace("\n", " / "))
+            try:
+                if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                    notes = slide.notes_slide.notes_text_frame.text.strip()
+                    if notes:
+                        lines.append(f"  [Заметки]: {notes}")
+            except Exception:
+                pass
+        text = "\n".join(lines)
+        return f"Office (pptx): {p} ({len(prs.slides)} слайдов)\n{text[:LIMIT_CHARS]}" + (
+            "… (обрезано)" if len(text) > LIMIT_CHARS else "")
+    except Exception as exc:
+        return f"Office (pptx_read): ошибка — {type(exc).__name__}: {exc}"
+
+
 def office_pptx_create(path: str, title: str = "", content: str = "") -> str:
     """Создать .pptx (confirm)."""
     if not _have("pptx"):
@@ -162,18 +352,72 @@ def office_pptx_create(path: str, title: str = "", content: str = "") -> str:
     try:
         from pptx import Presentation
         p = _resolve_path(path)
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
         prs = Presentation()
         if title:
             slide = prs.slides.add_slide(prs.slide_layouts[0])
-            slide.shapes.title.text = str(title).strip()[:120]
-        for para in str(content or "").splitlines():
-            if para.strip():
+            if slide.shapes.title is not None:
+                slide.shapes.title.text = str(title).strip()[:120]
+        for block in str(content or "").splitlines():
+            if block.strip():
                 slide = prs.slides.add_slide(prs.slide_layouts[1])
-                slide.shapes.title.text = para.strip()[:120]
+                if "::" in block:
+                    stitle, sbody = block.split("::", 1)
+                else:
+                    stitle, sbody = block, ""
+                if slide.shapes.title is not None:
+                    slide.shapes.title.text = stitle.strip()[:120]
+                if sbody.strip() and len(slide.placeholders) > 1:
+                    slide.placeholders[1].text = sbody.strip()[:1500]
         prs.save(p)
         return f"Office: презентация готова — {p}"
     except Exception as exc:
         return f"Office (pptx): ошибка — {type(exc).__name__}: {exc}"
+
+
+def office_pptx_edit(
+    path: str,
+    slide_index: int = 0,
+    title: str = "",
+    content: str = "",
+    add_slide: bool = False,
+) -> str:
+    """Отредактировать слайд .pptx (1-based slide_index) или добавить новый слайд (confirm)."""
+    if not _have("pptx"):
+        return "Office: нет python-pptx — pip install python-pptx"
+    try:
+        from pptx import Presentation
+        p = _resolve_path(path)
+        if not os.path.isfile(p):
+            return f"Office: файл не найден — {p}"
+        prs = Presentation(p)
+        idx = int(slide_index or 0)
+        if add_slide or idx <= 0 or idx > len(prs.slides):
+            slide = prs.slides.add_slide(prs.slide_layouts[1])
+            action_note = f"добавлен слайд #{len(prs.slides)}"
+        else:
+            slide = prs.slides[idx - 1]
+            action_note = f"обновлён слайд #{idx}"
+        if title and slide.shapes.title is not None:
+            slide.shapes.title.text = str(title).strip()[:120]
+        if content:
+            title_el = getattr(slide.shapes.title, "_element", None)
+            placed = False
+            for ph in slide.placeholders:
+                if getattr(ph, "_element", None) is not title_el and getattr(ph, "has_text_frame", False):
+                    ph.text_frame.text = str(content).strip()[:2000]
+                    placed = True
+                    break
+            if not placed and len(slide.shapes) > 0:
+                for sh in slide.shapes:
+                    if getattr(sh, "_element", None) is not title_el and getattr(sh, "has_text_frame", False):
+                        sh.text_frame.text = str(content).strip()[:2000]
+                        placed = True
+                        break
+        prs.save(p)
+        return f"Office: презентация .pptx обновлена — {p} ({action_note})."
+    except Exception as exc:
+        return f"Office (pptx_edit): ошибка — {type(exc).__name__}: {exc}"
 
 
 def office_pdf_read(path: str) -> str:
@@ -201,49 +445,244 @@ def office_pdf_read(path: str) -> str:
         return f"Office (pdf): ошибка — {type(exc).__name__}: {exc}"
 
 
-# ---------------------------------------------------------------- единый фасад `office` (v0.34.0)
-# Оптимизация количества: офисные операции объединены в ОДНО действие `office`
-# (ранее — 7 отдельных). Под-действия: status / docx_read / docx_create /
-# xlsx_read / xlsx_create / pptx_create / pdf_read.
+def office_pdf_create(path: str, title: str = "", content: str = "") -> str:
+    """Создать PDF с поддержкой UTF-8 / кириллицы (confirm)."""
+    if not _have("fpdf"):
+        return "Office: нет fpdf2 — pip install fpdf2"
+    try:
+        from fpdf import FPDF
+        p = _resolve_path(path)
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
+        pdf = FPDF()
+        pdf.set_auto_page_break(auto=True, margin=15)
+        pdf.add_page()
+        ttf = _find_unicode_ttf()
+        if ttf:
+            pdf.add_font("NoahUnicode", "", ttf)
+            pdf.set_font("NoahUnicode", size=16 if title else 12)
+            font_name = "NoahUnicode"
+        else:
+            font_name = "Helvetica"
+            pdf.set_font(font_name, size=16 if title else 12)
 
-def office(action: str = "status", path: str = "", title: str = "", content: str = "") -> str:
-    """Единый фасад офис-действий. read — safe, create — confirm."""
+        def _safe_txt(s: str) -> str:
+            if ttf:
+                return s
+            return s.encode("latin-1", "replace").decode("latin-1")
+
+        if title:
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(pdf.epw, 9, _safe_txt(str(title).strip()[:200]))
+            pdf.ln(3)
+        pdf.set_font(font_name, size=11)
+        body = str(content or "").strip() or " "
+        for line in body.splitlines():
+            txt = line.rstrip()
+            if not txt:
+                pdf.ln(4)
+            else:
+                pdf.set_x(pdf.l_margin)
+                pdf.multi_cell(pdf.epw, 6.5, _safe_txt(txt))
+        pdf.output(p)
+        return f"Office: PDF создан — {p}"
+    except Exception as exc:
+        return f"Office (pdf_create): ошибка — {type(exc).__name__}: {exc}"
+
+
+def office_pdf_merge(path: str, inputs: str = "") -> str:
+    """Объединить несколько PDF-файлов в `path` (inputs через '|' или ',') (confirm)."""
+    if not _have("pypdf"):
+        return "Office: нет pypdf — pip install pypdf"
+    try:
+        from pypdf import PdfWriter
+        out_p = _resolve_path(path)
+        Path(out_p).parent.mkdir(parents=True, exist_ok=True)
+        raw_list = [s.strip() for s in str(inputs or "").replace("|", ",").split(",") if s.strip()]
+        if len(raw_list) < 2:
+            return "Office (pdf_merge): передайте минимум 2 входных PDF через ',' или '|'."
+        writer = PdfWriter()
+        merged_count = 0
+        for item in raw_list:
+            src = _resolve_path(item)
+            if not os.path.isfile(src):
+                return f"Office (pdf_merge): входной файл не найден — {src}"
+            writer.append(src)
+            merged_count += 1
+        with open(out_p, "wb") as f:
+            writer.write(f)
+        writer.close()
+        return f"Office: объединено {merged_count} PDF в {out_p}"
+    except Exception as exc:
+        return f"Office (pdf_merge): ошибка — {type(exc).__name__}: {exc}"
+
+
+def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
+    """Разобрать '1-3,5' в 0-based индексы страниц."""
+    pages: list[int] = []
+    for part in str(spec or "").split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            a_s, b_s = tok.split("-", 1)
+            a, b = int(a_s.strip()), int(b_s.strip())
+            if a <= b:
+                rng = range(a, b + 1)
+            else:
+                rng = range(a, b - 1, -1)
+            for pno in rng:
+                if 1 <= pno <= total_pages and (pno - 1) not in pages:
+                    pages.append(pno - 1)
+        else:
+            pno = int(tok)
+            if 1 <= pno <= total_pages and (pno - 1) not in pages:
+                pages.append(pno - 1)
+    return pages
+
+
+def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
+    """Извлечь указанные страницы (например '1-3,5') из PDF в новый файл (confirm)."""
+    if not _have("pypdf"):
+        return "Office: нет pypdf — pip install pypdf"
+    try:
+        from pypdf import PdfReader, PdfWriter
+        src = _resolve_path(path)
+        if not os.path.isfile(src):
+            return f"Office: файл не найден — {src}"
+        reader = PdfReader(src)
+        indices = _parse_page_spec(pages, len(reader.pages))
+        if not indices:
+            return f"Office (pdf_split): не выбрано ни одной корректной страницы из {len(reader.pages)}."
+        if out_path:
+            dst = _resolve_path(out_path)
+        else:
+            sp = Path(src)
+            dst = str(sp.with_name(f"{sp.stem}_pages.pdf"))
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        writer = PdfWriter()
+        for idx in indices:
+            writer.add_page(reader.pages[idx])
+        with open(dst, "wb") as f:
+            writer.write(f)
+        writer.close()
+        return f"Office: извлечено {len(indices)} стр. из {src} → {dst}"
+    except Exception as exc:
+        return f"Office (pdf_split): ошибка — {type(exc).__name__}: {exc}"
+
+
+def read_office(path: str, max_chars: int = LIMIT_CHARS) -> str:
+    """Универсальное чтение офисного документа (.docx/.xlsx/.pptx/.pdf) для вложений чата."""
+    p = _resolve_path(path)
+    ext = Path(p).suffix.lower()
+    if ext == ".docx":
+        res = office_docx_read(p)
+    elif ext in (".xlsx", ".xlsm"):
+        res = office_xlsx_read(p)
+    elif ext == ".pptx":
+        res = office_pptx_read(p)
+    elif ext == ".pdf":
+        res = office_pdf_read(p)
+    else:
+        res = f"Office: формат «{ext}» не поддерживается для чтения."
+    limit = max(200, int(max_chars or LIMIT_CHARS))
+    return res[:limit]
+
+
+# ---------------------------------------------------------------- единый фасад `office`
+
+_SAFE_OFFICE_ACTIONS = frozenset({
+    "status", "office_status",
+    "docx_read", "office_docx_read",
+    "xlsx_read", "office_xlsx_read",
+    "pptx_read", "office_pptx_read",
+    "pdf_read", "office_pdf_read",
+})
+
+
+def office(
+    action: str = "status",
+    path: str = "",
+    title: str = "",
+    content: str = "",
+    extra: str = "",
+) -> str:
+    """Единый фасад офис-действий. *_read/status — safe, *_create/*_edit/merge/split — confirm."""
     a = str(action or "status").strip().lower()
+    ex = _parse_extra(extra)
     if a in ("status", "office_status"):
         return office_status()
     if a in ("docx_read", "office_docx_read"):
         return office_docx_read(path)
     if a in ("docx_create", "office_docx_create"):
         return office_docx_create(path, title=title, content=content)
+    if a in ("docx_edit", "office_docx_edit"):
+        return office_docx_edit(
+            path,
+            append=str(ex.get("append") if "append" in ex else content),
+            replace_from=str(ex.get("replace_from") or ""),
+            replace_to=str(ex.get("replace_to") or ""),
+            title=title,
+        )
     if a in ("xlsx_read", "office_xlsx_read"):
         return office_xlsx_read(path)
     if a in ("xlsx_create", "office_xlsx_create"):
         return office_xlsx_create(path, title=title, content=content)
+    if a in ("xlsx_edit", "office_xlsx_edit"):
+        return office_xlsx_edit(
+            path,
+            sheet=str(ex.get("sheet") or title),
+            cell=str(ex.get("cell") or ""),
+            value=str(ex.get("value") or ""),
+            append_rows=str(ex.get("append_rows") if "append_rows" in ex else content),
+        )
+    if a in ("pptx_read", "office_pptx_read"):
+        return office_pptx_read(path)
     if a in ("pptx_create", "office_pptx_create"):
         return office_pptx_create(path, title=title, content=content)
+    if a in ("pptx_edit", "office_pptx_edit"):
+        return office_pptx_edit(
+            path,
+            slide_index=int(ex.get("slide_index") or 0),
+            title=title,
+            content=content,
+            add_slide=bool(ex.get("add_slide", False)),
+        )
     if a in ("pdf_read", "office_pdf_read"):
         return office_pdf_read(path)
-    return (f"Office: неизвестное под-действие «{a}». "
-            "Доступны: status, docx_read, docx_create, xlsx_read, "
-            "xlsx_create, pptx_create, pdf_read.")
+    if a in ("pdf_create", "office_pdf_create"):
+        return office_pdf_create(path, title=title, content=content)
+    if a in ("pdf_merge", "office_pdf_merge"):
+        return office_pdf_merge(path, inputs=str(ex.get("inputs") or content))
+    if a in ("pdf_split", "office_pdf_split"):
+        return office_pdf_split(
+            path,
+            pages=str(ex.get("pages") or content or "1"),
+            out_path=str(ex.get("out_path") or title),
+        )
+    return (
+        f"Office: неизвестное под-действие «{a}». "
+        "Доступны: status, docx_read/create/edit, xlsx_read/create/edit, "
+        "pptx_read/create/edit, pdf_read/create/merge/split."
+    )
 
 
 def _office_risk(a: dict) -> str:
-    """create-поддействия требуют подтверждения."""
-    return "confirm" if str(a.get("action", "")).strip().lower().endswith("_create") else "safe"
+    act = str(a.get("action", "status") or "status").strip().lower()
+    return "safe" if act in _SAFE_OFFICE_ACTIONS else "confirm"
 
 
 register(Action(
     name="office",
-    description="Office: статус, Word/Excel/PowerPoint/PDF. Под-действия: "
-                "status, docx_read/create, xlsx_read/create, pptx_create, pdf_read.",
+    description="Office: статус, Word/Excel/PowerPoint/PDF (чтение, создание, редактирование, склейка и нарезка PDF). "
+                "Под-действия: status, docx_read/create/edit, xlsx_read/create/edit, pptx_read/create/edit, pdf_read/create/merge/split.",
     parameters={
         "type": "object",
         "properties": {
             "action": {"type": "string", "description": "Под-действие office.", "default": "status"},
             "path": {"type": "string", "description": "Путь к файлу."},
-            "title": {"type": "string", "description": "Заголовок/имя страницы."},
-            "content": {"type": "string", "description": "Текст/данные."},
+            "title": {"type": "string", "description": "Заголовок/имя листа/выходной путь."},
+            "content": {"type": "string", "description": "Текст/данные/список PDF/страницы."},
+            "extra": {"type": "string", "description": "JSON-параметры для edit/merge/split (sheet, cell, value, replace_from/to, slide_index, add_slide, pages, out_path)."},
         },
         "required": [],
     },

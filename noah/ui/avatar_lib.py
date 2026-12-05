@@ -27,7 +27,11 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
 
 from noah import DATA_DIR
 
@@ -161,14 +165,91 @@ def _model_entry(slug: str) -> dict:
 
 MODELS: dict[str, dict] = {
     "android": {
-        "name": "Андроид-аватар (встроенный)",
+        "name": "Андроид-аватар (встроенный 3D / RK900)",
         "style": "android",
         "builtin": True,
-        "desc": "RK900-подобный андроид, нарисованный QPainter — без файлов.",
+        "web3d_supported": True,
+        "desc": "RK900-подобный андроид: живой 3D (WebEngine/Three.js) или QPainter без файлов.",
+    },
+    "aria-3d": {
+        "name": "Ария (встроенный женский 3D-аватар)",
+        "style": "aria-3d",
+        "builtin": True,
+        "web3d_supported": True,
+        "desc": "Встроенный женский 3D-персонаж в духе Airi — живой липсинк и эмоции без файлов.",
     },
 }
 for _slug in GRAB3D_MODELS:
-    MODELS[_slug] = _model_entry(_slug)
+    if _slug not in MODELS:
+        MODELS[_slug] = _model_entry(_slug)
+
+
+def is_builtin(style: str) -> bool:
+    """Встроенный аватар, который работает локально без скачивания файлов."""
+    return str(style or "").strip() in ("android", "aria-3d")
+
+
+def web3d_dir() -> Path:
+    """Папка статических файлов 3D-сцены (Three.js + @pixiv/three-vrm)."""
+    try:
+        from noah import RESOURCE_DIR
+        cand = Path(RESOURCE_DIR) / "noah" / "ui" / "web3d"
+        if cand.is_dir():
+            return cand
+    except Exception:
+        pass
+    return Path(__file__).resolve().parent / "web3d"
+
+
+def web3d_ready() -> bool:
+    """Проверить, что локальный 3D-рендерер (index.html, scene.js, Three/VRM) на месте."""
+    d = web3d_dir()
+    return all(
+        (d / rel).is_file()
+        for rel in (
+            "index.html",
+            "scene.js",
+            "vendor/three.module.js",
+            "vendor/three-vrm.module.min.js",
+            "vendor/jsm/loaders/GLTFLoader.js",
+        )
+    )
+
+
+def profile_avatar_style(cfg: dict | None, profile: str | None = None) -> str:
+    """Вернуть стиль аватара для профиля (или общий ui.avatar_style)."""
+    if not isinstance(cfg, dict):
+        return "android"
+    profs = cfg.get("profiles") if isinstance(cfg.get("profiles"), dict) else {}
+    act = str(profile or profs.get("active") or "default").strip() or "default"
+    pdata = (profs.get("data") or {}).get(act) if isinstance(profs.get("data"), dict) else {}
+    if isinstance(pdata, dict) and str(pdata.get("avatar_style") or "").strip():
+        return str(pdata["avatar_style"]).strip()
+    ui = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+    return str(ui.get("avatar_style") or "android").strip() or "android"
+
+
+def bind_profile_avatar(cfg: dict, profile: str | None, style: str) -> str:
+    """Привязать стиль аватара к профилю пользователя (и ui.avatar_style для активного)."""
+    st = str(style or "android").strip() or "android"
+    ui = cfg.setdefault("ui", {})
+    prev_ui = str(ui.get("avatar_style") or "android").strip() or "android"
+    profs = cfg.setdefault("profiles", {})
+    active_p = str(profs.get("active") or "default").strip() or "default"
+    act = str(profile or active_p).strip() or "default"
+    data_map = profs.setdefault("data", {})
+    if act != "default":
+        d_def = data_map.get("default")
+        if isinstance(d_def, dict) and not str(d_def.get("avatar_style") or "").strip():
+            d_def["avatar_style"] = prev_ui
+        elif "default" not in data_map:
+            data_map["default"] = {"avatar_style": prev_ui}
+    pdata = data_map.setdefault(act, {})
+    if isinstance(pdata, dict):
+        pdata["avatar_style"] = st
+    if profile is None or act == active_p:
+        ui["avatar_style"] = st
+    return st
 
 
 def models_dir() -> Path:
@@ -229,7 +310,7 @@ def save_manifest(data: dict) -> None:
 def active_style() -> str:
     """Текущий активный стиль аватара (с проверкой готовности)."""
     style = str(load_manifest().get("active", "android"))
-    if style != "android" and not style_ready(style):
+    if not is_builtin(style) and not style_ready(style):
         # Модель/спрайты/портрет нет — честно возвращаем android
         return "android"
     return style
@@ -239,7 +320,7 @@ def set_active(style: str, variant: str = "") -> bool:
     """Выбрать активный стиль. Возвращает True, если стиль готов."""
     if style not in MODELS and style not in list_custom():
         return False
-    if style != "android" and not style_ready(style):
+    if not is_builtin(style) and not style_ready(style):
         return False
     data = load_manifest()
     data["active"] = style
@@ -255,8 +336,8 @@ def set_active(style: str, variant: str = "") -> bool:
 # v0.36.3: СВОИ модели аватаров (локальные файлы + поиск в папке)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Поддерживаемые форматы 3D-моделей
-CUSTOM_FORMATS = ("glb", "gltf", "obj", "fbx")
+# Поддерживаемые форматы 3D-моделей (включая VRM с мимикой/липсинком!)
+CUSTOM_FORMATS = ("vrm", "glb", "gltf", "obj", "fbx")
 CUSTOM_MIN_SIZE = 10_000   # 10 КБ — ниже — не модель, а ошибочный файл
 
 
@@ -421,7 +502,7 @@ STATES = ("idle", "thinking", "acting", "waiting_confirm", "error")
 
 def sprites_ready(style: str) -> bool:
     """Есть ли спрайты для стиля (PNG для каждого состояния)."""
-    if style == "android":
+    if is_builtin(style):
         return True
     d = style_dir(style)
     try:
@@ -436,7 +517,7 @@ def sprites_ready(style: str) -> bool:
 
 def portrait_ready(style: str) -> bool:
     """Есть ли портрет модели (превью Grab3D) — работает без trimesh."""
-    if style == "android":
+    if is_builtin(style):
         return True
     for name in ("portrait.webp", "portrait.png", "portrait.jpg"):
         p = AVATARS_DIR / style / name
@@ -455,31 +536,43 @@ def portrait_path(style: str) -> Path | None:
 
 
 def style_ready(style: str) -> bool:
-    """Стиль можно показывать? (спрайты, портрет или хотя бы модель)."""
-    if style == "android":
+    """Стиль можно показывать? (встроенный, спрайты, портрет, каталожная модель или custom .vrm)."""
+    if is_builtin(style):
+        return True
+    cp = custom_path(style)
+    if cp is not None and cp.suffix.lower() == ".vrm":
         return True
     return sprites_ready(style) or portrait_ready(style) or model_ready(style)
 
 
 def model_ready(style: str) -> bool:
-    """Есть ли скачанная 3D-модель для стиля."""
-    if style == "android":
+    """Есть ли скачанная каталожная 3D-модель (.vrm/.glb/.gltf/.fbx) для стиля."""
+    if is_builtin(style):
         return True
-    for fmt in ("glb", "gltf", "fbx"):
-        p = model_file(style, fmt)
-        if p.exists() and p.stat().st_size > 10_000:
-            return True
-    return False
+    return model_path(style) is not None
 
 
 def model_path(style: str) -> Path | None:
-    """Путь к скачанной модели или None."""
-    if style == "android":
+    """Путь к скачанной модели каталога или None."""
+    if is_builtin(style):
         return None
-    for fmt in ("glb", "gltf", "fbx"):
+    for fmt in ("vrm", "glb", "gltf", "fbx"):
         p = model_file(style, fmt)
         if p.exists() and p.stat().st_size > 10_000:
             return p
+    return None
+
+
+def resolve_3d_model_path(style: str) -> Path | None:
+    """Путь к любой 3D-модели (.vrm/.glb/.gltf) — каталожной или импортированной в custom/."""
+    if is_builtin(style):
+        return None
+    mp = model_path(style)
+    if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+        return mp
+    cp = custom_path(style)
+    if cp is not None and cp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+        return cp
     return None
 
 
@@ -487,24 +580,53 @@ def status() -> dict:
     """Общий отчёт о библиотеке: что готово, что нет."""
     out = {}
     for key, m in MODELS.items():
+        mp = resolve_3d_model_path(key) or model_path(key)
         out[key] = {
             **m,
             "sprites_ready": sprites_ready(key),
             "portrait_ready": portrait_ready(key),
-            "model_ready": model_ready(key),
+            "model_ready": mp is not None or is_builtin(key),
             "ready": style_ready(key),
-            "model_path": str(model_path(key)) if model_path(key) else "",
+            "model_path": str(mp) if mp else "",
+            "has_vrm": bool(mp and mp.suffix.lower() == ".vrm"),
             # v0.36.4: путь БЕЗ создания папки — панель только спрашивает
             "sprite_dir": str(style_dir(key)),
+        }
+    for ckey, centry in list_custom().items():
+        if ckey in out:
+            continue
+        cp = custom_path(ckey)
+        fmt = str(centry.get("format") or (cp.suffix.lstrip(".") if cp else "glb"))
+        out[ckey] = {
+            "name": f"{ckey} (свой {fmt.upper()})",
+            "style": ckey,
+            "builtin": False,
+            "custom": True,
+            "web3d_supported": fmt.lower() in ("vrm", "glb", "gltf"),
+            "source": "Пользовательский файл",
+            "license": "Локальная модель",
+            "desc": f"Импортированная 3D-модель ({fmt.upper()}).",
+            "sprites_ready": sprites_ready(ckey),
+            "portrait_ready": portrait_ready(ckey),
+            "model_ready": cp is not None,
+            "ready": style_ready(ckey),
+            "model_path": str(cp) if cp else "",
+            "has_vrm": bool(cp and cp.suffix.lower() == ".vrm"),
+            "sprite_dir": str(style_dir(ckey)),
         }
     out["active"] = active_style()
     return out
 
 
-def list_models(only_ready: bool = False) -> list[dict]:
-    """Список моделей с готовностью для UI."""
+def list_models(only_ready: bool = False, include_custom: bool = True) -> list[dict]:
+    """Список моделей (встроенные, Grab3D и пользовательские .vrm/.glb) для UI."""
     st = status()
-    rows = [st[key] for key in MODELS]
+    keys = list(MODELS.keys())
+    if include_custom:
+        for k in st:
+            if k != "active" and k not in MODELS:
+                keys.append(k)
+    rows = [st[k] for k in keys if k in st]
     if only_ready:
         rows = [r for r in rows if r.get("ready")]
     return rows
@@ -512,9 +634,167 @@ def list_models(only_ready: bool = False) -> list[dict]:
 
 def installed_count() -> tuple[int, int]:
     """(готовых, всего) — для строки статуса в настройках."""
-    total = len(MODELS)
-    ready = sum(1 for r in list_models() if r.get("ready"))
+    rows = list_models()
+    total = len(rows)
+    ready = sum(1 for r in rows if r.get("ready"))
     return ready, total
+
+
+_WEB3D_STATIC_EXTS = frozenset({
+    ".html", ".js", ".mjs", ".css", ".json", ".txt",
+    ".webp", ".png", ".jpg", ".jpeg",
+})
+_WEB3D_MODEL_EXTS = frozenset({
+    ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg",
+})
+
+_WEB3D_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".vrm": "model/gltf-binary",
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+class Web3DAssetServer:
+    """Локальный read-only HTTP-сервер (127.0.0.1) для 3D-сцены WebEngine.
+
+    Chromium блокирует ES importmap / fetch(.vrm/.glb) на схеме file:// из-за
+    CORS, поэтому отдача идёт строго по loopback HTTP с проверкой границ
+    папок (web3d_dir и AVATARS_DIR) и белого списка расширений.
+    """
+
+    def __init__(self, static_root: Path | None = None,
+                 models_root: Path | None = None) -> None:
+        self._static_root = Path(static_root or web3d_dir()).resolve()
+        self._models_root = Path(models_root or AVATARS_DIR).resolve()
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._port: int = 0
+        self._lock = threading.Lock()
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self._port}" if self._port else ""
+
+    def model_url_for_path(self, model_path_arg: Path | str) -> str:
+        """Собрать локальный URL /models/... для файла модели внутри models_root."""
+        if not self._port:
+            return ""
+        p = Path(model_path_arg).resolve()
+        try:
+            rel = p.relative_to(self._models_root)
+        except ValueError:
+            return ""
+        parts = "/".join(quote(part) for part in rel.parts)
+        return f"{self.base_url()}/models/{parts}"
+
+    def _resolve_target(self, raw_path: str) -> Path | None:
+        clean = unquote(urlparse(raw_path).path or "/")
+        if "\x00" in clean:
+            return None
+        if clean.startswith("/models/"):
+            rel_str = clean[len("/models/"):].lstrip("/")
+            base = self._models_root
+            allowed_exts = _WEB3D_MODEL_EXTS
+        else:
+            rel_str = "index.html" if clean in ("/", "") else clean.lstrip("/")
+            base = self._static_root
+            allowed_exts = _WEB3D_STATIC_EXTS
+        if not rel_str:
+            return None
+        rel = Path(rel_str)
+        if rel.is_absolute() or ".." in rel.parts:
+            return None
+        candidate = (base / rel).resolve()
+        try:
+            if not candidate.is_relative_to(base):
+                return None
+        except Exception:
+            return None
+        if not candidate.is_file():
+            return None
+        if candidate.suffix.lower() not in allowed_exts:
+            return None
+        return candidate
+
+    def start(self) -> int:
+        with self._lock:
+            if self._httpd is not None and self._port:
+                return self._port
+            owner = self
+
+            class _Handler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_GET(self) -> None:  # noqa: N802
+                    target = owner._resolve_target(self.path)
+                    if target is None:
+                        body = b"Not Found"
+                        self.send_response(404)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    try:
+                        data = target.read_bytes()
+                    except OSError:
+                        body = b"Read Error"
+                        self.send_response(500)
+                        self.send_header("Content-Type", "text/plain")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    ext = target.suffix.lower()
+                    ctype = _WEB3D_MIME.get(ext) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+
+                def log_message(self, format: str, *args) -> None:
+                    return
+
+            self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            self._port = int(self._httpd.server_address[1])
+            self._thread = threading.Thread(
+                target=self._httpd.serve_forever,
+                daemon=True,
+                name="noah-web3d-assets",
+            )
+            self._thread.start()
+            return self._port
+
+    def stop(self) -> None:
+        with self._lock:
+            httpd = self._httpd
+            self._httpd = None
+            self._port = 0
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                pass
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
 
 
 # ─────────────────────────────────────────────────────────────────────────────

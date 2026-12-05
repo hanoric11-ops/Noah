@@ -28,19 +28,19 @@ def test_voice_bluemouth_calm_pacing_and_prosody_pauses(tmp_path, monkeypatch):
     from noah.voice_engine import BlueMouth
 
     assert cfgmod.DEFAULTS["voice"]["voice_length_scale"] >= 1.0
-    assert cfgmod.DEFAULTS["voice"]["voice_speed"] <= 0.96
-    assert cfgmod.DEFAULTS["voice"]["voice_sentence_silence"] >= 0.30
+    assert 0.9 <= cfgmod.DEFAULTS["voice"]["voice_speed"] <= 1.05
+    assert cfgmod.DEFAULTS["voice"]["voice_sentence_silence"] >= 0.10
     assert cfgmod.DEFAULTS["voice"]["tts_voice"] == "maya"
 
-    # Проверка миграции старых ускоренных дефолтов при load()
+    # Проверка миграции устаревших замедленных дефолтов при load()
     data_d = _isolate_data_dir(monkeypatch, tmp_path / "cfg_data")
     old_file = data_d / "config.json"
     old_file.write_text(
         json.dumps({
             "voice": {
-                "voice_length_scale": 0.95,
-                "voice_speed": 1.0,
-                "voice_sentence_silence": 0.12,
+                "voice_length_scale": 1.08,
+                "voice_speed": 0.92,
+                "voice_sentence_silence": 0.36,
             }
         }),
         encoding="utf-8",
@@ -48,11 +48,12 @@ def test_voice_bluemouth_calm_pacing_and_prosody_pauses(tmp_path, monkeypatch):
     migrated = cfgmod.load()
     assert migrated["voice"]["voice_length_scale"] == cfgmod.DEFAULTS["voice"]["voice_length_scale"]
     assert migrated["voice"]["voice_speed"] == cfgmod.DEFAULTS["voice"]["voice_speed"]
+    assert migrated["voice"]["voice_sentence_silence"] == cfgmod.DEFAULTS["voice"]["voice_sentence_silence"]
 
-    # Паузы на границах предложений и запятых
-    segs = BlueMouth._split_prosody_segments("Привет, Ной! Как дела? Всё хорошо.", base_silence=0.34)
+    # Паузы на границах предложений (без рваных микропауз на каждой запятой)
+    segs = BlueMouth._split_prosody_segments("Привет, Ной! Как дела? Всё хорошо.", base_silence=0.14)
     assert len(segs) >= 3
-    assert any(p >= 0.30 for _txt, p in segs[:-1])
+    assert any(p >= 0.12 for _txt, p in segs[:-1])
     assert segs[-1][1] == 0.0
 
     # Инвариант _chunk_text сохранён

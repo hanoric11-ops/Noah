@@ -63,7 +63,7 @@ def _clean_artifacts() -> int:
 
 
 def _parse_version_quad(version_str: str) -> tuple[int, int, int, int]:
-    """Преобразовать строку версии вроде '0.37.2' в кортеж (0, 37, 2, 0)."""
+    """Преобразовать строку версии вроде '0.38.0' в кортеж (0, 38, 0, 0)."""
     nums = [int(m) for m in re.findall(r"\d+", str(version_str or "0.0.0"))][:4]
     while len(nums) < 4:
         nums.append(0)
@@ -200,10 +200,20 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         "noah.actions",
         "noah.brains",
         "noah.mind",
+        "noah.mind.memory",
+        "noah.mind.evolution",
+        "noah.mind.modules",
         "noah.mind.finetune",
         "noah.mind.knowledge",
+        "noah.context_manager",
+        "noah.user_isolation",
+        "noah.speaches_client",
         "noah.ui",
+        "noah.actions.voice_studio",
         "noah.remote",
+        "noah.remote.relay_client",
+        "noah.remote.telegram_bridge",
+        "noah.remote.sync",
         "noah.agents",
         "noah.code_action",
         "noah.ipw",
@@ -218,7 +228,22 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         "noah.model_optimizer",
         "noah.exo_cluster",
         "noah.payments",
+        "noah.ipc",
+        "noah.i18n",
+        "noah.supervisor_worker",
+        "noah.actions.system_os",
+        "noah.actions.game_saves",
+        "docx",
+        "openpyxl",
+        "pptx",
+        "pypdf",
+        "fpdf",
         "PySide6.QtSvg",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebChannel",
+        "noah.ui.avatar",
+        "noah.ui.avatar_lib",
         "websockets",
         "sounddevice",
         "onnxruntime",
@@ -227,7 +252,7 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         cmd += ["--hidden-import", hidden]
 
     # Сохраняем структуру каталогов внутри _MEIPASS (docs/skills -> docs/skills и т.п.)
-    for res in ("docs/skills", "docs/assets", "noah/templates", "assets"):
+    for res in ("docs/skills", "docs/assets", "noah/templates", "noah/ui/web3d", "assets"):
         p = ROOT / res
         if p.exists():
             cmd += ["--add-data", f"{res}{os.pathsep}{res}"]
@@ -237,8 +262,8 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
             cmd += ["--add-data", f"{root_file}{os.pathsep}."]
     cmd += ["--add-data", f"{cfg_default}{os.pathsep}."]
 
-    # Бинарники llama.cpp и квантователь в _MEIPASS/bin/ (если собраны рядом)
-    for bname in ("llama-server.exe", "llama-server", "llama-quantize.exe", "llama-quantize"):
+    # Бинарники llama.cpp, квантователь и опциональный qwentts-cli в _MEIPASS/bin/ (если собраны рядом)
+    for bname in ("llama-server.exe", "llama-server", "llama-quantize.exe", "llama-quantize", "qwentts-cli.exe", "qwentts-cli"):
         bpath = ROOT / "bin" / bname
         if bpath.is_file():
             cmd += ["--add-data", f"bin/{bname}{os.pathsep}bin"]

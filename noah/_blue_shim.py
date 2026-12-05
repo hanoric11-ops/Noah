@@ -641,13 +641,15 @@ class TextToSpeech:
             z = z * self._latent_std + self._latent_mean
         return z
 
-    def _sample_noisy_latent(self, dur: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _sample_noisy_latent(self, dur: np.ndarray, seed: int | None = None) -> tuple[np.ndarray, np.ndarray]:
         bsz = len(dur)
         frame_len = max(1, self.base_chunk_size * self.chunk_compress_factor)
         wav_lengths = (dur * self.sample_rate).astype(np.int64)
         latent_len = max(1, (int(float(np.max(dur)) * self.sample_rate) + frame_len - 1) // frame_len)
         latent_dim = max(1, self.ldim * self.chunk_compress_factor)
-        noisy = np.random.normal(0.0, 1.0, (bsz, latent_dim, latent_len)).astype(np.float32)
+        # Фиксированный seed устраняет случайные скачки интонации/тембра между фразами
+        rng = np.random.default_rng(int(seed) if seed is not None else 20260404)
+        noisy = rng.normal(0.0, 1.0, (bsz, latent_dim, latent_len)).astype(np.float32)
         latent_lengths = np.maximum(1, (wav_lengths + frame_len - 1) // frame_len)
         latent_mask = _length_to_mask(latent_lengths, max_len=latent_len)
         noisy = noisy * latent_mask
@@ -655,7 +657,7 @@ class TextToSpeech:
 
     def _infer_one(self, text: str, style: Style, lang: str = "en",
                    total_step: int = 8, speed: float = 1.0,
-                   cfg_scale: float = 4.0) -> tuple[np.ndarray, int]:
+                   cfg_scale: float = 4.0, seed: int | None = None) -> tuple[np.ndarray, int]:
         text_ids, text_mask = self.text_processor(
             [text], [lang],
             affricate_ligatures=self.affricate_ligatures,
@@ -699,7 +701,7 @@ class TextToSpeech:
         }
         text_emb = _run_matching(self.text_enc_ort, enc_in, bsz=bsz)[0]
 
-        xt, latent_mask = self._sample_noisy_latent(dur)
+        xt, latent_mask = self._sample_noisy_latent(dur, seed=seed)
         total_step_arr = np.full((bsz,), float(total_step), dtype=np.float32)
 
         has_cfg_input = "cfg_scale" in self._vf_inputs
@@ -786,11 +788,11 @@ class TextToSpeech:
 
     def __call__(self, text: str, lang: str = "en", style: Style | None = None,
                  total_step: int = 8, speed: float = 1.0, cfg_scale: float = 4.0,
-                 silence_duration: float = 0.3, text_is_phonemes: bool = True,
-                 **kwargs) -> tuple[np.ndarray, int]:
+                 silence_duration: float = 0.12, text_is_phonemes: bool = True,
+                 seed: int | None = None, **kwargs) -> tuple[np.ndarray, int]:
         if style is None:
             raise ValueError("style обязателен для синтеза Blue TTS")
-        parts = _chunk_text(str(text or ""), max_len=200)
+        parts = _chunk_text(str(text or ""), max_len=360)
         chunks: list[np.ndarray] = []
         sil = np.zeros(
             max(0, int(float(silence_duration or 0.0) * self.sample_rate)), dtype=np.float32
@@ -799,7 +801,7 @@ class TextToSpeech:
         for idx, part in enumerate(parts):
             wav, sr = self._infer_one(
                 part, style=style, lang=lang, total_step=total_step,
-                speed=speed, cfg_scale=cfg_scale,
+                speed=speed, cfg_scale=cfg_scale, seed=seed,
             )
             wav = _apply_edge_fade(wav, int(sr), ms=4.0)
             chunks.append(wav)

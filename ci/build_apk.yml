@@ -1,19 +1,36 @@
-# Сборка NoahMobile.apk — Android-ассистент Ной (обёртка мобильной
-# страницы noah/remote: чат с Ноем, быстрые команды, общая память с ПК,
-# действия, голосовой ввод). Сборка Gradle без внешних зависимостей.
+# Сборка и полная проверка NoahMobile.apk — Android-ассистента Ной:
+#  • JVM JUnit-тесты транспорта (NoahTransportTest);
+#  • сборка Debug APK через Gradle (Java 17 + Android SDK 34);
+#  • живой запуск APK в headless Android-эмуляторе на Linux + подключение к RemoteServer ПК.
 # Запуск: Actions → «Build NoahMobile.apk (Android)» → Run workflow.
-# Выполняется на облачном runner ubuntu-latest (не нагружает ПК владельца).
 name: Build NoahMobile.apk (Android)
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      publish_release:
+        description: 'Опубликовать APK в GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Тег релиза (например v0.38.0)'
+        required: false
+        type: string
+        default: 'v0.38.0'
+      run_emulator_test:
+        description: 'Проверить установку и коннект APK в живом Android-эмуляторе'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -22,24 +39,288 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Настройка Android SDK 34 и лицензий
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          echo "SDK_ROOT=$SDK_ROOT SDKMGR=$SDKMGR"
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
+          fi
+
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
+      - name: JUnit-тесты Android-транспорта (testDebugUnitTest)
+        run: |
+          set +e
+          gradle -p android testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG="$(grep -E -A 4 "Execution failed|What went wrong:|Caused by:|error:|FAILED" gradle_build.log | head -n 30 | tr '\n' ' ')"
+            echo "::error::${ERR_MSG:-$(tail -n 30 gradle_build.log | tr '\n' ' ')}"
+            exit "$rc"
+          fi
+
       - name: Сборка APK (Gradle, android/)
-        run: gradle -p android assembleDebug --no-daemon
+        run: |
+          set +e
+          gradle -p android assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG="$(grep -E -A 4 "Execution failed|What went wrong:|Caused by:|error:" gradle_build.log | head -n 25 | tr '\n' ' ')"
+            echo "::error::${ERR_MSG:-$(head -n 30 gradle_build.log | tr '\n' ' ')}"
+            exit "$rc"
+          fi
+          ls -la android/app/build/outputs/apk/debug/
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
+
+      - name: Живая проверка APK в Android-эмуляторе (Linux + RemoteServer)
+        if: inputs.run_emulator_test != false
+        run: |
+          mkdir -p emu_artifacts
+          set +e
+          {
+            set -eu
+            pip install --quiet websockets requests psutil Pillow Send2Trash mss numpy python-docx openpyxl python-pptx pypdf fpdf2
+            SDK_ROOT="$ANDROID_HOME"
+            SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            AVDMGR="$(find "$SDK_ROOT" -name avdmanager -type f 2>/dev/null | head -n 1 || true)"
+            ADB="$SDK_ROOT/platform-tools/adb"
+            EMU="$SDK_ROOT/emulator/emulator"
+            echo "SDK_ROOT=$SDK_ROOT SDKMGR=$SDKMGR AVDMGR=$AVDMGR"
+
+            if [ -z "$SDKMGR" ] || [ -z "$AVDMGR" ]; then
+              echo "sdkmanager/avdmanager не найдены в $SDK_ROOT" | tee emu_artifacts/status.txt
+              exit 1
+            fi
+
+            if [ -e /dev/kvm ]; then
+              sudo chmod a+rw /dev/kvm || true
+            fi
+
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_AVD_HOME="$HOME/.android/avd"
+            mkdir -p "$ANDROID_AVD_HOME"
+
+            printf 'y\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "emulator" "system-images;android-34;default;x86_64"
+            echo "no" | "$AVDMGR" create avd --force -n noah_avd -k "system-images;android-34;default;x86_64" --abi x86_64 -p "$ANDROID_AVD_HOME/noah_avd.avd"
+            ls -la "$ANDROID_AVD_HOME"
+            "$EMU" -list-avds
+
+            # Поднимаем реальный Python RemoteServer для живой проверки коннекта APK
+            python - <<'PY' > emu_artifacts/remote_server.log 2>&1 &
+          import os, tempfile, time
+          from pathlib import Path
+          tmp = Path(tempfile.mkdtemp(prefix="noah_emu_"))
+          os.environ["NOAH_DATA_DIR"] = str(tmp)
+          from noah.paths import set_data_dir_override
+          set_data_dir_override(str(tmp))
+          from noah.remote import RemoteServer, _Handler
+          def _verb_log(self, fmt, *args):
+              print("HTTP:", self.address_string(), fmt % args, flush=True)
+          _Handler.log_message = _verb_log
+          srv = RemoteServer(port=8800, bus_url="ws://127.0.0.1:18765", token="emu-tok-038")
+          print(srv.start(), flush=True)
+          time.sleep(600)
+          PY
+            SRV_PID=$!
+
+            SRV_READY=0
+            for i in $(seq 1 30); do
+              if curl -sf -H "X-Noah-Token: emu-tok-038" http://127.0.0.1:8800/api/status >/dev/null; then
+                echo "RemoteServer ready at ${i}s"
+                SRV_READY=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$SRV_READY" -ne 1 ]; then
+              echo "RemoteServer did not start"
+              cat emu_artifacts/remote_server.log || true
+              exit 1
+            fi
+
+            ACCEL_ARGS="-gpu swiftshader_indirect"
+            if [ ! -e /dev/kvm ]; then
+              ACCEL_ARGS="-no-accel -gpu swiftshader_indirect"
+            fi
+            echo "Starting emulator ($ACCEL_ARGS)..."
+            "$EMU" -avd noah_avd -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data $ACCEL_ARGS > emu_artifacts/emulator.log 2>&1 &
+            EMU_PID=$!
+
+            cleanup() {
+              "$ADB" emu kill >/dev/null 2>&1 || true
+              kill "$EMU_PID" "$SRV_PID" >/dev/null 2>&1 || true
+            }
+            trap cleanup EXIT
+
+            for i in $(seq 1 180); do
+              if ! kill -0 "$EMU_PID" 2>/dev/null; then
+                echo "Emulator exited prematurely!"
+                cat emu_artifacts/emulator.log || true
+                exit 1
+              fi
+              BOOT="$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+              if [ "$BOOT" = "1" ]; then
+                echo "Android emulator booted at ${i}x2s"
+                break
+              fi
+              sleep 2
+            done
+            [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" = "1" ]
+
+            "$ADB" install -r android/app/build/outputs/apk/debug/NoahMobile.apk
+            "$ADB" logcat -c
+            "$ADB" shell 'input keyevent 82' >/dev/null 2>&1 || true
+            "$ADB" shell 'wm dismiss-keyguard' >/dev/null 2>&1 || true
+
+            # 1. Экран первичной настройки
+            "$ADB" shell 'am start -W -n ru.noah.mobile/.MainActivity'
+            sleep 4
+            "$ADB" shell 'uiautomator dump /sdcard/ui_setup.xml' >/dev/null 2>&1 || true
+            "$ADB" pull /sdcard/ui_setup.xml emu_artifacts/ui_setup.xml >/dev/null 2>&1 || true
+
+            # 2. Deeplink подключение к живому RemoteServer (10.0.2.2:8800)
+            "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel"'
+            sleep 8
+            for attempt in 1 2 3; do
+              if "$ADB" shell 'uiautomator dump /sdcard/ui_web.xml' >/dev/null 2>&1; then
+                "$ADB" pull /sdcard/ui_web.xml emu_artifacts/ui_web.xml >/dev/null 2>&1 || true
+                if grep -q "LAN" emu_artifacts/ui_web.xml 2>/dev/null; then
+                  break
+                fi
+              fi
+              sleep 3
+            done
+            "$ADB" exec-out screencap -p > emu_artifacts/emu_screen.png || true
+
+            "$ADB" logcat -d -v time > emu_artifacts/logcat.txt
+            if grep -E "FATAL EXCEPTION.*ru\.noah\.mobile|AndroidRuntime: FATAL EXCEPTION" emu_artifacts/logcat.txt; then
+              echo "::error::Обнаружен крэш Android-приложения в logcat!"
+              exit 1
+            fi
+            if [ -f emu_artifacts/ui_setup.xml ]; then
+              grep -q "Подключиться" emu_artifacts/ui_setup.xml || echo "warn: setup UI text not found"
+            fi
+            if [ -f emu_artifacts/ui_web.xml ]; then
+              grep -q "LAN" emu_artifacts/ui_web.xml || {
+                echo "::error::APK не перешёл в активное состояние LAN после deeplink!";
+                cat emu_artifacts/ui_web.xml;
+                cat emu_artifacts/remote_server.log;
+                exit 1;
+              }
+            fi
+            grep -q "/api/status" emu_artifacts/remote_server.log || {
+              echo "::error::RemoteServer не зафиксировал запрос /api/status от Android-приложения!";
+              cat emu_artifacts/remote_server.log;
+              exit 1;
+            }
+            echo "✅ NoahMobile.apk успешно прошёл проверку на живом Android 34 и подключился к RemoteServer по LAN." | tee emu_artifacts/status.txt
+          } 2>&1 | tee emu_artifacts/step.log
+          rc=${PIPESTATUS[0]}
+          exit "$rc"
+
+      - name: Логи при ошибке Gradle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: gradle_build.log
+          if-no-files-found: ignore
+
+      - name: Отчёт теста APK и JUnit в эмуляторе
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoahMobile-emulator-check
+          path: |
+            emu_artifacts/
+            android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Комментарий со сводкой JUnit и эмулятора в коммит
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          JOB_STATUS: "${{ job.status }}"
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const parts = [
+              `### Build & Emulator Check \`NoahMobile.apk\` (статус: **${process.env.JOB_STATUS}**)`,
+              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+            ];
+            if (fs.existsSync('emu_artifacts/status.txt')) {
+              parts.push('- Эмулятор: ' + fs.readFileSync('emu_artifacts/status.txt', 'utf8').trim());
+            }
+            const xmlDir = 'android/app/build/test-results/testDebugUnitTest';
+            if (fs.existsSync(xmlDir)) {
+              const xmls = fs.readdirSync(xmlDir).filter(f => f.endsWith('.xml'));
+              for (const xf of xmls) {
+                parts.push(`#### JUnit \`${xf}\`\n\`\`\`xml\n` + fs.readFileSync(path.join(xmlDir, xf), 'utf8').slice(0, 6000) + '\n```');
+              }
+            }
+            if (fs.existsSync('emu_artifacts/remote_server.log')) {
+              parts.push('#### RemoteServer log\n```\n' + fs.readFileSync('emu_artifacts/remote_server.log', 'utf8').slice(-4000) + '\n```');
+            }
+            if (fs.existsSync('emu_artifacts/ui_web.xml')) {
+              parts.push('#### UI Automator (ui_web.xml head)\n```\n' + fs.readFileSync('emu_artifacts/ui_web.xml', 'utf8').slice(0, 3000) + '\n```');
+            }
+            if (process.env.JOB_STATUS !== 'success') {
+              if (fs.existsSync('emu_artifacts/step.log')) {
+                parts.push('#### Emulator step log tail\n```\n' + fs.readFileSync('emu_artifacts/step.log', 'utf8').slice(-5000) + '\n```');
+              }
+              if (fs.existsSync('emu_artifacts/emulator.log')) {
+                parts.push('#### Emulator stdout tail\n```\n' + fs.readFileSync('emu_artifacts/emulator.log', 'utf8').slice(-3000) + '\n```');
+              }
+              if (fs.existsSync('gradle_build.log')) {
+                parts.push('#### Gradle log tail\n```\n' + fs.readFileSync('gradle_build.log', 'utf8').slice(-6000) + '\n```');
+              }
+              if (fs.existsSync('emu_artifacts/logcat.txt')) {
+                parts.push('#### Logcat tail\n```\n' + fs.readFileSync('emu_artifacts/logcat.txt', 'utf8').slice(-6000) + '\n```');
+              }
+            }
+            await github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body: parts.join('\n\n').slice(0, 60000),
+            });
 
       - name: Артефакт NoahMobile.apk
         uses: actions/upload-artifact@v4
         with:
           name: NoahMobile-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/NoahMobile.apk
           if-no-files-found: error
 
-      - name: Приложить к релизу (на теге v*)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Приложить к релизу (на теге v* или по флагу publish_release)
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" android/app/build/outputs/apk/debug/NoahMobile.apk --clobber
+          else
+            gh release create "$REL_TAG" \
+              android/app/build/outputs/apk/debug/NoahMobile.apk \
+              --target "$GITHUB_SHA" \
+              --title "$REL_TAG" \
+              --notes "Сборка Ной $REL_TAG (Windows x64 + Portable + Android APK)."
+          fi

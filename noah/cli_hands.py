@@ -147,6 +147,69 @@ class CLIHands:
             })
         return rows
 
+    def discover_installed_clis(self, extra_candidates: tuple[str, ...] = ()) -> list[dict]:
+        """Автообнаружение установленных CLI-инструментов в PATH (паттерн cli-anything)."""
+        candidates = (
+            "python", "git", "gh", "ollama", "ffmpeg", "docker", "node", "npm", "code",
+            "curl", "rg", "jq", "uv", "pip", "cmake", "cargo", "go", "sqlite3", "tesseract",
+        ) + tuple(extra_candidates or ())
+        seen: set[str] = set()
+        found: list[dict] = []
+        for cmd in candidates:
+            key = str(cmd).strip().lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            spec = BUILTIN_CLI_APPS.get(key)
+            exe = (
+                spec.executable if (spec and Path(spec.executable).is_file())
+                else shutil.which(spec.executable if spec else key)
+            )
+            if exe:
+                found.append({
+                    "app": key,
+                    "executable": exe,
+                    "managed": spec is not None,
+                    "description": spec.description if spec else f"Обнаруженный системный CLI ({key})",
+                })
+        return found
+
+    def inspect_cli_help(self, app: str, timeout: int = 8) -> dict:
+        """Считать `--help` у управляемой утилиты и выделить подкоманды/флаги для MCP."""
+        app_key = str(app or "").strip().lower()
+        spec = BUILTIN_CLI_APPS.get(app_key)
+        if spec is None:
+            return {"ok": False, "app": app_key, "error": f"Неизвестный CLI-профиль «{app_key}»."}
+        exe = spec.executable if Path(spec.executable).is_file() else shutil.which(spec.executable)
+        if not exe:
+            return {"ok": False, "app": app_key, "error": f"Исполняемый файл «{spec.executable}» не найден."}
+        help_flag = "-h" if app_key == "ffmpeg" else "--help"
+        try:
+            proc = subprocess.run(
+                [exe, help_flag],
+                capture_output=True,
+                text=True,
+                timeout=max(2, min(15, int(timeout))),
+                shell=False,
+            )
+            txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:MAX_OUTPUT_CHARS]
+        except Exception as exc:
+            return {"ok": False, "app": app_key, "error": str(exc)}
+        import re as _re
+        flags = sorted(set(_re.findall(r"(?<!\S)(--?[a-zA-Z0-9][a-zA-Z0-9_-]{0,28})", txt)))[:40]
+        subcmds: list[str] = []
+        for line in txt.splitlines():
+            m = _re.match(r"^\s{2,6}([a-z][a-z0-9_-]{1,20})\s{2,}\S", line)
+            if m:
+                subcmds.append(m.group(1))
+        return {
+            "ok": True,
+            "app": app_key,
+            "flags": flags,
+            "subcommands": list(dict.fromkeys(subcmds))[:25],
+            "help_preview": txt[:1200],
+        }
+
     def describe_app(self, app: str) -> dict | None:
         spec = BUILTIN_CLI_APPS.get(str(app or "").strip().lower())
         if spec is None:

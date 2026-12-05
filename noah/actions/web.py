@@ -461,8 +461,19 @@ def get_weather(city: str = "") -> str:
     В геокодер и прогноз уходит ТОЛЬКО название города — никаких личных данных.
     """
     city = str(city or "").strip()
+    if not city or city.lower() in {"мой", "моем", "моём", "моем городе", "моём городе",
+                                   "здесь", "тут", "дома", "my", "my city", "here", "current"}:
+        try:
+            from noah import config as _cfgmod
+            _cfg = _cfgmod.load()
+            _prof = _cfg.get("profiles", {}) or {}
+            _act = str(_prof.get("active") or "default")
+            _pdata = (_prof.get("data") or {}).get(_act, {}) or {}
+            city = str(_pdata.get("user_city") or _cfg.get("user_city") or "").strip()
+        except Exception:
+            city = ""
     if not city:
-        return "Ошибка: не указан город. Скажите, для какого города узнать погоду."
+        return "Ошибка: не указан город. Скажите, для какого города узнать погоду (или укажите его в профиле)."
     # v0.33.1: DLP-принуждение — секреты в город НЕ уйдут.
     blocked = _dlp_check(city)
     if blocked:

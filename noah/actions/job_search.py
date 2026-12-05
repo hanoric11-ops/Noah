@@ -1,21 +1,27 @@
-"""Инструмент поиска работы ai-job-search (Этап 1, приоритет хозяина).
+"""Инструмент поиска работы ai-job-search (Этап 1.8, приоритет хозяина).
 
 Локальный помощник соискателя поверх SQLite с изоляцией по профилям:
   • профиль кандидата (должность, навыки, опыт, зарплата, формат, резюме);
+  • импорт резюме из PDF / DOCX / TXT / MD с авто-извлечением навыков и опыта;
+  • живой поиск вакансий по API/HTML (HeadHunter api.hh.ru + Хабр Карьера) и
+    парсинг конкретной вакансии по URL/ID (с DLP и SSRF-защитой);
   • трекер вакансий и откликов (saved / applied / interview / offer / rejected);
-  • разбор совместимости (match & gap-анализ на русском и английском);
-  • черновики сопроводительных писем без выдумывания опыта;
-  • подготовка к техническому и STAR-собеседованию;
+  • ATS-анализ совместимости (4 критерия, 0–100 баллов), match & gap-анализ;
+  • черновики сопроводительных писем и адаптированное резюме без выдумывания;
+  • подготовка к собеседованию и пошаговый интерактивный тренажёр (interview_mock);
   • безопасные поисковые ссылки (hh.ru, Хабр Карьера, SuperJob) с DLP-проверкой.
 """
 from __future__ import annotations
 
+import html as _html
+import ipaddress
 import json
 import re
+import socket
 import sqlite3
 import time
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from noah.actions import Action, register
 from noah.paths import app_data_dir
@@ -123,6 +129,43 @@ _SKILL_ALIASES: dict[str, str] = {
     "1c": "1c",
     "английский": "english",
     "english": "english",
+    "pydantic": "pydantic",
+    "sqlalchemy": "sqlalchemy",
+    "alembic": "alembic",
+    "celery": "celery",
+    "kafka": "kafka",
+    "rabbitmq": "rabbitmq",
+    "nginx": "nginx",
+    "terraform": "terraform",
+    "ansible": "ansible",
+    "aws": "aws",
+    "gcp": "gcp",
+    "azure": "azure",
+    "prometheus": "prometheus",
+    "grafana": "grafana",
+    "elasticsearch": "elasticsearch",
+    "clickhouse": "clickhouse",
+    "mongodb": "mongodb",
+    "mongo": "mongodb",
+    "spark": "spark",
+    "airflow": "airflow",
+    "dbt": "dbt",
+    "scikit-learn": "scikit-learn",
+    "sklearn": "scikit-learn",
+    "huggingface": "huggingface",
+    "transformers": "transformers",
+    "vllm": "vllm",
+    "llama.cpp": "llama.cpp",
+    "ollama": "ollama",
+    "pyside6": "pyside6",
+    "pyqt6": "pyqt6",
+    "qt": "qt",
+    "playwright": "playwright",
+    "selenium": "selenium",
+    "openapi": "openapi",
+    "swagger": "openapi",
+    "scrum": "scrum",
+    "agile": "agile",
 }
 
 _KNOWN_CANONICAL_SKILLS = sorted(set(_SKILL_ALIASES.values()))
@@ -186,6 +229,19 @@ def _connect() -> sqlite3.Connection:
             requirements TEXT DEFAULT '',
             status TEXT NOT NULL DEFAULT 'saved',
             notes TEXT DEFAULT '',
+            created REAL NOT NULL,
+            updated REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS interview_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile TEXT NOT NULL DEFAULT 'default',
+            vacancy_id INTEGER DEFAULT 0,
+            title TEXT DEFAULT '',
+            questions_json TEXT DEFAULT '[]',
+            history_json TEXT DEFAULT '[]',
+            step INTEGER DEFAULT 0,
             created REAL NOT NULL,
             updated REAL NOT NULL
         )
@@ -654,6 +710,689 @@ def _interview_prep(prof: str, vacancy_text: str = "", vacancy_id: int | None = 
     return "\n".join(lines)
 
 
+_HH_AREAS: dict[str, str] = {
+    "москва": "1",
+    "moscow": "1",
+    "санкт-петербург": "2",
+    "спб": "2",
+    "питер": "2",
+    "saint petersburg": "2",
+    "екатеринбург": "3",
+    "новосибирск": "4",
+    "казань": "88",
+    "нижний новгород": "66",
+    "челябинск": "104",
+    "самара": "78",
+    "омск": "68",
+    "ростов-на-дону": "76",
+    "уфа": "99",
+    "красноярск": "54",
+    "воронеж": "26",
+    "пермь": "72",
+    "волгоград": "24",
+    "краснодар": "53",
+    "минск": "1002",
+    "алматы": "160",
+    "астана": "159",
+}
+
+
+def _strip_html(raw: str) -> str:
+    txt = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>", "\n", str(raw or ""))
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = _html.unescape(txt)
+    txt = re.sub(r"[ \t]+", " ", txt)
+    txt = re.sub(r"\n\s*\n+", "\n", txt)
+    return txt.strip()
+
+
+def _is_public_http_url(url: str) -> tuple[bool, str]:
+    try:
+        p = urlparse(str(url or "").strip())
+    except Exception as exc:
+        return False, f"некорректный URL ({exc})"
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False, "разрешены только публичные http/https URL"
+    host = p.hostname.lower().strip(".")
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False, f"локальный хост запрещён ({host})"
+    try:
+        infos = socket.getaddrinfo(host, p.port or (443 if p.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False, f"запрещён приватный IP ({ip})"
+    except socket.gaierror:
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+    return True, ""
+
+
+def _import_resume(prof: str, path: str = "") -> str:
+    """Импортировать резюме из PDF / DOCX / TXT / MD и заполнить профиль кандидата."""
+    raw_p = str(path or "").strip()
+    if not raw_p:
+        return "Укажите путь к файлу резюме (path: .pdf, .docx, .txt или .md)."
+    p = Path(raw_p).expanduser()
+    if not p.is_file():
+        return f"Файл резюме не найден: {p}"
+    try:
+        from noah.actions.office import read_office
+        text = read_office(p, max_chars=24000)
+    except Exception as exc:
+        return f"Не удалось прочитать резюме «{p.name}»: {exc}"
+    if not text or text.startswith("Не удалось") or text.startswith("Формат файла"):
+        return text or f"Файл резюме «{p.name}» оказался пустым."
+
+    extracted = extract_skills(text)
+    exp_years: float | None = None
+    m_exp = re.search(
+        r"(?:опыт(?:\s+работы)?|experience)[:\s—–-]+(\d+(?:[.,]\d+)?)\s*(?:год|года|лет|yr|yrs|years?)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_exp:
+        try:
+            exp_years = float(m_exp.group(1).replace(",", "."))
+        except ValueError:
+            exp_years = None
+
+    role_guess = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if 4 <= len(s) <= 80 and not any(k in s.lower() for k in ("резюме", "curriculum vitae", "@", "http", "+7")):
+            role_guess = s
+            break
+
+    saved_msg = _profile_set(
+        prof,
+        role=role_guess,
+        skills=extracted,
+        experience_years=exp_years,
+        resume_text=text,
+    )
+    return (
+        f"Резюме импортировано из «{p.name}» ({len(text)} симв.).\n"
+        f"{saved_msg}\n"
+        f"Извлечённые навыки ({len(extracted)}): {', '.join(extracted) if extracted else 'не распознаны (укажите skills вручную)'}"
+    )
+
+
+def _format_hh_salary(sal: dict | None) -> str:
+    if not isinstance(sal, dict):
+        return ""
+    f_v = sal.get("from")
+    t_v = sal.get("to")
+    cur = str(sal.get("currency") or "RUR")
+    if cur == "RUR":
+        cur = "RUB"
+    parts = []
+    if f_v:
+        parts.append(f"от {int(f_v)}")
+    if t_v:
+        parts.append(f"до {int(t_v)}")
+    if not parts:
+        return ""
+    return " ".join(parts) + f" {cur}" + (" (gross)" if sal.get("gross") else "")
+
+
+def _search_hh_live(
+    query: str,
+    *,
+    city: str = "",
+    remote: bool | None = None,
+    salary_min: int | None = None,
+    limit: int = 8,
+) -> list[dict]:
+    import requests
+    params: dict = {
+        "text": query,
+        "per_page": max(1, min(int(limit or 8), 20)),
+        "page": 0,
+    }
+    if city:
+        area_id = _HH_AREAS.get(city.strip().lower())
+        if area_id:
+            params["area"] = area_id
+        else:
+            params["text"] = f"{query} {city}".strip()
+    if remote:
+        params["schedule"] = "remote"
+    if salary_min and int(salary_min) > 0:
+        params["salary"] = int(salary_min)
+        params["only_with_salary"] = "true"
+    resp = requests.get(
+        "https://api.hh.ru/vacancies",
+        params=params,
+        headers={"User-Agent": "NoahAssistant/1.0 (+https://github.com/hanoric11-ops/Noah)"},
+        timeout=12,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"hh.ru HTTP {resp.status_code}")
+    data = resp.json() or {}
+    items = []
+    for v in (data.get("items") or [])[:limit]:
+        snip = v.get("snippet") or {}
+        req = _strip_html((snip.get("requirement") or "") + " " + (snip.get("responsibility") or ""))
+        sched = str(((v.get("schedule") or {}).get("id")) or "").lower()
+        wf = "remote" if sched == "remote" else "any"
+        items.append({
+            "source": "hh.ru",
+            "external_id": str(v.get("id") or ""),
+            "title": str(v.get("name") or ""),
+            "company": str(((v.get("employer") or {}).get("name")) or ""),
+            "url": str(v.get("alternate_url") or f"https://hh.ru/vacancy/{v.get('id')}"),
+            "salary": _format_hh_salary(v.get("salary")),
+            "city": str(((v.get("area") or {}).get("name")) or ""),
+            "work_format": wf,
+            "requirements": req,
+        })
+    return items
+
+
+def _search_habr_live(
+    query: str,
+    *,
+    remote: bool | None = None,
+    limit: int = 8,
+) -> list[dict]:
+    import requests
+    params: dict = {"q": query, "perPage": max(1, min(int(limit or 8), 20)), "page": 1}
+    if remote:
+        params["remote"] = "true"
+    resp = requests.get(
+        "https://career.habr.com/api/frontend/vacancies",
+        params=params,
+        headers={"User-Agent": "NoahAssistant/1.0", "Accept": "application/json"},
+        timeout=12,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"career.habr.com HTTP {resp.status_code}")
+    data = resp.json() or {}
+    raw_list = data.get("list") or data.get("vacancies") or []
+    items = []
+    for v in raw_list[:limit]:
+        comp = v.get("company") or {}
+        sal = v.get("salary") or {}
+        sal_str = str(sal.get("formatted") or "") if isinstance(sal, dict) else ""
+        if not sal_str and isinstance(sal, dict) and (sal.get("from") or sal.get("to")):
+            f_v = f"от {sal['from']}" if sal.get("from") else ""
+            t_v = f"до {sal['to']}" if sal.get("to") else ""
+            sal_str = " ".join(x for x in (f_v, t_v) if x)
+        skills_list = [
+            str(s.get("title") or s) for s in (v.get("skills") or [])
+            if (isinstance(s, dict) and s.get("title")) or isinstance(s, str)
+        ]
+        href = str(v.get("href") or "")
+        url = href if href.startswith("http") else (f"https://career.habr.com{href}" if href else "")
+        items.append({
+            "source": "habr",
+            "external_id": str(v.get("id") or ""),
+            "title": str(v.get("title") or ""),
+            "company": str(comp.get("title") or comp.get("name") or ""),
+            "url": url,
+            "salary": sal_str,
+            "city": "",
+            "work_format": "remote" if v.get("remoteWork") else "any",
+            "requirements": ", ".join(skills_list),
+        })
+    return items
+
+
+def _search_live(
+    prof: str,
+    *,
+    query: str = "",
+    source: str = "hh",
+    city: str = "",
+    remote: bool | None = None,
+    salary_min: int | None = None,
+    limit: int = 8,
+    save_top: bool = False,
+) -> str:
+    """Живой поиск вакансий по API hh.ru и Хабр Карьера с DLP-фильтром."""
+    conn = _connect()
+    try:
+        cand = _load_candidate(conn, prof)
+    finally:
+        conn.close()
+    q_text = str(query or cand["role"] or "").strip()
+    if not q_text:
+        return "Укажите поисковый запрос (query) или задайте целевую должность в профиле."
+
+    from noah.supervisor import inspect_outgoing_text
+    ok, why = inspect_outgoing_text(q_text)
+    if not ok:
+        return f"Запрос заблокирован надзирателем (DLP): {why}"
+
+    c_city = str(city or cand["city"] or "").strip()
+    is_remote = remote if remote is not None else (cand["work_format"] == "remote")
+    sal_min = salary_min if salary_min is not None else (cand["salary_min"] or None)
+    lim = max(1, min(int(limit or 8), 20))
+    src = str(source or "hh").strip().lower()
+
+    found: list[dict] = []
+    errors: list[str] = []
+    if src in ("hh", "all"):
+        try:
+            found.extend(_search_hh_live(q_text, city=c_city, remote=is_remote, salary_min=sal_min, limit=lim))
+        except Exception as exc:
+            errors.append(f"hh.ru: {exc}")
+    if src in ("habr", "all"):
+        try:
+            found.extend(_search_habr_live(q_text, remote=is_remote, limit=lim))
+        except Exception as exc:
+            errors.append(f"career.habr.com: {exc}")
+
+    if not found:
+        err_note = f" Ошибки: {'; '.join(errors)}." if errors else ""
+        return f"По запросу «{q_text}» живых вакансий не найдено.{err_note}\n" + _search_urls(prof, query=q_text, city=c_city, remote=is_remote)
+
+    saved_ids: list[str] = []
+    if save_top:
+        for item in found[:3]:
+            res = _vacancy_add(
+                prof,
+                title=item["title"],
+                company=item["company"],
+                url=item["url"],
+                salary=item["salary"],
+                work_format=item["work_format"],
+                requirements=item["requirements"],
+                status="saved",
+                notes=f"Импорт из {item['source']}",
+            )
+            saved_ids.append(res.split(":", 1)[0])
+
+    lines = [f"Живой поиск вакансий по запросу «{q_text}» (найдено {len(found)}):"]
+    for idx, it in enumerate(found[:lim], 1):
+        sal = f" · {it['salary']}" if it.get("salary") else ""
+        city_s = f" · {it['city']}" if it.get("city") else ""
+        wf_s = " · [удалённо]" if it.get("work_format") == "remote" else ""
+        lines.append(f"{idx}. [{it['source']}] {it['title']} — {it['company'] or '?'}{sal}{city_s}{wf_s}")
+        if it.get("url"):
+            lines.append(f"   {it['url']}")
+        if it.get("requirements"):
+            lines.append(f"   Требования: {it['requirements'][:220]}")
+    if saved_ids:
+        lines.append("Сохранено в трекер: " + ", ".join(saved_ids))
+    if errors:
+        lines.append("Примечание по источникам: " + "; ".join(errors))
+    return "\n".join(lines)
+
+
+def _fetch_vacancy(prof: str, *, url: str = "", hh_id: str = "", save: bool = False) -> str:
+    """Скачать и разобрать конкретную вакансию по URL или ID на hh.ru."""
+    raw_url = str(url or "").strip()
+    vid_hh = str(hh_id or "").strip()
+    if not vid_hh and raw_url:
+        m_hh = re.search(r"hh\.ru/vacancy/(\d+)", raw_url)
+        if m_hh:
+            vid_hh = m_hh.group(1)
+
+    import requests
+    if vid_hh:
+        resp = requests.get(
+            f"https://api.hh.ru/vacancies/{vid_hh}",
+            headers={"User-Agent": "NoahAssistant/1.0"},
+            timeout=12,
+        )
+        if resp.status_code >= 400:
+            return f"Не удалось получить вакансию hh.ru/{vid_hh}: HTTP {resp.status_code}"
+        data = resp.json() or {}
+        title = str(data.get("name") or f"Вакансия {vid_hh}")
+        comp = str(((data.get("employer") or {}).get("name")) or "")
+        alt_url = str(data.get("alternate_url") or f"https://hh.ru/vacancy/{vid_hh}")
+        sal = _format_hh_salary(data.get("salary"))
+        sched = str(((data.get("schedule") or {}).get("id")) or "").lower()
+        wf = "remote" if sched == "remote" else "any"
+        key_skills = [str(s.get("name")) for s in (data.get("key_skills") or []) if s.get("name")]
+        desc = _strip_html(str(data.get("description") or ""))
+        full_req = (("Ключевые навыки: " + ", ".join(key_skills) + "\n") if key_skills else "") + desc
+    else:
+        if not raw_url:
+            return "Укажите url вакансии или hh_id."
+        ok_u, why_u = _is_public_http_url(raw_url)
+        if not ok_u:
+            return f"URL отклонён политикой безопасности: {why_u}"
+        resp = requests.get(raw_url, headers={"User-Agent": "NoahAssistant/1.0"}, timeout=12)
+        if resp.status_code >= 400:
+            return f"Ошибка загрузки вакансии: HTTP {resp.status_code}"
+        body = resp.text[:250000]
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+        title = _strip_html(m_title.group(1))[:140] if m_title else raw_url
+        comp = ""
+        alt_url = raw_url
+        sal = ""
+        wf = "remote" if "удален" in body.lower() or "remote" in body.lower() else "any"
+        body_clean = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", body)
+        full_req = _strip_html(body_clean)[:8000]
+
+    extracted = extract_skills(full_req + "\n" + title)
+    saved_note = ""
+    if save:
+        saved_note = "\n" + _vacancy_add(
+            prof,
+            title=title,
+            company=comp,
+            url=alt_url,
+            salary=sal,
+            work_format=wf,
+            requirements=full_req[:12000],
+        )
+    return (
+        f"Разбор вакансии: {title}" + (f" ({comp})" if comp else "") + "\n"
+        + (f"- Зарплата: {sal}\n" if sal else "")
+        + f"- Формат: {wf}\n"
+        + f"- URL: {alt_url}\n"
+        + f"- Извлечённые навыки ({len(extracted)}): {', '.join(extracted) if extracted else 'не распознаны'}\n"
+        + f"- Фрагмент описания:\n{full_req[:1200]}"
+        + saved_note
+    )
+
+
+def _ats_score_data(
+    prof: str,
+    *,
+    vacancy_text: str = "",
+    vacancy_id: int | None = None,
+    skills: str | list[str] | None = None,
+    title: str = "",
+    company: str = "",
+) -> dict:
+    res = _analyze_match(
+        prof, vacancy_text=vacancy_text, vacancy_id=vacancy_id,
+        skills=skills, title=title, company=company,
+    )
+    cand = res["candidate"]
+    vac = res["vacancy"]
+    skill_score = round((len(res["matched"]) / max(1, len(res["vac_skills"]))) * 50.0, 1) if res["vac_skills"] else 25.0
+
+    # Критерий 2: релевантность роли (20 баллов)
+    role_words = set(re.findall(r"[a-zа-яё0-9+#]{3,}", str(cand.get("role") or "").lower()))
+    title_words = set(re.findall(r"[a-zа-яё0-9+#]{3,}", str(res["title"] or "").lower()))
+    if role_words and title_words:
+        overlap = len(role_words & title_words) / max(1, len(title_words))
+        role_score = round(min(20.0, 8.0 + 12.0 * overlap), 1)
+    elif cand.get("role"):
+        role_score = 10.0
+    else:
+        role_score = 4.0
+
+    # Критерий 3: опыт и формат (15 баллов)
+    exp_req = 0.0
+    m_yr = re.search(r"(?:от|from)?\s*(\d+)\s*(?:лет|года|год|years?|yrs?)", res["vacancy_text"], re.IGNORECASE)
+    if m_yr:
+        try:
+            exp_req = float(m_yr.group(1))
+        except ValueError:
+            exp_req = 0.0
+    cand_exp = float(cand.get("experience_years") or 0.0)
+    exp_pts = 10.0 if exp_req <= 0 or cand_exp >= exp_req else max(2.0, round(10.0 * (cand_exp / exp_req), 1))
+    wf_pts = 5.0
+    if vac and cand.get("work_format") != "any" and vac.get("work_format") != "any":
+        if cand.get("work_format") != vac.get("work_format"):
+            wf_pts = 1.0
+    exp_score = round(exp_pts + wf_pts, 1)
+
+    # Критерий 4: измеримые достижения и полнота резюме (15 баллов)
+    rtxt = str(cand.get("resume_text") or "")
+    has_metrics = len(re.findall(r"\b\d+\s*(?:%|мс|ms|сек|s|x|х|раз|млн|тыс|kpi)\b", rtxt, re.IGNORECASE))
+    metrics_pts = min(9.0, has_metrics * 3.0)
+    length_pts = 6.0 if len(rtxt) >= 350 else (3.0 if len(rtxt) >= 100 else 1.0)
+    clarity_score = round(metrics_pts + length_pts, 1)
+
+    total = min(100, int(round(skill_score + role_score + exp_score + clarity_score)))
+    return {
+        **res,
+        "total": total,
+        "skill_score": skill_score,
+        "role_score": role_score,
+        "exp_score": exp_score,
+        "clarity_score": clarity_score,
+        "metrics_count": has_metrics,
+    }
+
+
+def _ats_score(
+    prof: str,
+    *,
+    vacancy_text: str = "",
+    vacancy_id: int | None = None,
+    skills: str | list[str] | None = None,
+    title: str = "",
+    company: str = "",
+) -> str:
+    d = _ats_score_data(
+        prof, vacancy_text=vacancy_text, vacancy_id=vacancy_id,
+        skills=skills, title=title, company=company,
+    )
+    if not d["vacancy_text"] and not d["vac_skills"]:
+        return "Передайте текст вакансии (vacancy_text) или ID сохранённой вакансии (vacancy_id)."
+    if not d["cand_skills"] and not d["candidate"].get("resume_text"):
+        return "Профиль и резюме пусты — сначала сохраните профиль (profile_set) или импортируйте резюме (import_resume)."
+    verdict = "Отличная совместимость (можно откликаться)" if d["total"] >= 75 else (
+        "Средняя совместимость (стоит доработать формулировки)" if d["total"] >= 50
+        else "Низкая совместимость (требуется адаптация резюме и закрытие пробелов)"
+    )
+    lines = [
+        f"ATS-анализ резюме: {d['title']}" + (f" ({d['company']})" if d["company"] else ""),
+        f"- Итоговый индекс ATS: {d['total']}/100 — {verdict}",
+        f"  1) Ключевые навыки (до 50): {d['skill_score']}/50 ({len(d['matched'])}/{len(d['vac_skills'])})",
+        f"  2) Релевантность должности (до 20): {d['role_score']}/20",
+        f"  3) Опыт и формат работы (до 15): {d['exp_score']}/15",
+        f"  4) Метрики и полнота резюме (до 15): {d['clarity_score']}/15 (метрик найдено: {d['metrics_count']})",
+        f"- Найдены в резюме: {', '.join(d['matched']) if d['matched'] else 'нет'}",
+        f"- Пропущены (важно добавить при реальном опыте): {', '.join(d['missing']) if d['missing'] else 'критичных пропусков нет'}",
+    ]
+    if d["metrics_count"] < 2:
+        lines.append("- Рекомендация ATS: добавьте 2–3 измеримых результата (проценты, время отклика, экономия, RPS).")
+    return "\n".join(lines)
+
+
+def _adapt_resume(
+    prof: str,
+    *,
+    vacancy_text: str = "",
+    vacancy_id: int | None = None,
+    title: str = "",
+    company: str = "",
+) -> str:
+    """Подготовить адаптированное резюме под вакансию строго на фактах кандидата."""
+    d = _ats_score_data(
+        prof, vacancy_text=vacancy_text, vacancy_id=vacancy_id,
+        title=title, company=company,
+    )
+    cand = d["candidate"]
+    if not d["cand_skills"] and not cand.get("resume_text"):
+        return "Сначала заполните профиль соискателя или импортируйте резюме (import_resume)."
+    target_role = d["title"] if d["title"] != "Вакансия" else (cand.get("role") or "Специалист")
+    exp = float(cand.get("experience_years") or 0.0)
+    core_skills = d["matched"] + [s for s in d["cand_skills"] if s not in set(d["matched"])]
+    lines = [
+        f"=== Адаптированное резюме под позицию «{target_role}»" + (f" ({d['company']})" if d["company"] else "") + " ===",
+        f"Целевая позиция: {target_role}",
+        f"Локация / формат: {cand.get('city') or 'не указан'} · {cand.get('work_format') or 'any'}",
+        f"Релевантный опыт: {exp:g} лет" if exp > 0 else "Опыт: по факту из резюме",
+        "",
+        "Ключевой профиль (Summary):",
+        f"Инженер/специалист с практическим опытом в стеке: {', '.join(core_skills[:8]) or 'см. ниже'}.",
+        "",
+        "Приоритетные навыки для данной вакансии (вынести вверх):",
+        "- Совпадают с требованиями: " + (", ".join(d["matched"]) if d["matched"] else "—"),
+        "- Дополнительный стек: " + (", ".join(d["extra"][:8]) if d["extra"] else "—"),
+    ]
+    if cand.get("resume_text"):
+        bullets = [ln.strip(" •-*\t") for ln in cand["resume_text"].splitlines() if len(ln.strip()) >= 18][:8]
+        if bullets:
+            lines.append("")
+            lines.append("Ключевые тезисы из исходного резюме (без выдумывания фактов):")
+            for b in bullets:
+                lines.append(f"• {b[:220]}")
+    if d["missing"]:
+        lines.append("")
+        lines.append(
+            "Что проверить вручную (добавляйте в резюме ТОЛЬКО если реально работали с этим): "
+            + ", ".join(d["missing"][:6])
+        )
+    return "\n".join(lines)
+
+
+def _build_mock_questions(res: dict, topic: str = "") -> list[dict]:
+    focus = (res["matched"][:3] + res["missing"][:2]) or res["cand_skills"][:3] or ["архитектура и отладка"]
+    if topic:
+        focus = [topic] + [f for f in focus if f.lower() != topic.lower()]
+    questions: list[dict] = []
+    for sk in focus[:3]:
+        questions.append({
+            "kind": "tech",
+            "topic": sk,
+            "prompt": (
+                f"Технический вопрос по «{sk}»: расскажите о реальной сложной задаче с {sk} — "
+                "с какими ограничениями/узкими местами столкнулись, как диагностировали и какой результат получили?"
+            ),
+        })
+    questions.append({
+        "kind": "star",
+        "topic": "STAR",
+        "prompt": (
+            "Поведенческий вопрос (STAR): вспомните случай, когда пришлось идти на компромисс между скоростью "
+            "выпуска и качеством кода. Какова была Ситуация, Задача, ваши Действия и измеримый Результат?"
+        ),
+    })
+    questions.append({
+        "kind": "system",
+        "topic": "design",
+        "prompt": (
+            f"Проектирование под позицию «{res['title']}»: если нагрузка на ключевой сервис вырастет в 10 раз, "
+            "где появятся первые бутылочные горлышки и какими шагами вы их устраните?"
+        ),
+    })
+    return questions
+
+
+def _evaluate_mock_answer(answer: str, q_obj: dict) -> str:
+    txt = str(answer or "").strip()
+    words = len(txt.split())
+    has_num = bool(re.search(r"\d", txt))
+    has_cause = any(k in txt.lower() for k in ("потому", "чтобы", "результат", "итог", "вырос", "сниз", "ускор", "measure", "result", "reduced"))
+    score = 4
+    tips: list[str] = []
+    if words >= 25:
+        score += 2
+    else:
+        tips.append("разверните ответ (опишите контекст и конкретные шаги)")
+    if has_num:
+        score += 2
+    else:
+        tips.append("добавьте измеримые цифры/метрики (время, проценты, объём)")
+    if has_cause:
+        score += 2
+    else:
+        tips.append("явно сформулируйте итог и полученный эффект (часть Result в STAR)")
+    note = "; ".join(tips) if tips else "чёткий, конкретный и структурированный ответ!"
+    return f"Оценка ответа ({q_obj.get('topic', 'вопрос')}): {score}/10 — {note}."
+
+
+def _interview_mock(
+    prof: str,
+    *,
+    vacancy_text: str = "",
+    vacancy_id: int | None = None,
+    title: str = "",
+    company: str = "",
+    topic: str = "",
+    answer: str = "",
+    session_id: int | None = None,
+) -> str:
+    """Пошаговый интерактивный тренажёр собеседования с сохранением прогресса в SQLite."""
+    conn = _connect()
+    try:
+        sess = None
+        if session_id:
+            row = conn.execute(
+                "SELECT id, vacancy_id, title, questions_json, history_json, step "
+                "FROM interview_sessions WHERE id = ? AND profile = ?",
+                (int(session_id), prof),
+            ).fetchone()
+            if row:
+                sess = {
+                    "id": row[0],
+                    "vacancy_id": row[1],
+                    "title": row[2],
+                    "questions": json.loads(row[3] or "[]"),
+                    "history": json.loads(row[4] or "[]"),
+                    "step": int(row[5] or 0),
+                }
+        elif answer:
+            # Продолжить последнюю открытую сессию профиля, если session_id не передали явно
+            row = conn.execute(
+                "SELECT id, vacancy_id, title, questions_json, history_json, step "
+                "FROM interview_sessions WHERE profile = ? ORDER BY updated DESC LIMIT 1",
+                (prof,),
+            ).fetchone()
+            if row:
+                sess = {
+                    "id": row[0],
+                    "vacancy_id": row[1],
+                    "title": row[2],
+                    "questions": json.loads(row[3] or "[]"),
+                    "history": json.loads(row[4] or "[]"),
+                    "step": int(row[5] or 0),
+                }
+
+        if sess is None:
+            res = _analyze_match(
+                prof, vacancy_text=vacancy_text, vacancy_id=vacancy_id,
+                title=title, company=company,
+            )
+            questions = _build_mock_questions(res, topic=topic)
+            now = time.time()
+            cur = conn.execute(
+                "INSERT INTO interview_sessions (profile, vacancy_id, title, questions_json, history_json, step, created, updated) "
+                "VALUES (?, ?, ?, ?, '[]', 0, ?, ?)",
+                (prof, int(vacancy_id or 0), res["title"], json.dumps(questions, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+            sid = int(cur.lastrowid or 0)
+            return (
+                f"Тренажёр собеседования #{sid} запущен ({res['title']}, вопросов: {len(questions)}).\n"
+                f"Вопрос 1/{len(questions)}:\n{questions[0]['prompt']}\n\n"
+                f"Ответьте через job_search(action='interview_mock', session_id={sid}, answer='...')."
+            )
+
+        questions = sess["questions"] or []
+        step = sess["step"]
+        history = sess["history"] or []
+        feedback_line = ""
+        if answer and 0 <= step < len(questions):
+            cur_q = questions[step]
+            feedback_line = _evaluate_mock_answer(answer, cur_q)
+            history.append({"step": step, "topic": cur_q.get("topic"), "answer": answer[:1200], "feedback": feedback_line})
+            step += 1
+            conn.execute(
+                "UPDATE interview_sessions SET history_json = ?, step = ?, updated = ? WHERE id = ?",
+                (json.dumps(history, ensure_ascii=False), step, time.time(), sess["id"]),
+            )
+            conn.commit()
+
+        if step >= len(questions):
+            return (
+                (feedback_line + "\n\n" if feedback_line else "")
+                + f"Тренировка #{sess['id']} завершена! Пройдено вопросов: {len(questions)}.\n"
+                + "Чтобы начать новый раунд — вызовите interview_mock без session_id."
+            )
+
+        next_q = questions[step]
+        return (
+            (feedback_line + "\n\n" if feedback_line else "")
+            + f"Вопрос {step + 1}/{len(questions)} (сессия #{sess['id']}):\n{next_q['prompt']}"
+        )
+    finally:
+        conn.close()
+
+
 def _search_urls(prof: str, query: str = "", city: str = "", remote: bool | None = None) -> str:
     conn = _connect()
     try:
@@ -793,16 +1532,78 @@ def job_search(action: str = "status", **kwargs) -> str:
             city=str(kwargs.get("city", "")),
             remote=kwargs.get("remote"),
         )
+    if act == "search_live":
+        try:
+            _lim = int(kwargs.get("limit", 8) or 8)
+        except (TypeError, ValueError):
+            _lim = 8
+        _sal = kwargs.get("salary_min")
+        try:
+            _sal_i = int(_sal) if _sal not in (None, "") else None
+        except (TypeError, ValueError):
+            _sal_i = None
+        return _search_live(
+            prof,
+            query=str(kwargs.get("query", "")),
+            source=str(kwargs.get("source", "hh")),
+            city=str(kwargs.get("city", "")),
+            remote=kwargs.get("remote"),
+            salary_min=_sal_i,
+            limit=_lim,
+            save_top=bool(kwargs.get("save_top", False)),
+        )
+    if act == "fetch_vacancy":
+        return _fetch_vacancy(
+            prof,
+            url=str(kwargs.get("url", "")),
+            hh_id=str(kwargs.get("hh_id", "")),
+            save=bool(kwargs.get("save", False)),
+        )
+    if act == "import_resume":
+        return _import_resume(prof, path=str(kwargs.get("path", "")))
+    if act == "ats_score":
+        return _ats_score(
+            prof,
+            vacancy_text=str(kwargs.get("vacancy_text", "")),
+            vacancy_id=kwargs.get("vacancy_id"),
+            skills=kwargs.get("skills"),
+            title=str(kwargs.get("title", "")),
+            company=str(kwargs.get("company", "")),
+        )
+    if act == "adapt_resume":
+        return _adapt_resume(
+            prof,
+            vacancy_text=str(kwargs.get("vacancy_text", "")),
+            vacancy_id=kwargs.get("vacancy_id"),
+            title=str(kwargs.get("title", "")),
+            company=str(kwargs.get("company", "")),
+        )
+    if act == "interview_mock":
+        return _interview_mock(
+            prof,
+            vacancy_text=str(kwargs.get("vacancy_text", "")),
+            vacancy_id=kwargs.get("vacancy_id"),
+            title=str(kwargs.get("title", "")),
+            company=str(kwargs.get("company", "")),
+            topic=str(kwargs.get("topic", "")),
+            answer=str(kwargs.get("answer", "")),
+            session_id=kwargs.get("session_id"),
+        )
     return (
         f"Неизвестное под-действие job_search: «{act}». "
-        "Доступно: status, profile_set, profile_get, vacancy_add, vacancy_list, "
-        "vacancy_update, match, cover_letter, interview_prep, search_urls."
+        "Доступно: status, profile_set, profile_get, import_resume, vacancy_add, vacancy_list, "
+        "vacancy_update, search_live, fetch_vacancy, match, ats_score, adapt_resume, "
+        "cover_letter, interview_prep, interview_mock, search_urls."
     )
 
 
 def _job_risk(args: dict) -> str:
     act = str((args or {}).get("action", "status")).strip().lower()
-    if act in ("profile_set", "vacancy_add", "vacancy_update"):
+    if act in ("profile_set", "vacancy_add", "vacancy_update", "import_resume"):
+        return "confirm"
+    if act == "fetch_vacancy" and bool((args or {}).get("save")):
+        return "confirm"
+    if act == "search_live" and bool((args or {}).get("save_top")):
         return "confirm"
     return "safe"
 
@@ -811,8 +1612,9 @@ register(Action(
     name="job_search",
     description=(
         "Помощник по поиску работы (ai-job-search): профиль соискателя, "
-        "трекер вакансий/откликов, разбор совместимости (match/gap), "
-        "сопроводительное письмо, подготовка к собеседованию и поисковые ссылки."
+        "импорт резюме (PDF/DOCX), живой поиск и парсинг вакансий (hh.ru / Хабр Карьера), "
+        "трекер откликов, ATS-оценка резюме, адаптированное резюме, "
+        "сопроводительное письмо и тренажёр собеседования."
     ),
     parameters={
         "type": "object",
@@ -820,13 +1622,23 @@ register(Action(
             "action": {
                 "type": "string",
                 "enum": [
-                    "status", "profile_set", "profile_get",
+                    "status", "profile_set", "profile_get", "import_resume",
                     "vacancy_add", "vacancy_list", "vacancy_update",
-                    "match", "cover_letter", "interview_prep", "search_urls",
+                    "search_live", "fetch_vacancy",
+                    "match", "ats_score", "adapt_resume",
+                    "cover_letter", "interview_prep", "interview_mock", "search_urls",
                 ],
                 "description": "Под-действие поиска работы",
             },
             "profile": {"type": "string", "description": "Профиль пользователя (изолированный)"},
+            "path": {"type": "string", "description": "Путь к файлу резюме (PDF/DOCX/TXT/MD)"},
+            "source": {"type": "string", "enum": ["hh", "habr", "all"], "description": "Источник живого поиска"},
+            "hh_id": {"type": "string", "description": "ID вакансии на hh.ru"},
+            "save": {"type": "boolean", "description": "Сохранить распарсенную вакансию в трекер"},
+            "save_top": {"type": "boolean", "description": "Сохранить топ-3 найденные вакансии"},
+            "topic": {"type": "string", "description": "Тема вопроса для interview_mock"},
+            "answer": {"type": "string", "description": "Ответ кандидата для interview_mock"},
+            "session_id": {"type": "integer", "description": "ID сессии тренажёра собеседования"},
             "role": {"type": "string", "description": "Целевая должность"},
             "skills": {"type": "string", "description": "Навыки через запятую"},
             "experience_years": {"type": "number", "description": "Опыт в годах"},

@@ -62,7 +62,7 @@ class KnowledgeStore:
                 content TEXT NOT NULL,
                 kind TEXT NOT NULL DEFAULT 'факт',
                 importance INTEGER NOT NULL DEFAULT 1,
-                source TEXT NOT NULL DEFAULT 'хозяин',
+                source TEXT NOT NULL DEFAULT 'пользователь',
                 version INTEGER NOT NULL DEFAULT 1,
                 created REAL NOT NULL,
                 updated REAL NOT NULL
@@ -278,7 +278,7 @@ class KnowledgeStore:
     # ------------------------------------------------------------------ заметки
     def remember(self, content: str, topic: str | None = None,
                  kind: str = "факт", importance: int = 1,
-                 source: str = "хозяин", profile: str | None = None) -> int:
+                 source: str = "пользователь", profile: str | None = None) -> int:
         """Запомнить факт. Дубликат по содержанию не плодится."""
         content = str(content or "").strip()[:2000]
         if not content:
@@ -420,7 +420,7 @@ class KnowledgeStore:
         hits = self.search(query, top_k=top_k)
         if not hits:
             return None
-        lines = ["Память Ной (долговременные факты о хозяине и доме, не выдумывай):"]
+        lines = ["Память Ноя (долговременные факты о пользователе и доме, не выдумывай):"]
         total = len(lines[0])
         used = 0
         for n in hits:
@@ -509,3 +509,152 @@ class KnowledgeStore:
             self._conn.close()
         except Exception:
             pass
+
+
+class MemoryConsolidator:
+    """Консолидатор памяти Ноя (Этап 5.3 — паттерн Ouroboros consolidator).
+
+    Выполняет безопасную фоновую или ручную уборку долговременной памяти:
+      1) объединяет близкие/дублирующиеся заметки (сохраняя прежние версии
+         в `note_versions`, повышая `importance` и удаляя избыточные копии);
+      2) дистиллирует явные предпочтения/факты из последних диалогов (если
+         передан `dialogue_memory`) через `selfdev`-мозг или локальный разбор;
+      3) фиксирует итог в летописи (`reflections`, kind='консолидация').
+    """
+
+    def __init__(self, similarity_threshold: float = 0.72) -> None:
+        self.similarity_threshold = max(0.5, min(0.95, float(similarity_threshold)))
+
+    @staticmethod
+    def _jaccard(a: str, b: str) -> float:
+        wa = set(_words(a))
+        wb = set(_words(b))
+        if not wa or not wb:
+            return 0.0
+        inter = len(wa & wb)
+        union = len(wa | wb)
+        return inter / float(max(1, union))
+
+    def consolidate(
+        self,
+        knowledge: KnowledgeStore,
+        *,
+        dialogue_memory=None,
+        brain=None,
+        max_notes: int = 300,
+    ) -> dict:
+        """Консолидировать заметки + недавние диалоги в KnowledgeStore."""
+        items = knowledge.notes(limit=max(20, int(max_notes)))
+        merged = 0
+        removed = 0
+        distilled = 0
+        removed_ids: set[int] = set()
+
+        # 1) Слияние близких/повторяющихся фактов в пределах одного topic (или без topic)
+        for i, base in enumerate(items):
+            bid = int(base["id"])
+            if bid in removed_ids:
+                continue
+            b_txt = str(base.get("content") or "").strip()
+            if not b_txt:
+                continue
+            b_low = b_txt.lower()
+            for dup in items[i + 1:]:
+                did = int(dup["id"])
+                if did in removed_ids:
+                    continue
+                if str(base.get("topic") or "") != str(dup.get("topic") or ""):
+                    continue
+                d_txt = str(dup.get("content") or "").strip()
+                if not d_txt:
+                    continue
+                d_low = d_txt.lower()
+                sim = self._jaccard(b_txt, d_txt)
+                is_sub = (len(d_low) >= 8 and d_low in b_low) or (len(b_low) >= 8 and b_low in d_low)
+                if sim < self.similarity_threshold and not is_sub:
+                    continue
+                # Выбираем более полный текст как основу и сохраняем объединение
+                if len(d_txt) > len(b_txt) and b_low not in d_low:
+                    combined = f"{d_txt} ({b_txt})"[:600]
+                elif len(d_txt) > len(b_txt):
+                    combined = d_txt[:600]
+                elif d_low not in b_low and sim < 0.92:
+                    combined = f"{b_txt}; {d_txt}"[:600]
+                else:
+                    combined = b_txt[:600]
+                if combined != b_txt:
+                    knowledge.edit(bid, combined)
+                    base["content"] = combined
+                    b_txt = combined
+                    b_low = combined.lower()
+                knowledge.forget(did)
+                removed_ids.add(did)
+                merged += 1
+                removed += 1
+
+        # 2) Дистилляция новых фактов из недавних реплик диалога
+        if dialogue_memory is not None:
+            recent_lines: list[str] = []
+            try:
+                sess = dialogue_memory.list_sessions(limit=3)
+                for s in sess:
+                    for m in dialogue_memory.get_history(s["session"], limit=20):
+                        if m.get("role") == "user":
+                            recent_lines.append(str(m.get("content") or ""))
+            except Exception:
+                recent_lines = []
+
+            if brain is not None and recent_lines:
+                try:
+                    joined = "\n".join(ln[:200] for ln in recent_lines[:15])
+                    ans = brain.chat(
+                        messages=[
+                            {"role": "system", "content": (
+                                "Выдели до 3 коротких долговременных фактов о пользователе "
+                                "или его проектах (каждый с новой строки). Без выдумок."
+                            )},
+                            {"role": "user", "content": joined},
+                        ],
+                        role="selfdev",
+                    )
+                    reply = str(ans[0] if isinstance(ans, tuple) else ans or "")
+                    for ln in reply.splitlines():
+                        fact = ln.strip("•-* \t")
+                        if 8 <= len(fact) <= 220:
+                            if knowledge.remember(fact, topic="итог-диалога",
+                                                  kind="факт", importance=1,
+                                                  source="консолидатор"):
+                                distilled += 1
+                except Exception:
+                    pass
+            elif recent_lines:
+                try:
+                    from noah.mind.knowledge import extract_knowledge_triplets
+                    for ln in recent_lines[:25]:
+                        for src_e, rel, dst_e in extract_knowledge_triplets(ln):
+                            fact = f"{src_e} — {rel} — {dst_e}"
+                            if knowledge.remember(fact, topic="факт-диалога",
+                                                  kind="факт", importance=1,
+                                                  source="консолидатор"):
+                                distilled += 1
+                except Exception:
+                    pass
+
+        remaining = len(knowledge.notes(limit=max_notes))
+        summary = (
+            f"Консолидация памяти: объединено дублей {merged}, "
+            f"извлечено новых фактов {distilled}, осталось заметок {remaining}."
+        )
+        try:
+            knowledge.add_reflection("консолидация", "Консолидация памяти", summary)
+        except Exception:
+            pass
+        return {
+            "status": "ok",
+            "merged": merged,
+            "removed": removed,
+            "distilled": distilled,
+            "total_notes": remaining,
+            "summary": summary,
+        }
+

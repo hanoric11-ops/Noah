@@ -687,7 +687,22 @@ def take_screenshot(save_path: str = "") -> str:
                     pass
         return ("Не удалось сделать скриншот на Linux: установите mss+Pillow (для X11) "
                 "или grim / gnome-screenshot / scrot (для Wayland/X11).")
+    if _is_windows():
+        try:
+            import mss
+            from PIL import Image
+            with (getattr(mss, "MSS", None) or mss.mss)() as sct:
+                mon = sct.monitors[0]
+                raw = sct.grab(mon)
+                Image.frombytes("RGB", raw.size, raw.rgb).save(str(p), "PNG")
+                if p.exists():
+                    return f"Скриншот сохранён: {p} ({raw.width}x{raw.height}, {_fmt_size(p.stat().st_size)})"
+        except Exception:
+            pass
     script = (
+        "Add-Type -TypeDefinition 'using System.Runtime.InteropServices;"
+        "public static class Dpi { [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }'; "
+        "[void][Dpi]::SetProcessDPIAware(); "
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
         "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; "
         "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
@@ -1242,3 +1257,152 @@ register(Action(
     risk="safe",
     func=list_connections,
 ))
+
+
+# ------------------------------------------------- бэкапы и откат Ноя (Этап 1 п. 1.1)
+
+def noah_backup(action: str = "list", name: str = "", tag: str = "") -> str:
+    """Управление бэкапами и откатом Ноя: list | status | create | restore."""
+    from noah import __version__, backup as bak
+
+    act = str(action or "list").strip().lower()
+    root = bak.resolve_backup_root()
+    if act in ("list", "status"):
+        items = bak.list_backups(root)
+        bh = bak.get_boot_health(root)
+        lines = [
+            f"Корень бэкапов Ноя: {root}",
+            f"Аварийных запусков подряд: {bh.get('consecutive_failures', 0)} · "
+            f"последний автооткат: {bh.get('last_auto_rollback') or 'нет'}",
+        ]
+        if not items:
+            lines.append("Сохранённых бэкапов пока нет.")
+        else:
+            lines.append(f"Бэкапов: {len(items)} (лимит авторотации: {bak.MAX_AUTO_KEEP}):")
+            for idx, it in enumerate(items[:10], 1):
+                sz = round(int(it.get("size") or 0) / (1024 * 1024), 2)
+                lines.append(f"  {idx}. {it['name']} ({sz} МБ)")
+        return "\n".join(lines)
+    if act == "create":
+        p = bak.create_backup(root, tag=str(tag or "manual"), version=__version__)
+        bak.rotate(root, keep=bak.MAX_AUTO_KEEP)
+        return f"Бэкап Ноя создан: {p.name} (в {p.parent})."
+    if act in ("restore", "rollback"):
+        items = bak.list_backups(root)
+        target = str(name or "").strip()
+        if not target or target in ("latest", "last", "последний"):
+            for it in items:
+                zp = bak.backups_dir(root) / str(it.get("name") or "")
+                if zp.is_file() and bak.is_valid_backup(zp):
+                    target = str(it["name"])
+                    break
+        if not target:
+            return "Не найден ни один валидный бэкап Ноя для отката."
+        if not bak.request_restore(root, target):
+            return f"Не удалось запланировать откат: бэкап «{target}» не найден или повреждён."
+        return (
+            f"Откат к бэкапу «{target}» запланирован ({bak.MARKER}) и "
+            "автоматически применится при следующем старте Ноя ДО открытия базы данных."
+        )
+    return "Неизвестное action для noah_backup. Используйте: list, status, create, restore."
+
+
+register(Action(
+    name="noah_backup",
+    description="Бэкапы и откат данных/настроек Ноя: action='list'|'status'|'create'|'restore', "
+                "необязательно name='<архив.zip>' или 'latest'.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "status", "create", "restore"]},
+            "name": {"type": "string", "description": "Имя zip-бэкапа или 'latest'"},
+            "tag": {"type": "string", "description": "Метка для нового бэкапа (при action='create')"},
+        },
+        "required": ["action"],
+    },
+    risk=lambda args: "safe" if str((args or {}).get("action") or "list").strip().lower() in ("list", "status") else "confirm",
+    func=noah_backup,
+))
+
+
+# ------------------------------------------------- Надзиратель / Guard (Этап 2 п. 2.1)
+
+def supervisor_guard_status(use_guard: bool = False, limit: int = 20) -> str:
+    """Проверить состояние Надзирателя, изолированного процесса, прав ROOT и прогнать отчёт через роль guard."""
+    from noah.paths import app_data_dir
+    from noah.supervisor import Supervisor, guard_review_events, verify_whitelist_integrity
+    from noah.supervisor_worker import SupervisorIpcClient
+
+    dd = app_data_dir()
+    client = SupervisorIpcClient.from_data_dir(dd)
+    ipc_status = None
+    if client is not None:
+        try:
+            res = client.status()
+            if res.get("ok"):
+                ipc_status = res.get("status")
+        except Exception:
+            ipc_status = None
+
+    sup = Supervisor(data_dir=dd)
+    try:
+        events = sup.events(limit=max(1, min(100, int(limit or 20))))
+        wl = verify_whitelist_integrity()
+    finally:
+        sup.close()
+
+    router = None
+    if use_guard:
+        try:
+            from noah.brains import Router
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg() or {}
+            router = Router(brains_cfg=cfg.get("brains") or {})
+        except Exception:
+            router = None
+
+    review = guard_review_events(events, router=router)
+
+    svc_info: dict = {}
+    try:
+        from scripts.install_service import service_status
+        svc_info = service_status(dd)
+    except Exception:
+        svc_info = {}
+
+    lines = [
+        f"Надзиратель · Базовый whitelist: {wl['base_count']} хостов "
+        f"(extra: {wl['extra_count']}, lock_whitelist={wl['locked']})",
+        "Изолированный worker (IPC): "
+        + (f"активен (PID {ipc_status.get('pid')}, порт {ipc_status.get('ipc_port')})"
+           if ipc_status else "не запущен"),
+    ]
+    if svc_info:
+        lines.append(
+            f"Права ROOT/Админ: {'да' if svc_info.get('is_admin') else 'нет'} · "
+            f"Служба ({svc_info.get('service_name')}): "
+            f"{'установлена' if svc_info.get('service_registered') else 'не установлена'}"
+        )
+    lines.append(
+        f"Аудит ({review['source']}, риск: {review['risk_level']}): {review['summary']}"
+    )
+    if review.get("recommendations"):
+        lines.append("Рекомендации: " + " ".join(review["recommendations"]))
+    return "\n".join(lines)
+
+
+register(Action(
+    name="supervisor_guard_status",
+    description="Проверить статус Надзирателя, изолированного worker IPC, прав ROOT/службы "
+                "и прогнать аудит журнала через роль guard.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "use_guard": {"type": "boolean", "description": "Привлекать ли LLM-роль guard при наличии"},
+            "limit": {"type": "integer", "description": "Сколько последних событий анализировать (1–100)"},
+        },
+    },
+    risk="safe",
+    func=supervisor_guard_status,
+))
+

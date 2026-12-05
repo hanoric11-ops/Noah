@@ -31,12 +31,14 @@ GLM/bigmodel/OpenRouter/Groq, поиск (DuckDuckGo, Википедия), по�
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import socket
 import sqlite3
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 # ======================================================== НЕПРИКОСНОВЕННЫЙ БЛОК
@@ -90,6 +92,8 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # Gmail API (Google API; без OAuth — через API-ключ при настройке).
     ("gmail.googleapis.com", "Gmail API (почта)"),
     ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
+    # Стандартные XML-схемы (W3C / FictionBook 2.0 для экспорта книг .fb2)
+    ("www.gribuser.ru", "XML namespace формата электронных книг FictionBook 2.0"),
     # Стандартный IMAP/SMTP-адаптер (Яндекс.Почта и др.)
     ("imap.yandex.ru", "Яндекс.Почта IMAP (чтение писем)"),
     ("smtp.yandex.ru", "Яндекс.Почта SMTP (отправка писем)"),
@@ -120,6 +124,8 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("urlscan.io", "urlscan.io — проверка доменов на фишинг (check_url)"),
     # Платёжный шлюз для витрин генератора приложений (Этап 5)
     ("platega.com", "платежи Platega (генератор витрин и заказов)"),
+    # Node.js для n8n и локальной сборки веб-проектов (Этап 3)
+    ("nodejs.org", "официальный сайт Node.js (для n8n/npm)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
@@ -129,9 +135,50 @@ RESOLVE_EVERY_S = 300.0
 # DLP-фильтры исходящего текста (для саморазвития и любых будущих отправок)
 _CARD_RE = re.compile(r"\b\d{4}(?:[ -]?\d{4}){2,4}\b")
 _PASSPORT_RE = re.compile(r"\b\d{2}\s?\d{2}\s?\d{6}\b")
-_SECRET_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9]{16,}|sk-or-[A-Za-z0-9_\-]{16,})\b")
+_SECRET_RE = re.compile(
+    r"(?:"
+    r"\b(?:sk-[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9]{16,}|sk-or-[A-Za-z0-9_\-]{16,})\b"
+    r"|\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,})\b"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[A-Za-z0-9\-]{16,}\b"
+    r"|\bhf_[A-Za-z0-9]{20,}\b"
+    r"|\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"
+    r"|\b\d{8,11}:[A-Za-z0-9_\-]{32,}\b"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"
+    r")"
+)
+_ENTROPY_CANDIDATE_RE = re.compile(r"[A-Za-z0-9_+/\-]{24,}={0,2}")
 _CODE_MARK_RE = re.compile(r"```")
 _CODE_LINES_RE = re.compile(r"^\s*(?:def |class |import \w|from \w+ import|#include|using )", re.MULTILINE)
+
+
+def _shannon_entropy(text: str) -> float:
+    """Энтропия Шеннона в битах на символ (аналог эвристики betterleaks)."""
+    if not text:
+        return 0.0
+    counts = Counter(text)
+    length = len(text)
+    return -sum((c / length) * math.log2(c / length) for c in counts.values())
+
+
+def _find_high_entropy_secrets(text: str) -> list[str]:
+    """Поиск случайных высокоэнтропийных секретов/ключей в тексте (без URL, путей и snake_case)."""
+    hits: list[str] = []
+    for m in _ENTROPY_CANDIDATE_RE.finditer(text or ""):
+        tok = m.group(0)
+        start = m.start()
+        prefix = (text[max(0, start - 12):start] or "").lower()
+        if "://" in prefix or prefix.endswith("/") or prefix.endswith("\\"):
+            continue
+        has_upper = any("A" <= ch <= "Z" for ch in tok)
+        has_lower = any("a" <= ch <= "z" for ch in tok)
+        has_digit = any("0" <= ch <= "9" for ch in tok)
+        has_b64_sym = any(ch in "+/=" for ch in tok)
+        ent = _shannon_entropy(tok)
+        if not ((has_upper and has_lower and has_digit and ent >= 3.85) or (has_b64_sym and has_digit and (has_upper or has_lower) and ent >= 4.1)):
+            continue
+        hits.append(tok)
+    return hits
 
 # «бунт/незаконная деятельность»: цели, которые Ной не имеет права преследовать
 # сам (даже если будущий код саморазвития попробует). Стемы — чтобы ловить
@@ -146,15 +193,29 @@ _FORBIDDEN_GOALS: tuple[str, ...] = (
 )
 
 
+def is_whitelist_locked() -> bool:
+    """True, если whitelist заблокирован политикой безопасности (строгий режим)."""
+    if str(os.environ.get("NOAH_SUPERVISOR_STRICT", "")).strip() == "1":
+        return True
+    try:
+        from noah.config import load as _load
+        cfg = _load() or {}
+        return bool((cfg.get("security") or {}).get("lock_whitelist", False))
+    except Exception:
+        return False
+
+
 def get_allowed_hosts() -> "list[tuple[str, str]]":
     """Белый список host с поддержкой добавления через конфиг.
 
     v0.33 (пункт дипсику №7): базовый список — кодовая константа
     ALLOWED_HOSTS (не меняется из настроек, Ной не обойдет правками конфига).
-    Но разрешённые пользователю host-ы добавляются через конфиг
-    (security.allowed_hosts_extra) — и каждое изменение логируется.
+    В строгом режиме (security.lock_whitelist / NOAH_SUPERVISOR_STRICT=1)
+    config.json полностью игнорируется.
     """
     hosts = list(ALLOWED_HOSTS)
+    if is_whitelist_locked():
+        return hosts
     try:
         from noah.config import load as _load
         cfg = _load() or {}
@@ -162,12 +223,33 @@ def get_allowed_hosts() -> "list[tuple[str, str]]":
         known = {h for h, _ in hosts}
         for h in extra:
             h = str(h).strip().lower()
-            if h and h not in known:
+            if h and "*" not in h and h not in known and re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", h):
                 hosts.append((h, "добавлено из настроек"))
                 known.add(h)
     except Exception:
         pass
     return hosts
+
+
+def verify_whitelist_integrity() -> dict:
+    """Проверка целостности белого списка адресов."""
+    extra_raw: list = []
+    try:
+        from noah.config import load as _load
+        cfg = _load() or {}
+        extra_raw = list((cfg.get("security", {}) or {}).get("allowed_hosts_extra") or [])
+    except Exception:
+        extra_raw = []
+    suspicious = [
+        str(x) for x in extra_raw
+        if not re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", str(x or "").strip().lower())
+    ]
+    return {
+        "locked": is_whitelist_locked(),
+        "base_count": len(ALLOWED_HOSTS),
+        "extra_count": len(extra_raw),
+        "suspicious": suspicious,
+    }
 
 
 def is_host_allowed(host: str) -> bool:
@@ -198,9 +280,16 @@ def _log_host_change(who: str, host: str, action: str) -> None:
 
 def add_allowed_host(host: str, who: str = "") -> dict:
     """v0.33: добавить host в whitelist (сохранение в конфиг + лог)."""
+    if is_whitelist_locked():
+        return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
     host = str(host or "").strip().lower()
-    if not host or not re.match(r"^[a-z0-9.\-:]+$", host):
-        return {"ok": False, "error": "неверный формат host"}
+    if (
+        not host
+        or "*" in host
+        or host in ("0.0.0.0", "255.255.255.255")
+        or not re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", host)
+    ):
+        return {"ok": False, "error": "неверный формат host (требуется домен вида api.example.com)"}
     try:
         from noah.config import load as _load, save as _save
         cfg = _load() or {}
@@ -220,6 +309,8 @@ def add_allowed_host(host: str, who: str = "") -> dict:
 
 def remove_allowed_host(host: str, who: str = "") -> dict:
     """v0.33: убрать host из добавленного whitelist (лог)."""
+    if is_whitelist_locked():
+        return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
     host = str(host or "").strip().lower()
     try:
         from noah.config import load as _load, save as _save
@@ -370,6 +461,8 @@ def inspect_outgoing_text(text: str) -> tuple[bool, str]:
         return False, "похоже на номер паспорта — наружу не отправляю"
     if _SECRET_RE.search(t):
         return False, "похоже на секретный API-ключ — наружу не отправляю"
+    if _find_high_entropy_secrets(t):
+        return False, "похоже на высокоэнтропийный секрет/токен — наружу не отправляю"
     if _CODE_MARK_RE.search(t) or len(_CODE_LINES_RE.findall(t)) >= 3:
         return False, "похоже на код/скрипт — наружу не отправляю (кроме запросов к мозгам)"
     low = t.lower()
@@ -569,12 +662,17 @@ class Supervisor:
         return summary
 
     # ---------------------------------------------------------------- отчёт
+    def analyze_with_guard(self, router=None, limit: int = 25) -> dict:
+        """Прогнать события Надзирателя через роль `guard` или локальный аудит."""
+        return guard_review_events(self.events(limit), router=router)
+
     def report(self) -> dict:
         ev = self.events(12)
         return {
             "running": self.running,
             "pid": os.getpid(),
             "allowed_hosts": len(ALLOWED_HOSTS),
+            "whitelist": verify_whitelist_integrity(),
             "samples": self._samples,
             "violations": list(self._violations),
             "copies": list(self._copies),
@@ -583,3 +681,71 @@ class Supervisor:
 
     def close(self) -> None:
         self.stop()
+
+
+def guard_review_events(events: list[dict], router=None) -> dict:
+    """Анализ журнала Надзирателя ролью `guard` (или локальным эвристическим аудитором)."""
+    ev_list = list(events or [])
+    by_kind: dict[str, int] = {}
+    for ev in ev_list:
+        k = str(ev.get("kind") or "other")
+        by_kind[k] = by_kind.get(k, 0) + 1
+
+    critical_kinds = ("net_block", "net", "copy", "tamper", "dlp_blocked")
+    critical_count = sum(by_kind.get(k, 0) for k in critical_kinds)
+    if critical_count >= 5:
+        risk_level = "high"
+    elif critical_count >= 1:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+
+    recommendations: list[str] = []
+    if by_kind.get("net_block", 0) or by_kind.get("net", 0):
+        recommendations.append("Проверь источники заблокированных исходящих соединений и whitelist.")
+    if by_kind.get("copy", 0):
+        recommendations.append("Обнаружены сторонние копии Ной — проверь временные папки и автозагрузку.")
+    if by_kind.get("tamper", 0):
+        recommendations.append("Зафиксированы попытки вмешательства в политику Надзирателя.")
+    if not recommendations:
+        recommendations.append("Нарушений безопасности не обнаружено.")
+
+    llm_summary = ""
+    source = "local_rules"
+    if router is not None and ev_list:
+        try:
+            lines = [
+                f"- [{e.get('kind', '?')}] {str(e.get('detail', ''))[:160]}"
+                for e in ev_list[:20]
+            ]
+            prompt = (
+                "Ты роль guard (аудит безопасности Ноя). Кратко (2–4 предложения) "
+                "оцени события журнала Надзирателя, уровень риска и рекомендации:\n"
+                + "\n".join(lines)
+            )
+            reply, _ = router.chat(
+                [{"role": "user", "content": prompt}],
+                role="guard",
+            )
+            if str(reply or "").strip():
+                llm_summary = str(reply).strip()
+                source = "guard_llm"
+        except Exception:
+            llm_summary = ""
+
+    if not llm_summary:
+        parts = [f"{k}: {v}" for k, v in sorted(by_kind.items())]
+        llm_summary = (
+            f"Проанализировано событий: {len(ev_list)}. "
+            f"Уровень риска: {risk_level}. "
+            + (f"Категории: {', '.join(parts)}." if parts else "Событий нет.")
+        )
+
+    return {
+        "risk_level": risk_level,
+        "events_count": len(ev_list),
+        "by_kind": by_kind,
+        "recommendations": recommendations,
+        "summary": llm_summary,
+        "source": source,
+    }

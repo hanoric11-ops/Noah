@@ -726,7 +726,7 @@ def _wav_to_float_mono(path: Path) -> tuple:
 # ------------------------------------------------------------------ Speaker
 
 class Speaker:
-    """Рот Ной: очередь фраз → Voicebox (Chatterbox) → устройство.
+    """Рот Ноя: очередь фраз → Blue TTS v3 → аудиовыход.
 
     Всё тяжёлое — в фоновом потоке: интерфейс никогда не ждёт синтеза.
     Повтор фразы подряд не дублируется; текущую фразу можно перебить
@@ -735,7 +735,8 @@ class Speaker:
 
     def __init__(self, volume: float = 1.0, on_fail=None, on_notice=None,
                  voice_name: str | None = None, output_device=None,
-                 app_volume: float = 1.0, on_idle=None, on_start=None) -> None:
+                 app_volume: float = 1.0, on_idle=None, on_start=None,
+                 on_emotion=None) -> None:
         self.volume = max(0.0, min(1.0, float(volume)))
         # v0.25.0: громкость ПРИЛОЖЕНИЯ в микшере Windows (не устройства!)
         self.app_volume = max(0.0, min(1.0, float(app_volume)))
@@ -744,6 +745,7 @@ class Speaker:
         # панель шлёт voice.mouth_start в шину, ядро глушит будилку
         # (анти-эхо: иначе Ной услышал бы своё имя из собственных фраз).
         self._on_start = on_start
+        self._on_emotion = on_emotion     # Stage 5.2: эмоция речи -> мимика 3D-аватара
         self._voice_name = voice_name
         self.output_device = output_device
         self.enabled = True
@@ -776,12 +778,12 @@ class Speaker:
 
     @property
     def engine(self) -> str:
-        """Совместимость со старыми настройками: движок теперь один."""
-        return "voicebox"
+        """Совместимость со старыми настройками: движок теперь один (Blue TTS)."""
+        return "bluetts"
 
     @engine.setter
     def engine(self, value) -> None:
-        pass  # легаси-движки удалены; всё говорит Voicebox
+        pass  # легаси-движки удалены; всё говорит Blue TTS v3
 
     # --------------------------------------------------------------- API
     def say(self, text: str, force: bool = False) -> None:
@@ -874,6 +876,16 @@ class Speaker:
             except Exception:                                 # noqa: BLE001
                 pass
 
+    def _notify_emotion(self, emotion: str) -> None:
+        """Передать текущую эмоцию VoiceDirector в UI/3D-аватар."""
+        if not self._on_emotion:
+            return
+        try:
+            from noah.voice_director import emotion_to_avatar
+            self._on_emotion(emotion_to_avatar(emotion))
+        except Exception:                                     # noqa: BLE001
+            pass
+
     def _run(self) -> None:
         while self._alive:
             try:
@@ -910,11 +922,15 @@ class Speaker:
         if mouth is None:
             self._fail("движок речи не собран — перезапустите Ной")
             return
-        limit = int(getattr(mouth, "chunk_limit", 240))
-        plan_items: list[tuple[str, str, float, float | None, float | None, float]] = []
+        limit = int(getattr(mouth, "chunk_limit", 600))
+        plan_items: list[tuple[str, str, float, float | None, float | None, float, str]] = []
         try:
             from noah.voice_director import parse_speech_script
-            segs = parse_speech_script(text, default_voice=self.voice_name or "maya")
+            segs = parse_speech_script(
+                text,
+                default_voice=self.voice_name or "maya",
+                auto_emotion=True,
+            )
         except Exception:
             segs = []
 
@@ -935,17 +951,25 @@ class Speaker:
                         seg.cfg_scale,
                         seg.silence_s,
                         pause_s,
+                        seg.emotion,
                     ))
         else:
             for ch in split_sentences(clean_for_speech(text), limit=limit):
-                plan_items.append((ch, self.voice_name, 1.0, None, None, 0.0))
+                plan_items.append((ch, self.voice_name, 1.0, None, None, 0.0, "neutral"))
 
         if not plan_items:
             return
+        try:
+            from noah.voice_director import get_latency_profiler
+            _prof = get_latency_profiler()
+            _prof.mark("tts_start")
+        except Exception:
+            _prof = None
+
         # анти-эхо на всём пути озвучки: будилка глухая, пока Ной говорит сам
         eng.mouth_busy.set()
         self._abort.clear()           # новый сеанс озвучки — перебоя нет
-        synth_q: "queue.Queue[tuple[str, Path, float] | None]" = queue.Queue(maxsize=2)
+        synth_q: "queue.Queue[tuple[str, Path, float, str] | None]" = queue.Queue(maxsize=2)
         synth_fail: list[str] = []
 
         def _put(item) -> None:
@@ -958,20 +982,86 @@ class Speaker:
                     continue
 
         def _produce() -> None:
+            _speaches_cfg = {}
+            _qwen3_enabled = False
+            _qwen3_profile = ""
+            _lang = "ru"
             try:
-                for ch, v_name, spd_mul, cfg_sc, sil_s, pause_s in plan_items:
+                from noah.config import load as _load_cfg
+                _c = _load_cfg()
+                _vc = _c.get("voice") or {}
+                _speaches_cfg = _vc.get("speaches") if isinstance(_vc.get("speaches"), dict) else {}
+                _qwen3_enabled = bool(_vc.get("qwen3_enabled", False))
+                _qwen3_profile = str(_vc.get("qwen3_profile") or "").strip()
+                from noah.i18n import get_language
+                _lang = get_language(_c)
+            except Exception:
+                _speaches_cfg = {}
+            _use_speaches = bool(_speaches_cfg.get("enabled")) and (
+                _lang != "ru" or bool(_speaches_cfg.get("force_ru"))
+            )
+            _sp_client = None
+            if _use_speaches:
+                try:
+                    from noah.speaches_client import SpeachesClient
+                    _sp_client = SpeachesClient(
+                        str(_speaches_cfg.get("base_url") or "http://127.0.0.1:8000"),
+                        api_key=str(_speaches_cfg.get("api_key") or ""),
+                    )
+                except Exception:
+                    _sp_client = None
+            _qwen_studio = None
+            if _qwen3_enabled:
+                try:
+                    from noah.voice_director import Qwen3TTSStudio
+                    _qs = Qwen3TTSStudio()
+                    _qst = _qs.status()
+                    if (_qst.get("cpp_ready") or _qst.get("backend_installed")) and _qst.get("vram_budget_ok"):
+                        _qwen_studio = _qs
+                except Exception:
+                    _qwen_studio = None
+            try:
+                for ch, v_name, spd_mul, cfg_sc, sil_s, pause_s, emo in plan_items:
                     if self._abort.is_set() or synth_fail:
                         break
-                    try:
-                        wav = mouth.speak_wav(
-                            ch, v_name,
-                            speed_mul=spd_mul,
-                            cfg_scale=cfg_sc,
-                            silence_duration=sil_s,
-                        )
-                    except TypeError:
-                        wav = mouth.speak_wav(ch, v_name)
-                    _put((ch, wav, pause_s))
+                    wav = None
+                    if _qwen_studio is not None and not str(v_name or "").startswith("speaches:"):
+                        try:
+                            _qres = _qwen_studio.synthesize_or_fallback(
+                                ch,
+                                profile_name=_qwen3_profile,
+                                out_path=tmp_wav("qwen3"),
+                                fallback_voice=v_name or "maya",
+                            )
+                            if _qres.get("ok") and _qres.get("engine") in ("qwentts.cpp", "qwen3-tts") and _qres.get("wav_path"):
+                                wav = Path(_qres["wav_path"])
+                        except Exception:
+                            wav = None
+                    if wav is None and _sp_client is not None:
+                        try:
+                            _sp_voice = str(_speaches_cfg.get("tts_voice") or "af_heart")
+                            if v_name and str(v_name).startswith("speaches:"):
+                                _sp_voice = str(v_name).split(":", 1)[1] or _sp_voice
+                            wav = _sp_client.synthesize_wav(
+                                ch,
+                                voice=_sp_voice,
+                                model=str(_speaches_cfg.get("tts_model") or "speaches-ai/Kokoro-82M-v1.0-ONNX"),
+                                speed=float(spd_mul or 1.0),
+                            )
+                        except Exception as _sp_err:
+                            journal.log("голос", f"speaches TTS недоступен ({str(_sp_err)[:100]}) — откат на Blue TTS")
+                            _sp_client = None
+                    if wav is None:
+                        try:
+                            wav = mouth.speak_wav(
+                                ch, v_name,
+                                speed_mul=spd_mul,
+                                cfg_scale=cfg_sc,
+                                silence_duration=sil_s,
+                            )
+                        except TypeError:
+                            wav = mouth.speak_wav(ch, v_name)
+                    _put((ch, wav, pause_s, emo))
             except Exception as e:                        # noqa: BLE001
                 synth_fail.append(str(e)[:220])
             finally:
@@ -980,6 +1070,7 @@ class Speaker:
         try:
             threading.Thread(target=_produce, daemon=True,
                              name="noah-synth").start()
+            first_chunk = True
             while not self._abort.is_set():
                 try:
                     item = synth_q.get(timeout=0.25)
@@ -989,8 +1080,17 @@ class Speaker:
                     break
                 wav = item[1]
                 pause_s = float(item[2] or 0.0)
+                emo = str(item[3] or "neutral")
                 if pause_s > 0 and not self._abort.is_set():
                     time.sleep(min(2.0, pause_s))
+                self._notify_emotion(emo)
+                if first_chunk:
+                    first_chunk = False
+                    if _prof is not None:
+                        try:
+                            _prof.mark("first_audio")
+                        except Exception:
+                            pass
                 self._play(wav)
                 try:
                     wav.unlink(missing_ok=True)
@@ -1259,7 +1359,8 @@ class Listener:
             if text:
                 try:
                     from noah import voice_engine as ve
-                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None)
+                    _v_lang = getattr(ears, "_lang", "ru") or "ru"
+                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None, language=_v_lang)
                     if not ok_txt:
                         journal.log("голос", f"отброшено валидатором ({reason}): «{text[:60]}»")
                         self._err("Шум/оговорка отброшены — повторите команду чётче.")

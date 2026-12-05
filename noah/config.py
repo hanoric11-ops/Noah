@@ -51,6 +51,10 @@ DEFAULTS: dict = {
     "brains": {
         # local_first | cloud_first | local_only
         "route_mode": "local_first",
+        # Этап 3 (3.1): явное снятие потолков токенов, контекста, шагов роя
+        # и VRAM-запретов при тяжёлых задачах (Studio / AppGen / RAG / Код / Обучение).
+        "unlimited_heavy_mode": False,
+        "agent_pool_auto": True,
         "local": {
             "enabled": True,
             "provider": "llamacpp",  # или "ollama"
@@ -78,6 +82,21 @@ DEFAULTS: dict = {
             "main": "",                  # разговор, действия, навыки — «главный мозг»
             "selfdev": "",               # отчёты о развитии, самоанализ (напр. bonsai-2.5-27b-q2)
             "planner": "",               # декомпозиция сложных задач и пул под-агентов (Этап 2)
+            "guard": "",                 # автоанализ отчётов Надзирателя и рисков (Этап 2 п. 2.1)
+            "chat": "",                  # профиль задачи: обычный диалог
+            "code": "",                  # профиль задачи: код и двухфазное код-ревью
+            "appgen": "",                # профиль задачи: генератор приложений
+            "studio": "",                # профиль задачи: студия, книги и сценарии
+            "rag": "",                   # профиль задачи: глубокий RAG и анализ документов
+        },
+        # Адаптивный выбор по профилю задачи (auto | local | cloud)
+        "task_models": {
+            "chat": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "code": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "appgen": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "studio": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "rag": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "planner": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
         },
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
@@ -111,6 +130,13 @@ DEFAULTS: dict = {
                 "model": "glm-4.5-flash",
                 "base_url": "",
             },
+            "guard": {                   # роль Надзирателя: проверка рисков/событий (Этап 2)
+                "enabled": False,
+                "provider": "glm",       # glm | glm_bigmodel | groq | openrouter
+                "api_key": "",
+                "model": "glm-4.5-flash",
+                "base_url": "",
+            },
         },
     },
     # Фаза 5 «Профили»: за одним ПК сидят несколько людей (хозяин, супруга…).
@@ -123,7 +149,13 @@ DEFAULTS: dict = {
         "ask_on_start": False,           # спрашивать «кто за компьютером?» при запуске
         "wizard_on_start": True,         # v0.9.0: анкета-знакомство при первом запуске профиля
         "data": {
-            "default": {"user_name": "", "user_city": ""},
+            "default": {
+                "user_name": "",
+                "user_city": "",
+                "avatar_style": "android",
+                "tts_voice": "maya",
+                "language": "ru",
+            },
         },
     },
     # v0.9.0 «Проводник»: индекс файлов строится в фоне и ПОЛНОСТЬЮ локально.
@@ -132,8 +164,8 @@ DEFAULTS: dict = {
     "files": {
         "index_enabled": True,
         "index_roots": [],               # доп. папки для индекса (например, D:\Игры)
-        "index_max_files": 80000,        # v0.9.2: 40000 → 80000 — индекс видел не всё
-        "index_depth": 6,                # v0.9.2: глубина обхода папок (было 4)
+        "index_max_files": 0,            # 0 = без искусственного потолка (полный индекс ПК)
+        "index_depth": 16,               # глубина обхода папок (16 — видит вложенные проекты)
         "index_exclude": ["node_modules", "__pycache__", ".git", "$RECYCLE.BIN",
                           "Windows", "AppData", "system volume information",
                           ".cache", "lost+found"],
@@ -156,6 +188,9 @@ DEFAULTS: dict = {
         "overrides": {},                 # личные правила риска по имени действия: auto|safe|confirm|deny
     },
     "ui": {
+        "language": "ru",            # язык интерфейса (ru | en | ...)
+        "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)
+        "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "avatar_size": 150,
@@ -227,24 +262,58 @@ DEFAULTS: dict = {
         # Работает поверх встроенных правок (noah/accents.py).
         # v0.30.8: знак «+» РЕАЛЬНО применяется встроенным G2P.
         "accents": {},
-        "voice_length_scale": 1.04,  # v0.38: >1 — спокойная размеренная речь без торопливости
-        "voice_sentence_silence": 0.36,  # v0.38: естественная логическая пауза между предложениями, сек
-        "voice_speed": 0.94,                # v0.38: спокойный темп речи (0.7–1.4)
+        "voice_length_scale": 1.0,   # естественная длительность слогов (без затягивания)
+        "voice_sentence_silence": 0.12,  # чистая естественная пауза между предложениями, сек
+        "voice_speed": 1.0,                 # живой естественный темп речи (0.7–1.4)
+        "seg_silence_s": 0.95,              # пауза конца речевого фрагмента в будилке, сек
+        "qwen3_enabled": False,             # опциональный студийный бэкенд Qwen3-TTS / qwentts.cpp
+        "qwen3_profile": "",                # активный клон-профиль Qwen3-TTS (data/voice_clones.json)
         # v0.36.4: настройки прежнего голосового движка (живая отделка
         # voice_dsp и экспериментальные гибриды «англ. тембр + ru») вместе
         # с ним удалены из проекта — ключи больше ни на что не влияют.
         "voice_dsp": False,
         "experimental_voices": False,
         "tts_idle_unload_min": 0,  # 0 = рот всегда тёплый (мгновенный ответ)
+        # Опциональный внешний OpenAI-совместимый сервер Speaches (мультиязычный TTS/STT)
+        "speaches": {
+            "enabled": False,
+            "base_url": "http://127.0.0.1:8000",
+            "api_key": "",
+            "tts_model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
+            "tts_voice": "af_heart",
+            "stt_model": "Systran/faster-whisper-small",
+            "use_for_stt": False,
+        },
     },
     # v0.9.5 «Надзиратель»: правила в noah/supervisor.py (НЕПРИКОСНОВЕННЫЙ
     # БЛОК — правятся только кодом, config на них не влияет). Здесь только
     # лёгкие настройки эксплуатации.
     "supervisor": {
         "sample_interval": 20,       # период проверки соединений Ной, сек
+        "isolated_worker": True,     # запускать изолированный процесс supervisor_worker
     },
     "backup": {
-        "keep": 10,                  # v0.9.5: сколько бэкапов хранить (ротация)
+        "keep": 5,                   # v0.9.5 / Stage 1: сколько бэкапов хранить (ротация)
+    },
+    "remote": {
+        "enabled": True,             # автостарт локального web/mobile пульта (порт 8800)
+        "port": 8800,
+        "host": "0.0.0.0",
+        # Этап 4: минимальный VPS-релей для доступа к ПК вне LAN без белого IP
+        "relay": {
+            "enabled": False,
+            "url": "",               # адрес релея (wss://<host>/ws/pc)
+            "secret": "",            # общий HMAC-секрет с relay/noah_relay.py
+            "client_key": "",        # опциональный заголовок X-Relay-Key
+            "node_id": "default",
+            "trusted_devices": [],   # необязательный список ID доверенных устройств
+        },
+    },
+    "gateway": {
+        "poll_enabled": True,        # фоновый опрос мессенджеров и почты (Telegram/Discord/IMAP/Gmail)
+        "poll_interval_s": 25,
+        "auto_reply_telegram": True,
+        "auto_reply_discord": False,
     },
     # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
     # папка данных определяется ВСЕГДА в noah/paths.py::app_data_dir.
@@ -313,6 +382,7 @@ DEFAULTS: dict = {
         "user_email": "me",
     },
     "security": {
+        "lock_whitelist": False,     # запретить чтение allowed_hosts_extra из config.json
         "virustotal": {
             "api_key": "",
         },
@@ -391,11 +461,12 @@ def load() -> dict:
         _migrate_profiles(cfg)
     except Exception:
         cfg["profiles"] = deep_merge(DEFAULTS["profiles"], {})
-    # v0.9.2 миграция: старое значение 40000 было нашим дефолтом — индекс
-    # хозяина «видел не всё». Поднимаем до нового дефолта автоматически.
+    # Полная индексация без старого потолка 40000/80000 и мелкой глубины <= 6
     try:
-        if int(cfg["files"].get("index_max_files") or 0) <= 40000:
-            cfg["files"]["index_max_files"] = 80000
+        if int(cfg["files"].get("index_max_files") or 0) in (40000, 80000):
+            cfg["files"]["index_max_files"] = 0
+        if 0 < int(cfg["files"].get("index_depth") or 0) <= 6:
+            cfg["files"]["index_depth"] = 16
     except Exception:
         pass
     # v0.13.1 миграция: старые keep_alive (10m/30m) остывали — после паузы
@@ -437,16 +508,22 @@ def load() -> dict:
         _voice = str(_v.get("tts_voice", "maya") or "maya").strip().lower()
         if _voice not in BLUE_VOICES:
             _v["tts_voice"] = "maya"
-        # v0.38: миграция прежних ускоренных дефолтов речи (1.0 / 0.95 / 0.12..0.25)
-        # на спокойный темп и естественные паузы; ручные правки хозяина не трогаем.
+        # Миграция прежних затянутых дефолтов с длинными паузами (0.36/0.94 и 0.95/0.12..0.25)
+        # на чистую естественную речь (1.0 / 0.12 / 1.0).
         if (
-            _v.get("voice_length_scale") == 0.95
-            and _v.get("voice_sentence_silence") in (0.12, 0.2, 0.25)
-            and _v.get("voice_speed") == 1.0
+            (
+                _v.get("voice_length_scale") == 0.95
+                and _v.get("voice_sentence_silence") in (0.12, 0.2, 0.25)
+                and _v.get("voice_speed") == 1.0
+            )
+            or (
+                float(_v.get("voice_sentence_silence") or 0.0) >= 0.30
+                and float(_v.get("voice_speed") or 1.0) <= 0.96
+            )
         ):
-            _v["voice_length_scale"] = 1.04
-            _v["voice_sentence_silence"] = 0.36
-            _v["voice_speed"] = 0.94
+            _v["voice_length_scale"] = 1.0
+            _v["voice_sentence_silence"] = 0.12
+            _v["voice_speed"] = 1.0
     except Exception:
         pass
     return cfg

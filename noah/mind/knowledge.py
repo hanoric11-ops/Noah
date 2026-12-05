@@ -120,6 +120,204 @@ def _cosine_vec(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
+def _bm25_scores(query_roots: list[str], docs_roots: list[list[str]],
+                 k1: float = 1.5, b: float = 0.75) -> list[float]:
+    """Локальный BM25 по леммам/основам корпуса без внешних библиотек."""
+    n = len(docs_roots)
+    if n == 0 or not query_roots:
+        return [0.0] * n
+    avgdl = sum(len(d) for d in docs_roots) / max(1, n)
+    if avgdl <= 0:
+        return [0.0] * n
+    df: Counter[str] = Counter()
+    for d in docs_roots:
+        for term in set(d):
+            df[term] += 1
+    scores = [0.0] * n
+    q_terms = list(dict.fromkeys(query_roots))
+    for i, doc in enumerate(docs_roots):
+        if not doc:
+            continue
+        tf = Counter(doc)
+        dl = len(doc)
+        s = 0.0
+        for t in q_terms:
+            freq = tf.get(t, 0)
+            if freq <= 0:
+                continue
+            df_t = df.get(t, 0)
+            idf = math.log((n - df_t + 0.5) / (df_t + 0.5) + 1.0)
+            denom = freq + k1 * (1.0 - b + b * dl / avgdl)
+            s += idf * (freq * (k1 + 1.0)) / max(1e-9, denom)
+        scores[i] = s
+    return scores
+
+
+def _rrf_fuse(rankings: list[list[int]], k: int = 60) -> dict[int, float]:
+    """Reciprocal Rank Fusion (RRF) для объединения нескольких ранжирований (индексов)."""
+    fused: dict[int, float] = {}
+    for rank_list in rankings:
+        for pos, idx in enumerate(rank_list):
+            fused[idx] = fused.get(idx, 0.0) + 1.0 / (k + pos + 1)
+    return fused
+
+
+def _chunk_markdown_with_headers(text: str, max_chunk_chars: int = 1200) -> list[tuple[str, str]]:
+    """Иерархическое разбиение Markdown/текста по заголовкам с сохранением таблиц."""
+    lines = str(text or "").splitlines()
+    stack: list[tuple[int, str]] = []
+    sections: list[tuple[str, list[str]]] = []
+    cur_buf: list[str] = []
+    cur_sec = ""
+
+    def _flush():
+        nonlocal cur_buf
+        if cur_buf:
+            sections.append((cur_sec, cur_buf))
+            cur_buf = []
+
+    for ln in lines:
+        hm = re.match(r"^(#{1,4})\s+(.+?)\s*$", ln)
+        if hm:
+            _flush()
+            lvl = len(hm.group(1))
+            title = hm.group(2).strip()
+            stack = [(lv, t) for lv, t in stack if lv < lvl]
+            stack.append((lvl, title))
+            cur_sec = " > ".join(t for _, t in stack)
+            cur_buf.append(ln)
+        else:
+            cur_buf.append(ln)
+    _flush()
+
+    chunks: list[tuple[str, str]] = []
+    for sec, sec_lines in sections:
+        block = ""
+        in_table = False
+        for ln in sec_lines:
+            is_tbl = ln.lstrip().startswith("|")
+            if is_tbl:
+                in_table = True
+            elif in_table and not ln.strip():
+                in_table = False
+            cand = (block + "\n" + ln) if block else ln
+            if len(cand) > max_chunk_chars and not in_table and block.strip():
+                chunks.append((sec, block.strip()))
+                block = ln
+            else:
+                block = cand
+        if block.strip():
+            chunks.append((sec, block.strip()))
+    return chunks
+
+
+def _extract_document_blocks(file_path: str) -> list[tuple[str, str]]:
+    """Извлечь чанки [(section_path, text)] из .md, .txt, .docx, .pdf (включая таблицы)."""
+    from pathlib import Path
+    p = Path(file_path)
+    if not p.is_file():
+        return []
+    ext = p.suffix.lower()
+
+    if ext in (".txt", ".md", ".markdown", ".rst", ".csv", ".json", ".py", ".log"):
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        return _chunk_markdown_with_headers(raw)
+
+    if ext == ".docx":
+        try:
+            import docx  # type: ignore
+            doc = docx.Document(str(p))
+            md_lines: list[str] = []
+            # Обход параграфов и таблиц в порядке документа через body XML
+            para_map = {id(par._element): par for par in doc.paragraphs}
+            tbl_map = {id(tbl._element): tbl for tbl in doc.tables}
+            for child in doc.element.body:
+                cid = id(child)
+                if cid in para_map:
+                    par = para_map[cid]
+                    txt = (par.text or "").strip()
+                    if not txt:
+                        continue
+                    sname = str(getattr(par.style, "name", "") or "")
+                    if sname.lower().startswith("heading"):
+                        m = re.search(r"(\d+)", sname)
+                        lvl = min(4, int(m.group(1))) if m else 1
+                        md_lines.append("#" * lvl + " " + txt)
+                    else:
+                        md_lines.append(txt)
+                elif cid in tbl_map:
+                    tbl = tbl_map[cid]
+                    rows_md: list[str] = []
+                    for r_i, row in enumerate(tbl.rows):
+                        cells = [re.sub(r"\s+", " ", (c.text or "").strip()).replace("|", "/") for c in row.cells]
+                        rows_md.append("| " + " | ".join(cells) + " |")
+                        if r_i == 0 and cells:
+                            rows_md.append("| " + " | ".join("---" for _ in cells) + " |")
+                    if rows_md:
+                        md_lines.append("")
+                        md_lines.extend(rows_md)
+                        md_lines.append("")
+            return _chunk_markdown_with_headers("\n".join(md_lines))
+        except Exception:
+            # Фолбэк без python-docx: XML-текст word/document.xml
+            try:
+                import xml.etree.ElementTree as ET
+                import zipfile
+                with zipfile.ZipFile(str(p), "r") as zf:
+                    xml_bytes = zf.read("word/document.xml")
+                root = ET.fromstring(xml_bytes)
+                texts = [el.text for el in root.iter() if el.text and el.tag.endswith("}t")]
+                return _chunk_markdown_with_headers(" ".join(texts))
+            except Exception:
+                return []
+
+    if ext == ".pdf":
+        md_pages: list[str] = []
+        # 1. pdfplumber умеет и текст, и таблицы
+        try:
+            import pdfplumber  # type: ignore
+            with pdfplumber.open(str(p)) as pdf:
+                for idx, page in enumerate(pdf.pages[:80], 1):
+                    md_pages.append(f"## Страница {idx}")
+                    txt = (page.extract_text() or "").strip()
+                    if txt:
+                        md_pages.append(txt)
+                    for tbl in page.extract_tables() or []:
+                        for r_i, row in enumerate(tbl):
+                            cells = [re.sub(r"\s+", " ", str(c or "").strip()).replace("|", "/") for c in row]
+                            md_pages.append("| " + " | ".join(cells) + " |")
+                            if r_i == 0 and cells:
+                                md_pages.append("| " + " | ".join("---" for _ in cells) + " |")
+            return _chunk_markdown_with_headers("\n".join(md_pages))
+        except Exception:
+            pass
+        # 2. pypdf / fitz
+        for mod_name in ("pypdf", "PyPDF2"):
+            try:
+                mod = __import__(mod_name)
+                reader = mod.PdfReader(str(p))
+                for idx, page in enumerate(reader.pages[:80], 1):
+                    txt = (page.extract_text() or "").strip()
+                    if txt:
+                        md_pages.append(f"## Страница {idx}\n{txt}")
+                if md_pages:
+                    return _chunk_markdown_with_headers("\n".join(md_pages))
+            except Exception:
+                pass
+        try:
+            import fitz  # type: ignore
+            doc = fitz.open(str(p))
+            for idx, page in enumerate(doc[:80]):
+                txt = (page.get_text() or "").strip()
+                if txt:
+                    md_pages.append(f"## Страница {idx + 1}\n{txt}")
+            if md_pages:
+                return _chunk_markdown_with_headers("\n".join(md_pages))
+        except Exception:
+            pass
+    return []
+
+
 def extract_knowledge_triplets(text: str) -> list[tuple[str, str, str]]:
     """Извлечь семантические триплеты (src, relation, dst) из текста."""
     triplets: list[tuple[str, str, str]] = []
@@ -174,10 +372,19 @@ class SemanticLayer:
                     roots_json TEXT NOT NULL DEFAULT '[]',
                     trigrams_json TEXT NOT NULL DEFAULT '{}',
                     embedding_json TEXT NOT NULL DEFAULT '[]',
+                    doc_section TEXT NOT NULL DEFAULT '',
                     source TEXT NOT NULL DEFAULT 'диалог',
                     created REAL NOT NULL
                 )
             """)
+            # Безопасная миграция для старых баз без doc_section
+            cols = {
+                r[1] for r in self.store._conn.execute("PRAGMA table_info(semantic_chunks)").fetchall()
+            }
+            if "doc_section" not in cols:
+                self.store._conn.execute(
+                    "ALTER TABLE semantic_chunks ADD COLUMN doc_section TEXT NOT NULL DEFAULT ''"
+                )
             self.store._conn.commit()
 
     def _compute_embedding(self, text: str) -> list[float]:
@@ -191,7 +398,8 @@ class SemanticLayer:
             pass
         return []
 
-    def index_note(self, note_id: int, text: str, source: str = "заметка") -> int:
+    def index_note(self, note_id: int, text: str, source: str = "заметка",
+                   doc_section: str = "") -> int:
         """Индексировать заметку/чанк в семантический индекс."""
         clean = str(text or "").strip()[:2000]
         if not clean:
@@ -199,6 +407,7 @@ class SemanticLayer:
         roots = _roots(clean)
         trigrams = _char_trigrams(clean)
         emb = self._compute_embedding(clean)
+        sec = str(doc_section or "").strip()[:240]
         with self.store._lock:
             row = self.store._conn.execute(
                 "SELECT id FROM semantic_chunks WHERE profile = ? AND note_id = ? AND text = ?",
@@ -208,8 +417,8 @@ class SemanticLayer:
                 return int(row[0])
             cur = self.store._conn.execute(
                 "INSERT INTO semantic_chunks "
-                "(profile, note_id, text, roots_json, trigrams_json, embedding_json, source, created) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(profile, note_id, text, roots_json, trigrams_json, embedding_json, doc_section, source, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self.profile,
                     int(note_id),
@@ -217,12 +426,47 @@ class SemanticLayer:
                     json.dumps(roots, ensure_ascii=False),
                     json.dumps(trigrams, ensure_ascii=False),
                     json.dumps(emb),
-                    str(source)[:40],
+                    sec,
+                    str(source)[:64],
                     time.time(),
                 ),
             )
             self.store._conn.commit()
             return int(cur.lastrowid or 0)
+
+    def ingest_document(self, path: str, source: str = "", topic: str | None = None) -> dict:
+        """DeepDoc / RAGFlow: разбор документа (.md/.txt/.docx/.pdf с таблицами и заголовками)."""
+        from pathlib import Path
+        p = Path(path)
+        blocks = _extract_document_blocks(str(p))
+        if not blocks:
+            return {"status": "empty", "chunks": 0, "triplets": 0, "file": p.name}
+        src_name = str(source or f"doc:{p.name}")[:64]
+        top_name = topic or guess_topic(blocks[0][1])
+        chunks_added = 0
+        triplets_added = 0
+        for sec, body in blocks:
+            prefix = f"[{p.name}" + (f" · {sec}" if sec else "") + "] "
+            chunk_txt = (prefix + body)[:2000]
+            nid = self.store.remember(
+                chunk_txt,
+                topic=top_name,
+                kind="факт",
+                importance=1,
+                source=src_name,
+                profile=self.profile,
+            )
+            if self.index_note(nid, chunk_txt, source=src_name, doc_section=sec):
+                chunks_added += 1
+            for s, rel, d in extract_knowledge_triplets(body):
+                if self.store.graph_link(s, d, rel):
+                    triplets_added += 1
+        return {
+            "status": "ok",
+            "file": p.name,
+            "chunks": chunks_added,
+            "triplets": triplets_added,
+        }
 
     def cognify(self, text: str, source: str = "диалог",
                 topic: str | None = None, importance: int = 1,
@@ -358,15 +602,15 @@ class SemanticLayer:
 
         # Получаем сохранённые чанки и все заметки профиля
         notes = self.store.notes(limit=500)
-        chunk_by_note: dict[int, list[tuple[str, list[str], dict[str, float], list[float]]]] = {}
+        chunk_by_note: dict[int, list[tuple[str, list[str], dict[str, float], list[float], str]]] = {}
         orphan_chunks: list[dict] = []
         with self.store._lock:
             c_rows = self.store._conn.execute(
-                "SELECT note_id, text, roots_json, trigrams_json, embedding_json "
+                "SELECT note_id, text, roots_json, trigrams_json, embedding_json, doc_section "
                 "FROM semantic_chunks WHERE profile = ? ORDER BY id DESC LIMIT 1000",
                 (self.profile,),
             ).fetchall()
-        for nid, ctext, rj, tj, ej in c_rows:
+        for nid, ctext, rj, tj, ej, sec in c_rows:
             try:
                 c_roots = json.loads(rj or "[]")
             except Exception:
@@ -381,44 +625,71 @@ class SemanticLayer:
                 c_emb = []
             nid_int = int(nid or 0)
             if nid_int > 0:
-                chunk_by_note.setdefault(nid_int, []).append((ctext, c_roots, c_tri, c_emb))
+                chunk_by_note.setdefault(nid_int, []).append((ctext, c_roots, c_tri, c_emb, str(sec or "")))
             else:
-                orphan_chunks.append({"text": ctext, "roots": c_roots, "tri": c_tri, "emb": c_emb})
+                orphan_chunks.append({"text": ctext, "roots": c_roots, "tri": c_tri, "emb": c_emb, "section": str(sec or "")})
 
-        scored_notes: list[tuple[float, float, dict]] = []
+        # Строим единый список кандидатов и считаем BM25 + RRF (BM25 ⊕ trigram ⊕ vector)
+        candidates: list[dict] = []
+        docs_roots: list[list[str]] = []
         for n in notes:
             nid = int(n["id"])
             hay = f"{n['topic']} {n['content']}"
-            n_roots = set(_roots(hay))
+            n_roots_list = _roots(hay)
+            n_roots = set(n_roots_list)
             exact_hits = len(set(q_roots) & n_roots) if q_roots else 0
             syn_hits = len((q_expanded - set(q_roots)) & n_roots) if q_roots else 0
             tri_sim = _cosine_dict(q_tri, _char_trigrams(hay))
-
             vec_sim = 0.0
-            for _ct, c_roots, c_tri, c_emb in chunk_by_note.get(nid, []):
+            for _ct, _cr, c_tri, c_emb, _sec in chunk_by_note.get(nid, []):
                 tri_sim = max(tri_sim, _cosine_dict(q_tri, c_tri))
                 if q_emb and c_emb:
                     vec_sim = max(vec_sim, _cosine_vec(q_emb, c_emb))
+            docs_roots.append(n_roots_list)
+            candidates.append({
+                "note": n, "exact": exact_hits, "syn": syn_hits,
+                "tri": tri_sim, "vec": vec_sim, "ts": float(n.get("updated", 0.0)),
+                "imp": float(n.get("importance", 1)),
+            })
 
-            score = exact_hits * 1.4 + syn_hits * 0.7 + tri_sim * 1.2 + vec_sim * 2.0
-            # Отсекаем чистый шум: нужен либо корневой/синонимный хит, либо сильное сходство
-            if exact_hits > 0 or syn_hits > 0 or tri_sim >= 0.24 or vec_sim >= 0.45:
-                score += float(n.get("importance", 1)) * 0.1
-                scored_notes.append((score, float(n.get("updated", 0.0)), n))
-
-        # Добавляем орфанные семантические чанки (например от cognify(..., store_note=False))
         for oc in orphan_chunks:
             oc_roots = set(oc["roots"])
             exact_hits = len(set(q_roots) & oc_roots) if q_roots else 0
             syn_hits = len((q_expanded - set(q_roots)) & oc_roots) if q_roots else 0
             tri_sim = _cosine_dict(q_tri, oc["tri"])
             vec_sim = _cosine_vec(q_emb, oc["emb"]) if (q_emb and oc["emb"]) else 0.0
-            score = exact_hits * 1.4 + syn_hits * 0.7 + tri_sim * 1.2 + vec_sim * 2.0
-            if exact_hits > 0 or syn_hits > 0 or tri_sim >= 0.24 or vec_sim >= 0.45:
-                scored_notes.append((score, 0.0, {
+            docs_roots.append(list(oc["roots"]))
+            candidates.append({
+                "note": {
                     "id": 0, "topic": guess_topic(oc["text"]),
                     "content": oc["text"], "kind": "факт", "importance": 1,
-                }))
+                    "doc_section": oc.get("section", ""),
+                },
+                "exact": exact_hits, "syn": syn_hits,
+                "tri": tri_sim, "vec": vec_sim, "ts": 0.0, "imp": 1.0,
+            })
+
+        bm25 = _bm25_scores(list(q_expanded) or q_roots, docs_roots)
+        bm25_rank = sorted([i for i, b in enumerate(bm25) if b > 0], key=lambda i: bm25[i], reverse=True)
+        tri_rank = sorted([i for i, c in enumerate(candidates) if c["tri"] > 0.05], key=lambda i: candidates[i]["tri"], reverse=True)
+        vec_rank = sorted([i for i, c in enumerate(candidates) if c["vec"] > 0.1], key=lambda i: candidates[i]["vec"], reverse=True)
+        rrf_scores = _rrf_fuse([r for r in (bm25_rank, tri_rank, vec_rank) if r])
+
+        scored_notes: list[tuple[float, float, dict]] = []
+        for idx, c in enumerate(candidates):
+            b_sc = bm25[idx] if idx < len(bm25) else 0.0
+            rrf_sc = rrf_scores.get(idx, 0.0)
+            score = (
+                c["exact"] * 1.4
+                + c["syn"] * 0.7
+                + c["tri"] * 1.2
+                + c["vec"] * 2.0
+                + min(1.5, b_sc * 0.45)
+                + rrf_sc * 20.0
+            )
+            if c["exact"] > 0 or c["syn"] > 0 or c["tri"] >= 0.24 or c["vec"] >= 0.45 or b_sc >= 0.8:
+                score += c["imp"] * 0.1
+                scored_notes.append((score, c["ts"], c["note"]))
 
         scored_notes.sort(key=lambda t: (t[0], t[1]), reverse=True)
         top_notes = [n for _, _, n in scored_notes[:max(1, int(top_k))]]

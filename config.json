@@ -7,6 +7,8 @@
   },
   "brains": {
     "route_mode": "local_first",
+    "unlimited_heavy_mode": false,
+    "agent_pool_auto": true,
     "models_dir": "",
     "vram_budget_gb": 5.5,
     "vram_cap_gb": 8.0,
@@ -29,7 +31,51 @@
     "roles": {
       "main": "",
       "selfdev": "",
-      "planner": ""
+      "planner": "",
+      "guard": "",
+      "chat": "",
+      "code": "",
+      "appgen": "",
+      "studio": "",
+      "rag": ""
+    },
+    "task_models": {
+      "chat": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      },
+      "code": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      },
+      "appgen": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      },
+      "studio": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      },
+      "rag": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      },
+      "planner": {
+        "mode": "auto",
+        "local_model": "",
+        "cloud_provider": "",
+        "cloud_model": ""
+      }
     },
     "exo": {
       "enabled": false,
@@ -58,6 +104,13 @@
         "api_key": "",
         "model": "glm-4.5-flash",
         "base_url": ""
+      },
+      "guard": {
+        "enabled": false,
+        "provider": "glm",
+        "api_key": "",
+        "model": "glm-4.5-flash",
+        "base_url": ""
       }
     }
   },
@@ -71,7 +124,10 @@
     "data": {
       "default": {
         "user_name": "",
-        "user_city": ""
+        "user_city": "",
+        "avatar_style": "android",
+        "tts_voice": "maya",
+        "language": "ru"
       }
     }
   },
@@ -83,8 +139,8 @@
   "files": {
     "index_enabled": true,
     "index_roots": [],
-    "index_max_files": 80000,
-    "index_depth": 6,
+    "index_max_files": 0,
+    "index_depth": 16,
     "index_exclude": [
       "node_modules",
       "__pycache__",
@@ -105,6 +161,9 @@
     "overrides": {}
   },
   "ui": {
+    "language": "ru",
+    "avatar_style": "android",
+    "avatar_renderer": "auto",
     "scale": 100,
     "show_avatar": true,
     "avatar_size": 150,
@@ -133,7 +192,10 @@
     "engine": "auto",
     "wake_enabled": true,
     "wake_word": "ной",
+    "seg_silence_s": 0.95,
     "silence_finish_s": 2.0,
+    "qwen3_enabled": false,
+    "qwen3_profile": "default",
     "max_record_s": 15.0,
     "followup_s": 8.0,
     "min_command_chars": 2,
@@ -154,17 +216,46 @@
     "silero_pause": 0.25,
     "accents": {},
     "tts_idle_unload_min": 0,
-    "voice_length_scale": 1.04,
-    "voice_sentence_silence": 0.36,
-    "voice_speed": 0.94,
+    "voice_length_scale": 1.0,
+    "voice_sentence_silence": 0.12,
+    "voice_speed": 1.0,
     "voice_dsp": false,
-    "experimental_voices": false
+    "experimental_voices": false,
+    "speaches": {
+      "enabled": false,
+      "base_url": "http://127.0.0.1:8000",
+      "api_key": "",
+      "tts_model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
+      "tts_voice": "af_heart",
+      "stt_model": "Systran/faster-whisper-small",
+      "use_for_stt": false
+    }
   },
   "supervisor": {
-    "sample_interval": 20
+    "sample_interval": 20,
+    "isolated_worker": true
   },
   "backup": {
-    "keep": 10
+    "keep": 5
+  },
+  "remote": {
+    "enabled": true,
+    "port": 8800,
+    "host": "0.0.0.0",
+    "relay": {
+      "enabled": false,
+      "url": "",
+      "secret": "",
+      "client_key": "",
+      "node_id": "default",
+      "trusted_devices": []
+    }
+  },
+  "gateway": {
+    "poll_enabled": true,
+    "poll_interval_s": 25,
+    "auto_reply_telegram": true,
+    "auto_reply_discord": false
   },
   "memory": {
     "context_messages": 14,
@@ -197,6 +288,7 @@
     "max_results": 6
   },
   "security": {
+    "lock_whitelist": false,
     "virustotal": {
       "api_key": "",
       "enabled": false

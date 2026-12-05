@@ -74,6 +74,11 @@ class Mind:
         self._router = None
         self._router_sig: str = ""
         self._pending_confirm: str | None = None
+        self._dialogue_mem = None
+
+    def set_dialogue_memory(self, mem) -> None:
+        """Привязать историю диалогов (noah.memory.Memory) для поиска и консолидации."""
+        self._dialogue_mem = mem
 
     def set_profile(self, profile: str) -> None:
         """Переключить активный профиль Разума (KnowledgeStore + SemanticLayer)."""
@@ -162,7 +167,7 @@ class Mind:
                      low)
         if m:
             content = m.group(1).strip()
-            nid = self.knowledge.remember(content, source="хозяин")
+            nid = self.knowledge.remember(content, source="пользователь")
             if nid:
                 return (f"Запомнил в постоянную память: «{content[:160]}». "
                         "Переживёт любой перезапуск.")
@@ -185,7 +190,7 @@ class Mind:
         if re.search(r"(проверь|проверьте)\s+(себя|себя,?\s*ноя|себя\s*ноя)", low) \
                 or low in ("самоанализ", "отчёт о развитии", "самообследование") \
                 or re.search(r"(?:сделай|запусти)\s+самоанализ", low):
-            return self.evolution.review_now(trigger="хозяин")
+            return self.evolution.review_now(trigger="пользователь")
 
         # 4) результат самоанализа
         if low in ("что ты надумал", "что надумал", "результат самоанализа",
@@ -196,7 +201,7 @@ class Mind:
         # 5) идеи: список / принять / отклонить / сделано
         if re.search(r"(?:приня(?:ть|л)|одобри(?:ть|л)?)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
             num = int(re.search(r"№?\s*(\d+)", low).group(1))
-            res = self.evolution.idea_approve(num, by="хозяин")
+            res = self.evolution.idea_approve(num, by="пользователь")
             if res.get("status") == "ok":
                 return (f"Идея №{num} одобрена: файл-предложение готов в "
                         "data/mind/proposals. Код сам не правлю — реализуем "
@@ -256,6 +261,25 @@ class Mind:
         if re.search(r"что\s+(?:ты\s+)?(?:помнишь|знаешь)(?:\s+(?:про|обо?|о)\s*мне|\s+обо\s*мне)?", low) \
                 or low in ("моя память", "твоя память", "что помнишь"):
             return self.knowledge.digest()
+
+        # 8) «найди в диалогах …» / «что мы обсуждали про …»
+        m_dlg = re.match(
+            r"^(?:ной[,!\s]+)?(?:найди|поищи|вспомни)\s+в\s+диалог[аеиух]*\s+(?:про\s+|о\s+|об\s+)?(.+)$",
+            low,
+        ) or re.match(
+            r"^(?:ной[,!\s]+)?что\s+мы\s+(?:обсуждали|говорили)\s+(?:про|о|об)\s+(.+?)[\s?!.]*$",
+            low,
+        )
+        if m_dlg and self._dialogue_mem is not None:
+            q_str = m_dlg.group(1).strip()
+            hits = self._dialogue_mem.search_dialogues(q_str, limit=6)
+            if not hits:
+                return f"В прошлых диалогах этого профиля упоминаний «{q_str}» не нашлось."
+            lines = [f"Нашла в прошлых диалогах по запросу «{q_str}»:"]
+            for h in hits:
+                who = "Вы" if h.get("role") == "user" else "Ной"
+                lines.append(f"• [{who}] {str(h.get('content') or '')[:140]}")
+            return "\n".join(lines)
 
         return None
 
@@ -335,6 +359,12 @@ class Mind:
                     topic=kw.get("topic"),
                     importance=int(kw.get("importance", 1)),
                     store_note=bool(kw.get("store_note", True)),
+                )
+            if a == "ingest_doc":
+                return self.semantic.ingest_document(
+                    str(kw.get("path", "")),
+                    source=str(kw.get("source", "")),
+                    topic=kw.get("topic"),
                 )
             if a == "semantic_search":
                 res = self.semantic.retrieve(
@@ -439,7 +469,7 @@ class Mind:
             if a == "idea_add":
                 nid = self.evolution.idea_add(str(kw.get("title", "")),
                                               str(kw.get("detail", "")),
-                                              origin=str(kw.get("origin", "хозяин")))
+                                              origin=str(kw.get("origin", "пользователь")))
                 return {"status": "ok", "id": nid} if nid else {"status": "ignored"}
             if a == "approve_idea":
                 return self.evolution.idea_approve(int(kw["id"]), by="ядро")
@@ -459,11 +489,49 @@ class Mind:
                                               confirmed=bool(kw.get("confirmed")))
             if a == "module_result":
                 return {"status": "ok", "text": self.modules.last_result()}
+            if a == "consolidate":
+                from noah.mind.memory import MemoryConsolidator
+                cons = MemoryConsolidator()
+                return cons.consolidate(
+                    self.knowledge,
+                    dialogue_memory=self._dialogue_mem,
+                    brain=(self._ask_brain if kw.get("use_brain") else None),
+                )
+            if a == "dialogue_search":
+                q = str(kw.get("query", "")).strip()
+                if not self._dialogue_mem:
+                    return {"status": "ok", "items": [], "message": "Диалоговая БД не привязана."}
+                items = self._dialogue_mem.search_dialogues(q, limit=int(kw.get("limit", 12)))
+                return {"status": "ok", "items": items}
+            if a == "checkpoints":
+                return {"status": "ok", "items": self.evolution.list_checkpoints(limit=int(kw.get("limit", 20)))}
+            if a == "checkpoint_create":
+                cp = self.evolution.create_checkpoint(
+                    label=str(kw.get("label", "manual")),
+                    files=kw.get("files"),
+                )
+                return {"status": "ok", "checkpoint": cp}
+            if a == "rollback_checkpoint":
+                return self.evolution.rollback_checkpoint(str(kw["checkpoint_id"]))
+            if a == "recovery_status":
+                return {"status": "ok", "recovery": self.evolution.recovery.load()}
+            if a == "triad_verify":
+                patch_files = kw.get("patch_files") or {}
+                if kw.get("run_sandbox", True):
+                    return self.evolution.propose_and_verify_patch(
+                        title=str(kw.get("title", "patch")),
+                        patch_files=patch_files,
+                        description=str(kw.get("description", "")),
+                        test_targets=kw.get("test_targets"),
+                    )
+                from noah.mind.evolution import triad_review
+                return {"status": "ok", "triad": triad_review(patch_files, brain=(self._ask_brain if kw.get("use_brain") else None))}
             if a == "status":
                 return {"status": "ok",
                         "evolve": self.evolution.evolve_enabled(),
                         "memory": self.knowledge.stats(),
                         "evolution": self.evolution.status_summary(),
+                        "checkpoints": len(self.evolution.list_checkpoints(limit=50)),
                         "modules": [m["name"] for m in self.modules.list_modules()]}
             return {"status": "unknown_action", "action": a}
         except KeyError as exc:

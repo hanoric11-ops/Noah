@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ассистент Ной</string>
-    <string name="title_setup">Ассистент Ной — настройка</string>
-    <string name="hint_address">Адрес ПК с Ноем (IP:порт), например 192.168.1.5:8800.\nНа ПК должен быть запущен пульт: python -m noah.remote (порт по умолчанию 8800).</string>
-    <string name="hint_token">Токен шины — файл data/noah.token на ПК (или попросите Ноя: «покажи токен пульта»).</string>
+    <string name="title_setup">Ассистент Ной — подключение</string>
+    <string name="hint_mode">Режим подключения к ПК</string>
+    <string name="hint_address">Домашний адрес ПК (LAN IP:порт), например 192.168.1.5:8800</string>
+    <string name="hint_relay">Адрес VPS-релея (вне дома), например https://&lt;домен&gt;</string>
+    <string name="hint_token">Токен шины (файл data/noah.token на ПК)</string>
+    <string name="hint_relay_key">Ключ клиента релея X-Relay-Key (если задан, необязательно)</string>
+    <string name="hint_node">ID узла ПК (по умолчанию default)</string>
+    <string name="hint_device_id">ID этого телефона (для trusted_devices на ПК, необязательно)</string>
+    <string name="hint_tg_token">Резервный Telegram Bot Token (работает без VPS и дома)</string>
+    <string name="hint_tg_chat">Ваш Telegram Chat ID (владелец)</string>
+    <string name="paste_config">Вставить конфиг с ПК</string>
+    <string name="config_applied">Конфиг Ноя с ПК применён</string>
+    <string name="config_invalid">В буфере нет ссылки noah://connect или JSON-конфига Ноя</string>
     <string name="connect">Подключиться</string>
-    <string name="err_empty_address">Укажите адрес ПК (IP:порт)</string>
-    <string name="err_auth">Ной отклонил подключение: проверьте токен и адрес (401). Токен — data/noah.token на ПК.</string>
+    <string name="connecting">Поиск Ноя (LAN → VPS → Telegram)…</string>
+    <string name="err_empty_address">Укажите адрес LAN, VPS-релея или Telegram-бота</string>
     <string name="speech_prompt">Говорите — Ной слушает</string>
     <string name="speech_unavailable">Распознавание речи недоступно на этом устройстве</string>
-    <string name="mic">Голос</string>
 </resources>

@@ -55,7 +55,7 @@ _PACK_ROOT_FILES = (
     "noah_console.sh",
 )
 
-_PACK_DIRS = ("noah", "docs", "assets", "scripts")
+_PACK_DIRS = ("noah", "docs", "assets", "scripts", "relay")
 _SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
 
@@ -212,6 +212,14 @@ def sanitize_commercial_config(raw_cfg: dict | None = None) -> dict:
         base["gmail"]["user_email"] = "me"
     if isinstance(base.get("email"), dict):
         base["email"]["address"] = ""
+    if isinstance(base.get("remote"), dict):
+        rel = base["remote"].get("relay")
+        if isinstance(rel, dict):
+            rel["enabled"] = False
+            rel["url"] = ""
+            rel["secret"] = ""
+            rel["client_key"] = ""
+            rel["trusted_devices"] = []
     if isinstance(base.get("ui"), dict):
         base["ui"]["audio_output_device"] = None
         base["ui"]["audio_input_device"] = None

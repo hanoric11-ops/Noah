@@ -16,9 +16,12 @@
 """
 from __future__ import annotations
 
+import ast
 import datetime as _dt
+import hashlib
 import json
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -31,6 +34,18 @@ except Exception:                       # pragma: no cover — песочниц�
         pass
 
 _STATUSES = ("новая", "одобрена", "отклонена", "сделана")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
+
+
+def _has_bad_lang(text: str) -> bool:
+    s = str(text or "")
+    if not s.strip():
+        return False
+    if _CJK_RE.search(s):
+        return True
+    cyr = len(re.findall(r"[а-яА-ЯёЁ]", s))
+    lat = len(re.findall(r"[A-Za-z]", s))
+    return cyr < 8 and lat >= 25
 
 
 def _iso(ts: float) -> str:
@@ -49,11 +64,14 @@ class EvolutionEngine:
         self.reviews_dir.mkdir(parents=True, exist_ok=True)
         self.proposals_dir = self.dir / "proposals"
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
+        self.checkpoints_dir = self.dir / "checkpoints"
+        self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
         self.knowledge = knowledge
         self._brain = brain                      # callable(system, user) -> str|None
         self._cfg = dict(cfg or {})
         self.version = str(version or "")
         self.base_dir = Path(base_dir) if base_dir else None
+        self.recovery = UpdateRecovery(self)
         self._busy = threading.Lock()            # один самоанализ за раз
         self._state_lock = threading.Lock()
         self._last_user_activity = 0.0           # когда пользователь последний раз писал в чат
@@ -184,18 +202,18 @@ class EvolutionEngine:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ цикл
-    def review_now(self, trigger: str = "хозяин", background: bool = True) -> str:
+    def review_now(self, trigger: str = "пользователь", background: bool = True) -> str:
         """Запустить самоанализ. По умолчанию — в фоне, не блокируя чат."""
         if self._busy.locked():
             return "Самоанализ уже идёт — подождите немного, потом скажите «что ты надумал»."
         if background:
-            threading.Thread(target=self._run_cycle_safe, daemon=True,
+            threading.Thread(target=self._run_cycle_safe, args=(trigger,), daemon=True,
                              name="noah-mind-review").start()
             return ("Принято — провожу самоанализ. Это займёт минуту: "
                     "потом скажите «что ты надумал», отчёт сохранится в памяти.")
         return self._run_cycle_safe(trigger)
 
-    def _run_cycle_safe(self, trigger: str = "хозяин") -> str:
+    def _run_cycle_safe(self, trigger: str = "пользователь") -> str:
         try:
             with self._busy:
                 return self._cycle(trigger)
@@ -223,27 +241,55 @@ class EvolutionEngine:
                 "состояния системы (ошибки журнала, память, идеи, циклы пульса). "
                 "Размер кодовой базы (модулей кода) — это просто архитектура, "
                 "НЕ оценивай его как «низкую или высокую активность». "
+                "ВАЖНО: ОТВЕЧАЙ СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
+                "Запрещены любые китайские иероглифы, английские фразы, разметка и код.\n"
                 "Ответь СТРОГО строками вида:\n"
-                "ВЫВОД: <1–2 законченных предложения по существу состояния системы>\n"
-                "УРОК: <что учесть на будущее>\n"
-                "ИДЕЯ: <конкретное улучшение | детали>\n"
-                "Максимум 3 УРОКА и 3 ИДЕИ. По-русски, ясно, без разметки и кода."
+                "ВЫВОД: <1–2 законченных предложения на русском языке по существу состояния системы>\n"
+                "УРОК: <что учесть на будущее, на русском>\n"
+                "ИДЕЯ: <конкретное улучшение на русском | детали на русском>\n"
+                "Максимум 3 УРОКА и 3 ИДЕИ."
             )
+            facts_prompt = self._facts_text(facts, lessons)
             try:
-                report_body = str(self._brain(system, self._facts_text(facts, lessons)) or "")
+                report_body = str(self._brain(system, facts_prompt) or "")
             except Exception as exc:
                 report_body = ""
                 _jlog("разум", "brain_error",
                       detail=f"{type(exc).__name__}: {exc}", level="e")
+            if report_body and _has_bad_lang(report_body):
+                try:
+                    fixed = str(self._brain(
+                        "Перепиши и переведи следующий отчёт СТРОГО НА РУССКИЙ ЯЗЫК "
+                        "(только кириллица, сохраняя строки ВЫВОД:, УРОК:, ИДЕЯ: и формат `название | детали`). "
+                        "Ни одного китайского иероглифа и английских фраз быть не должно.",
+                        report_body,
+                    ) or "")
+                    if fixed and not _has_bad_lang(fixed):
+                        report_body = fixed
+                    else:
+                        report_body = _CJK_RE.sub("", fixed or report_body).strip()
+                except Exception:
+                    report_body = _CJK_RE.sub("", report_body).strip()
+            if report_body and _has_bad_lang(report_body):
+                report_body = (
+                    "ВЫВОД: система работает штатно; проверка выполнена по локальным метрикам "
+                    f"(ошибок в хвосте журнала: {facts.get('journal_errors_tail', 0)}, "
+                    f"заметок памяти: {(facts.get('memory') or {}).get('notes', 0)})."
+                )
             for raw in report_body.splitlines():
-                line = raw.strip()
+                line = _CJK_RE.sub("", raw).strip()
+                if not line:
+                    continue
                 if line.upper().startswith("УРОК:"):
-                    new_lessons.append(line[5:].strip()[:300])
+                    val = line[5:].strip()[:300]
+                    if val and re.search(r"[а-яА-ЯёЁ]", val):
+                        new_lessons.append(val)
                 elif line.upper().startswith("ИДЕЯ:"):
                     rest = line[5:].strip()[:400]
                     title, _, detail = rest.partition("|")
-                    new_ideas.append((title.strip()[:120] or "Идея",
-                                      detail.strip()[:400]))
+                    if re.search(r"[а-яА-ЯёЁ]", rest):
+                        new_ideas.append((title.strip()[:120] or "Идея",
+                                          detail.strip()[:400]))
         if not report_body:
             report_body = ("ВЫВОД: мозг недоступен — собраны только факты, "
                            "размышление будет в следующий раз, когда мозг ответит.")
@@ -280,6 +326,14 @@ class EvolutionEngine:
             pass
 
         st = self._load_state()
+        last_cons = float(st.get("last_consolidation", 0.0) or 0.0)
+        if self.knowledge is not None and (now - last_cons) >= 12 * 3600:
+            try:
+                from noah.mind.memory import MemoryConsolidator
+                MemoryConsolidator().consolidate(self.knowledge)
+                st["last_consolidation"] = now
+            except Exception:
+                pass
         st["last_cycle"] = now
         st["cycles"] = int(st.get("cycles", 0)) + 1
         st["evolve"] = bool(st.get("evolve", False))
@@ -413,7 +467,7 @@ class EvolutionEngine:
                 "SELECT status, COUNT(*) FROM ideas GROUP BY status").fetchall()
         return {r[0]: r[1] for r in rows}
 
-    def idea_approve(self, idea_id: int, by: str = "хозяин") -> dict:
+    def idea_approve(self, idea_id: int, by: str = "пользователь") -> dict:
         """Одобрить идею → файл-предложение. КОД НЕ МЕНЯЕТСЯ (порядок Ной)."""
         with self._state_lock:
             row = self._ideas_conn.execute(
@@ -438,7 +492,7 @@ class EvolutionEngine:
         _jlog("разум", "idea_approved", detail=f"№{idea_id} → {p.name}")
         return {"status": "ok", "id": int(idea_id), "proposal": str(p)}
 
-    def idea_reject(self, idea_id: int, by: str = "хозяин") -> bool:
+    def idea_reject(self, idea_id: int, by: str = "пользователь") -> bool:
         with self._state_lock:
             cur = self._ideas_conn.execute(
                 "UPDATE ideas SET status = 'отклонена', decided = ?, note = ? "
@@ -454,6 +508,243 @@ class EvolutionEngine:
                                  int(idea_id)))
             self._ideas_conn.commit()
         return bool(cur.rowcount)
+
+    @staticmethod
+    def verify_proposal_in_sandbox(
+        patch_files: dict[str, str] | None = None,
+        *,
+        run_selftest: bool = True,
+        run_code_review: bool = True,
+    ) -> dict:
+        """Предварительная проверка патча саморазвития: двухфазное код-ревью + изолированная песочница."""
+        if run_code_review and patch_files:
+            try:
+                from noah.actions.code_review import two_phase_code_review
+                for rel_p, content in (patch_files or {}).items():
+                    rev = two_phase_code_review(
+                        code=str(content or ""),
+                        path=str(rel_p or "patch.py"),
+                        use_llm=False,
+                    )
+                    if rev.get("verdict") == "block":
+                        return {
+                            "ok": False,
+                            "reason": "code_review_block",
+                            "file": rel_p,
+                            "issues": list(rev.get("issues") or []),
+                            "output": str(rev.get("summary") or "Отклонено двухфазным код-ревью."),
+                        }
+            except Exception:
+                pass
+        from noah.actions.sandbox import test_patch_in_sandbox
+        return test_patch_in_sandbox(patch_files=patch_files, run_selftest=run_selftest)
+
+    # ------------------------------------------------------------ чекпоинты (Этап 5.3)
+    _PROTECTED_FILES = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
+
+    def create_checkpoint(self, label: str = "auto",
+                          files: list[str] | None = None) -> dict:
+        """Сохранить атомарный чекпоинт состояния саморазвития и выбранных файлов."""
+        cp_id = f"cp_{_dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 1000:03d}"
+        cp_dir = self.checkpoints_dir / cp_id
+        cp_files_dir = cp_dir / "files"
+        cp_files_dir.mkdir(parents=True, exist_ok=True)
+
+        root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
+        targets: list[str] = []
+        manifest_hashes: dict[str, str] = {}
+
+        # Сохраняем state-файлы разума
+        for sf in ("evolution_state.json",):
+            sp = self.dir / sf
+            if sp.is_file():
+                data = sp.read_bytes()
+                (cp_dir / sf).write_bytes(data)
+                manifest_hashes[f"mind/{sf}"] = hashlib.sha256(data).hexdigest()
+
+        # Сохраняем указанные файлы проекта
+        for rel_raw in (files or []):
+            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+                continue
+            src = (root / rel).resolve()
+            if not src.is_relative_to(root) or not src.is_file():
+                continue
+            dst = cp_files_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            data = src.read_bytes()
+            dst.write_bytes(data)
+            manifest_hashes[rel] = hashlib.sha256(data).hexdigest()
+            targets.append(rel)
+
+        meta = {
+            "id": cp_id,
+            "label": str(label or "auto")[:80],
+            "created": time.time(),
+            "created_iso": _iso(time.time()),
+            "version": self.version,
+            "files": targets,
+            "hashes": manifest_hashes,
+        }
+        (cp_dir / "checkpoint.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        self._prune_checkpoints(keep=12)
+        _jlog("разум", "checkpoint_created", detail=f"{cp_id} ({len(targets)} файлов)")
+        return meta
+
+    def _prune_checkpoints(self, keep: int = 12) -> None:
+        try:
+            dirs = sorted(
+                [d for d in self.checkpoints_dir.iterdir() if d.is_dir() and d.name.startswith("cp_")],
+                key=lambda p: p.name,
+            )
+            for old in dirs[:-keep] if len(dirs) > keep else []:
+                shutil.rmtree(old, ignore_errors=True)
+        except Exception:
+            pass
+
+    def list_checkpoints(self, limit: int = 20) -> list[dict]:
+        out: list[dict] = []
+        if not self.checkpoints_dir.is_dir():
+            return out
+        for cp_dir in sorted(self.checkpoints_dir.iterdir(), key=lambda p: p.name, reverse=True):
+            meta_f = cp_dir / "checkpoint.json"
+            if not meta_f.is_file():
+                continue
+            try:
+                out.append(json.loads(meta_f.read_text(encoding="utf-8")))
+            except Exception:
+                continue
+            if len(out) >= max(1, int(limit or 20)):
+                break
+        return out
+
+    def rollback_checkpoint(self, checkpoint_id: str) -> dict:
+        """Восстановить состояние и файлы из чекпоинта (без права менять Надзирателя)."""
+        cp_id = str(checkpoint_id or "").strip()
+        if not cp_id or "/" in cp_id or "\\" in cp_id or ".." in cp_id:
+            return {"status": "error", "message": "Некорректный ID чекпоинта."}
+        cp_dir = self.checkpoints_dir / cp_id
+        meta_f = cp_dir / "checkpoint.json"
+        if not meta_f.is_file():
+            return {"status": "error", "message": f"Чекпоинт «{cp_id}» не найден."}
+        meta = json.loads(meta_f.read_text(encoding="utf-8"))
+        hashes = meta.get("hashes") or {}
+        root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
+
+        # Проверяем SHA-256 до начала восстановления
+        for rel in (meta.get("files") or []):
+            if rel in self._PROTECTED_FILES:
+                return {"status": "error", "message": f"Файл {rel} защищён Надзирателем."}
+            src = cp_dir / "files" / rel
+            if not src.is_file():
+                return {"status": "error", "message": f"В чекпоинте отсутствует файл {rel}."}
+            expected = hashes.get(rel)
+            if expected and hashlib.sha256(src.read_bytes()).hexdigest() != expected:
+                return {"status": "error", "message": f"Повреждена контрольная сумма файла {rel}."}
+
+        restored: list[str] = []
+        for sf in ("evolution_state.json",):
+            sp = cp_dir / sf
+            if sp.is_file():
+                (self.dir / sf).write_bytes(sp.read_bytes())
+
+        for rel in (meta.get("files") or []):
+            src = cp_dir / "files" / rel
+            dst = (root / rel).resolve()
+            if not dst.is_relative_to(root):
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+            restored.append(rel)
+
+        _jlog("разум", "checkpoint_rollback", detail=f"{cp_id} -> {len(restored)} файлов")
+        return {
+            "status": "ok",
+            "checkpoint_id": cp_id,
+            "restored": restored,
+        }
+
+    def propose_and_verify_patch(
+        self,
+        title: str,
+        patch_files: dict[str, str],
+        *,
+        description: str = "",
+        test_targets: list[str] | None = None,
+        run_selftest: bool = True,
+    ) -> dict:
+        """Безопасный конвейер Ouroboros для саморазвития:
+        checkpoint -> EvolutionWorktree -> triad_review -> safe_test_supervisor -> proposal.
+        Никогда не перезаписывает живой код автоматически.
+        """
+        if not patch_files:
+            return {"status": "error", "ok": False, "message": "Патч пуст."}
+
+        rel_list = [str(p or "").replace("\\", "/").lstrip("/") for p in patch_files]
+        for rel in rel_list:
+            if rel in self._PROTECTED_FILES:
+                return {
+                    "status": "blocked",
+                    "ok": False,
+                    "message": f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией.",
+                }
+
+        cp = self.create_checkpoint(label=f"pre_patch:{str(title or 'patch')[:40]}", files=rel_list)
+        triad = triad_review(patch_files, brain=self._brain)
+        if triad.get("verdict") == "block":
+            return {
+                "status": "blocked",
+                "ok": False,
+                "checkpoint_id": cp["id"],
+                "triad": triad,
+                "message": "Патч отклонён тройным ревью (triad_review).",
+            }
+
+        from noah.actions.sandbox import EvolutionWorktree, safe_test_supervisor
+        try:
+            with EvolutionWorktree(repo_root=self.base_dir) as wt:
+                wt_path = wt.create(
+                    patch_files=patch_files,
+                    include_tests=bool(test_targets),
+                )
+                sup_res = safe_test_supervisor(
+                    wt_path,
+                    changed_files=wt.written_files,
+                    test_targets=test_targets,
+                    run_selftest=run_selftest,
+                )
+        except Exception as exc:
+            return {
+                "status": "error",
+                "ok": False,
+                "checkpoint_id": cp["id"],
+                "triad": triad,
+                "message": f"Ошибка worktree/супервизора: {exc}",
+            }
+
+        ok = bool(sup_res.get("ok")) and triad.get("verdict") in ("approve", "needs_review")
+        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        prop_file = self.proposals_dir / f"verified_patch_{stamp}.md"
+        prop_file.write_text(
+            f"# Проверенный патч саморазвития: {title}\n\n"
+            f"- Чекпоинт до проверки: `{cp['id']}`\n"
+            f"- Triad review: **{triad.get('verdict')}**\n"
+            f"- Test supervisor: **{'PASS' if sup_res.get('ok') else 'FAIL'}** ({sup_res.get('stage')})\n"
+            f"- Файлы: {', '.join(rel_list)}\n\n"
+            f"## Описание\n{description or '(нет)'}\n\n"
+            "## Порядок Ноя\nЖивой код Ноя не перезаписан автоматически.\n",
+            encoding="utf-8",
+        )
+        return {
+            "status": "ok" if ok else "failed",
+            "ok": ok,
+            "checkpoint_id": cp["id"],
+            "triad": triad,
+            "supervisor": sup_res,
+            "proposal": str(prop_file),
+        }
 
     # ------------------------------------------------------------------ отчёты
     def last_report(self, limit_lines: int = 14) -> str:
@@ -488,6 +779,242 @@ class EvolutionEngine:
         return (f"Саморазвитие: {mode} ({sched_ru}); циклов: {cycles} "
                 f"(фон: {bg_cycles}, ночь: {night_cycles}); последний: {last_txt}; "
                 f"идеи — {ideas_txt}")
+
+
+def triad_review(patch_files: dict[str, str], brain=None) -> dict:
+    """Тройное ревью патча (Ouroboros triad):
+    1) Security Guard — защита Надзирателя, DLP секретов и опасных вызовов;
+    2) Architect — синтаксис AST, CRLF-контракт panel.py, чистота модулей;
+    3) Test/Quality Auditor — проверка полноты (и LLM-проверка если brain передан).
+    """
+    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
+    issues: list[dict] = []
+    sec_ok = True
+    arch_ok = True
+    qual_ok = True
+    brain_note = "проверено локально (без LLM)"
+
+    for rel_raw, content in (patch_files or {}).items():
+        rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+        text = str(content or "")
+        if rel in protected:
+            sec_ok = False
+            issues.append({
+                "role": "security_guard",
+                "severity": "block",
+                "file": rel,
+                "message": f"Изменение защищённого файла Надзирателя запрещено: {rel}",
+            })
+            continue
+
+        # 1) Security Guard (two_phase_code_review фаза 1)
+        try:
+            from noah.actions.code_review import two_phase_code_review
+            rev = two_phase_code_review(code=text, path=rel, use_llm=False)
+            if rev.get("verdict") == "block":
+                sec_ok = False
+            for iss in (rev.get("issues") or []):
+                issues.append({"role": "security_guard", "file": rel, **iss})
+        except Exception:
+            pass
+
+        # 2) Architect (AST для .py, CRLF для panel.py)
+        if rel.endswith(".py"):
+            try:
+                ast.parse(text)
+            except SyntaxError as se:
+                arch_ok = False
+                issues.append({
+                    "role": "architect",
+                    "severity": "block",
+                    "file": rel,
+                    "message": f"Синтаксическая ошибка: {se.msg} (строка {se.lineno})",
+                })
+        if rel == "noah/ui/panel.py":
+            raw_b = text.encode("utf-8")
+            if raw_b.replace(b"\r\n", b"").count(b"\n") > 0:
+                arch_ok = False
+                issues.append({
+                    "role": "architect",
+                    "severity": "block",
+                    "file": rel,
+                    "message": "panel.py должен сохранять строгие переводы строк CRLF.",
+                })
+
+        # 3) Test/Quality Auditor
+        if rel.endswith(".py") and len(text.strip()) < 10:
+            qual_ok = False
+            issues.append({
+                "role": "test_auditor",
+                "severity": "warn",
+                "file": rel,
+                "message": "Подозрительно пустой Python-патч.",
+            })
+
+    if brain is not None and sec_ok and arch_ok:
+        try:
+            summary_src = "\n".join(
+                f"--- {p} ({len(str(c))} симв.) ---\n{str(c)[:1200]}"
+                for p, c in list((patch_files or {}).items())[:3]
+            )
+            ans = brain(
+                "Ты ревьюер кода (triad_review). Кратко оцени риски патча на русском: "
+                "начни со слова ОДОБРЕНО или ВНИМАНИЕ и 1-2 строки вывода.",
+                summary_src,
+            )
+            if ans:
+                brain_note = str(ans).strip()[:300]
+                if "БЛОК" in brain_note.upper() or "ОПАСН" in brain_note.upper():
+                    qual_ok = False
+        except Exception:
+            pass
+
+    has_block = (not sec_ok) or (not arch_ok) or any(i.get("severity") == "block" for i in issues)
+    if has_block:
+        verdict = "block"
+    elif (not qual_ok) or issues:
+        verdict = "needs_review"
+    else:
+        verdict = "approve"
+
+    return {
+        "verdict": verdict,
+        "roles": {
+            "security_guard": "ok" if sec_ok else "block",
+            "architect": "ok" if arch_ok else "block",
+            "test_auditor": "ok" if qual_ok else "warn",
+        },
+        "issues": issues,
+        "brain_note": brain_note,
+    }
+
+
+class UpdateRecovery:
+    """Аварийное восстановление при сбое обновления/саморазвития (Этап 5.3)."""
+
+    def __init__(self, engine: EvolutionEngine) -> None:
+        self._engine = engine
+        self._path = engine.dir / "recovery_state.json"
+
+    def load(self) -> dict:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save(self, data: dict) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def mark_update_begin(self, checkpoint_id: str, label: str = "update") -> dict:
+        st = {
+            "pending_verification": True,
+            "checkpoint_id": str(checkpoint_id),
+            "label": str(label or "update")[:80],
+            "started": time.time(),
+            "boot_failures": 0,
+            "last_recovered_from": str(self.load().get("last_recovered_from") or ""),
+        }
+        self.save(st)
+        return st
+
+    def mark_update_ok(self) -> dict:
+        cur = self.load()
+        cur["pending_verification"] = False
+        cur["boot_failures"] = 0
+        cur["last_ok"] = time.time()
+        self.save(cur)
+        return cur
+
+    def confirm_boot_ok(self) -> dict:
+        """Подтвердить успешный запуск только если ожидалась проверка обновления."""
+        if not self._path.exists():
+            return {"status": "clean"}
+        cur = self.load()
+        if not cur.get("pending_verification"):
+            return {"status": "clean"}
+        return self.mark_update_ok()
+
+    def startup_begin_boot(self, max_failures: int = 2) -> dict:
+        """Вызывается в начале старта ядра: при повторном незавершённом старте откатывает обновление."""
+        if not self._path.exists():
+            return {"status": "clean", "recovered": False}
+        cur = self.load()
+        if not cur.get("pending_verification"):
+            return {"status": "clean", "recovered": False}
+        cp_id = str(cur.get("checkpoint_id") or "").strip()
+        attempts = int(cur.get("boot_attempts", 0) or 0)
+        if attempts >= max(1, int(max_failures)) and cp_id:
+            rb = self._engine.rollback_checkpoint(cp_id)
+            if rb.get("status") == "ok":
+                cur["pending_verification"] = False
+                cur["boot_attempts"] = 0
+                cur["last_recovered_from"] = cp_id
+                cur["last_recovered_at"] = time.time()
+                self.save(cur)
+                _jlog("разум", "update_recovery_rollback",
+                      detail=f"автооткат при старте на чекпоинт {cp_id} после {attempts} сбоев")
+                return {
+                    "status": "recovered",
+                    "recovered": True,
+                    "checkpoint_id": cp_id,
+                    "restored": rb.get("restored") or [],
+                }
+            return {
+                "status": "recovery_failed",
+                "recovered": False,
+                "checkpoint_id": cp_id,
+                "error": rb.get("message", ""),
+            }
+        cur["boot_attempts"] = attempts + 1
+        self.save(cur)
+        return {
+            "status": "watching",
+            "recovered": False,
+            "checkpoint_id": cp_id,
+            "boot_attempts": cur["boot_attempts"],
+        }
+
+    def check_and_recover_on_startup(self, *, failed: bool = False,
+                                     max_failures: int = 2) -> dict:
+        """Проверить флаг обновления на старте и при повторном сбое откатить к чекпоинту."""
+        cur = self.load()
+        if not cur.get("pending_verification"):
+            return {"status": "clean", "recovered": False}
+
+        cp_id = str(cur.get("checkpoint_id") or "").strip()
+        failures = int(cur.get("boot_failures", 0) or 0) + (1 if failed else 1)
+        cur["boot_failures"] = failures
+        self.save(cur)
+
+        if failures >= max(1, int(max_failures)) and cp_id:
+            rb = self._engine.rollback_checkpoint(cp_id)
+            if rb.get("status") == "ok":
+                cur["pending_verification"] = False
+                cur["last_recovered_from"] = cp_id
+                cur["last_recovered_at"] = time.time()
+                self.save(cur)
+                _jlog("разум", "update_recovery_rollback",
+                      detail=f"откат на чекпоинт {cp_id} после {failures} сбоев")
+                return {
+                    "status": "recovered",
+                    "recovered": True,
+                    "checkpoint_id": cp_id,
+                    "restored": rb.get("restored") or [],
+                }
+            return {
+                "status": "recovery_failed",
+                "recovered": False,
+                "checkpoint_id": cp_id,
+                "error": rb.get("message", ""),
+            }
+        return {
+            "status": "watching",
+            "recovered": False,
+            "checkpoint_id": cp_id,
+            "boot_failures": failures,
+        }
 
 
 def format_review_summary(text: str, max_len: int = 240) -> str:

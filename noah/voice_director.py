@@ -24,6 +24,7 @@ import subprocess
 import time
 import wave
 from dataclasses import asdict, dataclass, field
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,39 @@ EMOTION_PRESETS: dict[str, tuple[float, float, float]] = {
     "sad":     (0.86, 3.6, 0.22),
     "whisper": (0.88, 3.4, 0.18),
 }
+
+# Соответствие речевых эмоций выражениям 2D/3D-аватара (Stage 5.2 -> 5.1)
+EMOTION_TO_AVATAR: dict[str, str] = {
+    "neutral": "neutral",
+    "joy": "happy",
+    "excited": "happy",
+    "calm": "neutral",
+    "serious": "focused",
+    "sad": "neutral",
+    "whisper": "alert",
+}
+
+
+def emotion_to_avatar(emotion: str) -> str:
+    """Преобразовать речевую эмоцию VoiceDirector в эмоцию аватара."""
+    return EMOTION_TO_AVATAR.get(str(emotion or "").strip().lower(), "neutral")
+
+
+def detect_emotion_hint(text: str) -> str:
+    """Лёгкая эвристика интонации для фраз без явных [тегов] эмоций."""
+    t = str(text or "").strip()
+    if not t:
+        return "neutral"
+    low = t.lower()
+    if any(w in low for w in ("ошибк", "внимание", "опасн", "запрещ", "нельзя", "критич", "предупреж", "error", "warning")):
+        return "serious"
+    if any(w in low for w in ("поздрав", "отлично", "ура", "замечательно", "рада помочь", "рад помочь", "прекрасно", "успешно")):
+        return "joy"
+    if t.endswith("!") and len(t) <= 120:
+        return "excited"
+    if len(t) >= 240:
+        return "calm"
+    return "neutral"
 
 _EMOTION_ALIASES: dict[str, str] = {
     "neutral": "neutral", "нейтрально": "neutral", "обычно": "neutral",
@@ -72,6 +106,7 @@ _DEFAULT_SPEAKER_VOICES: dict[str, str] = {
     "сара": "sara",
     "sara": "sara",
     "собеседник": "adam",
+    "пользователь": "adam",
     "ведущий": "maya",
     "гость": "daniel",
     "хозяин": "adam",
@@ -129,6 +164,7 @@ def parse_speech_script(
     default_voice: str = "maya",
     dialogue_mode: bool = False,
     speaker_map: dict[str, str] | None = None,
+    auto_emotion: bool = False,
 ) -> list[SpeechSegment]:
     """Разобрать текст с эмоциональными маркерами и репликами спикеров в сегменты.
 
@@ -137,7 +173,8 @@ def parse_speech_script(
       • русские ремарки ``(радостно)``, ``(серьёзно)``, ``(спокойно)`` и др.;
       • паузы ``[pause=0.4]``;
       • переключение голосов ``[speaker: adam]`` или строки ``Адам: Привет!`` при
-        ``dialogue_mode=True`` или наличии явных тегов/2+ разных спикеров.
+        ``dialogue_mode=True`` или наличии явных тегов/2+ разных спикеров;
+      • ``auto_emotion=True`` — мягкая авто-разметка нейтральных сегментов по тексту.
     """
     src = str(text or "").strip()
     if not src:
@@ -162,6 +199,7 @@ def parse_speech_script(
     cur_voice = base_voice
     cur_speaker = ""
     cur_emotion = "neutral"
+    has_explicit_emotion = False
     pending_pause = 0.0
 
     def _emit(chunk_text: str) -> None:
@@ -169,11 +207,14 @@ def parse_speech_script(
         txt = re.sub(r"\s{2,}", " ", chunk_text).strip()
         if not txt:
             return
-        spd, cfg, sil = EMOTION_PRESETS.get(cur_emotion, EMOTION_PRESETS["neutral"])
+        eff_emo = cur_emotion
+        if auto_emotion and not has_explicit_emotion and eff_emo == "neutral":
+            eff_emo = detect_emotion_hint(txt)
+        spd, cfg, sil = EMOTION_PRESETS.get(eff_emo, EMOTION_PRESETS["neutral"])
         segments.append(SpeechSegment(
             text=txt,
             voice=cur_voice,
-            emotion=cur_emotion,
+            emotion=eff_emo,
             speed_mul=spd,
             cfg_scale=cfg,
             silence_s=sil,
@@ -211,9 +252,7 @@ def parse_speech_script(
                 emo = _EMOTION_ALIASES.get(raw_emo.strip().lower())
                 if emo:
                     cur_emotion = emo
-                else:
-                    # Неизвестный [тег] сохранять не нужно, но если это не эмоция — пропускаем
-                    pass
+                    has_explicit_emotion = True
             pos = m.end()
         if pos < len(work):
             _emit(work[pos:])
@@ -466,3 +505,147 @@ class Qwen3TTSStudio:
                 "используется основной движок Blue TTS v3 с эмоциональными сегментами."
             ),
         }
+
+    def check_qwen3_setup(self) -> dict[str, Any]:
+        """Мастер 1-клик проверки готовности Qwen3-TTS 0.6B + qwentts.cpp."""
+        st = self.status()
+        ready = bool((st["backend_installed"] or st["cpp_ready"]) and st["vram_budget_ok"])
+        missing: list[str] = []
+        if not st["backend_installed"] and not st["cpp_ready"]:
+            if not st["cpp_binary"]:
+                missing.append("бинарник qwentts-cli в папке data/bin (или пакет qwen_tts)")
+            if not st["cpp_model"]:
+                missing.append("файл модели Qwen3-TTS-12Hz-0.6B (.gguf) в папке data/models")
+        if not st["vram_budget_ok"]:
+            missing.append(f"бюджет VRAM: {st['vram_note']}")
+        steps = [
+            "1. Положите qwentts-cli (из релиза qwentts.cpp на GitHub) в папку data/bin/.",
+            "2. Скачайте квантованную модель Qwen3-TTS-12Hz-0.6B (*.gguf) с HuggingFace в data/models/.",
+            "3. Либо установите Python-пакет qwen-tts (pip install qwen-tts) при наличии >= 2 ГБ VRAM.",
+            "4. В Настройках → Голос выберите профиль клона (WAV от 3 с + расшифровка).",
+        ]
+        return {
+            "ready": ready,
+            "status": st,
+            "missing": missing,
+            "steps": steps,
+            "summary": (
+                "Qwen3-TTS готов к студийному клонированию голоса."
+                if ready else
+                "Qwen3-TTS пока не настроен (основной голос Blue TTS v3 работает без него): "
+                + ("; ".join(missing) if missing else "требуются файлы модели.")
+            ),
+        }
+
+
+class VoiceLatencyProfiler:
+    """Профилировщик задержек голосового диалога (Stage 5.2).
+
+    Считает время на каждом этапе:
+      speech_end -> stt_done -> llm_start -> llm_first_token -> tts_start -> first_audio
+    и хранит историю последних замеров в памяти.
+    """
+
+    def __init__(self, maxlen: int = 24) -> None:
+        import threading
+        self._lock = threading.Lock()
+        self._history: deque[dict[str, Any]] = deque(maxlen=max(4, int(maxlen)))
+        self._active: dict[str, Any] | None = None
+
+    def begin_turn(self, text_hint: str = "", ts: float | None = None) -> None:
+        now = time.perf_counter() if ts is None else float(ts)
+        with self._lock:
+            self._active = {
+                "ts_wall": time.time(),
+                "hint": str(text_hint or "")[:80],
+                "stages": {"speech_end": now},
+            }
+
+    def mark(self, stage: str, *, text_hint: str = "", ts: float | None = None) -> None:
+        now = time.perf_counter() if ts is None else float(ts)
+        st = str(stage or "").strip()
+        if not st:
+            return
+        with self._lock:
+            if self._active is None:
+                self._active = {
+                    "ts_wall": time.time(),
+                    "hint": str(text_hint or "")[:80],
+                    "stages": {},
+                }
+            if text_hint and not self._active.get("hint"):
+                self._active["hint"] = str(text_hint)[:80]
+            self._active["stages"].setdefault(st, now)
+            if st == "first_audio":
+                done = self._finalize_locked(self._active)
+                self._history.append(done)
+                self._active = None
+
+    def _finalize_locked(self, rec: dict[str, Any]) -> dict[str, Any]:
+        s = rec.get("stages") or {}
+
+        def _delta(a: str, b: str) -> float | None:
+            if a in s and b in s and s[b] >= s[a]:
+                return round((s[b] - s[a]) * 1000.0, 1)
+            return None
+
+        stt_ms = _delta("speech_end", "stt_done")
+        llm_ttft_ms = _delta("llm_start", "llm_first_token") or _delta("stt_done", "llm_first_token")
+        tts_synth_ms = _delta("tts_start", "first_audio")
+        anchor = "speech_end" if "speech_end" in s else ("stt_done" if "stt_done" in s else ("llm_start" if "llm_start" in s else "tts_start"))
+        e2e_ms = _delta(anchor, "first_audio")
+        return {
+            "ts": rec.get("ts_wall", time.time()),
+            "hint": rec.get("hint", ""),
+            "stt_ms": stt_ms,
+            "llm_ttft_ms": llm_ttft_ms,
+            "tts_synth_ms": tts_synth_ms,
+            "e2e_first_audio_ms": e2e_ms,
+        }
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            items = list(self._history)
+        if not items:
+            return {
+                "samples": 0,
+                "last": None,
+                "avg_stt_ms": None,
+                "avg_llm_ttft_ms": None,
+                "avg_tts_synth_ms": None,
+                "avg_e2e_ms": None,
+            }
+
+        def _avg(key: str) -> float | None:
+            vals = [float(x[key]) for x in items if x.get(key) is not None]
+            return round(sum(vals) / len(vals), 1) if vals else None
+
+        return {
+            "samples": len(items),
+            "last": items[-1],
+            "avg_stt_ms": _avg("stt_ms"),
+            "avg_llm_ttft_ms": _avg("llm_ttft_ms"),
+            "avg_tts_synth_ms": _avg("tts_synth_ms"),
+            "avg_e2e_ms": _avg("e2e_first_audio_ms"),
+        }
+
+    def format_report(self) -> str:
+        s = self.summary()
+        if not s["samples"]:
+            return "Замеров задержки голосового ответа пока нет (скажите команду вслух)."
+        last = s["last"] or {}
+        return (
+            f"Замеры голоса ({s['samples']} ходов):\n"
+            f"  • Последний ход: E2E={last.get('e2e_first_audio_ms')} мс "
+            f"(STT={last.get('stt_ms')} мс, LLM TTFT={last.get('llm_ttft_ms')} мс, TTS={last.get('tts_synth_ms')} мс)\n"
+            f"  • Среднее: E2E={s['avg_e2e_ms']} мс, STT={s['avg_stt_ms']} мс, "
+            f"LLM TTFT={s['avg_llm_ttft_ms']} мс, TTS={s['avg_tts_synth_ms']} мс"
+        )
+
+
+_LATENCY_PROFILER = VoiceLatencyProfiler()
+
+
+def get_latency_profiler() -> VoiceLatencyProfiler:
+    """Глобальный профилировщик задержек голосового диалога."""
+    return _LATENCY_PROFILER

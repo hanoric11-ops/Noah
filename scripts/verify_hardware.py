@@ -137,7 +137,7 @@ def check_hardware_and_plan(lines: list[str]) -> dict:
 
 
 def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
-    lines.append("## 2. Графический интерфейс PySide6 (все 13 разделов, Аватар и SVG-иконки)")
+    lines.append("## 2. Графический интерфейс PySide6 (все разделы, Аватар, Web3D и SVG-иконки)")
     if sys.platform != "win32" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -222,7 +222,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
             "cmb_local_provider", "cmb_local_flavor", "ed_vram_cap", "btn_setup_prismml",
             "cmb_selfdev_mode", "ed_selfdev_idle", "ed_selfdev_port",
             "cb_email_on", "cmb_email_preset", "ed_email_addr", "ed_email_pass",
-            "ed_email_imap", "ed_email_smtp", "ed_vt_key",
+            "ed_email_imap", "ed_email_smtp", "ed_vt_key", "ed_relay_client_key",
         ]
         bad_geo = []
         for name in widgets:
@@ -273,11 +273,12 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         av.set_speaking(False)
         av._tick()
         snap_idle = av.animation_snapshot()
+        av.shutdown_web3d()
 
         qpa = app.platformName()
-        lines.append(f"- Qt platform plugin: **`{qpa}`** | Геометрия 14 виджетов Настроек: `{'OK' if not bad_geo else 'BAD: ' + ','.join(bad_geo)}`")
+        lines.append(f"- Qt platform plugin: **`{qpa}`** | Геометрия {len(widgets)} виджетов Настроек: `{'OK' if not bad_geo else 'BAD: ' + ','.join(bad_geo)}`")
         lines.append(
-            f"- `Avatar` живость: speaking=`{snap.get('speaking')}`, emotion=`{snap.get('emotion')}`, "
+            f"- `Avatar` живость: renderer=`{snap.get('renderer')}`, speaking=`{snap.get('speaking')}`, emotion=`{snap.get('emotion')}`, "
             f"after_stop=`{snap_idle.get('speaking')}` (скриншоты: `panel_home.png`, `panel_settings_*.png`, `panel_mind.png`, `avatar_speaking.png`)"
         )
         lines.append("- Автосохранение настроек в изолированный `NOAH_DATA_DIR`: **OK**\n")
@@ -665,10 +666,12 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
         r_bad = requests.post(f"http://127.0.0.1:{rport}/api/share/upload", headers=hdrs, json={"name": "bad.exe", "content_b64": "AA=="}, timeout=3)
         r_up = requests.post(f"http://127.0.0.1:{rport}/api/share/upload", headers=hdrs, json={"name": "hw.txt", "content_b64": base64.b64encode(b"hw").decode()}, timeout=3)
         r_del = requests.post(f"http://127.0.0.1:{rport}/api/share/delete", headers=hdrs, json={"name": "hw.txt"}, timeout=3)
-        remote_ok = (r_idx.status_code == 200 and r_css.status_code == 200 and r_mod.status_code == 200 and r_bad.status_code in (400, 403) and r_up.status_code == 200 and r_del.status_code == 200)
+        r_pair = requests.get(f"http://127.0.0.1:{rport}/api/pairing", headers=hdrs, timeout=3)
+        pair_ok = (r_pair.status_code == 200 and str(r_pair.json().get("uri", "")).startswith("noah://connect?"))
+        remote_ok = (r_idx.status_code == 200 and r_css.status_code == 200 and r_mod.status_code == 200 and r_bad.status_code in (400, 403) and r_up.status_code == 200 and r_del.status_code == 200 and pair_ok)
         if not remote_ok:
             ok = False
-        lines.append(f"- `RemoteServer`: SameSite-cookie `/app/`=`{r_css.status_code}`, `/v1/models`=`{r_mod.status_code}`, PairDrop (.exe block + upload + delete)=`{'OK' if remote_ok else 'FAIL'}`")
+        lines.append(f"- `RemoteServer`: SameSite-cookie `/app/`=`{r_css.status_code}`, `/v1/models`=`{r_mod.status_code}`, `/api/pairing`=`{pair_ok}`, PairDrop (.exe block + upload + delete)=`{'OK' if remote_ok else 'FAIL'}`")
     finally:
         srv.stop()
 
@@ -721,6 +724,85 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
         ok = False
     lines.append(f"- Безопасность / Шлюз / Изоляция / Саморазвитие / Почта: DLP+audit=`OK`, A2A HMAC=`{ok_sig and not bad_sig}`, изоляция=`{iso_ok}`, EvolutionEngine=`{ev_blocked}`, Mail off+DLP=`{mail_ok}`")
     lines.append(f"- `mail('status')` по умолчанию: `{em_default}`\n")
+    return ok
+
+
+def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
+    lines.append("## 6. Этап 5 (Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery)")
+    from noah.memory import Memory
+    from noah.mind.evolution import EvolutionEngine, UpdateRecovery
+    from noah.mind.memory import KnowledgeStore, MemoryConsolidator
+    from noah.ui import avatar as avmod, avatar_lib as alib
+    from noah.voice_director import Qwen3TTSStudio, VoiceLatencyProfiler
+
+    ok = True
+    # 6a. Web3D Asset Server + QtWebEngine
+    web3d_ready = alib.web3d_ready()
+    srv = alib.Web3DAssetServer()
+    port = srv.start()
+    try:
+        import requests
+        r_idx = requests.get(f"http://127.0.0.1:{port}/index.html", timeout=2)
+        r_vrm = requests.get(f"http://127.0.0.1:{port}/vendor/three-vrm.module.min.js", timeout=2)
+        web_srv_ok = (r_idx.status_code == 200 and r_vrm.status_code == 200)
+    finally:
+        srv.stop()
+
+    has_we = bool(getattr(avmod, "_HAS_WEBENGINE", False))
+    lines.append(f"- `Web3DAssetServer` (Three.js/VRM offline): `{'OK' if web3d_ready and web_srv_ok else 'FAIL'}` | `QtWebEngineWidgets` доступен: `{has_we}`")
+    if not (web3d_ready and web_srv_ok):
+        ok = False
+
+    if has_we:
+        try:
+            from PySide6.QtWidgets import QApplication
+            app = QApplication.instance() or QApplication(["verify_hardware.py"])
+            av3 = avmod.Avatar(size=180, fps=20, renderer="auto")
+            av3.set_style("aria-3d")
+            av3.show()
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                app.processEvents()
+                if av3._web_ready or av3._web_failed:
+                    break
+                time.sleep(0.05)
+            av3.set_emotion("happy", duration_s=2.0)
+            av3.set_speaking(True, 0.8)
+            app.processEvents()
+            av3.grab().save(str(art_dir / "avatar_web3d.png"))
+            lines.append(f"- Live `Avatar(aria-3d)` на GPU: mode=`{av3.renderer_mode()}`, web_ready=`{av3._web_ready}`, web_failed=`{av3._web_failed}`")
+            av3.shutdown_web3d()
+            av3.close()
+        except Exception as exc:
+            lines.append(f"- Live `Avatar(aria-3d)` предупреждение: `{type(exc).__name__}: {exc}`")
+
+    # 6b. VoiceDirector Latency + Qwen3TTSStudio
+    lp = VoiceLatencyProfiler()
+    lp.begin_turn()
+    lp.mark("stt_done")
+    lp.mark("llm_first_token")
+    lp.mark("tts_start")
+    rec = lp.mark("first_audio")
+    qw = Qwen3TTSStudio(data_dir=data_dir / "qwen3").check_qwen3_setup()
+    lines.append(f"- `VoiceLatencyProfiler`: E2E=`{rec.get('e2e_first_audio_ms') if rec else '?'} мс` | `Qwen3TTSStudio`: status=`{qw.get('status')}`, ready=`{qw.get('ready')}`")
+
+    # 6c. Inverted dialogue index + MemoryConsolidator + UpdateRecovery
+    mem = Memory(data_dir / "s5_mem.db", profile="hw")
+    mem.add("user", "Купили новую видеокарту NVIDIA GTX 1080 Ti для Ноя", session="s1")
+    hits = mem.search_dialogues("видеокарту", limit=5)
+    mem.close()
+
+    ks = KnowledgeStore(str(data_dir / "s5_know.db"), profile="hw")
+    ks.remember("Тестовый факт этапа 5", topic="stage5", kind="факт", importance=3, profile="hw")
+    cons = MemoryConsolidator().consolidate(ks)
+    ks.close()
+
+    ur = UpdateRecovery(EvolutionEngine(data_dir / "s5_ev"))
+    boot_st = ur.startup_begin_boot()
+    s5_ok = bool(hits) and (cons.get("status") == "ok") and (boot_st.get("status") == "clean")
+    if not s5_ok:
+        ok = False
+    lines.append(f"- Память и самовосстановление: search_hits=`{len(hits)}`, consolidate=`{cons.get('status')}`, recovery=`{boot_st.get('status')}`\n")
     return ok
 
 
@@ -783,6 +865,12 @@ def main() -> int:
         except Exception as exc:
             ok_all = False
             lines.append(f"- ОШИБКА раздела 5 (подсистемы): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_stage5_subsystems(lines, tmp_data, art_dir):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 6 (Этап 5): `{type(exc).__name__}: {exc}`\n")
     finally:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")
