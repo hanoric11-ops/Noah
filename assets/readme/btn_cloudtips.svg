@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="388" height="88" viewBox="0 0 388 88" role="img" aria-label="Поддержать проект на CloudTips">
+  <defs>
+    <linearGradient id="ctBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="384" height="84" rx="18" fill="url(#ctBg)" stroke="#a5f3fc" stroke-opacity="0.65" stroke-width="1.6"/>
+  <rect x="3" y="3" width="382" height="40" rx="16" fill="url(#shine)"/>
+  <rect x="18" y="18" width="52" height="52" rx="14" fill="#083344" fill-opacity="0.32"/>
+  <path d="M44 57 C44 57 29 47.5 29 38.5 C29 34 32.5 31 36.5 31 C39.5 31 42.2 32.8 44 35.4 C45.8 32.8 48.5 31 51.5 31 C55.5 31 59 34 59 38.5 C59 47.5 44 57 44 57 Z" fill="#ffffff"/>
+  <text x="84" y="39" fill="#ffffff" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="18" font-weight="800">Поддержать · CloudTips</text>
+  <text x="84" y="61" fill="#ecfeff" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13" font-weight="600">Карты РФ · СБП · Быстрый донат</text>
+  <text x="364" y="51" text-anchor="end" fill="#ffffff" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="18" font-weight="800">↗</text>
+</svg>
