@@ -101,3 +101,49 @@ register(Action(
     risk="confirm",
     func=a2a_send,
 ))
+
+
+def exo_status() -> str:
+    """Показать состояние настроенных узлов LAN-кластера exo (safe)."""
+    from noah.exo_cluster import probe_exo_cluster
+
+    st = probe_exo_cluster()
+    lines = [f"exo LAN-кластер: онлайн {st['online']} из {st['total']} узлов."]
+    for n in st["nodes"]:
+        state = f"онлайн (модели: {', '.join(n['models']) or '—'})" if n["online"] else f"офлайн ({n['error']})"
+        lines.append(f"• {n['node']}: {state}")
+    return "\n".join(lines)
+
+
+def exo_dispatch(prompt: str, node: str = "", model: str = "") -> str:
+    """Отправить запрос на узел LAN-кластера exo с DLP-проверкой (confirm)."""
+    from noah.exo_cluster import dispatch_exo_task
+
+    _ok, msg = dispatch_exo_task(prompt=prompt, node=node, model=model)
+    return msg
+
+
+register(Action(
+    name="exo_status",
+    description="Проверить доступность настроенных локальных/LAN узлов распределённого вывода exo.",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="safe",
+    func=exo_status,
+))
+
+register(Action(
+    name="exo_dispatch",
+    description="Отправить задачу в локальный/LAN кластер exo через DLP-фильтр (требует подтверждения).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "Текст задачи для узла кластера."},
+            "node": {"type": "string", "description": "URL узла exo (опционально).", "default": ""},
+            "model": {"type": "string", "description": "ID модели на узле exo (опционально).", "default": ""},
+        },
+        "required": ["prompt"],
+    },
+    risk="confirm",
+    func=exo_dispatch,
+))
+

@@ -2962,7 +2962,7 @@ class Panel(QMainWindow):
             f"v{__version__} · Голос: 15 голосов Blue TTS v3, уши GigaAM-v3\n"
             "Надзиратель — ГОТОВ: белый список сети, socket-guard, DLP\n"
             "Разум + Саморазвитие — граф знаний, пул агентов, песочница\n"
-            "v0.37 — Личности SillyTavern, Аватар, Appgen, Hot-plug плагины")
+            "Этапы 1–6 — Вакансии, Плагины, Platega, Model-Optimizer, exo, Релиз EXE")
         self.home_road.setObjectName("sysLine")
         self.home_road.setWordWrap(True)
         self.home_road.setAlignment(Qt.AlignTop)
@@ -3041,6 +3041,8 @@ class Panel(QMainWindow):
                  ("moon", "Сон", self._sleep_confirm),
                  ("globe", "Браузер", lambda: self.bus.send({"type": "quick.run", "name": "start_program", "args": {"program": "браузер"}})),
                  ("refresh", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})),
+                 ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
+                 ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
                  ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
@@ -4109,6 +4111,11 @@ class Panel(QMainWindow):
         sub.setObjectName("pageSub")
         sub.setWordWrap(True)
         v.addWidget(sub)
+        self.actions_filter = QLineEdit()
+        self.actions_filter.setPlaceholderText("Поиск действия по названию или описанию (например: job, models, appgen, exo)…")
+        self.actions_filter.setClearButtonEnabled(True)
+        self.actions_filter.textChanged.connect(self._filter_actions_list)
+        v.addWidget(self.actions_filter)
         self.actions_list = QListWidget()
         self.actions_list.setWordWrap(True)
         self.actions_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -4166,8 +4173,12 @@ class Panel(QMainWindow):
         self.bus.send({"type": "actions.list"})
         self._toast(APP_NAME, f"Правило для «{name}»: {self.cmb_action_policy.currentText()}", 4000)
 
+    def _filter_actions_list(self, _text: str = "") -> None:
+        self._fill_actions(list(getattr(self, "_actions_cache", []) or []))
+
     def _fill_actions(self, items: list[dict]) -> None:
         self._actions_cache = items
+        q = str(self.actions_filter.text() if hasattr(self, "actions_filter") else "").strip().lower()
         cur_name = ""
         if self.actions_list.currentItem() is not None:
             cur_name = str(self.actions_list.currentItem().data(Qt.UserRole) or "")
@@ -4180,6 +4191,9 @@ class Panel(QMainWindow):
         reselect = None
         for a in items:
             name = str(a.get("name") or "")
+            desc_s = str(a.get("description") or "")
+            if q and q not in name.lower() and q not in desc_s.lower():
+                continue
             risk = a.get("risk", "динамический")
             pol = str(a.get("policy") or overrides.get(name, "auto") or "auto")
             disp_risk = pol if pol in ("safe", "confirm", "deny") else risk

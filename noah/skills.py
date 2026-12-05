@@ -30,7 +30,7 @@ import shutil
 from pathlib import Path
 
 from noah.config import load as _load_cfg
-from noah import BASE_DIR
+from noah import BASE_DIR, RESOURCE_DIR
 
 CONFIG = _load_cfg()
 
@@ -596,6 +596,9 @@ class SkillRegistry:
             if base_data_skills not in dirs:
                 dirs.append(base_data_skills)
             dirs.append(BASE_DIR / "docs" / "skills")
+            res_skills = RESOURCE_DIR / "docs" / "skills"
+            if res_skills not in dirs:
+                dirs.append(res_skills)
             self.dirs = dirs
             self._user_dir = app_d / "skills"
             self._state_file = app_d / "skills_plugins_state.json"
@@ -731,7 +734,11 @@ class SkillRegistry:
             d = Path(d)
             if not d.is_dir():
                 continue
-            is_builtin = (d.resolve() == (BASE_DIR / "docs" / "skills").resolve())
+            builtin_dirs = {
+                (BASE_DIR / "docs" / "skills").resolve(),
+                (RESOURCE_DIR / "docs" / "skills").resolve(),
+            }
+            is_builtin = d.resolve() in builtin_dirs
             for sub in sorted(d.iterdir(), key=lambda p: p.name):
                 if not sub.is_dir():
                     continue

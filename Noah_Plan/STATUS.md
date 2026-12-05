@@ -1,10 +1,27 @@
 # Текущий статус проекта «Ной»
 
-> Обновлено: 03.12.2026 (v0.37.1 — завершены шаги 1–3 дорожной карты v0.37:
-> №30 SillyTavern UI+ядро, №29 Airi живость аватара, №42 bolt.diy + №43 onlook;
-> до этого 03.12.2026 — v0.37.0 старт №30 SillyTavern; 02.12.2026 — код-аудит).
+> Обновлено: 05.12.2026 (v0.37.2 — Этапы 5–6 и финал коммерческой упаковки:
+> frozen `.exe` ресурсы/конфиг/навыки, `build_exe.py` (`VSVersionInfo`, Inno Setup, `--dry-run`),
+> `prepare_release.py --pack`, Platega-витрины/вебхуки, Model-Optimizer GGUF, опциональный LAN `exo`,
+> фильтр действий и быстрые плитки в панели;
+> до этого 03.12.2026 — v0.37.1 и v0.37.0).
 > Полная сверка реального состояния репозитория, кода и плана.
 > План — в `NOAH_PLAN.md`. Этот файл — статус на момент сверки.
+
+## 📦 v0.37.2 — Этапы 5–6, frozen EXE и коммерческий релиз (05.12.2026)
+
+1. **Frozen `.exe` и переносимая сборка (`noah/__init__.py`, `noah/config.py`, `noah/skills.py`)**:
+   - Разделены `BASE_DIR` (каталог `Noah.exe` в frozen-режиме), `RESOURCE_DIR` (`_MEIPASS`) и безопасный fallback `LOG_DIR` в `DATA_DIR/logs` при read-only установке;
+   - `config.py` читает встроенный очищенный `config.default.json` и безопасно сохраняет в `app_data_dir()` при невозможности записи рядом с `.exe`;
+   - `SkillRegistry` подключает встроенные `docs/skills/` из `RESOURCE_DIR`, чтобы `Noah.exe` видел все 219 системных навыков.
+2. **Сборка `Noah.exe` и инсталлятор (`scripts/build_exe.py`, `scripts/prepare_release.py`, `ci/build_exe.yml`)**:
+   - Исправлены `--add-data` пути ресурсов (`docs/skills`, `docs/assets`, `noah/templates`, `assets` сохраняют структуру), корректный Windows `VSVersionInfo(...)`, `--windowed`, `--icon Noah.ico`, очищенный `config.default.json`, `--dry-run` и генерация Inno Setup скрипта `build/Noah_Setup.iss`;
+   - `prepare_release.py --pack` собирает чистый коммерческий portable-ZIP без секретов/профилей + `SHA256SUMS.txt`.
+3. **Этапы 5–6 функционал (`noah/payments.py`, `noah/model_optimizer.py`, `noah/exo_cluster.py`)**:
+   - `noah/payments.py` + `appgen_payment_snippet` + шаблон `store`: заказы и XSS-безопасный блок оплаты `Platega` (`platega.com` в `ALLOWED_HOSTS`), константная проверка HMAC-SHA256 вебхука;
+   - `noah/model_optimizer.py` + `models_quant_plan` / `models_quantize`: расчёт квантов GGUF (`Q2_K`..`Q8_0`) под бюджет 5–6 ГБ VRAM и защищённый запуск `llama-quantize`;
+   - `noah/exo_cluster.py` + `exo_status` / `exo_dispatch`: опциональный LAN-кластер вывода (`127.0.0.1:52415`/private LAN/whitelist) с DLP-проверкой;
+   - `noah/ui/panel.py`: фильтр списка действий (`actions_filter`), быстрые плитки «Вакансии» и «Здоровье ПК».
 
 ## 🚀 v0.37.1 — шаги 1–3 дорожной карты выполнены (03.12.2026)
 

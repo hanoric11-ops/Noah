@@ -3,11 +3,46 @@
 # анкета-знакомство, контакты/навыки/проекты — личные разделы.
 import copy
 import json
+import os
 import threading
+from pathlib import Path
 
-from noah import BASE_DIR
+from noah import BASE_DIR, RESOURCE_DIR
+from noah.paths import app_data_dir
 
 CONFIG_PATH = BASE_DIR / "config.json"
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
+
+
+def _resolve_read_path() -> Path:
+    """Выбрать config.json для чтения с поддержкой frozen .exe и read-only установки."""
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return CONFIG_PATH
+    env_p = str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()
+    if env_p:
+        return Path(env_p)
+    user_p = Path(app_data_dir()) / "config.json"
+    if CONFIG_PATH.exists():
+        # При frozen-сборке в read-only каталоге предпочтём пользовательскую копию в app_data_dir
+        if RESOURCE_DIR != BASE_DIR and user_p.exists():
+            return user_p
+        return CONFIG_PATH
+    if user_p.exists():
+        return user_p
+    for cand in (RESOURCE_DIR / "config.default.json", RESOURCE_DIR / "config.json"):
+        if cand.exists():
+            return cand
+    return CONFIG_PATH
+
+
+def _resolve_write_path() -> Path:
+    """Выбрать записываемый путь config.json (уважая подмену CONFIG_PATH в тестах)."""
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return CONFIG_PATH
+    env_p = str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()
+    if env_p:
+        return Path(env_p)
+    return CONFIG_PATH
 
 DEFAULTS: dict = {
     "hub_port": 8765,
@@ -47,6 +82,10 @@ DEFAULTS: dict = {
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
         "models_dir": "",                # авто-выбор лучшего диска (пусто → анализ дисков)
+        "exo": {                         # опциональный LAN-кластер вывода (Этап 6)
+            "enabled": False,
+            "nodes": ["http://127.0.0.1:52415"],
+        },
         "cloud": {
             "enabled": True,
             "provider": "groq",          # groq | openrouter | glm | glm_bigmodel
@@ -341,9 +380,10 @@ def _migrate_profiles(cfg: dict) -> None:
 def load() -> dict:
     with _LOCK:
         raw = {}
-        if CONFIG_PATH.exists():
+        rpath = _resolve_read_path()
+        if rpath.exists():
             try:
-                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                raw = json.loads(rpath.read_text(encoding="utf-8"))
             except Exception:
                 raw = {}
         cfg = deep_merge(DEFAULTS, raw)
@@ -413,7 +453,15 @@ def load() -> dict:
 
 
 def save(cfg: dict) -> None:
+    payload = json.dumps(cfg, ensure_ascii=False, indent=2)
     with _LOCK:
-        CONFIG_PATH.write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        wpath = _resolve_write_path()
+        try:
+            wpath.parent.mkdir(parents=True, exist_ok=True)
+            wpath.write_text(payload, encoding="utf-8")
+        except OSError:
+            if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+                raise
+            fallback = Path(app_data_dir()) / "config.json"
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            fallback.write_text(payload, encoding="utf-8")
