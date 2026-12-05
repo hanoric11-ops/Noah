@@ -2,7 +2,7 @@
 # проверка чистоты релиза, синтаксис (compileall), pyflakes (undefined names),
 # весь набор pytest, самопроверка Разума (34/34) и диагностика голоса (--no-mic).
 # Запускается на облачном runner windows-latest на каждый пуш в main/arena/* и вручную.
-name: Noah Checkup (полная проверка)
+name: Noah Checkup
 
 on:
   workflow_dispatch:
@@ -15,8 +15,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     env:
-      NOAH_DATA_DIR: ${{ runner.temp }}\noah-data
-      QT_QPA_PLATFORM: offscreen
+      QT_QPA_PLATFORM: "offscreen"
       PYTHONIOENCODING: "utf-8"
       PYTHONUTF8: "1"
     steps:
@@ -26,52 +25,53 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: "Зависимости (облачный Windows-бегун)"
+      - name: Configure environment and install dependencies
         shell: bash
         run: |
+          echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-data" >> "$GITHUB_ENV"
           python -m pip install --upgrade pip
           pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent python-docx openpyxl python-pptx pypdf
           pip install pytest pyflakes
 
-      - name: 1. Проверка готовности релиза (prepare_release --check)
+      - name: 1. Release readiness check (prepare_release --check)
         shell: bash
         run: python scripts/prepare_release.py --check
 
-      - name: 2. Синтаксис всех модулей (compileall)
+      - name: 2. Syntax check (compileall)
         shell: bash
         run: python -m compileall -q noah tests scripts run_noah.py check_voice.py
 
-      - name: 3. Статический анализ (pyflakes, неопределённые имена)
+      - name: 3. Static analysis (pyflakes undefined names)
         shell: bash
         run: |
           python -m pyflakes noah tests scripts > pyflakes.log || true
           if grep -iE "undefined name|is not defined" pyflakes.log; then
-            echo "::error::Найдены неопределённые имена — см. pyflakes.log"
+            echo "::error::Undefined names found - see pyflakes.log"
             exit 1
           else
-            echo "pyflakes: чисто (0 undefined names)"
+            echo "pyflakes: clean (0 undefined names)"
           fi
 
-      - name: 4. Полный тест-набор (pytest)
+      - name: 4. Full pytest suite
         shell: bash
         run: |
           python -m pytest tests/ -q --tb=short 2>&1 | tee pytest_out.txt
           exit ${PIPESTATUS[0]}
 
-      - name: 5. Самопроверка Разума (mind selftest)
+      - name: 5. Mind selftest
         shell: bash
         run: python -m noah.mind.selftest --report noah_report.txt
 
-      - name: 6. Диагностика голоса (без микрофона)
+      - name: 6. Voice diagnostics (no-mic)
         shell: bash
         run: python check_voice.py --no-mic
 
-      - name: Сводка в GitHub Step Summary
+      - name: Write GitHub Step Summary
         if: always()
         shell: bash
         run: |
           {
-            echo "## Noah Cloud Checkup (\`windows-latest\`)"
+            echo "## Noah Cloud Checkup (windows-latest)"
             echo ""
             if [ -f pytest_out.txt ]; then
               echo "### Pytest"
@@ -87,7 +87,7 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Отчёты — артефакт
+      - name: Upload checkup reports
         uses: actions/upload-artifact@v4
         if: always()
         with:
