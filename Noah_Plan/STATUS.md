@@ -117,8 +117,8 @@
 |---|---|---|
 | Runtime-проверка на ПК | 🔴 низкий (требует живое железо) | compression/auto-continue/overflow, Blue TTS v3, voice commands, быстрые ответы, выбор аватару, single instance, бэкапы — проверить на реальном ПК |
 | Требование №4 — 165+ навыков | ✅ ЗАВЕРШЕНО (v0.34.6) | 210 SKILL.md валидны; MANIFEST.md консистентен; list_skills работает |
-| Требование №13 — C++/exe | 🟡 средний | llama.cpp под вопросом (решение 28.11); exe-инфраструктура готова (`scripts/build_exe.py`), финальный C++-переход |
-| Финал коммерческого продукта | 🟡 средний | деперсонализация сделана; требует финальная проверка: упаковка без личных данных, запуск под другим железом |
+| Требование №13 — C++/exe | ✅ `Noah.exe` + Inno Setup + Portable ZIP (`v0.37.2`) | `scripts/build_exe.py`, `prepare_release.py`, `ci/build_exe.yml` (нативный C++-перенос — финальный резерв) |
+| Финал коммерческого продукта | ✅ Упаковка без личных следов и токенов (`v0.37.2`) | `prepare_release.py --pack` (`sanitize_commercial_config`), ждёт живой проверки чистой среды на ПК |
 
 ---
 
@@ -127,12 +127,14 @@
 | Параметр | Значение |
 |---|---|
 | Репозиторий | github.com/hanoric11-ops/Noah |
-| Ветка (работа) | `main` (с 01.12.2026; ранее — `arena/07b37283-noah`) |
+| Ветка (работа) | `arena/3cf795d2-noah` / `main` |
 | Ветка (основная) | `main` |
-| Текущая версия | **v0.37.0** |
-| Python-файлов | 57 |
-| Строок кода (noah/) | ~24 700 |
-| Внешние зависимости | requests, websockets, sounddevice, numpy, onnxruntime, ruaccent (+ необязательные: faster-whisper, blue-onnx, trimesh, Pillow) |
+| Текущая версия | **v0.37.2** |
+| Python-файлов (`noah/`) | 118 |
+| Строк кода (`noah/`) | ~53 450 |
+| Действий / Навыков / Иконок / Хостов | 109 действий · 219 `SKILL.md` · 41 SVG · 53 хоста `ALLOWED_HOSTS` |
+| Автотесты | 373 passed (песочница) · 379 passed + Pass 1–5 (30/30) на ПК `noah-pc` |
+| Зависимости | requests, websockets, sounddevice, numpy, onnxruntime, ruaccent, PySide6, psutil, mss, send2trash, Pillow, python-docx, openpyxl, python-pptx, pypdf |
 
 ## 🔄 Последние коммиты (22)
 
@@ -190,19 +192,19 @@
 
 | # | Требование | Статус | Коммит/код |
 |---|---|---|---|
-| 1 | Внутренняя студия | ✅ Полностью (фото+видео LTX+фильмы MPT+текст+история+стили) | `noah/actions/studio.py` (v0.33.5–0.33.21) |
-| 2 | Генератор приложений | ✅ Полностью (web/fullstack/python + запуск в окне процесса) | `noah/actions/appgen.py` (v0.33.6/0.33.14/0.33.23) |
-| 3 | Карта архитектуры | ✅ (SVG-карта) | `noah/actions/archmap.py` (v0.33.7) |
-| 4 | 165+ навыков | ✅ Прототип SKILL.md (210 навыков), валидация | `skills/` (v0.33.11) |
-| 5 | Максимальная приватность | ✅ | supervisor.py (IP-whitelist, DLP) |
-| 6 | Песочница | ✅ Полностью (запуск + код + файлы + лимит памяти) | `noah/actions/sandbox.py` (v0.33.8/0.33.28) |
-| 7 | Работа со всеми файлами | ✅ | actions/files.py |
-| 8 | Надзиратель ДО саморазвития | ✅ | supervisor.py + mind подчиняется |
-| 9 | Бэкапы (лимит 5) | ✅ | `ed7d363` (MAX_AUTO_KEEP=5; в config.json `backup.keep=10` — конфиг переопределяет) |
-| 10 | Single instance | ✅ + v0.36.6 (устаревший lock снимается автоматически) | `40bba43` + `c19db9a` |
-| 11 | 3D-аватары + Самурай | ✅ | `3491676` (avatar_lib) |
-| 12 | Скорость как у Алисы | ✅ (быстрый путь + кеш + ленивый старт v0.34.1) | `eb4f45c` + `b0d8ac4` |
-| 13 | Fинальный C++/exe | ⏳ Финальная фаза | llama.cpp под вопросом |
+| 1 | Внутренняя студия | ✅ Полностью (фото+видео LTX+фильмы MPT+текст+история+стили) | `noah/actions/studio.py` |
+| 2 | Генератор приложений | ✅ Полностью (`web`/`fullstack`/`python`/`store` + `bolt.diy`/`onlook` + `Platega`) | `noah/actions/appgen.py`, `noah/payments.py` |
+| 3 | Карта архитектуры | ✅ (SVG/PNG) | `noah/actions/archmap.py` |
+| 4 | 165+ навыков | ✅ 219 `SKILL.md` + hot-plug плагины (`plugin.json`) | `docs/skills/`, `noah/skills.py` |
+| 5 | Максимальная приватность | ✅ (53 хоста whitelist, `socket_guard`, DLP, `access_tiers`) | `noah/supervisor.py`, `noah/access_tiers.py` |
+| 6 | Песочница | ✅ Полностью (запуск + `CodeActionExecutor` + файлы + лимит памяти) | `noah/actions/sandbox.py`, `noah/code_action.py` |
+| 7 | Работа со всеми файлами | ✅ (фасад `files` + `office` + `cleanup`) | `noah/actions/files.py`, `office.py`, `cleanup.py` |
+| 8 | Надзиратель ДО саморазвития | ✅ | `noah/supervisor.py` + `noah/mind/` |
+| 9 | Бэкапы | ✅ (`MAX_AUTO_KEEP=5` в коде; `backup.keep=10` в `config.json`) | `noah/backup.py` |
+| 10 | Single instance | ✅ + автоснятие устаревшего lock (`OpenProcess` / `os.kill`) | `run_noah.py` |
+| 11 | 3D-аватары + Самурай | ✅ + 39 моделей Grab3D + свои модели + живость `Airi` | `noah/ui/avatar_lib.py`, `avatar.py` |
+| 12 | Скорость как у Алисы | ✅ (быстрый путь + кеш + ленивый старт + IPW/маршрутизатор) | `noah/core.py`, `noah/brains/` |
+| 13 | Финальный C++/exe | ✅ `Noah.exe` + Inno Setup + Portable ZIP готовы (нативный C++ — финальный резерв) | `scripts/build_exe.py`, `prepare_release.py` |
 
 ## 📦 Каталог внешних проектов (43)
 

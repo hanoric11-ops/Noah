@@ -1,5 +1,30 @@
 # Исправления в проекте Noah
 
+## 5 декабря 2026 — v0.37.0 → v0.37.2: этапы 1–6 дорожной карты, адаптивный локальный ИИ, почта/платежи/упаковка, порядок в CI
+
+Завершены все пункты дорожной карты `v0.37` и этапы 1–6 плана интеграции:
+
+1. **Карточки персонажей и живость аватара (`v0.37.0–v0.37.1`)**:
+   - `noah/personas.py` — импорт карточек SillyTavern (JSON V1/V2/V3 и PNG-чанки `chara`/`ccv3`), врезка в системный промпт ядра и выбор в панели / веб-пульте.
+   - `noah/ui/avatar.py` — живость `Airi` (моргание, микросаккады взгляда, наклон головы, 5-полосная речевая волна, микроэмоции).
+2. **Мозг v2, память, поиск работы и обучение (`v0.37.1`)**:
+   - `noah/brains/router.py`, `planner.py`, `ipw.py`, `code_action.py`, `mcp_bridge.py` — ролевая маршрутизация (`main`/`selfdev`/`guard`/`planner`), пул субагентов, выполнение кода в песочнице, метрики IPW и MCP-мост.
+   - Адаптивный локальный движок `PrismML-Eng/llama.cpp` (CUDA 12.4 / Vulkan / CPU, потолок `vram_cap_gb = 8.0 ГБ`, перенос слоёв `--n-gpu-layers`, поддержка `Ternary-Bonsai-2.5-27B-Q2_0`), фоновый режим саморазвития `selfdev` (`8081` + ночной допрогон).
+   - `noah/mind/knowledge.py`, `compressor.py`, `finetune.py` — граф знаний, изоляция памяти по профилям, сжатие контекста и подготовка DLP-очищенного SFT/QLoRA датасета (`train_unsloth.py`).
+   - `noah/actions/job_search.py` + навык `ai-job-search` + быстрая плитка «Вакансии».
+3. **Руки, голос, навыки, студия, игры (`v0.37.1–v0.37.2`)**:
+   - `cli_hands`, `gui_agent`, **219 навыков (`SKILL.md`)** + hot-plug плагины (`plugin.json`), `skill_forge`.
+   - `noah/voice_director.py` (поддержка `Qwen3-TTS` / `qwentts-cli` поверх `Blue TTS v3` и `GigaAM-v3`).
+   - `noah/actions/appgen.py` — шаблоны `bolt.diy` + снапшоты `.history/vN` + визуальный инспектор `onlook` + витрина `store`.
+   - `noah/game_bridge.py` — игровой мост `game.*` со строгим whitelist и DLP.
+4. **Мультипользовательность, безопасность, почта и коммерция (`v0.37.1–v0.37.2`)**:
+   - `noah/gateway.py` + `noah/a2a.py` + `noah/actions/email.py` (Яндекс Почта / Mail.ru / IMAP+SMTP), `noah/remote/` (`/v1/*` API для `Open-WebUI`, `PairDrop`, `Appgen Live Preview`, `Syncthing`), `check_url` (`urlscan.io`) + `reverse_audit`.
+   - `noah/payments.py` (`Platega` + HMAC-вебхуки + DLP-проверка до редактирования), `noah/model_optimizer.py` (план квантов + `llama-quantize`), `noah/exo_cluster.py` (опциональный LAN `exo`).
+5. **Кроссплатформенность, коммерческая упаковка и CI (`v0.37.2`)**:
+   - Поддержка Linux (`noah_setup_linux.sh`, `noah_gui.sh`, `noah_console.sh`, XDG autostart, PipeWire/PulseAudio, `wl-copy`/`xclip`, `tesseract`, `grim`), поиск действий и быстрые плитки в панели.
+   - Поддержка frozen-сборки (`RESOURCE_DIR`, `app_data_dir()`), `scripts/build_exe.py` (`Noah.exe` + `VSVersionInfo` + `build/Noah_Setup.iss`), `scripts/prepare_release.py --pack` (`Noah-v0.37.2-portable.zip` + `SHA256SUMS.txt`).
+   - Облачные workflows GitHub Actions (`.github/workflows/{checkup,build_exe,build_apk}.yml` + `ci/`), перевод `hardware-verify.yml` в ручной `workflow_dispatch`, удаление устаревших одноразовых патчеров `fix_panel.py`/`fix_voice.py`/`Noah_PatchPanel.bat`.
+
 ## 30 ноября 2026 — v0.36.4: библиотека аватаров, один студийный голос, уши GigaAM, нагрузка по всем ресурсам
 
 Четыре требования хозяина — четыре сделанных дела. Ни одно не «спрятано

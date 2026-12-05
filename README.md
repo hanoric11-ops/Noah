@@ -1,107 +1,117 @@
 # Ной — локальный ИИ-ассистент для ПК
 
-> **v0.36.6** · Hybrid local AI assistant · 100% бесплатно и локально
+> **v0.37.2** · Hybrid local AI assistant · 100% бесплатно и локально
 > План и статус: [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md) ·
-> [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)
+> [`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md) ·
+> [`docs/PROJECT_STAGE.md`](docs/PROJECT_STAGE.md)
 
 **Ной** — гибридный локальный ИИ-ассистент для компьютера. Работает на
-Вашем ПК: понимает русскую речь, видит экран, общается звучащем голосом,
-управляет файлами и приложениями. Полностью бесплатно и локально —
-личные данные не покидают ПК без Вашего разрешения. Ной отвечает на
-любой вопрос и помогает в чём угодно — работа и резюме в первую очередь;
-несколько человек за одним ПК — у каждого свой профиль и свой уровень
-доступа (owner/verified/unverified).
+Вашем ПК: понимает русскую речь, видит экран, общается живым голосом,
+управляет файлами и приложениями, помогает с работой, разработкой и
+повседневными задачами. Полностью бесплатно и локально — личные данные
+не покидают ПК без Вашего разрешения. За одним ПК могут работать
+несколько человек — у каждого свой профиль, изолированная память и
+уровень доступа (`owner` / `verified` / `unverified`).
 
 ## ⬇️ Готовые сборки (скачать)
 
-Установочные файлы собираются автоматически (GitHub Actions). Прямые
-ссылки работают, когда сборка уже запускалась хотя бы раз (см. ниже):
+Установочные и переносимые пакеты собираются на облачных раннерах GitHub Actions
+(`.github/workflows/build_exe.yml` и `.github/workflows/build_apk.yml` — не нагружают ПК пользователя).
+Прямые ссылки работают после публикации первого релиза по тегу `v*`:
 
 | Файл | Платформа | Скачать (последний релиз) |
 |---|---|---|
-| **Noah.exe** — установка Ной на ПК | Windows 10/11 x64 | [`Скачать Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/latest/download/Noah.exe) |
+| **Noah.exe** — приложение / установщик на ПК | Windows 10/11 x64 | [`Скачать Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/latest/download/Noah.exe) |
+| **Noah-v0.37.2-portable.zip** — чистый переносимый архив | Windows / Linux | [`Releases`](https://github.com/hanoric11-ops/Noah/releases) |
 | **NoahMobile.apk** — ИИ-ассистент на Android | Android 7.0+ | [`Скачать NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/latest/download/NoahMobile.apk) |
 
 Страница всех релизов: **[Releases](https://github.com/hanoric11-ops/Noah/releases)**.
 
-Как получить сборку (один клик):
+Как получить сборку или запустить проверку в облаке:
 
-- **Noah.exe** — Actions → «Build Noah.exe (Windows)» → Run workflow.
-  Собирается PyInstaller'ом на Windows-бегуне (`scripts/build_exe.py`,
-  один файл: лаунчер + весь пакет noah + ресурсы). Готовый exe — в
-  артефактах job'а; на теге `v*` — автоматически в релизе.
-- **NoahMobile.apk** — Actions → «Build Noah APK (Android)» → Run workflow.
-  Собирается Gradle'ом из `android/` — ассистент Ноя для телефона:
-  чат, быстрые команды, общая память с ПК, действия, голосовой ввод.
-- **Полный чекап проекта** — Actions → «Noah Checkup (полная проверка)»:
-  синтаксис всех модулей, pyflakes, весь pytest-набор, самопроверка
-  Разума и диагностика голоса. Запускается сам на каждый пуш.
+- **Noah.exe и Portable ZIP** — Actions → «Build Noah.exe (Windows)» → Run workflow
+  (облачный `windows-latest`: `prepare_release.py --check`, PyInstaller-сборка
+  `scripts/build_exe.py` с ресурсами/иконкой/версией и `build/Noah_Setup.iss` для Inno Setup,
+  плюс `prepare_release.py --pack` и `SHA256SUMS.txt`). На теге `v*` файлы
+  автоматически прикладываются к релизу.
+- **NoahMobile.apk** — Actions → «Build Noah APK (Android)» → Run workflow
+  (облачный `ubuntu-latest`, Gradle-сборка из `android/`).
+- **Облачный чекап проекта** — Actions → «Noah Checkup (полная проверка)»:
+  `prepare_release --check`, `compileall`, `pyflakes`, весь `pytest`-набор,
+  самопроверка Разума и диагностика голоса (`--no-mic`). Работает на
+  облачном `windows-latest`.
+- **Проверка на живом ПК** — Actions → «Noah Hardware Verify (self-hosted PC)» →
+  Run workflow (запускается **только вручную** через `workflow_dispatch`,
+  чтобы не мешать локальным GPU-задачам и обучению моделей на ПК).
 
 ## ✨ Возможности
 
-- **🎤 Голосовой диалог** — распознавание (GigaAM-v3 — основные уши,
-  faster-whisper — запасные) и озвучка (Blue TTS v3 — студийное качество,
-  44,1 кГц, 15 голосов) полностью офлайн
-- **🧠 Гибридный мозг + адаптивный `llama-server`** — локальная Ollama ИЛИ
-  встроенный адаптивный `llama-server` (поддержка **обычных GGUF-моделей**
-  и **`Ternary-Bonsai-2.5-27B Q2_0`** через форк **`PrismML-Eng/llama.cpp`**
-  с автоподбором **CUDA 12.4 / Vulkan / CPU** и ограничением VRAM
-  **`<= 8 ГБ`** с автооффлоадом слоёв в системную RAM для массовых ПК);
-  ролевой мозг `selfdev` (порт `8081`) с приоритетом фонового самоанализа
-- **👁️ Видит экран** — смотрит на рабочий стол по запросу (Windows WinRT OCR /
-  Linux Tesseract + локальные vision-модели), без фонового слива
-- **📄 Работа с файлами** — чтение, правка, индексация диска (Windows и Linux), Office/PDF
-- **🛠️ Действия** — процессы, кроссплатформенная оболочка `run_shell`
-  (PowerShell на Windows / bash на Linux), почта **`mail` (IMAP/SMTP:
-  Яндекс Почта, Mail.ru)** + **`gmail`**, `telegram`, `discord`,
-  вспоминание, поиск в интернете, анализ кода (AST + `VirusTotal`),
-  рабочие потоки `n8n`, `browser-use`, системные навыки (`SKILL.md`)
-- **🛡️ Надзиратель** — блок неприкосновенности: контролирует исходящий
-  трафик, блокирует передачу данных без разрешения, самокопии, угрозы
-- **🎨 3D-аватары** — библиотека Grab3D (39 моделей, CC0) + свои модели
-  (glb/gltf/obj/fbx) с выбором в настройках
-- **⚡ Скорость как у Алисы** — быстрый путь ответов (приветствие,
-  благодарность, состояние) + кеш повторных вопросов
-- **💾 Бэкапы** — автоснапшоты (лимит 5) + ручная загрузка;
-  **single instance** — защита от параллельных запусков
-- **🔧 Самосовершенствование** — мозг умеет обучаться и улучшать себя
+- **🎤 Голосовой диалог и студийный звук** — распознавание (`GigaAM-v3` int8 —
+  основные уши, `faster-whisper` — запасные) и озвучка (`Blue TTS v3` — 44,1 кГц,
+  15 голосов + опциональный `Qwen3-TTS` / `qwentts-cli` с клонированием голоса и
+  `VoiceDirector`); всё работает офлайн
+- **🧠 Гибридный мозг v2 + адаптивный `llama-server`** — локальный `PrismML-Eng/llama.cpp`
+  (автоподбор **CUDA 12.4 / Vulkan / CPU**, потолок `vram_cap_gb = 8.0 ГБ` с
+  оффлоадом слоёв и поддержку `Ternary-Bonsai-2.5-27B Q2_0`), Ollama, облачный
+  резерв, **IPW-маршрутизатор** под бюджет 5–6 ГБ VRAM, планировщик с под-агентами
+  (`Planner`, `AgentPool`), `CodeActionExecutor` в песочнице, `MCP`-мост,
+  **Model-Optimizer** (`models_quant_plan` / `models_quantize`) и опциональный LAN-кластер `exo`
+- **🧩 Разум и память** — изоляция памяти по профилям, семантический граф знаний,
+  сжатие длинного контекста (`ContextCompressor`), ролевой `selfdev` (`8081`, режим
+  `background_first` + ночной цикл), подготовка датасетов SFT/QLoRA (`train_unsloth.py`)
+- **🎭 Личности, живой 3D-аватар и игры** — карточки персонажей `SillyTavern`
+  (JSON/PNG), 39 моделей Grab3D + свои `.glb/.gltf/.obj/.fbx`, живая анимация
+  аватара (моргание, саккады взгляда, 5-полосный эквалайзер речи, микроэмоции),
+  игровой мост `game_bridge`
+- **👁️ Зрение и управление ПК** — локальный просмотр экрана (WinRT OCR / Tesseract +
+  VLM), `GUI`-агент, `CLI`-руки, быстрый индекс файлов, поиск вакансий и резюме
+  (`job_search`), диагностика и очистка диска (`cleanup`), `Office`/`PDF`
+- **🏗️ Студия, генератор приложений и витрины** — ComfyUI / LTX-Video /
+  MoneyPrinterTurbo, генератор `appgen` (`web` / `fullstack` / `python` / `store`) с
+  итеративными правками (`bolt.diy`), визуальным редактором тем (`onlook`) и
+  платёжными ссылками/вебхуками `Platega`
+- **📱 Веб-пульт и шлюз** — мобильный пульт (`8800`) с OpenAI-совместимым API
+  (`/v1/models`, `/v1/chat/completions`), обменом файлами PairDrop, живым превью
+  `appgen`, `Syncthing`-бэндлами, шлюзом Telegram/Discord/Yandex Mail IMAP+SMTP/Gmail
+  и подписанным межузловым обменом `A2A`
+- **🛠️ 109 действий и 219 навыков (`SKILL.md`)** — включая hot-plug плагины
+  (`plugin.json`), живой поиск в панели и быструю проверку URL/файлов (`reverse_audit`,
+  AST + `VirusTotal`)
+- **🛡️ Надзиратель и коммерческая готовность** — неприкосновенный whitelist
+  (53 хоста), `socket_guard`, DLP-фильтрация исходящего трафика и платежей,
+  очистка личных данных для релиза (`prepare_release.py --pack`), бэкапы и
+  single-instance (`noah.lock`)
 
 ## 📋 Требования пользователя (13 пунктов)
 
-| # | Требование | Статус | Коммит |
+| # | Требование | Статус | Реализация |
 |---|---|---|---|
-| 1 | Внутренняя студия (фото/видео/текст/фильмы) | ✅ Полностью | v0.33.5–0.33.21 |
-| 2 | Генератор full-stack приложений | ✅ Полностью | v0.33.6/0.33.14/0.33.23 |
-| 3 | Карта архитектуры | ✅ (SVG-карта) | v0.33.7 |
-| 4 | 165+ проверенных навыков | ✅ 210 навыков (SKILL.md) | v0.33.11 |
-| 5 | Максимальная приватность | ✅ (whitelist + DLP) | supervisor.py |
-| 6 | Песочница (код + файлы + лимит памяти) | ✅ Полностью | v0.33.8/0.33.28 |
-| 7 | Работа со всеми файлами | ✅ (фасад `files`) | actions/files.py |
-| 8 | Надзиратель ДО саморазвития | ✅ | supervisor.py + mind |
-| 9 | Бэкапы (лимит 5) | ✅ | `ed7d363` |
-| 10 | Single instance | ✅ (устаревший lock снимается автоматически — v0.36.6) | `40bba43` + `c19db9a` |
-| 11 | 3D-аватары + Самурай | ✅ | `3491676` |
-| 12 | Скорость как у Алисы | ✅ (быстрый путь + кеш + ленивый старт) | `eb4f45c` + v0.34.1 |
-| 13 | Финальный C++/exe | 🔶 Инфраструктура готова (llama.cpp под вопросом) | `scripts/build_exe.py` |
+| 1 | Внутренняя студия (фото/видео/текст/фильмы) | ✅ Выполнено | `noah/actions/studio.py` |
+| 2 | Генератор full-stack приложений + превью + оплата | ✅ Выполнено | `noah/actions/appgen.py`, `noah/payments.py` |
+| 3 | Карта архитектуры | ✅ Выполнено (SVG/PNG) | `noah/actions/archmap.py` |
+| 4 | 165+ проверенных навыков | ✅ 219 навыков (`SKILL.md` + hot-plug) | `docs/skills/`, `noah/skills.py` |
+| 5 | Максимальная приватность | ✅ Whitelist + `socket_guard` + DLP | `noah/supervisor.py`, `noah/access_tiers.py` |
+| 6 | Песочница (код + файлы + лимит памяти) | ✅ Выполнено | `noah/actions/sandbox.py`, `noah/code_action.py` |
+| 7 | Работа со всеми файлами | ✅ Фасад `files` + `office` | `noah/actions/files.py`, `office.py` |
+| 8 | Надзиратель ДО саморазвития | ✅ Выполнено | `noah/supervisor.py` + `noah/mind/` |
+| 9 | Бэкапы | ✅ (5 по умолчанию в коде, 10 в `config.json`) | `noah/backup.py` |
+| 10 | Single instance | ✅ (устаревший lock снимается автоматически) | `run_noah.py` |
+| 11 | 3D-аватары + Самурай + свои модели + живость | ✅ Выполнено | `noah/ui/avatar_lib.py`, `avatar.py` |
+| 12 | Скорость как у Алисы | ✅ Быстрый путь + кеш + ленивый старт | `noah/core.py`, `noah/brains/` |
+| 13 | Коммерческий exe / инсталлятор / C++-план | ✅ `Noah.exe` + Inno Setup + Portable ZIP готовы; нативный C++-перенос — в финальном резерве | `scripts/build_exe.py`, `prepare_release.py` |
 
-## 📦 Каталог внешних проектов (43)
+## 📦 Каталог внешних проектов и Этапы развития
 
-Из 43 найденных проектов: 40 из скриншотов хозяина (решения 28.11.2026)
-+ 3 новых (решения 01.12.2026 — №41–43):
+Все отобранные проекты и этапы развития (Этапы 1–6 дорожной карты)
+реализованы в кодовой базе к `v0.37.2`:
+- Память/контекст/работа: граф знаний, `ContextCompressor`, изоляция по профилям, `ai-job-search`;
+- Мозг v2: `Planner` + `AgentPool`, `CodeActionExecutor`, `IPW`, `MCP`-слой, `QLoRA` (`train_unsloth.py`);
+- Голос/руки/навыки: `Qwen3-TTS` (`qwentts-cli`) + `VoiceDirector`, `cli_hands`, `gui_agent`, hot-plug `plugin.json`;
+- Компаньон/дизайн/игры: `SillyTavern` (`personas`), живость `Airi`, `bolt.diy` + `onlook` в `appgen`, `Open-WebUI` `/v1/*`, `PairDrop`, `Syncthing`, `game_bridge`;
+- Безопасность/коммерция/дистрибуция: `GatewayRouter` + `A2A`, `check_url` + `reverse_audit`, `Platega`, `Model-Optimizer`, LAN `exo`, `Noah.exe` + Inno Setup + `Noah-v0.37.2-portable.zip`.
 
-- **✅ Интегрировать — 15** (включая 3 недавнего решения):
-  `alibaba/open-code-review` (анализ/критика кода),
-  `n8n-io/n8n` (рабочие потоки),
-  `browser-use/browser-use` (поиск без личного браузера);
-  карточки персонажа SillyTavern (№30) — v0.37
-- **🔶 Опции — 15** (вкл. №41 **Qwen3-TTS** — второй рот + нейроклон голоса;
-  №42 **bolt.diy** — итеративный цикл правок в генераторе приложений;
-  №43 **onlook** — визуальный дизайнер поверх превью appgen)
-- 🔍 Наблюдать — 5 · 🔧 Внешние инструменты — 2
-- ❌ Не переносить — 5 · ⚠️ Под вопросом — 1 (`llama.cpp`, для C++-перехода №13)
-
-Полный каталог с вердиктами и дорожными картами (v0.30 и v0.37) — в
-[`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md).
+Полный каталог и статус этапов — в [`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md)
+и [`Noah_Plan/ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md`](Noah_Plan/ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md).
 
 ## 🏗️ Архитектура
 
@@ -126,13 +136,13 @@
   - `main.py` — точка входа
 - **`android/`** — ассистент Ной на Android (обёртка мобильной страницы
   `noah/remote`; сборка через GitHub Actions — см. «Готовые сборки»)
-- **`ci/`** — workflow-файлы GitHub Actions для копирования в
-  `.github/workflows/` (у GitHub-приложения нет права workflows —
-  поэтому добавляются вручную один раз; см. `ci/README.md`)
-- **`Noah_Plan/`** — план и статус: `NOAH_PLAN.md` + `STATUS.md`
-- **`runtime/`** — встроенный Python (не требует установленного Python)
-- **`docs/`** — документация и справочник навыков
-- **`scripts/`** — установочные и диагностические скрипты
+- **`.github/workflows/` и `ci/`** — облачный чекап (`checkup.yml`), сборка
+  `Noah.exe` + Portable ZIP (`build_exe.yml`), сборка `NoahMobile.apk` (`build_apk.yml`)
+  и ручная проверка на реальном ПК (`hardware-verify.yml`)
+- **`Noah_Plan/`** — план, аудит и статус: `NOAH_PLAN.md`, `STATUS.md`, `AUDIT.md`, `ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md`
+- **`runtime/`** — встроенный Python для Windows (не требует установленного Python)
+- **`docs/`** — документация и справочник из 219 навыков (`docs/skills/`)
+- **`scripts/`** — сборка (`build_exe.py`, `prepare_release.py`), диагностика железа (`verify_hardware.py`), 5 прогонов роя (`swarm_pass*.py`) и оркестратор CI (`ci_runner.py`)
 
 ## 🚀 Установка и запуск (два варианта: Windows и Linux)
 
@@ -148,10 +158,11 @@
 2. **Установите Python и библиотеки (при запуске из исходников):**
    - Запустите двойным кликом **`Ной_Починка_Питона.bat`** (или `Noah_FixPython.bat`) — он установит встроенный Python 3.11+ в `runtime/` и все зависимости из `requirements.txt` (включая `PySide6`, `pycaw`, `sounddevice`, `onnxruntime`).
 3. **Запустите Ноя:**
-   - **`Noah_GUI.bat`** (или `Ной.bat`) — графическая панель, аватар и трей;
-   - **`Noah_Hidden.bat`** — скрытый старт в системный трей;
-   - **`Noah_Console.bat`** — текстовый консольный режим;
-   - **`Ной_Диагностика.bat`** — диагностика мозга, голоса и устройств (отчёт в `data/voice_report.txt`).
+   - **`Noah_GUI.bat`** (или `Ной_GUI.bat`) — графическая панель, аватар и трей;
+   - **`Noah.bat`** (или `Ной.bat`) — текстовый консольный режим (`run_noah.py --console`);
+   - `python run_noah.py --hidden` — скрытый старт в системный трей;
+   - **`Noah_VoiceDiag.bat`** (или `Ной_Диагностика.bat`) — диагностика голоса, микрофона и устройств;
+   - **`Noah_Selftest.bat`** (или `Ной_Разум.bat`) — самопроверка Разума.
 4. **Настройте локальный ИИ (`PrismML llama.cpp` / Ollama) в Настройках:**
    - Выберите `Движок локально: llamacpp` (или `ollama`) и нажмите **«Скачать PrismML»** — Ной автоматически подберёт и скачает прекомпилированный бинарник `PrismML-Eng/llama.cpp` (`CUDA 12.4` для NVIDIA от GTX 10-й серии и выше, `Vulkan` для AMD/Intel, или `CPU`), а также сможет запускать и обычные `.gguf`, и `Ternary-Bonsai-2.5-27B-Q2_0`.
    - По умолчанию потолок видеопамяти задан **`vram_cap_gb = 8.0 ГБ`** — лишние слои автоматически переносятся в RAM (`--n-gpu-layers`), чтобы Ной уверенно работал на массовых ПК.
@@ -246,28 +257,52 @@ AST-статический работает как обычно, VirusTotal пр
 
 | Элемент | Статус |
 |---|---|
-| Шина, гибридный мозг, диалог | ✅ |
-| Голосовой тракт (уши/рот/Blue TTS) | ✅ |
-| Видение экрана, файлы, вспоминание | ✅ |
-| Надзиратель (трафик/DLP/самокопие) | ✅ |
-| Анализ кода (AST + VirusTotal) | ✅ |
-| Рабочие потоки n8n | ✅ |
-| Интернет в отдельном браузере (browser-use) | ✅ |
-| Интеграции (Telegram/Discord/Gmail) | ✅ |
-| Бэкапы (лимит 5) + single instance | ✅ |
-| 3D-аватары + Самурай | ✅ |
-| Скорость (быстрый путь + кеш + ленивый старт) | ✅ |
-| Песочница, персонализация ОС, живой ИИ | ✅ |
-| Студия, генератор приложений, 210 навыков | ✅ |
-| Новые 2026-ые SVG-иконки UI | ✅ (v0.34.2) |
-| Сверка защиты (токены, guard, DLP) | ✅ (v0.34.3–v0.34.4) |
-| Деперсонализация → коммерческий продукт | ✅ (v0.34.5) |
-| CI-чекап + сборки exe/apk в Actions | ✅ (v0.36.0) |
-| Карточки персонажа, живость аватара, bolt.diy-цикл, onlook-дизайнер, Qwen3-TTS | 🔶 План v0.37 (решения 01.12.2026) |
-| Финальный C++/exe | 🔶 Инфраструктура готова (llama.cpp под вопросом) |
+| Шина, гибридный мозг v2 (`Router` + `Planner` + `IPW` + `MCP`) | ✅ (v0.37.2) |
+| Голосовой тракт (`GigaAM-v3` + `Blue TTS v3` + опц. `Qwen3-TTS`) | ✅ |
+| Память, граф знаний, сжатие контекста и дообучение `QLoRA` | ✅ |
+| Видение экрана, `cli_hands`, `gui_agent`, файлы, офис, индексация | ✅ |
+| Надзиратель (53 хоста `ALLOWED_HOSTS`, `socket_guard`, DLP, `reverse_audit`) | ✅ |
+| Анализ кода (AST + VirusTotal + `check_url` + `reverse_audit`) | ✅ |
+| Рабочие потоки `n8n`, `browser-use`, `Telegram`/`Discord`/`Яндекс Почта`/`Gmail` | ✅ |
+| Адаптивный `PrismML llama-server` (`<= 8 ГБ VRAM`), `selfdev` (`8081`), `exo` LAN | ✅ |
+| Бэкапы + single instance + кроссплатформенность Windows/Linux | ✅ |
+| 3D-аватары (39 Grab3D + свои модели + живость `Airi`) + `SillyTavern` + `game_bridge` | ✅ |
+| Скорость (быстрый путь + кеш + ленивый старт + стриминг) | ✅ |
+| Песочница, очистка ПК, живой ИИ (`Разум`) | ✅ |
+| Студия, `appgen` (`bolt.diy` + `onlook` + `Platega`), **219 навыков** + hot-plug | ✅ |
+| Поиск работы (`ai-job-search` + плитка «Вакансии») и `41` SVG-иконка UI | ✅ |
+| Веб-пульт (`/v1/*`, `PairDrop`, `Syncthing`), Android APK, шлюз `GatewayRouter` | ✅ |
+| Деперсонализация + упаковка (`Noah.exe` + `Noah_Setup.iss` + Portable ZIP) | ✅ (v0.37.2) |
+| CI-чекап (`checkup.yml`) + сборки `.exe`/`.apk` в GitHub Actions | ✅ |
+| Финальный нативный C++-перенос (требование №13) | 🔶 Долгосрочный резерв после приёмки |
 
 ## 📖 История версий
 
+- **v0.37.2** — коммерческий релиз-кандидат и завершение Этапов 5–6:
+  поддержка frozen-запуска (`RESOURCE_DIR` для `assets/`, `docs/skills/`,
+  `config.json` + пользовательские данные в `app_data_dir()`), `scripts/build_exe.py`
+  с версионным ресурсом `VSVersionInfo`, генерацией Inno Setup скрипта
+  `build/Noah_Setup.iss` и `--dry-run`; `scripts/prepare_release.py --pack`
+  (чистый portable ZIP без секретов и личных следов + `SHA256SUMS.txt`);
+  приём платежей `Platega` (`noah/payments.py` + шаблон витрины `store` +
+  HMAC-вебхуки + DLP-проверка сырых заголовков); планировщик квантов
+  `Model-Optimizer` (`noah/model_optimizer.py` + `llama-quantize`);
+  опциональный LAN-кластер `exo` (`noah/exo_cluster.py`); поиск действий
+  и быстрые плитки в панели; облачные GitHub Actions (`checkup.yml`,
+  `build_exe.yml`, `build_apk.yml`) и перевод самохостингового `hardware-verify.yml`
+  в ручной `workflow_dispatch`.
+- **v0.37.1** — Этапы 1–4 дорожной карты v0.37: живой аватар `Airi`
+  (моргание, микросаккады, наклон, 5-полосная речевая волна), `appgen`
+  с итерациями `bolt.diy` (`.history/vN`) и визуальным инспектором `onlook`,
+  `VoiceDirector` с поддержкой `Qwen3-TTS`, hot-plug плагинов `plugin.json`
+  (`219` системных навыков), игровой мост `game_bridge`, `Planner` +
+  `AgentPool`, `CodeActionExecutor`, `IPW`, `MCP`-мост, граф знаний +
+  `ContextCompressor`, `ai-job-search`, `cli_hands` + `gui_agent`,
+  мультипользовательский `GatewayRouter` + `A2A`, `check_url` + `reverse_audit`,
+  `QLoRA` (`mind/finetune.py`), `/v1/*` API + `PairDrop` + `Syncthing`,
+  адаптивный `PrismML llama-server`, Яндекс Почта IMAP/SMTP, Linux-адаптация.
+- **v0.37.0** — карточки персонажей в формате SillyTavern (`noah/personas.py`,
+  JSON V1/V2/V3 и PNG `chara`/`ccv3`) и врезка личности в контекст Разума.
 - **v0.36.6** — код-аудит запуска (сбой хозяина: окно «Ной уже запущен
   (PID 11696)» при неработающем Ное): устаревший lock-файл
   (`data/noah.lock` от аварийно завершённого прошлого запуска или
@@ -477,13 +512,19 @@ AST-статический работает как обычно, VirusTotal пр
 ## 📄 Документация
 
 - **[`Noah_Plan/NOAH_PLAN.md`](Noah_Plan/NOAH_PLAN.md)** — полный план:
-  принципы, стек, архитектура, 8 фаз, 13 требований, каталог 40 проектов,
-  дорожная карта v0.30, интеграции, аппендикс
+  принципы, стек, архитектура, фазы, 13 требований, каталог проектов,
+  дорожная карта v0.37, интеграции
 - **[`Noah_Plan/STATUS.md`](Noah_Plan/STATUS.md)** — текущий статус:
-  репозиторий, коммиты, требования, аудит, живой TODO
-- **[`TODO.md`](TODO.md)** — задачи по приоритету
+  репозиторий, коммиты, требования, аудит
+- **[`Noah_Plan/ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md`](Noah_Plan/ИНТЕГРАЦИЯ_И_РАЗВИТИЕ.md)** —
+  этапы 0–6 интеграции внешних проектов
+- **[`docs/PROJECT_STAGE.md`](docs/PROJECT_STAGE.md)** — сводный срез
+  этапа проекта и карты компонентов
+- **[`docs/API_KEYS.md`](docs/API_KEYS.md)** — руководство по ключам
+  провайдеров, почте, `Platega` и внешним сервисам
+- **[`TODO.md`](TODO.md)** — задачи и история работ
 - **[`AGENTS.md`](AGENTS.md)** — правила работы с репозиторием
-- **[`CHANGES.md`](CHANGES.md)** — истории изменений
+- **[`CHANGES.md`](CHANGES.md)** — история изменений
 
 ## 📄 Лицензия
 

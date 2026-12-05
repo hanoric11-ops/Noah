@@ -2,8 +2,7 @@
 # страницы noah/remote: чат с Ноем, быстрые команды, общая память с ПК,
 # действия, голосовой ввод). Сборка Gradle без внешних зависимостей.
 # Запуск: Actions → «Build NoahMobile.apk (Android)» → Run workflow.
-# Готовый APK — в артефактах job'а; на теге v* — прикрепляется к релизу
-# (прямая ссылка в README: releases/latest/download/NoahMobile.apk).
+# Выполняется на облачном runner ubuntu-latest (не нагружает ПК владельца).
 name: Build NoahMobile.apk (Android)
 
 on:
