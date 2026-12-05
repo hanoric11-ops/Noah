@@ -55,8 +55,24 @@ jobs:
 
       - name: Сборка APK (Gradle, android/)
         run: |
-          gradle -p android assembleDebug --no-daemon --stacktrace
+          set +e
+          gradle -p android assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::Gradle failed: $(tail -n 35 gradle_build.log | tr '\n' ' ')"
+            tail -n 80 gradle_build.log >> "$GITHUB_STEP_SUMMARY" || true
+            exit "$rc"
+          fi
+          ls -la android/app/build/outputs/apk/debug/
           cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
+
+      - name: Логи при ошибке Gradle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: gradle_build.log
 
       - name: Артефакт NoahMobile.apk
         uses: actions/upload-artifact@v4
