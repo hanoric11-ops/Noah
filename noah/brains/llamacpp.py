@@ -215,7 +215,19 @@ class LlamaCppProvider(OpenAICompatProvider):
         except requests.exceptions.RequestException as e:
             raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
         if r.status_code != 200:
-            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {(r.text or '')[:200]}")
+            err_txt = (r.text or "")[:300]
+            if r.status_code == 400 and tools:
+                log.warning(
+                    "llama.cpp HTTP 400 с tools (%s) — повторяю запрос без tools",
+                    err_txt[:140],
+                )
+                return self.chat(
+                    messages,
+                    tools=None,
+                    on_delta=on_delta,
+                    cancel_event=cancel_event,
+                )
+            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {err_txt[:200]}")
         try:
             return self._parse_ok(r)
         except FallbackNeeded as e:

@@ -53,7 +53,7 @@ def main() -> int:
     if ggufs:
         gguf = ggufs[0]
         llm_port = free_port()
-        ls.start(gguf, port=llm_port, ctx=2048, n_gpu_layers="auto", flash_attn=True)
+        ls.start(gguf, port=llm_port, ctx=8192, n_gpu_layers="auto", flash_attn=True)
         deadline = time.time() + 120.0
         while time.time() < deadline:
             try:
@@ -155,6 +155,7 @@ def main() -> int:
                                 time.sleep(0.08)
                             assert seen_thinking, "не было статуса thinking"
                             assert ans, "пустой ответ chat.assistant от живого llama-server"
+                            assert not ans.startswith("[ОШИБКА]"), f"ошибка ядра в GPU E2E чате: {ans}"
                             hist = core._memory.get_history(core._memory.session, limit=20)
                             assert any(h.get("role") == "assistant" and ans[:12] in str(h.get("content", "")) for h in hist)
                             return f"GPU ответ: {ans[:80]!r}, сохранено записей в SQLite: {len(hist)}"

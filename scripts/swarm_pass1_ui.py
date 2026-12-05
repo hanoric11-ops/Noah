@@ -109,7 +109,7 @@ def main() -> int:
                 _pump(app, 250)
                 win.grab().save(str(art / "pass1_home.png"))
 
-                # 1. Все 13 кнопок бокового меню + проверка ненулевой геометрии страниц
+                # 1. Все кнопки бокового меню + проверка ненулевой геометрии страниц
                 def _check_all_nav():
                     clicked = []
                     for btn in win.nav_buttons:
@@ -122,9 +122,9 @@ def main() -> int:
                         clicked.append((idx, btn.property("label")))
                     QTest.mouseClick(win.nav_buttons[0], Qt.LeftButton)
                     _pump(app, 60)
-                    return f"прокликано {len(clicked)}/13 страниц меню"
+                    return f"прокликано {len(clicked)}/{len(win.nav_buttons)} страниц меню"
 
-                rep.check("Клик по всем 13 разделам боковой навигации", _check_all_nav)
+                rep.check("Клик по всем разделам боковой навигации", _check_all_nav)
 
                 # 2. Все 12 плашек командного центра (PAGE_HOME)
                 def _check_all_home_tiles():
@@ -382,7 +382,7 @@ def main() -> int:
                         _pump(app, 50)
                         av.set_state("idle")
                         av_note = f"avatar_snap={len(av.animation_snapshot())}"
-                    return f"все 13 разделов + TitleBar + {av_note} отработали без сбоев"
+                    return f"все {len(win.nav_buttons)} разделов + TitleBar + {av_note} отработали без сбоев"
 
                 rep.check("Напоминания/Контакты/Проекты/Файлы/Действия/Журнал/Разум/Настройки/Поиск/Аватар", _check_remaining_pages)
 

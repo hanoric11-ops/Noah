@@ -217,3 +217,68 @@ def test_swarm_unlimited_and_attachments_and_panel_markers(tmp_path):
     # Проверка APK naming в workflow
     apk_wf = Path(".github/workflows/build_apk.yml").read_text(encoding="utf-8")
     assert "NoahMobile.apk" in apk_wf
+
+
+def test_game_saves_same_timestamp_collision_and_llamacpp_tools_fallback(tmp_path, monkeypatch):
+    import datetime as _dt
+    from noah.actions import game_saves as gs
+    from noah.brains import llamacpp as lc_mod
+    from noah import backup as bak_mod, paths as paths_mod
+
+    # 1. Имитируем замороженные часы (как в тике системного таймера Windows)
+    monkeypatch.setenv("NOAH_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(paths_mod, "_app_data_done", False)
+    monkeypatch.setattr(bak_mod, "resolve_backup_root", lambda: tmp_path / "backups")
+
+    class _FrozenDT(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 20, 0, 0, 123456)
+
+    monkeypatch.setattr(gs._dt, "datetime", _FrozenDT)
+
+    save_dir = tmp_path / "saves"
+    save_dir.mkdir(parents=True)
+    sf = save_dir / "slot1.sav"
+    sf.write_bytes(b"V1")
+    r1 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    sf.write_bytes(b"V2")
+    r2 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    sf.write_bytes(b"V3")
+    r3 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    assert r1["ok"] and r2["ok"] and r3["ok"]
+    assert len({r1["archive"], r2["archive"], r3["archive"]}) == 3
+
+    zips = sorted(gs.game_saves_backups_dir("testgame").glob("save_*.zip"))
+    assert len(zips) == 2
+    rest = gs.restore_game_backup("TestGame", archive=zips[0].name, path=str(save_dir))
+    assert rest["ok"] and sf.read_bytes() == b"V2"
+
+    # 2. LlamaCppProvider.chat при HTTP 400 с tools повторяет без tools
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, code, data=None, text=""):
+            self.status_code = code
+            self._data = data or {}
+            self.text = text
+
+        def json(self):
+            return self._data
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **kw):
+        calls.append(dict(json or {}))
+        if (json or {}).get("tools"):
+            return _FakeResp(400, text="exceed_context_size_error")
+        return _FakeResp(200, data={"choices": [{"message": {"content": "Принято"}}]})
+
+    monkeypatch.setattr(lc_mod.requests, "post", _fake_post)
+    prov = lc_mod.LlamaCppProvider(base_url="http://127.0.0.1:8080/v1", model="test.gguf")
+    out_txt, out_tcs = prov.chat(
+        [{"role": "user", "content": "привет"}],
+        tools=[{"type": "function", "function": {"name": "a", "parameters": {}}}],
+    )
+    assert len(calls) == 2
+    assert "tools" in calls[0] and "tools" not in calls[1]
+    assert out_txt == "Принято" and out_tcs == []
