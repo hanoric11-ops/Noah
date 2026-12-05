@@ -51,6 +51,10 @@ DEFAULTS: dict = {
     "brains": {
         # local_first | cloud_first | local_only
         "route_mode": "local_first",
+        # Этап 3 (3.1): явное снятие потолков токенов, контекста, шагов роя
+        # и VRAM-запретов при тяжёлых задачах (Studio / AppGen / RAG / Код / Обучение).
+        "unlimited_heavy_mode": False,
+        "agent_pool_auto": True,
         "local": {
             "enabled": True,
             "provider": "llamacpp",  # или "ollama"
@@ -78,6 +82,21 @@ DEFAULTS: dict = {
             "main": "",                  # разговор, действия, навыки — «главный мозг»
             "selfdev": "",               # отчёты о развитии, самоанализ (напр. bonsai-2.5-27b-q2)
             "planner": "",               # декомпозиция сложных задач и пул под-агентов (Этап 2)
+            "guard": "",                 # автоанализ отчётов Надзирателя и рисков (Этап 2 п. 2.1)
+            "chat": "",                  # профиль задачи: обычный диалог
+            "code": "",                  # профиль задачи: код и двухфазное код-ревью
+            "appgen": "",                # профиль задачи: генератор приложений
+            "studio": "",                # профиль задачи: студия, книги и сценарии
+            "rag": "",                   # профиль задачи: глубокий RAG и анализ документов
+        },
+        # Адаптивный выбор по профилю задачи (auto | local | cloud)
+        "task_models": {
+            "chat": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "code": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "appgen": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "studio": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "rag": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
+            "planner": {"mode": "auto", "local_model": "", "cloud_provider": "", "cloud_model": ""},
         },
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
@@ -111,6 +130,13 @@ DEFAULTS: dict = {
                 "model": "glm-4.5-flash",
                 "base_url": "",
             },
+            "guard": {                   # роль Надзирателя: проверка рисков/событий (Этап 2)
+                "enabled": False,
+                "provider": "glm",       # glm | glm_bigmodel | groq | openrouter
+                "api_key": "",
+                "model": "glm-4.5-flash",
+                "base_url": "",
+            },
         },
     },
     # Фаза 5 «Профили»: за одним ПК сидят несколько людей (хозяин, супруга…).
@@ -123,7 +149,13 @@ DEFAULTS: dict = {
         "ask_on_start": False,           # спрашивать «кто за компьютером?» при запуске
         "wizard_on_start": True,         # v0.9.0: анкета-знакомство при первом запуске профиля
         "data": {
-            "default": {"user_name": "", "user_city": ""},
+            "default": {
+                "user_name": "",
+                "user_city": "",
+                "avatar_style": "android",
+                "tts_voice": "maya",
+                "language": "ru",
+            },
         },
     },
     # v0.9.0 «Проводник»: индекс файлов строится в фоне и ПОЛНОСТЬЮ локально.
@@ -156,6 +188,8 @@ DEFAULTS: dict = {
         "overrides": {},                 # личные правила риска по имени действия: auto|safe|confirm|deny
     },
     "ui": {
+        "language": "ru",            # язык интерфейса (ru | en | ...)
+        "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "avatar_size": 150,
@@ -236,15 +270,37 @@ DEFAULTS: dict = {
         "voice_dsp": False,
         "experimental_voices": False,
         "tts_idle_unload_min": 0,  # 0 = рот всегда тёплый (мгновенный ответ)
+        # Опциональный внешний OpenAI-совместимый сервер Speaches (мультиязычный TTS/STT)
+        "speaches": {
+            "enabled": False,
+            "base_url": "http://127.0.0.1:8000",
+            "api_key": "",
+            "tts_model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
+            "tts_voice": "af_heart",
+            "stt_model": "Systran/faster-whisper-small",
+            "use_for_stt": False,
+        },
     },
     # v0.9.5 «Надзиратель»: правила в noah/supervisor.py (НЕПРИКОСНОВЕННЫЙ
     # БЛОК — правятся только кодом, config на них не влияет). Здесь только
     # лёгкие настройки эксплуатации.
     "supervisor": {
         "sample_interval": 20,       # период проверки соединений Ной, сек
+        "isolated_worker": True,     # запускать изолированный процесс supervisor_worker
     },
     "backup": {
-        "keep": 10,                  # v0.9.5: сколько бэкапов хранить (ротация)
+        "keep": 5,                   # v0.9.5 / Stage 1: сколько бэкапов хранить (ротация)
+    },
+    "remote": {
+        "enabled": True,             # автостарт локального web/mobile пульта (порт 8800)
+        "port": 8800,
+        "host": "0.0.0.0",
+    },
+    "gateway": {
+        "poll_enabled": True,        # фоновый опрос мессенджеров и почты (Telegram/Discord/IMAP/Gmail)
+        "poll_interval_s": 25,
+        "auto_reply_telegram": True,
+        "auto_reply_discord": False,
     },
     # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
     # папка данных определяется ВСЕГДА в noah/paths.py::app_data_dir.
@@ -313,6 +369,7 @@ DEFAULTS: dict = {
         "user_email": "me",
     },
     "security": {
+        "lock_whitelist": False,     # запретить чтение allowed_hosts_extra из config.json
         "virustotal": {
             "api_key": "",
         },

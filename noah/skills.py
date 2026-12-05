@@ -554,22 +554,67 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "реверс": ["reverse-sandbox-audit"],
     "статический анализ": ["reverse-sandbox-audit", "code-review"],
     "подозрительный файл": ["reverse-sandbox-audit"],
+    # ===== K-Dense-AI научные навыки (177) =====
+    "биоинформат": ["biopython", "scikit-bio", "scanpy", "alphagenome"],
+    "геном": ["alphagenome", "biopython", "scikit-bio"],
+    "днк": ["biopython", "alphagenome"],
+    "рнк": ["scanpy", "bulk-rnaseq", "biopython"],
+    "одноклеточ": ["scanpy", "anndata"],
+    "белок": ["esm", "biopython"],
+    "молекул": ["rdkit", "datamol", "deepchem", "torchdrug"],
+    "хемоинформат": ["rdkit", "datamol"],
+    "квантов": ["qiskit", "cirq"],
+    "астроном": ["astropy"],
+    "символьн": ["sympy"],
+    "нейронаук": ["neurokit2", "neuropixels-analysis"],
+    "экг": ["neurokit2"],
+    "клиническ": ["clinical-reports", "clinical-decision-support", "pyhealth"],
+    "грант": ["research-grants"],
+    "научная статья": ["scientific-writing", "bgpt-paper-search", "peer-review"],
+    "научный график": ["scientific-visualization", "matplotlib"],
+    "статистическ": ["statistical-analysis", "statsmodels", "pymc"],
+    "регресси": ["statsmodels", "scikit-learn"],
+    "кластериз": ["scikit-learn", "scanpy"],
+    "граф": ["networkx", "archify-diagrams"],
+    "постер": ["latex-posters"],
+    "реценз": ["peer-review", "scholar-evaluation"],
 }
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
-    """Возвращает (поле, тело). frontmatter без парсера YAML — ключ: значение."""
+    """Возвращает (поле, тело). Читает только верхнеуровневые поля YAML frontmatter."""
     m = _FRONT_RE.match(text.lstrip())
     if not m:
         return {}, text
     fm = m.group(1)
     body = m.group(2)
     fields: dict[str, str] = {}
-    for line in fm.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or ":" not in line:
+    multiline_key: str | None = None
+    multiline_buf: list[str] = []
+    for raw in fm.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
             continue
-        key, _, val = line.partition(":")
-        fields[key.strip().lower()] = val.strip().strip('"').strip("'")
+        if raw[:1] in (" ", "\t", "-"):
+            if multiline_key is not None:
+                multiline_buf.append(raw.strip())
+            continue
+        if multiline_key is not None:
+            fields[multiline_key] = " ".join(multiline_buf).strip()
+            multiline_key = None
+            multiline_buf = []
+        if ":" not in raw:
+            continue
+        key, _, val = raw.partition(":")
+        k = key.strip().lower()
+        v = val.strip().strip('"').strip("'")
+        if v in (">", "|", ">-", "|-"):
+            multiline_key = k
+            multiline_buf = []
+        elif v:
+            fields[k] = v
+        else:
+            fields.setdefault(k, "")
+    if multiline_key is not None:
+        fields[multiline_key] = " ".join(multiline_buf).strip()
     return fields, body
 
 

@@ -247,3 +247,60 @@ class GUIAgent:
         elif st.op == "wait":
             time.sleep(min(0.5, st.seconds))
         return {"ok": True, "dry_run": False, "step": st.to_dict()}
+
+    def find_element_by_text(self, target_text: str) -> dict:
+        """Найти координаты (x, y) UI-элемента по его тексту через локальный OCR или VLM."""
+        needle = str(target_text or "").strip()
+        if not needle:
+            return {"ok": False, "error": "Нужен текст целевого элемента."}
+        obs = self.observe(
+            question=(
+                f'Найди элемент интерфейса с текстом "{needle}" и верни ТОЛЬКО JSON '
+                '{"x": <int>, "y": <int>, "confidence": <0..1>}.'
+            )
+        )
+        # 1. Пробуем распарсить JSON-координаты из VLM / ScreenWatcher
+        summary = str(obs.get("summary") or "")
+        m = re.search(r"\{[^}]*\"x\"\s*:\s*(\d+)[^}]*\"y\"\s*:\s*(\d+)[^}]*\}", summary)
+        if m:
+            return {
+                "ok": True,
+                "x": int(m.group(1)),
+                "y": int(m.group(2)),
+                "source": "vlm",
+                "target": needle,
+            }
+        # 2. Локальный OCR (pytesseract) по снятому скриншоту, если доступен
+        shot = str(obs.get("screenshot_path") or "")
+        if shot and Path(shot).is_file():
+            try:
+                import pytesseract  # type: ignore
+                from PIL import Image
+                img = Image.open(shot)
+                data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+                low_needle = needle.lower()
+                for idx, word in enumerate(data.get("text") or []):
+                    if low_needle in str(word or "").lower():
+                        x = int(data["left"][idx]) + int(data["width"][idx]) // 2
+                        y = int(data["top"][idx]) + int(data["height"][idx]) // 2
+                        return {"ok": True, "x": x, "y": y, "source": "ocr", "target": needle}
+            except Exception:
+                pass
+        return {
+            "ok": False,
+            "target": needle,
+            "error": obs.get("error") or f"Не удалось определить координаты элемента «{needle}».",
+            "summary": summary[:300],
+        }
+
+    def click_text(self, target_text: str, *, dry_run: bool = True) -> dict:
+        """Найти элемент по тексту (OCR/VLM) и выполнить клик по нему."""
+        loc = self.find_element_by_text(target_text)
+        if not loc.get("ok"):
+            return loc
+        res = self.execute_step(
+            {"op": "click", "x": loc["x"], "y": loc["y"], "note": f"click:{target_text[:40]}"},
+            dry_run=dry_run,
+        )
+        res["located"] = loc
+        return res

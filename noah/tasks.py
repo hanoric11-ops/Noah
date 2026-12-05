@@ -49,11 +49,12 @@ class TaskManager:
     """Запуск/остановка/статус фоновых задач Ной."""
 
     def __init__(self, supervisor=None, systemwatch=None, data_dir=None,
-                 mind=None) -> None:
+                 mind=None, gateway_daemon=None) -> None:
         self.supervisor = supervisor
         self.syswatch = systemwatch
         self.data_dir = Path(data_dir) if data_dir else None
         self.mind = mind                    # v0.29.0: Разум Ной (или None)
+        self.gateway_daemon = gateway_daemon
         self._stop = threading.Event()
         self._threads: dict[str, threading.Thread] = {}
         self._started_at = 0.0
@@ -88,9 +89,19 @@ class TaskManager:
                              name="noah-tasks-guard")
         g.start()
         self._threads["guard"] = g
+        if self.gateway_daemon is not None:
+            try:
+                self.gateway_daemon.start()
+            except Exception:
+                pass
 
     def stop(self) -> None:
         self._stop.set()
+        if self.gateway_daemon is not None:
+            try:
+                self.gateway_daemon.stop()
+            except Exception:
+                pass
         if self.supervisor is not None:
             try:
                 self.supervisor.close()
@@ -143,6 +154,11 @@ class TaskManager:
                     self.mind.pulse()        # фоновый (primary) + ночной (secondary)
                 except Exception:
                     pass
+            try:
+                from noah.actions.game_saves import auto_backup_tracked_games
+                auto_backup_tracked_games(only_if_changed=True)
+            except Exception:
+                pass
 
     def _guard_loop(self) -> None:
         """Авто-перезапуск задач, если поток умер (Надзиратель/наблюдатель)."""
@@ -152,6 +168,8 @@ class TaskManager:
                     self.supervisor.start()
                 if self.syswatch is not None and not self.syswatch.running:
                     self.syswatch.start()
+                if self.gateway_daemon is not None and not self.gateway_daemon.running:
+                    self.gateway_daemon.start()
             except Exception:
                 pass
 

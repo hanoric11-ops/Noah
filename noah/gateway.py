@@ -127,6 +127,26 @@ class GatewayRouter:
     def _state_file(self) -> Path:
         return _gateway_state_path(self._data_dir)
 
+    def _cursors_file(self) -> Path:
+        return self._state_file().with_name("cursors.json")
+
+    def _load_cursors(self) -> dict:
+        try:
+            raw = json.loads(self._cursors_file().read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except Exception:
+            pass
+        return {}
+
+    def _save_cursors(self, cursors: dict) -> None:
+        p = self._cursors_file()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(cursors, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     def _load_stats(self) -> dict:
         try:
             raw = json.loads(self._state_file().read_text(encoding="utf-8"))
@@ -251,7 +271,7 @@ class GatewayRouter:
             if chat_id:
                 req["chat_id"] = str(chat_id)
             res = core.handle_message(req) or {}
-            reply_text = str(res.get("text") or res.get("reply") or "").strip()
+            reply_text = str(res.get("content") or res.get("text") or res.get("reply") or "").strip()
             outcome = "ok"
         else:
             reply_text = (
@@ -292,8 +312,15 @@ class GatewayRouter:
             "reply": reply_text,
         }
 
-    def poll_telegram_once(self, core=None, limit: int = 5) -> dict:
-        """Безопасно забрать новые сообщения из Telegram Bot API (если настроен)."""
+    def poll_telegram_once(
+        self,
+        core=None,
+        limit: int = 10,
+        *,
+        reply_back: bool = True,
+        on_notice=None,
+    ) -> dict:
+        """Безопасно забрать новые сообщения из Telegram Bot API с offset-трекингом."""
         try:
             from noah.actions import telegram as tg
         except Exception as exc:
@@ -303,22 +330,253 @@ class GatewayRouter:
         if not cfg.get("token"):
             return {"ok": True, "skipped": True, "reason": "telegram.bot_token не задан", "processed": 0}
 
-        ok, data = tg._api(cfg, "GET", "/getUpdates", params={"limit": max(1, min(int(limit), 20)), "timeout": 1})
+        cursors = self._load_cursors()
+        offset = int(cursors.get("telegram_offset") or 0)
+        params: dict = {"limit": max(1, min(int(limit), 50)), "timeout": 1}
+        if offset > 0:
+            params["offset"] = offset
+
+        ok, data = tg._api(cfg, "GET", f"/bot{cfg['token']}/getUpdates", params=params)
         if not ok:
             return {"ok": False, "skipped": False, "reason": str(data.get("error") or data), "processed": 0}
 
         updates = data.get("result") or []
         results = []
+        max_uid = offset - 1
         for upd in updates:
+            uid = int(upd.get("update_id") or 0)
+            if uid > max_uid:
+                max_uid = uid
             msg = upd.get("message") or upd.get("edited_message") or {}
-            text = str(msg.get("text") or "").strip()
-            sender = str((msg.get("from") or {}).get("id") or "")
+            text = str(msg.get("text") or msg.get("caption") or "").strip()
+            frm = msg.get("from") or {}
+            sender = str(frm.get("id") or "")
+            sender_name = str(frm.get("username") or frm.get("first_name") or sender or "Telegram")
             chat_id = str((msg.get("chat") or {}).get("id") or "")
-            if not text or not sender:
+            if not text or not sender or frm.get("is_bot"):
                 continue
             r = self.dispatch_incoming("telegram", sender, text, core=core, chat_id=chat_id)
-            results.append({"update_id": upd.get("update_id"), "tier": r.get("tier"), "ok": r.get("ok")})
+            sent_back = False
+            if reply_back and core is not None and r.get("ok") and r.get("reply") and chat_id:
+                s_ok, _s_data = tg._api(
+                    cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                    json={"chat_id": chat_id, "text": str(r["reply"])[:4000]},
+                )
+                sent_back = bool(s_ok)
+            if callable(on_notice):
+                try:
+                    on_notice({
+                        "channel": "telegram",
+                        "title": f"Telegram · {sender_name}",
+                        "text": text[:240],
+                        "tier": r.get("tier"),
+                    })
+                except Exception:
+                    pass
+            results.append({
+                "update_id": uid,
+                "tier": r.get("tier"),
+                "ok": r.get("ok"),
+                "replied": sent_back,
+            })
+
+        if updates and max_uid >= 0:
+            cursors["telegram_offset"] = max_uid + 1
+            self._save_cursors(cursors)
         return {"ok": True, "skipped": False, "processed": len(results), "items": results}
+
+    def poll_discord_once(
+        self,
+        core=None,
+        limit: int = 10,
+        *,
+        reply_back: bool = False,
+        on_notice=None,
+    ) -> dict:
+        """Безопасно забрать новые сообщения из Discord-канала (исключая ботов)."""
+        try:
+            from noah.actions import discord as dc
+        except Exception as exc:
+            return {"ok": False, "skipped": True, "reason": str(exc), "processed": 0}
+
+        cfg = dc._cfg()
+        if not cfg.get("token") or not cfg.get("channel"):
+            return {"ok": True, "skipped": True, "reason": "discord.bot_token/channel_id не заданы", "processed": 0}
+
+        cursors = self._load_cursors()
+        last_id = int(cursors.get("discord_last_id") or 0)
+        ok, data = dc._api(
+            cfg, "GET", f"/channels/{cfg['channel']}/messages",
+            params={"limit": max(1, min(int(limit), 50))},
+        )
+        if not ok:
+            return {"ok": False, "skipped": False, "reason": str(data.get("error") or data), "processed": 0}
+
+        msgs = data if isinstance(data, list) else []
+        # Первый опрос без курсора — запоминаем текущий максимум и не спамим старым архивом
+        numeric_ids = [int(m.get("id")) for m in msgs if str(m.get("id") or "").isdigit()]
+        if last_id == 0:
+            if numeric_ids:
+                cursors["discord_last_id"] = max(numeric_ids)
+                self._save_cursors(cursors)
+            return {"ok": True, "skipped": False, "processed": 0, "items": []}
+
+        results = []
+        max_id = last_id
+        for m in reversed(msgs):
+            raw_id = str(m.get("id") or "")
+            if not raw_id.isdigit():
+                continue
+            mid = int(raw_id)
+            if mid <= last_id:
+                continue
+            if mid > max_id:
+                max_id = mid
+            author = m.get("author") or {}
+            if author.get("bot"):
+                continue
+            text = str(m.get("content") or "").strip()
+            sender = str(author.get("id") or "")
+            sender_name = str(author.get("username") or sender or "Discord")
+            if not text or not sender:
+                continue
+            r = self.dispatch_incoming("discord", sender, text, core=core, chat_id=cfg["channel"])
+            sent_back = False
+            if reply_back and core is not None and r.get("ok") and r.get("reply"):
+                s_ok, _ = dc._api(
+                    cfg, "POST", f"/channels/{cfg['channel']}/messages",
+                    json={"content": str(r["reply"])[:1900]},
+                )
+                sent_back = bool(s_ok)
+            if callable(on_notice):
+                try:
+                    on_notice({
+                        "channel": "discord",
+                        "title": f"Discord · {sender_name}",
+                        "text": text[:240],
+                        "tier": r.get("tier"),
+                    })
+                except Exception:
+                    pass
+            results.append({"id": raw_id, "tier": r.get("tier"), "ok": r.get("ok"), "replied": sent_back})
+
+        if max_id > last_id:
+            cursors["discord_last_id"] = max_id
+            self._save_cursors(cursors)
+        return {"ok": True, "skipped": False, "processed": len(results), "items": results}
+
+    def poll_email_once(self, limit: int = 5, *, on_notice=None) -> dict:
+        """Безопасно проверить новые входящие письма IMAP (BODY.PEEK без сброса UNSEEN)."""
+        try:
+            from noah.actions import email_imap as em
+        except Exception as exc:
+            return {"ok": False, "skipped": True, "reason": str(exc), "processed": 0}
+
+        cfg = em._cfg()
+        if not cfg.get("enabled") or not (cfg.get("address") and cfg.get("password")):
+            return {"ok": True, "skipped": True, "reason": "email не настроен", "processed": 0}
+
+        cursors = self._load_cursors()
+        seen = set(str(x) for x in (cursors.get("email_seen_ids") or []))
+        conn = None
+        items = []
+        try:
+            conn = em._imap_connect(cfg)
+            typ, _ = conn.select("INBOX", readonly=True)
+            if typ != "OK":
+                return {"ok": False, "skipped": False, "reason": "INBOX недоступен", "processed": 0}
+            typ, data = conn.search(None, "UNSEEN")
+            if typ != "OK" or not data or not data[0]:
+                return {"ok": True, "skipped": False, "processed": 0, "items": []}
+            ids = [mid.decode("ascii", "ignore") for mid in data[0].split()[-max(1, min(int(limit), 20)):]]
+            new_ids = [mid for mid in ids if mid not in seen]
+            if not seen and new_ids:
+                # Инициализация без массового уведомления на старый архив, если больше 3 писем
+                if len(new_ids) > 3:
+                    cursors["email_seen_ids"] = ids[-50:]
+                    self._save_cursors(cursors)
+                    return {"ok": True, "skipped": False, "processed": 0, "items": []}
+            import email as _email
+            for mid in new_ids:
+                st, msg_data = conn.fetch(mid.encode("ascii"), "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+                if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                    continue
+                hdr = _email.message_from_bytes(msg_data[0][1])
+                subj = em._decode_mime(hdr.get("Subject")) or "(без темы)"
+                frm = em._decode_mime(hdr.get("From")) or "?"
+                items.append({"id": mid, "from": frm, "subject": subj})
+                seen.add(mid)
+                if callable(on_notice):
+                    try:
+                        on_notice({
+                            "channel": "email",
+                            "title": f"Почта · {frm[:60]}",
+                            "text": subj[:220],
+                            "tier": "owner",
+                        })
+                    except Exception:
+                        pass
+            if items:
+                cursors["email_seen_ids"] = sorted(seen)[-100:]
+                self._save_cursors(cursors)
+            return {"ok": True, "skipped": False, "processed": len(items), "items": items}
+        except Exception as exc:
+            return {"ok": False, "skipped": False, "reason": f"{type(exc).__name__}: {exc}", "processed": 0}
+        finally:
+            if conn is not None:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+
+    def poll_gmail_once(self, limit: int = 5, *, on_notice=None) -> dict:
+        """Безопасно проверить новые входящие сообщения Gmail API."""
+        try:
+            from noah.actions import gmail as gm
+        except Exception as exc:
+            return {"ok": False, "skipped": True, "reason": str(exc), "processed": 0}
+
+        cfg = gm._cfg()
+        if not (cfg.get("access_token") or cfg.get("refresh_token")):
+            return {"ok": True, "skipped": True, "reason": "gmail токен не задан", "processed": 0}
+
+        ok, data = gm._api(
+            cfg, "GET", f"/users/{cfg['user']}/messages",
+            params={"maxResults": max(1, min(int(limit), 20)), "labelIds": "INBOX"},
+        )
+        if not ok:
+            return {"ok": False, "skipped": False, "reason": str(data.get("error") or data), "processed": 0}
+
+        msgs = data.get("messages") or []
+        cursors = self._load_cursors()
+        seen = set(str(x) for x in (cursors.get("gmail_seen_ids") or []))
+        if not seen and msgs:
+            cursors["gmail_seen_ids"] = [str(m.get("id")) for m in msgs if m.get("id")][-100:]
+            self._save_cursors(cursors)
+            return {"ok": True, "skipped": False, "processed": 0, "items": []}
+
+        items = []
+        for m in msgs:
+            mid = str(m.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            snip = str(m.get("snippet") or "(новое письмо)")[:200]
+            items.append({"id": mid, "snippet": snip})
+            if callable(on_notice):
+                try:
+                    on_notice({
+                        "channel": "gmail",
+                        "title": "Gmail · новое письмо",
+                        "text": snip,
+                        "tier": "owner",
+                    })
+                except Exception:
+                    pass
+        if items:
+            cursors["gmail_seen_ids"] = list(seen)[-100:]
+            self._save_cursors(cursors)
+        return {"ok": True, "skipped": False, "processed": len(items), "items": items}
 
     def status(self) -> dict:
         with self._lock:
@@ -566,3 +824,80 @@ def get_gateway(data_dir: str | Path | None = None) -> GatewayRouter:
         if _DEFAULT_GATEWAY is None:
             _DEFAULT_GATEWAY = GatewayRouter()
         return _DEFAULT_GATEWAY
+
+
+class GatewayDaemon:
+    """Фоновый демон опроса каналов (паттерн OpenClaw: Telegram, Discord, Email, Gmail).
+
+    Опрашивает только каналы, для которых в конфиге реально заданы ключи/токены;
+    новые входящие сообщения передаёт в `core` и вызывает `on_notice(dict)` для
+    уведомления в интерфейсе/облачке аватара.
+    """
+
+    def __init__(
+        self,
+        *,
+        gateway: GatewayRouter | None = None,
+        core=None,
+        on_notice=None,
+        interval_s: float = 25.0,
+    ) -> None:
+        self.gateway = gateway or get_gateway()
+        self.core = core
+        self.on_notice = on_notice
+        self.interval_s = max(5.0, float(interval_s or 25.0))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self.last_poll: dict = {}
+
+    def poll_once(self) -> dict:
+        from noah.config import load as _load_cfg
+        cfg = (_load_cfg() or {}).get("gateway") or {}
+        if not bool(cfg.get("poll_enabled", True)):
+            return {"skipped": True, "reason": "gateway.poll_enabled=false"}
+        auto_tg = bool(cfg.get("auto_reply_telegram", True))
+        auto_dc = bool(cfg.get("auto_reply_discord", False))
+        out = {
+            "telegram": self.gateway.poll_telegram_once(
+                core=self.core, reply_back=auto_tg, on_notice=self.on_notice,
+            ),
+            "discord": self.gateway.poll_discord_once(
+                core=self.core, reply_back=auto_dc, on_notice=self.on_notice,
+            ),
+            "email": self.gateway.poll_email_once(on_notice=self.on_notice),
+            "gmail": self.gateway.poll_gmail_once(on_notice=self.on_notice),
+            "ts": round(time.time(), 2),
+        }
+        self.last_poll = out
+        return out
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self._stop.clear()
+        self.running = True
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="noah-gateway-daemon")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.running = False
+        self._stop.set()
+
+    def _loop(self) -> None:
+        # Первая пауза, чтобы службы ядра и шина успели полностью подняться
+        if self._stop.wait(4.0):
+            self.running = False
+            return
+        while not self._stop.is_set():
+            try:
+                from noah.config import load as _load_cfg
+                gcfg = (_load_cfg() or {}).get("gateway") or {}
+                self.interval_s = max(5.0, float(gcfg.get("poll_interval_s") or 25.0))
+                self.poll_once()
+            except Exception:
+                pass
+            if self._stop.wait(self.interval_s):
+                break
+        self.running = False
+

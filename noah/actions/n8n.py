@@ -232,13 +232,221 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
 
 # ----------------------------------------------------------- регистрация действий
 
-# ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0)
-# Оптимизация количества: 3 действий объединены в ОДНО `n8n`.
+# --------------------------------------------------------------- локальный движок правил и мастер n8n (Этап 3.7)
+
+_N8N_PROC = None
+
+
+def _rules_path():
+    from pathlib import Path
+    from noah.paths import app_data_dir
+    d = Path(app_data_dir()) / "n8n"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "rules.json"
+
+
+def _load_rules() -> list[dict]:
+    p = _rules_path()
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_rules(rules: list[dict]) -> None:
+    p = _rules_path()
+    p.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def detect_n8n() -> dict:
+    """Проверить локальный n8n (порт 5678), бинарник n8n, npx/node/docker и локальные правила."""
+    cfg = _cfg()
+    alive = _ping(cfg)
+    has_n8n = bool(shutil.which("n8n"))
+    has_npx = bool(shutil.which("npx"))
+    has_node = bool(shutil.which("node"))
+    has_docker = bool(shutil.which("docker"))
+    proc_running = _N8N_PROC is not None and _N8N_PROC.poll() is None
+    rules = _load_rules()
+    return {
+        "alive": alive,
+        "base_url": cfg["base"],
+        "has_n8n_cli": has_n8n,
+        "has_npx": has_npx,
+        "has_node": has_node,
+        "has_docker": has_docker,
+        "managed_running": proc_running,
+        "local_rules_count": len(rules),
+    }
+
+
+def setup_n8n(mode: str = "start") -> str:
+    """Мастер установки и запуска локального n8n (confirm)."""
+    import subprocess
+    global _N8N_PROC
+    m = str(mode or "start").strip().lower()
+    st = detect_n8n()
+    if m == "start":
+        if st["alive"]:
+            return f"n8n уже запущен и отвечает на {st['base_url']}."
+        cmd = None
+        if st["has_n8n_cli"]:
+            cmd = ["n8n", "start"]
+        elif st["has_npx"]:
+            cmd = ["npx", "--yes", "n8n"]
+        if cmd is None:
+            return (
+                "n8n и Node.js/npx не найдены в PATH. Установите Node.js (https://nodejs.org) "
+                "или Docker, затем вызовите n8n(action='setup', mode='install'), либо используйте "
+                "встроенный движок локальных правил «Триггер → Действие» (action='add_rule')."
+            )
+        try:
+            _N8N_PROC = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+            )
+            return f"Запущен локальный n8n (PID {_N8N_PROC.pid}) на {st['base_url']}. Подождите 10–20 с."
+        except Exception as exc:
+            return f"Не удалось запустить n8n: {exc}"
+    if m == "install":
+        npm = shutil.which("npm")
+        if not npm:
+            return "Для установки n8n нужен Node.js/npm в PATH (или используйте встроенные правила Ноя)."
+        try:
+            proc = subprocess.run(
+                [npm, "install", "-g", "n8n"],
+                capture_output=True, text=True, timeout=300, shell=False,
+            )
+            if proc.returncode == 0:
+                return "n8n успешно установлен глобально (`npm install -g n8n`). Запустите через mode='start'."
+            return f"Ошибка установки n8n (код {proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}"
+        except Exception as exc:
+            return f"Ошибка установки n8n: {exc}"
+    return f"Неизвестный режим setup_n8n: {m}. Доступно: start, install."
+
+
+def list_local_rules() -> list[dict]:
+    return _load_rules()
+
+
+def add_local_rule(name: str, trigger: str = "manual", action_name: str = "brain_ipw",
+                   action_args: dict | None = None, enabled: bool = True) -> dict:
+    """Добавить правило автоматизации «Триггер → Действие» в локальный движок."""
+    import uuid
+    nm = str(name or "").strip()
+    trig = str(trigger or "manual").strip()
+    act = str(action_name or "").strip()
+    if not nm or not act:
+        return {"ok": False, "error": "Нужны name и action_name."}
+    rules = _load_rules()
+    rule = {
+        "id": f"rule_{uuid.uuid4().hex[:8]}",
+        "name": nm[:80],
+        "trigger": trig[:80],
+        "action": act[:80],
+        "args": dict(action_args or {}),
+        "enabled": bool(enabled),
+        "runs": 0,
+    }
+    rules.append(rule)
+    _save_rules(rules)
+    return {"ok": True, "rule": rule}
+
+
+def delete_local_rule(rule_id: str) -> dict:
+    rid = str(rule_id or "").strip()
+    rules = _load_rules()
+    new_rules = [r for r in rules if r.get("id") != rid and r.get("name") != rid]
+    if len(new_rules) == len(rules):
+        return {"ok": False, "error": f"Правило «{rid}» не найдено."}
+    _save_rules(new_rules)
+    return {"ok": True, "deleted": rid}
+
+
+def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None,
+                       allow_confirm: bool = False) -> dict:
+    """Сработать по webhook/manual/keyword триггеру для всех подходящих активных правил."""
+    from noah.actions import REGISTRY, execute
+    key = str(rule_id_or_trigger or "").strip()
+    rules = _load_rules()
+    matched = [
+        r for r in rules
+        if r.get("enabled", True) and (
+            r.get("id") == key
+            or r.get("name") == key
+            or r.get("trigger") in (key, f"webhook:{key}")
+        )
+    ]
+    if not matched:
+        return {"ok": False, "error": f"Нет активных правил для триггера «{key}».", "results": []}
+
+    results = []
+    for r in matched:
+        act_name = str(r.get("action") or "")
+        act_args = dict(r.get("args") or {})
+        if payload and isinstance(payload, dict):
+            act_args.setdefault("payload", payload)
+        act_obj = REGISTRY.get(act_name)
+        if act_obj is None:
+            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» не найдено."})
+            continue
+        if act_obj.risk_for(act_args) == "confirm" and not allow_confirm:
+            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» требует подтверждения (confirm)."})
+            continue
+        # Передаём только те ключи, которые принимает функция (кроме лишнего payload)
+        import inspect
+        sig = inspect.signature(act_obj.func)
+        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            act_args = {k: v for k, v in act_args.items() if k in sig.parameters}
+        out = execute(act_name, act_args)
+        r["runs"] = int(r.get("runs") or 0) + 1
+        results.append({"id": r["id"], "name": r["name"], "ok": True, "output": out})
+    _save_rules(rules)
+    return {"ok": True, "triggered": len(results), "results": results}
+
+
+# ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0 + 3.7)
 
 def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
-        active: bool = True, limit: int = 5) -> str:
-    """Единый фасад n8n. run — confirm, иначе safe."""
+        active: bool = True, limit: int = 5, trigger: str = "manual",
+        action_name: str = "", args_json: str = "", mode: str = "start") -> str:
+    """Единый фасад n8n и локального движка правил автоматизации."""
     a = str(action or "workflows").strip().lower()
+    if a in ("status", "detect"):
+        return json.dumps(detect_n8n(), ensure_ascii=False, indent=2)
+    if a == "setup":
+        return setup_n8n(mode=mode)
+    if a == "rules":
+        rules = list_local_rules()
+        if not rules:
+            return "Локальных правил автоматизации пока нет. Добавьте через action='add_rule'."
+        return json.dumps(rules, ensure_ascii=False, indent=2)
+    if a == "add_rule":
+        parsed_args = {}
+        if args_json:
+            try:
+                parsed_args = json.loads(args_json)
+            except Exception:
+                parsed_args = {}
+        res = add_local_rule(
+            name=name_or_id or f"Правило {trigger}",
+            trigger=trigger,
+            action_name=action_name or "brain_ipw",
+            action_args=parsed_args,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+    if a == "delete_rule":
+        return json.dumps(delete_local_rule(name_or_id or workflow_id), ensure_ascii=False, indent=2)
+    if a == "trigger_rule":
+        return json.dumps(
+            trigger_local_rule(name_or_id or workflow_id or trigger, allow_confirm=True),
+            ensure_ascii=False, indent=2,
+        )
     if a in ("workflows", "list_workflows", "n8n_list_workflows"):
         return list_workflows(active=active)
     if a in ("run", "run_workflow", "n8n_run_workflow"):
@@ -246,30 +454,37 @@ def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
     if a in ("executions", "n8n_executions"):
         return executions(workflow_id=workflow_id, limit=limit)
     return (f"n8n: неизвестное под-действие «{a}». "
-            "Доступны: workflows, run, executions.")
+            "Доступны: status, setup, workflows, run, executions, rules, add_rule, delete_rule, trigger_rule.")
 
 
 def _n8n_risk(a: dict) -> str:
-    return "confirm" if str(a.get("action", "")).strip().lower() == "run" else "safe"
+    act = str(a.get("action", "")).strip().lower()
+    if act in ("run", "run_workflow", "n8n_run_workflow", "setup", "add_rule", "delete_rule", "trigger_rule"):
+        return "confirm"
+    return "safe"
 
 
 register(Action(
     name="n8n",
-    description="n8n: список потоков, запуск, выполнения. Под-действия: "
-                "workflows, run, executions.",
+    description="n8n и локальный движок правил «Триггер → Действие»: "
+                "status, setup, workflows, run, executions, rules, add_rule, delete_rule, trigger_rule.",
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "description": "workflows/run/executions.", "default": "workflows"},
-            "name_or_id": {"type": "string", "description": "Поток для run."},
+            "action": {"type": "string", "description": "status/setup/workflows/run/executions/rules/add_rule/delete_rule/trigger_rule.", "default": "workflows"},
+            "name_or_id": {"type": "string", "description": "Поток или имя/id локального правила."},
             "workflow_id": {"type": "string", "description": "Поток для executions."},
             "active": {"type": "boolean", "description": "Только активные потоки."},
             "limit": {"type": "integer", "description": "Лимит результатов."},
+            "trigger": {"type": "string", "description": "Триггер локального правила (webhook/manual/schedule/keyword).", "default": "manual"},
+            "action_name": {"type": "string", "description": "Имя действия Ноя для правила.", "default": ""},
+            "args_json": {"type": "string", "description": "JSON-аргументы действия правила.", "default": ""},
+            "mode": {"type": "string", "description": "Режим setup: start или install.", "default": "start"},
         },
         "required": [],
     },
     risk=_n8n_risk,
     func=n8n,
     details_fn=lambda a: [f"Под-действие: {a.get('action', 'workflows')}",
-                          f"Поток: {a.get('name_or_id', '') or a.get('workflow_id', '')}"],
+                          f"Поток/правило: {a.get('name_or_id', '') or a.get('workflow_id', '')}"],
 ))

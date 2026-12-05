@@ -56,6 +56,116 @@ def _share_dir() -> Path:
     return d
 
 
+def _office_dir() -> Path:
+    d = Path(app_data_dir()) / "office"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _safe_office_path(raw_name: str) -> Path | None:
+    """Безопасный путь офисного документа (внутри data/office/ или Documents)."""
+    txt = str(raw_name or "").strip()
+    if not txt:
+        return None
+    if os.path.isabs(txt):
+        try:
+            from noah.actions.office import _safe_path
+            return _safe_path(txt)
+        except Exception:
+            return None
+    name = os.path.basename(txt.replace("\\", "/")).strip()
+    if not name or name in (".", "..") or name.startswith("."):
+        return None
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
+        return None
+    return _office_dir() / name
+
+
+def list_office_files() -> list[dict]:
+    """Список таблиц и документов в data/office/."""
+    odir = _office_dir()
+    items = []
+    for entry in sorted(odir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        ext = entry.suffix.lower()
+        if ext not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
+            continue
+        st = entry.stat()
+        kind = "sheet" if ext in (".csv", ".xlsx") else "doc"
+        items.append({"name": entry.name, "path": str(entry), "kind": kind, "size": int(st.st_size)})
+    return items
+
+
+def read_office_document(raw_path: str) -> dict:
+    """Прочитать таблицу (.csv/.xlsx) как rows или документ (.docx/.md/.txt) как text."""
+    p = _safe_office_path(raw_path)
+    if p is None:
+        return {"ok": False, "message": "Недопустимый путь/формат (разрешены: .csv, .xlsx, .docx, .md, .txt)."}
+    if not p.is_file():
+        return {"ok": False, "message": f"Файл «{p.name}» не найден."}
+    ext = p.suffix.lower()
+    if ext == ".csv":
+        import csv
+        with p.open("r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p), "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
+    if ext == ".xlsx":
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(str(p), data_only=False)
+            ws = wb.active
+            rows = [[("" if c is None else str(c)) for c in row] for row in ws.iter_rows(values_only=True)]
+            wb.close()
+            return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p), "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
+        except Exception as exc:
+            return {"ok": False, "message": f"Ошибка чтения xlsx: {exc}"}
+    if ext == ".docx":
+        try:
+            from noah.actions.office import read_office
+            txt = str(read_office(str(p), max_chars=25000) or "")
+            return {"ok": True, "kind": "doc", "name": p.name, "path": str(p), "text": txt}
+        except Exception as exc:
+            return {"ok": False, "message": f"Ошибка чтения docx: {exc}"}
+    return {"ok": True, "kind": "doc", "name": p.name, "path": str(p), "text": p.read_text(encoding="utf-8", errors="replace")}
+
+
+def save_office_document(raw_path: str, *, rows: list | None = None, text: str | None = None) -> dict:
+    """Сохранить таблицу (.csv/.xlsx) или документ (.docx/.md/.txt)."""
+    p = _safe_office_path(raw_path)
+    if p is None:
+        return {"ok": False, "message": "Недопустимый путь/формат (разрешены: .csv, .xlsx, .docx, .md, .txt)."}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ext = p.suffix.lower()
+    if ext == ".csv":
+        import csv
+        grid = rows if isinstance(rows, list) else []
+        with p.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([[str(c or "") for c in r] for r in grid])
+        return {"ok": True, "name": p.name, "path": str(p), "message": f"Таблица «{p.name}» сохранена."}
+    if ext == ".xlsx":
+        try:
+            import openpyxl
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            for r in (rows if isinstance(rows, list) else []):
+                ws.append([("" if c is None else c) for c in r])
+            wb.save(str(p))
+            return {"ok": True, "name": p.name, "path": str(p), "message": f"Excel «{p.name}» сохранён."}
+        except Exception as exc:
+            return {"ok": False, "message": f"Ошибка записи xlsx: {exc}"}
+    if ext == ".docx":
+        try:
+            from noah.actions.office import write_word
+            msg = write_word(str(p), str(text or ""))
+            return {"ok": True, "name": p.name, "path": str(p), "message": msg}
+        except Exception as exc:
+            return {"ok": False, "message": f"Ошибка записи docx: {exc}"}
+    p.write_text(str(text or ""), encoding="utf-8")
+    return {"ok": True, "name": p.name, "path": str(p), "message": f"Документ «{p.name}» сохранён."}
+
+
 def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
     """Нормализовать имя файла для локального LAN-обмена (PairDrop)."""
     name = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
@@ -242,6 +352,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <div class="tabs">
   <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
+  <button id="tab-btn-office" onclick="showTab('office-tab', this)">Офис (Univer)</button>
   <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
   <button id="tab-btn-share" onclick="showTab('share-tab', this)">Файлы (PairDrop)</button>
   <button id="tab-btn-actions" onclick="showTab('actions-tab', this)">Действия</button>
@@ -275,6 +386,27 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   <div class="card">
     <b>Общая память</b>
     <div id="memory" style="margin-top:6px">загрузка…</div>
+  </div>
+</div>
+
+<div id="office-tab" class="hidden">
+  <div class="card">
+    <b>Локальный веб-офис Univer (Таблицы + Документы оффлайн)</b>
+    <div class="row">
+      <select id="offSel"><option value="">Выберите файл…</option></select>
+      <input id="offNewName" type="text" placeholder="budget.csv или notes.md" style="flex:1;min-width:140px;padding:7px;border-radius:8px;border:1px solid rgba(255,255,255,.15);background:#0b1119;color:var(--fg)">
+      <button class="pill" onclick="officeCreate()">+ Создать</button>
+      <button class="pill" onclick="officeSave()">💾 Сохранить</button>
+    </div>
+    <div id="offNote" style="font-size:12px;opacity:.75;margin:6px 0">Поддерживаются формулы =SUM(A1:A5), =AVG(...), =MIN(...), =MAX(...) и файлы .csv/.xlsx/.docx/.md/.txt.</div>
+    <div id="offSheetWrap" class="hidden" style="overflow:auto;max-height:52vh">
+      <div class="row" style="margin-bottom:6px">
+        <button class="pill" onclick="officeAddRow()">+ Строка</button>
+        <button class="pill" onclick="officeAddCol()">+ Столбец</button>
+      </div>
+      <table id="offGrid" style="border-collapse:collapse;width:100%;font-size:13px"></table>
+    </div>
+    <textarea id="offDoc" class="hidden" rows="12" style="width:100%;background:#0b1119;color:var(--fg);border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:10px;font-family:monospace"></textarea>
   </div>
 </div>
 
@@ -319,14 +451,165 @@ const rid = () => 'm' + Date.now() + '_' + Math.random().toString(36).slice(2, 8
 let profile = {{device: 'desktop'}};
 
 function showTab(tabId, btn) {{
-  ['chat-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
+  ['chat-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (tabId === 'office-tab') officeLoadList();
   if (tabId === 'apps-tab') loadApps();
   if (tabId === 'share-tab') loadSharedFiles();
+}}
+
+// Локальный веб-офис Univer (таблицы с формулами + документы)
+let _offCurPath = '';
+let _offCurKind = '';
+let _offRows = [['Товар', 'Цена', 'Кол-во', 'Сумма'], ['Сервер', '12000', '1', '=B2*C2'], ['Итого', '', '', '=SUM(D2:D2)']];
+
+function _colName(idx) {{
+  let s = '', n = idx;
+  while (n >= 0) {{ s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1; }}
+  return s;
+}}
+function _cellRefToRC(ref) {{
+  const m = /^([A-Z]+)(\d+)$/i.exec(ref.trim());
+  if (!m) return null;
+  let col = 0;
+  for (const ch of m[1].toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64);
+  return [parseInt(m[2], 10) - 1, col - 1];
+}}
+function _evalFormula(raw, depth = 0) {{
+  const s = String(raw ?? '').trim();
+  if (!s.startsWith('=') || depth > 5) return s;
+  const expr = s.slice(1).trim();
+  const rangeVals = (rng) => {{
+    const [a, b] = rng.split(':').map(_cellRefToRC);
+    if (!a || !b) return [];
+    const vals = [];
+    for (let r = Math.min(a[0], b[0]); r <= Math.max(a[0], b[0]); r++) {{
+      for (let c = Math.min(a[1], b[1]); c <= Math.max(a[1], b[1]); c++) {{
+        const v = parseFloat(_evalFormula((_offRows[r] || [])[c] ?? '', depth + 1));
+        if (!isNaN(v)) vals.push(v);
+      }}
+    }}
+    return vals;
+  }};
+  const fnM = /^(SUM|AVG|MIN|MAX)\(([^)]+)\)$/i.exec(expr);
+  if (fnM) {{
+    const vals = rangeVals(fnM[2]);
+    if (!vals.length) return '0';
+    const op = fnM[1].toUpperCase();
+    if (op === 'SUM') return String(vals.reduce((a, b) => a + b, 0));
+    if (op === 'AVG') return String((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2));
+    if (op === 'MIN') return String(Math.min(...vals));
+    if (op === 'MAX') return String(Math.max(...vals));
+  }}
+  const arith = expr.replace(/\b([A-Z]+\d+)\b/gi, (_, ref) => {{
+    const rc = _cellRefToRC(ref);
+    if (!rc) return '0';
+    const v = parseFloat(_evalFormula((_offRows[rc[0]] || [])[rc[1]] ?? '0', depth + 1));
+    return isNaN(v) ? '0' : String(v);
+  }});
+  if (/^[0-9+\-*/().\s]+$/.test(arith)) {{
+    try {{ return String(Function('"use strict";return (' + arith + ')')()); }} catch (e) {{}}
+  }}
+  return s;
+}}
+function _renderGrid() {{
+  const tbl = document.getElementById('offGrid');
+  tbl.innerHTML = '';
+  const maxCols = Math.max(4, ..._offRows.map(r => r.length));
+  const thead = document.createElement('tr');
+  thead.innerHTML = '<th style="border:1px solid #30363d;padding:4px;background:#161b22">#</th>';
+  for (let c = 0; c < maxCols; c++) {{
+    const th = document.createElement('th');
+    th.style.cssText = 'border:1px solid #30363d;padding:4px 8px;background:#161b22';
+    th.textContent = _colName(c);
+    thead.appendChild(th);
+  }}
+  tbl.appendChild(thead);
+  _offRows.forEach((row, r) => {{
+    const tr = document.createElement('tr');
+    const rth = document.createElement('th');
+    rth.style.cssText = 'border:1px solid #30363d;padding:4px 6px;background:#161b22';
+    rth.textContent = String(r + 1);
+    tr.appendChild(rth);
+    for (let c = 0; c < maxCols; c++) {{
+      const td = document.createElement('td');
+      td.style.cssText = 'border:1px solid #30363d;padding:0;min-width:90px';
+      const inp = document.createElement('input');
+      const rawVal = String(row[c] ?? '');
+      inp.value = rawVal.startsWith('=') ? _evalFormula(rawVal) : rawVal;
+      inp.title = rawVal;
+      inp.style.cssText = 'width:100%;border:0;background:transparent;color:var(--fg);padding:5px 6px;font-size:13px';
+      inp.onfocus = () => {{ inp.value = String((_offRows[r] || [])[c] ?? ''); }};
+      inp.onblur = () => {{
+        if (!_offRows[r]) _offRows[r] = [];
+        _offRows[r][c] = inp.value;
+        _renderGrid();
+      }};
+      td.appendChild(inp);
+      tr.appendChild(td);
+    }}
+    tbl.appendChild(tr);
+  }});
+}}
+async function officeLoadList() {{
+  const r = await fetch('/api/office/list', {{headers: {{'X-Noah-Token': TOKEN}}}});
+  const d = await r.json();
+  const sel = document.getElementById('offSel');
+  sel.innerHTML = '<option value="">Выберите файл…</option>';
+  (d.files || []).forEach(f => {{
+    const o = document.createElement('option');
+    o.value = f.name;
+    o.textContent = f.name + ' [' + f.kind + ']';
+    if (f.name === _offCurPath) o.selected = true;
+    sel.appendChild(o);
+  }});
+  sel.onchange = () => {{ if (sel.value) officeOpen(sel.value); }};
+}}
+async function officeOpen(name) {{
+  const r = await fetch('/api/office/open?path=' + encodeURIComponent(name), {{headers: {{'X-Noah-Token': TOKEN}}}});
+  const d = await r.json();
+  if (!d.ok) {{ document.getElementById('offNote').textContent = d.message || 'Ошибка'; return; }}
+  _offCurPath = d.name;
+  _offCurKind = d.kind;
+  document.getElementById('offSheetWrap').classList.toggle('hidden', d.kind !== 'sheet');
+  document.getElementById('offDoc').classList.toggle('hidden', d.kind !== 'doc');
+  if (d.kind === 'sheet') {{
+    _offRows = d.rows || [['']];
+    _renderGrid();
+  }} else {{
+    document.getElementById('offDoc').value = d.text || '';
+  }}
+  document.getElementById('offNote').textContent = 'Открыт: ' + d.name;
+}}
+function officeCreate() {{
+  const nm = (document.getElementById('offNewName').value || '').trim() || 'sheet1.csv';
+  _offCurPath = nm;
+  const isSheet = nm.endsWith('.csv') || nm.endsWith('.xlsx');
+  _offCurKind = isSheet ? 'sheet' : 'doc';
+  document.getElementById('offSheetWrap').classList.toggle('hidden', !isSheet);
+  document.getElementById('offDoc').classList.toggle('hidden', isSheet);
+  if (isSheet) {{
+    _offRows = [['Колонка A', 'Колонка B', 'Сумма'], ['10', '20', '=SUM(A2:B2)']];
+    _renderGrid();
+  }} else {{
+    document.getElementById('offDoc').value = '# ' + nm + '\n\n';
+  }}
+  document.getElementById('offNote').textContent = 'Новый файл: ' + nm + ' (нажмите Сохранить)';
+}}
+function officeAddRow() {{ _offRows.push(new Array(_offRows[0]?.length || 4).fill('')); _renderGrid(); }}
+function officeAddCol() {{ _offRows.forEach(r => r.push('')); _renderGrid(); }}
+async function officeSave() {{
+  const target = _offCurPath || (document.getElementById('offNewName').value || '').trim() || 'sheet1.csv';
+  const payload = _offCurKind === 'doc'
+    ? {{path: target, text: document.getElementById('offDoc').value}}
+    : {{path: target, rows: _offRows}};
+  const d = await api('/api/office/save', payload);
+  document.getElementById('offNote').textContent = d.message || (d.ok ? 'Сохранено' : 'Ошибка');
+  officeLoadList();
 }}
 
 async function api(path, body) {{
@@ -635,6 +918,37 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._html(200, _html_page(self.state._token))
             return
+        if parsed.path == "/office":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._html(200, _html_page(self.state._token).replace(
+                "showTab('chat-tab'", "showTab('office-tab'"
+            ))
+            return
+        if parsed.path == "/api/office/list":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            self._json(200, {"ok": True, "files": list_office_files()})
+            return
+        if parsed.path == "/api/office/open":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            q = parse_qs(parsed.query)
+            raw_p = q.get("path", [""])[0]
+            self._json(200, read_office_document(raw_p))
+            return
+        if parsed.path.startswith("/api/webhook/"):
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            rule_id = unquote(parsed.path[len("/api/webhook/"):]).strip("/")
+            from noah.actions.n8n import trigger_local_rule
+            res = trigger_local_rule(rule_id, payload={"method": "GET"})
+            self._json(200, res)
+            return
         if parsed.path == "/api/status":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
@@ -813,6 +1127,21 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or "{}")
         except Exception:
             self._json(400, {"error": "плохой JSON"})
+            return
+        if parsed.path == "/api/office/save":
+            raw_p = str(body.get("path") or body.get("name") or "")
+            res = save_office_document(
+                raw_p,
+                rows=body.get("rows"),
+                text=body.get("text"),
+            )
+            self._json(200 if res.get("ok") else 400, res)
+            return
+        if parsed.path.startswith("/api/webhook/"):
+            rule_id = unquote(parsed.path[len("/api/webhook/"):]).strip("/")
+            from noah.actions.n8n import trigger_local_rule
+            res = trigger_local_rule(rule_id, payload=body if isinstance(body, dict) else {})
+            self._json(200, res)
             return
         if parsed.path == "/api/chat":
             text = str(body.get("text", "") or "").strip()

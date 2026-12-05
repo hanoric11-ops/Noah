@@ -495,6 +495,36 @@ class EvolutionEngine:
             self._ideas_conn.commit()
         return bool(cur.rowcount)
 
+    @staticmethod
+    def verify_proposal_in_sandbox(
+        patch_files: dict[str, str] | None = None,
+        *,
+        run_selftest: bool = True,
+        run_code_review: bool = True,
+    ) -> dict:
+        """Предварительная проверка патча саморазвития: двухфазное код-ревью + изолированная песочница."""
+        if run_code_review and patch_files:
+            try:
+                from noah.actions.code_review import two_phase_code_review
+                for rel_p, content in (patch_files or {}).items():
+                    rev = two_phase_code_review(
+                        code=str(content or ""),
+                        path=str(rel_p or "patch.py"),
+                        use_llm=False,
+                    )
+                    if rev.get("verdict") == "block":
+                        return {
+                            "ok": False,
+                            "reason": "code_review_block",
+                            "file": rel_p,
+                            "issues": list(rev.get("issues") or []),
+                            "output": str(rev.get("summary") or "Отклонено двухфазным код-ревью."),
+                        }
+            except Exception:
+                pass
+        from noah.actions.sandbox import test_patch_in_sandbox
+        return test_patch_in_sandbox(patch_files=patch_files, run_selftest=run_selftest)
+
     # ------------------------------------------------------------------ отчёты
     def last_report(self, limit_lines: int = 14) -> str:
         refl: list[dict] = []

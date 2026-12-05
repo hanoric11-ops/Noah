@@ -720,7 +720,14 @@ class WakeListener:
             if text:
                 try:
                     from noah import voice_engine as _ve
-                    _ok, _reason, _clean = _ve.validate_text(text, min_chars=2)
+                    _w_lang = str(getattr(self, "_lang", "") or "")
+                    if not _w_lang:
+                        try:
+                            from noah.i18n import get_language as _get_lang
+                            _w_lang = _get_lang()
+                        except Exception:
+                            _w_lang = "ru"
+                    _ok, _reason, _clean = _ve.validate_text(text, min_chars=2, language=_w_lang)
                     if not _ok:
                         journal.log("будилка",
                                     f"команда отброшена валидатором: {_reason}: "

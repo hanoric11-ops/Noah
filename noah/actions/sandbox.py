@@ -1,30 +1,27 @@
-"""Внутренняя песочница («клетка») Ноя (требование №6).
+"""Внутренняя песочница («клетка») Ноя (требование №6 / Этап 2 п. 2.2).
 
-Используется для отработки файлов и тестирования ИИ-вывода ДО применения
-на основном ПК: команда выполняется в изолированной временной директории
-с тайм-аутом, без shell (argv напрямую), вывод захватывается и ограничен по
-размеру. По умолчанию нет сети (соединения блокируются надзирателем,
-если он включён) и нет доступа к данным Ноя — только песочинка.
-
-Действия:
-  sandbox_status — safe   : доступность песочницы.
-  sandbox_run   — confirm: выполнить команду в песочнице (тайм-аут, захват
-                  вывода, изолированный рабочий каталог, лимит памяти).
-  sandbox_python — confirm: запустить Python-код в песочнице (отработка/
-                  тестирование ИИ-вывода до применения на ПК).
-  sandbox_files — safe   : файлы в песочнице (запись/просмотр/очистка).
-  sandbox_list  — safe   : список последних запусков песочницы.
-
-Запуск: команда как список аргументов (без shell) — безопаснее, чем
-синтаксис командной строки. Тайм-аут по умолчанию 20 с. Вывод
-(stdout/stderr) обрезается до LIMIT_CHARS. На POSIX применяется
-лимит памяти (MEM_LIMIT_MB) — песочница не может потреблять все ресурсы.
+Используется для отработки файлов, неподтверждённого кода и проверки патчей
+саморазвития ДО применения на основном ПК:
+  • на Windows процесс помещается в Win32 Job Object (`KILL_ON_JOB_CLOSE`,
+    лимит памяти, ограничение числа дочерних процессов и убийство всего дерева);
+  • на POSIX применяются `RLIMIT_AS` и новая группа процессов (`killpg`);
+  • сетевые подключения в дочернем Python по умолчанию блокируются (через
+    `sitecustomize.py`), либо ограничиваются белым списком `socket_guard`;
+  • переменные окружения очищаются от API-ключей и секретов;
+  • для тяжелых недоверенных файлов на Windows можно сгенерировать конфиг
+    Windows Sandbox (`.wsb`).
 """
+from __future__ import annotations
+
+import ctypes
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from noah.actions import Action, register
 from noah.paths import app_data_dir
@@ -32,7 +29,147 @@ from noah.paths import app_data_dir
 TIMEOUT_S = 20
 LIMIT_CHARS = 4000
 MEM_LIMIT_MB = 512
+MAX_PROCESSES = 8
 RUNS_FILE = "runs.jsonl"
+
+_SECRET_ENV_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+_SECRET_ENV_EXACT = {
+    "OLLAMA_HOST",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "DISCORD_BOT_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+}
+
+
+class Win32JobObject:
+    """Обёртка над Windows Job Object для жёсткого ограничения дерева процессов."""
+
+    JOB_OBJECT_LIMIT_WORKINGSET = 0x00000001
+    JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
+    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x00000400
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
+
+    def __init__(
+        self,
+        mem_limit_mb: int = MEM_LIMIT_MB,
+        max_processes: int = MAX_PROCESSES,
+        cpu_limit_s: int = TIMEOUT_S,
+    ) -> None:
+        self.mem_limit_mb = int(mem_limit_mb or MEM_LIMIT_MB)
+        self.max_processes = int(max_processes or MAX_PROCESSES)
+        self.cpu_limit_s = int(cpu_limit_s or TIMEOUT_S)
+        self.handle = None
+        if os.name == "nt":
+            self._create()
+
+    def _create(self) -> None:
+        try:
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32),
+                ]
+
+            class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            h = kernel32.CreateJobObjectW(None, None)
+            if not h:
+                return
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            flags = (
+                self.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | self.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                | self.JOB_OBJECT_LIMIT_PROCESS_TIME
+                | self.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | self.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+            )
+            info.BasicLimitInformation.LimitFlags = flags
+            info.BasicLimitInformation.PerProcessUserTimeLimit = max(1, self.cpu_limit_s) * 10_000_000
+            info.BasicLimitInformation.ActiveProcessLimit = max(1, self.max_processes)
+            mem_bytes = max(64, self.mem_limit_mb) * 1024 * 1024
+            info.ProcessMemoryLimit = mem_bytes
+            info.JobMemoryLimit = mem_bytes
+            ok = kernel32.SetInformationJobObject(
+                h,
+                self.JOB_OBJECT_EXTENDED_LIMIT_INFO,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if ok:
+                self.handle = h
+            else:
+                kernel32.CloseHandle(h)
+        except Exception:
+            self.handle = None
+
+    def assign(self, pid: int) -> bool:
+        if os.name != "nt" or not self.handle:
+            return False
+        try:
+            kernel32 = ctypes.windll.kernel32
+            PROCESS_SET_QUOTA = 0x0100
+            PROCESS_TERMINATE = 0x0001
+            p_handle = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+            if not p_handle:
+                return False
+            try:
+                return bool(kernel32.AssignProcessToJobObject(self.handle, p_handle))
+            finally:
+                kernel32.CloseHandle(p_handle)
+        except Exception:
+            return False
+
+    def terminate(self) -> None:
+        if os.name != "nt" or not self.handle:
+            return
+        try:
+            ctypes.windll.kernel32.TerminateJobObject(self.handle, 1)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if os.name != "nt" or not self.handle:
+            return
+        try:
+            ctypes.windll.kernel32.CloseHandle(self.handle)
+        except Exception:
+            pass
+        self.handle = None
 
 
 def _sandbox_dir() -> str:
@@ -78,30 +215,168 @@ def _new_workdir() -> str:
     return tmp
 
 
+def _sanitized_sandbox_env(tmp_dir: str, *, allow_network: bool = False, extra_pythonpath: list[str] | None = None) -> dict[str, str]:
+    """Окружение песочницы без секретов и с сетевой защитой sitecustomize."""
+    env = dict(os.environ)
+    for k in list(env.keys()):
+        ku = k.upper()
+        if ku in _SECRET_ENV_EXACT or ku.endswith(_SECRET_ENV_SUFFIXES):
+            env.pop(k, None)
+    env["NOAH_SANDBOX"] = "1"
+    env["NOAH_SANDBOX_NET"] = "whitelist" if allow_network else "deny"
+    pp_parts = [tmp_dir] + list(extra_pythonpath or [])
+    env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    return env
+
+
+def _write_network_guard_sitecustomize(tmp_dir: str) -> None:
+    """Инъекция принудительной блокировки сети (или socket_guard) в Python песочницы."""
+    code = (
+        "import os, socket\n"
+        "_mode = os.environ.get('NOAH_SANDBOX_NET', 'deny')\n"
+        "if _mode == 'whitelist':\n"
+        "    try:\n"
+        "        from noah.supervisor import install_socket_guard\n"
+        "        install_socket_guard()\n"
+        "    except Exception:\n"
+        "        _mode = 'deny'\n"
+        "if _mode == 'deny':\n"
+        "    _orig_connect = socket.socket.connect\n"
+        "    _orig_connect_ex = socket.socket.connect_ex\n"
+        "    def _is_local(addr):\n"
+        "        if not isinstance(addr, tuple) or not addr:\n"
+        "            return False\n"
+        "        h = str(addr[0] or '').lower()\n"
+        "        return h in ('127.0.0.1', '::1', 'localhost')\n"
+        "    def _blocked_connect(self, addr):\n"
+        "        if not _is_local(addr):\n"
+        "            raise OSError(f'Песочница Ноя: исходящее соединение к {addr} запрещено')\n"
+        "        return _orig_connect(self, addr)\n"
+        "    def _blocked_connect_ex(self, addr):\n"
+        "        if not _is_local(addr):\n"
+        "            return 1\n"
+        "        return _orig_connect_ex(self, addr)\n"
+        "    socket.socket.connect = _blocked_connect\n"
+        "    socket.socket.connect_ex = _blocked_connect_ex\n"
+    )
+    Path(tmp_dir, "sitecustomize.py").write_text(code, encoding="utf-8")
+
+
+def _run_isolated_subprocess(
+    argv: list[str],
+    cwd: str,
+    *,
+    timeout: int,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """Кроссплатформенный изолированный запуск с Win32 Job Object / POSIX RLIMIT_AS."""
+    job = Win32JobObject() if os.name == "nt" else None
+    kw: dict = {
+        "cwd": cwd,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "shell": False,
+    }
+    if env is not None:
+        kw["env"] = env
+    if os.name == "posix":
+        kw["preexec_fn"] = _mem_limit()
+        kw["start_new_session"] = True
+
+    proc = subprocess.Popen(argv, **kw)
+    if job is not None:
+        job.assign(proc.pid)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        out = (stdout or "") + (("\n[stderr]\n" + stderr) if stderr else "")
+        return int(proc.returncode or 0), out[:LIMIT_CHARS]
+    except subprocess.TimeoutExpired:
+        if job is not None:
+            job.terminate()
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+        else:
+            proc.kill()
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        raise
+    finally:
+        if job is not None:
+            job.close()
+
+
+def sandbox_capabilities() -> dict:
+    """Сведения об изоляции песочницы на текущей платформе."""
+    wsb_path = shutil.which("WindowsSandbox.exe")
+    return {
+        "platform": sys.platform,
+        "isolation": "win32_job_object" if os.name == "nt" else "posix_rlimit_pgid",
+        "mem_limit_mb": MEM_LIMIT_MB,
+        "max_processes": MAX_PROCESSES,
+        "network_guard": "socket_deny_by_default",
+        "windows_sandbox_available": bool(wsb_path),
+    }
+
+
+def build_wsb_config(
+    mapped_folder: str | Path,
+    *,
+    read_only: bool = True,
+    memory_mb: int = 1024,
+    enable_networking: bool = False,
+) -> str:
+    """Сформировать конфиг Windows Sandbox (.wsb) для недоверенных файлов."""
+    from xml.sax.saxutils import escape as _xml_escape
+    folder = _xml_escape(str(Path(mapped_folder).resolve()))
+    ro = "true" if read_only else "false"
+    net = "Enable" if enable_networking else "Disable"
+    mem = max(512, int(memory_mb or 1024))
+    return (
+        "<Configuration>\n"
+        "  <VGpu>Disable</VGpu>\n"
+        f"  <Networking>{net}</Networking>\n"
+        f"  <MemoryInMB>{mem}</MemoryInMB>\n"
+        "  <MappedFolders>\n"
+        "    <MappedFolder>\n"
+        f"      <HostFolder>{folder}</HostFolder>\n"
+        f"      <ReadOnly>{ro}</ReadOnly>\n"
+        "    </MappedFolder>\n"
+        "  </MappedFolders>\n"
+        "</Configuration>\n"
+    )
+
+
 def sandbox_status() -> str:
-    """Доступность песочницы."""
+    """Доступность и уровень изоляции песочницы."""
     try:
         d = _sandbox_dir()
-        return (f"Песочница: доступна, каталог {d}. "
-                f"Тайм-аут {TIMEOUT_S} с, лимит вывода {LIMIT_CHARS} симв.")
+        caps = sandbox_capabilities()
+        return (
+            f"Песочница: доступна, каталог {d}. "
+            f"Изоляция: {caps['isolation']} (память {MEM_LIMIT_MB} МБ, "
+            f"сеть: {caps['network_guard']}, тайм-аут {TIMEOUT_S} с, "
+            f"лимит вывода {LIMIT_CHARS} симв.)."
+        )
     except Exception as exc:
         return f"Песочница: ошибка — {type(exc).__name__}: {exc}"
 
 
-def _parse_command(command) -> "list[str]":
+def _parse_command(command) -> list[str]:
     if isinstance(command, (list, tuple)):
         return [str(x) for x in command if str(x).strip()]
-    # строка — разобьём по пробелам (без shell; простая структура)
     return [p for p in str(command or "").split() if p]
 
 
 def sandbox_run(command, timeout: int = 0) -> str:
-    """Запустить команду в песочнице (confirm).
-
-    Команда — список аргументов или строка (без shell). Рабочий каталог —
-    свежая временная директория в data/sandbox/. Вывод возвращён
-    (обрезанный до LIMIT_CHARS).
-    """
+    """Запустить команду в песочнице (confirm)."""
     argv = _parse_command(command)
     if not argv:
         return "Песочница: пустая команда — ничего не выполнено."
@@ -110,43 +385,32 @@ def sandbox_run(command, timeout: int = 0) -> str:
         tmp = _new_workdir()
     except Exception as exc:
         return f"Песочница: {exc}"
+    _write_network_guard_sitecustomize(tmp)
+    env = _sanitized_sandbox_env(tmp, allow_network=False)
     started = time.time()
     try:
-        proc = subprocess.run(
-            argv, cwd=tmp, capture_output=True, text=True,
-            timeout=to, shell=False,
-            preexec_fn=_mem_limit() if os.name == "posix" else None,
-        )
+        rc, out = _run_isolated_subprocess(argv, tmp, timeout=to, env=env)
         elapsed = round(time.time() - started, 2)
-        out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
-        out = out[:LIMIT_CHARS]
-        _record({"cmd": argv, "ok": proc.returncode == 0,
-                 "rc": proc.returncode, "elapsed": elapsed, "ts": started})
-        verdict = "OK" if proc.returncode == 0 else f"код {proc.returncode}"
-        return (f"Песочница: выполнено ({verdict}, {elapsed} с). "
-                f"Вывод:\n{out if out.strip() else '(пуст)'}")
+        _record({"cmd": argv, "ok": rc == 0, "rc": rc, "elapsed": elapsed, "ts": started})
+        verdict = "OK" if rc == 0 else f"код {rc}"
+        return (
+            f"Песочница: выполнено ({verdict}, {elapsed} с). "
+            f"Вывод:\n{out if out.strip() else '(пуст)'}"
+        )
     except subprocess.TimeoutExpired:
         elapsed = round(time.time() - started, 2)
-        _record({"cmd": argv, "ok": False, "rc": None, "elapsed": elapsed,
-                 "ts": started, "error": "timeout"})
+        _record({"cmd": argv, "ok": False, "rc": None, "elapsed": elapsed, "ts": started, "error": "timeout"})
         return f"Песочница: команда не завершилась за {to} с — прервано."
     except FileNotFoundError:
         _record({"cmd": argv, "ok": False, "rc": None, "ts": started, "error": "not_found"})
         return f"Песочница: команда не найдена — {argv[0]}."
     except Exception as exc:
-        _record({"cmd": argv, "ok": False, "rc": None, "ts": started,
-                 "error": type(exc).__name__})
+        _record({"cmd": argv, "ok": False, "rc": None, "ts": started, "error": type(exc).__name__})
         return f"Песочница: ошибка выполнения — {type(exc).__name__}: {exc}"
 
 
-def sandbox_python(code: str, timeout: int = 0) -> str:
-    """Запустить Python-код в песочнице (confirm).
-
-    Основное назначение «клетки» — отработка и тестирование ИИ-вывода
-    ДО применения на ПК: код кладётся в свежую временную директорию
-    в data/sandbox/, выполняется её интерпретатором с тайм-аутом, вывод
-    захватывается и обрезается. Запуск — confirm.
-    """
+def sandbox_python(code: str, timeout: int = 0, allow_network: bool = False) -> str:
+    """Запустить Python-код в песочнице с сетевой и ресурсной изоляцией (confirm)."""
     src = str(code or "").strip()
     if not src:
         return "Песочница: пустой код — ничего не выполнено."
@@ -155,38 +419,105 @@ def sandbox_python(code: str, timeout: int = 0) -> str:
         tmp = _new_workdir()
     except Exception as exc:
         return f"Песочница: {exc}"
+    _write_network_guard_sitecustomize(tmp)
     py_file = os.path.join(tmp, "run.py")
     try:
         with open(py_file, "w", encoding="utf-8") as f:
             f.write(src)
     except Exception as exc:
         return f"Песочница: не удалось записать код — {exc}"
+    repo_root = str(Path(__file__).resolve().parent.parent.parent)
+    env = _sanitized_sandbox_env(tmp, allow_network=bool(allow_network), extra_pythonpath=[repo_root])
     argv = [sys.executable, py_file]
     started = time.time()
     try:
-        proc = subprocess.run(
-            argv, cwd=tmp, capture_output=True, text=True,
-            timeout=to, shell=False,
-            preexec_fn=_mem_limit() if os.name == "posix" else None,
-        )
+        rc, out = _run_isolated_subprocess(argv, tmp, timeout=to, env=env)
         elapsed = round(time.time() - started, 2)
-        out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
-        out = out[:LIMIT_CHARS]
-        _record({"cmd": argv, "ok": proc.returncode == 0,
-                 "rc": proc.returncode, "elapsed": elapsed, "ts": started,
-                 "kind": "python"})
-        verdict = "OK" if proc.returncode == 0 else f"код {proc.returncode}"
-        return (f"Песочница: код выполнен ({verdict}, {elapsed} с). "
-                f"Вывод:\n{out if out.strip() else '(пуст)'}")
+        _record({"cmd": argv, "ok": rc == 0, "rc": rc, "elapsed": elapsed, "ts": started, "kind": "python"})
+        verdict = "OK" if rc == 0 else f"код {rc}"
+        return (
+            f"Песочница: код выполнен ({verdict}, {elapsed} с). "
+            f"Вывод:\n{out if out.strip() else '(пуст)'}"
+        )
     except subprocess.TimeoutExpired:
         elapsed = round(time.time() - started, 2)
-        _record({"cmd": argv, "ok": False, "rc": None, "elapsed": elapsed,
-                 "ts": started, "error": "timeout", "kind": "python"})
+        _record({"cmd": argv, "ok": False, "rc": None, "elapsed": elapsed, "ts": started, "error": "timeout", "kind": "python"})
         return f"Песочница: код не завершился за {to} с — прервано."
     except Exception as exc:
-        _record({"cmd": argv, "ok": False, "rc": None, "ts": started,
-                 "error": type(exc).__name__, "kind": "python"})
+        _record({"cmd": argv, "ok": False, "rc": None, "ts": started, "error": type(exc).__name__, "kind": "python"})
         return f"Песочница: ошибка выполнения — {type(exc).__name__}: {exc}"
+
+
+def test_patch_in_sandbox(
+    patch_files: dict[str, str] | None = None,
+    *,
+    run_selftest: bool = True,
+    timeout: int = 30,
+) -> dict:
+    """Испытать патч саморазвития/самообновления в изолированной песочнице ДО применения.
+
+    Запрещает патчи, затрагивающие неприкосновенные файлы Надзирателя
+    (`noah/supervisor.py`, `noah/supervisor_worker.py`).
+    """
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
+    staging = Path(_sandbox_dir()) / "selfupdate_test" / f"stage_{int(time.time() * 1000)}"
+    staging.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+
+    try:
+        for rel_raw, content in (patch_files or {}).items():
+            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+                return {"ok": False, "error": f"Недопустимый путь патча: {rel_raw}"}
+            if rel in protected:
+                return {
+                    "ok": False,
+                    "error": f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития.",
+                }
+            dst = staging / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(str(content), encoding="utf-8")
+            written.append(rel)
+
+        # Компилируем все добавленные .py в staging
+        for rel in written:
+            if rel.endswith(".py"):
+                rc_c, out_c = _run_isolated_subprocess(
+                    [sys.executable, "-m", "py_compile", str(staging / rel)],
+                    str(staging),
+                    timeout=10,
+                )
+                if rc_c != 0:
+                    return {"ok": False, "stage": "py_compile", "file": rel, "output": out_c}
+
+        if not run_selftest:
+            return {"ok": True, "stage": "py_compile", "files": written, "output": "Синтаксис проверен в песочнице."}
+
+        _write_network_guard_sitecustomize(str(staging))
+        env = _sanitized_sandbox_env(str(staging), allow_network=False, extra_pythonpath=[str(repo_root)])
+        rc, out = _run_isolated_subprocess(
+            [sys.executable, "-m", "noah.mind.selftest"],
+            str(staging),
+            timeout=max(5, min(int(timeout or 30), 120)),
+            env=env,
+        )
+        return {
+            "ok": rc == 0,
+            "stage": "selftest",
+            "files": written,
+            "rc": rc,
+            "output": out,
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "stage": "timeout", "files": written, "output": "Тайм-аут проверки патча в песочнице."}
+    except Exception as exc:
+        return {"ok": False, "stage": "error", "files": written, "output": f"{type(exc).__name__}: {exc}"}
+    finally:
+        try:
+            shutil.rmtree(staging, ignore_errors=True)
+        except Exception:
+            pass
 
 
 def sandbox_list(limit: int = 10) -> str:
@@ -221,21 +552,17 @@ def _sandbox_workdir() -> str:
     return d
 
 
-def sandbox_files(action: str = "list", filename: str = "",
-                  content: str = "") -> str:
-    """Файлы песочницы (запись/просмотр/очистка).
-
-    - list   — safe: файлы в каталоге песочницы;
-    - write  — запись файла в песочницу (проверяется перед применением
-      на ПК: содержимое stays в «клетке»);
-    - clean  — удаление файлов песочницы.
-    """
+def sandbox_files(action: str = "list", filename: str = "", content: str = "") -> str:
+    """Файлы песочницы (list | write | clean | wsb)."""
     a = str(action or "list").strip().lower()
     workdir = _sandbox_workdir()
+    if a == "wsb":
+        wsb_path = os.path.join(workdir, "noah_sandbox.wsb")
+        cfg_xml = build_wsb_config(workdir, read_only=True, memory_mb=1024, enable_networking=False)
+        Path(wsb_path).write_text(cfg_xml, encoding="utf-8")
+        return f"Песочница: профиль Windows Sandbox сохранён в {wsb_path}."
     if a == "write":
-        name = str(filename or "").strip()
-        # имя файла: только простое имя, без пути
-        name = os.path.basename(name)
+        name = os.path.basename(str(filename or "").strip())
         if not name or not content:
             return "Песочница: нужны filename и content для записи."
         if os.path.isabs(str(filename or "")) or ".." in str(filename or ""):
@@ -258,7 +585,6 @@ def sandbox_files(action: str = "list", filename: str = "",
         except Exception as exc:
             return f"Песочница: ошибка очистки — {exc}"
         return f"Песочница: очищено файлов: {removed}."
-    # list
     try:
         names = sorted(os.listdir(workdir))
     except Exception as exc:
@@ -275,7 +601,7 @@ def sandbox_files(action: str = "list", filename: str = "",
 
 register(Action(
     name="sandbox_status",
-    description="Проверить доступность песочницы (клетки) Ноя.",
+    description="Проверить доступность и изоляцию песочницы (клетки) Ноя.",
     parameters={"type": "object", "properties": {}, "required": []},
     risk="safe",
     func=sandbox_status,
@@ -305,6 +631,7 @@ register(Action(
         "properties": {
             "code": {"type": "string", "description": "Python-код для выполнения в песочнице."},
             "timeout": {"type": "integer", "description": "Тайм-аут в секундах (1-300).", "default": TIMEOUT_S},
+            "allow_network": {"type": "boolean", "description": "Разрешить ли только белый список сети (по умолчанию сеть закрыта).", "default": False},
         },
         "required": ["code"],
     },
@@ -315,21 +642,28 @@ register(Action(
 
 register(Action(
     name="sandbox_files",
-    description="Файлы песочницы: просмотр, запись в «клетку», очистка.",
+    description="Файлы песочницы: просмотр, запись в «клетку», генерация .wsb, очистка.",
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "description": "list/write/clean.", "default": "list"},
+            "action": {"type": "string", "description": "list/write/clean/wsb.", "default": "list"},
             "filename": {"type": "string", "description": "Имя файла (без пути).", "default": ""},
             "content": {"type": "string", "description": "Содержимое для записи.", "default": ""},
         },
         "required": [],
     },
-    risk=lambda a: "confirm" if str(a.get("action", "list")).lower() in ("write", "clean") else "safe",
+    risk=lambda a: "confirm" if str(a.get("action", "list")).lower() in ("write", "clean", "wsb") else "safe",
     func=sandbox_files,
-    details_fn=lambda a: [f"Действие: {a.get('action', 'list')}",
-                          f"Файл: {a.get('filename', '')}"],
+    details_fn=lambda a: [f"Действие: {a.get('action', 'list')}", f"Файл: {a.get('filename', '')}"],
 ))
+
+def sandbox_verify_patch(patch_files: dict[str, str] | None = None, run_selftest: bool = True) -> str:
+    """Проверить сборку/патч в изолированной песочнице selfupdate_test."""
+    res = test_patch_in_sandbox(patch_files=patch_files, run_selftest=bool(run_selftest))
+    if res.get("ok"):
+        return f"Проверка в песочнице (selfupdate_test) пройдена ({res.get('stage')}):\n{res.get('output', '')}"
+    return f"Проверка в песочнице провалилась ({res.get('stage', 'error')}): {res.get('error') or res.get('output', '')}"
+
 
 register(Action(
     name="sandbox_list",
@@ -341,4 +675,18 @@ register(Action(
     },
     risk="safe",
     func=sandbox_list,
+))
+
+register(Action(
+    name="sandbox_verify_patch",
+    description="Проверить патч или текущую сборку Ноя в изолированной копии selfupdate_test (py_compile + selftest).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "patch_files": {"type": "object", "description": "Словарь {относительный_путь: содержимое_файла}"},
+            "run_selftest": {"type": "boolean", "description": "Запускать ли noah.mind.selftest", "default": True},
+        },
+    },
+    risk=lambda a: "confirm" if (a or {}).get("patch_files") else "safe",
+    func=sandbox_verify_patch,
 ))

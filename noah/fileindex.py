@@ -254,6 +254,15 @@ class FileIndex:
             )""")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_files_name ON files(name_low)")
+        self._has_fts5 = False
+        try:
+            self._conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5("
+                "path UNINDEXED, name, body, tokenize='unicode61')"
+            )
+            self._has_fts5 = True
+        except Exception:
+            self._has_fts5 = False
         self._conn.commit()
         # миграция старых баз (v0.9.0): колонка name_low — SQLite lower()/LIKE
         # не работает с кириллицей, поэтому нижний регистр держим сами
@@ -345,6 +354,7 @@ class FileIndex:
             "scanned_total": self.scanned,
             "last_scan": self.last_scan,
             "roots": [str(r) for r in self._roots_cache],
+            "fts5": self._has_fts5,
             "scanning": bool(self._scanning_now
                              or (self._thread and self._thread.is_alive()
                                  and idle is not None and not idle.is_set())),
@@ -498,6 +508,59 @@ class FileIndex:
                 break
         return out
 
+    _TEXT_CONTENT_EXTS = frozenset({
+        ".txt", ".md", ".py", ".json", ".csv", ".log", ".ini", ".cfg",
+        ".yaml", ".yml", ".toml", ".html", ".css", ".js", ".ts", ".sql",
+    })
+
+    @staticmethod
+    def _read_snippet_for_fts(path: str, ext: str, size: int) -> str:
+        if ext.lower() not in FileIndex._TEXT_CONTENT_EXTS or size <= 0 or size > 131072:
+            return ""
+        try:
+            return Path(path).read_text(encoding="utf-8", errors="ignore")[:8000].replace("ё", "е").replace("Ё", "Е")
+        except Exception:
+            return ""
+
+    def search_content(self, query: str, limit: int = 20) -> list[dict]:
+        """Полнотекстовый поиск по содержимому и именам (SQLite FTS5 + фолбэк)."""
+        q = str(query or "").strip().replace("ё", "е").replace("Ё", "Е")
+        if not q:
+            return []
+        if not self._has_fts5:
+            return self.search(q, limit=limit)
+        tokens = [re.sub(r'["\'*]', "", w) for w in re.findall(r"[а-яёa-z0-9_.-]{2,}", q.lower())]
+        if not tokens:
+            return self.search(q, limit=limit)
+        fts_query = " ".join(f'"{t}"*' for t in tokens[:6])
+        results: list[dict] = []
+        seen: set[str] = set()
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT f.path, f.name, f.ext, f.dir, f.size, f.mtime, "
+                    "snippet(files_fts, 2, '[', ']', '…', 12) "
+                    "FROM files_fts JOIN files f ON f.path = files_fts.path "
+                    "WHERE files_fts MATCH ? LIMIT ?",
+                    (fts_query, int(limit)),
+                ).fetchall()
+            for path, name, ext, dir_, size, mtime, snip in rows:
+                seen.add(path)
+                results.append({
+                    "path": path, "name": name, "ext": ext,
+                    "dir": dir_, "size": size, "mtime": mtime,
+                    "snippet": snip or "",
+                })
+        except Exception:
+            pass
+        if len(results) < int(limit):
+            for item in self.search(query, limit=limit):
+                if item["path"] not in seen:
+                    results.append(item)
+                    if len(results) >= int(limit):
+                        break
+        return results[:int(limit)]
+
     def open_result(self, item: dict) -> str:
         """Открыть найденное: папка → проводник, файл — системный обработчик."""
         from noah.actions.files import open_path
@@ -548,6 +611,17 @@ class FileIndex:
                 "size = excluded.size, mtime = excluded.mtime",
                 batch,
             )
+            if self._has_fts5:
+                fts_rows = []
+                for path, name, _nl, ext, _dir, _dl, size, _mt in batch:
+                    body = self._read_snippet_for_fts(path, ext, int(size or 0))
+                    fts_rows.append((path, name, body))
+                paths = [(r[0],) for r in fts_rows]
+                self._conn.executemany("DELETE FROM files_fts WHERE path = ?", paths)
+                self._conn.executemany(
+                    "INSERT INTO files_fts (path, name, body) VALUES (?, ?, ?)",
+                    fts_rows,
+                )
             self._conn.commit()
         for row in batch:
             p = row[0]
@@ -593,6 +667,8 @@ class FileIndex:
                 stale = [(r[0],) for r in rows if r[0] not in seen]
                 if stale:
                     self._conn.executemany("DELETE FROM files WHERE path = ?", stale)
+                    if self._has_fts5:
+                        self._conn.executemany("DELETE FROM files_fts WHERE path = ?", stale)
                     self._conn.commit()
                 self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         self.scanned = count
@@ -675,6 +751,14 @@ class FileIndex:
                 (path, name, name.lower().replace("ё", "е"), os.path.splitext(name)[1][:12],
                  str(Path(path).parent), str(Path(path).parent).lower(),
                  int(st.st_size), st.st_mtime))
+            if self._has_fts5:
+                ext = os.path.splitext(name)[1][:12]
+                body = self._read_snippet_for_fts(path, ext, int(st.st_size))
+                self._conn.execute("DELETE FROM files_fts WHERE path = ?", (path,))
+                self._conn.execute(
+                    "INSERT INTO files_fts (path, name, body) VALUES (?, ?, ?)",
+                    (path, name, body),
+                )
             self._conn.commit()
             if not row:
                 self._count += 1

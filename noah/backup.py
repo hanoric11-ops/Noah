@@ -4,16 +4,18 @@
 файл, чтобы можно было восстановить в случае ошибки».
 
 Как работает:
-  • При первом запуске НОЙ ВЕРСИИ (любое обновление — распаковка поверх)
-    ядро ДО открытия баз делает снапшот: config.json + все базы данных
+  • При первом запуске НОВОЙ ВЕРСИИ (любое обновление — распаковка поверх)
+    лаунчер/ядро ДО открытия баз делает снапшот: config.json + все базы данных
     (диалоги, напоминания, личное, индекс) + отметка версии →
     backups/noah_backup_v0.9.5_ГГГГММДД_ЧЧММ.zip.
+  • При 2+ подряд аварийных стартах (до выхода в рабочий режим)
+    `maybe_rollback_on_crash_loop()` автоматически восстанавливает последний
+    валидный бэкап (предварительно проверив целостность ZIP) и пишет отчёт.
   • Вручную: Настройки → «Создать бэкап сейчас».
   • Восстановление: Настройки → выбрать бэкап → «Восстановить» → Ной
-    ставит пометку и (можно сразу кнопкой) закрывается; при следующем
-    запуске файлы из бэкапа ложатся на место ДО открытия баз — даже
-    сломанная база не мешает восстановлению.
-  • Ротация: хранятся последние N бэкапов (по умолчанию 10), старые
+    ставит пометку и при следующем запуске файлы из бэкапа ложатся на
+    место ДО открытия баз — даже сломанная база не мешает восстановлению.
+  • Ротация: хранятся последние N бэкапов (по умолчанию 5), старые
     удаляются автоматически — диск не переполняется.
 
 Бэкапы полностью локальны и никуда не отправляются.
@@ -21,12 +23,15 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 import zipfile
 from pathlib import Path
 
 MARKER = "RESTORE_PENDING.json"          # пометка восстановления (в data/)
 VERSION_FILE = ".last_backup_version"    # какая версия уже забэкаплена
+BOOT_HEALTH_FILE = "boot_health.json"    # счётчик неудачных стартов для автоотката
 MAX_AUTO_KEEP = 5
 
 # что попадает в бэкап (внутри проекта)
@@ -55,12 +60,45 @@ def _sanitize_config(cfg: dict) -> dict:
     return out
 
 
+def resolve_backup_root() -> Path:
+    """Единый корень бэкапов для run_noah, core и panel."""
+    try:
+        from noah import BASE_DIR
+        from noah import paths as pmod
+        if os.environ.get("NOAH_DATA_DIR") or getattr(pmod, "_config_override", None):
+            return Path(pmod.app_data_dir())
+        if getattr(sys, "frozen", False):
+            cand = Path(sys.executable).resolve().parent
+        else:
+            cand = Path(BASE_DIR)
+        probe_dir = cand / "backups"
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        probe = probe_dir / ".noah_bk_probe.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return cand
+    except Exception:
+        from noah.paths import app_data_dir
+        return Path(app_data_dir())
+
+
 def backups_dir(base: Path) -> Path:
     return Path(base) / "backups"
 
 
 def _stamp() -> str:
     return time.strftime("%Y%m%d_%H%M")
+
+
+def _unique_backup_path(out_dir: Path, stem: str) -> Path:
+    cand = out_dir / f"{stem}.zip"
+    if not cand.exists():
+        return cand
+    for idx in range(1, 100):
+        c2 = out_dir / f"{stem}_{idx:02d}.zip"
+        if not c2.exists():
+            return c2
+    return out_dir / f"{stem}_{int(time.time() * 1000)}.zip"
 
 
 _SKIP_BACKUP_DIRS = {"secrets", "backups", "__pycache__", "logs", "speech", "models"}
@@ -87,8 +125,8 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
         name += f"_v{v}"
     if tag:
         name += f"_{tag}"
-    name += f"_{_stamp()}.zip"
-    out = out_dir / name
+    name += f"_{_stamp()}"
+    out = _unique_backup_path(out_dir, name)
     seen_arc: set[str] = set()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for rel in SNAPSHOT_TOP:
@@ -250,3 +288,94 @@ def apply_pending(base: Path) -> str | None:
         except OSError:
             pass
     return name
+
+
+# ------------------------------------------------------------------ здоровье старта и автооткат
+def _boot_health_path(base: Path) -> Path:
+    return Path(base) / "data" / BOOT_HEALTH_FILE
+
+
+def get_boot_health(base: Path) -> dict:
+    p = _boot_health_path(base)
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return raw
+    except Exception:
+        pass
+    return {
+        "consecutive_failures": 0,
+        "last_attempt_ts": 0.0,
+        "last_healthy_ts": 0.0,
+        "last_version": "",
+        "last_auto_rollback": "",
+        "last_auto_rollback_ts": 0.0,
+    }
+
+
+def _save_boot_health(base: Path, data: dict) -> None:
+    p = _boot_health_path(base)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def record_boot_attempt(base: Path, version: str = "") -> dict:
+    """Увеличить счётчик стартов, ещё не дошедших до здорового состояния."""
+    base = Path(base)
+    st = get_boot_health(base)
+    st["consecutive_failures"] = int(st.get("consecutive_failures") or 0) + 1
+    st["last_attempt_ts"] = time.time()
+    if version:
+        st["last_version"] = str(version)
+    _save_boot_health(base, st)
+    return st
+
+
+def mark_boot_healthy(base: Path) -> dict:
+    """Сбросить счётчик аварийных стартов после успешного поднятия служб."""
+    base = Path(base)
+    st = get_boot_health(base)
+    st["consecutive_failures"] = 0
+    st["last_healthy_ts"] = time.time()
+    _save_boot_health(base, st)
+    return st
+
+
+def is_valid_backup(zip_path: Path) -> bool:
+    """Проверить целостность zip-бэкапа перед восстановлением."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            return zf.testzip() is None and bool(zf.namelist())
+    except Exception:
+        return False
+
+
+def maybe_rollback_on_crash_loop(base: Path, threshold: int = 2) -> str | None:
+    """При >= threshold неудачных стартах подряд автоматически откатить последний валидный бэкап."""
+    base = Path(base)
+    st = get_boot_health(base)
+    fails = int(st.get("consecutive_failures") or 0)
+    if fails < max(2, int(threshold)):
+        return None
+    for item in list_backups(base):
+        name = str(item.get("name") or "")
+        z = backups_dir(base) / name
+        if not z.is_file() or not is_valid_backup(z):
+            continue
+        if not request_restore(base, name):
+            continue
+        applied = apply_pending(base)
+        if applied:
+            st["consecutive_failures"] = 0
+            st["last_auto_rollback"] = applied
+            st["last_auto_rollback_ts"] = time.time()
+            _save_boot_health(base, st)
+            return applied
+    # Чтобы не зависнуть в бесконечном откате, если ни одного валидного архива нет
+    st["consecutive_failures"] = 0
+    _save_boot_health(base, st)
+    return None
+

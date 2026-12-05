@@ -5,7 +5,7 @@ Telegram через HTTPS к `api.telegram.org` — хост разрешён в
 надзирателя (noah/supervisor.py), поэтому socket-guard пропускает трафик.
 
 Действия:
-  telegram_status      — safe   : проверить токен ботаподключения.
+  telegram_status      — safe   : проверить токен бота подключения.
   telegram_get_updates — safe   : получить последние сообщения боту
                           (polling, offset-based; читает, не меняет).
   telegram_send_message — confirm: отправить текст в чат. Это внешняя
@@ -112,7 +112,7 @@ def telegram_status() -> str:
     return f"Telegram: ошибка подключения — {data.get('error') or data}."
 
 
-def telegram_get_updates(limit: int = 20) -> str:
+def telegram_get_updates(limit: int = 20, offset: int | None = None) -> str:
     """Получить последние сообщения бота (safe, чтение).
 
     Polling по Bot API: GET getUpdates с offset (следующее число после
@@ -122,8 +122,10 @@ def telegram_get_updates(limit: int = 20) -> str:
     if not cfg["token"]:
         return "Telegram: токен бота не задан. Добавьте telegram.bot_token в config.json."
     limit = max(1, min(int(limit or 20), 100))
-    ok, data = _api(cfg, "GET", f"/bot{cfg['token']}/getUpdates",
-                    params={"limit": limit, "timeout": 0})
+    params: dict = {"limit": limit, "timeout": 0}
+    if offset is not None and int(offset) > 0:
+        params["offset"] = int(offset)
+    ok, data = _api(cfg, "GET", f"/bot{cfg['token']}/getUpdates", params=params)
     if not ok:
         return f"Telegram: ошибка getUpdates — {data.get('error') or data}."
     updates = data.get("result", []) or []
@@ -168,13 +170,13 @@ def telegram_send_message(text: str, chat_id: str | None = None) -> str:
 
 def telegram(action: str = "status", text: str = "", chat_id: str = "",
                   channel_id: str = "", to: str = "", subject: str = "",
-                  limit: int = 0, max_results: int = 0) -> str:
+                  limit: int = 0, max_results: int = 0, offset: int = 0) -> str:
     """Единый фасад telegram. send требует подтверждения."""
     a = str(action or "status").strip().lower()
     if a == "status":
         return telegram_status()
     if a == "updates":
-        return telegram_get_updates(limit=limit or 20)
+        return telegram_get_updates(limit=limit or 20, offset=offset or None)
     if a == "send":
         return telegram_send_message(text, chat_id=chat_id)
     return (f"telegram: неизвестное под-действие «{a}». "

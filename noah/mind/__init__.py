@@ -336,6 +336,12 @@ class Mind:
                     importance=int(kw.get("importance", 1)),
                     store_note=bool(kw.get("store_note", True)),
                 )
+            if a == "ingest_doc":
+                return self.semantic.ingest_document(
+                    str(kw.get("path", "")),
+                    source=str(kw.get("source", "")),
+                    topic=kw.get("topic"),
+                )
             if a == "semantic_search":
                 res = self.semantic.retrieve(
                     str(kw.get("query", "")),

@@ -441,6 +441,21 @@ def studio_history(limit: int = 20) -> str:
     return f"Студия: последних {len(rows)} генерации:\n" + "\n".join(rows)
 
 
+def _maybe_auto_unload_vram(cfg: dict) -> str:
+    """Выгрузить локальную LLM (llama-server/Ollama) из VRAM перед рендером фото/видео на единственной GPU."""
+    try:
+        from noah.config import load as _load_cfg
+        raw_cfg = _load_cfg() or {}
+        sec = raw_cfg.get("studio") or {}
+        if not bool(sec.get("auto_unload_llm", True)):
+            return ""
+        from noah.loadguard import release_vram_for_studio
+        res = release_vram_for_studio(raw_cfg)
+        return str(res.get("message") or "")
+    except Exception:
+        return ""
+
+
 def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
                           height: int = 1024, style: str = "") -> str:
     """Запустить генерацию фото через ComfyUI (confirm).
@@ -456,6 +471,7 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия: пустой промпт — ничего не сгенерировано."
+    _maybe_auto_unload_vram(cfg)
     prompt, steps, width, height, _ = _apply_style(
         prompt, style, int(steps or 20), int(width or 1024),
         int(height or 1024), 16)
@@ -525,6 +541,7 @@ def studio_video(prompt: str, script: str = "", frames: int = 16,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия-видео: пустой промпт — ничего не сгенерировано."
+    _maybe_auto_unload_vram(cfg)
     prompt, _, width, height, frames = _apply_style(
         prompt, style, 20, int(width or 768), int(height or 512),
         int(frames or 16))
@@ -682,4 +699,558 @@ register(Action(
         f"Стиль: {a.get('style', '')}",
         f"Размер: {a.get('width', 768)}x{a.get('height', 512)}, кадров: {a.get('frames', 16)}",
     ],
+))
+
+
+# =============================================================================
+# Этап 3 (3.2): Генерация книг с удержанием сюжета + менеджер ComfyUI/MoneyPrinterTurbo
+# =============================================================================
+
+_STUDIO_PROCS: dict[str, object] = {}
+
+
+def _books_dir() -> str:
+    import os
+    d = os.path.join(_history_dir(), "books")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _engines_dir() -> str:
+    import os
+    d = os.path.join(_history_dir(), "engines")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tuple[bool, str]:
+    """Вызвать мозг (studio профиль) с честным фолбэком."""
+    try:
+        from noah.brains import Router
+        from noah.config import load as _load_cfg
+        cfg = _load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        if not brains:
+            return False, ""
+        router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
+        msgs = []
+        if system:
+            msgs.append({"role": "system", "content": system})
+        msgs.append({"role": "user", "content": prompt})
+        ans, _, _ = router.chat(
+            msgs,
+            tools=None,
+            role="main",
+            task_profile="studio",
+            unlimited=unlimited,
+        )
+        ans_s = str(ans or "").strip()
+        if not ans_s or ans_s.startswith("[ОШИБКА]"):
+            return False, ""
+        return True, ans_s
+    except Exception:
+        return False, ""
+
+
+def _parse_outline(raw: str, chapters_count: int, topic: str) -> list[tuple[str, str]]:
+    lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
+    parsed: list[tuple[str, str]] = []
+    for ln in lines:
+        if ln[0].isdigit() or ln.startswith(("-", "•", "*")):
+            cleaned = ln.lstrip("0123456789.-•*) ").strip()
+            if cleaned:
+                if "—" in cleaned:
+                    t, d = cleaned.split("—", 1)
+                elif ":" in cleaned:
+                    t, d = cleaned.split(":", 1)
+                else:
+                    t, d = cleaned, topic
+                parsed.append((t.strip()[:120], d.strip()[:300]))
+        if len(parsed) >= chapters_count:
+            break
+    while len(parsed) < chapters_count:
+        n = len(parsed) + 1
+        parsed.append((f"Глава {n}. Развитие темы «{topic[:60]}»", f"Ключевые события и выводы этапа {n} по теме: {topic}"))
+    return parsed[:chapters_count]
+
+
+def _render_fb2(title: str, author: str, genre: str, annotation: str,
+                chapters: list[dict]) -> str:
+    from xml.sax.saxutils import escape
+    esc = escape
+    parts = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">',
+        "  <description>",
+        "    <title-info>",
+        f"      <genre>{esc(genre or 'prose_contemporary')}</genre>",
+        f"      <author><first-name>{esc(author or 'Ной')}</first-name><last-name>AI</last-name></author>",
+        f"      <book-title>{esc(title)}</book-title>",
+        f"      <annotation><p>{esc(annotation)}</p></annotation>",
+        "      <lang>ru</lang>",
+        "    </title-info>",
+        "  </description>",
+        "  <body>",
+        f"    <title><p>{esc(title)}</p></title>",
+    ]
+    for ch in chapters:
+        parts.append("    <section>")
+        parts.append(f"      <title><p>{esc(ch['title'])}</p></title>")
+        for para in str(ch.get("text") or "").split("\n\n"):
+            p_clean = para.strip()
+            if p_clean:
+                parts.append(f"      <p>{esc(p_clean)}</p>")
+        parts.append("    </section>")
+    parts.extend(["  </body>", "</FictionBook>"])
+    return "\n".join(parts)
+
+
+def generate_book_structured(
+    topic: str,
+    *,
+    title: str = "",
+    chapters: int = 4,
+    words_per_chapter: int = 450,
+    genre: str = "fiction",
+    fmt: str = "md",
+    style: str = "",
+    author: str = "Ной",
+    use_llm: bool = True,
+    progress_cb=None,
+) -> dict:
+    """Полноценная генерация книги: план → поглавная запись с памятью сюжета → .md/.docx/.pdf/.fb2."""
+    import os
+    import time as _time
+    clean_topic = str(topic or "").strip()
+    if not clean_topic:
+        return {"ok": False, "message": "Студия-книга: укажите тему/идею книги."}
+
+    ch_count = max(1, min(int(chapters or 4), 40))
+    wpc = max(80, min(int(words_per_chapter or 450), 5000))
+    fmt_clean = str(fmt or "md").strip().lower().lstrip(".")
+    if fmt_clean not in ("md", "docx", "pdf", "fb2"):
+        fmt_clean = "md"
+
+    book_title = str(title or "").strip() or f"Книга: {clean_topic[:70]}"
+    if progress_cb:
+        progress_cb(5, "Составляю план книги…")
+
+    outline_raw = ""
+    llm_used = False
+    if use_llm:
+        ok_p, ans_p = _book_chat(
+            f"Составь чёткий план книги на тему «{clean_topic}» (жанр: {genre}) ровно из {ch_count} глав.\n"
+            "Формат каждой строки: `1. Название главы — краткий сюжет/содержание`.",
+            system="Ты опытный писатель и редактор. Пиши по-русски.",
+            unlimited=True,
+        )
+        if ok_p:
+            outline_raw = ans_p
+            llm_used = True
+
+    plan = _parse_outline(outline_raw, ch_count, clean_topic)
+    story_memory: list[str] = []
+    built_chapters: list[dict] = []
+
+    for idx, (ch_title, ch_desc) in enumerate(plan, 1):
+        pct = 10 + int((idx - 1) / max(1, ch_count) * 75)
+        if progress_cb:
+            progress_cb(pct, f"Пишу главу {idx}/{ch_count}: {ch_title}…")
+
+        mem_ctx = "\n".join(story_memory[-6:]) if story_memory else "Это первая глава книги."
+        ch_text = ""
+        if use_llm and llm_used:
+            prompt_ch = (
+                f"Книга: «{book_title}» (жанр: {genre}, стиль: {style or 'живой литературный'}).\n"
+                f"Память сюжета (предыдущие главы):\n{mem_ctx}\n\n"
+                f"Напиши ГЛАВУ {idx}: «{ch_title}».\n"
+                f"План этой главы: {ch_desc}.\n"
+                f"Ориентир объёма: ~{wpc} слов. Удерживай преемственность персонажей и фактов из памяти сюжета."
+            )
+            ok_c, ans_c = _book_chat(prompt_ch, system="Пиши целостный художественный/экспертный текст главы на русском языке.", unlimited=True)
+            if ok_c:
+                ch_text = ans_c
+
+        if not ch_text:
+            ch_text = (
+                f"{ch_desc}\n\n"
+                f"В рамках главы «{ch_title}» развивается основная линия произведения «{book_title}». "
+                f"Опираясь на предыдущий контекст ({story_memory[-1] if story_memory else 'экспозиция'}), "
+                f"герои и ключевые идеи переходят к следующему этапу повествования по теме «{clean_topic}»."
+            )
+
+        # Краткая фиксация памяти сюжета (первое и ключевое предложение)
+        first_sent = ch_text.replace("\n", " ").strip()[:220]
+        summary_line = f"Глава {idx} ({ch_title}): {first_sent}"
+        story_memory.append(summary_line)
+        built_chapters.append({"index": idx, "title": ch_title, "outline": ch_desc, "text": ch_text, "summary": summary_line})
+
+    if progress_cb:
+        progress_cb(90, f"Собираю книгу в формат .{fmt_clean}…")
+
+    slug = _style_slug(book_title)
+    stamp = _time.strftime("%Y%m%d_%H%M%S")
+    books_root = _books_dir()
+    os.makedirs(books_root, exist_ok=True)
+    out_base = os.path.join(books_root, f"{slug}_{stamp}")
+    out_path = f"{out_base}.{fmt_clean}"
+
+    md_lines = [f"# {book_title}", "", f"*Автор: {author} · Жанр: {genre}*", "", "## Содержание"]
+    for ch in built_chapters:
+        md_lines.append(f"- Глава {ch['index']}. {ch['title']}")
+    md_lines.append("")
+    for ch in built_chapters:
+        md_lines.extend([f"## Глава {ch['index']}. {ch['title']}", "", ch["text"], ""])
+    md_text = "\n".join(md_lines)
+
+    actual_fmt = fmt_clean
+    if fmt_clean == "md":
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(md_text)
+    elif fmt_clean == "fb2":
+        fb2_xml = _render_fb2(book_title, author, genre, clean_topic, built_chapters)
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(fb2_xml)
+    elif fmt_clean == "docx":
+        try:
+            from noah.actions.office import office_docx_create
+            office_docx_create(path=out_path, title=book_title, content=md_text)
+        except Exception:
+            actual_fmt = "md"
+            out_path = f"{out_base}.md"
+            with open(out_path, "w", encoding="utf-8") as fh:
+                fh.write(md_text)
+    elif fmt_clean == "pdf":
+        try:
+            from noah.actions.office import office_pdf_create
+            office_pdf_create(path=out_path, title=book_title, content=md_text)
+        except Exception:
+            actual_fmt = "md"
+            out_path = f"{out_base}.md"
+            with open(out_path, "w", encoding="utf-8") as fh:
+                fh.write(md_text)
+
+    if not os.path.isfile(out_path):
+        actual_fmt = "md"
+        out_path = f"{out_base}.md"
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(md_text)
+
+    _record_gen("книга", book_title, f"book-{stamp}", os.path.basename(out_path), "books")
+    if progress_cb:
+        progress_cb(100, f"Книга готова: {out_path}")
+    return {
+        "ok": True,
+        "title": book_title,
+        "chapters": built_chapters,
+        "story_memory": story_memory,
+        "format": actual_fmt,
+        "path": out_path,
+        "llm_used": llm_used,
+        "message": (
+            f"Студия-книга: «{book_title}» готова ({len(built_chapters)} глав, "
+            f"память сюжета сохранена, формат .{actual_fmt}) → {out_path}"
+        ),
+    }
+
+
+def studio_book(
+    topic: str,
+    title: str = "",
+    chapters: int = 4,
+    words_per_chapter: int = 450,
+    genre: str = "fiction",
+    fmt: str = "md",
+    style: str = "",
+    author: str = "Ной",
+) -> str:
+    """Сгенерировать книгу по главам с удержанием сюжета в памяти (confirm)."""
+    res = generate_book_structured(
+        topic=topic,
+        title=title,
+        chapters=chapters,
+        words_per_chapter=words_per_chapter,
+        genre=genre,
+        fmt=fmt,
+        style=style,
+        author=author,
+    )
+    return str(res.get("message") or res)
+
+
+def discover_studio_engines(cfg: dict | None = None) -> dict:
+    """Автопоиск локальных установок ComfyUI и MoneyPrinterTurbo + проверка портов."""
+    from pathlib import Path
+    c = cfg or _cfg()
+    eng_root = Path(_engines_dir())
+    home = Path.home()
+
+    comfy_candidates = [
+        eng_root / "ComfyUI",
+        home / "ComfyUI",
+        Path("C:/ComfyUI"),
+        Path("D:/ComfyUI"),
+    ]
+    mp_candidates = [
+        eng_root / "MoneyPrinterTurbo",
+        home / "MoneyPrinterTurbo",
+        Path("C:/MoneyPrinterTurbo"),
+        Path("D:/MoneyPrinterTurbo"),
+    ]
+
+    comfy_dir = next((str(p) for p in comfy_candidates if (p / "main.py").is_file()), "")
+    mp_dir = next((str(p) for p in mp_candidates if (p / "main.py").is_file() or (p / "webui.py").is_file()), "")
+
+    comfy_running = _is_up(c)
+    mp_running = _mp_up(c)
+
+    comfy_proc = _STUDIO_PROCS.get("comfyui")
+    mp_proc = _STUDIO_PROCS.get("moneyprinter")
+    return {
+        "comfyui": {
+            "installed": bool(comfy_dir),
+            "path": comfy_dir,
+            "url": c["comfy"],
+            "running": comfy_running or (comfy_proc is not None and comfy_proc.poll() is None),
+            "pid": comfy_proc.pid if (comfy_proc is not None and comfy_proc.poll() is None) else None,
+        },
+        "moneyprinter": {
+            "installed": bool(mp_dir),
+            "path": mp_dir,
+            "url": c["moneyprinter"],
+            "running": mp_running or (mp_proc is not None and mp_proc.poll() is None),
+            "pid": mp_proc.pid if (mp_proc is not None and mp_proc.poll() is None) else None,
+        },
+        "engines_root": str(eng_root),
+    }
+
+
+def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run: bool = False) -> dict:
+    """Мастер установки ComfyUI или MoneyPrinterTurbo в 1 клик (через git clone + pip)."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    eng = str(engine or "comfyui").strip().lower()
+    repos = {
+        "comfyui": ("ComfyUI", "https://github.com/comfyanonymous/ComfyUI.git"),
+        "moneyprinter": ("MoneyPrinterTurbo", "https://github.com/harry0703/MoneyPrinterTurbo.git"),
+    }
+    if eng not in repos:
+        return {"ok": False, "message": f"Неизвестный движок «{eng}». Доступно: comfyui, moneyprinter."}
+
+    folder_name, repo_url = repos[eng]
+    dest = Path(target_dir).expanduser() if str(target_dir or "").strip() else (Path(_engines_dir()) / folder_name)
+    git_exe = shutil.which("git")
+    if not git_exe:
+        return {"ok": False, "message": f"Для установки {folder_name} нужен git. Установите Git и повторите."}
+
+    steps_plan = [
+        [git_exe, "clone", "--depth", "1", repo_url, str(dest)],
+        [sys.executable, "-m", "pip", "install", "-r", str(dest / "requirements.txt")],
+    ]
+    if dry_run:
+        return {"ok": True, "dry_run": True, "path": str(dest), "commands": steps_plan,
+                "message": f"План установки {folder_name} в {dest} готов."}
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if not dest.exists():
+            r1 = subprocess.run(steps_plan[0], capture_output=True, text=True, timeout=300, shell=False)
+            if r1.returncode != 0:
+                return {"ok": False, "message": f"Ошибка git clone {folder_name}: {(r1.stderr or r1.stdout)[:300]}"}
+        req_f = dest / "requirements.txt"
+        if req_f.is_file():
+            r2 = subprocess.run(steps_plan[1], capture_output=True, text=True, timeout=600, shell=False)
+            if r2.returncode != 0:
+                return {"ok": False, "path": str(dest),
+                        "message": f"Репозиторий склонирован в {dest}, но pip install завершился с ошибкой: {(r2.stderr or r2.stdout)[:300]}"}
+        return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Ошибка установки {folder_name}: {exc}"}
+
+
+def studio_engine_control(engine: str = "comfyui", command: str = "status",
+                          auto_unload_llm: bool = True) -> dict:
+    """Управление локальным движком студии: status | start | stop | unload_llm."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    cmd = str(command or "status").strip().lower()
+    if cmd == "unload_llm":
+        from noah.loadguard import release_vram_for_studio
+        return release_vram_for_studio()
+
+    info = discover_studio_engines()
+    if cmd == "status":
+        c = info["comfyui"]
+        m = info["moneyprinter"]
+        msg = (
+            f"ComfyUI: {'установлен (' + c['path'] + ')' if c['installed'] else 'не найден'}, "
+            f"{'ЗАПУЩЕН' if c['running'] else 'остановлен'} ({c['url']}).\n"
+            f"MoneyPrinterTurbo: {'установлен (' + m['path'] + ')' if m['installed'] else 'не найден'}, "
+            f"{'ЗАПУЩЕН' if m['running'] else 'остановлен'} ({m['url']})."
+        )
+        return {"ok": True, "engines": info, "message": msg}
+
+    eng = str(engine or "comfyui").strip().lower()
+    if eng not in ("comfyui", "moneyprinter"):
+        return {"ok": False, "message": f"Неизвестный движок «{eng}»."}
+
+    if cmd == "stop":
+        proc = _STUDIO_PROCS.get(eng)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+            _STUDIO_PROCS.pop(eng, None)
+            return {"ok": True, "message": f"Движок {eng} остановлен."}
+        return {"ok": True, "message": f"Управляемый процесс {eng} не запущен."}
+
+    if cmd == "start":
+        entry = info[eng]
+        if entry["running"]:
+            return {"ok": True, "message": f"Движок {eng} уже запущен ({entry['url']})."}
+        if not entry["installed"]:
+            return {"ok": False, "message": f"Движок {eng} не найден на ПК. Нажмите «Установить {eng}»."}
+        vram_note = ""
+        if auto_unload_llm:
+            from noah.loadguard import release_vram_for_studio
+            vr = release_vram_for_studio()
+            if vr.get("freed"):
+                vram_note = f" ({vr['message']})"
+        ep = Path(entry["path"])
+        if eng == "comfyui":
+            argv = [sys.executable, str(ep / "main.py"), "--listen", "127.0.0.1", "--port", "8188"]
+        else:
+            main_f = ep / "main.py"
+            argv = [sys.executable, str(main_f if main_f.is_file() else (ep / "webui.py"))]
+        try:
+            proc = subprocess.Popen(argv, cwd=str(ep), shell=False)
+            _STUDIO_PROCS[eng] = proc
+            return {"ok": True, "pid": proc.pid,
+                    "message": f"Движок {eng} запущен (PID {proc.pid}) на {entry['url']}{vram_note}."}
+        except Exception as exc:
+            return {"ok": False, "message": f"Ошибка запуска {eng}: {exc}"}
+
+    return {"ok": False, "message": f"Неизвестная команда «{cmd}». Доступно: status, start, stop, unload_llm."}
+
+
+def studio_gallery_data(limit: int = 40) -> list[dict]:
+    """Вернуть структурированный список результатов Студии (фото, видео, фильмы, книги)."""
+    import os
+    items: list[dict] = []
+    hp = _history_path()
+    if os.path.isfile(hp):
+        try:
+            with open(hp, encoding="utf-8") as fh:
+                lines = [ln for ln in fh.readlines() if ln.strip()][-max(1, int(limit or 40)):]
+            for ln in reversed(lines):
+                try:
+                    rec = json.loads(ln)
+                    fname = str(rec.get("file") or "")
+                    sub = str(rec.get("subfolder") or "")
+                    local_path = os.path.join(_history_dir(), sub, fname) if sub else os.path.join(_history_dir(), fname)
+                    rec["local_path"] = local_path if os.path.isfile(local_path) else ""
+                    items.append(rec)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    # Также проверим книги в data/studio/books даже если удалена история
+    bdir = _books_dir()
+    known_paths = {it.get("local_path") for it in items if it.get("local_path")}
+    try:
+        for fn in sorted(os.listdir(bdir), reverse=True):
+            full = os.path.join(bdir, fn)
+            if os.path.isfile(full) and full not in known_paths:
+                items.append({
+                    "kind": "книга",
+                    "prompt": fn,
+                    "prompt_id": fn,
+                    "file": fn,
+                    "subfolder": "books",
+                    "local_path": full,
+                    "ts": os.path.getmtime(full),
+                })
+    except Exception:
+        pass
+    return items[:max(1, int(limit or 40))]
+
+
+def studio_engine(command: str = "status", engine: str = "comfyui",
+                  auto_unload_llm: bool = True, target_dir: str = "") -> str:
+    """Управление движками Студии (ComfyUI / MoneyPrinterTurbo): status/install/start/stop/unload_llm."""
+    c = str(command or "status").strip().lower()
+    if c == "install":
+        res = studio_engine_install(engine=engine, target_dir=target_dir)
+        return str(res.get("message") or res)
+    res = studio_engine_control(engine=engine, command=c, auto_unload_llm=bool(auto_unload_llm))
+    return str(res.get("message") or res)
+
+
+def studio_gallery(limit: int = 20) -> str:
+    """Галерея результатов Студии (фото, видео, фильмы, книги)."""
+    items = studio_gallery_data(limit=limit)
+    if not items:
+        return "Галерея Студии пока пуста."
+    lines = [f"Галерея Студии ({len(items)}):"]
+    for it in items:
+        lp = f" [{it['local_path']}]" if it.get("local_path") else ""
+        lines.append(f"• [{it.get('kind', '?')}] {str(it.get('prompt', ''))[:60]} → {it.get('file', '?')}{lp}")
+    return "\n".join(lines)
+
+
+register(Action(
+    name="studio_book",
+    description="Сгенерировать книгу по главам с памятью сюжета и экспортом в .md/.docx/.pdf/.fb2 (confirm).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string", "description": "Тема, задумка или сюжет книги."},
+            "title": {"type": "string", "description": "Название книги.", "default": ""},
+            "chapters": {"type": "integer", "description": "Число глав (1-40).", "default": 4},
+            "words_per_chapter": {"type": "integer", "description": "Слов в главе.", "default": 450},
+            "genre": {"type": "string", "description": "Жанр (fiction, sci-fi, guide и др.).", "default": "fiction"},
+            "fmt": {"type": "string", "description": "Формат файла: md, docx, pdf или fb2.", "default": "md"},
+            "style": {"type": "string", "description": "Стиль повествования.", "default": ""},
+            "author": {"type": "string", "description": "Автор.", "default": "Ной"},
+        },
+        "required": ["topic"],
+    },
+    risk="confirm",
+    func=studio_book,
+))
+
+register(Action(
+    name="studio_engine",
+    description="Управление движками Студии (ComfyUI / MoneyPrinterTurbo): status, install, start, stop, unload_llm.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "status | install | start | stop | unload_llm", "default": "status"},
+            "engine": {"type": "string", "description": "comfyui или moneyprinter", "default": "comfyui"},
+            "auto_unload_llm": {"type": "boolean", "description": "Автоматически выгружать локальную LLM из VRAM", "default": True},
+            "target_dir": {"type": "string", "description": "Папка установки для command=install.", "default": ""},
+        },
+        "required": [],
+    },
+    risk=lambda args: "safe" if str((args or {}).get("command") or "status").lower() == "status" else "confirm",
+    func=studio_engine,
+))
+
+register(Action(
+    name="studio_gallery",
+    description="Просмотреть галерею результатов Студии (фото, видео, фильмы, книги).",
+    parameters={
+        "type": "object",
+        "properties": {"limit": {"type": "integer", "description": "Сколько записей показать.", "default": 20}},
+        "required": [],
+    },
+    risk="safe",
+    func=studio_gallery,
 ))

@@ -493,6 +493,7 @@ def _process_alive(pid: int) -> bool:
 
 
 _HELD_LOCKS: set[str] = set()
+_RAISED_EXISTING: bool = False
 
 
 def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
@@ -575,6 +576,17 @@ def _acquire_single_instance(attempts: int = 3) -> "_Path | None":
                 except Exception:
                     pass
             return None
+        try:
+            from noah import ipc as _ipc
+            from noah.paths import app_data_dir as _app_data_dir
+            if _ipc.try_raise_running_instance(_app_data_dir()):
+                global _RAISED_EXISTING
+                _RAISED_EXISTING = True
+                journal.log("запуск",
+                            f"поднято уже работающее окно Ноя (PID {owner_pid or '?'}) через IPC")
+                return None
+        except Exception:
+            pass
         journal.error("запуск",
                       f"Ной уже запущен (PID {owner_pid or '?'}) — "
                       "второй экземпляр не запускается. Остановите первый "
@@ -664,9 +676,34 @@ def main() -> None:
 
     # v0.32.0: single instance — lock-файл на всех платформах
     # v0.36.6: устаревший lock (владелец мёртв) снимается автоматически
+    # Stage 1: при повторном запуске поднимаем уже открытое/скрытое окно через IPC
+    global _RAISED_EXISTING
+    _RAISED_EXISTING = False
     lock_file = _acquire_single_instance()
     if lock_file is None:
-        sys.exit(4)
+        sys.exit(0 if _RAISED_EXISTING else 4)
+
+    # Stage 1 (п. 1.1): применяем отложенное восстановление / автооткат при сбоях ДО открытия БД
+    try:
+        from noah import backup as _bk
+        _bk_root = _bk.resolve_backup_root()
+        _restored = _bk.apply_pending(_bk_root)
+        if _restored:
+            journal.log("запуск", f"применён отложенный бэкап ДО открытия БД: {_restored}")
+        _rolled = _bk.maybe_rollback_on_crash_loop(_bk_root, threshold=2)
+        if _rolled:
+            journal.error("запуск",
+                          f"выполнен автооткат к последнему валидному бэкапу после 2+ сбоев старта: {_rolled}")
+        _bk.record_boot_attempt(_bk_root, _NOAH_VERSION)
+        cfg = cfgmod.load()
+        port = int(cfg.get("hub_port", 8765))
+        _bk_keep = int((cfg.get("backup") or {}).get("keep", _bk.MAX_AUTO_KEEP))
+        _ver_bk = _bk.ensure_version_backup(_bk_root, _NOAH_VERSION, keep=_bk_keep)
+        if _ver_bk is not None:
+            journal.log("запуск", f"создан авто-бэкап при обновлении до v{_NOAH_VERSION}: {_ver_bk.name}")
+    except Exception as _bk_exc:
+        journal.log("запуск", "шаг проверки/бэкапа при старте пропущен",
+                    detail=f"{type(_bk_exc).__name__}: {_bk_exc}")
 
     try:
         _run_main(port, args, lock_file)

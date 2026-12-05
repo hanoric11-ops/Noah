@@ -38,6 +38,12 @@ _last: dict = {}
 _thread: threading.Thread | None = None
 _stop_evt = threading.Event()
 _interval: float = 30.0
+_heavy_profile: str | None = None
+
+# Профили тяжёлых вычислений, снимающие пороги простоев (Этап 1 п. 1.5 + Этап 3 п. 3.1)
+UNLIMITED_HEAVY_PROFILES = frozenset({
+    "scientific", "studio", "training", "appgen", "rag", "code_review", "unlimited",
+})
 
 # Порог «в простое»: больше — что-то фоновое дёргает система.
 # Цель пользователя: в простое 0–3% нагрузки (на процесс Ной).
@@ -163,12 +169,48 @@ def set_interval(seconds: float) -> None:
     _interval = max(5.0, float(seconds))
 
 
+def set_heavy_profile(profile: str | None) -> str | None:
+    """Пометить активный режим тяжёлых вычислений (например, 'scientific') без лимита нагрузки."""
+    global _heavy_profile
+    with _lock:
+        val = str(profile or "").strip().lower() or None
+        _heavy_profile = val
+        return _heavy_profile
+
+
+def heavy_profile() -> str | None:
+    with _lock:
+        return _heavy_profile
+
+
+class heavy_profile_scope:
+    """Контекстный менеджер профиля без лимита нагрузки (например, для научных расчётов)."""
+
+    def __init__(self, profile: str = "scientific"):
+        self._profile = str(profile or "scientific").strip().lower() or "scientific"
+        self._prev: str | None = None
+
+    def __enter__(self):
+        self._prev = heavy_profile()
+        set_heavy_profile(self._profile)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        set_heavy_profile(self._prev)
+        return False
+
+
 def _run() -> None:
     while not _stop_evt.is_set():
         try:
             s = sample(interval=max(0.5, _interval / 2))
             with _lock:
                 _last.update(s)
+                prof = _heavy_profile
+            # Для тяжёлых профилей (scientific и др.) предупреждения о лимитах нагрузки отключены
+            if prof in UNLIMITED_HEAVY_PROFILES:
+                _stop_evt.wait(_interval)
+                continue
             # в простое — только journal, если что-то выше порога
             if s.get("cpu_pct", 0) > IDLE_CPU_PCT_MAX:
                 log.warning("нагрузка в простое выше цели: CPU %.1f%% "
@@ -226,6 +268,88 @@ def vram_budget_status(budget_gb: float = 5.5) -> dict:
         return {"gpu_present": False, "budget_gb": budget_gb, "status": "unknown"}
 
 
+def is_unlimited_heavy_mode(cfg: dict | None = None) -> bool:
+    """Включено ли снятие лимитов для тяжёлых задач (конфиг или активный heavy-профиль)."""
+    if heavy_profile() in UNLIMITED_HEAVY_PROFILES:
+        return True
+    try:
+        if cfg is None:
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg()
+        return bool(((cfg or {}).get("brains") or {}).get("unlimited_heavy_mode", False))
+    except Exception:
+        return False
+
+
+def can_run_heavy_task(task_kind: str = "heavy", cfg: dict | None = None,
+                       unlimited: bool | None = None) -> tuple[bool, str]:
+    """Проверка допуска тяжёлой задачи без искусственного урезания при unlimited_heavy_mode."""
+    unlim = is_unlimited_heavy_mode(cfg) if unlimited is None else bool(unlimited)
+    if unlim:
+        return True, f"Тяжёлая задача «{task_kind}»: режим без ограничений (сняты потолки токенов/шагов/VRAM)."
+    s = last()
+    cpu = float(s.get("cpu_pct") or 0.0) if s else 0.0
+    if cpu > 95.0:
+        return True, f"CPU занят ({cpu:.0f}%), задача «{task_kind}» разрешена с предупреждением о нагрузке."
+    return True, f"Ресурсы готовы для «{task_kind}»."
+
+
+def release_vram_for_studio(cfg: dict | None = None) -> dict:
+    """Освободить VRAM перед рендером в Студии: выгрузить llama-server и Ollama-модель."""
+    freed: list[str] = []
+    notes: list[str] = []
+    if cfg is None:
+        try:
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg()
+        except Exception:
+            cfg = {}
+
+    # 1. Остановить управляемые llama-server процессы Ноя (main / role)
+    try:
+        from noah import llama_server as _ls
+        mgr = getattr(_ls, "_MANAGER", None)
+        if mgr is not None and hasattr(mgr, "stop_all"):
+            mgr.stop_all()
+            freed.append("llama-server")
+        elif hasattr(_ls, "stop_server"):
+            _ls.stop_server()
+            freed.append("llama-server")
+    except Exception as exc:
+        notes.append(f"llama-server: {exc}")
+
+    # 2. Попросить Ollama выгрузить активные модели (keep_alive=0), если используется ollama
+    try:
+        local_cfg = ((cfg or {}).get("brains") or {}).get("local") or {}
+        if str(local_cfg.get("provider", "")).lower() == "ollama":
+            base_url = str(local_cfg.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
+            import requests
+            r = requests.get(f"{base_url}/api/ps", timeout=2)
+            if r.status_code == 200:
+                models = (r.json() or {}).get("models") or []
+                for m in models:
+                    mname = str(m.get("name") or m.get("model") or "").strip()
+                    if mname:
+                        requests.post(
+                            f"{base_url}/api/generate",
+                            json={"model": mname, "keep_alive": 0, "prompt": ""},
+                            timeout=3,
+                        )
+                        freed.append(f"ollama:{mname}")
+    except Exception as exc:
+        notes.append(f"ollama: {exc}")
+
+    before_after = vram_budget_status()
+    msg = (
+        f"Освобождена VRAM: выгружено {', '.join(freed)}."
+        if freed
+        else "Активные локальные LLM не занимали VRAM (либо уже выгружены)."
+    )
+    if notes:
+        msg += " Примечания: " + "; ".join(notes[:3])
+    return {"ok": True, "freed": freed, "vram": before_after, "message": msg}
+
+
 def report_line() -> str:
     """Строка состояния для панели/журнала — ЦП, ОЗУ и (если есть) GPU."""
     s = last()
@@ -241,6 +365,9 @@ def report_line() -> str:
         else:
             base += " · GPU не найден (NVIDIA) — считаем ЦП и ОЗУ"
         base += f" · всего по ресурсам {s.get('load_pct', '?')}%"
+    prof = heavy_profile()
+    if prof:
+        base += f" · профиль «{prof}» (без лимита нагрузки)"
     try:
         from noah.ipw import get_tracker
         ipw = get_tracker().summary()

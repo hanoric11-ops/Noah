@@ -958,19 +958,59 @@ class Speaker:
                     continue
 
         def _produce() -> None:
+            _speaches_cfg = {}
+            _lang = "ru"
+            try:
+                from noah.config import load as _load_cfg
+                _c = _load_cfg()
+                _vc = _c.get("voice") or {}
+                _speaches_cfg = _vc.get("speaches") if isinstance(_vc.get("speaches"), dict) else {}
+                from noah.i18n import get_language
+                _lang = get_language(_c)
+            except Exception:
+                _speaches_cfg = {}
+            _use_speaches = bool(_speaches_cfg.get("enabled")) and (
+                _lang != "ru" or bool(_speaches_cfg.get("force_ru"))
+            )
+            _sp_client = None
+            if _use_speaches:
+                try:
+                    from noah.speaches_client import SpeachesClient
+                    _sp_client = SpeachesClient(
+                        str(_speaches_cfg.get("base_url") or "http://127.0.0.1:8000"),
+                        api_key=str(_speaches_cfg.get("api_key") or ""),
+                    )
+                except Exception:
+                    _sp_client = None
             try:
                 for ch, v_name, spd_mul, cfg_sc, sil_s, pause_s in plan_items:
                     if self._abort.is_set() or synth_fail:
                         break
-                    try:
-                        wav = mouth.speak_wav(
-                            ch, v_name,
-                            speed_mul=spd_mul,
-                            cfg_scale=cfg_sc,
-                            silence_duration=sil_s,
-                        )
-                    except TypeError:
-                        wav = mouth.speak_wav(ch, v_name)
+                    wav = None
+                    if _sp_client is not None:
+                        try:
+                            _sp_voice = str(_speaches_cfg.get("tts_voice") or "af_heart")
+                            if v_name and str(v_name).startswith("speaches:"):
+                                _sp_voice = str(v_name).split(":", 1)[1] or _sp_voice
+                            wav = _sp_client.synthesize_wav(
+                                ch,
+                                voice=_sp_voice,
+                                model=str(_speaches_cfg.get("tts_model") or "speaches-ai/Kokoro-82M-v1.0-ONNX"),
+                                speed=float(spd_mul or 1.0),
+                            )
+                        except Exception as _sp_err:
+                            journal.log("голос", f"speaches TTS недоступен ({str(_sp_err)[:100]}) — откат на Blue TTS")
+                            _sp_client = None
+                    if wav is None:
+                        try:
+                            wav = mouth.speak_wav(
+                                ch, v_name,
+                                speed_mul=spd_mul,
+                                cfg_scale=cfg_sc,
+                                silence_duration=sil_s,
+                            )
+                        except TypeError:
+                            wav = mouth.speak_wav(ch, v_name)
                     _put((ch, wav, pause_s))
             except Exception as e:                        # noqa: BLE001
                 synth_fail.append(str(e)[:220])
@@ -1259,7 +1299,8 @@ class Listener:
             if text:
                 try:
                     from noah import voice_engine as ve
-                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None)
+                    _v_lang = getattr(ears, "_lang", "ru") or "ru"
+                    ok_txt, reason, cleaned = ve.validate_text(text, meta or None, language=_v_lang)
                     if not ok_txt:
                         journal.log("голос", f"отброшено валидатором ({reason}): «{text[:60]}»")
                         self._err("Шум/оговорка отброшены — повторите команду чётче.")

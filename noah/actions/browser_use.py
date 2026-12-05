@@ -73,16 +73,13 @@ def _cfg() -> dict:
 
 def _check_deps() -> str | None:
     """Проверка наличия browser-use и Playwright. None — всё есть."""
-    try:
-        import browser_use  # noqa: F401
-    except Exception:
+    import importlib.util
+    if importlib.util.find_spec("browser_use") is None:
         return ("Библиотека browser-use не установлена. Установите на ПК: "
                 "`pip install browser-use playwright` и затем "
                 "`playwright install chromium`. Тогда Ной сможет работать "
                 "с интернетом в отдельном headless-браузере.")
-    try:
-        import playwright  # noqa: F401
-    except Exception:
+    if importlib.util.find_spec("playwright") is None:
         return ("Playwright не установлен. Запустите: "
                 "`pip install playwright` и `playwright install chromium`.")
     return None
@@ -232,4 +229,45 @@ register(Action(
     parameters={"type": "object", "properties": {}},
     risk="safe",
     func=browser_available,
+))
+
+
+def browser_install() -> str:
+    """Установить browser-use + Playwright + Chromium в 1 клик (confirm)."""
+    import subprocess
+    import sys
+
+    already = _check_deps()
+    if already is None:
+        return "browser-use и Playwright уже установлены. Проверьте browser_status."
+
+    cmds = [
+        [sys.executable, "-m", "pip", "install", "--quiet", "browser-use", "playwright"],
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+    ]
+    logs: list[str] = []
+    for cmd in cmds:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                shell=False,
+            )
+            out_tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-350:]
+            if proc.returncode != 0:
+                return f"Ошибка установки ({' '.join(cmd[-2:])}): код {proc.returncode}\n{out_tail}"
+            logs.append(f"OK: {' '.join(cmd[2:])}")
+        except Exception as exc:
+            return f"Ошибка запуска установщика browser-use: {type(exc).__name__}: {exc}"
+    return "browser-use и Chromium установлены:\n" + "\n".join(logs)
+
+
+register(Action(
+    name="browser_install",
+    description="Установить в 1 клик browser-use, Playwright и headless Chromium (требует подтверждения).",
+    parameters={"type": "object", "properties": {}},
+    risk="confirm",
+    func=browser_install,
 ))

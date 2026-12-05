@@ -182,18 +182,29 @@ def validate_text(text: str, meta: dict | None = None,
         if top / len(words) >= 0.6:
             _ears_stat("дребезг/эхо")
             return False, "дребезг/эхо", ""
-    # v0.30.8: единый язык пользователя (Настройки → «Язык голоса»):
-    # ru — ждём кириллицу, en — латиницу. Никаких автопереключений языка.
-    _lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
-    if _lang == "en":
-        if not re.search(r"[a-z]", t.lower()):
-            _ears_stat("не английская речь")
-            return False, "не английская речь", ""
-    else:
-        cyr = cyr_re.findall(t)
-        if not cyr:
+    # v0.30.8: единый язык пользователя (Настройки → «Язык голоса» / ui.language):
+    # ru — ждём кириллицу; uk/kk — кириллицу; en/de/fr/es — латиницу; иначе любую букву.
+    try:
+        from noah.i18n import normalize_lang as _norm_lang
+        _lang = _norm_lang(language, default="ru")
+    except Exception:
+        _lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+    if _lang == "ru":
+        if not cyr_re.findall(t):
             _ears_stat("не русская речь")
             return False, "не русская речь", ""
+    elif _lang in ("uk", "kk"):
+        if not re.search(r"[а-яёіїєґқғңұүһәө]", t.lower()):
+            _ears_stat(f"не {_lang} речь")
+            return False, f"не {_lang} речь", ""
+    elif _lang in ("en", "de", "fr", "es"):
+        if not re.search(r"[a-z]", t.lower()):
+            _ears_stat("не латинская речь" if _lang != "en" else "не английская речь")
+            return False, "не латинская речь" if _lang != "en" else "не английская речь", ""
+    else:
+        if not alpha_re.findall(t.lower()):
+            _ears_stat("не распознано как речь")
+            return False, "не распознано как речь", ""
     m = meta if isinstance(meta, dict) else None
     if m:
         secs = float(m.get("seconds") or 0.0)
@@ -1187,8 +1198,12 @@ class LocalEars:
         self._model_name = model
         self._device = device
         self._ram_gb = float(ram_gb or 0.0)
-        # v0.30.8: единый язык ушей (ru | en) — Настройки → «Язык голоса»
-        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+        # v0.30.8 / Stage 1.7: единый язык ушей (ru | en | de | fr | es | uk | kk)
+        try:
+            from noah.i18n import normalize_lang as _norm_lang
+            self._lang = _norm_lang(language, default="ru")
+        except Exception:
+            self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
         self._m = None                # WhisperModel
         self._ready = False
         self._failed: str | None = None
@@ -1210,8 +1225,12 @@ class LocalEars:
         return self._device
 
     def set_language(self, language: str) -> None:
-        """Сменить язык ушей на лету (панель → Настройки). ru | en."""
-        self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
+        """Сменить язык ушей на лету (панель → Настройки). ru | en | ..."""
+        try:
+            from noah.i18n import normalize_lang as _norm_lang
+            self._lang = _norm_lang(language, default="ru")
+        except Exception:
+            self._lang = "en" if str(language or "ru").strip().lower().startswith("en") else "ru"
 
     def set_device(self, device: str) -> bool:
         """Сменить устройство ушей (auto | cpu | cuda | dml). True если изменилось."""
@@ -1552,6 +1571,40 @@ class LocalEars:
         #    v0.36.4: GigaAM — основные уши: если модель ещё не на диске,
         #    она докачивается здесь же (один раз), а на время скачивания
         #    Ной не молчит — отвечает whisper по уже готовым файлам.
+        if be == "speaches" or (be == "auto" and self._lang != "ru"):
+            try:
+                from noah.config import load as _load_cfg
+                _sp_cfg = ((_load_cfg().get("voice") or {}).get("speaches") or {})
+                if bool(_sp_cfg.get("enabled")) and (be == "speaches" or bool(_sp_cfg.get("use_for_stt"))):
+                    from noah.speaches_client import SpeachesClient
+                    from noah.paths import speech_root
+                    _tmp_wav = speech_root() / f"_tmp_stt_{uuid.uuid4().hex[:8]}.wav"
+                    _tmp_wav.parent.mkdir(parents=True, exist_ok=True)
+                    with wave.open(str(_tmp_wav), "wb") as _wf:
+                        _wf.setnchannels(1)
+                        _wf.setsampwidth(2)
+                        _wf.setframerate(16000)
+                        _wf.writeframes(np.clip(a * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes())
+                    try:
+                        _cli = SpeachesClient(
+                            str(_sp_cfg.get("base_url") or "http://127.0.0.1:8000"),
+                            api_key=str(_sp_cfg.get("api_key") or ""),
+                        )
+                        _res = _cli.transcribe_wav(
+                            _tmp_wav,
+                            model=str(_sp_cfg.get("stt_model") or "Systran/faster-whisper-small"),
+                            language=self._lang,
+                            prompt=prompt,
+                        )
+                        _res["seconds"] = secs
+                        return _res
+                    finally:
+                        try:
+                            _tmp_wav.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+            except Exception as _spe:
+                journal.log("уши", f"speaches STT недоступен ({str(_spe)[:100]}) — откат на локальный whisper")
         if be in ("auto", "gigaam") and self._use_gigaam_enabled \
                 and self._lang == "ru" and not self._gigaam \
                 and not self.gigaam_present():
@@ -1651,7 +1704,7 @@ class Engine:
         self.mouth: BlueMouth | None = None
         self.mouth_busy = threading.Event()   # рот говорит → будилка молчит
         self._built = False
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def build(self, cfg: dict) -> None:
         """Создать уши/рот по config (voice.*). Безопасно звать повторно.

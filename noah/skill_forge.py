@@ -167,3 +167,42 @@ class SkillForge:
             if sub.is_dir() and sk.is_file():
                 out.append({"name": sub.name, "path": str(sk)})
         return out
+
+    def suggest_from_session(
+        self,
+        turns: list[dict] | list[str],
+        *,
+        name_hint: str = "",
+        min_steps: int = 2,
+    ) -> tuple[bool, SkillDraft | None, str]:
+        """Анализирует успешную серию шагов/действий в сессии и предлагает черновик SKILL.md."""
+        extracted_steps: list[str] = []
+        first_goal = ""
+        for item in turns or []:
+            if isinstance(item, dict):
+                role = str(item.get("role") or "").lower()
+                txt = str(item.get("content") or item.get("text") or "").strip()
+                if not txt:
+                    continue
+                if role == "user" and not first_goal:
+                    first_goal = txt[:140]
+                elif role in ("tool_call", "mind_call", "assistant", "step"):
+                    clean_step = re.sub(r"\s+", " ", txt)[:180]
+                    if clean_step and clean_step not in extracted_steps:
+                        extracted_steps.append(clean_step)
+            else:
+                txt = re.sub(r"\s+", " ", str(item or "")).strip()[:180]
+                if txt:
+                    if not first_goal:
+                        first_goal = txt[:140]
+                    extracted_steps.append(txt)
+        if len(extracted_steps) < max(1, int(min_steps)):
+            return False, None, f"Недостаточно шагов ({len(extracted_steps)}) для авто-навыка (нужно >= {min_steps})."
+        raw_slug = name_hint or re.sub(r"[^a-z0-9]+", "-", first_goal.lower()).strip("-") or "session-workflow"
+        slug = normalize_skill_slug(raw_slug) or "session-workflow"
+        return self.build_draft(
+            name=slug,
+            goal=first_goal or "Повторяемый рабочий сценарий",
+            steps=extracted_steps[:10],
+            rules=["Проверять риски действий перед запуском."],
+        )

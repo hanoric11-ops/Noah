@@ -13,18 +13,24 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import platform
+import shutil
 import sqlite3
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from noah.gateway import redact_sensitive_text
 from noah.supervisor import inspect_outgoing_text
 
 
-def recommend_qlora_plan(vram_gb: float = 5.5) -> dict:
-    """Подобрать профиль квантования и QLoRA под бюджет видеопамяти."""
+def recommend_qlora_plan(vram_gb: float = 5.5, *, unlimited: bool = False) -> dict:
+    """Подобрать профиль квантования и QLoRA под бюджет видеопамяти (или без искусственных лимитов)."""
     vram = max(2.0, float(vram_gb or 5.5))
-    if vram <= 4.5:
+    if vram <= 4.5 and not unlimited:
         return {
             "vram_budget_gb": round(vram, 2),
             "base_model": "unsloth/Qwen2.5-1.5B-Instruct-bnb-4bit",
@@ -35,10 +41,13 @@ def recommend_qlora_plan(vram_gb: float = 5.5) -> dict:
             "max_seq_len": 1024,
             "batch_size": 1,
             "grad_accum": 8,
+            "max_steps": 60,
+            "epochs": 1,
+            "unlimited": False,
             "est_peak_vram_gb": 3.8,
             "notes": "Экономный режим (<= 4.5 ГБ VRAM): модель 1.5B, seq 1024.",
         }
-    if vram <= 6.8:
+    if vram <= 6.8 and not unlimited:
         return {
             "vram_budget_gb": round(vram, 2),
             "base_model": "unsloth/Qwen2.5-3B-Instruct-bnb-4bit",
@@ -49,6 +58,9 @@ def recommend_qlora_plan(vram_gb: float = 5.5) -> dict:
             "max_seq_len": 2048,
             "batch_size": 1,
             "grad_accum": 8,
+            "max_steps": 60,
+            "epochs": 1,
+            "unlimited": False,
             "est_peak_vram_gb": 5.1,
             "notes": "Целевой профиль Ноя (5–6 ГБ VRAM): 3B 4-bit QLoRA + экспорт Q4_K_M.",
         }
@@ -57,13 +69,20 @@ def recommend_qlora_plan(vram_gb: float = 5.5) -> dict:
         "base_model": "unsloth/Qwen2.5-7B-Instruct-bnb-4bit",
         "quantization": "4bit-nf4",
         "export_gguf": "q4_k_m",
-        "lora_r": 32,
-        "lora_alpha": 32,
-        "max_seq_len": 4096,
+        "lora_r": 64 if unlimited else 32,
+        "lora_alpha": 64 if unlimited else 32,
+        "max_seq_len": 8192 if unlimited else 4096,
         "batch_size": 2,
         "grad_accum": 4,
-        "est_peak_vram_gb": round(min(vram - 0.8, 10.2), 2),
-        "notes": "Расширенный профиль (> 6.8 ГБ VRAM): 7B 4-bit QLoRA + экспорт Q4_K_M.",
+        "max_steps": 0 if unlimited else 60,
+        "epochs": 3 if unlimited else 1,
+        "unlimited": bool(unlimited),
+        "est_peak_vram_gb": round(min(vram - 0.8, 10.2), 2) if not unlimited else round(max(vram, 10.2), 2),
+        "notes": (
+            "Безлимитный режим QLoRA: полное обучение по эпохам (3 эпохи, r=64, seq=8192)."
+            if unlimited else
+            "Расширенный профиль (> 6.8 ГБ VRAM): 7B 4-bit QLoRA + экспорт Q4_K_M."
+        ),
     }
 
 
@@ -138,6 +157,47 @@ def _collect_skill_pairs(limit: int = 100) -> list[tuple[str, str]]:
     return pairs
 
 
+def _collect_journal_and_notes_pairs(data_dir: Path, profile: str = "default",
+                                     limit: int = 200) -> list[tuple[str, str]]:
+    """Собрать обучающие пары из заметок разума (mind/knowledge) и журнала."""
+    pairs: list[tuple[str, str]] = []
+    # 1. Факты и уроки из KnowledgeStore (data/mind/knowledge.db или data/mind/*.db)
+    for db_cand in (data_dir / "mind" / "knowledge.db", data_dir / "mind" / "mind.db"):
+        if not db_cand.exists():
+            continue
+        try:
+            conn = sqlite3.connect(str(db_cand), timeout=5)
+            rows = conn.execute(
+                "SELECT topic, kind, content FROM notes WHERE profile = ? ORDER BY id DESC LIMIT ?",
+                (str(profile or "default"), int(limit) if limit > 0 else 500),
+            ).fetchall()
+            conn.close()
+            for topic, kind, content in rows:
+                t = str(topic or "общая тема").strip()
+                c = str(content or "").strip()
+                if len(c) >= 12:
+                    pairs.append((
+                        f"Что ты помнишь ({kind or 'факт'}) по теме «{t}»?",
+                        c,
+                    ))
+        except Exception:
+            pass
+    # 2. Записи журнала (если есть data/journal.log или journal.jsonl)
+    jlog_p = data_dir / "journal.log"
+    if jlog_p.is_file():
+        try:
+            lines = jlog_p.read_text(encoding="utf-8", errors="ignore").splitlines()[-150:]
+            summary_lines = [ln.strip() for ln in lines if ln.strip() and "ошибк" not in ln.lower()][:20]
+            if summary_lines:
+                pairs.append((
+                    "Кратко опиши недавние события и действия в журнале Ноя.",
+                    "\n".join(summary_lines[:8]),
+                ))
+        except Exception:
+            pass
+    return pairs[:limit] if limit > 0 else pairs
+
+
 def _format_record(user_text: str, assistant_text: str, fmt: str) -> dict:
     if fmt == "chatml":
         return {
@@ -156,9 +216,16 @@ def _format_record(user_text: str, assistant_text: str, fmt: str) -> dict:
 
 
 def _render_unsloth_script(plan: dict, dataset_filename: str = "dataset.jsonl") -> str:
+    max_steps = int(plan.get("max_steps", 60) or 0)
+    epochs = int(plan.get("epochs", 3) or 3)
+    train_step_line = (
+        f"            num_train_epochs={epochs},\n"
+        if max_steps <= 0
+        else f"            max_steps={max_steps},\n"
+    )
     return (
         '"""Авто-сгенерированный скрипт локального дообучения QLoRA через Unsloth.\n\n'
-        'Запускать вручную на ПК с GPU:\n'
+        'Запускать вручную на ПК с GPU (Linux или Windows через WSL2):\n'
         '  pip install unsloth trl datasets transformers\n'
         '  python train_unsloth.py\n'
         '"""\n'
@@ -194,11 +261,16 @@ def _render_unsloth_script(plan: dict, dataset_filename: str = "dataset.jsonl") 
         '    ds = load_dataset("json", data_files=DATASET_PATH, split="train")\n'
         "    def _fmt(batch):\n"
         "        texts = []\n"
-        '        for row in batch.get("conversations", []):\n'
-        "            parts = [f\"<{m.get('from', 'user')}>\\n{m.get('value', '')}\" for m in row]\n"
-        '            texts.append("\\n".join(parts))\n'
+        '        if "conversations" in batch:\n'
+        '            for row in batch.get("conversations", []):\n'
+        "                parts = [f\"<{m.get('from', 'user')}>\\n{m.get('value', '')}\" for m in row]\n"
+        '                texts.append("\\n".join(parts))\n'
+        '        elif "messages" in batch:\n'
+        '            for row in batch.get("messages", []):\n'
+        "                parts = [f\"<{m.get('role', 'user')}>\\n{m.get('content', '')}\" for m in row]\n"
+        '                texts.append("\\n".join(parts))\n'
         '        return {"text": texts}\n'
-        '    if "conversations" in ds.column_names:\n'
+        '    if "conversations" in ds.column_names or "messages" in ds.column_names:\n'
         "        ds = ds.map(_fmt, batched=True)\n"
         "    trainer = SFTTrainer(\n"
         "        model=model,\n"
@@ -210,7 +282,7 @@ def _render_unsloth_script(plan: dict, dataset_filename: str = "dataset.jsonl") 
         "            per_device_train_batch_size=BATCH_SIZE,\n"
         "            gradient_accumulation_steps=GRAD_ACCUM,\n"
         "            warmup_steps=5,\n"
-        "            max_steps=60,\n"
+        + train_step_line +
         "            learning_rate=2e-4,\n"
         '            output_dir="outputs",\n'
         "            logging_steps=5,\n"
@@ -231,6 +303,8 @@ def export_sft_dataset(
     vram_gb: float = 5.5,
     limit: int = 500,
     include_skills: bool = True,
+    include_journal: bool = True,
+    unlimited: bool = False,
     fmt: str = "sharegpt",
 ) -> dict:
     """Собрать и санитизировать SFT-датасет для Unsloth/QLoRA + план квантования."""
@@ -244,11 +318,14 @@ def export_sft_dataset(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     fmt_clean = "chatml" if str(fmt or "").strip().lower() == "chatml" else "sharegpt"
-    plan = recommend_qlora_plan(vram_gb)
+    plan = recommend_qlora_plan(vram_gb, unlimited=bool(unlimited))
+    eff_limit = 50000 if unlimited else max(1, int(limit or 500))
 
-    raw_pairs = _collect_dialog_pairs(base_data / "memory.db", profile=profile, limit=limit)
+    raw_pairs = _collect_dialog_pairs(base_data / "memory.db", profile=profile, limit=eff_limit)
     if include_skills:
-        raw_pairs.extend(_collect_skill_pairs(limit=max(20, limit // 5)))
+        raw_pairs.extend(_collect_skill_pairs(limit=max(20, eff_limit // 5)))
+    if include_journal:
+        raw_pairs.extend(_collect_journal_and_notes_pairs(base_data, profile=profile, limit=max(20, eff_limit // 4)))
 
     accepted_records: list[dict] = []
     seen: set[tuple[str, str]] = set()
@@ -270,7 +347,7 @@ def export_sft_dataset(
             continue
         seen.add(key)
         accepted_records.append(_format_record(cu, ca, fmt_clean))
-        if len(accepted_records) >= int(limit):
+        if len(accepted_records) >= eff_limit:
             break
 
     dataset_path = target_dir / "dataset.jsonl"
@@ -284,6 +361,7 @@ def export_sft_dataset(
     manifest = {
         "format": fmt_clean,
         "profile": str(profile or "default"),
+        "unlimited": bool(unlimited),
         "candidates": len(raw_pairs),
         "accepted": len(accepted_records),
         "dropped_dlp": dropped_dlp,
@@ -297,3 +375,177 @@ def export_sft_dataset(
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     manifest["manifest_path"] = str(manifest_path)
     return manifest
+
+
+_FINETUNE_PROC: subprocess.Popen | None = None
+_FINETUNE_LOG_PATH: Path | None = None
+
+
+def check_finetune_environment() -> dict:
+    """Проверить готовность GPU, CUDA, WSL2 (на Windows) и пакетов Unsloth/QLoRA."""
+    os_name = platform.system()
+    pkgs = {}
+    for mod in ("torch", "unsloth", "trl", "transformers", "peft", "bitsandbytes", "datasets"):
+        pkgs[mod] = importlib.util.find_spec(mod) is not None
+
+    cuda_ok = False
+    if pkgs.get("torch"):
+        try:
+            import torch  # type: ignore
+            cuda_ok = bool(torch.cuda.is_available())
+        except Exception:
+            cuda_ok = False
+
+    gpu_name = ""
+    vram_total = 0.0
+    try:
+        from noah.hwprobe import nvidia_load
+        nv = nvidia_load() or {}
+        if nv:
+            gpu_name = str(nv.get("name") or "NVIDIA GPU")
+            vram_total = round(float(nv.get("vram_total_mb") or 0.0) / 1024.0, 2)
+    except Exception:
+        pass
+    if not gpu_name and shutil.which("nvidia-smi"):
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=3, shell=False,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                parts = [p.strip() for p in r.stdout.strip().splitlines()[0].split(",")]
+                gpu_name = parts[0]
+                if len(parts) > 1:
+                    vram_total = round(float(parts[1]) / 1024.0, 2)
+        except Exception:
+            pass
+
+    wsl_status = "не требуется (Linux/POSIX)"
+    wsl_ready = os_name != "Windows"
+    if os_name == "Windows":
+        wsl_exe = shutil.which("wsl")
+        if not wsl_exe:
+            wsl_status = "WSL2 не найден (нужен `wsl --install -d Ubuntu` для Unsloth на Windows)"
+            wsl_ready = False
+        else:
+            try:
+                rw = subprocess.run([wsl_exe, "-l", "-q"], capture_output=True, timeout=3, shell=False)
+                out_w = (rw.stdout or b"").decode("utf-16-le", errors="ignore").replace("\x00", "").strip()
+                if not out_w:
+                    out_w = (rw.stdout or b"").decode("utf-8", errors="ignore").strip()
+                if rw.returncode == 0 and out_w:
+                    distros = [ln.strip() for ln in out_w.splitlines() if ln.strip()]
+                    wsl_status = f"доступен ({', '.join(distros[:3])})"
+                    wsl_ready = True
+                else:
+                    wsl_status = "WSL установлен, но дистрибутив Ubuntu не найден"
+                    wsl_ready = False
+            except Exception as exc:
+                wsl_status = f"ошибка проверки WSL2: {exc}"
+                wsl_ready = False
+
+    has_unsloth = bool(pkgs.get("unsloth") and pkgs.get("trl") and pkgs.get("transformers"))
+    if has_unsloth and (cuda_ok or vram_total > 0):
+        ready_mode = "ready_local"
+        summary = "Окружение полностью готово к локальному запуску Unsloth/QLoRA."
+    elif os_name == "Windows" and vram_total > 0 and not has_unsloth:
+        ready_mode = "wsl2_recommended" if wsl_ready else "setup_needed"
+        summary = (
+            "На Windows Unsloth лучше всего запускать внутри WSL2 (Ubuntu) с CUDA."
+            if wsl_ready else
+            "Обнаружена GPU NVIDIA, установите WSL2 Ubuntu + CUDA/Unsloth или запустите скрипт в Linux-окружении."
+        )
+    elif vram_total > 0 or cuda_ok:
+        ready_mode = "install_packages"
+        summary = "GPU обнаружена, установите пакеты `pip install unsloth trl datasets transformers`."
+    else:
+        ready_mode = "cpu_or_no_gpu"
+        summary = "NVIDIA GPU/CUDA не обнаружена — подготовка датасета работает, обучение рекомендуется на ПК с GPU."
+
+    return {
+        "os": os_name,
+        "gpu_name": gpu_name,
+        "vram_total_gb": vram_total,
+        "cuda_available": cuda_ok,
+        "wsl2_status": wsl_status,
+        "wsl2_ready": wsl_ready,
+        "packages": pkgs,
+        "ready_mode": ready_mode,
+        "summary": summary,
+        "install_hint": "pip install unsloth trl datasets transformers peft bitsandbytes",
+    }
+
+
+def _to_wsl_path(win_path: Path) -> str:
+    s = str(win_path).replace("\\", "/")
+    if len(s) >= 2 and s[1] == ":":
+        drive = s[0].lower()
+        return f"/mnt/{drive}{s[2:]}"
+    return s
+
+
+def launch_finetune(
+    script_path: str | Path = "",
+    *,
+    use_wsl: bool = False,
+    dry_run: bool = False,
+) -> dict:
+    """Запустить подготовленный скрипт дообучения Unsloth/QLoRA."""
+    global _FINETUNE_PROC, _FINETUNE_LOG_PATH
+    from noah.paths import app_data_dir
+    base_dir = Path(app_data_dir()) / "mind" / "finetune"
+    sp = Path(script_path) if str(script_path or "").strip() else (base_dir / "train_unsloth.py")
+    if not sp.is_file():
+        return {"ok": False, "message": f"Скрипт дообучения не найден: {sp}. Сначала соберите датасет."}
+
+    if use_wsl and platform.system() == "Windows":
+        wsl_exe = shutil.which("wsl")
+        if not wsl_exe:
+            return {"ok": False, "message": "WSL2 не найден для запуска в Windows."}
+        cmd = [wsl_exe, "python3", _to_wsl_path(sp)]
+    else:
+        cmd = [sys.executable, str(sp)]
+
+    if dry_run:
+        return {"ok": True, "dry_run": True, "command": cmd,
+                "message": f"Команда дообучения готова: {' '.join(cmd)}"}
+
+    if _FINETUNE_PROC is not None and _FINETUNE_PROC.poll() is None:
+        return {"ok": False, "message": f"Дообучение уже запущено (PID {_FINETUNE_PROC.pid})."}
+
+    log_path = sp.parent / "train.log"
+    _FINETUNE_LOG_PATH = log_path
+    try:
+        fh = log_path.open("w", encoding="utf-8")
+        _FINETUNE_PROC = subprocess.Popen(
+            cmd, cwd=str(sp.parent), stdout=fh, stderr=subprocess.STDOUT, shell=False,
+        )
+        return {
+            "ok": True,
+            "pid": _FINETUNE_PROC.pid,
+            "command": cmd,
+            "log_path": str(log_path),
+            "message": f"Обучение Unsloth/QLoRA запущено (PID {_FINETUNE_PROC.pid}). Лог: {log_path}",
+        }
+    except Exception as exc:
+        return {"ok": False, "message": f"Не удалось запустить обучение: {exc}"}
+
+
+def finetune_status() -> dict:
+    """Статус фонового процесса дообучения и хвост лога."""
+    running = _FINETUNE_PROC is not None and _FINETUNE_PROC.poll() is None
+    rc = None if (_FINETUNE_PROC is None or running) else _FINETUNE_PROC.returncode
+    log_tail = ""
+    if _FINETUNE_LOG_PATH is not None and _FINETUNE_LOG_PATH.is_file():
+        try:
+            log_tail = "\n".join(_FINETUNE_LOG_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()[-40:])
+        except Exception:
+            pass
+    return {
+        "running": running,
+        "pid": _FINETUNE_PROC.pid if _FINETUNE_PROC is not None else None,
+        "returncode": rc,
+        "log_path": str(_FINETUNE_LOG_PATH) if _FINETUNE_LOG_PATH else "",
+        "log_tail": log_tail,
+        "ts": time.time(),
+    }
