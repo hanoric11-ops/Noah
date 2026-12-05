@@ -1,0 +1,126 @@
+# Единая атомарная сборка и публикация GitHub Release (Windows .exe/.zip + Android .apk).
+# Собирает оба пакета параллельно на облачных раннерах и публикует одним релизом
+# (полностью совместимо с GitHub Immutable Releases).
+name: Release Noah (exe + apk)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Тег релиза (например v0.37.2)'
+        required: true
+        type: string
+        default: 'v0.37.2'
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build_windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONIOENCODING: "utf-8"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Зависимости + PyInstaller
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install pyinstaller pyflakes python-docx openpyxl python-pptx pypdf
+
+      - name: Проверка релиза (prepare_release --check)
+        shell: bash
+        run: python scripts/prepare_release.py --check
+
+      - name: Сборка Noah.exe (scripts/build_exe.py)
+        shell: bash
+        run: python scripts/build_exe.py
+
+      - name: Коммерческий portable-пакет (prepare_release --pack)
+        shell: bash
+        run: python scripts/prepare_release.py --pack
+
+      - name: Артефакты Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            dist/Noah.exe
+            build/Noah_Setup.iss
+            data/release/Noah-v*-portable.zip
+            data/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  build_android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Настройка Android SDK 34 и лицензий
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Сборка NoahMobile.apk (Gradle)
+        run: |
+          gradle -p android assembleDebug --no-daemon --stacktrace
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
+
+      - name: Артефакт Android
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-assets
+          path: android/app/build/outputs/apk/debug/NoahMobile.apk
+          if-no-files-found: error
+
+  publish_release:
+    needs: [build_windows, build_android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Скачать артефакты Windows и Android
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Опубликовать GitHub Release (атомарно)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          mkdir -p flat_assets
+          find release_assets -type f -exec cp {} flat_assets/ \;
+          ls -lh flat_assets/
+          gh release create "$REL_TAG" flat_assets/* \
+            --target "$GITHUB_SHA" \
+            --title "$REL_TAG" \
+            --notes "Релиз Ной $REL_TAG: Windows (Noah.exe, Portable ZIP, Noah_Setup.iss), Android (NoahMobile.apk) и SHA256SUMS.txt."
