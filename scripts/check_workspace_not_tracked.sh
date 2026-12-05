@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Multi-layer guard (§4): защищает workspace/ и секреты от коммитирования.
-# Inspired by Sutando's check-workspace-not-tracked.sh.
+# Pre-commit / multi-layer guard: защищает workspace/, data/ и секреты от коммитирования.
 #
-# Слой 1: gitignore (floor) — workspace/ уже в .gitignore.
+# Слой 1: gitignore (floor) — workspace/ и data/ в .gitignore.
 # Слой 2: pre-commit hook (ceiling) — проверяет staged-файлы на:
 #   - workspace/* (данные пользователя)
 #   - data/* (базы/секреты/токены)

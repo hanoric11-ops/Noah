@@ -1,9 +1,8 @@
-"""Действия Ной: адаптивный мозг (оптимизация §6).
+"""Действия Ной: адаптивный выбор модели.
 
-Выбор модели по типу задачи (план §6 «Оптимизация модели»):
-простые задачи → glm, сложные → qwen, код → llama3. Реализация —
-в Router.routes (brains.routes в config.json). Действие
-`brain_route` — просмотр/применение адаптивной ротации.
+Выбор модели по типу задачи: простые задачи, сложные рассуждения, код и т.д.
+Реализация — в Router.routes (brains.routes / brains.task_models в config.json).
+Действие `brain_route` — просмотр/применение адаптивной ротации.
 """
 from noah.actions import Action, register
 
@@ -86,11 +85,11 @@ def brain_release_vram() -> str:
 
 
 def brain_finetune_plan(vram_gb: float = 5.5, unlimited: bool = False) -> str:
-    """Подобрать профиль квантования (Model-Optimizer) и QLoRA (Unsloth) под VRAM."""
+    """Подобрать профиль квантования и QLoRA под бюджет VRAM."""
     from noah.mind.finetune import recommend_qlora_plan
     p = recommend_qlora_plan(vram_gb, unlimited=bool(unlimited))
     return (
-        f"План QLoRA/Model-Optimizer (бюджет {p['vram_budget_gb']} ГБ VRAM):\n"
+        f"План квантования и QLoRA (бюджет {p['vram_budget_gb']} ГБ VRAM):\n"
         f"• Базовая модель: {p['base_model']} ({p['quantization']})\n"
         f"• LoRA rank={p['lora_r']}, alpha={p['lora_alpha']}, seq_len={p['max_seq_len']}, "
         f"batch={p['batch_size']}x{p['grad_accum']}\n"
@@ -203,7 +202,7 @@ register(Action(
 
 register(Action(
     name="brain_finetune_plan",
-    description="Подобрать профиль QLoRA и квантования (Unsloth/Model-Optimizer) под бюджет VRAM.",
+    description="Подобрать профиль QLoRA и квантования под бюджет VRAM.",
     parameters={
         "type": "object",
         "properties": {

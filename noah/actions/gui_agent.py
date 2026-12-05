@@ -1,4 +1,4 @@
-"""Действие gui_agent (Этап 3: экранный агент UI-TARS-desktop с подтверждением)."""
+"""Действие gui_agent — экранный GUI-агент с подтверждением действий."""
 from __future__ import annotations
 
 import json
@@ -60,7 +60,7 @@ def _gui_risk(args: dict) -> str:
 register(Action(
     name="gui_agent",
     description=(
-        "Экранный GUI-агент (UI-TARS-desktop): снимок/состояние экрана (observe), "
+        "Экранный GUI-агент: снимок/состояние экрана (observe), "
         "поиск элемента по тексту OCR/VLM (find_text, click_text), "
         "валидация плана кликов/ввода (plan) и безопасное выполнение с подтверждением (act)."
     ),

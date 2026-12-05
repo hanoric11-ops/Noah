@@ -1,4 +1,4 @@
-"""Действие agent_plan (Этап 2: планировщик и пул под-агентов Ноя)."""
+"""Действие agent_plan — планировщик задач и пул под-агентов Ноя."""
 from __future__ import annotations
 
 from noah.actions import Action, register
@@ -80,7 +80,7 @@ def _agent_risk(args: dict) -> str:
 register(Action(
     name="agent_plan",
     description=(
-        "Планировщик и пул под-агентов Ноя (Этап 2): декомпозиция задачи (plan), "
+        "Планировщик и пул под-агентов Ноя: декомпозиция задачи (plan), "
         "запуск под-агентов (run), статус пула (status) и отмена (cancel)."
     ),
     parameters={

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['main', 'arena/*']
-    paths-ignore: ['**.md', 'Noah_Plan/**', 'reports/**']
+    paths-ignore: ['**.md', 'reports/**']
 
 permissions:
   contents: write

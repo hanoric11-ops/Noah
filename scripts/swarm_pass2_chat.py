@@ -241,7 +241,7 @@ def main() -> int:
 
                     rep.check("Интерактивный диалог подтверждения по живой шине (deny/approve)", _test_live_ws_confirm)
 
-                    # 5. Сессии, сжатие контекста, личности SillyTavern, Router, профили
+                    # 5. Сессии, сжатие контекста, карточки личностей, Router, профили
                     def _test_sessions_personas_router():
                         # Сессии
                         sid_old = core._memory.session

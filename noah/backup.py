@@ -42,7 +42,7 @@ SNAPSHOT_DATA = ("memory.db", "reminders.db", "personal.db", "cliplog.db",
 
 # Поля конфига, которые НЕ идут в бэкап (секреты). Если config.json содержит
 # API-ключи, бэкап сохраняет sanitized-копию (ключи сброшены в ""), чтобы
-# бэкапы не содержали секретов в открытом виде (пункт дипсику №15).
+# бэкапы не содержали секретов в открытом виде.
 _SECRET_KEYS = ("api_key", "apikey", "api-key", "api_token", "token",
                 "secret", "password", "passwd")
 

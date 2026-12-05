@@ -324,7 +324,7 @@ def cleanup_duplicates(root: str = "", min_size_kb: int = 16, max_files: int = 4
 
 
 def cleanup_disk_top(root: str = "", top_n: int = 12, max_files: int = 6000) -> str:
-    """Показать самые тяжёлые подпапки и файлы в каталоге (MangoDisk/dua-стиль, safe)."""
+    """Показать самые тяжёлые подпапки и файлы в каталоге (safe)."""
     ok, res = _resolve_scan_root(root)
     if not ok:
         return f"Анализ диска: {res}"
@@ -444,7 +444,7 @@ register(Action(
 
 register(Action(
     name="cleanup_disk_top",
-    description="Показать самые тяжёлые подпапки и файлы (анализ диска в стиле MangoDisk/dua).",
+    description="Показать самые тяжёлые подпапки и файлы на диске.",
     parameters={
         "type": "object",
         "properties": {
@@ -458,7 +458,7 @@ register(Action(
 ))
 
 
-# ------------------------------------------------- хвосты удалённых программ (Этап 2 п. 2.4)
+# ------------------------------------------------- хвосты удалённых программ
 
 _PROTECTED_VENDORS = frozenset({
     "microsoft", "windows", "windowsapps", "intel", "amd", "nvidia",

@@ -42,14 +42,14 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
-# v0.34.2 (пункт 5 капы 29.11): новые 2026-ые SVG-иконки (linear style,
-# встроенные — без внешних ресурсов). Возвращает QIcon или None.
+# Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
+# Возвращает QIcon или None.
 from noah.ui import icons as _icons
 def _qicon(name: str):
     return _icons.qicon(name)
 
 
-# v0.34.0 (пункт 3/4): ленивый requests — UI стартует без ~60 мс
+# Ленивый импорт requests — UI стартует быстрее.
 class _LazyRequests:
     """Первый доступ к атрибуту импортирует requests."""
 
@@ -1008,7 +1008,7 @@ class Panel(QMainWindow):
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
     # v0.33.13: «Разум» — память, идеи, модули саморазвития
     PAGE_MIND = 12
-    # Этап 3: 7 тяжёлых разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
+    # 7 специализированных разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
     PAGE_STUDIO, PAGE_APPGEN, PAGE_ARCHMAP, PAGE_SECURITY = range(13, 17)
     PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO = range(17, 20)
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
@@ -3053,7 +3053,7 @@ class Panel(QMainWindow):
             f"v{__version__} · Голос: 15 голосов Blue TTS v3, уши GigaAM-v3\n"
             "Надзиратель — ГОТОВ: белый список сети, socket-guard, DLP\n"
             "Разум + Саморазвитие — граф знаний, пул агентов, песочница\n"
-            "Этапы 1–6 — Вакансии, Плагины, Platega, Model-Optimizer, exo, Релиз EXE")
+            "Умения — Вакансии, Плагины, Офис, Студия, Генератор приложений, Мобильный пульт")
         self.home_road.setObjectName("sysLine")
         self.home_road.setWordWrap(True)
         self.home_road.setAlignment(Qt.AlignTop)
@@ -4037,7 +4037,7 @@ class Panel(QMainWindow):
         gv.addWidget(self.mind_graph_v)
         v.addWidget(gr_card)
 
-        # ---------------- пул агентов, IPW и MCP (Мозг v2, Этап 2)
+        # ---------------- пул агентов, метрики IPW и MCP
         ag_card = self._card()
         agv = QVBoxLayout(ag_card)
         agv.setContentsMargins(16, 14, 16, 14)
@@ -4239,7 +4239,7 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Генератор приложений (Appgen)",
             "Full-stack генерация через LLM + двухфазное код-ревью, окно прогресса, "
-            "живой раннер с логами, Dyad-кнопка «Исправить ошибку» и ветки дизайна.",
+            "живой раннер с логами, автоисправление ошибок и ветки дизайна.",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -5498,12 +5498,12 @@ class Panel(QMainWindow):
             self._update_avatar_lib_label()
         except Exception:
             pass
-        # v0.37 (шаг 1 №30 SillyTavern): карточка личности / персонажа
+        # Карточка личности / персонажа
         _pers_row = QHBoxLayout()
         self.cmb_persona = QComboBox()
         _no_wheel(self.cmb_persona)
         self.cmb_persona.setToolTip(
-            "Карточка личности (формат SillyTavern JSON/PNG): меняет характер, "
+            "Карточка личности (JSON/PNG chara_card): меняет характер, "
             "тон и манеру диалога Ноя, не отменяя правил безопасности и действий.")
         self.cmb_persona.currentIndexChanged.connect(self._persona_changed)
         _pers_row.addWidget(self.cmb_persona, 1)
@@ -5559,9 +5559,8 @@ class Panel(QMainWindow):
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
         self.btn_voice_test.clicked.connect(self._voice_test)
-        # v0.30.0 «Диагностика голоса в интерфейсе» (план п.1): полная
-        # проверка тракта «уши → мозг → рот» в отдельном окне с живым
-        # уровнем микрофона — как Ной_Диагностика.bat, но из панели.
+        # Полная проверка голосового тракта «уши → модель → речь» в отдельном окне
+        # с живым уровнем микрофона (как Noah_VoiceDiag.bat, но прямо из панели).
         self.btn_voice_diag = QPushButton("Диагностика")
         self.btn_voice_diag.setToolTip("Открыть окно диагностики голоса: "
                                        "микрофон, уши, рот, отчёт в файл")
@@ -5713,7 +5712,7 @@ class Panel(QMainWindow):
         iv.addWidget(gb_bak)
         self._settings_extra.append(gb_bak)
 
-        # Этап 4: Удалённый доступ вне LAN через минимальный VPS-релей
+        # Удалённый доступ вне дома через минимальный VPS-релей
         gb_relay = QGroupBox("Удалённый доступ вне дома (VPS-релей)")
         frl = QFormLayout(gb_relay)
         _rcfg = ((self.cfg.get("remote") or {}).get("relay") or {})
@@ -5751,9 +5750,9 @@ class Panel(QMainWindow):
         iv.addWidget(gb_relay)
         self._settings_extra.append(gb_relay)
 
-        # v0.33 (пункт дипсику №7): панель белого списка сетевых host.
-        # Базовые host — код (не обходятся правками конфига); пользователь
-        # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
+        # Панель белого списка сетевых host.
+        # Базовые host защищены в коде; пользователь может добавить/убрать host —
+        # каждое изменение логируется.
         gb_hosts = QGroupBox("Белый список сетевых host — Страж")
         fhl = QFormLayout(gb_hosts)
         # v0.36.2: get_allowed_hosts() отдаёт пары (host, «зачем разрешён»).
@@ -6319,7 +6318,7 @@ class Panel(QMainWindow):
         scv.addWidget(self.system_skills_body)
         v.addWidget(scard)
 
-        # v0.37 (шаг 6 OpenJarvis): кликабельные плагины (hot-plug без перезапуска)
+        # Кликабельные плагины (hot-plug без перезапуска)
         pcard = self._card()
         pv = QVBoxLayout(pcard)
         pv.setContentsMargins(16, 14, 16, 14)
@@ -6436,7 +6435,7 @@ class Panel(QMainWindow):
 
     # ---------------- v0.32.4: системные навыки SKILL.md
     def _reload_skills_hotplug(self) -> None:
-        """Hot-plug перезагрузка навыков и плагинов через шину (OpenJarvis)."""
+        """Hot-plug перезагрузка навыков и плагинов через шину."""
         self.bus.send({"type": "skills.reload"})
         self._load_system_skills()
 
@@ -9265,7 +9264,7 @@ class Panel(QMainWindow):
         try:
             path, _ = QFileDialog.getOpenFileName(
                 self,
-                "Импорт карточки персонажа (SillyTavern)",
+                "Импорт карточки персонажа",
                 str(Path.home()),
                 "Карточки персонажей (*.json *.png);;Все файлы (*)",
             )

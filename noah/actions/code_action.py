@@ -1,4 +1,4 @@
-"""Действие code_action (Этап 2: Code-as-action поверх песочницы Ноя)."""
+"""Действие code_action: выполнение изолированного Python-кода поверх песочницы."""
 from __future__ import annotations
 
 import json

@@ -1,19 +1,15 @@
-"""Гибридный анализ кода: open-code-review + AST + VirusTotal (v0.32.0).
+"""Гибридный анализ кода: статический AST-разбор + VirusTotal.
 
-Требование: гибридная часть для `alibaba/open-code-review` с AST + VirusTotal.
-
-Алгоритм (по плану «Система безопасности — анализ кода и файлов»):
+Алгоритм:
   скачанный/локальный файл → Static Analysis (AST) → VirusTotal → вердикт.
 
 Три слоя:
   1. **AST-статический анализ** (Python): парсинг, сложность, подозрительные
-     конструкции (eval/exec, shell-subprocess, network, chmod, освещение
+     конструкции (eval/exec, shell-subprocess, network, chmod, повышение
      прав, base64-декодировки). Без зависимостей — чистый ast.
   2. **VirusTotal** (опционально, нужен API-ключ): проверка хэша/URL в
      70+ антивирусах. Без ключа — честный пропуск с пометкой.
-  3. **open-code-review-стиль вердикт**: итог `clean / suspicious / malicious`
-     + человекочитаемый отчёт (аналог video-обзора кода — но текстом,
-     чтобы работало локально и без интернета).
+  3. **Итоговый вердикт**: `clean / suspicious / malicious` + отчёт.
 
 Действие `analyze_code` — risk=safe (только чтение и анализ, без исполнения).
 """
@@ -162,7 +158,7 @@ def _virustotal_check(file_path: Path) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def analyze_code(path: str, deep: bool = False) -> str:
-    """Гибридный анализ файла: AST + VirusTotal + open-code-review-вердикт.
+    """Гибридный анализ файла: AST + VirusTotal + итоговый вердикт.
 
     deep=True — дополнительно проверяет подозрительные батчевые паттерны
     и base64-закодированные блоки (для чужеродных форматов).
@@ -196,7 +192,7 @@ def analyze_code(path: str, deep: bool = False) -> str:
     vt = _virustotal_check(p) if (deep or ext == ".py") else \
         {"checked": False, "note": "глубокая проверка отключена"}
 
-    # 4) Вердикт open-code-review-стиля
+    # 4) Итоговый вердикт
     issues = []
     if py.get("syntax_error"):
         issues.append(f"Синтаксическая ошибка: {py['syntax_error']}")
@@ -249,7 +245,7 @@ def analyze_code(path: str, deep: bool = False) -> str:
 
 register(Action(
     name="analyze_code",
-    description="Гибридный анализ файла кода: AST-статический анализ + VirusTotal + вердикт open-code-review (только чтение, без исполнения)",
+    description="Гибридный анализ файла кода: AST-статический анализ + VirusTotal + вердикт безопасности (только чтение, без исполнения)",
     parameters={
         "type": "object",
         "properties": {
@@ -265,7 +261,7 @@ register(Action(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Этап 3 (3.5): Двухфазное код-ревью (Alibaba OCR паттерн)
+# Двухфазное код-ревью (статический анализ + контекстная проверка)
 # ─────────────────────────────────────────────────────────────────────────────
 
 _NEIGHBOR_EXTS = {".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".json"}
@@ -404,7 +400,7 @@ def _phase2_llm_review(
     ctx_txt = "\n\n".join(ctx_blocks) if ctx_blocks else "(соседних файлов нет)"
 
     prompt = (
-        f"Проведи краткое инженерное код-ревью файла `{filename}` в стиле open-code-review.\n"
+        f"Проведи краткое инженерное код-ревью файла `{filename}`.\n"
         f"Итоги Фазы 1 (AST/DLP): {phase1['verdict']}, замечания: {phase1['issues'] or 'нет'}.\n\n"
         f"Контекст проекта:\n{ctx_txt}\n\n"
     )

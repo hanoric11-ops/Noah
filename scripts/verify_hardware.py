@@ -622,7 +622,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
         or "не настроен" in studio_txt.lower()
     ), studio_txt
     lines.append(
-        f"- Умения (Appgen/SillyTavern/Sandbox/Finetune/Cleanup/Sync/Studio): "
+        f"- Умения (Appgen/Personas/Sandbox/Finetune/Cleanup/Sync/Studio): "
         f"appgen=`{'OK' if 'hw-web' in app_out and 'применены' in st_out.lower() else 'FAIL'}`, "
         f"persona=`{'OK' if 'Ари' in p_imp or 'persona' in p_imp else 'FAIL'}`, "
         f"sandbox=`42`, sync=`{'OK' if '.zip' in sync_out.lower() else 'FAIL'}`"
@@ -728,7 +728,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
 
 
 def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
-    lines.append("## 6. Этап 5 (Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery)")
+    lines.append("## 6. Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery")
     from noah.memory import Memory
     from noah.mind.evolution import EvolutionEngine, UpdateRecovery
     from noah.mind.memory import KnowledgeStore, MemoryConsolidator
@@ -870,7 +870,7 @@ def main() -> int:
                 ok_all = False
         except Exception as exc:
             ok_all = False
-            lines.append(f"- ОШИБКА раздела 6 (Этап 5): `{type(exc).__name__}: {exc}`\n")
+            lines.append(f"- ОШИБКА раздела 6 (Web3D / VoiceDirector): `{type(exc).__name__}: {exc}`\n")
     finally:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Действие voice_studio (Этап 3: эмоции, многоголосые диалоги и Qwen3-TTS клон)."""
+"""Действие voice_studio — эмоции, многоголосые диалоги и клонирование голоса."""
 from __future__ import annotations
 
 import json
@@ -77,8 +77,8 @@ def _voice_studio_risk(args: dict) -> str:
 register(Action(
     name="voice_studio",
     description=(
-        "Голосовая студия (Этап 3 + Этап 5.2): эмоции (fish-speech), многоголосые диалоги "
-        "(vibevoice) поверх Blue TTS v3, проверка Qwen3-TTS / qwentts.cpp и замеры задержек."
+        "Голосовая студия: эмоции, многоголосые диалоги поверх Blue TTS v3, "
+        "проверка Qwen3-TTS / qwentts.cpp и замеры задержек."
     ),
     parameters={
         "type": "object",

@@ -116,15 +116,15 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("developers.google.com", "документация Google / Gmail API"),
     ("n8n-io-n8n.mintlify.app", "документация n8n"),
     ("www.w3.org", "XML/SVG namespace и стандарты W3C"),
-    # Порталы поиска вакансий для навыка ai-job-search (Этап 1)
+    # Порталы поиска вакансий для навыка ai-job-search
     ("hh.ru", "поиск вакансий HeadHunter"),
     ("career.habr.com", "поиск вакансий Хабр Карьера"),
     ("superjob.ru", "поиск вакансий SuperJob"),
-    # Проверка ссылок и реверс-аудит (Этап 5)
+    # Проверка ссылок и реверс-аудит
     ("urlscan.io", "urlscan.io — проверка доменов на фишинг (check_url)"),
-    # Платёжный шлюз для витрин генератора приложений (Этап 5)
+    # Платёжный шлюз для витрин генератора приложений
     ("platega.com", "платежи Platega (генератор витрин и заказов)"),
-    # Node.js для n8n и локальной сборки веб-проектов (Этап 3)
+    # Node.js для n8n и локальной сборки веб-проектов
     ("nodejs.org", "официальный сайт Node.js (для n8n/npm)"),
 )
 
@@ -208,8 +208,7 @@ def is_whitelist_locked() -> bool:
 def get_allowed_hosts() -> "list[tuple[str, str]]":
     """Белый список host с поддержкой добавления через конфиг.
 
-    v0.33 (пункт дипсику №7): базовый список — кодовая константа
-    ALLOWED_HOSTS (не меняется из настроек, Ной не обойдет правками конфига).
+    Базовый список — кодовая константа ALLOWED_HOSTS (не меняется из настроек).
     В строгом режиме (security.lock_whitelist / NOAH_SUPERVISOR_STRICT=1)
     config.json полностью игнорируется.
     """

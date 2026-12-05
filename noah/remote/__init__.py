@@ -1,15 +1,15 @@
-"""Мобильный ассистент Ноя (Этап 4: полная синхронизация, VPS-релей, PairDrop, тяжелые фичи).
+"""Мобильный ассистент Ноя — удалённый доступ, синхронизация и веб-пульт.
 
 Локальный HTTP-сервер (без внешних зависимостей) + шина Ноя + опциональный
 исходящий туннель к минимальному VPS-релею (noah/remote/relay_client.py):
 - диалог с Ноем с синхронизацией сессий чата ПК ↔ телефон;
 - полная синхронизация (профили, память, напоминания, контакты, проекты,
   привычки, монитор ПК, скриншоты, бэкапы, подтверждения confirm-действий);
-- удалённый запуск тяжёлых фич ПК (Studio, AppGen, ArchMap, RAG, Fine-tune,
-  Code Review, Skill Forge, Browser Use) с получением готовых файлов;
-- локальный и вне-LAN обмен файлами PairDrop (прямой, чанковый через VPS и
+- удалённый запуск функций ПК (студия, генератор приложений, архитектура,
+  поиск, дообучение, код-ревью, навыки, браузер) с получением готовых файлов;
+- локальный и вне-LAN обмен файлами (прямой, чанковый через VPS и
   через Telegram Bot API);
-- локальный веб-офис Univer, превью Appgen и OpenAI-совместимый API (/v1/*).
+- локальный веб-просмотр документов, превью приложений и OpenAI-совместимый API (/v1/*).
 
 Запуск: RemoteServer(port=...) — start()/stop(). В build: python -m noah.remote.
 """
@@ -697,7 +697,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   </div>
 
   <div class="card">
-    <b>Личность (SillyTavern)</b>
+    <b>Личность персонажа</b>
     <div class="row">
       <select id="personaSel"><option value="">По умолчанию (обычный Ной)</option></select>
       <button class="pill" onclick="applyPersona()">Применить</button>
@@ -818,7 +818,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <div id="apps-tab" class="hidden">
   <div class="card">
-    <b>Живое превью приложений (Appgen + Onlook)</b>
+    <b>Живое превью приложений и редактор тем</b>
     <div class="row">
       <select id="appSel"><option value="">Выберите приложение…</option></select>
       <button class="pill" onclick="openAppPreview()">Обновить превью</button>

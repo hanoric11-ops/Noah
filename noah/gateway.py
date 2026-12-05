@@ -362,7 +362,7 @@ class GatewayRouter:
                 data_dir=self._data_dir,
             )
 
-            # Этап 4 (п. 4.2–4.3): приём документов/фото/голосовых от владельца в PairDrop
+            # Приём документов/фото/голосовых от владельца в общий обмен PairDrop
             att_info = None
             has_media = any(k in msg for k in ("document", "photo", "voice", "audio"))
             if has_media and scope.tier == OWNER:

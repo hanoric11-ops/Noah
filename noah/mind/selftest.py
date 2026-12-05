@@ -31,8 +31,7 @@ def _ensure_project_root() -> None:
 
 _ensure_project_root()
 
-# Версия берётся живьём из пакета — раньше в шапке была зашита «v0.29.0»,
-# и хозяин путался, какая копия реально запущена (v0.29.0 против 0.29.2).
+# Версия берётся напрямую из пакета, чтобы отчёт всегда отражал актуальную сборку.
 from noah import __version__ as _NOAH_VERSION
 
 _OK = 0
@@ -57,7 +56,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def main() -> int:
-    _say(f"=== Проверка Разума Ной (v{_NOAH_VERSION} «Разум Ouroboros») ===")
+    _say(f"=== Проверка Разума Ной (v{_NOAH_VERSION}) ===")
     from noah.mind import Mind
     from noah.mind.memory import guess_topic
 

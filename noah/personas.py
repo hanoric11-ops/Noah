@@ -1,10 +1,8 @@
-"""Карточки персонажей Ной (v0.37.0) — личности в духе SillyTavern (№30).
+"""Карточки персонажей Ной — настраиваемые профили личности и манеры речи.
 
-Шаг 1 дорожной карты v0.37 (решения хозяина 01.12.2026): Ной может
-«играть характер» — карточка персонажа подмешивается в контекст диалога
-(блок Разума: noah/mind/__init__.py::Mind.context_block — туда же, где
-память и граф знаний; ядро уже подкладывает этот блок мозгу на каждый
-запрос). Формат карточек — как в SillyTavern:
+Ной может принимать выбранный характер — карточка персонажа добавляется в контекст
+диалога (`noah/mind/__init__.py::Mind.context_block`). Поддерживается стандартный
+формат карточек персонажей:
 
   • JSON: либо плоские поля (V1: name, description, personality,
     scenario, first_mes, mes_example), либо
@@ -14,19 +12,14 @@
     stdlib (struct + zlib + base64), Pillow не нужен.
 
 Хранение: data/personas/<slug>.json + data/personas/_state.json
-(какая личность активна). НИ ОДИН текст карточки не выполняется:
-это только контекст для мозга, как тело навыка SKILL.md. Русский
-язык, правила безопасности и работа с действиями задаются основным
-промптом и имеют приоритет над карточкой — это честно написано в
-самом блоке.
+(какая личность активна). Текст карточки не исполняется как код —
+это только контекст для модели. Русский язык, правила безопасности
+и работа с действиями задаются основным промптом и имеют приоритет.
 
-Выбор личности (шаг 1 из дорожной карты v0.37): голосом/чатом —
-«включи личность …», «какие есть личности», «сбрось личность» —
-через действия persona_* ниже; подшаг «выбор в панели» — отдельно
-(panel.py требует точечного патча, это следующий шаг).
+Выбор личности доступен голосом/чатом («включи личность …», «какие есть
+личности», «сбрось личность») через действия persona_* или в панели настроек.
 
-Лимиты честные: карточка — контекст, а не роман; длинные поля
-обрезаются при импорте (лимиты в _LIMITS).
+Длинные поля аккуратно ограничиваются при импорте (лимиты в _LIMITS).
 """
 from __future__ import annotations
 
@@ -186,7 +179,7 @@ def _cap(v, field: str) -> str:
 
 
 def normalize_card(raw: dict) -> dict | None:
-    """Карточка SillyTavern (V1 плоская или V2/V3 с data) → нормализованная.
+    """Карточка персонажа (V1 плоская или V2/V3 с data) → нормализованная.
 
     Возвращает None, если в карточке нет имени — такую мы не берём.
     """
@@ -369,7 +362,7 @@ def delete_persona(name_or_slug: str) -> bool:
 
 
 def import_card(path: str | Path) -> dict:
-    """Импортировать карточку из .json или .png (SillyTavern).
+    """Импортировать карточку персонажа из .json или .png.
 
     Возвращает {"slug", "name", "path"}. RuntimeError — если файл не
     карточка (нет имени) или слишком велик. Активной карточка НЕ
@@ -388,7 +381,7 @@ def import_card(path: str | Path) -> dict:
     if not card:
         raise RuntimeError(
             f"в файле {src.name} нет карточки персонажа: нужен JSON "
-            "SillyTavern (name/…) или PNG-карточка с чанком chara/ccv3")
+            "(chara_card v1/v2/v3) или PNG-карточка с чанком chara/ccv3")
     slug = _slug(card["name"])
     _save_persona(slug, card)
     global _active_cache
@@ -468,7 +461,7 @@ def persona_list() -> str:
     rows = list_personas()
     if not rows:
         return ("Карточек-личностей пока нет. Скажите «импортируй личность "
-                "из <файл>» — подойдёт JSON или PNG-карточка SillyTavern "
+                "из <файл>» — подойдёт JSON или PNG-карточка персонажа "
                 "(имя, характер, пример речи).")
     lines = [f"Личности ({len(rows)}):"]
     for r in rows:
@@ -501,10 +494,10 @@ def persona_off() -> str:
 
 
 def persona_import(path: str = "") -> str:
-    """Импортировать карточку персонажа из JSON/PNG (SillyTavern)."""
+    """Импортировать карточку персонажа из JSON/PNG."""
     if not str(path or "").strip():
         return ("Дайте путь к файлу карточки: «импортируй личность из "
-                "C:\\Users\\…\\akira.json» (JSON или PNG SillyTavern).")
+                "C:\\Users\\…\\akira.json» (JSON или PNG chara_card).")
     try:
         res = import_card(path)
     except RuntimeError as e:
@@ -527,7 +520,7 @@ from noah.actions import Action, register  # noqa: E402
 
 register(Action(
     name="persona_list",
-    description="Список карточек-личностей (SillyTavern): имена и кто активен.",
+    description="Список карточек-личностей: имена и кто активен.",
     parameters={"type": "object", "properties": {}},
     risk="safe",
     func=persona_list,
@@ -560,7 +553,7 @@ register(Action(
 register(Action(
     name="persona_import",
     description="Импортировать карточку персонажа из JSON/PNG файла "
-                "(формат SillyTavern: name, description, first_mes…).",
+                "(формат chara_card: name, description, first_mes…).",
     parameters={
         "type": "object",
         "properties": {

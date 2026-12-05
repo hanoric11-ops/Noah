@@ -1,7 +1,7 @@
-"""Workspace Contract Ноя (адаптация Sutando workspace-contract, v0.33.2).
+"""Протокол рабочего пространства (workspace contract) Ноя.
 
-Файловая система как протокол обмена между осолированными процессами/
-интеграциями. Inspired by Sutando's workspace contract:
+Файловая система используется как локальный канал обмена между изолированными
+процессами и интеграциями:
     workspace/
         tasks/      — входящий queue (bridge пишет, ядро читает)
         results/    — исходящий queue (ядро пишет, bridge доставляет)
