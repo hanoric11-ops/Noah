@@ -108,6 +108,7 @@ class WakeListener:
         self._on_barge_in = on_barge_in
         self._device = input_device
         self._word = str(v.get("wake_word", "ной")).strip().lower() or "ной"
+        self._seg_silence_s = max(0.55, min(2.0, float(v.get("seg_silence_s", 0.95))))
         self._silence_finish = max(1.0, float(v.get("silence_finish_s", 2.0)))
         # v0.25.0: 30 с записи — это «висит и слушает шум»: за 30 с Whisper
         # набирал 244 символа бессмыслицы и Ной отвечал сам себе (журнал 09.11)
@@ -738,6 +739,14 @@ class WakeListener:
                                            f"({_ve_err}) — пропускаю как есть")
             journal.log("будилка", f"команда готова ({total_s:.1f} с аудио, "
                                    f"{len(text)} симв.): «{text[:120]}»")
+            if text:
+                try:
+                    from noah.voice_director import get_latency_profiler
+                    _lp = get_latency_profiler()
+                    _lp.begin_turn(text_hint=text[:80])
+                    _lp.mark("stt_done", text_hint=text[:80])
+                except Exception:
+                    pass
             try:
                 self._on_command(text)
             except Exception as e:                        # noqa: BLE001
@@ -883,7 +892,7 @@ class WakeListener:
                     voiced = hangover > 0
                 if seg_voice and not voiced:
                     seg_silence_frames += 1
-                    if seg_silence_frames >= int(_SEG_SILENCE_S / frame_s):
+                    if seg_silence_frames >= int(self._seg_silence_s / frame_s):
                         close_segment()
             if seg_voice and voiced:
                 seg_silence_frames = 0

@@ -277,6 +277,12 @@ class NoahCore:
                     profile=self._profile,
                     cfg=self._config,
                 )
+                self._mind.set_dialogue_memory(self._memory)
+                try:
+                    from noah.mind.evolution import UpdateRecovery
+                    self._recovery_startup = UpdateRecovery(self._mind.evolution).startup_begin_boot()
+                except Exception:
+                    self._recovery_startup = None
             except Exception as exc:
                 if self._journal_file:
                     journal_log("ядро", "mind_init_error",
@@ -439,6 +445,12 @@ class NoahCore:
         self._pending_confirms: dict[str, dict] = {}
         self._ui_bus_seen = False
         self._confirm_timeout_s = 45.0
+        if self._mind is not None:
+            try:
+                from noah.mind.evolution import UpdateRecovery
+                UpdateRecovery(self._mind.evolution).confirm_boot_ok()
+            except Exception:
+                pass
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
@@ -1276,7 +1288,21 @@ class NoahCore:
             if cached is not None:
                 return {"role": "assistant", "content": cached}
 
+        _first_tok_marked = [False]
+        try:
+            from noah.voice_director import get_latency_profiler as _get_lp
+            _lp = _get_lp()
+            _lp.mark("llm_start")
+        except Exception:
+            _lp = None
+
         def _on_delta(chunk: str | None) -> None:
+            if chunk and not _first_tok_marked[0] and _lp is not None:
+                _first_tok_marked[0] = True
+                try:
+                    _lp.mark("llm_first_token")
+                except Exception:
+                    pass
             if bus is None:
                 return
             try:
@@ -2747,6 +2773,8 @@ class NoahCore:
                     self._mind.set_profile(self._profile)
                 else:
                     self._mind.profile = self._profile
+                if hasattr(self._mind, "set_dialogue_memory"):
+                    self._mind.set_dialogue_memory(self._memory)
             except Exception:
                 pass
         if getattr(self, "_scoped_mem", None) is not None:
@@ -3375,6 +3403,8 @@ _KNOWN_TYPES = frozenset((
     "security.action", "automation.action", "search_agents.action", "mind_pro.action",
     # Этап 4: удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
+    # Этап 5: диагностика задержек голоса и статус Qwen3-TTS
+    "voice.latency_report", "voice.qwen3_status",
 ))
 
 
@@ -3450,6 +3480,24 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         v = getattr(core, "voice", None)
         if v is not None:
             v.on_mouth_state(msg_type == "voice.mouth_start")
+        return
+    if msg_type == "voice.latency_report":
+        from noah.voice_director import get_latency_profiler
+        prof = get_latency_profiler()
+        bus.send({
+            "type": "voice.latency_report",
+            "summary": prof.summary(),
+            "report": prof.format_report(),
+        })
+        return
+    if msg_type == "voice.qwen3_status":
+        from noah.voice_director import Qwen3TTSStudio
+        st = Qwen3TTSStudio(data_dir=app_data_dir())
+        bus.send({
+            "type": "voice.qwen3_status",
+            "setup": st.check_qwen3_setup(),
+            "profiles": st.list_profiles(),
+        })
         return
     if msg_type == "config.updated":
         core.reload_runtime_config()
@@ -4448,6 +4496,27 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             elif act == "code_review":
                 p = str(message.get("path", "") or "").strip()
                 msg_out = code_review_gate(path=p, use_llm=False) if p else "Укажите путь к файлу для проверки."
+            elif act == "consolidate":
+                if core._mind is None:
+                    msg_out = "Разум недоступен."
+                else:
+                    res = core._mind.mind_action("consolidate", use_brain=bool(message.get("use_brain", False)))
+                    msg_out = str(res.get("summary") or json.dumps(res, ensure_ascii=False, indent=2))
+            elif act == "checkpoints":
+                if core._mind is None:
+                    msg_out = "Разум недоступен."
+                else:
+                    cps = core._mind.evolution.list_checkpoints(limit=15)
+                    rec = core._mind.evolution.recovery.load()
+                    lines = [f"Чекпоинтов саморазвития: {len(cps)}"]
+                    for cp in cps[:10]:
+                        lines.append(f"• {cp.get('id')} — {cp.get('label')} ({cp.get('created_iso')})")
+                    if rec:
+                        lines.append(
+                            f"\nВосстановление: pending={bool(rec.get('pending_verification'))}, "
+                            f"last_recovered={rec.get('last_recovered_from') or 'нет'}"
+                        )
+                    msg_out = "\n".join(lines)
             bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out})
             return
     except Exception as _exc:

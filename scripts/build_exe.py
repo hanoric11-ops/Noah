@@ -232,6 +232,11 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         "pypdf",
         "fpdf",
         "PySide6.QtSvg",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebChannel",
+        "noah.ui.avatar",
+        "noah.ui.avatar_lib",
         "websockets",
         "sounddevice",
         "onnxruntime",
@@ -240,7 +245,7 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         cmd += ["--hidden-import", hidden]
 
     # Сохраняем структуру каталогов внутри _MEIPASS (docs/skills -> docs/skills и т.п.)
-    for res in ("docs/skills", "docs/assets", "noah/templates", "assets"):
+    for res in ("docs/skills", "docs/assets", "noah/templates", "noah/ui/web3d", "assets"):
         p = ROOT / res
         if p.exists():
             cmd += ["--add-data", f"{res}{os.pathsep}{res}"]

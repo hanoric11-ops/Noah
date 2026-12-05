@@ -1034,6 +1034,7 @@ class Panel(QMainWindow):
     hw_status_ready = Signal(str)             # строка статуса железа/VRAM из фона
     engine_setup_ready = Signal(str)          # итог скачивания PrismML/llama-server из фона
     voice_mouth_busy = Signal(bool)           # рот говорит/замолчал → анимация аватара
+    voice_avatar_emotion = Signal(str)        # эмоция VoiceDirector → мимика 3D-аватара
     avatar_install_done = Signal(object)      # (style, name, portrait_ok, model_ok, sprites_ok, last_err)
     autoprovision_done = Signal(object)       # итог фонового автоподбора/загрузки моделей
     raise_requested = Signal()                # IPC single-instance: поднять главное окно
@@ -1071,7 +1072,8 @@ class Panel(QMainWindow):
             # → ядро глушит будилку (анти-эхо); «рот закончил» → ядро
             # открывает уши без имени на followup_s (как у Алисы).
             on_start=self._speaker_started,
-            on_idle=self._speaker_idle)
+            on_idle=self._speaker_idle,
+            on_emotion=self._speaker_emotion)
         self._listener = None
         self._voice_setup_busy = False
         # v0.20.0: движок речи собирается сразу в фоне (рот для озвучки
@@ -1089,6 +1091,7 @@ class Panel(QMainWindow):
         self.hw_status_ready.connect(self._apply_hw_status)
         self.engine_setup_ready.connect(self._on_engine_setup_ready)
         self.voice_mouth_busy.connect(self._on_mouth_busy)
+        self.voice_avatar_emotion.connect(self._on_avatar_emotion_gui)
         self.avatar_install_done.connect(self._avatar_install_done_ui)
         self.autoprovision_done.connect(self._on_autoprovision_done)
         self.raise_requested.connect(self._raise_panel)
@@ -4500,6 +4503,8 @@ class Panel(QMainWindow):
             ("📦 Экспорт QLoRA + журнал", "finetune_prepare"),
             ("🚀 Запустить QLoRA/Unsloth", "finetune_launch"),
             ("🔬 Код-ревью файла", "code_review"),
+            ("🧠 Консолидировать память", "consolidate"),
+            ("🛡 Чекпоинты", "checkpoints"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
@@ -5379,6 +5384,28 @@ class Panel(QMainWindow):
         _sp_row.addWidget(self.ed_speaches_model, 2)
         _sp_row.addWidget(self.ed_speaches_voice, 1)
         flv.addRow("Speaches модель / голос:", _sp_row)
+        _vdiag_row = QHBoxLayout()
+        self.btn_qwen3_check = QPushButton("🎙 Qwen3-TTS: проверка / клон")
+        self.btn_qwen3_check.setObjectName("ghost")
+        self.btn_qwen3_check.setCursor(Qt.PointingHandCursor)
+        self.btn_qwen3_check.setToolTip(
+            "Проверить готовность Qwen3-TTS 0.6B / qwentts.cpp и профили клонирования голоса."
+        )
+        self.btn_qwen3_check.clicked.connect(
+            lambda: self.bus.send({"type": "voice.qwen3_status"})
+        )
+        self.btn_voice_latency = QPushButton("⏱ Замер задержки речи")
+        self.btn_voice_latency.setObjectName("ghost")
+        self.btn_voice_latency.setCursor(Qt.PointingHandCursor)
+        self.btn_voice_latency.setToolTip(
+            "Показать задержки голосового цикла (STT -> LLM TTFT -> первый звук TTS)."
+        )
+        self.btn_voice_latency.clicked.connect(
+            lambda: self.bus.send({"type": "voice.latency_report"})
+        )
+        _vdiag_row.addWidget(self.btn_qwen3_check, 1)
+        _vdiag_row.addWidget(self.btn_voice_latency, 1)
+        flv.addRow("Студия и задержки:", _vdiag_row)
         iv.addWidget(gb_voice)
 
         gb_ui = QGroupBox("Облик и поведение")
@@ -5442,7 +5469,28 @@ class Panel(QMainWindow):
         self.btn_avatar_install.setCursor(Qt.PointingHandCursor)
         self.btn_avatar_install.clicked.connect(self._avatar_install)
         _avatar_row.addWidget(self.btn_avatar_install, 1)
+        self.btn_avatar_import_vrm = QPushButton("Импорт .vrm / .glb…")
+        self.btn_avatar_import_vrm.setObjectName("ghost")
+        self.btn_avatar_import_vrm.setCursor(Qt.PointingHandCursor)
+        self.btn_avatar_import_vrm.setToolTip(
+            "Импортировать свою 3D-модель (.vrm, .glb, .gltf, .obj, .fbx) для живого 3D-аватара."
+        )
+        self.btn_avatar_import_vrm.clicked.connect(self._avatar_import_vrm)
+        _avatar_row.addWidget(self.btn_avatar_import_vrm)
         flu.addRow("Библиотека:", _avatar_row)
+        self.cmb_avatar_renderer = QComboBox()
+        _no_wheel(self.cmb_avatar_renderer)
+        for _rlbl, _rval in (
+            ("Авто (3D WebEngine + QPainter откат)", "auto"),
+            ("Живой 3D (WebEngine + Three.js / VRM)", "web3d"),
+            ("Лёгкий 2D (QPainter)", "qpainter"),
+        ):
+            self.cmb_avatar_renderer.addItem(_rlbl, _rval)
+        _cur_rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto").strip().lower()
+        _ridx = self.cmb_avatar_renderer.findData(_cur_rend)
+        self.cmb_avatar_renderer.setCurrentIndex(_ridx if _ridx >= 0 else 0)
+        self.cmb_avatar_renderer.currentIndexChanged.connect(self._avatar_renderer_changed)
+        flu.addRow("Рендер аватара:", self.cmb_avatar_renderer)
         # совместимость со старым кодом/тестами: кнопка «Самурай» — это
         # установка выбранной модели (раньше проект знал только самурая)
         self.btn_samurai = self.btn_avatar_install
@@ -7468,6 +7516,18 @@ class Panel(QMainWindow):
             # прямая реплика Ной голосом (подтверждения будилки)
             if self.speaker is not None:
                 self.speaker.say(str(msg.get("text", "")), force=True)
+        elif mtype == "voice.latency_report":
+            rep = str(msg.get("report") or "Замеров задержки пока нет.")
+            self._toast(APP_NAME, rep, 7000)
+            self._show_banner("Задержка голоса", rep.replace("\n", " "), 7000)
+        elif mtype == "voice.qwen3_status":
+            setup = msg.get("setup") or {}
+            profs = msg.get("profiles") or []
+            txt = str(setup.get("summary") or "Статус Qwen3-TTS получен.")
+            if profs:
+                txt += f" Профилей клона: {len(profs)}."
+            self._toast(APP_NAME, txt, 8000)
+            self._show_banner("Qwen3-TTS 0.6B", txt, 8000)
         elif mtype == "voice.stop":
             self._voice_stream_active = False
             self._voice_stream_pos = 0
@@ -8385,6 +8445,8 @@ class Panel(QMainWindow):
         cfg["ui"]["avatar_pin_pos"] = self.cb_avatar_pin.isChecked()
         _sel_avatar = str(self.cmb_avatar_style.currentData() or "android")
         cfg["ui"]["avatar_style"] = _sel_avatar
+        if hasattr(self, "cmb_avatar_renderer"):
+            cfg["ui"]["avatar_renderer"] = str(self.cmb_avatar_renderer.currentData() or "auto")
         _sel_lang = i18nmod.normalize_lang(
             str(self.cmb_ui_lang.currentData() or "ru")
             if hasattr(self, "cmb_ui_lang") else "ru"
@@ -8616,11 +8678,8 @@ class Panel(QMainWindow):
         остаётся прежним, а панель честно говорит «нажмите Установить».
         """
         style = str(self.cmb_avatar_style.currentData() or "android")
-        self.cfg.setdefault("ui", {})["avatar_style"] = style
-        _prof_a = self.cfg.setdefault("profiles", {})
-        _act_a = str(_prof_a.get("active") or getattr(self, "_profile_v", "default") or "default")
-        _prof_a.setdefault("data", {}).setdefault(_act_a, {})["avatar_style"] = style
-        if style != "android" and not alib.style_ready(style):
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+        if not alib.is_builtin(style) and not alib.style_ready(style):
             name = alib.MODELS.get(style, {}).get("name", style)
             self._toast(APP_NAME,
                         f"Модель «{name}» ещё не скачана — нажмите "
@@ -8635,7 +8694,7 @@ class Panel(QMainWindow):
         if self.avatar is not None:
             if not self.avatar.set_style(style):
                 self._toast(APP_NAME,
-                            f"Аватар «{style}» не готов — нужны спрайты или "
+                            f"Аватар «{style}» не готов — нужны спрайты, 3D-модель или "
                             "портрет. Нажмите «Установить выбранный аватар».", 8000)
                 _cur = str(self.avatar._style)
                 _idx2 = self.cmb_avatar_style.findData(_cur)
@@ -8644,6 +8703,54 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
         self._update_avatar_lib_label()
+
+    def _avatar_renderer_changed(self, _idx: int) -> None:
+        if not hasattr(self, "cmb_avatar_renderer"):
+            return
+        rend = str(self.cmb_avatar_renderer.currentData() or "auto").strip().lower()
+        self.cfg.setdefault("ui", {})["avatar_renderer"] = rend
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_renderer"] = rend
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+        if self.avatar is not None and hasattr(self.avatar, "set_renderer"):
+            actual = self.avatar.set_renderer(rend)
+            self._toast(APP_NAME, f"Рендер аватара: {actual} (выбрано {rend}).", 5000)
+        self._update_avatar_lib_label()
+
+    def _avatar_import_vrm(self) -> None:
+        """Импортировать собственную 3D-модель (.vrm / .glb / .gltf / .obj / .fbx)."""
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Импорт 3D-аватара (.vrm / .glb)",
+                str(Path.home()),
+                "3D-аватары (*.vrm *.glb *.gltf *.obj *.fbx);;Все файлы (*)",
+            )
+        except Exception:
+            path = ""
+        if not path:
+            return
+        try:
+            info = alib.register_custom(path)
+            style = str(info["style"])
+            alib.set_active(style)
+            alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+            try:
+                fresh = cfgmod.load()
+                alib.bind_profile_avatar(fresh, getattr(self, "_profile_v", None), style)
+                cfgmod.save(fresh)
+            except Exception:
+                pass
+            self._refresh_avatar_combo(select_style=style)
+            if self.avatar is not None:
+                self.avatar.set_style(style)
+            self._update_avatar_lib_label()
+            self._toast(APP_NAME, f"3D-модель «{style}» ({info['format'].upper()}) подключена к профилю.", 6000)
+        except Exception as exc:
+            self._toast(APP_NAME, f"Импорт модели не удался: {exc}", 7000)
 
     def _apply_ui_language(self, lang: str) -> None:
         """Применить локализацию интерфейса (ru / en / fallback en) на лету."""
@@ -8703,22 +8810,32 @@ class Panel(QMainWindow):
         try:
             style = str(self.cmb_avatar_style.currentData() or "android")
             ready, total = alib.installed_count()
-            if style == "android":
+            rend_mode = (
+                self.avatar.renderer_mode()
+                if (self.avatar is not None and hasattr(self.avatar, "renderer_mode"))
+                else ("web3d" if alib.web3d_ready() else "qpainter")
+            )
+            if alib.is_builtin(style):
+                desc = alib.MODELS.get(style, {}).get("desc", "")
                 self.lbl_avatar_lib.setText(
-                    f"Библиотека Grab3D: {total} моделей, готово {ready}. "
-                    "Встроенный андроид рисуется кодом — файлы не нужны.")
+                    f"Встроенный аватар ({style}): {desc} "
+                    f"Рендер сейчас: {rend_mode}. В библиотеке {total} моделей, готово {ready}."
+                )
                 return
             m = alib.MODELS.get(style, {})
             parts = [f"{m.get('name', style)} — {m.get('desc', '')}".strip()]
             have = []
             if alib.portrait_ready(style):
                 have.append("портрет")
-            if alib.model_ready(style):
-                have.append("модель GLB")
+            mp = alib.resolve_3d_model_path(style) or alib.model_path(style)
+            if mp is not None:
+                have.append(f"3D {mp.suffix.upper().lstrip('.')}")
             if alib.sprites_ready(style):
                 have.append("спрайты состояний")
             parts.append("установлено: " + (", ".join(have) if have else "ничего"))
-            parts.append(f"лицензия {m.get('license', 'CC0 1.0')}")
+            parts.append(f"рендер: {rend_mode}")
+            if m.get("license"):
+                parts.append(f"лицензия {m.get('license', 'CC0 1.0')}")
             parts.append(f"в библиотеке {total} моделей, готово {ready}")
             self.lbl_avatar_lib.setText(". ".join(parts) + ".")
         except Exception:
@@ -9068,6 +9185,16 @@ class Panel(QMainWindow):
         if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
             self.avatar.set_speaking(bool(busy))
 
+    def _speaker_emotion(self, emotion: str) -> None:
+        try:
+            self.voice_avatar_emotion.emit(str(emotion or "neutral"))
+        except Exception:
+            pass
+
+    def _on_avatar_emotion_gui(self, emotion: str) -> None:
+        if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+            self.avatar.set_emotion(str(emotion or "neutral"), duration_s=3.5)
+
     def _refresh_persona_combo(self, items: list | None = None,
                                active: str | None = None) -> None:
         if not hasattr(self, "cmb_persona"):
@@ -9136,10 +9263,11 @@ class Panel(QMainWindow):
         if show and self.avatar is None:
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
-            self.avatar = Avatar(size=size, fps=fps)
-            # v0.32.0: стиль из конфига (avatar_style)
-            _cfg_style = str(self.cfg.get("ui", {}).get("avatar_style", "android"))
-            if _cfg_style != "android":
+            rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            self.avatar = Avatar(size=size, fps=fps, renderer=rend)
+            # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
+            _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+            if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
                 if self.avatar.set_style(_cfg_style):
                     self.avatar._style = _cfg_style
                 else:
@@ -9157,6 +9285,10 @@ class Panel(QMainWindow):
             self.avatar.place_default()
             self.avatar.show()
         elif not show and self.avatar is not None:
+            try:
+                self.avatar.shutdown_web3d()
+            except Exception:
+                pass
             self.avatar.close()
             self.avatar = None
 
@@ -9212,7 +9344,12 @@ class Panel(QMainWindow):
         self.bus.stop()
         NotificationBubble.close_all()
         if self.avatar:
+            try:
+                self.avatar.shutdown_web3d()
+            except Exception:
+                pass
             self.avatar.close()
+            self.avatar = None
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -9237,6 +9374,10 @@ class Panel(QMainWindow):
                 pass
             self.bus.stop()
             if self.avatar:
+                try:
+                    self.avatar.shutdown_web3d()
+                except Exception:
+                    pass
                 self.avatar.close()
             super().closeEvent(event)
             return

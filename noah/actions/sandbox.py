@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from noah.actions import Action, register
@@ -663,6 +664,178 @@ def sandbox_verify_patch(patch_files: dict[str, str] | None = None, run_selftest
     if res.get("ok"):
         return f"Проверка в песочнице (selfupdate_test) пройдена ({res.get('stage')}):\n{res.get('output', '')}"
     return f"Проверка в песочнице провалилась ({res.get('stage', 'error')}): {res.get('error') or res.get('output', '')}"
+
+
+class EvolutionWorktree:
+    """Изолированный worktree для безопасной проверки патчей самоэволюции (Этап 5.3).
+
+    Создаёт отдельную рабочую копию проекта в `data/sandbox/worktrees/<id>`
+    (через `git worktree` при явном запросе или мгновенный снимок дерева `noah/`
+    + `tests/`), накладывает патч, категорически запрещает трогать файлы
+    Надзирателя и полностью очищается при выходе из `with`-блока.
+    """
+
+    PROTECTED_PATHS = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
+
+    def __init__(self, repo_root: Path | None = None, *, use_git: bool = False) -> None:
+        self.repo_root = Path(repo_root or Path(__file__).resolve().parent.parent.parent).resolve()
+        self.use_git = bool(use_git)
+        self.wt_dir = Path(_sandbox_dir()) / "worktrees" / f"wt_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        self._git_created = False
+        self.written_files: list[str] = []
+
+    def create(self, patch_files: dict[str, str] | None = None,
+               include_tests: bool = False) -> Path:
+        for rel_raw in (patch_files or {}):
+            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+                raise ValueError(f"Недопустимый путь патча: {rel_raw}")
+            if rel in self.PROTECTED_PATHS:
+                raise PermissionError(
+                    f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией."
+                )
+
+        self.wt_dir.parent.mkdir(parents=True, exist_ok=True)
+        if self.use_git and (self.repo_root / ".git").exists():
+            try:
+                rc, _ = _run_isolated_subprocess(
+                    ["git", "worktree", "add", "--detach", str(self.wt_dir), "HEAD"],
+                    str(self.repo_root),
+                    timeout=20,
+                )
+                if rc == 0:
+                    self._git_created = True
+            except Exception:
+                self._git_created = False
+
+        if not self._git_created:
+            self.wt_dir.mkdir(parents=True, exist_ok=True)
+            ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            src_noah = self.repo_root / "noah"
+            if src_noah.is_dir():
+                shutil.copytree(src_noah, self.wt_dir / "noah", ignore=ign, dirs_exist_ok=True)
+            if include_tests and (self.repo_root / "tests").is_dir():
+                shutil.copytree(self.repo_root / "tests", self.wt_dir / "tests", ignore=ign, dirs_exist_ok=True)
+
+        self.written_files = []
+        for rel_raw, content in (patch_files or {}).items():
+            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+            dst = (self.wt_dir / rel).resolve()
+            if not dst.is_relative_to(self.wt_dir.resolve()):
+                raise ValueError(f"Выход за пределы worktree: {rel_raw}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(str(content), encoding="utf-8")
+            self.written_files.append(rel)
+        return self.wt_dir
+
+    def cleanup(self) -> None:
+        if self._git_created:
+            try:
+                _run_isolated_subprocess(
+                    ["git", "worktree", "remove", "--force", str(self.wt_dir)],
+                    str(self.repo_root),
+                    timeout=15,
+                )
+            except Exception:
+                pass
+            self._git_created = False
+        shutil.rmtree(self.wt_dir, ignore_errors=True)
+
+    def __enter__(self) -> "EvolutionWorktree":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.cleanup()
+
+
+def safe_test_supervisor(
+    worktree_dir: str | Path,
+    *,
+    changed_files: list[str] | None = None,
+    test_targets: list[str] | None = None,
+    run_selftest: bool = True,
+    timeout: int = 60,
+) -> dict:
+    """Супервизор автотестов для worktree: py_compile + selftest + pytest без сети."""
+    wt = Path(worktree_dir).resolve()
+    started = time.time()
+    steps: list[dict] = []
+    sandbox_data = wt / ".sandbox_data"
+    sandbox_data.mkdir(parents=True, exist_ok=True)
+
+    _write_network_guard_sitecustomize(str(wt))
+    env = _sanitized_sandbox_env(str(wt), allow_network=False, extra_pythonpath=[str(wt)])
+    env["NOAH_DATA_DIR"] = str(sandbox_data)
+
+    # Шаг 1: синтаксическая проверка изменённых .py файлов
+    for rel in (changed_files or []):
+        if not str(rel).endswith(".py"):
+            continue
+        target = wt / str(rel)
+        rc_c, out_c = _run_isolated_subprocess(
+            [sys.executable, "-m", "py_compile", str(target)],
+            str(wt),
+            timeout=15,
+            env=env,
+        )
+        steps.append({"step": f"py_compile:{rel}", "ok": rc_c == 0, "rc": rc_c, "output": out_c[:800]})
+        if rc_c != 0:
+            return {
+                "ok": False,
+                "passed": False,
+                "stage": "py_compile",
+                "steps": steps,
+                "output": out_c,
+                "elapsed_s": round(time.time() - started, 2),
+            }
+
+    # Шаг 2: noah.mind.selftest внутри изолированного worktree
+    if run_selftest:
+        rc_s, out_s = _run_isolated_subprocess(
+            [sys.executable, "-m", "noah.mind.selftest"],
+            str(wt),
+            timeout=max(10, min(int(timeout or 60), 120)),
+            env=env,
+        )
+        steps.append({"step": "selftest", "ok": rc_s == 0, "rc": rc_s, "output": out_s[:1200]})
+        if rc_s != 0:
+            return {
+                "ok": False,
+                "passed": False,
+                "stage": "selftest",
+                "steps": steps,
+                "output": out_s,
+                "elapsed_s": round(time.time() - started, 2),
+            }
+
+    # Шаг 3: pytest по целевым тестам (если указаны)
+    targets = [str(t).strip() for t in (test_targets or []) if str(t).strip()]
+    if targets:
+        rc_p, out_p = _run_isolated_subprocess(
+            [sys.executable, "-m", "pytest", *targets, "-q"],
+            str(wt),
+            timeout=max(15, min(int(timeout or 60), 180)),
+            env=env,
+        )
+        steps.append({"step": "pytest", "ok": rc_p == 0, "rc": rc_p, "output": out_p[:1500]})
+        if rc_p != 0:
+            return {
+                "ok": False,
+                "passed": False,
+                "stage": "pytest",
+                "steps": steps,
+                "output": out_p,
+                "elapsed_s": round(time.time() - started, 2),
+            }
+
+    return {
+        "ok": True,
+        "passed": True,
+        "stage": "complete",
+        "steps": steps,
+        "output": steps[-1]["output"] if steps else "Ок",
+        "elapsed_s": round(time.time() - started, 2),
+    }
 
 
 register(Action(

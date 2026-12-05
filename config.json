@@ -163,6 +163,7 @@
   "ui": {
     "language": "ru",
     "avatar_style": "android",
+    "avatar_renderer": "auto",
     "scale": 100,
     "show_avatar": true,
     "avatar_size": 150,
@@ -191,7 +192,10 @@
     "engine": "auto",
     "wake_enabled": true,
     "wake_word": "ной",
+    "seg_silence_s": 0.95,
     "silence_finish_s": 2.0,
+    "qwen3_enabled": false,
+    "qwen3_profile": "default",
     "max_record_s": 15.0,
     "followup_s": 8.0,
     "min_command_chars": 2,

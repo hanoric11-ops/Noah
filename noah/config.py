@@ -190,6 +190,7 @@ DEFAULTS: dict = {
     "ui": {
         "language": "ru",            # язык интерфейса (ru | en | ...)
         "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)
+        "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "avatar_size": 150,
@@ -264,6 +265,9 @@ DEFAULTS: dict = {
         "voice_length_scale": 1.0,   # естественная длительность слогов (без затягивания)
         "voice_sentence_silence": 0.12,  # чистая естественная пауза между предложениями, сек
         "voice_speed": 1.0,                 # живой естественный темп речи (0.7–1.4)
+        "seg_silence_s": 0.95,              # пауза конца речевого фрагмента в будилке, сек
+        "qwen3_enabled": False,             # опциональный студийный бэкенд Qwen3-TTS / qwentts.cpp
+        "qwen3_profile": "",                # активный клон-профиль Qwen3-TTS (data/voice_clones.json)
         # v0.36.4: настройки прежнего голосового движка (живая отделка
         # voice_dsp и экспериментальные гибриды «англ. тембр + ru») вместе
         # с ним удалены из проекта — ключи больше ни на что не влияют.
