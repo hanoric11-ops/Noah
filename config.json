@@ -2,9 +2,14 @@
   "hub_port": 8765,
   "user_name": "",
   "user_city": "",
+  "paths": {
+    "data_dir": ""
+  },
   "brains": {
     "route_mode": "local_first",
     "models_dir": "",
+    "vram_budget_gb": 5.5,
+    "vram_cap_gb": 8.0,
     "local": {
       "enabled": true,
       "provider": "llamacpp",
@@ -14,12 +19,23 @@
       "num_predict": 3072,
       "temperature": 0.7,
       "keep_alive": "15m",
+      "num_gpu": -1,
       "fast": true,
-      "preferred_model": "auto"
+      "preferred_model": "auto",
+      "flavor": "auto",
+      "selfdev_port": 8081,
+      "selfdev_swap_if_tight": true
     },
     "roles": {
       "main": "",
-      "selfdev": ""
+      "selfdev": "",
+      "planner": ""
+    },
+    "exo": {
+      "enabled": false,
+      "nodes": [
+        "http://127.0.0.1:52415"
+      ]
     },
     "cloud": {
       "enabled": false,
@@ -50,7 +66,7 @@
     "known": [
       "default"
     ],
-    "ask_on_start": true,
+    "ask_on_start": false,
     "wizard_on_start": true,
     "data": {
       "default": {
@@ -58,6 +74,11 @@
         "user_city": ""
       }
     }
+  },
+  "firstrun": {
+    "done": false,
+    "chosen_model": "",
+    "hardware": {}
   },
   "files": {
     "index_enabled": true,
@@ -71,14 +92,17 @@
       "$RECYCLE.BIN",
       "Windows",
       "AppData",
-      "system volume information"
+      "system volume information",
+      ".cache",
+      "lost+found"
     ]
   },
   "privacy": {
     "block_cloud_on_card_numbers": true
   },
   "actions": {
-    "confirm_all": false
+    "confirm_all": false,
+    "overrides": {}
   },
   "ui": {
     "scale": 100,
@@ -118,12 +142,14 @@
     "vad_noise_factor": 2.4,
     "volume": 1.0,
     "stt_model": "auto",
-    "stt_device": "cpu",
+    "stt_device": "auto",
+    "tts_device": "auto",
+    "stt_gigaam": true,
     "tts_voice": "maya",
     "language": "ru",
     "tts_engine": "bluetts",
     "silero_model": "v5",
-    "silero_voice": "eugene",
+    "silero_voice": "aidar",
     "silero_rate": "medium",
     "silero_pause": 0.25,
     "accents": {},
@@ -131,7 +157,7 @@
     "voice_length_scale": 1.04,
     "voice_sentence_silence": 0.36,
     "voice_speed": 0.94,
-    "voice_dsp": true,
+    "voice_dsp": false,
     "experimental_voices": false
   },
   "supervisor": {
@@ -148,6 +174,12 @@
     "enabled": true,
     "evolve": false,
     "evolve_interval_min": 60,
+    "selfdev_mode": "background_first",
+    "background_interval_min": 45,
+    "idle_wait_sec": 180,
+    "night_secondary_enabled": true,
+    "night_start_hour": 23,
+    "night_end_hour": 7,
     "memory_top_k": 6,
     "reviews_keep": 20,
     "modules_dir": ""
@@ -169,6 +201,17 @@
       "api_key": "",
       "enabled": false
     }
+  },
+  "email": {
+    "enabled": true,
+    "preset": "yandex",
+    "address": "",
+    "password": "",
+    "imap_host": "imap.yandex.ru",
+    "imap_port": 993,
+    "smtp_host": "smtp.yandex.ru",
+    "smtp_port": 465,
+    "use_ssl": true
   },
   "n8n": {
     "base_url": "http://127.0.0.1:5678",

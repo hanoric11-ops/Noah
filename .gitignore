@@ -15,16 +15,20 @@ voice_report.txt
 voice_patch_report.txt
 journal.log
 noah.lock
-# runtime-интегритет: манифEST runtime/ генерируется при первом запуске
+# runtime-интегритет: манифест runtime/ генерируется при первом запуске
 # (noah/runtime_check.py), не коммитится
 runtime/manifest.json
 crash/
+logs/
+google_drive/
 data/speech/
-# Сборка exe (scripts/build_exe.py): временные артефакты сборки
+# Сборка exe / релизов (scripts/build_exe.py, prepare_release.py): временные артефакты
 build/
 dist/
 *.spec
 Noah.exe
+Noah-*.zip
+SHA256SUMS.txt
 downloads.json
 hwprobe.json
 .venv/

@@ -1,3 +1,6 @@
+# Проверка «Ноя» на реальном ПК (self-hosted runner с GPU/аудио/дисплеем).
+# Автозапуск по push ОТКЛЮЧЁН, чтобы не нагружать ПК и GPU без команды владельца.
+# Запуск только вручную: Actions → «Noah Hardware Verify (self-hosted PC)» → Run workflow.
 name: Noah Hardware Verify (self-hosted PC)
 
 on:
@@ -36,17 +39,6 @@ on:
           - pass5
           - all
         default: none
-  push:
-    branches:
-      - 'arena/3cf795d2-noah'
-    paths:
-      - 'noah/**'
-      - 'tests/**'
-      - 'scripts/verify_hardware.py'
-      - 'scripts/ci_runner.py'
-      - '.github/workflows/hardware-verify.yml'
-      - 'requirements.txt'
-      - 'run_noah.py'
 
 permissions:
   contents: write

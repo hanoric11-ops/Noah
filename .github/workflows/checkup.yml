@@ -1,0 +1,100 @@
+# Полный облачный чекап проекта «Ной» (без использования локального ПК владельца):
+# проверка чистоты релиза, синтаксис (compileall), pyflakes (undefined names),
+# весь набор pytest, самопроверка Разума (34/34) и диагностика голоса (--no-mic).
+# Запускается на облачном runner windows-latest на каждый пуш в main/arena/* и вручную.
+name: Noah Checkup (полная проверка)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main', 'arena/*']
+    paths-ignore: ['**.md', 'Noah_Plan/**', 'reports/**']
+
+jobs:
+  checkup:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      NOAH_DATA_DIR: ${{ runner.temp }}\noah-data
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: "utf-8"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: "Зависимости (облачный Windows-бегун)"
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent python-docx openpyxl python-pptx pypdf
+          pip install pytest pyflakes
+
+      - name: 1. Проверка готовности релиза (prepare_release --check)
+        shell: bash
+        run: python scripts/prepare_release.py --check
+
+      - name: 2. Синтаксис всех модулей (compileall)
+        shell: bash
+        run: python -m compileall -q noah tests scripts run_noah.py check_voice.py
+
+      - name: 3. Статический анализ (pyflakes, неопределённые имена)
+        shell: bash
+        run: |
+          python -m pyflakes noah tests scripts > pyflakes.log || true
+          if grep -iE "undefined name|is not defined" pyflakes.log; then
+            echo "::error::Найдены неопределённые имена — см. pyflakes.log"
+            exit 1
+          else
+            echo "pyflakes: чисто (0 undefined names)"
+          fi
+
+      - name: 4. Полный тест-набор (pytest)
+        shell: bash
+        run: |
+          python -m pytest tests/ -q --tb=short 2>&1 | tee pytest_out.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: 5. Самопроверка Разума (mind selftest)
+        shell: bash
+        run: python -m noah.mind.selftest --report noah_report.txt
+
+      - name: 6. Диагностика голоса (без микрофона)
+        shell: bash
+        run: python check_voice.py --no-mic
+
+      - name: Сводка в GitHub Step Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Noah Cloud Checkup (\`windows-latest\`)"
+            echo ""
+            if [ -f pytest_out.txt ]; then
+              echo "### Pytest"
+              echo '```'
+              tail -n 25 pytest_out.txt
+              echo '```'
+            fi
+            if [ -f noah_report.txt ]; then
+              echo "### Mind Selftest"
+              echo '```'
+              tail -n 15 noah_report.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Отчёты — артефакт
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: noah-checkup-report
+          path: |
+            pytest_out.txt
+            pyflakes.log
+            noah_report.txt
+            voice_report.txt
+          if-no-files-found: ignore

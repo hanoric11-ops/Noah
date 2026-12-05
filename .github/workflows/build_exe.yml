@@ -1,0 +1,65 @@
+# Сборка установочного Noah.exe и переносимого коммерческого ZIP (PyInstaller + prepare_release).
+# Запуск: Actions → «Build Noah.exe (Windows)» → Run workflow (или автоматически на теге v*).
+# Выполняется на облачном runner windows-latest (не нагружает ПК владельца).
+name: Build Noah.exe (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONIOENCODING: "utf-8"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Зависимости + PyInstaller
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install pyinstaller pyflakes
+
+      - name: Проверка релиза (prepare_release --check)
+        shell: bash
+        run: python scripts/prepare_release.py --check
+
+      - name: Сборка (scripts/build_exe.py)
+        shell: bash
+        run: python scripts/build_exe.py
+
+      - name: Коммерческий portable-пакет (prepare_release --pack)
+        shell: bash
+        run: python scripts/prepare_release.py --pack
+
+      - name: Артефакты Noah.exe и Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noah-release-bundle
+          path: |
+            dist/Noah.exe
+            build/Noah_Setup.iss
+            data/release/Noah-v*-portable.zip
+            data/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Приложить к релизу (на теге v*)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Noah.exe
+            build/Noah_Setup.iss
+            data/release/Noah-v*-portable.zip
+            data/release/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
