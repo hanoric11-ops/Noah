@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
-          pip install pyinstaller pyflakes
+          pip install pyinstaller pyflakes python-docx openpyxl python-pptx pypdf
 
       - name: Проверка релиза (prepare_release --check)
         shell: bash

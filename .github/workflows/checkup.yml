@@ -33,8 +33,8 @@ jobs:
         run: |
           echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-data" >> "$GITHUB_ENV"
           python -m pip install --upgrade pip
-          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent python-docx openpyxl python-pptx pypdf
-          pip install pytest pyflakes
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install pytest pyflakes python-docx openpyxl python-pptx pypdf
 
       - name: 1. Release readiness check (prepare_release --check)
         shell: bash
