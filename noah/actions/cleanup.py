@@ -146,11 +146,12 @@ def _safe_clean(path: str, max_age_sec: int, limit: int) -> tuple[int, int]:
             continue
         try:
             if now - os.path.getmtime(fp) > max_age_sec:
-                os.remove(fp)
                 try:
-                    freed += os.path.getsize(fp)
+                    sz = os.path.getsize(fp)
                 except OSError:
-                    pass
+                    sz = 0
+                os.remove(fp)
+                freed += sz
                 removed += 1
         except OSError:
             continue
@@ -218,13 +219,16 @@ _SKIP_SCAN_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "$REC
 def _resolve_scan_root(root: str = "") -> tuple[bool, Path | str]:
     """Безопасно проверить каталог для read-only анализа диска/дубликатов."""
     raw = str(root or "").strip()
-    raw_norm = raw.strip().replace("\\", "/").rstrip("/").lower()
-    blocked_exact = {"", "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/sbin", "/sys", "/usr", "/var"}
-    if raw_norm in blocked_exact:
+    raw_norm = raw.replace("\\", "/").lower()
+    if len(raw_norm) > 1:
+        raw_norm = raw_norm.rstrip("/")
+    blocked_exact = {"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/sbin", "/sys", "/usr", "/var"}
+    if raw and raw_norm in blocked_exact:
         return False, f"Системный или корневой каталог «{raw}» запрещён для полного скана."
-    for posix_sys in ("/proc", "/sys", "/dev"):
-        if raw_norm == posix_sys or raw_norm.startswith(posix_sys + "/"):
-            return False, f"Системный каталог «{raw}» исключён политикой безопасности."
+    if raw:
+        for posix_sys in ("/proc", "/sys", "/dev"):
+            if raw_norm == posix_sys or raw_norm.startswith(posix_sys + "/"):
+                return False, f"Системный каталог «{raw}» исключён политикой безопасности."
 
     target = Path(raw).expanduser() if raw else Path.home()
     try:

@@ -3,7 +3,7 @@
     <string name="app_name">Ассистент Ной</string>
     <string name="title_setup">Ассистент Ной — подключение</string>
     <string name="hint_mode">Режим подключения к ПК</string>
-    <string name="hint_address">Домашний адрес ПК (LAN IP:порт), например 192.168.1.5:8800</string>
+    <string name="hint_address">Домашний адрес ПК (LAN IP:порт), например &lt;IP-ПК&gt;:8800</string>
     <string name="hint_relay">Адрес VPS-релея (вне дома), например https://&lt;домен&gt;</string>
     <string name="hint_token">Токен шины (файл data/noah.token на ПК)</string>
     <string name="hint_relay_key">Ключ клиента релея X-Relay-Key (если задан, необязательно)</string>

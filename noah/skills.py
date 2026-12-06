@@ -622,6 +622,369 @@ def _valid_name(name: str) -> bool:
     return bool(name) and bool(_NAME_RE.match(name)) and len(name) <= 64
 
 
+# ── Таксономия навыков по функционалу и предназначению ──────────────────
+SKILL_CATEGORIES: tuple[tuple[str, str, str], ...] = (
+    ("noah_pc", "Ной и управление ПК", "🖥"),
+    ("dev", "Разработка, код и ИТ", "💻"),
+    ("ai_data", "ИИ, ML и анализ данных", "🤖"),
+    ("productivity", "Продуктивность и документы", "⚡"),
+    ("business", "Бизнес, финансы и карьера", "💼"),
+    ("creative", "Творчество, дизайн и медиа", "🎨"),
+    ("life_edu", "Быт, обучение и здоровье", "🏠"),
+    ("science", "Наука, физика и исследования", "🔬"),
+    ("bio_med", "Биоинформатика и медицина", "🧬"),
+)
+_CAT_INFO: dict[str, tuple[int, str, str]] = {
+    cid: (idx, label, icon) for idx, (cid, label, icon) in enumerate(SKILL_CATEGORIES)
+}
+
+SKILL_PURPOSES: tuple[tuple[str, str], ...] = (
+    ("automation", "Автоматизация и действия"),
+    ("analysis", "Анализ, расчёты и диагностика"),
+    ("creation", "Создание, генерация и дизайн"),
+    ("integration", "Инструменты, библиотеки и API"),
+    ("reference", "Справочник, советы и обучение"),
+)
+_PURPOSE_INFO: dict[str, tuple[int, str]] = {
+    pid: (idx, label) for idx, (pid, label) in enumerate(SKILL_PURPOSES)
+}
+
+_EXACT_SKILL_CATEGORY: dict[str, str] = {
+    "3d-modeling": "creative",
+    "grab3d-assets": "creative",
+    "archify-diagrams": "dev",
+    "autoskill": "dev",
+    "optimize-for-gpu": "dev",
+    "pi-agent": "dev",
+    "server-setup": "dev",
+    "security-audit": "dev",
+    "security-hardening": "dev",
+    "urlscan-check": "dev",
+    "reverse-sandbox-audit": "dev",
+    "superpowers-workflow": "dev",
+    "git-workflow": "dev",
+    "sql-queries": "dev",
+    "database-admin": "dev",
+    "api-design": "dev",
+    "ui-ux-pro": "dev",
+    "design-system": "dev",
+    "code-review": "dev",
+    "debugging": "dev",
+    "refactoring": "dev",
+    "test-writing": "dev",
+    "backup-strategy": "noah_pc",
+    "cloud-sync": "noah_pc",
+    "device-troubleshoot": "noah_pc",
+    "get-available-resources": "noah_pc",
+    "network-setup": "noah_pc",
+    "password-manager": "noah_pc",
+    "performance-tuning": "noah_pc",
+    "system-diagnostics": "noah_pc",
+    "tech-setup": "noah_pc",
+    "typography": "creative",
+    "layout-design": "creative",
+    "icon-design": "creative",
+    "color-palette": "creative",
+    "infographics": "creative",
+    "generate-image": "creative",
+    "image-prompt": "creative",
+    "art-style": "creative",
+    "audio-editing": "creative",
+    "video-editing": "creative",
+    "video-script": "creative",
+    "script-writing": "creative",
+    "story-writing": "creative",
+    "fiction-writing": "creative",
+    "songwriting": "creative",
+    "poetry-help": "creative",
+    "poetry-editing": "creative",
+    "character-design": "creative",
+    "comic-drawing": "creative",
+    "coloring-guide": "creative",
+    "digital-art": "creative",
+    "sketch-practice": "creative",
+    "photography-guide": "creative",
+    "photo-editing": "creative",
+    "photo-organization": "creative",
+    "blog-writing": "creative",
+    "content-creation": "creative",
+    "social-media": "creative",
+    "music-practice": "creative",
+    "music-theory": "creative",
+    "dance-practice": "creative",
+    "playlist-curation": "creative",
+    "writing-assistant": "creative",
+    "proofreading": "productivity",
+    "translation": "productivity",
+    "summarization": "productivity",
+    "note-taking": "productivity",
+    "meeting-notes": "productivity",
+    "meeting-facilitation": "productivity",
+    "task-management": "productivity",
+    "time-management": "productivity",
+    "time-blocking": "productivity",
+    "focus-work": "productivity",
+    "goal-setting": "productivity",
+    "planning": "productivity",
+    "decision-making": "productivity",
+    "brainstorming": "productivity",
+    "email-drafting": "productivity",
+    "email-organization": "productivity",
+    "email-template": "productivity",
+    "docx-editing": "productivity",
+    "pdf-processing": "productivity",
+    "pptx-presentations": "productivity",
+    "markdown-formatting": "productivity",
+    "document-organization": "productivity",
+    "form-filling": "productivity",
+    "web-research": "productivity",
+    "parallel-web": "productivity",
+    "fact-checking": "productivity",
+    "fact-vs-opinion": "productivity",
+    "news-summary": "productivity",
+    "report-writing": "productivity",
+    "event-planning": "productivity",
+    "event-recap": "productivity",
+    "project-planning": "business",
+    "presentation-speech": "business",
+    "public-speaking": "business",
+    "ai-job-search": "business",
+    "career-planning": "business",
+    "resume-writing": "business",
+    "interview-prep": "business",
+    "networking": "business",
+    "customer-support": "business",
+    "contract-review": "business",
+    "legal-guide": "business",
+    "marketing-plan": "business",
+    "sales-pitch": "business",
+    "risk-assessment": "business",
+    "budget-planning": "business",
+    "budget-tracking": "business",
+    "expense-tracking": "business",
+    "debt-management": "business",
+    "savings-plan": "business",
+    "investment-basics": "business",
+    "tax-basics": "business",
+    "crypto-basics": "business",
+    "stock-watch": "business",
+    "usfiscaldata": "business",
+    "market-research-reports": "business",
+    "iso-standards-readiness": "business",
+    "ocr-extraction": "ai_data",
+    "markitdown": "ai_data",
+    "liteparse": "ai_data",
+    "spreadsheet-analysis": "ai_data",
+    "data-analysis": "ai_data",
+    "statistics": "ai_data",
+    "huggingface-science": "ai_data",
+    "hugging-science": "ai_data",
+    "modal": "ai_data",
+    "pptx-posters": "science",
+    "latex-posters": "science",
+    "markdown-mermaid-writing": "science",
+    "database-lookup": "science",
+    "datalad": "science",
+    "nextflow": "science",
+    "paper-lookup": "science",
+    "paperclip": "science",
+    "paperzilla": "science",
+    "bgpt-paper-search": "science",
+    "exa-search": "science",
+    "open-notebook": "science",
+    "pyzotero": "science",
+    "citation-management": "science",
+    "literature-review": "science",
+    "peer-review": "science",
+    "scholar-evaluation": "science",
+    "research-grants": "science",
+    "research-lookup": "science",
+    "venue-templates": "science",
+    "card-writing": "life_edu",
+    "invitation-draft": "life_edu",
+    "communication-skills": "life_edu",
+    "conflict-resolution": "life_edu",
+    "essay-writing": "life_edu",
+    "exam-prep": "life_edu",
+    "flashcards": "life_edu",
+    "learning-plan": "life_edu",
+    "study-scheduling": "life_edu",
+    "memory-technique": "life_edu",
+    "vocabulary-practice": "life_edu",
+    "voice-practice": "life_edu",
+    "language-learning": "life_edu",
+    "language-exchange": "life_edu",
+    "math-problems": "life_edu",
+    "physics-help": "life_edu",
+    "chemistry-help": "life_edu",
+    "biology-help": "life_edu",
+    "geography-help": "life_edu",
+    "history-research": "life_edu",
+    "book-recommendation": "life_edu",
+    "reading-plan": "life_edu",
+    "movie-recommendation": "life_edu",
+    "game-recommendation": "life_edu",
+    "cal-scanner": "life_edu",
+    "nutrition-tracking": "life_edu",
+    "meal-planning": "life_edu",
+    "cooking-recipe": "life_edu",
+    "quick-meal": "life_edu",
+    "baking-guide": "life_edu",
+    "fitness-plan": "life_edu",
+    "sport-training": "life_edu",
+    "running-plan": "life_edu",
+    "health-record": "life_edu",
+    "stress-management": "life_edu",
+    "mindfulness-practice": "life_edu",
+    "habit-building": "life_edu",
+    "child-routine": "life_edu",
+    "trip-planning": "life_edu",
+    "travel-research": "life_edu",
+    "travel-documents": "life_edu",
+    "packing-list": "life_edu",
+    "driving-plan": "life_edu",
+    "car-maintenance": "life_edu",
+    "home-decoration": "life_edu",
+    "home-inventory": "life_edu",
+    "household-management": "life_edu",
+    "grocery-organization": "life_edu",
+    "shopping-list": "life_edu",
+    "seasonal-prep": "life_edu",
+    "holiday-planning": "life_edu",
+    "gift-guide": "life_edu",
+    "gift-wrapping": "life_edu",
+    "repair-guide": "life_edu",
+    "woodworking-guide": "life_edu",
+    "craft-guide": "life_edu",
+    "knitting-guide": "life_edu",
+    "gardening-guide": "life_edu",
+    "plant-care": "life_edu",
+    "pet-care": "life_edu",
+}
+
+
+def classify_skill(
+    name: str,
+    title: str = "",
+    description: str = "",
+    fields: dict | None = None,
+) -> dict:
+    """Классифицировать навык по функционалу (category) и предназначению (purpose)."""
+    nl = str(name or "").strip().lower()
+    tl = str(title or "").strip().lower()
+    dl = str(description or "").strip().lower()
+    txt = f"{nl} {tl} {dl}"
+
+    explicit_cat = str((fields or {}).get("category") or "").strip().lower()
+    explicit_purp = str((fields or {}).get("purpose") or "").strip().lower()
+
+    if explicit_cat in _CAT_INFO:
+        cat = explicit_cat
+    elif nl.startswith(("noah-", "pc-")):
+        cat = "noah_pc"
+    elif nl in _EXACT_SKILL_CATEGORY:
+        cat = _EXACT_SKILL_CATEGORY[nl]
+    elif nl.startswith(("finance-", "business-")):
+        cat = "business"
+    elif nl.startswith("plan-"):
+        cat = "productivity"
+    elif any(k in txt for k in (
+        "геном", "рнк", "rna", "клетк", "белк", "протеин", "protein", "молекул",
+        "биоинформ", "биол", "биомолек", "биофабри", "биосигн", "биодан", "биоонтол",
+        "клинич", "медиц", "патолог", "эпид", "патоген", "лекар", "фармац", "фармакок",
+        "экг", "ээг", "диком", "dicom", "микробиом", "цитометр", "crispr", "метабол",
+        "филогенет", "лечен", "нейровизуализ", "нейрофизиолог", "нейронных спайков",
+        "онколог", "праймер", "пцр", "микроскоп", "дозировани", "лабораторн",
+        "гликоз", "докинг", "канцерог", "рака", "рак ", "транскрипт", "вариант",
+        "vcf", "bam", "fastq", "cellxgene", "scanpy", "anndata", "rdkit", "medchem",
+        "clinical", "drug", "gget", "benchling", "ginkgo", "tamarind", "latchbio",
+        "dnanexus", "omero", "adaptyv", "alphagenome", "depmap", "primekg", "pydeseq2",
+        "pyhealth", "pysam", "pytdc", "torchdrug", "molfeat", "deepchem", "diffdock",
+        "cobrapy", "tellurium", "13c-metabolic", "arboreto", "bioservices", "bulk-rnaseq",
+        "cellprofiler", "deepspot", "deeptools", "esm", "etetoolkit", "flowio", "flowkit",
+        "geniml", "gtars", "histolab", "lamindb", "mageck", "matchms", "ncats-arax",
+        "neurokit2", "neuropixels", "nwb-", "onekgpd", "ontology-", "pacsomatic",
+        "pathml", "polars-bio", "pydicom", "pyopenms", "qiime2", "relion", "relsa",
+        "scikit-bio", "scvelo", "scvi-tools", "tiledbvcf", "waypoint-bio", "primer-design",
+        "pkpd", "биобанк", "биологич", "тканей", "токсич"
+    )):
+        cat = "bio_med"
+    elif any(k in txt for k in (
+        "нейросет", "машинного обучен", "machine learning", "deep learning",
+        "pytorch", "tensorflow", "scikit-learn", "huggingface", "hugging face",
+        "transformers", "временных рядов", "временные ряды", "time series",
+        "dataframe", "polars", "dask", "vaex", "zarr", "seaborn", "umap", "shap",
+        "байес", "pymc", "statsmodels", "подкреплением", "stable-baselines",
+        "pufferlib", "графовые нейро", "timesfm", "многокритериальн", "статистич",
+        "eda", "выживаемост", "датасет", "эмбеддинг", "прогнозировани",
+        "классификац", "кластеризац", "регресси", "аномал"
+    )):
+        cat = "ai_data"
+    elif any(k in txt for k in (
+        "науч", "гипотез", "статей", "публикац", "рецензир", "грант", "журнал",
+        "библиограф", "литератур", "квантов", "астроном", "астрофиз", "химия", "химич",
+        "кинетик", "термодинамик", "кристалл", "материал", "батар", "гидродинамик",
+        "символьн", "matlab", "octave", "latex", "mermaid", "эксперимент", "валидац",
+        "iso", "физическ", "погрешност", "simpy", "геопространств", "гис", "океан",
+        "спектр", "ямр", "nmr", "поток", "doi", "zotero", "arxiv", "openalex",
+        "open-notebook", "cad", "fictiv", "nextflow", "datalad", "what-if", "council",
+        "dhdna", "arbor", "exa-search", "scholar", "research", "venue", "infographics",
+        "matplotlib", "uncertainty", "sympy", "qiskit", "cirq", "pennylane", "qutip",
+        "astropy", "cantera", "pymatgen", "pybamm", "pycalphad", "fluidsim", "openpiv",
+        "rowan"
+    )):
+        cat = "science"
+    elif any(k in txt for k in (
+        "разработк", "рефактор", "отладк", "ревью код", "автотест", "сервер",
+        "sql", "баз данн", "ui/ux", "tdd", "typescript", "docker", "kubernetes",
+        "git", "программ", "уязвим", "безопасност", "фишинг", "urlscan", "reverse"
+    )):
+        cat = "dev"
+    else:
+        cat = "productivity"
+
+    # Предназначение (purpose)
+    if explicit_purp in _PURPOSE_INFO:
+        purp = explicit_purp
+    elif any(k in txt for k in (
+        "sdk", "rest api", "api", "библиотек", "фреймворк", "интеграц", "платформ",
+        "облачн", "python", "формат ", "конвертац", "парсинг", "пайплайн",
+        "баз данн", "graphql", "mcp", "клиент"
+    )):
+        purp = "integration"
+    elif any(k in txt for k in (
+        "автоматиз", "управлени", "настройк", "запуск", "мониторинг", "автозагруз",
+        "рутин", "агент", "воркфлоу", "workflow", "бэкап", "синхронизац", "очистк"
+    )):
+        purp = "automation"
+    elif any(k in txt for k in (
+        "анализ", "аудит", "диагностик", "оценк", "проверк", "расчёт", "расчет",
+        "статистик", "тестир", "отладк", "прогнозир", "моделирован", "визуализац",
+        "поиск", "исследован", "обзор", "ревью", "реценз"
+    )):
+        purp = "analysis"
+    elif any(k in txt for k in (
+        "создан", "написан", "генерац", "дизайн", "проектирован", "составлен",
+        "монтаж", "рисовани", "сценари", "планирован", "план ", "конспект", "шаблон",
+        "поздравлен", "рецепт", "оформлен", "перевод", "редакт"
+    )):
+        purp = "creation"
+    else:
+        purp = "reference"
+
+    cat_order, cat_label, cat_icon = _CAT_INFO[cat]
+    purp_order, purp_label = _PURPOSE_INFO[purp]
+    return {
+        "category": cat,
+        "category_label": cat_label,
+        "category_icon": cat_icon,
+        "category_order": cat_order,
+        "purpose": purp,
+        "purpose_label": purp_label,
+        "purpose_order": purp_order,
+    }
+
+
 class SkillRegistry:
     """Реестр системных навыков SKILL.md и hot-plug плагинов (v0.37)."""
 
@@ -753,6 +1116,7 @@ class SkillRegistry:
         if name in disabled:
             return name
         if name not in found:  # первый совпавший приоритетен
+            cls_info = classify_skill(name, title, desc, fields=fields)
             found[name] = {
                 "name": name,
                 "title": title,
@@ -761,6 +1125,7 @@ class SkillRegistry:
                 "path": str(f),
                 "dir": str(sub),
                 "plugin": plugin_name,
+                **cls_info,
             }
             if extra_keywords:
                 self._plugin_keywords[name] = [str(k).lower() for k in extra_keywords if str(k).strip()]
@@ -975,16 +1340,89 @@ class SkillRegistry:
         return True, f"Пользовательский плагин «{key}» удалён без перезапуска."
 
     # ------------------------------------------------------------- API
-    def list_skills(self) -> list[dict]:
-        """Список навыков: name, title + description (без тела — дешевле)."""
-        return [
-            {
+    def categories_summary(self) -> list[dict]:
+        """Сводка категорий системных навыков по функционалу с количеством."""
+        skills = list(self._ensure().values())
+        counts: dict[str, int] = {}
+        for s in skills:
+            cid = str(s.get("category") or "productivity")
+            counts[cid] = counts.get(cid, 0) + 1
+        out: list[dict] = []
+        for cid, label, icon in SKILL_CATEGORIES:
+            cnt = counts.get(cid, 0)
+            if cnt > 0:
+                out.append({"id": cid, "label": label, "icon": icon, "count": cnt})
+        return out
+
+    def purposes_summary(self) -> list[dict]:
+        """Сводка системных навыков по предназначению (purpose) с количеством."""
+        skills = list(self._ensure().values())
+        counts: dict[str, int] = {}
+        for s in skills:
+            pid = str(s.get("purpose") or "reference")
+            counts[pid] = counts.get(pid, 0) + 1
+        out: list[dict] = []
+        for pid, label in SKILL_PURPOSES:
+            cnt = counts.get(pid, 0)
+            if cnt > 0:
+                out.append({"id": pid, "label": label, "count": cnt})
+        return out
+
+    def list_skills(
+        self,
+        *,
+        category: str | None = None,
+        purpose: str | None = None,
+        search: str | None = None,
+        sort_by: str = "category",
+    ) -> list[dict]:
+        """Список навыков, отсортированный по функционалу (категории), предназначению или алфавиту."""
+        cat_f = str(category or "").strip().lower()
+        if cat_f in ("all", "все", "*"):
+            cat_f = ""
+        purp_f = str(purpose or "").strip().lower()
+        if purp_f in ("all", "все", "*"):
+            purp_f = ""
+        q = str(search or "").strip().lower()
+
+        rows: list[dict] = []
+        for s in self._ensure().values():
+            if cat_f and str(s.get("category") or "") != cat_f:
+                continue
+            if purp_f and str(s.get("purpose") or "") != purp_f:
+                continue
+            if q:
+                hay = " ".join((
+                    str(s.get("name") or ""),
+                    str(s.get("title") or ""),
+                    str(s.get("description") or ""),
+                    str(s.get("category_label") or ""),
+                    str(s.get("purpose_label") or ""),
+                )).lower()
+                if q not in hay:
+                    continue
+            rows.append({
                 "name": s["name"],
                 "title": s.get("title") or s["name"],
                 "description": s["description"],
-            }
-            for s in self._ensure().values()
-        ]
+                "plugin": s.get("plugin") or "",
+                "category": s.get("category") or "productivity",
+                "category_label": s.get("category_label") or "Продуктивность и документы",
+                "category_icon": s.get("category_icon") or "⚡",
+                "category_order": int(s.get("category_order", 99)),
+                "purpose": s.get("purpose") or "reference",
+                "purpose_label": s.get("purpose_label") or "Справочник, советы и обучение",
+                "purpose_order": int(s.get("purpose_order", 99)),
+            })
+
+        mode = str(sort_by or "category").strip().lower()
+        if mode in ("name", "title"):
+            rows.sort(key=lambda r: (str(r["title"]).lower(), r["name"]))
+        elif mode == "purpose":
+            rows.sort(key=lambda r: (r["purpose_order"], r["category_order"], str(r["title"]).lower(), r["name"]))
+        else:
+            rows.sort(key=lambda r: (r["category_order"], r["purpose_order"], str(r["title"]).lower(), r["name"]))
+        return rows
 
     def get_skill(self, name: str) -> dict | None:
         """Полный навык (с телом) по имени."""
@@ -1044,12 +1482,11 @@ class SkillRegistry:
             if score > 0:
                 scored.append((score, s))
 
-        # Hybrid: попробуем эмбеддинги через Ollama (необязательно).
+        # Hybrid: попробуем эмбеддинги через Ollama (опционально и без зависания).
         try:
             emb = self._embedding_scores(low, names)
             if emb:
-                for score, s in scored:
-                    score += emb.get(s["name"], 0)
+                scored = [(score + emb.get(s["name"], 0), s) for score, s in scored]
                 scored = [(score, s) for score, s in scored if score > 0]
         except Exception:
             pass  # эмбеддинги недоступны — остаётся keyword-рейтинг
@@ -1085,12 +1522,25 @@ class SkillRegistry:
         return s["body"] if s else None
 
     def _embedding_scores(self, low: str, names: dict) -> dict:
-        """Эмбеддинги через Ollama (nomic-embed-text) — опционально.
+        """Эмбеддинги через Ollama (nomic-embed-text) — только если Ollama включена и жива.
 
-        v0.33: гибридный ретриевл. Если Ollama доступен и модель загружена,
-        считаем эмбеддинги запроса и навыков (description) и добавляем score.
-        Если недоступно — честно пропускаем (keyword-рейтинг остаётся).
+        При работе через встроенный llama.cpp (или когда Ollama не слушает порт)
+        не тратит время на ожидание TCP-таймаута при каждом сообщении чата.
         """
+        import time as _t
+        import socket as _sock
+        cfg_local = (CONFIG.get("brains") or {}).get("local") or {} if isinstance(CONFIG, dict) else {}
+        if str(cfg_local.get("provider") or "").strip().lower() != "ollama":
+            return {}
+        now = _t.monotonic()
+        if now < getattr(self, "_emb_retry_after", 0.0):
+            return {}
+        try:
+            with _sock.create_connection(("127.0.0.1", 11434), timeout=0.25):
+                pass
+        except OSError:
+            self._emb_retry_after = now + 120.0
+            return {}
         try:
             import requests as _requests
         except Exception:
@@ -1102,11 +1552,13 @@ class SkillRegistry:
                 f"{llm_base}/embeddings",
                 json={"model": model, "input": [low] +
                       [names[n]["description"] for n in names]},
-                timeout=8)
+                timeout=4)
             if not (200 <= r.status_code < 300):
+                self._emb_retry_after = now + 120.0
                 return {}
             data = r.json()
         except Exception:
+            self._emb_retry_after = now + 120.0
             return {}
         try:
             q_emb = data["embeddings"][0]
@@ -1145,15 +1597,15 @@ _REG: SkillRegistry | None = None
 
 # ----------------------------------------------------------- действие (safe)
 
-def list_skills(name_query: str = "") -> str:
-    """Список системных навыков SKILL.md (только чтение).
+def list_skills(name_query: str = "", category: str = "", purpose: str = "") -> str:
+    """Список системных навыков SKILL.md, отсортированных по функционалу и предназначению.
 
-    Возвращает name + description; если указан name_query — подробности
-    (тело) для конкретного навыка.
+    Возвращает сгруппированный список name + description; если указан
+    name_query — подробности (тело) для конкретного навыка.
     """
     reg = _registry()
-    skills = reg.list_skills()
-    if not skills:
+    all_skills = reg.list_skills(sort_by="category")
+    if not all_skills:
         return ("Системные навыки (SKILL.md) не найдены. Добавьте папку "
                 "data/skills/<название>/SKILL.md с frontmatter "
                 "(name, description) — Ной их загрузит.")
@@ -1162,17 +1614,28 @@ def list_skills(name_query: str = "") -> str:
         sk = reg.get_skill(q)
         if not sk:
             # частичное совпадение
-            for s in skills:
-                if q in s["name"]:
+            for s in all_skills:
+                if q in s["name"] or q in str(s.get("title") or "").lower():
                     sk = reg.get_skill(s["name"])
                     break
         if sk:
+            cat_lbl = sk.get("category_label") or ""
+            purp_lbl = sk.get("purpose_label") or ""
+            meta = f"[{cat_lbl} · {purp_lbl}]\n" if cat_lbl else ""
             return (f"Навык «{sk['name']}»:\n"
-                    f"{sk['description']}\n\n"
+                    f"{meta}{sk['description']}\n\n"
                     f"Инструкции:\n{sk['body']}")
-        return f"Навык «{q}» не найден. Доступные: {', '.join(s['name'] for s in skills)}"
-    lines = [f"Системные навыки ({len(skills)}):"]
+        return f"Навык «{q}» не найден. Доступные: {', '.join(s['name'] for s in all_skills)}"
+
+    skills = reg.list_skills(category=category or None, purpose=purpose or None, sort_by="category")
+    lines = [f"Системные навыки ({len(skills)}), отсортировано по функционалу и предназначению:"]
+    last_cat = None
     for s in skills:
+        cat_lbl = s.get("category_label") or "Прочее"
+        cat_icon = s.get("category_icon") or "📘"
+        if cat_lbl != last_cat:
+            lines.append(f"\n[{cat_icon} {cat_lbl}]")
+            last_cat = cat_lbl
         lines.append(f"- {s['name']}: {s['description']}")
     lines.append("")
     lines.append("Чтобы получить инструкции — action skills с name_query="
@@ -1184,13 +1647,17 @@ from noah.actions import Action, register
 
 register(Action(
     name="list_skills",
-    description="Список системных навыков SKILL.md: name + описание. "
+    description="Список системных навыков SKILL.md, отсортированных по функционалу и предназначению. "
                 "С name_query возвращает полные инструкции конкретного навыка.",
     parameters={
         "type": "object",
         "properties": {
             "name_query": {"type": "string",
                            "description": "Имя навыка для подробностей (необязательно)"},
+            "category": {"type": "string",
+                         "description": "Фильтр по категории функционала (необязательно)"},
+            "purpose": {"type": "string",
+                        "description": "Фильтр по предназначению (необязательно)"},
         },
     },
     risk="safe",

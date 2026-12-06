@@ -122,7 +122,12 @@ def _ollama_reachable(timeout_s: float = 0.35) -> bool:
         return False
 
 
-def _pick_whisper_model(ram_gb: float) -> str:
+def _pick_whisper_model(ram_gb: float, setup_profile: str = "recommended") -> str:
+    sp = str(setup_profile or "recommended").strip().lower()
+    if sp == "lite":
+        return "tiny" if ram_gb < 12.0 else "base"
+    if sp == "performance" and ram_gb >= 8.0:
+        return "small"
     if ram_gb >= 12.0:
         return "small"
     if ram_gb >= 6.0:
@@ -130,8 +135,21 @@ def _pick_whisper_model(ram_gb: float) -> str:
     return "tiny"
 
 
-def build_full_stack_plan(prof: dict | None = None, *, persist_dir: bool = False) -> dict:
+def build_full_stack_plan(
+    prof: dict | None = None,
+    *,
+    persist_dir: bool = False,
+    setup_profile: str | None = None,
+) -> dict:
     """Подобрать полный комплект моделей (мозг, зрение, голос, слух) и лучший диск."""
+    from noah.config import load as _load_cfg
+
+    cfg = _load_cfg()
+    brains_cfg = cfg.get("brains") or {}
+    eff_profile = str(setup_profile or brains_cfg.get("setup_profile") or "recommended").strip().lower()
+    if eff_profile not in ("recommended", "lite", "performance", "manual"):
+        eff_profile = "recommended"
+
     p = dict(prof or hwprobe.probe())
     storage_cands = discover_storage_candidates()
     best_disk_gb = max(
@@ -144,13 +162,30 @@ def build_full_stack_plan(prof: dict | None = None, *, persist_dir: bool = False
     import inspect as _insp
     _rec_params = _insp.signature(recommend).parameters
     if "role" in _rec_params:
-        main_recs = recommend(eff_prof, limit=3, role="main")
+        main_recs = recommend(eff_prof, limit=5, role="main")
         vision_recs = recommend(eff_prof, limit=2, role="vision")
     else:
-        main_recs = recommend(eff_prof, limit=3)
+        main_recs = recommend(eff_prof, limit=5)
         vision_recs = []
+
+    if eff_profile == "lite" and len(main_recs) > 1:
+        lite_only = [(s, r) for s, r in main_recs if getattr(s, "profile", "") == "everyday" or float(s.size_gb) <= 3.0]
+        if lite_only:
+            main_recs = lite_only + [pair for pair in main_recs if pair not in lite_only]
+    elif eff_profile == "performance" and len(main_recs) > 1:
+        perf_first = sorted(
+            main_recs,
+            key=lambda pair: (float(getattr(pair[0], "size_gb", 0.0)), pair[0].profile == "strong"),
+            reverse=True,
+        )
+        main_recs = perf_first
+
     main_spec, main_reason = main_recs[0] if main_recs else (None, "не хватает ресурсов ОЗУ/диска")
     vis_spec, vis_reason = vision_recs[0] if vision_recs else (None, "не хватает ресурсов ОЗУ/диска")
+    if eff_profile == "lite" and len(vision_recs) > 1:
+        smol = [pair for pair in vision_recs if float(pair[0].size_gb) <= 1.0]
+        if smol:
+            vis_spec, vis_reason = smol[0]
 
     # Размер для подбора диска: чат + зрение + голос
     need_gb = 1.0
@@ -162,11 +197,11 @@ def build_full_stack_plan(prof: dict | None = None, *, persist_dir: bool = False
     chosen_dir, dir_info = select_optimal_models_dir(
         required_gb=need_gb,
         persist=persist_dir,
-        candidates=storage_cands if storage_cands else None,
+        candidates=None,
     )
 
     ram_gb = float(p.get("ram_gb") or 0.0)
-    whisper_tier = _pick_whisper_model(ram_gb)
+    whisper_tier = _pick_whisper_model(ram_gb, setup_profile=eff_profile)
 
     try:
         from noah.llama_server import find_server_binary
@@ -175,6 +210,7 @@ def build_full_stack_plan(prof: dict | None = None, *, persist_dir: bool = False
         need_server = False
 
     return {
+        "setup_profile": eff_profile,
         "hardware": p,
         "hardware_line": hardware_line(eff_prof),
         "storage_candidates": storage_cands,
@@ -213,7 +249,10 @@ def needs_auto_provision() -> bool:
     """Нужно ли автоматически доустановить базовый локальный стек (мозг или зрение)."""
     from noah.config import load as _load_cfg
     cfg = _load_cfg()
-    local = (cfg.get("brains") or {}).get("local") or {}
+    brains = cfg.get("brains") or {}
+    if str(brains.get("setup_profile") or "recommended").strip().lower() == "manual":
+        return False
+    local = brains.get("local") or {}
     if not local.get("enabled", True):
         return False
     prov = str(local.get("provider") or "llamacpp").strip().lower()
@@ -287,18 +326,34 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
         except Exception as exc:
             errors.append(f"llama-server: {exc}")
 
-    # 2. Основной чат-мозг под железо
+    # 2. Основной чат-мозг под железо (с запасными кандидатами при сбое источника)
     main_info = plan.get("main_model")
+    chosen_chat_id = (main_info or {}).get("id", "")
     if main_info and not main_info.get("installed"):
-        mid = main_info["id"]
-        _emit("main", f"Устанавливаю локальный мозг: {main_info['name']} (~{main_info['size_gb']:.1f} ГБ)…", 0.25)
-        try:
-            install(mid, progress=_sub_prog(0.25, 0.72))
-            eff_route = route_mode or str(brains.get("route_mode") or "local_first")
-            select(mid, route_mode=eff_route)
-            installed_any.append(mid)
-        except Exception as exc:
-            errors.append(f"{mid}: {exc}")
+        candidates = [main_info] + [
+            r for r in (plan.get("recommendations") or [])
+            if isinstance(r, dict) and r.get("id") and r.get("id") != main_info["id"]
+        ]
+        main_ok = False
+        main_errs: list[str] = []
+        for idx_c, cand in enumerate(candidates):
+            mid = str(cand["id"])
+            cname = str(cand.get("name") or mid)
+            cgb = float(cand.get("size_gb") or 0.0)
+            note_prefix = "" if idx_c == 0 else "Пробую запасную модель: "
+            _emit("main", f"{note_prefix}Устанавливаю локальный мозг: {cname} (~{cgb:.1f} ГБ)…", 0.25)
+            try:
+                install(mid, progress=_sub_prog(0.25, 0.72))
+                eff_route = route_mode or str(brains.get("route_mode") or "local_first")
+                select(mid, route_mode=eff_route)
+                installed_any.append(mid)
+                chosen_chat_id = mid
+                main_ok = True
+                break
+            except Exception as exc:
+                main_errs.append(f"{mid}: {exc}")
+        if not main_ok and main_errs:
+            errors.extend(main_errs[:2])
     elif main_info and main_info.get("installed"):
         # Убеждаемся, что модель выбрана вместо старых заглушек (вроде gemma3:4b-it-qat)
         cur_m = str(local.get("model") or "")
@@ -333,7 +388,7 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
     _emit("done", "Автоподбор и загрузка завершены." if not errors else "Завершено с предупреждениями.", 1.0)
     return {
         "ok": len(errors) == 0,
-        "chat_model": (main_info or {}).get("id", ""),
+        "chat_model": chosen_chat_id,
         "vision_model": (vis_info or {}).get("id", ""),
         "models_dir": plan.get("models_dir", ""),
         "plan": plan,

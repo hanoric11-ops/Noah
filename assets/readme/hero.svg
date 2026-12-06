@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="320" viewBox="0 0 1000 320" role="img" aria-label="Ной v0.38.0 — приватный локальный ИИ-ассистент">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="320" viewBox="0 0 1000 320" role="img" aria-label="Ной v1.0 — приватный локальный ИИ-ассистент">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#06060d"/>
@@ -79,7 +79,7 @@
     <!-- Top status badge -->
     <rect x="0" y="0" width="366" height="30" rx="15" fill="#13162d" stroke="#8b5cf6" stroke-opacity="0.5" stroke-width="1.2"/>
     <circle cx="18" cy="15" r="4.5" fill="#34d399"/>
-    <text x="31" y="20" fill="#d8b4fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6">ВЕРСИЯ v0.38.0 · ЛОКАЛЬНО И ПРИВАТНО</text>
+    <text x="31" y="20" fill="#d8b4fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6">ВЕРСИЯ v1.0 · ЛОКАЛЬНО И ПРИВАТНО</text>
 
     <!-- Title -->
     <text x="0" y="88" fill="url(#titleAccent)" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="48" font-weight="800" letter-spacing="-0.5">НОЙ</text>

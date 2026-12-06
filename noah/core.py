@@ -441,6 +441,9 @@ class NoahCore:
         self._chat_cancel_event = threading.Event()
         self._chat_lock = threading.Lock()
         self._chat_seq = 0
+        self._stopped = False
+        self._bus_workers_lock = threading.Lock()
+        self._bus_workers: set[threading.Thread] = set()
         self._confirm_lock = threading.Lock()
         self._pending_confirms: dict[str, dict] = {}
         self._ui_bus_seen = False
@@ -581,6 +584,34 @@ class NoahCore:
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
+        self._stopped = True
+        try:
+            self.cancel_chat()
+        except Exception:
+            pass
+        # v0.33.3: сначала останавливаем шину, затем ждём фоновые потоки обработчиков,
+        # и только потом закрываем SQLite-хранилища (иначе гонка write after close).
+        if getattr(self, "_bus", None) is not None:
+            try:
+                self._bus.stop()
+            except Exception:
+                pass
+            self._bus = None
+            self._inbox = None
+        workers_lock = getattr(self, "_bus_workers_lock", None)
+        workers_set = getattr(self, "_bus_workers", None)
+        if workers_lock is not None and workers_set is not None:
+            with workers_lock:
+                pending = list(workers_set)
+            deadline = time.time() + 2.0
+            for th in pending:
+                rem = max(0.0, deadline - time.time())
+                if rem <= 0.0:
+                    break
+                try:
+                    th.join(timeout=rem)
+                except Exception:
+                    pass
         if getattr(self, "_supervisor_proc", None) is not None:
             try:
                 if self._supervisor_proc.poll() is None:
@@ -617,14 +648,6 @@ class NoahCore:
                 self._screenwatcher.stop()
             except Exception:
                 pass
-        # v0.33.3: корректная остановка связи с шиной (если ядро подключилось).
-        if getattr(self, "_bus", None) is not None:
-            try:
-                self._bus.stop()
-            except Exception:
-                pass
-            self._bus = None
-            self._inbox = None
         if self._journal_file:
             journal_log("ядро", "core_stopped")
         print("[NoahCore] Ядро Noah остановлено.")
@@ -1776,6 +1799,8 @@ class NoahCore:
         обратно в шину). Прежние вызовы, игнорировавшие возвращаемое
         значение, продолжают работать как раньше.
         """
+        if getattr(self, "_stopped", False):
+            return {"ok": False, "stopped": True}
         msg_type = message.get("type", "")
         content = message.get("content", "")
         # При обработке сообщения фоновые службы переходят в активный режим.
@@ -3129,18 +3154,27 @@ class VoiceService:
     # ------------------------------------------------------------ настройки
     @staticmethod
     def _sig(cfg: dict) -> tuple:
-        """Фирменный хэш настроек ушей — перезапуск только при изменениях."""
+        """Фирменный хэш настроек ушей — перезапуск только при реальных изменениях ушей."""
         v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
         ui = cfg.get("ui", {}) if isinstance(cfg.get("ui"), dict) else {}
         keys = ("wake_enabled", "wake_word", "silence_finish_s", "max_record_s",
                 "followup_s", "min_command_chars", "min_voice_rms",
                 "vad_noise_factor", "stt_model", "stt_device", "stt_gigaam",
-                "stt_fallback", "language", "tts_voice", "tts_device")
+                "stt_fallback", "language")
         sig = tuple((k, str(v.get(k))) for k in keys)
         sig += (str(ui.get("audio_input_device")),
                 str(ui.get("audio_input_device_name")),
                 str(ui.get("language")))
         return sig
+
+    @staticmethod
+    def _tts_sig(cfg: dict) -> tuple:
+        v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+        return (
+            str(v.get("tts_voice")),
+            str(v.get("tts_device")),
+            str(v.get("voice_speed")),
+        )
 
     def _voice_cfg(self) -> dict:
         v = self._cfg.get("voice", {})
@@ -3278,8 +3312,7 @@ class VoiceService:
                         detail=f"{type(e).__name__}: {e}", level="e")
 
     def on_config_updated(self, cfg_override: dict | None = None) -> None:
-        """config.updated — перезапустить будилку, если изменились
-        её настройки или выбранный микрофон."""
+        """config.updated — перезапустить будилку ТОЛЬКО если изменились настройки ушей."""
         if isinstance(cfg_override, dict):
             new = cfg_override
         else:
@@ -3288,17 +3321,18 @@ class VoiceService:
                 new = cfgmod.load()
             except Exception:                                 # noqa: BLE001
                 return
-        if self._sig(new) == self._sig(self._cfg):
-            self._cfg = new
-            return
+        ears_changed = (self._sig(new) != self._sig(self._cfg))
+        tts_changed = (self._tts_sig(new) != self._tts_sig(self._cfg))
         self._cfg = new
-        if self._built:
+        if (ears_changed or tts_changed) and self._built:
             try:
                 from noah import voice_engine as ve
                 ve.ENGINE.reconfigure(new)
             except Exception as exc:                         # noqa: BLE001
                 journal_log("ядро", "voice_reconfigure_error",
                             detail=f"{type(exc).__name__}: {exc}", level="w")
+        if not ears_changed:
+            return
         with self._lock:
             running = self._wake is not None
         if not bool(self._voice_cfg().get("wake_enabled", True)):
@@ -3473,6 +3507,9 @@ _KNOWN_TYPES = frozenset((
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
     "voice.latency_report", "voice.qwen3_status",
+    # поддержка ПО: диагностика и письма разработчику
+    "support.status", "support.preview", "support.send",
+    "support.flush", "support.clear", "support.save_settings",
 ))
 
 
@@ -4355,6 +4392,23 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
                 _sprog(100, "Готово")
                 gallery = studio_gallery_data(limit=24)
+            elif act == "movie":
+                from noah.actions.studio import studio_gallery_data, studio_movie
+                _sprog(15, "Собираю фильм по сценарию…")
+                out_msg = studio_movie(
+                    prompt=str(message.get("prompt", "") or ""),
+                    script=str(message.get("script", "") or ""),
+                )
+                _sprog(100, "Готово")
+                gallery = studio_gallery_data(limit=24)
+            elif act == "text":
+                from noah.actions.studio import studio_text
+                _sprog(20, "Генерирую текст…")
+                out_msg = studio_text(
+                    prompt=str(message.get("prompt", "") or ""),
+                    max_words=int(message.get("max_words", 600) or 600),
+                )
+                _sprog(100, "Готово")
             elif act == "book":
                 from noah.actions.studio import generate_book_structured, studio_gallery_data
                 res_b = generate_book_structured(
@@ -4376,6 +4430,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
                 _sprog(100, "Готово")
                 engines = discover_studio_engines()
+            elif act == "open":
+                from noah.actions.files import open_path
+                p = str(message.get("path", "") or "").strip()
+                out_msg = open_path(p) if p else "Путь файла не указан."
             bus.send({"type": "studio.result", "ok": True, "action": act,
                       "message": out_msg, "gallery": gallery, "engines": engines})
             return
@@ -4467,6 +4525,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "security.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             msg_out = ""
+            sec_extra: dict = {}
             if act == "status":
                 from noah.actions.sandbox import sandbox_status
                 from noah.supervisor import (
@@ -4507,10 +4566,23 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
-                msg_out = codebase_security_audit()
+                msg_out = codebase_security_audit(path=str(message.get("path", ".") or "."))
+            elif act == "audit_url":
+                from noah.actions.security_audit import check_url
+                u = str(message.get("url", "") or "").strip()
+                msg_out = check_url(u) if u else "Укажите URL или домен для проверки."
+            elif act == "audit_file":
+                from noah.actions.security_audit import reverse_audit
+                fp = str(message.get("path", "") or "").strip()
+                msg_out = reverse_audit(fp) if fp else "Укажите путь к файлу для анализа."
             elif act == "leftovers_scan":
-                from noah.actions.cleanup import cleanup_leftovers_scan
+                from noah.actions.cleanup import cleanup_leftovers_scan, find_leftover_tails
                 msg_out = cleanup_leftovers_scan()
+                tails = find_leftover_tails()
+                sec_extra["leftover_paths"] = [
+                    str(it.get("path")) for it in tails
+                    if it.get("kind") == "dir" and it.get("path")
+                ]
             elif act == "leftovers_clean":
                 from noah.actions.cleanup import cleanup_leftovers_clean
                 _paths = [str(x) for x in (message.get("paths") or []) if str(x).strip()]
@@ -4521,13 +4593,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             elif act == "game_saves":
                 from noah.actions.game_saves import game_saves
                 msg_out = game_saves(action=str(message.get("sub", "list") or "list"))
-            bus.send({"type": "security.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "security.result", "ok": True, "action": act, "message": msg_out, **sec_extra})
             return
 
         if msg_type == "automation.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             from noah.actions.n8n import n8n as _n8n_fn
             from noah.remote import DEFAULT_PORT, list_office_files
+            auto_extra: dict = {}
             if act in ("status", "setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
                     action=act,
@@ -4543,8 +4616,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
             else:
                 port = int(((core._config.get("remote") or {}).get("port")) or DEFAULT_PORT)
-                msg_out = f"Веб-офис Univer и локальные вебхуки: http://127.0.0.1:{port}/office"
-            bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out})
+                url = f"http://127.0.0.1:{port}/office"
+                auto_extra["office_url"] = url
+                msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+            bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
             return
 
         if msg_type == "search_agents.action":
@@ -4573,6 +4648,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             elif act == "browser_install":
                 from noah.actions.browser_use import browser_install
                 msg_out = browser_install()
+            elif act == "browser_search":
+                from noah.actions.browser_use import browser_search
+                q = str(message.get("query", "") or "").strip()
+                msg_out = browser_search(q) if q else "Укажите задачу для автономного браузера в поле запроса."
             elif act == "cli_discover":
                 from noah.cli_hands import CLIHands
                 rows = CLIHands().discover_installed_clis()
@@ -4595,12 +4674,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             from noah.actions.brain import (
                 brain_adaptive_status,
                 brain_finetune_check,
-                brain_finetune_prepare,
                 brain_finetune_run,
                 brain_release_vram,
             )
             from noah.actions.code_review import code_review_gate
             msg_out = ""
+            mp_extra: dict = {}
             if act == "status":
                 msg_out = brain_adaptive_status() + "\n\n" + brain_finetune_check()
             elif act == "release_vram":
@@ -4614,9 +4693,20 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 core.reload_runtime_config()
                 msg_out = f"Безлимитный режим тяжёлых операций: {'ВКЛ' if val else 'ВЫКЛ'}."
             elif act == "finetune_prepare":
-                msg_out = brain_finetune_prepare(
+                from noah.mind.finetune import export_sft_dataset
+                res_ft = export_sft_dataset(
                     include_journal=bool(message.get("include_journal", True)),
                     unlimited=bool(message.get("unlimited", False)),
+                )
+                mp_extra["script_path"] = str(res_ft.get("script_path") or "")
+                mp_extra["dataset_path"] = str(res_ft.get("dataset_path") or "")
+                msg_out = (
+                    f"Пакет дообучения подготовлен ({res_ft['format']}):\n"
+                    f"• Принято примеров: {res_ft['accepted']} из {res_ft['candidates']} "
+                    f"(отсечено DLP: {res_ft['dropped_dlp']}, коротких: {res_ft['dropped_short']})\n"
+                    f"• Датасет: {res_ft['dataset_path']}\n"
+                    f"• Скрипт: {res_ft['script_path']}\n"
+                    f"• Целевой GGUF: {res_ft['plan']['export_gguf']} (~{res_ft['plan']['est_peak_vram_gb']} ГБ VRAM)"
                 )
             elif act == "finetune_launch":
                 msg_out = brain_finetune_run(
@@ -4625,7 +4715,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
             elif act == "code_review":
                 p = str(message.get("path", "") or "").strip()
-                msg_out = code_review_gate(path=p, use_llm=False) if p else "Укажите путь к файлу для проверки."
+                use_llm = bool(message.get("use_llm", False))
+                msg_out = code_review_gate(path=p, use_llm=use_llm) if p else "Укажите путь к файлу для проверки."
             elif act == "consolidate":
                 if core._mind is None:
                     msg_out = "Разум недоступен."
@@ -4647,7 +4738,77 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                             f"last_recovered={rec.get('last_recovered_from') or 'нет'}"
                         )
                     msg_out = "\n".join(lines)
-            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out, **mp_extra})
+            return
+
+        if msg_type in (
+            "support.status",
+            "support.preview",
+            "support.send",
+            "support.flush",
+            "support.clear",
+            "support.save_settings",
+        ):
+            from noah import support as _sup
+            if msg_type == "support.save_settings":
+                _sup.save_support_settings(
+                    auto_send_errors=message.get("auto_send_errors"),
+                    include_logs=message.get("include_logs"),
+                    include_hardware=message.get("include_hardware"),
+                    sender_contact=message.get("sender_contact"),
+                )
+            elif msg_type == "support.clear":
+                _sup.clear_history()
+            elif msg_type == "support.preview":
+                pkg = _sup.collect_diagnostic_package(
+                    category=str(message.get("category") or "диагностика"),
+                    summary=str(message.get("subject") or ""),
+                    detail=str(message.get("message") or ""),
+                    contact=str(message.get("contact") or ""),
+                )
+                bus.send({"type": "support.preview", "ok": True, "text": pkg})
+                return
+            elif msg_type == "support.send":
+                res = _sup.send_report(
+                    category=str(message.get("category") or "обращение"),
+                    subject=str(message.get("subject") or ""),
+                    message=str(message.get("message") or ""),
+                    include_diag=bool(message.get("include_diag", True)),
+                    kind=str(message.get("kind") or "manual_letter"),
+                    contact=str(message.get("contact") or ""),
+                    open_mailto_if_unconfigured=bool(message.get("open_mailto", True)),
+                )
+                bus.send({
+                    "type": "support.sent",
+                    "ok": bool(res.get("ok")),
+                    "status": res.get("status"),
+                    "message": res.get("message"),
+                    "mailto_url": res.get("mailto_url"),
+                    "report_file": res.get("report_file"),
+                    "history": _sup.list_history(60),
+                    "transport": _sup.detect_transport_status(),
+                })
+                return
+            elif msg_type == "support.flush":
+                res = _sup.flush_outbox()
+                bus.send({
+                    "type": "support.flush_result",
+                    "ok": bool(res.get("ok")),
+                    "sent": int(res.get("sent", 0)),
+                    "pending": int(res.get("pending", 0)),
+                    "message": str(res.get("message") or ""),
+                    "history": _sup.list_history(60),
+                })
+                return
+
+            bus.send({
+                "type": "support.status",
+                "ok": True,
+                "developer_email": _sup.SUPPORT_EMAIL,
+                "settings": _sup.support_settings(),
+                "transport": _sup.detect_transport_status(),
+                "history": _sup.list_history(60),
+            })
             return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
@@ -4661,6 +4822,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "automation.action": "automation.result",
             "search_agents.action": "search_agents.result",
             "mind_pro.action": "mind_pro.result",
+            "support.send": "support.sent",
+            "support.flush": "support.flush_result",
             "quick.run": "action.executed",
         }
         if msg_type in _err_map:
@@ -4695,6 +4858,8 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
     """Диспетчер цикла шины: тяжёлые и IO-запросы выполняются в фоновых потоках,
     чтобы цикл продолжал принимать chat.cancel и опрашивать напоминания без задержек."""
     mtype = str((message or {}).get("type", ""))
+    if getattr(core, "_stopped", False):
+        return
     _ASYNC_TYPES = (
         "chat.user", "chat", "chat.regen", "agents.run",
         "files.rescan", "files.status", "files.search", "files.smart_search", "files.open",
@@ -4703,12 +4868,18 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+        "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:
         def _run() -> None:
+            cur = threading.current_thread()
             try:
+                if getattr(core, "_stopped", False):
+                    return
                 _process_bus_message(core, bus, message)
             except Exception as _dexc:
+                if getattr(core, "_stopped", False):
+                    return
                 journal_log("ядро", "serve_message_error",
                             detail=f"ошибка фоновой обработки {mtype}: {_dexc}",
                             level="e")
@@ -4717,8 +4888,22 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         bus.send({"type": "chat.status", "state": "idle", "detail": "ошибка обработки"})
                     except Exception:
                         pass
-        threading.Thread(target=_run, daemon=True,
-                         name=f"noah-bus-{mtype[:16]}").start()
+            finally:
+                wlock = getattr(core, "_bus_workers_lock", None)
+                wset = getattr(core, "_bus_workers", None)
+                if wlock is not None and wset is not None:
+                    with wlock:
+                        wset.discard(cur)
+
+        th = threading.Thread(target=_run, daemon=True, name=f"noah-bus-{mtype[:16]}")
+        wlock = getattr(core, "_bus_workers_lock", None)
+        wset = getattr(core, "_bus_workers", None)
+        if wlock is not None and wset is not None:
+            with wlock:
+                if getattr(core, "_stopped", False):
+                    return
+                wset.add(th)
+        th.start()
         return
     _process_bus_message(core, bus, message)
 

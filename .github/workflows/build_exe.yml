@@ -12,10 +12,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Тег релиза (например v0.38.0)'
+        description: 'Тег релиза (например v1.0)'
         required: false
         type: string
-        default: 'v0.38.0'
+        default: 'v1.0'
       include_apk:
         description: 'Также собрать и приложить NoahMobile.apk к релизу'
         required: false
@@ -41,30 +41,75 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Зависимости + PyInstaller
+      - name: Зависимости + PyInstaller + Inno Setup
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent fpdf2
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent fpdf2 pycaw comtypes faster-whisper ctranslate2
           pip install pyinstaller pyflakes python-docx openpyxl python-pptx pypdf
+          if [ ! -f "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" ] && [ ! -f "C:/Program Files/Inno Setup 6/ISCC.exe" ]; then
+            choco install innosetup -y --no-progress
+          fi
 
       - name: Проверка релиза (prepare_release --check)
         shell: bash
         run: python scripts/prepare_release.py --check
 
-      - name: Сборка (scripts/build_exe.py)
+      - name: Сборка exe и графического установщика (scripts/build_exe.py)
         shell: bash
-        run: python scripts/build_exe.py
+        run: |
+          python scripts/build_exe.py --require-installer 2>&1 | tee build_exe_out.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: Smoke-check собранного Noah.exe
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          ./dist/Noah.exe --version
+          ./dist/Noah.exe --smoke-check
 
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
         run: python scripts/prepare_release.py --pack
 
-      - name: Артефакты Noah.exe и Portable ZIP
+      - name: Артефакты при ошибке сборки
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noah-build-failure-logs
+          path: |
+            build_exe_out.txt
+            build/Noah_Setup.iss
+          if-no-files-found: ignore
+
+      - name: Публикация деталей ошибки сборки в коммит
+        uses: actions/github-script@v7
+        if: failure()
+        with:
+          script: |
+            const fs = require('fs');
+            const parts = [
+              `### Build Noah.exe (\`windows-latest\` · **failure**)`,
+              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+            ];
+            if (fs.existsSync('build_exe_out.txt')) {
+              const lines = fs.readFileSync('build_exe_out.txt', 'utf8').split(/\r?\n/);
+              parts.push('```\n' + lines.slice(-120).join('\n').slice(-20000) + '\n```');
+            }
+            await github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body: parts.join('\n\n').slice(0, 60000),
+            });
+
+      - name: Артефакты установщика, Noah.exe и Portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: Noah-release-bundle
           path: |
+            dist/Noah-Setup-v*.exe
             dist/Noah.exe
             build/Noah_Setup.iss
             data/release/Noah-v*-portable.zip
@@ -136,7 +181,7 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
-          body: "Релиз Ной — Windows (Noah.exe, Portable ZIP, Noah_Setup.iss), Android (NoahMobile.apk) и SHA256SUMS.txt."
+          body: "Релиз Ной — графический установщик Windows (Noah-Setup-v*.exe), портативные сборка и ZIP (Noah.exe, Portable ZIP), Android (NoahMobile.apk) и SHA256SUMS.txt."
           files: flat_assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

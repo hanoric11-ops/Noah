@@ -530,11 +530,15 @@ def set_auto_adapt_enabled(enabled: bool, who: str = "user") -> dict:
         from noah.config import load as _load, save as _save
         cfg = _load() or {}
         sec = dict(cfg.get("security", {}) or {})
-        sec["auto_adapt_whitelist"] = bool(enabled)
+        new_val = bool(enabled)
+        old_val = bool(sec.get("auto_adapt_whitelist", True))
+        if old_val == new_val:
+            return {"ok": True, "auto_adapt": new_val, "unchanged": True}
+        sec["auto_adapt_whitelist"] = new_val
         cfg["security"] = sec
         _save(cfg)
-        _log_host_change(who, f"auto_adapt={bool(enabled)}", "auto_adapt_toggle")
-        return {"ok": True, "auto_adapt": bool(enabled)}
+        _log_host_change(who, f"auto_adapt={new_val}", "auto_adapt_toggle")
+        return {"ok": True, "auto_adapt": new_val}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 

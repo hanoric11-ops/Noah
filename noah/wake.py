@@ -848,10 +848,10 @@ class WakeListener:
                                            f"шум {noise:.0f})")
                     self._loud_n = 0
             if not voiced and not seg_voice:
-                noise = noise * 0.95 + min(rms, noise) * 0.05
+                # Двустороннее сглаживание по не-речевым кадрам с безопасным полом,
+                # чтобы noise не проваливался в ноль (вызывая ложный гейн x6-x8).
+                noise = max(14.0, noise * 0.96 + min(rms, thr_launch) * 0.04)
                 # --- автогейн: тянем услышанный шум к цели ~100 ед. ---
-                # сходимость 10%/кадр: гейн готов меньше чем за секунду,
-                # чтобы не пропустить речь в начале сеанса
                 raw_noise = noise            # v0.24.0: шум уже в сырых единицах
                 if raw_noise > 0.5:
                     tgt = max(1.0, min(_GAIN_MAX, _NOISE_TGT / raw_noise))

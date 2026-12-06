@@ -155,6 +155,9 @@ def verify_tunnel_client_auth(
     allowed_devs = [str(d).strip() for d in (trusted_devices or ()) if str(d).strip()]
     if allowed_devs:
         dev_id = norm_hdrs.get("x-noah-device-id", "").strip()
+        if not dev_id and query:
+            q_dev = urllib.parse.parse_qs(query)
+            dev_id = str((q_dev.get("device_id") or q_dev.get("device") or [""])[0]).strip()
         if not dev_id or not any(hmac.compare_digest(dev_id, d) for d in allowed_devs):
             return False, 403, "Устройство не входит в список доверенных (trusted_devices)"
 

@@ -143,9 +143,58 @@ GRAB3D_MODELS: dict[str, dict] = {
 BUILTIN = "android_qpainter"
 
 
+# Категории для галереи персонажей (ui_group)
+GALLERY_CATEGORIES = (
+    ("all", "Все"),
+    ("builtin", "Встроенные 3D"),
+    ("scifi", "Кибер / Sci-Fi"),
+    ("fantasy", "Фэнтези"),
+    ("professions", "Профессии"),
+    ("casual", "Персонажи"),
+    ("custom", "Мои файлы"),
+)
+
+_STYLE_GROUP_MAP = {
+    "robot": "scifi",
+    "cyborg": "scifi",
+    "sci-fi-soldier": "scifi",
+    "astronaut-in-spacesuit": "scifi",
+    "alien-grey": "scifi",
+    "steampunk-inventor": "scifi",
+    "android": "scifi",
+    "samurai": "fantasy",
+    "ninja": "fantasy",
+    "elf": "fantasy",
+    "orc": "fantasy",
+    "pirate": "fantasy",
+    "armored-knight": "fantasy",
+    "skeleton-warrior": "fantasy",
+    "vampire": "fantasy",
+    "plague-doctor": "fantasy",
+    "witch": "fantasy",
+    "king": "fantasy",
+    "queen": "fantasy",
+    "wizard": "fantasy",
+    "dwarf": "fantasy",
+    "goblin": "fantasy",
+    "troll": "fantasy",
+    "hooded-rogue": "fantasy",
+    "scientist": "professions",
+    "doctor": "professions",
+    "nurse": "professions",
+    "chef": "professions",
+    "businessman": "professions",
+    "police-officer": "professions",
+    "firefighter": "professions",
+    "construction-worker": "professions",
+    "farmer": "professions",
+}
+
+
 def _model_entry(slug: str) -> dict:
     """Полная запись модели для панели/статуса (имя, размеры, адреса)."""
     m = GRAB3D_MODELS[slug]
+    ui_group = _STYLE_GROUP_MAP.get(slug, "casual")
     return {
         "name": str(m["name"]),
         "style": slug,
@@ -153,6 +202,8 @@ def _model_entry(slug: str) -> dict:
         "source": "Grab3D.com",
         "license": GRAB3D_LICENSE,
         "category": str(m.get("category", "characters")),
+        "ui_group": ui_group,
+        "ui_badge": "CC0 3D",
         "desc": str(m.get("desc", "")),
         "formats": ["glb", "fbx", "blend", "usdz"],
         "page": GRAB3D_PAGE.format(category=m.get("category", "characters"),
@@ -165,18 +216,22 @@ def _model_entry(slug: str) -> dict:
 
 MODELS: dict[str, dict] = {
     "android": {
-        "name": "Андроид-аватар (встроенный 3D / RK900)",
+        "name": "Андроид RK900",
         "style": "android",
         "builtin": True,
         "web3d_supported": True,
-        "desc": "RK900-подобный андроид: живой 3D (WebEngine/Three.js) или QPainter без файлов.",
+        "ui_group": "builtin",
+        "ui_badge": "Встроенный 3D + 2D",
+        "desc": "Элитный кибер-андроид с LED-виском CyberLife и живой мимикой (без внешних файлов).",
     },
     "aria-3d": {
-        "name": "Ария (встроенный женский 3D-аватар)",
+        "name": "Ария",
         "style": "aria-3d",
         "builtin": True,
         "web3d_supported": True,
-        "desc": "Встроенный женский 3D-персонаж — живой липсинк и эмоции без внешних файлов.",
+        "ui_group": "builtin",
+        "ui_badge": "Встроенный 3D + 2D",
+        "desc": "Женский 3D-персонаж в стиле кибер-аниме: выразительные глаза, липсинк и эмоции.",
     },
 }
 for _slug in GRAB3D_MODELS:
@@ -472,25 +527,41 @@ def remove_custom(style: str) -> bool:
     return True
 
 
+def run_render_sprites(style: str, model_path: "str | Path | None" = None, size: int = 150) -> bool:
+    """Сгенерировать PNG-спрайты состояний безопасно и для исходников, и для frozen Noah.exe."""
+    import subprocess
+    import sys
+
+    if getattr(sys, "frozen", False):
+        try:
+            from noah.ui import render_sprites as _rs
+            mpath = Path(model_path) if model_path is not None else None
+            _rs.render(model_path=mpath, style=style, size=int(size or 150))
+            return sprites_ready(style)
+        except Exception:
+            return False
+
+    cmd = [sys.executable, "-m", "noah.ui.render_sprites", "--style", style]
+    if model_path is not None:
+        cmd.extend(["--model", str(model_path)])
+    if int(size or 150) != 150:
+        cmd.extend(["--size", str(int(size))])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        return r.returncode == 0 and sprites_ready(style)
+    except Exception:
+        return False
+
+
 def render_custom(style: str, size: int = 150) -> bool:
     """Сгенерировать спрайты для пользовательской модели (trimesh/Pillow).
 
-    Запускает render_sprites в subprocess (как для Самурай) — тяжёлый
-    процесс не блокирует интерфейс. Возвращает True, если спрайты готовы.
+    Безопасно работает и в исходниках (subprocess), и в собранном Noah.exe (in-process).
     """
     p = custom_path(style)
     if p is None:
         return False
-    import subprocess
-    import sys
-    try:
-        r = subprocess.run(
-            [sys.executable, "-m", "noah.ui.render_sprites",
-             "--model", str(p), "--style", style, "--size", str(size)],
-            capture_output=True, text=True, timeout=300)
-        return r.returncode == 0 and sprites_ready(style)
-    except Exception:
-        return False
+    return run_render_sprites(style=style, model_path=p, size=size)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -602,6 +673,8 @@ def status() -> dict:
             "style": ckey,
             "builtin": False,
             "custom": True,
+            "ui_group": "custom",
+            "ui_badge": f"Свой {fmt.upper()}",
             "web3d_supported": fmt.lower() in ("vrm", "glb", "gltf"),
             "source": "Пользовательский файл",
             "license": "Локальная модель",
@@ -803,23 +876,43 @@ class Web3DAssetServer:
 
 def download_model(slug: str, variant: str = "glb", progress=None,
                    on_done=None) -> Path:
-    """Скачать GLB-модель выбранного аватара с Grab3D (атомарно, с журналом).
+    """Скачать GLB-модель выбранного аватара с Grab3D (атомарно, с fallback).
 
-    variant: "glb" (полная, 12–29 МБ) | "light" (1K-текстуры, ~12 МБ) |
-    "rigged" (со скелетом и ходьбой/бегом).
-    Возвращает путь к скачанному GLB.
+    variant: "full"/"glb" (полная), "light" (1K-текстуры), "rigged" (со скелетом)
+    или "auto" (rigged -> light -> full).
     """
     from noah.dlman import download
     if slug not in GRAB3D_MODELS:
         raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
-    variant = str(variant or "glb").strip().lower()
-    if variant not in ("glb", "light", "rigged"):
-        variant = "glb"
-    url = glb_urls(slug)[variant]
+    v = str(variant or "glb").strip().lower()
+    if v in ("glb", "full"):
+        order = ["full", "light", "rigged"]
+    elif v == "light":
+        order = ["light", "full", "rigged"]
+    elif v in ("rigged", "auto"):
+        order = ["rigged", "light", "full"]
+    else:
+        order = ["full", "light", "rigged"]
+
+    urls = glb_urls(slug)
     dst = model_file(slug, "glb")
-    return download(f"avatar.{slug}.{variant}", url, dst, min_size=10_000,
-                    progress=progress, on_done=on_done,
-                    note_done=f"модель «{MODELS[slug]['name']}» уже скачана")
+    last_err: Exception | None = None
+    for cand in order:
+        url = urls.get(cand)
+        if not url:
+            continue
+        try:
+            return download(
+                f"avatar.{slug}.{cand}", url, dst, min_size=10_000,
+                progress=progress, on_done=on_done,
+                note_done=f"модель «{MODELS[slug]['name']}» уже скачана",
+            )
+        except Exception as e:
+            last_err = e
+            continue
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError(f"не найден адрес скачивания для «{slug}»")
 
 
 def download_portrait(slug: str, progress=None, on_done=None) -> Path:

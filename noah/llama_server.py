@@ -747,8 +747,20 @@ def _start_compat(model_file: Path, port: int, ctx: int, ngl, plan: dict):
     return start(model_file, port=port, ctx=ctx, n_gpu_layers=ngl)
 
 
+def _is_port_bound(port: int, host: str = DEFAULT_HOST) -> bool:
+    """Проверить, занят ли локальный TCP-порт любым процессом."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.3)
+            return s.connect_ex((host, int(port))) == 0
+    except OSError:
+        return False
+
+
 def ensure_for_config() -> dict:
     """Запустить сервер по настройкам config.json, если это нужно."""
+    from urllib.parse import urlparse
     from noah.config import load as _load_cfg
     from noah.modelstore import model_path_for_selected
     cfg = _load_cfg()
@@ -760,8 +772,18 @@ def ensure_for_config() -> dict:
     if model_file is None or not model_file.exists():
         return {"started": False, "reason": "локальная модель ещё не установлена"}
     try:
-        port = int(local.get("port") or DEFAULT_PORT)
+        port = int(local.get("port") or 0)
     except Exception:
+        port = 0
+    base_url = str(local.get("base_url") or "").strip()
+    if base_url:
+        try:
+            parsed_port = urlparse(base_url).port
+            if parsed_port and (port == 0 or (port == DEFAULT_PORT and parsed_port != DEFAULT_PORT)):
+                port = int(parsed_port)
+        except Exception:
+            pass
+    if not port:
         port = DEFAULT_PORT
     try:
         ctx = int(local.get("num_ctx") or 4096)
@@ -786,10 +808,21 @@ def ensure_for_config() -> dict:
         eff_ngl = ngl
 
     if is_up(port):
-        return {"started": True, "reason": "уже работает", "port": port}
+        return {"started": True, "reason": "уже работает", "port": port,
+                "base_url": f"http://{DEFAULT_HOST}:{port}/v1"}
+    if _is_port_bound(port, DEFAULT_HOST):
+        for cand_port in range(port + 1, port + 11):
+            if is_up(cand_port):
+                return {"started": True, "reason": "уже работает", "port": cand_port,
+                        "base_url": f"http://{DEFAULT_HOST}:{cand_port}/v1"}
+            if not _is_port_bound(cand_port, DEFAULT_HOST):
+                log.warning("Порт %s занят посторонним процессом — переключаю llama-server на порт %s", port, cand_port)
+                port = cand_port
+                break
     global _managed_thread
     if _managed_thread and _managed_thread.is_alive():
-        return {"started": True, "reason": "запуск уже идёт"}
+        return {"started": True, "reason": "запуск уже идёт", "port": port,
+                "base_url": f"http://{DEFAULT_HOST}:{port}/v1"}
 
     def _runner():
         try:
@@ -809,7 +842,8 @@ def ensure_for_config() -> dict:
     _managed_thread = threading.Thread(target=_runner, daemon=True,
                                        name="noah-llama-server")
     _managed_thread.start()
-    return {"started": True, "reason": "запуск в фоне", "port": port}
+    return {"started": True, "reason": "запуск в фоне", "port": port,
+            "base_url": f"http://{DEFAULT_HOST}:{port}/v1"}
 
 
 def ensure_role_server(role: str, model_ref: str, *, cfg: dict | None = None) -> dict:

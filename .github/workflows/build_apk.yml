@@ -14,10 +14,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Тег релиза (например v0.38.0)'
+        description: 'Тег релиза (например v1.0)'
         required: false
         type: string
-        default: 'v0.38.0'
+        default: 'v1.0'
       run_emulator_test:
         description: 'Проверить установку и коннект APK в живом Android-эмуляторе'
         required: false

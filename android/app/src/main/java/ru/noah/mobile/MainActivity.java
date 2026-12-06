@@ -1,16 +1,23 @@
 package ru.noah.mobile;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -28,6 +35,8 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -41,6 +50,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -57,10 +67,11 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Ассистент Ной на Android (v0.38.0).
+ * Ассистент Ной на Android (v1.0).
  *
  * Три канала связи с автопереключением:
  *  1. LAN — прямое подключение к ПК (http://<ip>:8800).
@@ -71,31 +82,34 @@ import java.util.concurrent.atomic.AtomicInteger;
  *  • 1-кликовый импорт конфигурации (noah://connect и буфер обмена);
  *  • сквозную передачу node_id и device_id (trusted_devices);
  *  • сохранение файлов/артефактов из WebView через NoahAndroid.saveBase64File;
- *  • голосовой ввод + TTS (NoahAndroid.speak / stopSpeak).
+ *  • голосовой ввод + микрофон WebRTC + TTS (NoahAndroid.speak / stopSpeak).
  */
 public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
 
     private static final int REQ_SPEECH = 42;
     private static final int REQ_FILE_CHOOSER = 43;
     private static final int REQ_TG_FILE = 44;
+    private static final int REQ_AUDIO_PERM = 45;
 
     private static final String MODE_AUTO = "auto";
     private static final String MODE_LAN = "lan";
     private static final String MODE_RELAY = "relay";
     private static final String MODE_TG = "telegram";
-    private static final String APP_VERSION = "0.38.0";
+    private static final String APP_VERSION = "1.0";
 
     private SharedPreferences prefs;
     private WebView web;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private ValueCallback<Uri[]> fileCallback;
+    private PermissionRequest pendingWebPermission;
     private final ExecutorService bg = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicInteger connectEpoch = new AtomicInteger(0);
 
     private String activeTransport = MODE_AUTO;
     private boolean tgPollingActive = false;
+    private boolean activityPaused = false;
     private long tgOffset = 0L;
     private TextView tgLogView;
     private ScrollView tgScroll;
@@ -112,6 +126,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(Color.parseColor("#0B0A14"));
+            getWindow().setNavigationBarColor(Color.parseColor("#0B0A14"));
+        }
         prefs = getSharedPreferences("noah", MODE_PRIVATE);
         tgOffset = prefs.getLong("tg_offset", 0L);
         tts = new TextToSpeech(this, this);
@@ -135,6 +153,45 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         super.onNewIntent(intent);
         setIntent(intent);
         handleConnectIntent(intent);
+    }
+
+    @Override
+    protected void onPause() {
+        activityPaused = true;
+        tgPollingActive = false;
+        ui.removeCallbacks(tgPollRunnable);
+        if (web != null) {
+            try {
+                web.onPause();
+            } catch (Exception ignored) {
+            }
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityPaused = false;
+        if (web != null) {
+            try {
+                web.onResume();
+            } catch (Exception ignored) {
+            }
+        }
+        if (MODE_TG.equals(activeTransport) && tgLogView != null) {
+            startTelegramPolling();
+        }
+    }
+
+    private void safeBgExecute(Runnable task) {
+        if (task == null || bg.isShutdown() || bg.isTerminated()) {
+            return;
+        }
+        try {
+            bg.execute(task);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private boolean handleConnectIntent(Intent intent) {
@@ -209,6 +266,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private void cleanupTransportViews() {
         tgPollingActive = false;
         ui.removeCallbacks(tgPollRunnable);
+        if (pendingWebPermission != null) {
+            try {
+                pendingWebPermission.deny();
+            } catch (Exception ignored) {
+            }
+            pendingWebPermission = null;
+        }
         if (web != null) {
             try {
                 web.stopLoading();
@@ -231,26 +295,81 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         activeTransport = MODE_AUTO;
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0D0C16"));
+        scroll.setBackgroundColor(Color.parseColor("#0B0A14"));
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(18);
-        box.setPadding(pad, pad, pad, pad);
+        int pad = dp(16);
+        box.setPadding(pad, dp(14), pad, dp(24));
 
-        TextView title = makeTitle(getString(R.string.title_setup), 20);
-        box.addView(title);
+        // Фирменная шапка-карточка Ноя
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setBackground(makeCardBg("#151229", "#4C3B9E", 18, 1));
+        hero.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        LinearLayout heroTop = new LinearLayout(this);
+        heroTop.setOrientation(LinearLayout.HORIZONTAL);
+        heroTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = makeTitle(getString(R.string.title_setup), 19);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        heroTop.addView(title);
+
+        TextView verPill = new TextView(this);
+        verPill.setText("v" + APP_VERSION);
+        verPill.setTextColor(Color.parseColor("#C4B5FD"));
+        verPill.setTextSize(11);
+        verPill.setTypeface(null, Typeface.BOLD);
+        verPill.setBackground(makeCardBg("#231C48", "#6D4AE8", 99, 1));
+        verPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        heroTop.addView(verPill);
+        hero.addView(heroTop);
+
+        TextView heroSub = new TextView(this);
+        heroSub.setText("Быстрая привязка по LAN, защищённому VPS-релею или Telegram-резерву.");
+        heroSub.setTextColor(Color.parseColor("#9D9BB8"));
+        heroSub.setTextSize(13);
+        heroSub.setPadding(0, dp(6), 0, 0);
+        hero.addView(heroSub);
+        box.addView(hero);
 
         if (error != null && !error.isEmpty()) {
             TextView err = new TextView(this);
-            err.setText(error);
-            err.setTextColor(Color.parseColor("#F87171"));
-            err.setPadding(0, dp(8), 0, dp(4));
+            err.setText("⚠ " + error);
+            err.setTextColor(Color.parseColor("#FCA5A5"));
+            err.setTextSize(13);
+            err.setBackground(makeCardBg("#2A131A", "#991B1B", 12, 1));
+            err.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = dp(12);
+            err.setLayoutParams(elp);
             box.addView(err);
         }
 
-        box.addView(makeLabel(getString(R.string.hint_mode)));
+        // Карточка быстрого импорта из буфера обмена (1-клик)
+        Button btnPaste = new Button(this);
+        btnPaste.setText("📋 " + getString(R.string.paste_config));
+        btnPaste.setAllCaps(false);
+        btnPaste.setTextSize(14);
+        btnPaste.setTypeface(null, Typeface.BOLD);
+        btnPaste.setBackground(makeCardBg("#1F1A3C", "#5B44B8", 14, 1));
+        btnPaste.setTextColor(Color.parseColor("#EDE9FE"));
+        btnPaste.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(12);
+        btnPaste.setLayoutParams(plp);
+        box.addView(btnPaste);
+
+        // Карточка основных настроек канала связи
+        LinearLayout mainCard = makeSectionCard("Основное подключение к ПК");
+        mainCard.addView(makeLabel(getString(R.string.hint_mode)));
         final Spinner modeSpin = new Spinner(this);
+        modeSpin.setBackground(makeCardBg("#0E0C1B", "#2B274A", 10, 1));
+        modeSpin.setPadding(dp(8), dp(4), dp(8), dp(4));
         final String[] modeCodes = {MODE_AUTO, MODE_LAN, MODE_RELAY, MODE_TG};
         String[] modeLabels = {
                 "Авто (LAN → VPS-релей → Telegram)",
@@ -268,34 +387,30 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 break;
             }
         }
-        box.addView(modeSpin);
+        mainCard.addView(modeSpin);
 
-        final EditText edLan = addField(box, getString(R.string.hint_address),
-                "192.168.1.5:8800", prefs.getString("host", ""));
-        final EditText edRelay = addField(box, getString(R.string.hint_relay),
+        final EditText edLan = addField(mainCard, getString(R.string.hint_address),
+                "<LAN-IP-ПК>:8800", prefs.getString("host", ""));
+        final EditText edRelay = addField(mainCard, getString(R.string.hint_relay),
                 "https://relay.example", prefs.getString("relay_url", ""));
-        final EditText edToken = addField(box, getString(R.string.hint_token),
+        final EditText edToken = addField(mainCard, getString(R.string.hint_token),
                 "токен из data/noah.token", prefs.getString("token", ""));
-        final EditText edRelayKey = addField(box, getString(R.string.hint_relay_key),
-                "необязательно", prefs.getString("relay_key", ""));
-        final EditText edNodeId = addField(box, getString(R.string.hint_node),
-                "default", prefs.getString("node_id", "default"));
-        final EditText edDeviceId = addField(box, getString(R.string.hint_device_id),
-                "например pixel-8 (необязательно)", prefs.getString("device_id", ""));
-        final EditText edTgToken = addField(box, getString(R.string.hint_tg_token),
-                "123456:ABC...", prefs.getString("tg_token", ""));
-        final EditText edTgChat = addField(box, getString(R.string.hint_tg_chat),
-                "ваш numeric chat_id", prefs.getString("tg_chat_id", ""));
+        box.addView(mainCard);
 
-        Button btnPaste = new Button(this);
-        btnPaste.setText("📋 " + getString(R.string.paste_config));
-        btnPaste.setAllCaps(false);
-        btnPaste.setBackgroundColor(Color.parseColor("#211E3A"));
-        btnPaste.setTextColor(Color.parseColor("#F0EFF7"));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(14);
-        btnPaste.setLayoutParams(plp);
+        // Карточка идентификации устройства и резерва
+        LinearLayout extraCard = makeSectionCard("Узел, доверенное устройство и Telegram-резерв");
+        final EditText edRelayKey = addField(extraCard, getString(R.string.hint_relay_key),
+                "необязательно", prefs.getString("relay_key", ""));
+        final EditText edNodeId = addField(extraCard, getString(R.string.hint_node),
+                "default", prefs.getString("node_id", "default"));
+        final EditText edDeviceId = addField(extraCard, getString(R.string.hint_device_id),
+                "например pixel-8 (необязательно)", prefs.getString("device_id", ""));
+        final EditText edTgToken = addField(extraCard, getString(R.string.hint_tg_token),
+                "123456:ABC...", prefs.getString("tg_token", ""));
+        final EditText edTgChat = addField(extraCard, getString(R.string.hint_tg_chat),
+                "ваш numeric chat_id", prefs.getString("tg_chat_id", ""));
+        box.addView(extraCard);
+
         btnPaste.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -334,15 +449,18 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                         getString(R.string.config_applied), Toast.LENGTH_SHORT).show();
             }
         });
-        box.addView(btnPaste);
 
         Button connect = new Button(this);
         connect.setText(getString(R.string.connect));
-        connect.setBackgroundColor(Color.parseColor("#8B5CF6"));
+        connect.setAllCaps(false);
+        connect.setTextSize(15);
+        connect.setTypeface(null, Typeface.BOLD);
+        connect.setBackground(makeAccentGradBg(14));
         connect.setTextColor(Color.parseColor("#FFFFFF"));
+        connect.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(10);
+        lp.topMargin = dp(14);
         connect.setLayoutParams(lp);
         connect.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -391,21 +509,42 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         LinearLayout waitBox = new LinearLayout(this);
         waitBox.setOrientation(LinearLayout.VERTICAL);
         waitBox.setGravity(Gravity.CENTER);
-        waitBox.setBackgroundColor(Color.parseColor("#0D0C16"));
+        waitBox.setBackgroundColor(Color.parseColor("#0B0A14"));
         waitBox.setPadding(dp(24), dp(24), dp(24), dp(24));
 
-        TextView msg = makeTitle(getString(R.string.connecting), 16);
-        msg.setGravity(Gravity.CENTER);
-        waitBox.addView(msg);
+        LinearLayout waitCard = new LinearLayout(this);
+        waitCard.setOrientation(LinearLayout.VERTICAL);
+        waitCard.setGravity(Gravity.CENTER);
+        waitCard.setBackground(makeCardBg("#151229", "#3B3468", 20, 1));
+        waitCard.setPadding(dp(24), dp(26), dp(24), dp(24));
 
-        Button btnCancel = makeMiniButton("⚙ Настройки");
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        waitCard.addView(spinner);
+
+        TextView msg = makeTitle(getString(R.string.connecting), 16);
+        msg.setTypeface(null, Typeface.BOLD);
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(0, dp(14), 0, dp(6));
+        waitCard.addView(msg);
+
+        TextView subMsg = new TextView(this);
+        subMsg.setText("Проверяем доступность домашнего ПК и релея…");
+        subMsg.setTextColor(Color.parseColor("#9D9BB8"));
+        subMsg.setTextSize(12);
+        subMsg.setGravity(Gravity.CENTER);
+        subMsg.setPadding(0, 0, 0, dp(16));
+        waitCard.addView(subMsg);
+
+        Button btnCancel = makeMiniButton("⚙ Настройки подключения");
         btnCancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showSetup("");
             }
         });
-        waitBox.addView(btnCancel);
+        waitCard.addView(btnCancel);
+        waitBox.addView(waitCard);
         setContentView(waitBox);
 
         final String mode = prefs.getString("mode", MODE_AUTO);
@@ -418,7 +557,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         final String tgToken = prefs.getString("tg_token", "");
         final String tgChat = prefs.getString("tg_chat_id", "");
 
-        bg.execute(new Runnable() {
+        safeBgExecute(new Runnable() {
             @Override
             public void run() {
                 if (epoch != connectEpoch.get()) {
@@ -521,22 +660,26 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F1420"));
+        root.setBackgroundColor(Color.parseColor("#0B0A14"));
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        bar.setBackgroundColor(Color.parseColor("#161D2E"));
+        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bar.setBackgroundColor(Color.parseColor("#121022"));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView badge = new TextView(this);
         String nodeSuffix = (nodeId != null && !nodeId.isEmpty() && !"default".equals(nodeId))
                 ? (" [" + nodeId + "]") : "";
         badge.setText("Ной · " + badgeText + nodeSuffix);
-        badge.setTextColor(Color.parseColor("#4DABF7"));
-        badge.setTextSize(14);
+        badge.setTextColor(Color.parseColor("#E9E6FF"));
+        badge.setTextSize(13);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setBackground(makeCardBg("#1B1734", "#362F66", 99, 1));
+        badge.setPadding(dp(10), dp(5), dp(10), dp(5));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        blp.rightMargin = dp(6);
         badge.setLayoutParams(blp);
         bar.addView(badge);
 
@@ -577,12 +720,19 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             }
         });
         bar.addView(btnCfg);
+
         root.addView(bar);
 
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#242040"));
+        root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
         web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#0B0A14"));
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(true);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         web.addJavascriptInterface(new NoahJsBridge(), "NoahAndroid");
 
         web.setWebViewClient(new WebViewClient() {
@@ -614,6 +764,41 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     }
                 }
             }
+
+            @Override
+            public void onReceivedSslError(WebView view, final SslErrorHandler handler, SslError error) {
+                if (isFinishing() || isDestroyed()) {
+                    handler.cancel();
+                    return;
+                }
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) {
+                            handler.cancel();
+                            return;
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Проверка SSL-сертификата")
+                                .setMessage("Сертификат сервера не подтверждён системным центром. Прервать подключение ради безопасности?")
+                                .setCancelable(false)
+                                .setPositiveButton("Прервать", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        handler.cancel();
+                                        showSetup("Недоверенный SSL-сертификат у VPS-релея.");
+                                    }
+                                })
+                                .setNegativeButton("Продолжить", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        handler.proceed();
+                                    }
+                                })
+                                .show();
+                    }
+                });
+            }
         });
 
         web.setWebChromeClient(new WebChromeClient() {
@@ -635,6 +820,40 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     fileCallback = null;
                     return false;
                 }
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (request == null) {
+                    return;
+                }
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        String[] resources = request.getResources();
+                        boolean needsAudio = false;
+                        if (resources != null) {
+                            for (String res : resources) {
+                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                    needsAudio = true;
+                                }
+                            }
+                        }
+                        if (needsAudio && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            if (pendingWebPermission != null) {
+                                try {
+                                    pendingWebPermission.deny();
+                                } catch (Exception ignored) {
+                                }
+                            }
+                            pendingWebPermission = request;
+                            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO_PERM);
+                            return;
+                        }
+                        request.grant(resources);
+                    }
+                });
             }
         });
 
@@ -775,7 +994,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         @JavascriptInterface
         public void saveBase64File(final String rawName, final String mimeType, final String base64Data) {
-            bg.execute(new Runnable() {
+            safeBgExecute(new Runnable() {
                 @Override
                 public void run() {
                     final String resultMsg = writeDownloadedFile(rawName, mimeType, base64Data);
@@ -853,18 +1072,19 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0D0C16"));
+        root.setBackgroundColor(Color.parseColor("#0B0A14"));
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(dp(10), dp(8), dp(10), dp(8));
-        bar.setBackgroundColor(Color.parseColor("#161426"));
+        bar.setBackgroundColor(Color.parseColor("#121022"));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
         title.setText("Ной · ✈ Telegram-мост");
-        title.setTextColor(Color.parseColor("#A78BFA"));
+        title.setTextColor(Color.parseColor("#C4B5FD"));
         title.setTextSize(14);
+        title.setTypeface(null, Typeface.BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(title);
 
@@ -898,12 +1118,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         bar.addView(btnCfg);
         root.addView(bar);
 
-        // Горизонтально-прокручиваемая панель быстрых команд владельца
         HorizontalScrollView quickScroll = new HorizontalScrollView(this);
         quickScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout quick = new LinearLayout(this);
         quick.setOrientation(LinearLayout.HORIZONTAL);
-        quick.setPadding(dp(8), dp(6), dp(8), dp(4));
+        quick.setPadding(dp(8), dp(8), dp(8), dp(6));
         String[] cmds = {"/status", "/sys", "/screenshot", "/files", "/confirm", "/heavy", "/help"};
         for (final String cmd : cmds) {
             Button b = makeMiniButton(cmd);
@@ -927,10 +1146,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         tgLogView = new TextView(this);
         tgLogView.setTextColor(Color.parseColor("#E8ECF4"));
         tgLogView.setTextSize(14);
-        tgLogView.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tgLogView.setPadding(dp(14), dp(10), dp(14), dp(10));
         String savedLog = prefs.getString("tg_log_tail", "");
         tgLogView.setText("Резервный канал Telegram Bot API активен.\n"
-                + "Отправьте сообщение, команду (/status, /screenshot, /heavy ...) или файл в PairDrop.\n\n"
+                + "Отправьте сообщение, команду (/status, /screenshot, /heavy ...) или файл.\n\n"
                 + savedLog);
         tgScroll.addView(tgLogView);
         root.addView(tgScroll, new LinearLayout.LayoutParams(
@@ -938,7 +1157,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         LinearLayout inputRow = new LinearLayout(this);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setPadding(dp(8), dp(6), dp(8), dp(8));
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setBackgroundColor(Color.parseColor("#121022"));
+        inputRow.setPadding(dp(8), dp(8), dp(8), dp(10));
 
         Button btnFile = makeMiniButton("📎");
         btnFile.setOnClickListener(new View.OnClickListener() {
@@ -947,7 +1168,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("*/*");
-                startActivityForResult(Intent.createChooser(i, "Отправить файл на ПК через Telegram"), REQ_TG_FILE);
+                try {
+                    startActivityForResult(
+                            Intent.createChooser(i, "Отправить файл на ПК через Telegram"), REQ_TG_FILE);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this,
+                            "Нет приложения для выбора файла", Toast.LENGTH_SHORT).show();
+                }
             }
         });
         inputRow.addView(btnFile);
@@ -958,7 +1185,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         tgInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
         tgInput.setTextColor(Color.WHITE);
         tgInput.setHintTextColor(Color.parseColor("#7D8590"));
-        tgInput.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tgInput.setBackground(makeCardBg("#0B0A14", "#2B274A", 12, 1));
+        tgInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.leftMargin = dp(6);
+        ilp.rightMargin = dp(4);
+        tgInput.setLayoutParams(ilp);
         tgInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
@@ -986,7 +1219,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
         inputRow.addView(btnMic);
 
-        Button btnSend = makeMiniButton("Отпр.");
+        Button btnSend = makeMiniButton("➤");
+        btnSend.setBackground(makeAccentGradBg(10));
         btnSend.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1039,7 +1273,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         final String botTok = prefs.getString("tg_token", "");
         final String chatId = prefs.getString("tg_chat_id", "");
         appendTgLog("Я: " + text);
-        bg.execute(new Runnable() {
+        safeBgExecute(new Runnable() {
             @Override
             public void run() {
                 NoahTransport.TgResult res = NoahTransport.sendTelegramText(botTok, chatId, text);
@@ -1051,18 +1285,21 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     }
 
     private void startTelegramPolling() {
+        if (activityPaused) {
+            return;
+        }
         tgPollingActive = true;
         ui.removeCallbacks(tgPollRunnable);
         ui.postDelayed(tgPollRunnable, 1200);
     }
 
     private void startTelegramPollIteration() {
-        if (!tgPollingActive) {
+        if (!tgPollingActive || activityPaused) {
             return;
         }
         final String botTok = prefs.getString("tg_token", "");
         final String chatId = prefs.getString("tg_chat_id", "");
-        bg.execute(new Runnable() {
+        safeBgExecute(new Runnable() {
             @Override
             public void run() {
                 NoahTransport.TgResult r = NoahTransport.pollTelegramUpdates(botTok, chatId, tgOffset);
@@ -1078,7 +1315,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                         }
                     }
                 }
-                if (tgPollingActive) {
+                if (tgPollingActive && !activityPaused) {
                     ui.removeCallbacks(tgPollRunnable);
                     ui.postDelayed(tgPollRunnable, 3500);
                 }
@@ -1098,6 +1335,22 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             startActivityForResult(intent, REQ_SPEECH);
         } catch (Exception e) {
             Toast.makeText(this, getString(R.string.speech_unavailable), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_AUDIO_PERM && pendingWebPermission != null) {
+            PermissionRequest req = pendingWebPermission;
+            pendingWebPermission = null;
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                req.grant(req.getResources());
+            } else {
+                req.deny();
+            }
         }
     }
 
@@ -1149,7 +1402,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             return;
         }
         appendTgLog("📤 Загружаю «" + fname + "» в Telegram…");
-        bg.execute(new Runnable() {
+        safeBgExecute(new Runnable() {
             @Override
             public void run() {
                 try (InputStream is = getContentResolver().openInputStream(uri)) {
@@ -1220,10 +1473,49 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
     // ------------------------------------------------------- UI helpers & back
 
+    private GradientDrawable makeCardBg(String fillHex, String strokeHex, int radiusDp, int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(Color.parseColor(fillHex));
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeHex != null && !strokeHex.isEmpty() && strokeDp > 0) {
+            d.setStroke(dp(strokeDp), Color.parseColor(strokeHex));
+        }
+        return d;
+    }
+
+    private GradientDrawable makeAccentGradBg(int radiusDp) {
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#8B5CF6"), Color.parseColor("#6366F1")});
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private LinearLayout makeSectionCard(String heading) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(makeCardBg("#131122", "#262344", 16, 1));
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(12);
+        card.setLayoutParams(clp);
+
+        TextView hdr = new TextView(this);
+        hdr.setText(heading);
+        hdr.setTextColor(Color.parseColor("#C4B5FD"));
+        hdr.setTextSize(13);
+        hdr.setTypeface(null, Typeface.BOLD);
+        hdr.setPadding(0, 0, 0, dp(4));
+        card.addView(hdr);
+        return card;
+    }
+
     private TextView makeTitle(String txt, int sp) {
         TextView tv = new TextView(this);
         tv.setText(txt);
-        tv.setTextColor(Color.parseColor("#F0EFF7"));
+        tv.setTextColor(Color.parseColor("#F4F3FF"));
         tv.setTextSize(sp);
         return tv;
     }
@@ -1232,8 +1524,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         TextView tv = new TextView(this);
         tv.setText(txt);
         tv.setTextColor(Color.parseColor("#B8B5D0"));
-        tv.setTextSize(13);
-        tv.setPadding(0, dp(12), 0, dp(4));
+        tv.setTextSize(12);
+        tv.setPadding(0, dp(10), 0, dp(4));
         return tv;
     }
 
@@ -1244,9 +1536,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         ed.setHint(hint);
         ed.setText(value);
         ed.setTextColor(Color.WHITE);
+        ed.setTextSize(14);
         ed.setHintTextColor(Color.parseColor("#6E6C8A"));
-        ed.setBackgroundColor(Color.parseColor("#161426"));
-        ed.setPadding(dp(10), dp(10), dp(10), dp(10));
+        ed.setBackground(makeCardBg("#0D0B18", "#2B274A", 10, 1));
+        ed.setPadding(dp(12), dp(10), dp(12), dp(10));
         box.addView(ed);
         return ed;
     }
@@ -1257,12 +1550,12 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         b.setAllCaps(false);
         b.setTextSize(12);
         b.setTextColor(Color.parseColor("#F0EFF7"));
-        b.setBackgroundColor(Color.parseColor("#211E3A"));
+        b.setBackground(makeCardBg("#211E3A", "#36305E", 10, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(4);
         b.setLayoutParams(lp);
-        b.setPadding(dp(8), dp(4), dp(8), dp(4));
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
         return b;
     }
 

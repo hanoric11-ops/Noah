@@ -75,3 +75,136 @@ def test_prepare_release_runs_check():
         capture_output=True, text=True, cwd=str(ROOT), timeout=60)
     assert out.returncode == 0, out.stderr
     assert "Проверка личных следов" in out.stdout
+
+
+def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch):
+    """Инсталлятор (24-bit BMP, отказ от ответственности, пути/профили) + фиксы frozen/remote."""
+    import json
+    from PIL import Image
+    from noah import __version__
+    from noah import config as cfgmod
+    from noah import firstrun as fr
+    from noah.actions import system as sys_act
+    from noah.remote.relay_client import verify_tunnel_client_auth
+    from scripts import build_exe as be
+
+    # 1. Ассеты графического установщика (баннеры + RU/EN лицензия + ISS страницы)
+    bdir = tmp_path / "inst_build"
+    assets = be.generate_installer_assets(build_dir=bdir, version_str=__version__)
+    for key in ("banner", "small", "license_ru", "license_en"):
+        assert assets[key].is_file(), f"missing {key}"
+
+    im_b = Image.open(assets["banner"])
+    assert im_b.format == "BMP" and im_b.mode == "RGB"
+    im_s = Image.open(assets["small"])
+    assert im_s.format == "BMP" and im_s.mode == "RGB"
+
+    ru_txt = assets["license_ru"].read_text(encoding="utf-8-sig")
+    en_txt = assets["license_en"].read_text(encoding="utf-8-sig")
+    assert "НЕ НЕСУТ ОТВЕТСТВЕННОСТИ" in ru_txt
+    assert "BEAR NO RESPONSIBILITY" in en_txt
+
+    iss_path = be.write_installer_script(__version__)
+    try:
+        iss_body = iss_path.read_text(encoding="utf-8-sig")
+        for token in (
+            f"Noah-Setup-v{__version__}",
+            "LicenseAcceptedRadio.Checked := False",
+            "ModelsDirPage",
+            "ProfilePage",
+            "UxOptionsPage",
+            "UxOptionsPage.Values[0]",
+            "installer_prefs.json",
+            "wizard_banner.bmp",
+            "wizard_small.bmp",
+        ):
+            assert token in iss_body, f"В ISS не найден {token}"
+        assert "UxOptionsPage.Checked" not in iss_body
+    finally:
+        be._clean_artifacts()
+
+    # 2. Втягивание installer_prefs.json в config.py и профили firstrun
+    from noah import paths as paths_mod
+    from noah import modelstore as ms_mod
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("NOAH_DATA_DIR", raising=False)
+    app_dir = tmp_path / "app"
+    data_dir = tmp_path / "appdata"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    custom_models = tmp_path / "D_Models"
+    custom_models.mkdir(parents=True, exist_ok=True)
+    (app_dir / "installer_prefs.json").write_text(
+        json.dumps({
+            "disclaimer_accepted": True,
+            "disclaimer_version": f"v{__version__}",
+            "models_dir": str(custom_models),
+            "setup_profile": "lite",
+            "show_avatar": False,
+            "remote_enabled": True,
+            "auto_adapt_whitelist": True,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paths_mod, "_config_override", None)
+    monkeypatch.setattr(paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(paths_mod, "_app_data_done", False)
+    monkeypatch.setattr(cfgmod, "BASE_DIR", app_dir)
+    monkeypatch.setattr(cfgmod, "RESOURCE_DIR", app_dir)
+    monkeypatch.setattr(cfgmod, "CONFIG_PATH", data_dir / "config.json")
+    monkeypatch.setattr(cfgmod, "_DEFAULT_CONFIG_PATH", data_dir / "config.json")
+    monkeypatch.setattr(cfgmod, "app_data_dir", lambda: data_dir)
+    monkeypatch.setattr(ms_mod, "app_data_dir", lambda: data_dir)
+
+    loaded = cfgmod.load()
+    assert loaded["legal"]["disclaimer_accepted"] is True
+    assert loaded["brains"]["setup_profile"] == "lite"
+    assert loaded["brains"]["models_dir"] == str(custom_models)
+    assert loaded["ui"]["show_avatar"] is False
+
+    # Профиль manual отключает автозагрузку
+    monkeypatch.setattr(cfgmod, "load", lambda: {"brains": {"setup_profile": "manual"}})
+    assert fr.needs_auto_provision() is False
+
+    # План уважает setup_profile="lite" и сохранённый models_dir
+    monkeypatch.setattr(cfgmod, "load", lambda: {"brains": {"setup_profile": "lite", "models_dir": str(custom_models)}})
+    monkeypatch.setattr(fr.hwprobe, "probe", lambda: {"ram_gb": 32, "cpu_cores": 12, "gpus": [{"vram_gb": 12}], "disk_free_gb": 100})
+    plan = fr.build_full_stack_plan()
+    assert plan["setup_profile"] == "lite"
+    assert str(custom_models) == plan["models_dir"]
+
+    # 3. Query param fallback device_id для trusted_devices (WebView/iframe)
+    ok_q, code_q, _ = verify_tunnel_client_auth(
+        path="/",
+        local_token="tok1",
+        headers={"X-Noah-Token": "tok1"},
+        query="token=tok1&device_id=pixel-8",
+        trusted_devices=["pixel-8"],
+    )
+    assert ok_q and code_q == 200
+    bad_q, code_b, _ = verify_tunnel_client_auth(
+        path="/",
+        local_token="tok1",
+        headers={"X-Noah-Token": "tok1"},
+        query="token=tok1&device_id=stranger",
+        trusted_devices=["pixel-8"],
+    )
+    assert not bad_q and code_b == 403
+
+    # 4. _resource_file предпочитает RESOURCE_DIR (frozen _MEIPASS)
+    res_dir = tmp_path / "meipass"
+    (res_dir / "assets").mkdir(parents=True, exist_ok=True)
+    calc_res = res_dir / "assets" / "calculator.html"
+    calc_res.write_text("<html>calc</html>", encoding="utf-8")
+    monkeypatch.setattr(sys_act, "RESOURCE_DIR", res_dir)
+    monkeypatch.setattr(sys_act, "BASE_DIR", tmp_path / "ro_base")
+    assert sys_act._resource_file("assets", "calculator.html") == calc_res
+
+    # 5. CLI --version у run_noah.py
+    ver_out = subprocess.run(
+        [sys.executable, str(ROOT / "run_noah.py"), "--version"],
+        capture_output=True, text=True, cwd=str(ROOT), timeout=30,
+    )
+    assert ver_out.returncode == 0
+    assert __version__ in ver_out.stdout
+

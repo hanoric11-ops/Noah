@@ -451,7 +451,7 @@ class BlueMouth:
 
     def __init__(self, voice: str = "maya", length_scale: float = 1.0,
                  sentence_silence: float = 0.12, speed: float = 1.0,
-                 device: str = "auto"):
+                 device: str = "auto", language: str = "ru"):
         self._voice = str(voice or "maya").strip().lower()
         if self._voice not in BLUE_VOICES:
             self._voice = "maya"
@@ -465,6 +465,7 @@ class BlueMouth:
         self._ss = max(0.0, min(1.2, ss))
         self._speed = max(0.6, min(1.6, spd))
         self._device = str(device or "auto").strip().lower()
+        self._language = (str(language or "ru").strip().lower()[:2] or "ru")
         self._active_provider = "CPUExecutionProvider"
         self._lock = threading.Lock()
         self._failed: str | None = None
@@ -479,6 +480,16 @@ class BlueMouth:
     @property
     def voice(self) -> str:
         return self._voice
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    def set_language(self, language: str) -> None:
+        """Сменить язык озвучки на лету (ru, en, de, fr, es и т.д.)."""
+        code = str(language or "ru").strip().lower()[:2]
+        if code:
+            self._language = code
 
     @property
     def speed(self) -> float:
@@ -865,23 +876,28 @@ class BlueMouth:
             t = re.sub(r"\s{2,}", " ", t).strip()
         if not t:
             return t
-        # Переводим латинские слова (Wi-Fi, Windows, GitHub) и чистим тире/скобки
-        try:
-            from noah.voice_human import ensure_one_language, humanize_punctuation
-            t = ensure_one_language(t, "ru")
-            t = humanize_punctuation(t)
-        except Exception:
-            pass
-        # Время вроде 15:30 читаем через паузу («пятнадцать тридцать»)
-        t = re.sub(r'\b(\d{1,2}):(\d{2})\b', r'\1 \2', t)
-        # Раскрываем числа (полные тысячи/миллионы)
-        t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
-        # Омографы: добавляем ударение
-        try:
-            from noah.accents import apply_accents
-            t = apply_accents(t)
-        except Exception:
-            pass
+        # Для русского — транслитерация латиницы, живая пунктуация, числа и ударения
+        lang = getattr(self, "_language", "ru") or "ru"
+        if lang in ("ru", "uk", "kk"):
+            try:
+                from noah.voice_human import ensure_one_language, humanize_punctuation
+                t = ensure_one_language(t, lang)
+                t = humanize_punctuation(t)
+            except Exception:
+                pass
+            # Время вроде 15:30 читаем через паузу («пятнадцать тридцать»)
+            t = re.sub(r'\b(\d{1,2}):(\d{2})\b', r'\1 \2', t)
+            # Раскрываем числа (полные тысячи/миллионы)
+            t = re.sub(r'\b(\d+)\b', lambda m: _num_word(int(m.group(1))), t)
+            # Омографы: добавляем ударение
+            try:
+                from noah.accents import apply_accents
+                t = apply_accents(t)
+            except Exception:
+                pass
+        else:
+            t = re.sub(r"[«»„“”\"]", " ", t)
+            t = re.sub(r"\s{2,}", " ", t).strip()
         return t
 
     # ------------------------------------------------------------ синтез
@@ -1018,33 +1034,41 @@ class BlueMouth:
             _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
             _sil = base_sil if len(prepared_segments) == 1 else 0.0
             t0 = time.time()
-            _lang_arg = "ru" if _has_ru else "en"
+            _req_lang = getattr(self, "_language", "ru") or "ru"
+            _lang_arg = _req_lang if (_has_ru and _req_lang in ("ru", "en", "es", "de", "fr", "pt")) else ("ru" if _has_ru else "en")
             _voice_seed = 20260404 + sum(ord(ch) for ch in v) * 97
 
             import numpy as _np
             chunks_audio: list = []
             sr_final = int(getattr(self._tts, "sample_rate", 44100))
             for idx, (seg_txt, seg_pause) in enumerate(prepared_segments):
-                ipa, oov = self._g2p(seg_txt)
-                if oov:
-                    journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
-                if not ipa:
-                    continue
+                has_cyr = bool(re.search(r"[А-Яа-яЁё]", seg_txt))
+                if _lang_arg in ("ru", "uk", "kk") or has_cyr:
+                    ipa, oov = self._g2p(seg_txt)
+                    if oov:
+                        journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
+                    if not ipa:
+                        continue
+                    tts_input = ipa
+                    use_phonemes = True
+                else:
+                    tts_input = seg_txt
+                    use_phonemes = False
                 try:
                     seg_wav, sr = self._tts(
-                        ipa, lang=_lang_arg, style=self._style,
+                        tts_input, lang=_lang_arg, style=self._style,
                         total_step=max(1, _steps),
                         speed=speed, cfg_scale=_cfg,
                         silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
-                        text_is_phonemes=True,
+                        text_is_phonemes=use_phonemes,
                         seed=_voice_seed)
                 except TypeError:
                     seg_wav, sr = self._tts(
-                        ipa, lang=_lang_arg, style=self._style,
+                        tts_input, lang=_lang_arg, style=self._style,
                         total_step=max(1, _steps),
                         speed=speed, cfg_scale=_cfg,
                         silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
-                        text_is_phonemes=True)
+                        text_is_phonemes=use_phonemes)
                 seg_arr = _np.asarray(seg_wav, dtype=_np.float32)
                 if seg_arr.ndim == 2:
                     seg_arr = seg_arr[0]
@@ -1758,7 +1782,8 @@ class Engine:
                     length_scale=float(v.get("voice_length_scale", 1.04)),
                     sentence_silence=float(v.get("voice_sentence_silence", 0.36)),
                     speed=float(v.get("voice_speed", 0.94)),
-                    device=str(v.get("tts_device", "auto")))
+                    device=str(v.get("tts_device", "auto")),
+                    language=_lang)
             # докачка голоса в фоне — первая фраза не ждёт загрузки
             self.mouth.ensure_async()
 
@@ -1787,6 +1812,7 @@ class Engine:
             _bg_start_gigaam_warm(ears)
 
         mouth.set_voice(str(v.get("tts_voice", DEFAULT_BLUE_VOICE)))
+        mouth.set_language(lang)
         try:
             mouth.set_speed(float(v.get("voice_speed", 0.94)))
         except (TypeError, ValueError):

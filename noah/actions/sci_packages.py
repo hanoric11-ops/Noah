@@ -123,9 +123,17 @@ def sci_packages_install(packages: str = "", category: str = "") -> str:
             return nullcontext()
 
     try:
+        import shutil as _sh
+        py_exe = (
+            (_sh.which("python") or _sh.which("py") or _sh.which("python3") or "")
+            if getattr(sys, "frozen", False)
+            else sys.executable
+        )
+        if not py_exe:
+            return "Для установки научных пакетов через pip требуется установленный Python в PATH."
         with heavy_profile_scope("scientific"):
             proc = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *targets],
+                [py_exe, "-m", "pip", "install", "--disable-pip-version-check", *targets],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

@@ -80,8 +80,9 @@ def _version() -> str:
         v = ROOT / "VERSION.txt"
         if v.is_file():
             for line in v.read_text(encoding="utf-8").splitlines():
-                if line.strip().startswith("0."):
-                    return line.strip()
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    return s
         return "unknown"
 
 

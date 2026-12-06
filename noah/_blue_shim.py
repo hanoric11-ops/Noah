@@ -112,11 +112,136 @@ def _int8_beneficial() -> bool:
     return machine in ("aarch64", "arm64") and system != "darwin"
 
 
+_DLL_DIR_HANDLES: list = []
+_CUDA_PROBE_DONE = False
+_CUDA_PROBE_OK: bool | None = None
+_CUDA_PROBE_LOGGED = False
+
+
+def _register_cuda_dll_dirs() -> None:
+    """Добавить папки с CUDA/cuDNN DLL в PATH / add_dll_directory на Windows."""
+    if os.name != "nt":
+        return
+    import sys as _sys
+    import sysconfig as _syscfg
+
+    cand_dirs: list[Path] = []
+    cuda_env = str(os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or "").strip()
+    if cuda_env:
+        cand_dirs.append(Path(cuda_env) / "bin")
+
+    # Папки pip-пакетов (nvidia-cublas-cu12, nvidia-cudnn-cu12, torch/lib)
+    for sp_key in ("purelib", "platlib"):
+        try:
+            sp = Path(_syscfg.get_path(sp_key) or "")
+            if sp.is_dir():
+                cand_dirs.append(sp / "torch" / "lib")
+                nv = sp / "nvidia"
+                if nv.is_dir():
+                    for sub in nv.iterdir():
+                        b = sub / "bin"
+                        if b.is_dir():
+                            cand_dirs.append(b)
+        except Exception:
+            pass
+
+    # Собственный cudart / PrismML bin в папке Ноя (там может лежать cublasLt64_12.dll)
+    try:
+        from noah.paths import app_data_dir
+        ad = app_data_dir()
+        cand_dirs.extend([ad / "bin" / "prismml", ad / "bin"])
+    except Exception:
+        pass
+    try:
+        base = (
+            Path(_sys.executable).resolve().parent
+            if getattr(_sys, "frozen", False)
+            else Path(__file__).resolve().parent.parent
+        )
+        cand_dirs.extend([base / "bin" / "prismml", base / "bin"])
+    except Exception:
+        pass
+
+    cur_path = os.environ.get("PATH", "")
+    path_parts = [p for p in cur_path.split(os.pathsep) if p]
+    for d in cand_dirs:
+        try:
+            if not d.is_dir():
+                continue
+            ds = str(d.resolve())
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    _DLL_DIR_HANDLES.append(os.add_dll_directory(ds))
+                except OSError:
+                    pass
+            if ds not in path_parts:
+                path_parts.insert(0, ds)
+        except Exception:
+            continue
+    os.environ["PATH"] = os.pathsep.join(path_parts)
+
+
+def _cuda_ort_runtime_ready(ort_mod) -> bool:
+    """Проверить без C++-спама ORT, реально ли грузятся CUDA/cuDNN DLL."""
+    global _CUDA_PROBE_DONE, _CUDA_PROBE_OK, _CUDA_PROBE_LOGGED
+    if _CUDA_PROBE_DONE and _CUDA_PROBE_OK is not None:
+        return _CUDA_PROBE_OK
+
+    _register_cuda_dll_dirs()
+
+    # Если установлен официальный helper onnxruntime.preload_dlls — вызовем мягко
+    preload = getattr(ort_mod, "preload_dlls", None)
+    if callable(preload):
+        try:
+            preload(cuda=True, cudnn=True)
+        except Exception:
+            pass
+
+    ort_file = getattr(ort_mod, "__file__", None)
+    if not ort_file:
+        # Mock / stub onnxruntime в unit-тестах
+        return True
+    capi_dir = Path(ort_file).resolve().parent / "capi"
+    cuda_lib = capi_dir / (
+        "onnxruntime_providers_cuda.dll" if os.name == "nt"
+        else ("libonnxruntime_providers_cuda.dylib" if platform.system() == "Darwin"
+              else "libonnxruntime_providers_cuda.so")
+    )
+    if not cuda_lib.is_file():
+        return True
+
+    ok = True
+    try:
+        import ctypes
+        if os.name == "nt":
+            # onnxruntime_providers_cuda.dll не грузится без cublasLt64_12.dll + cudnn64_9.dll/8.dll
+            ctypes.WinDLL(str(cuda_lib))
+        else:
+            ctypes.CDLL(str(cuda_lib))
+    except OSError as exc:
+        ok = False
+        if not _CUDA_PROBE_LOGGED:
+            _CUDA_PROBE_LOGGED = True
+            try:
+                from noah import journal
+                journal.log(
+                    "голос",
+                    "CUDA для ONNX Runtime недоступна (нет системных CUDA/cuDNN DLL) "
+                    "— использую DirectML/CPU без ошибок",
+                    str(exc)[:120],
+                )
+            except Exception:
+                pass
+    _CUDA_PROBE_DONE = True
+    _CUDA_PROBE_OK = ok
+    return ok
+
+
 def select_ort_providers(device: str = "auto") -> list[str]:
     """Выбрать оптимальный список ONNX Runtime провайдеров (GPU → CPU fallback).
 
     Порядок для `device="auto"`:
-      1. `CUDAExecutionProvider` (если доступен в onnxruntime и устройство auto/cuda);
+      1. `CUDAExecutionProvider` (если доступен в onnxruntime и его CUDA/cuDNN DLL загружаются);
       2. `DmlExecutionProvider` (DirectML на Windows для NVIDIA/AMD/Intel);
       3. `CPUExecutionProvider`.
     """
@@ -127,13 +252,18 @@ def select_ort_providers(device: str = "auto") -> list[str]:
         import onnxruntime as ort
         avail = set(ort.get_available_providers())
     except Exception:
+        ort = None
         avail = set()
     if dev == "cuda":
-        return ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
+        if "CUDAExecutionProvider" in avail and (ort is None or _cuda_ort_runtime_ready(ort)):
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if "DmlExecutionProvider" in avail:
+            return ["DmlExecutionProvider", "CPUExecutionProvider"]
+        return ["CPUExecutionProvider"]
     if dev in ("dml", "directml"):
         return ["DmlExecutionProvider", "CPUExecutionProvider"] if "DmlExecutionProvider" in avail else ["CPUExecutionProvider"]
     # auto
-    if "CUDAExecutionProvider" in avail:
+    if "CUDAExecutionProvider" in avail and (ort is None or _cuda_ort_runtime_ready(ort)):
         return ["CUDAExecutionProvider", "CPUExecutionProvider"]
     if "DmlExecutionProvider" in avail:
         return ["DmlExecutionProvider", "CPUExecutionProvider"]

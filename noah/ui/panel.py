@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
-    QSizePolicy,
+    QSizePolicy, QSlider, QSpinBox,
 )
 
 # Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
@@ -62,7 +62,7 @@ class _LazyRequests:
 
 requests = _LazyRequests()
 import psutil
-from noah import APP_NAME, BASE_DIR, __version__
+from noah import APP_NAME, BASE_DIR, RESOURCE_DIR, __version__
 from noah import config as cfgmod
 from noah import backup as backupmod
 from noah import i18n as i18nmod
@@ -75,6 +75,7 @@ from noah import voice as voicemod
 from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
 from noah import hardware as hwmod
 from noah import journal  # v0.9.17: чёрный ящик — панель тоже пишет шаги
+from noah import support as supportmod  # поддержка ПО и отчёты разработчику
 from noah import supervisor as supervisor_mod  # v0.33: белый список host в настройках
 from noah.supervisor import ALLOWED_HOSTS
 from noah.bus import BusClient
@@ -162,8 +163,10 @@ QPushButton#nav { background: transparent; color: @TEXT1@; text-align: left;
                   font-weight: 600; font-size: 14px; }
 QPushButton#nav:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@;
                         border: 1px solid @BORDER@; }
-QPushButton#nav:checked { background: rgba(139, 92, 246, 0.16);
-                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
+QPushButton#nav:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                          stop:0 rgba(139, 92, 246, 0.24), stop:1 rgba(99, 102, 241, 0.12));
+                          border: 1px solid @BORDER_STRONG@;
+                          border-left: 3px solid @ACCENT_LIGHT@; color: #ffffff; }
 QPushButton#nav:checked:disabled { color: @TEXT0@; }
 QLabel#miniState { color: @TEXT2@; font-size: 11px; }
 
@@ -205,10 +208,22 @@ QPushButton#danger { background: rgba(239, 68, 68, 0.12);
 QPushButton#danger:hover { background: rgba(239, 68, 68, 0.22); color: #ffffff; }
 
 /* ---------- карточки ---------- */
-QFrame#card { background: rgba(26, 26, 46, 0.82); border: 1px solid @BORDER@;
-              border-radius: 14px; }
+QFrame#card { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+              stop:0 rgba(28, 26, 48, 0.88), stop:1 rgba(18, 17, 34, 0.90));
+              border: 1px solid @BORDER@; border-radius: 14px; }
 QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
-                    background: rgba(30, 30, 52, 0.90); }
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 rgba(34, 31, 60, 0.94), stop:1 rgba(22, 20, 40, 0.95)); }
+QFrame#heroCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                  stop:0 rgba(139, 92, 246, 0.22), stop:0.55 rgba(30, 26, 58, 0.92),
+                  stop:1 rgba(14, 18, 36, 0.95));
+                  border: 1px solid rgba(167, 139, 250, 0.36); border-radius: 16px; }
+QFrame#cardActive { background: rgba(139, 92, 246, 0.14); border: 2px solid @ACCENT@;
+                    border-radius: 14px; }
+QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: @BG3@; }
+QSlider::sub-page:horizontal { border-radius: 3px; background: @ACCENT@; }
+QSlider::handle:horizontal { width: 16px; height: 16px; margin: -5px 0; border-radius: 8px;
+                             background: #ffffff; border: 2px solid @ACCENT@; }
 QLabel#heroTitle { font-size: 26px; font-weight: 800; color: #ffffff; }
 QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
 QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
@@ -1033,14 +1048,16 @@ class Panel(QMainWindow):
     PAGE_MIND = 12
     # 7 специализированных разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
     PAGE_STUDIO, PAGE_APPGEN, PAGE_ARCHMAP, PAGE_SECURITY = range(13, 17)
-    PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO = range(17, 20)
+    PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO, PAGE_AVATAR = range(17, 21)
+    PAGE_SUPPORT = 21
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
                    (3, "Память"), (4, "Действия"), (5, "Настройки"), (6, "Журнал"),
                    (7, "Пользователи"), (8, "Контакты"), (9, "Навыки"),
                    (10, "Проекты"), (11, "Проводник"), (12, "Разум"),
                    (13, "Студия"), (14, "Приложения"), (15, "Архитектура"),
                    (16, "Безопасность"), (17, "Авто и Офис"),
-                   (18, "Поиск и Агенты"), (19, "Разум PRO")]
+                   (18, "Поиск и Агенты"), (19, "Разум PRO"),
+                   (20, "Персонаж"), (21, "Поддержка")]
 
     # v0.9.4 «Говорящий Ной»: голос из аудио-потока → GUI (Qt сам переносит
     # сигнал в поток интерфейса — трогать виджеты из потока звука нельзя)
@@ -1150,6 +1167,12 @@ class Panel(QMainWindow):
         self._voice_stream_spoken = False    # ушла ли в рот хотя бы одна фраза
         self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
+        self._i18n_bindings: list[tuple[object, str, str]] = []
+        self._sec_leftover_paths: list[str] = []
+        self._archmap_svg_path = ""
+        self._appgen_last_url = ""
+        self._mp_script_path = ""
+        self._auto_office_url = ""
         # Фаза 5 «Профили»: кто сейчас за компьютером
         self._profile_v = str(self.cfg.get("profiles", {}).get("active") or "default")
         self._profiles_known = [str(k) for k in
@@ -1225,6 +1248,16 @@ class Panel(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
+        QShortcut(QKeySequence("Ctrl+1"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_HOME))
+        QShortcut(QKeySequence("Ctrl+2"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_CHAT))
+        QShortcut(QKeySequence("Ctrl+3"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_FILES))
+        QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_SETTINGS))
+        QShortcut(QKeySequence("Ctrl+Shift+M"), self).activated.connect(
+            self._speak_clicked)
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
@@ -1618,8 +1651,8 @@ class Panel(QMainWindow):
         # Проекты, Файлы) — с иконками, как в современных лаунчерах
         groups = (
             ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
-            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (3, "memory", "Память"),
-                        (8, "contact", "Контакты"))),
+            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
+                        (3, "memory", "Память"), (8, "contact", "Контакты"))),
             ("ИНСТРУМЕНТЫ", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
                              (10, "folder", "Проекты"), (11, "folder", "Проводник"),
                              (4, "zap", "Действия"))),
@@ -1628,7 +1661,7 @@ class Panel(QMainWindow):
                               (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
                               (19, "sparkle", "Разум PRO"))),
             ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
-                          (12, "brain", "Разум"))),
+                          (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
         )
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
@@ -1778,17 +1811,19 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
+        _lang_cur = getattr(self, "_ui_lang", "ru")
+        _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
         if collapsed:
             _uic = _qicon("users")
             self.profile_btn.setIcon(_uic if _uic is not None else QIcon())
             self.profile_btn.setText("" if _uic is not None else "👤")
-            self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
+            self.profile_btn.setToolTip(_prof_tip)
         else:
             self.profile_btn.setIcon(QIcon())
-            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+            self.profile_btn.setText(_prof_tip)
         self._side_collapse_btn.setText("▸" if collapsed else "◂")
         self._side_collapse_btn.setToolTip(
-            "Развернуть меню" if collapsed else "Свернуть меню (узкий режим)")
+            i18nmod.tr("side.expand" if collapsed else "side.collapse", _lang_cur))
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
             self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
@@ -1842,7 +1877,8 @@ class Panel(QMainWindow):
     def _set_ears_state(self, enabled: bool) -> None:
         btn = getattr(self, "_side_ears", None)
         if btn is not None:
-            btn.setText(" 👂 Уши: вкл" if enabled else " 👂 Уши: выкл")
+            lang = getattr(self, "_ui_lang", "ru")
+            btn.setText(i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang))
 
     def _voice_setup(self) -> None:
         """Подготовка ушей в фоне: наш движок faster-whisper → старт слушания.
@@ -1904,10 +1940,18 @@ class Panel(QMainWindow):
         self.input.setPlaceholderText(f"🎤 {text}")
 
     def _voice_error_gui(self, text: str) -> None:
-        # v0.9.17: голосовые ошибки/замечания — в чёрный ящик (виден в чате
-        # по «покажи журнал» и в data/journal.log — хозяин пришлёт файл)
+        # v0.9.17: голосовые ошибки/замечания — в чёрный ящик и авто-поддержку
+        msg_s = str(text or "")[:300]
+        low = msg_s.lower()
+        is_err = any(k in low for k in (
+            "ошиб", "сбой", "не удал", "fail", "error", "exception",
+            "отсутств", "не найден", "not found", "timeout", "нет микрофон",
+        ))
         try:
-            journal.log("панель", "голос: " + str(text)[:200])
+            if is_err:
+                journal.error("голос", "ошибка голосовой подсистемы", msg_s)
+            else:
+                journal.log("панель", "голос: " + msg_s[:200])
         except Exception:
             pass
         self._speak_state(False)
@@ -2256,17 +2300,29 @@ class Panel(QMainWindow):
         запустится — импорт окна в процессе панели не нужен.
         """
         try:
+            import shutil as _sh
             import subprocess
             import sys
             script = BASE_DIR / "check_voice.py"
-            if not script.is_file():
-                self.voice_error.emit("check_voice.py не найден — переустановите Ной.")
+            py_exe = (
+                (_sh.which("python") or _sh.which("py") or _sh.which("python3") or "")
+                if getattr(sys, "frozen", False)
+                else sys.executable
+            )
+            if not script.is_file() or not py_exe:
+                # Внутри собранного Noah.exe показываем быструю встроенную диагностику голоса
+                try:
+                    info = ve.ENGINE.status_line()
+                except Exception:
+                    info = "Голосовой движок инициализируется."
+                self._toast(APP_NAME, f"Диагностика голоса: {info}", 7000)
+                journal.log("панель", "голос: встроенная диагностика", info)
                 return
             kwargs = {}
             if sys.platform == "win32":
                 kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
             try:
-                subprocess.Popen([sys.executable, str(script), "--gui"],
+                subprocess.Popen([py_exe, str(script), "--gui"],
                                  cwd=str(BASE_DIR), **kwargs)
                 journal.log("панель", "голос: диагностика запущена в окне")
             except Exception as e:
@@ -2366,7 +2422,9 @@ class Panel(QMainWindow):
         устройстве. Это ЗВУК БЕЗ голосового движка — если не слышно,
         проблема точно в Windows/громкости, а не в Ной.
         """
-        sample = BASE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
+        sample = RESOURCE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
+        if not sample.exists():
+            sample = BASE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
         if not sample.exists():
             self.voice_error.emit("Файл сэмпла не найден — переустановите Ной "
                                   "(поверх, конфиг сохранится).")
@@ -2733,12 +2791,17 @@ class Panel(QMainWindow):
         self.stack.addWidget(self._automation_page()) # 17 «Авто и Офис»
         self.stack.addWidget(self._search_agents_page())  # 18 «Поиск и Агенты»
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
+        self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
+        self.stack.addWidget(self._support_page())    # 21 «Поддержка»
         return self.stack
 
     def _switch_page(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
         for b in self.nav_buttons:
             b.setChecked(int(b.property("page") or 0) == idx)
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused"):
+            prev.set_paused(idx != self.PAGE_AVATAR)
         if idx == self.PAGE_HOME:
             self.bus.send({"type": "stats.get"})
             self._refresh_home()
@@ -2783,6 +2846,10 @@ class Panel(QMainWindow):
             self.bus.send({"type": "search_agents.action", "action": "browser_status"})
         elif idx == self.PAGE_MIND_PRO:
             self.bus.send({"type": "mind_pro.action", "action": "status"})
+        elif idx == self.PAGE_AVATAR:
+            self._refresh_avatar_page()
+        elif idx == self.PAGE_SUPPORT:
+            self._refresh_support_page()
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -2852,6 +2919,7 @@ class Panel(QMainWindow):
 
         # герой
         hero = self._card()
+        hero.setObjectName("heroCard")
         # v0.9.3: FlowLayout — на узком окне кнопка «＋ Диалог» переносится
         # под текст, ничего не обрезается
         hv = FlowLayout(hero, spacing=16)
@@ -4192,7 +4260,26 @@ class Panel(QMainWindow):
             self.mind_agents_list.addItem(item)
 
     # ================================================================== ЭТАП 3: 7 ТЯЖЁЛЫХ РАЗДЕЛОВ UI
-    def _wrap_scroll_page(self, title: str, subtitle: str):
+    def _reg_i18n(self, widget, key: str, kind: str = "text"):
+        """Зарегистрировать виджет для живой смены языка через _apply_ui_language."""
+        if not hasattr(self, "_i18n_bindings") or self._i18n_bindings is None:
+            self._i18n_bindings = []
+        self._i18n_bindings.append((widget, key, kind))
+        return widget
+
+    def _browse_into(self, line_edit: QLineEdit, mode: str = "file",
+                     caption: str = "Выбор пути", filt: str = "All Files (*)") -> None:
+        """Открыть диалог выбора файла или папки и записать путь в QLineEdit."""
+        start_dir = line_edit.text().strip() or str(Path.home())
+        if mode == "dir":
+            chosen = QFileDialog.getExistingDirectory(self, caption, start_dir)
+        else:
+            chosen, _ = QFileDialog.getOpenFileName(self, caption, start_dir, filt)
+        if chosen:
+            line_edit.setText(chosen)
+
+    def _wrap_scroll_page(self, title: str, subtitle: str,
+                          title_key: str = "", sub_key: str = ""):
         w = QWidget()
         outer = QVBoxLayout(w)
         outer.setContentsMargins(22, 20, 22, 20)
@@ -4206,10 +4293,14 @@ class Panel(QMainWindow):
         v.setSpacing(12)
         cap = QLabel(title)
         cap.setObjectName("page")
+        if title_key:
+            self._reg_i18n(cap, title_key, "text")
         v.addWidget(cap)
         sub = QLabel(subtitle)
         sub.setObjectName("pageSub")
         sub.setWordWrap(True)
+        if sub_key:
+            self._reg_i18n(sub, sub_key, "text")
         v.addWidget(sub)
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
@@ -4218,8 +4309,10 @@ class Panel(QMainWindow):
     def _studio_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Студия (картинки, видео, книги)",
-            "Генерация изображений, видео и многоглавых книг (.md/.docx/.pdf/.fb2) "
+            "Генерация изображений, видео, фильмов, текстов и многоглавых книг (.md/.docx/.pdf/.fb2) "
             "с автовыгрузкой VRAM под тяжёлые движки ComfyUI и MoneyPrinterTurbo.",
+            title_key="studio.title",
+            sub_key="studio.sub",
         )
         c1 = self._card()
         cv1 = QVBoxLayout(c1)
@@ -4227,35 +4320,55 @@ class Panel(QMainWindow):
         cv1.setSpacing(8)
         cv1.addWidget(self._card_title("Создать медиа или книгу"))
         self.studio_prompt = QLineEdit()
-        self.studio_prompt.setPlaceholderText("Промпт / тема книги или ролика…")
+        self.studio_prompt.setPlaceholderText("Промпт / тема книги, фильма, текста или ролика…")
+        self._reg_i18n(self.studio_prompt, "studio.prompt_ph", "placeholder")
         cv1.addWidget(self.studio_prompt)
         r1 = QHBoxLayout()
         self.studio_book_title = QLineEdit()
         self.studio_book_title.setPlaceholderText("Название книги (для экспорта книги)")
+        self._reg_i18n(self.studio_book_title, "studio.title_ph", "placeholder")
+        self.studio_chapters_lbl = QLabel("Глав:")
+        self._reg_i18n(self.studio_chapters_lbl, "studio.chapters_lbl", "text")
+        self.studio_chapters = QSpinBox()
+        self.studio_chapters.setRange(1, 20)
+        self.studio_chapters.setValue(3)
         self.studio_book_fmt = QComboBox()
         self.studio_book_fmt.addItems(["md", "docx", "pdf", "fb2"])
         r1.addWidget(self.studio_book_title, 2)
+        r1.addWidget(self.studio_chapters_lbl)
+        r1.addWidget(self.studio_chapters)
         r1.addWidget(self.studio_book_fmt)
         cv1.addLayout(r1)
         r2 = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🎨 Картинка", "image"),
-            ("🎬 Видео", "video"),
-            ("📚 Книга", "book"),
-            ("↻ Галерея и движки", "status"),
+        self._studio_action_btns: list[QPushButton] = []
+        for lbl, key, act in (
+            ("🎨 Картинка", "studio.image", "image"),
+            ("🎬 Видео", "studio.video", "video"),
+            ("🎞 Фильм", "studio.movie", "movie"),
+            ("📝 Текст", "studio.text", "text"),
+            ("📚 Книга", "studio.book", "book"),
+            ("↻ Галерея и движки", "", "status"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            if key:
+                self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self._studio_send(a))
             r2.addWidget(b)
+            if act in ("image", "video", "movie", "text", "book"):
+                self._studio_action_btns.append(b)
         b_comfy = QPushButton("▶ ComfyUI")
         b_comfy.setObjectName("ghost")
         b_comfy.setCursor(Qt.PointingHandCursor)
-        b_comfy.clicked.connect(lambda: self.bus.send({
-            "type": "studio.action", "action": "engine", "sub": "start", "engine": "comfyui",
-        }))
+        b_comfy.clicked.connect(lambda: self._studio_send_engine("comfyui"))
         r2.addWidget(b_comfy)
+        b_mp = QPushButton("▶ MoneyPrinter")
+        b_mp.setObjectName("ghost")
+        b_mp.setCursor(Qt.PointingHandCursor)
+        b_mp.clicked.connect(lambda: self._studio_send_engine("moneyprinter"))
+        r2.addWidget(b_mp)
+        self._studio_action_btns.extend([b_comfy, b_mp])
         cv1.addLayout(r2)
         self.studio_prog = QProgressBar()
         self.studio_prog.setRange(0, 100)
@@ -4267,27 +4380,83 @@ class Panel(QMainWindow):
         self.studio_out.setReadOnly(True)
         self.studio_out.setMinimumHeight(140)
         cv1.addWidget(self.studio_out)
+        gal_row = QHBoxLayout()
+        gal_lbl = QLabel("Локальная галерея (двойной клик откроет файл):")
+        gal_lbl.setObjectName("pageSub")
+        self._reg_i18n(gal_lbl, "studio.gallery", "text")
+        gal_row.addWidget(gal_lbl, 1)
+        b_gal_open = QPushButton("📂 Открыть файл")
+        b_gal_open.setObjectName("ghost")
+        b_gal_open.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_gal_open, "btn.open", "text")
+        b_gal_open.clicked.connect(self._studio_open_selected)
+        gal_row.addWidget(b_gal_open)
+        cv1.addLayout(gal_row)
         self.studio_gallery_list = QListWidget()
         self.studio_gallery_list.setMinimumHeight(120)
+        self.studio_gallery_list.itemDoubleClicked.connect(lambda _it: self._studio_open_selected())
         cv1.addWidget(self.studio_gallery_list)
         v.addWidget(c1)
         v.addStretch(1)
         return w
 
-    def _studio_send(self, action: str) -> None:
+    def _studio_set_busy(self, busy: bool) -> None:
+        for b in getattr(self, "_studio_action_btns", []) or []:
+            try:
+                b.setEnabled(not busy)
+            except Exception:
+                pass
+
+    def _studio_send_engine(self, engine: str) -> None:
+        self._studio_set_busy(True)
         if hasattr(self, "studio_prog"):
-            if action in ("image", "video", "book", "engine"):
+            self.studio_prog.setValue(10)
+            self.studio_prog.show()
+        if hasattr(self, "studio_out"):
+            self.studio_out.setPlainText(f"Запускаю движок {engine}…")
+        self.bus.send({
+            "type": "studio.action",
+            "action": "engine",
+            "sub": "start",
+            "engine": engine,
+        })
+
+    def _studio_open_selected(self) -> None:
+        lst = getattr(self, "studio_gallery_list", None)
+        if lst is None or lst.currentItem() is None:
+            self._toast(APP_NAME, "Выберите файл в галерее Студии.", 3000)
+            return
+        it = lst.currentItem()
+        p = str(it.data(Qt.UserRole) or "").strip()
+        if not p:
+            txt = it.text()
+            if "(" in txt and txt.endswith(")"):
+                p = txt.rsplit("(", 1)[-1][:-1].strip()
+        if p and Path(p).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+        elif p:
+            self.bus.send({"type": "studio.action", "action": "open", "path": p})
+
+    def _studio_send(self, action: str) -> None:
+        if action in ("image", "video", "movie", "text", "book", "engine"):
+            self._studio_set_busy(True)
+        if hasattr(self, "studio_prog"):
+            if action in ("image", "video", "movie", "text", "book", "engine"):
                 self.studio_prog.setValue(8)
                 self.studio_prog.show()
             else:
                 self.studio_prog.hide()
         if hasattr(self, "studio_out") and action != "status":
             self.studio_out.setPlainText("Выполняю запрос в Студии…")
+        ch = int(self.studio_chapters.value()) if hasattr(self, "studio_chapters") else 3
+        prompt_val = self.studio_prompt.text().strip()
         self.bus.send({
             "type": "studio.action",
             "action": action,
-            "prompt": self.studio_prompt.text().strip(),
+            "prompt": prompt_val,
+            "script": prompt_val,
             "title": self.studio_book_title.text().strip() or "Книга Ноя",
+            "chapters": ch,
             "fmt": self.studio_book_fmt.currentText(),
         })
 
@@ -4295,7 +4464,9 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Генератор приложений (Appgen)",
             "Full-stack генерация через LLM + двухфазное код-ревью, окно прогресса, "
-            "живой раннер с логами, автоисправление ошибок и ветки дизайна.",
+            "живой раннер с логами, автоисправление ошибок, темы и ветки дизайна.",
+            title_key="appgen.title",
+            sub_key="appgen.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -4305,16 +4476,21 @@ class Panel(QMainWindow):
         r_in = QHBoxLayout()
         self.appgen_name = QLineEdit()
         self.appgen_name.setPlaceholderText("Имя приложения (или slug из списка)")
+        self._reg_i18n(self.appgen_name, "appgen.name_ph", "placeholder")
         self.appgen_kind = QComboBox()
         self.appgen_kind.addItems(["web", "fullstack", "python"])
         self.appgen_tpl = QComboBox()
         self.appgen_tpl.addItems(["default", "landing", "dashboard", "portfolio", "tool", "store"])
+        self.appgen_theme = QComboBox()
+        self.appgen_theme.addItems(["ocean", "emerald", "sunset", "dark", "light"])
         r_in.addWidget(self.appgen_name, 2)
         r_in.addWidget(self.appgen_kind)
         r_in.addWidget(self.appgen_tpl)
+        r_in.addWidget(self.appgen_theme)
         cv.addLayout(r_in)
         self.appgen_desc = QLineEdit()
         self.appgen_desc.setPlaceholderText("ТЗ / описание: что должно делать приложение…")
+        self._reg_i18n(self.appgen_desc, "appgen.prompt_ph", "placeholder")
         cv.addWidget(self.appgen_desc)
         self.appgen_prog = QProgressBar()
         self.appgen_prog.setRange(0, 100)
@@ -4322,28 +4498,56 @@ class Panel(QMainWindow):
         self.appgen_prog.setTextVisible(False)
         cv.addWidget(self.appgen_prog)
         rb = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("⚡ Создать", "generate"),
-            ("▶ Запустить", "start"),
-            ("■ Стоп", "stop"),
-            ("📜 Логи", "logs"),
-            ("🛠 Исправить ошибку", "autofix"),
-            ("🌿 Сохранить ветку", "branch"),
-            ("↻ Список", "list"),
+        for lbl, key, act in (
+            ("⚡ Создать", "appgen.generate", "generate"),
+            ("▶ Запустить", "appgen.start", "start"),
+            ("■ Стоп", "appgen.stop", "stop"),
+            ("🎨 Применить тему", "", "style"),
+            ("📜 Логи", "", "logs"),
+            ("🛠 Исправить ошибку", "", "autofix"),
+            ("🌿 Сохранить ветку", "", "branch"),
+            ("↻ Список", "appgen.list", "list"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            if key:
+                self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self._appgen_send(a))
             rb.addWidget(b)
+        self.appgen_open_url_btn = QPushButton("🌐 Открыть в браузере")
+        self.appgen_open_url_btn.setObjectName("ghost")
+        self.appgen_open_url_btn.setCursor(Qt.PointingHandCursor)
+        self.appgen_open_url_btn.setEnabled(False)
+        self.appgen_open_url_btn.clicked.connect(self._appgen_open_url)
+        rb.addWidget(self.appgen_open_url_btn)
         cv.addLayout(rb)
+        self.appgen_apps_list = QListWidget()
+        self.appgen_apps_list.setMaximumHeight(110)
+        self.appgen_apps_list.itemClicked.connect(
+            lambda it: self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0]))
+        )
+        self.appgen_apps_list.itemDoubleClicked.connect(
+            lambda it: (
+                self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0])),
+                self._appgen_send("start"),
+            )
+        )
+        cv.addWidget(self.appgen_apps_list)
         self.appgen_out = QPlainTextEdit()
         self.appgen_out.setReadOnly(True)
-        self.appgen_out.setMinimumHeight(200)
+        self.appgen_out.setMinimumHeight(180)
         cv.addWidget(self.appgen_out)
         v.addWidget(c)
         v.addStretch(1)
         return w
+
+    def _appgen_open_url(self) -> None:
+        url = str(getattr(self, "_appgen_last_url", "") or "").strip()
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+        else:
+            self._toast(APP_NAME, "Сначала запустите приложение.", 3000)
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
@@ -4359,6 +4563,7 @@ class Panel(QMainWindow):
             "description": self.appgen_desc.text().strip(),
             "kind": self.appgen_kind.currentText(),
             "template": self.appgen_tpl.currentText(),
+            "theme": self.appgen_theme.currentText() if hasattr(self, "appgen_theme") else "ocean",
         }
         if action == "branch":
             msg["sub"] = "save"
@@ -4370,30 +4575,52 @@ class Panel(QMainWindow):
             "Карта архитектуры (Archmap)",
             "Построение графа зависимостей проекта или текстового описания в SVG, PNG "
             "и интерактивный оффлайновый HTML-просмотрщик с zoom/pan и инспектором.",
+            title_key="archmap.title",
+            sub_key="archmap.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        repo_row = QHBoxLayout()
         self.archmap_repo = QLineEdit()
         self.archmap_repo.setPlaceholderText("Путь к локальной папке или GitHub URL (пусто — пакет Ноя)")
+        self._reg_i18n(self.archmap_repo, "archmap.root_ph", "placeholder")
+        b_repo_browse = QPushButton("📁 Обзор…")
+        b_repo_browse.setObjectName("ghost")
+        b_repo_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_repo_browse, "btn.browse", "text")
+        b_repo_browse.clicked.connect(
+            lambda: self._browse_into(self.archmap_repo, mode="dir", caption="Выберите папку проекта")
+        )
+        repo_row.addWidget(self.archmap_repo, 1)
+        repo_row.addWidget(b_repo_browse)
+        cv.addLayout(repo_row)
         self.archmap_desc = QLineEdit()
         self.archmap_desc.setPlaceholderText("Или описание: Gateway -> Auth -> Postgres; Worker -> Redis")
-        cv.addWidget(self.archmap_repo)
         cv.addWidget(self.archmap_desc)
         r = FlowLayout(margin=0, spacing=8)
         b_gen = QPushButton("🗺 Построить (SVG + HTML)")
         b_gen.setObjectName("ghost")
         b_gen.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_gen, "archmap.build", "text")
         b_gen.clicked.connect(self._archmap_build_clicked)
+        b_svg = QPushButton("🖼 Открыть SVG")
+        b_svg.setObjectName("ghost")
+        b_svg.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_svg, "archmap.svg", "text")
+        b_svg.clicked.connect(self._open_archmap_svg)
         b_open = QPushButton("🌐 Открыть HTML-карту")
         b_open.setObjectName("ghost")
         b_open.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_open, "archmap.html", "text")
         b_open.clicked.connect(self._open_archmap_html)
         r.addWidget(b_gen)
+        r.addWidget(b_svg)
         r.addWidget(b_open)
         cv.addLayout(r)
         self._archmap_html_path = ""
+        self._archmap_svg_path = ""
         self.archmap_out = QPlainTextEdit()
         self.archmap_out.setReadOnly(True)
         self.archmap_out.setMinimumHeight(180)
@@ -4420,11 +4647,20 @@ class Panel(QMainWindow):
         else:
             self._toast(APP_NAME, "Сначала постройте карту архитектуры.", 4000)
 
+    def _open_archmap_svg(self) -> None:
+        p = str(getattr(self, "_archmap_svg_path", "") or "")
+        if p and Path(p).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+        else:
+            self._toast(APP_NAME, "Сначала постройте карту архитектуры (SVG).", 4000)
+
     def _security_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Безопасность, Песочница и Обслуживание",
             "Единый центр: статус Надзирателя (DLP + whitelist + автоадаптация), Песочница, "
-            "аудит кода, скан хвостов/карантин, бэкапы ОС и игровых сейвов.",
+            "аудит кода, URL и файлов, скан хвостов/карантин, бэкапы ОС и игровых сейвов.",
+            title_key="security.title",
+            sub_key="security.sub",
         )
         # Живая панель Надзирателя и сетевого белого списка
         g_card = self._card()
@@ -4477,26 +4713,74 @@ class Panel(QMainWindow):
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        url_row = QHBoxLayout()
+        self.ed_sec_url = QLineEdit()
+        self.ed_sec_url.setPlaceholderText("URL или домен для аудита безопасности (https://…)")
+        self._reg_i18n(self.ed_sec_url, "security.url_ph", "placeholder")
+        b_url_chk = QPushButton("🌐 Проверить URL")
+        b_url_chk.setObjectName("ghost")
+        b_url_chk.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_url_chk, "security.audit_url", "text")
+        b_url_chk.clicked.connect(lambda: self.bus.send({
+            "type": "security.action", "action": "audit_url",
+            "url": self.ed_sec_url.text().strip(),
+        }))
+        url_row.addWidget(self.ed_sec_url, 1)
+        url_row.addWidget(b_url_chk)
+        cv.addLayout(url_row)
+
+        file_row = QHBoxLayout()
+        self.ed_sec_audit_path = QLineEdit()
+        self.ed_sec_audit_path.setPlaceholderText("Путь к файлу или архиву для анализа…")
+        self._reg_i18n(self.ed_sec_audit_path, "security.file_ph", "placeholder")
+        b_sec_browse = QPushButton("📁 Обзор…")
+        b_sec_browse.setObjectName("ghost")
+        b_sec_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_sec_browse, "btn.browse", "text")
+        b_sec_browse.clicked.connect(
+            lambda: self._browse_into(self.ed_sec_audit_path, mode="file", caption="Файл для аудита")
+        )
+        b_file_chk = QPushButton("🧪 Проверить файл")
+        b_file_chk.setObjectName("ghost")
+        b_file_chk.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_file_chk, "security.audit_file", "text")
+        b_file_chk.clicked.connect(lambda: self.bus.send({
+            "type": "security.action", "action": "audit_file",
+            "path": self.ed_sec_audit_path.text().strip(),
+        }))
+        file_row.addWidget(self.ed_sec_audit_path, 1)
+        file_row.addWidget(b_sec_browse)
+        file_row.addWidget(b_file_chk)
+        cv.addLayout(file_row)
+
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🛡 Статус защиты", "status"),
-            ("⚡ Отчёт адаптации", "adapt_whitelist"),
-            ("🔍 Аудит кода", "audit"),
-            ("🧹 Скан хвостов", "leftovers_scan"),
-            ("💾 Бэкап ОС", "os_backup"),
-            ("🎮 Сейвы игр", "game_saves"),
+        for lbl, key, act in (
+            ("🛡 Статус защиты", "security.status", "status"),
+            ("⚡ Отчёт адаптации", "security.adapt", "adapt_whitelist"),
+            ("🔍 Аудит кода", "security.audit", "audit"),
+            ("🧹 Скан хвостов", "security.leftovers", "leftovers_scan"),
+            ("💾 Бэкап ОС", "security.backup", "os_backup"),
+            ("🎮 Сейвы игр", "security.saves", "game_saves"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "security.action", "action": a,
             }))
             r.addWidget(b)
+        self.btn_sec_clean_leftovers = QPushButton("♻️ Убрать найденные в карантин")
+        self.btn_sec_clean_leftovers.setObjectName("ghost")
+        self.btn_sec_clean_leftovers.setCursor(Qt.PointingHandCursor)
+        self.btn_sec_clean_leftovers.setEnabled(False)
+        self._reg_i18n(self.btn_sec_clean_leftovers, "security.leftovers_clean", "text")
+        self.btn_sec_clean_leftovers.clicked.connect(self._sec_clean_leftovers_clicked)
+        r.addWidget(self.btn_sec_clean_leftovers)
         cv.addLayout(r)
         self.security_out = QPlainTextEdit()
         self.security_out.setReadOnly(True)
-        self.security_out.setMinimumHeight(240)
+        self.security_out.setMinimumHeight(220)
         self.security_out.setPlaceholderText(
             "Здесь появится отчёт Надзирателя, проверка доменов, журнал заблокированных запросов или аудит кода…"
         )
@@ -4505,11 +4789,32 @@ class Panel(QMainWindow):
         v.addStretch(1)
         return w
 
+    def _sec_clean_leftovers_clicked(self) -> None:
+        paths = list(getattr(self, "_sec_leftover_paths", []) or [])
+        if not paths:
+            self._toast(APP_NAME, "Сначала запустите скан хвостов программ.", 3000)
+            return
+        reply = QMessageBox.question(
+            self,
+            "Карантинная очистка",
+            f"Перенести найденные папки-хвосты ({len(paths)}) в архив-карантин?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            self.bus.send({
+                "type": "security.action",
+                "action": "leftovers_clean",
+                "paths": paths,
+            })
+
     def _automation_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Автоматизация (n8n) и Веб-офис (Univer)",
             "Автообнаружение и запуск n8n, локальный движок правил «Триггер → Действие» "
             "и локальный табличный/текстовый веб-редактор Univer.",
+            title_key="automation.title",
+            sub_key="automation.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -4517,28 +4822,38 @@ class Panel(QMainWindow):
         cv.setSpacing(8)
         r_rule = QHBoxLayout()
         self.auto_rule_name = QLineEdit()
-        self.auto_rule_name.setPlaceholderText("Имя правила или триггера")
+        self.auto_rule_name.setPlaceholderText("Имя правила или ID воркфлоу")
+        self._reg_i18n(self.auto_rule_name, "automation.name_ph", "placeholder")
+        self.auto_rule_trig = QComboBox()
+        self.auto_rule_trig.addItems(["manual", "webhook", "schedule"])
         self.auto_rule_act = QLineEdit()
         self.auto_rule_act.setPlaceholderText("Действие Ноя (напр. brain_ipw)")
+        self._reg_i18n(self.auto_rule_act, "automation.act_ph", "placeholder")
         r_rule.addWidget(self.auto_rule_name, 1)
+        r_rule.addWidget(self.auto_rule_trig)
         r_rule.addWidget(self.auto_rule_act, 1)
         cv.addLayout(r_rule)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("↻ Статус n8n", "status"),
-            ("▶ Запустить n8n", "setup"),
-            ("📋 Правила", "rules"),
-            ("➕ Добавить правило", "add_rule"),
-            ("📊 Веб-офис (Univer)", "office_url"),
-            ("📂 Файлы офиса", "office_list"),
+        for lbl, key, act in (
+            ("↻ Статус n8n", "automation.status", "status"),
+            ("▶ Запустить n8n", "automation.setup", "setup"),
+            ("📋 Правила", "automation.rules", "rules"),
+            ("🔗 Воркфлоу", "automation.workflows", "workflows"),
+            ("➕ Добавить правило", "automation.add_rule", "add_rule"),
+            ("🗑 Удалить правило", "automation.del_rule", "delete_rule"),
+            ("▶ Выполнить правило", "automation.trig_rule", "trigger_rule"),
+            ("📊 Веб-офис (Univer)", "automation.office_url", "office_url"),
+            ("📂 Файлы офиса", "automation.office_list", "office_list"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "automation.action",
                 "action": a,
                 "name": self.auto_rule_name.text().strip(),
+                "trigger": self.auto_rule_trig.currentText() if hasattr(self, "auto_rule_trig") else "manual",
                 "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
             }))
             r.addWidget(b)
@@ -4555,39 +4870,59 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Умный поиск (FTS5 + DeepDoc) и Агенты-руки",
             "Полнотекстовый FTS5-поиск по файлам, индексация DOCX/PDF/MD в RAG, "
-            "установка Browser-use в 1 клик, автообнаружение CLI, GUI OCR и SkillForge.",
+            "автономный браузер Browser-use, автообнаружение CLI, GUI OCR и SkillForge.",
+            title_key="search_agents.title",
+            sub_key="search_agents.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         self.sa_query = QLineEdit()
-        self.sa_query.setPlaceholderText("Запрос для FTS5-поиска или путь к документу для DeepDoc RAG…")
+        self.sa_query.setPlaceholderText("Запрос для FTS5-поиска или задача для браузер-агента…")
+        self._reg_i18n(self.sa_query, "search_agents.query_ph", "placeholder")
         cv.addWidget(self.sa_query)
+        doc_row = QHBoxLayout()
+        self.sa_doc_path = QLineEdit()
+        self.sa_doc_path.setPlaceholderText("Путь к документу (.md, .txt, .docx, .pdf) для DeepDoc RAG…")
+        self._reg_i18n(self.sa_doc_path, "search_agents.doc_ph", "placeholder")
+        b_sa_browse = QPushButton("📄 Обзор…")
+        b_sa_browse.setObjectName("ghost")
+        b_sa_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_sa_browse, "btn.browse", "text")
+        b_sa_browse.clicked.connect(lambda: self._browse_into(
+            self.sa_doc_path, mode="file", caption="Документ для индексации",
+            filt="Documents (*.md *.txt *.docx *.pdf *.py);;All Files (*)",
+        ))
+        doc_row.addWidget(self.sa_doc_path, 1)
+        doc_row.addWidget(b_sa_browse)
+        cv.addLayout(doc_row)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🔎 FTS5 поиск", "fts_search"),
-            ("📑 В RAG (DeepDoc)", "ingest_doc"),
-            ("🌐 Browser статус", "browser_status"),
-            ("⬇ Установить Browser-use", "browser_install"),
-            ("⌨ CLI утилиты", "cli_discover"),
-            ("👁 GUI снимок", "gui_observe"),
-            ("✨ Предложить навык", "skill_suggest"),
+        for lbl, key, act in (
+            ("🔎 FTS5 поиск", "search_agents.fts", "fts_search"),
+            ("📑 В RAG (DeepDoc)", "search_agents.ingest", "ingest_doc"),
+            ("🚀 Запустить в браузере", "search_agents.browser_run", "browser_search"),
+            ("🌐 Browser статус", "search_agents.browser", "browser_status"),
+            ("⬇ Установить Browser-use", "search_agents.browser_install", "browser_install"),
+            ("⌨ CLI утилиты", "search_agents.cli", "cli_discover"),
+            ("👁 GUI снимок", "search_agents.gui", "gui_observe"),
+            ("✨ Предложить навык", "search_agents.skill", "skill_suggest"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "search_agents.action",
                 "action": a,
                 "query": self.sa_query.text().strip(),
-                "path": self.sa_query.text().strip(),
+                "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
             }))
             r.addWidget(b)
         cv.addLayout(r)
         self.search_agents_out = QPlainTextEdit()
         self.search_agents_out.setReadOnly(True)
-        self.search_agents_out.setMinimumHeight(220)
+        self.search_agents_out.setMinimumHeight(210)
         cv.addWidget(self.search_agents_out)
         v.addWidget(c)
         v.addStretch(1)
@@ -4598,48 +4933,956 @@ class Panel(QMainWindow):
             "Разум PRO: Мозги, Безлимит, Дообучение и Код-ревью",
             "Адаптивный роутинг под тип задачи, выгрузка LLM из VRAM для Студии, "
             "безлимитный режим, QLoRA/Unsloth датасет + журнал и двухфазное код-ревью.",
+            title_key="mind_pro.title",
+            sub_key="mind_pro.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        top_flags = FlowLayout(margin=0, spacing=12)
         self.mp_unlimited = QCheckBox("Безлимитный режим тяжёлых операций (unlimited_heavy_mode)")
         self.mp_unlimited.setChecked(bool(((self.cfg.get("brains") or {}).get("unlimited_heavy_mode", False))))
+        self._reg_i18n(self.mp_unlimited, "mind_pro.unlimited", "text")
         self.mp_unlimited.toggled.connect(lambda val: self.bus.send({
             "type": "mind_pro.action", "action": "unlimited_toggle", "unlimited": bool(val),
         }))
-        cv.addWidget(self.mp_unlimited)
+        top_flags.addWidget(self.mp_unlimited)
+        self.mp_review_use_llm = QCheckBox("LLM-глубина Code Review")
+        self._reg_i18n(self.mp_review_use_llm, "mind_pro.use_llm", "text")
+        top_flags.addWidget(self.mp_review_use_llm)
+        cv.addLayout(top_flags)
+        file_row = QHBoxLayout()
         self.mp_review_path = QLineEdit()
-        self.mp_review_path.setPlaceholderText("Путь к .py/.js файлу для двухфазного код-ревью…")
-        cv.addWidget(self.mp_review_path)
+        self.mp_review_path.setPlaceholderText("Путь к .py/.js файлу для код-ревью или скрипту train_unsloth.py…")
+        self._reg_i18n(self.mp_review_path, "mind_pro.file_ph", "placeholder")
+        b_mp_browse = QPushButton("📄 Обзор…")
+        b_mp_browse.setObjectName("ghost")
+        b_mp_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_mp_browse, "btn.browse", "text")
+        b_mp_browse.clicked.connect(lambda: self._browse_into(
+            self.mp_review_path, mode="file", caption="Файл для Code Review / обучения",
+            filt="Code & Scripts (*.py *.js *.ts *.java *.json);;All Files (*)",
+        ))
+        file_row.addWidget(self.mp_review_path, 1)
+        file_row.addWidget(b_mp_browse)
+        cv.addLayout(file_row)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("↻ Статус мозгов и GPU", "status"),
-            ("🧹 Освободить VRAM", "release_vram"),
-            ("📦 Экспорт QLoRA + журнал", "finetune_prepare"),
-            ("🚀 Запустить QLoRA/Unsloth", "finetune_launch"),
-            ("🔬 Код-ревью файла", "code_review"),
-            ("🧠 Консолидировать память", "consolidate"),
-            ("🛡 Чекпоинты", "checkpoints"),
+        for lbl, key, act, dry in (
+            ("↻ Статус мозгов и GPU", "mind_pro.status", "status", False),
+            ("🧹 Освободить VRAM", "mind_pro.release_vram", "release_vram", False),
+            ("📦 Экспорт QLoRA + журнал", "mind_pro.ft_prepare", "finetune_prepare", False),
+            ("🧪 Пробный прогон QLoRA", "mind_pro.ft_dry", "finetune_launch", True),
+            ("🚀 Запустить QLoRA/Unsloth", "mind_pro.ft_launch", "finetune_launch", False),
+            ("🔬 Код-ревью файла", "mind_pro.code_review", "code_review", False),
+            ("🧠 Консолидировать память", "mind_pro.consolidate", "consolidate", False),
+            ("🛡 Чекпоинты", "mind_pro.checkpoints", "checkpoints", False),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, a=act: self.bus.send({
+            self._reg_i18n(b, key, "text")
+            b.clicked.connect(lambda _=False, a=act, dr=dry: self.bus.send({
                 "type": "mind_pro.action",
                 "action": a,
                 "path": self.mp_review_path.text().strip(),
+                "script_path": (
+                    self.mp_review_path.text().strip()
+                    if self.mp_review_path.text().strip().endswith(".py")
+                    else str(getattr(self, "_mp_script_path", "") or "")
+                ),
+                "dry_run": dr,
+                "use_llm": self.mp_review_use_llm.isChecked() if hasattr(self, "mp_review_use_llm") else False,
                 "unlimited": self.mp_unlimited.isChecked(),
             }))
             r.addWidget(b)
         cv.addLayout(r)
         self.mind_pro_out = QPlainTextEdit()
         self.mind_pro_out.setReadOnly(True)
-        self.mind_pro_out.setMinimumHeight(230)
+        self.mind_pro_out.setMinimumHeight(220)
         cv.addWidget(self.mind_pro_out)
         v.addWidget(c)
         v.addStretch(1)
         return w
+
+    def _avatar_page(self) -> QWidget:
+        w, v = self._wrap_scroll_page(
+            "Персонаж и 3D-аватар",
+            "Живой 3D/2D предпросмотр, настройка размера и ракурса, тест мимики и речи, "
+            "галерея 40+ CC0-моделей Grab3D и импорт своих .vrm / .glb файлов.",
+        )
+        # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
+        top_row = QHBoxLayout()
+        top_row.setSpacing(14)
+
+        # Левая карточка: живая сцена предпросмотра
+        prev_card = self._card()
+        prev_card.setFixedWidth(290)
+        pv = QVBoxLayout(prev_card)
+        pv.setContentsMargins(16, 14, 16, 14)
+        pv.setSpacing(10)
+        pv.addWidget(self._card_title("Живой предпросмотр"))
+
+        self._avp_stage_box = QFrame()
+        self._avp_stage_box.setFixedSize(256, 256)
+        self._avp_stage_box.setStyleSheet(
+            "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.62, "
+            "stop:0 #231e4f, stop:0.65 #131129, stop:1 #0b0a17); "
+            "border: 1px solid rgba(167, 139, 250, 0.35); border-radius: 16px; }"
+        )
+        stage_lay = QVBoxLayout(self._avp_stage_box)
+        stage_lay.setContentsMargins(18, 18, 18, 18)
+        stage_lay.setAlignment(Qt.AlignCenter)
+        self._avp_stage_lay = stage_lay
+        self._avp_preview = None
+        pv.addWidget(self._avp_stage_box, 0, Qt.AlignHCenter)
+
+        self.avp_status_lbl = QLabel("Активен: Андроид RK900")
+        self.avp_status_lbl.setObjectName("pageSub")
+        self.avp_status_lbl.setWordWrap(True)
+        self.avp_status_lbl.setAlignment(Qt.AlignCenter)
+        pv.addWidget(self.avp_status_lbl)
+        top_row.addWidget(prev_card, 0)
+
+        # Правая карточка: Параметры + Тест мимики + Импорт
+        ctrl_card = self._card()
+        cv = QVBoxLayout(ctrl_card)
+        cv.setContentsMargins(16, 14, 16, 14)
+        cv.setSpacing(10)
+        cv.addWidget(self._card_title("Параметры отображения и живость"))
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        # Размер на экране (90..280 px)
+        sz_row = QHBoxLayout()
+        cur_sz = int(self.cfg.get("ui", {}).get("avatar_size", 150) or 150)
+        self.avp_size_slider = QSlider(Qt.Horizontal)
+        self.avp_size_slider.setRange(90, 280)
+        self.avp_size_slider.setValue(max(90, min(280, cur_sz)))
+        self.avp_size_val = QLabel(f"{self.avp_size_slider.value()} px")
+        self.avp_size_val.setFixedWidth(56)
+        self.avp_size_slider.valueChanged.connect(self._on_avatar_size_changed)
+        sz_row.addWidget(self.avp_size_slider, 1)
+        sz_row.addWidget(self.avp_size_val)
+        form.addRow("Размер на экране:", sz_row)
+
+        # Ракурс камеры 3D
+        self.avp_cam_cmb = QComboBox()
+        _no_wheel(self.avp_cam_cmb)
+        for clbl, cmode in (("Портрет (крупно)", "portrait"),
+                            ("По пояс", "bust"),
+                            ("В полный рост", "full")):
+            self.avp_cam_cmb.addItem(clbl, cmode)
+        cur_cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait").lower()
+        cidx = self.avp_cam_cmb.findData(cur_cam)
+        self.avp_cam_cmb.setCurrentIndex(cidx if cidx >= 0 else 0)
+        self.avp_cam_cmb.currentIndexChanged.connect(
+            lambda _i: self._on_avatar_camera_changed(str(self.avp_cam_cmb.currentData() or "portrait"))
+        )
+        form.addRow("Ракурс 3D-камеры:", self.avp_cam_cmb)
+
+        # Режим рендера (синхронизируется с Настройками)
+        self.avp_rend_cmb = QComboBox()
+        _no_wheel(self.avp_rend_cmb)
+        for rlbl, rval in (
+            ("Авто (3D WebEngine + 2D откат)", "auto"),
+            ("Живой 3D (WebEngine + Three.js / VRM)", "web3d"),
+            ("Лёгкий 2D (QPainter)", "qpainter"),
+        ):
+            self.avp_rend_cmb.addItem(rlbl, rval)
+        cur_r = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto").lower()
+        ridx = self.avp_rend_cmb.findData(cur_r)
+        self.avp_rend_cmb.setCurrentIndex(ridx if ridx >= 0 else 0)
+        self.avp_rend_cmb.currentIndexChanged.connect(self._on_avatar_page_renderer_changed)
+        form.addRow("Движок рендера:", self.avp_rend_cmb)
+
+        # Поверх окон + сброс позиции
+        vis_row = QHBoxLayout()
+        self.avp_cb_show = QCheckBox("Показывать поверх всех окон")
+        self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
+        self.avp_cb_show.toggled.connect(self._on_avatar_page_show_toggled)
+        btn_reset_pos = QPushButton("⌖ Сбросить место")
+        btn_reset_pos.setObjectName("miniGhost")
+        btn_reset_pos.setCursor(Qt.PointingHandCursor)
+        btn_reset_pos.clicked.connect(self._avatar_reset_position)
+        vis_row.addWidget(self.avp_cb_show, 1)
+        vis_row.addWidget(btn_reset_pos)
+        form.addRow("Оверлей:", vis_row)
+        cv.addLayout(form)
+
+        # Тест состояний и эмоций
+        cv.addWidget(QLabel("Проверка состояний и мимики:"))
+        state_flow = FlowLayout(margin=0, spacing=6)
+        for slbl, sval in (
+            ("Покой", "idle"),
+            ("Слушает", "listening"),
+            ("Думает", "thinking"),
+            ("Действует", "acting"),
+            ("Ждёт ответа", "waiting_confirm"),
+            ("Ошибка", "error"),
+        ):
+            sb = QPushButton(slbl)
+            sb.setObjectName("miniGhost")
+            sb.setCursor(Qt.PointingHandCursor)
+            sb.clicked.connect(lambda _=False, st=sval: self._avatar_test_state(st))
+            state_flow.addWidget(sb)
+        cv.addLayout(state_flow)
+
+        emo_flow = FlowLayout(margin=0, spacing=6)
+        for elbl, eval_s in (
+            ("Нейтрально", "neutral"),
+            ("Радость", "happy"),
+            ("Любопытство", "curious"),
+            ("Фокус", "focused"),
+            ("Тревога", "alert"),
+        ):
+            eb = QPushButton(elbl)
+            eb.setObjectName("miniGhost")
+            eb.setCursor(Qt.PointingHandCursor)
+            eb.clicked.connect(lambda _=False, em=eval_s: self._avatar_test_emotion(em))
+            emo_flow.addWidget(eb)
+        b_talk = QPushButton("🗣 Тест липсинка (3 с)")
+        b_talk.setObjectName("miniGhost")
+        b_talk.setCursor(Qt.PointingHandCursor)
+        b_talk.clicked.connect(self._avatar_test_speech)
+        emo_flow.addWidget(b_talk)
+        b_nod = QPushButton("👋 Кивок")
+        b_nod.setObjectName("miniGhost")
+        b_nod.setCursor(Qt.PointingHandCursor)
+        b_nod.clicked.connect(self._avatar_test_nod)
+        emo_flow.addWidget(b_nod)
+        cv.addLayout(emo_flow)
+
+        # Кнопки импорта своих моделей
+        imp_row = FlowLayout(margin=0, spacing=8)
+        b_imp = QPushButton("＋ Импорт .vrm / .glb…")
+        b_imp.setObjectName("ghost")
+        b_imp.setCursor(Qt.PointingHandCursor)
+        b_imp.clicked.connect(self._avatar_import_vrm)
+        b_scan = QPushButton("📁 Папка с моделями…")
+        b_scan.setObjectName("ghost")
+        b_scan.setCursor(Qt.PointingHandCursor)
+        b_scan.clicked.connect(self._avatar_scan_folder)
+        b_spr = QPushButton("🎨 Сгенерировать спрайты 2D")
+        b_spr.setObjectName("ghost")
+        b_spr.setCursor(Qt.PointingHandCursor)
+        b_spr.setToolTip("Создать PNG-спрайты из текущей GLB-модели через render_sprites (нужен trimesh)")
+        b_spr.clicked.connect(self._avatar_render_sprites_cur)
+        for btn_x in (b_imp, b_scan, b_spr):
+            imp_row.addWidget(btn_x)
+        cv.addLayout(imp_row)
+        cv.addStretch(1)
+        top_row.addWidget(ctrl_card, 1)
+        v.addLayout(top_row)
+
+        # ── Нижняя карточка: Галерея персонажей с фильтрами ──
+        gal_card = self._card()
+        gv = QVBoxLayout(gal_card)
+        gv.setContentsMargins(16, 14, 16, 14)
+        gv.setSpacing(10)
+        gv.addWidget(self._card_title("Галерея персонажей (встроенные, Grab3D CC0 и свои файлы)"))
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        self.avp_search = QLineEdit()
+        self.avp_search.setPlaceholderText("Поиск персонажа по имени или описанию…")
+        self.avp_search.textChanged.connect(lambda _t: self._rebuild_avatar_gallery())
+        self.avp_cb_ready_only = QCheckBox("Только готовые")
+        self.avp_cb_ready_only.toggled.connect(lambda _b: self._rebuild_avatar_gallery())
+        filter_row.addWidget(self.avp_search, 1)
+        filter_row.addWidget(self.avp_cb_ready_only)
+        gv.addLayout(filter_row)
+
+        self._avp_cat = "all"
+        self._avp_cat_btns: dict[str, QPushButton] = {}
+        cat_flow = FlowLayout(margin=0, spacing=6)
+        for cat_id, cat_name in alib.GALLERY_CATEGORIES:
+            cb = QPushButton(cat_name)
+            cb.setObjectName("chipBtn")
+            cb.setCheckable(True)
+            cb.setChecked(cat_id == "all")
+            cb.setCursor(Qt.PointingHandCursor)
+            cb.clicked.connect(lambda _=False, cid=cat_id: self._set_avatar_gallery_cat(cid))
+            self._avp_cat_btns[cat_id] = cb
+            cat_flow.addWidget(cb)
+        gv.addLayout(cat_flow)
+
+        self._avp_grid_host = QWidget()
+        self._avp_grid = QGridLayout(self._avp_grid_host)
+        self._avp_grid.setContentsMargins(0, 4, 0, 0)
+        self._avp_grid.setSpacing(10)
+        gv.addWidget(self._avp_grid_host)
+        v.addWidget(gal_card)
+        v.addStretch(1)
+        return w
+
+    def _ensure_avatar_preview(self) -> None:
+        if not hasattr(self, "_avp_stage_lay"):
+            return
+        if self._avp_preview is None:
+            rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            prev = Avatar(size=220, fps=24, parent=self._avp_stage_box,
+                          renderer=rend, embedded=True, camera_mode=cam)
+            self._avp_stage_lay.addWidget(prev, 0, Qt.AlignCenter)
+            self._avp_preview = prev
+            prev.show()
+            on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
+            if hasattr(prev, "set_paused"):
+                prev.set_paused(not on_page)
+
+    def _sync_avatar_preview(self) -> None:
+        prev = getattr(self, "_avp_preview", None)
+        if prev is None:
+            return
+        on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
+        if hasattr(prev, "set_paused"):
+            prev.set_paused(not on_page)
+        cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+        if cur and (alib.is_builtin(cur) or alib.style_ready(cur)):
+            prev.set_style(cur)
+        rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+        if prev._renderer_pref != rend:
+            prev.set_renderer(rend)
+        cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+        prev.set_camera_mode(cam)
+        if hasattr(self, "avp_status_lbl"):
+            name = alib.MODELS.get(cur, {}).get("name", cur)
+            rmode = prev.renderer_mode()
+            self.avp_status_lbl.setText(
+                f"Активен: {name} · профиль «{getattr(self, '_profile_v', 'default')}» · рендер {rmode}"
+            )
+
+    def _refresh_avatar_page(self) -> None:
+        if not hasattr(self, "_avp_grid"):
+            return
+        self._ensure_avatar_preview()
+        self._sync_avatar_preview()
+        if hasattr(self, "avp_size_slider"):
+            cur_sz = int(self.cfg.get("ui", {}).get("avatar_size", 150) or 150)
+            self.avp_size_slider.blockSignals(True)
+            self.avp_size_slider.setValue(max(90, min(280, cur_sz)))
+            self.avp_size_slider.blockSignals(False)
+            self.avp_size_val.setText(f"{self.avp_size_slider.value()} px")
+        if hasattr(self, "avp_cam_cmb"):
+            cur_cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            idx = self.avp_cam_cmb.findData(cur_cam)
+            if idx >= 0:
+                self.avp_cam_cmb.blockSignals(True)
+                self.avp_cam_cmb.setCurrentIndex(idx)
+                self.avp_cam_cmb.blockSignals(False)
+        if hasattr(self, "avp_rend_cmb"):
+            cur_r = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            idx = self.avp_rend_cmb.findData(cur_r)
+            if idx >= 0:
+                self.avp_rend_cmb.blockSignals(True)
+                self.avp_rend_cmb.setCurrentIndex(idx)
+                self.avp_rend_cmb.blockSignals(False)
+        if hasattr(self, "avp_cb_show"):
+            self.avp_cb_show.blockSignals(True)
+            self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
+            self.avp_cb_show.blockSignals(False)
+        self._rebuild_avatar_gallery()
+
+    def _set_avatar_gallery_cat(self, cat_id: str) -> None:
+        self._avp_cat = cat_id
+        for cid, btn in getattr(self, "_avp_cat_btns", {}).items():
+            btn.setChecked(cid == cat_id)
+        self._rebuild_avatar_gallery()
+
+    def _rebuild_avatar_gallery(self) -> None:
+        if not hasattr(self, "_avp_grid"):
+            return
+        while self._avp_grid.count():
+            item = self._avp_grid.takeAt(0)
+            wdg = item.widget()
+            if wdg is not None:
+                wdg.deleteLater()
+
+        q = self.avp_search.text().strip().lower() if hasattr(self, "avp_search") else ""
+        ready_only = bool(self.avp_cb_ready_only.isChecked()) if hasattr(self, "avp_cb_ready_only") else False
+        cat = getattr(self, "_avp_cat", "all")
+        active_st = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+
+        rows = []
+        for m in alib.list_models():
+            grp = str(m.get("ui_group") or ("builtin" if m.get("builtin") else "casual"))
+            if cat != "all" and grp != cat:
+                continue
+            if ready_only and not m.get("ready"):
+                continue
+            if q:
+                hay = f"{m.get('name', '')} {m.get('style', '')} {m.get('desc', '')}".lower()
+                if q not in hay:
+                    continue
+            rows.append(m)
+
+        if not rows:
+            empty = QLabel("По выбранным фильтрам персонажей не найдено.")
+            empty.setObjectName("pageSub")
+            self._avp_grid.addWidget(empty, 0, 0)
+            return
+
+        cols = 3
+        for idx, m in enumerate(rows):
+            st = str(m["style"])
+            is_act = (st == active_st)
+            is_ready = bool(m.get("ready"))
+
+            card = QFrame()
+            card.setObjectName("cardActive" if is_act else "card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(12, 10, 12, 10)
+            cl.setSpacing(6)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(10)
+            thumb = QLabel()
+            thumb.setFixedSize(46, 46)
+            thumb.setAlignment(Qt.AlignCenter)
+            pp = alib.portrait_path(st) if not m.get("builtin") else None
+            pm_ok = False
+            if pp is not None:
+                try:
+                    pm = QPixmap(str(pp))
+                    if not pm.isNull():
+                        thumb.setPixmap(pm.scaled(46, 46, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+                        pm_ok = True
+                except Exception:
+                    pm_ok = False
+            if not pm_ok:
+                if st == "android":
+                    thumb.setText("RK")
+                    thumb.setStyleSheet(
+                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0ea5e9, stop:1 #1e293b); "
+                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                    )
+                elif st == "aria-3d":
+                    thumb.setText("АР")
+                    thumb.setStyleSheet(
+                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #8b5cf6, stop:1 #312e81); "
+                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                    )
+                else:
+                    thumb.setText("3D" if is_ready else "CC0")
+                    thumb.setStyleSheet(
+                        "background: rgba(139, 92, 246, 0.18); color: #c4b5fd; "
+                        "font-weight: 700; font-size: 12px; border-radius: 10px;"
+                    )
+            hdr.addWidget(thumb)
+
+            title_box = QVBoxLayout()
+            title_box.setSpacing(2)
+            t_lbl = QLabel(str(m.get("name", st)))
+            t_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #ffffff;")
+            t_lbl.setWordWrap(True)
+            badge_txt = str(m.get("ui_badge") or ("Встроенный" if m.get("builtin") else "CC0 3D"))
+            if is_act:
+                badge_txt += " · ★ Активен"
+            elif is_ready:
+                badge_txt += " · ✓ Готов"
+            b_lbl = QLabel(badge_txt)
+            b_lbl.setStyleSheet("font-size: 11px; color: #a78bfa;" if is_act or is_ready else "font-size: 11px; color: #94a3b8;")
+            title_box.addWidget(t_lbl)
+            title_box.addWidget(b_lbl)
+            hdr.addLayout(title_box, 1)
+            cl.addLayout(hdr)
+
+            desc_lbl = QLabel(str(m.get("desc", "")))
+            desc_lbl.setObjectName("pageSub")
+            desc_lbl.setWordWrap(True)
+            desc_lbl.setMaximumHeight(40)
+            cl.addWidget(desc_lbl)
+
+            act_row = QHBoxLayout()
+            act_row.setSpacing(6)
+            if is_act:
+                btn = QPushButton("✓ Выбран сейчас")
+                btn.setObjectName("ghost")
+                btn.setEnabled(False)
+            elif is_ready:
+                btn = QPushButton("Выбрать")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, s=st: self._select_avatar_style(s))
+            else:
+                btn = QPushButton("Скачать и выбрать")
+                btn.setObjectName("ghost")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, s=st: self._avatar_install(explicit_style=s))
+            act_row.addWidget(btn, 1)
+
+            if m.get("custom"):
+                b_del = QPushButton("✕")
+                b_del.setObjectName("danger")
+                b_del.setFixedWidth(34)
+                b_del.setCursor(Qt.PointingHandCursor)
+                b_del.setToolTip("Удалить импортированный файл")
+                b_del.clicked.connect(lambda _=False, s=st: self._avatar_remove_custom(s))
+                act_row.addWidget(b_del)
+
+            cl.addLayout(act_row)
+            self._avp_grid.addWidget(card, idx // cols, idx % cols)
+
+    def _select_avatar_style(self, style: str) -> None:
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+        try:
+            fresh = cfgmod.load()
+            alib.bind_profile_avatar(fresh, getattr(self, "_profile_v", None), style)
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+        try:
+            alib.set_active(style)
+        except Exception:
+            pass
+        if hasattr(self, "cmb_avatar_style"):
+            idx = self.cmb_avatar_style.findData(style)
+            if idx >= 0:
+                self.cmb_avatar_style.blockSignals(True)
+                self.cmb_avatar_style.setCurrentIndex(idx)
+                self.cmb_avatar_style.blockSignals(False)
+        if self.avatar is not None:
+            self.avatar.set_style(style)
+        self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
+
+    def _avatar_remove_custom(self, style: str) -> None:
+        if alib.remove_custom(style):
+            cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+            if cur == style:
+                self._select_avatar_style("android")
+            else:
+                self._refresh_avatar_combo()
+                self._rebuild_avatar_gallery()
+
+    def _on_avatar_size_changed(self, size: int) -> None:
+        sz = max(80, min(360, int(size or 150)))
+        self.cfg.setdefault("ui", {})["avatar_size"] = sz
+        if hasattr(self, "avp_size_slider"):
+            self.avp_size_slider.blockSignals(True)
+            self.avp_size_slider.setValue(max(90, min(280, sz)))
+            self.avp_size_slider.blockSignals(False)
+        if hasattr(self, "avp_size_val"):
+            self.avp_size_val.setText(f"{sz} px")
+        if self.avatar is not None and hasattr(self.avatar, "set_size"):
+            self.avatar.set_size(sz)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_size"] = sz
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_camera_changed(self, mode: str) -> None:
+        m = str(mode or "portrait").strip().lower()
+        if m not in ("portrait", "bust", "full"):
+            m = "portrait"
+        self.cfg.setdefault("ui", {})["avatar_camera"] = m
+        if hasattr(self, "avp_cam_cmb"):
+            idx = self.avp_cam_cmb.findData(m)
+            if idx >= 0:
+                self.avp_cam_cmb.blockSignals(True)
+                self.avp_cam_cmb.setCurrentIndex(idx)
+                self.avp_cam_cmb.blockSignals(False)
+        if self.avatar is not None and hasattr(self.avatar, "set_camera_mode"):
+            self.avatar.set_camera_mode(m)
+        if getattr(self, "_avp_preview", None) is not None:
+            self._avp_preview.set_camera_mode(m)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_camera"] = m
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_page_renderer_changed(self, _idx: int) -> None:
+        if not hasattr(self, "avp_rend_cmb"):
+            return
+        rend = str(self.avp_rend_cmb.currentData() or "auto")
+        if hasattr(self, "cmb_avatar_renderer"):
+            ridx = self.cmb_avatar_renderer.findData(rend)
+            if ridx >= 0:
+                self.cmb_avatar_renderer.setCurrentIndex(ridx)
+                return
+        self.cfg.setdefault("ui", {})["avatar_renderer"] = rend
+        if self.avatar is not None:
+            self.avatar.set_renderer(rend)
+        self._sync_avatar_preview()
+
+    def _on_avatar_page_show_toggled(self, checked: bool) -> None:
+        if hasattr(self, "cb_avatar"):
+            self.cb_avatar.setChecked(bool(checked))
+        else:
+            self._show_avatar(bool(checked))
+
+    def _avatar_reset_position(self) -> None:
+        try:
+            from noah.ui.avatar import POS_FILE
+            if POS_FILE.exists():
+                POS_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+        if self.avatar is not None:
+            self.avatar.place_default()
+        self._toast(APP_NAME, "Позиция аватара сброшена в правый нижний угол.", 4000)
+
+    def _avatar_test_state(self, st: str) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_state(st)
+
+    def _avatar_test_emotion(self, em: str) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_emotion(em, duration_s=4.5)
+
+    def _avatar_test_speech(self) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_speaking(True, 0.80)
+        QTimer.singleShot(2800, lambda: [
+            w.set_speaking(False)
+            for w in (self.avatar, getattr(self, "_avp_preview", None))
+            if w is not None
+        ])
+
+    def _avatar_test_nod(self) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None and hasattr(w, "trigger_nod"):
+                w.trigger_nod()
+
+    def _avatar_scan_folder(self) -> None:
+        try:
+            folder = QFileDialog.getExistingDirectory(self, "Папка с 3D-моделями (.vrm / .glb)", str(Path.home()))
+        except Exception:
+            folder = ""
+        if not folder:
+            return
+        try:
+            added = alib.scan_folder(folder)
+            self._refresh_avatar_combo()
+            self._refresh_avatar_page()
+            self._toast(APP_NAME, f"Найдено и подключено моделей: {len(added)}.", 5000)
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось просканировать папку: {exc}", 6000)
+
+    def _avatar_render_sprites_cur(self) -> None:
+        cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+        if alib.is_builtin(cur):
+            self._toast(APP_NAME, "Встроенные 3D-персонажи не нуждаются в спрайтах.", 5000)
+            return
+        mp = alib.resolve_3d_model_path(cur) or alib.model_path(cur)
+        if mp is None:
+            self._toast(APP_NAME, "Сначала скачайте или импортируйте 3D-модель.", 5000)
+            return
+        disp_name = alib.MODELS.get(cur, {}).get("name", cur)
+
+        def _work():
+            ok = alib.run_render_sprites(style=cur, model_path=mp)
+            self.avatar_install_done.emit((cur, disp_name, alib.portrait_ready(cur), True, ok, ""))
+
+        threading.Thread(target=_work, daemon=True, name="avatar-render-sprites").start()
+        self._toast(APP_NAME, f"Генерирую спрайты для «{disp_name}» в фоне…", 5000)
+
+    # ============================================================== ПОДДЕРЖКА ПО
+    def _support_page(self) -> QWidget:
+        w, v = self._wrap_scroll_page(
+            "Поддержка ПО и отчёты разработчику",
+            f"Автоматический сбор и отправка журналов сбоев и ошибок (включая голос, "
+            f"мозги, 3D-персонажа и все разделы), а также форма прямого обращения "
+            f"на почту разработчика: {supportmod.SUPPORT_EMAIL}.",
+        )
+        # Карточка 1: Канал доставки и авто-отчёты
+        c_cfg = self._card()
+        cv1 = QVBoxLayout(c_cfg)
+        cv1.setContentsMargins(16, 14, 16, 14)
+        cv1.setSpacing(8)
+        cv1.addWidget(self._card_title(f"Канал доставки ({supportmod.SUPPORT_EMAIL}) и авто-отчёты"))
+
+        row_tr = QHBoxLayout()
+        row_tr.setSpacing(8)
+        self.sup_transport_lbl = QLabel("Определяю настроенную почту…")
+        self.sup_transport_lbl.setWordWrap(True)
+        self.sup_transport_lbl.setObjectName("subtitle")
+        row_tr.addWidget(self.sup_transport_lbl, 1)
+        b_mail_cfg = QPushButton("⚙ Настроить почту")
+        b_mail_cfg.setObjectName("ghost")
+        b_mail_cfg.setCursor(Qt.PointingHandCursor)
+        b_mail_cfg.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+        row_tr.addWidget(b_mail_cfg)
+        cv1.addLayout(row_tr)
+
+        s_cfg = supportmod.support_settings(self.cfg)
+        self.sup_auto_cb = QCheckBox(
+            f"Автоматически собирать и отправлять отчёт о сбоях и системных ошибках на {supportmod.SUPPORT_EMAIL}"
+        )
+        self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+        cv1.addWidget(self.sup_auto_cb)
+
+        self.sup_logs_cb = QCheckBox(
+            "Прикладывать санитизированный журнал действий, crash-логи и параметры ПК "
+            "(пароли, токены, API-ключи и номера карт вырезаются)"
+        )
+        self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+        cv1.addWidget(self.sup_logs_cb)
+
+        row_cnt = QHBoxLayout()
+        row_cnt.setSpacing(8)
+        self.sup_contact_ed = QLineEdit()
+        self.sup_contact_ed.setText(str(s_cfg.get("sender_contact") or ""))
+        self.sup_contact_ed.setPlaceholderText("Ваш email или Telegram для обратного ответа (необязательно)…")
+        row_cnt.addWidget(self.sup_contact_ed, 1)
+        b_save_sup = QPushButton("💾 Сохранить")
+        b_save_sup.setObjectName("ghost")
+        b_save_sup.setCursor(Qt.PointingHandCursor)
+        b_save_sup.clicked.connect(self._support_save_settings)
+        row_cnt.addWidget(b_save_sup)
+        cv1.addLayout(row_cnt)
+        v.addWidget(c_cfg)
+
+        # Карточка 2: Написать письмо в поддержку
+        c_mail = self._card()
+        cv2 = QVBoxLayout(c_mail)
+        cv2.setContentsMargins(16, 14, 16, 14)
+        cv2.setSpacing(8)
+        cv2.addWidget(self._card_title(f"Написать письмо разработчику ({supportmod.SUPPORT_EMAIL})"))
+
+        row_meta = QHBoxLayout()
+        row_meta.setSpacing(8)
+        self.sup_cat_cb = QComboBox()
+        self.sup_cat_cb.addItems([
+            "Ошибка в разделе",
+            "Сбой или зависание",
+            "Голос и микрофон",
+            "Модели и GPU",
+            "3D-персонаж",
+            "Предложение по улучшению",
+            "Другое",
+        ])
+        self.sup_cat_cb.setMinimumWidth(190)
+        row_meta.addWidget(self.sup_cat_cb)
+        self.sup_subject_ed = QLineEdit()
+        self.sup_subject_ed.setPlaceholderText("Тема письма (например: Ошибка при запуске голоса / модели)…")
+        row_meta.addWidget(self.sup_subject_ed, 1)
+        cv2.addLayout(row_meta)
+
+        self.sup_body_ed = QPlainTextEdit()
+        self.sup_body_ed.setPlaceholderText(
+            "Опишите, что произошло, что вы нажимали перед ошибкой и какой результат ожидали…"
+        )
+        self.sup_body_ed.setMinimumHeight(110)
+        cv2.addWidget(self.sup_body_ed)
+
+        self.sup_attach_diag_cb = QCheckBox(
+            "Приложить диагностический пакет (последние ошибки, хвост журнала, crash-логи и параметры ПК)"
+        )
+        self.sup_attach_diag_cb.setChecked(True)
+        cv2.addWidget(self.sup_attach_diag_cb)
+
+        btns = FlowLayout(margin=0, spacing=8)
+        b_send = QPushButton(f"✉ Отправить на {supportmod.SUPPORT_EMAIL}")
+        b_send.setObjectName("accent")
+        b_send.setCursor(Qt.PointingHandCursor)
+        b_send.clicked.connect(self._support_send_letter)
+        btns.addWidget(b_send)
+
+        b_mailto = QPushButton("🌐 Открыть в почтовике (mailto:)")
+        b_mailto.setObjectName("ghost")
+        b_mailto.setCursor(Qt.PointingHandCursor)
+        b_mailto.clicked.connect(self._support_open_mailto)
+        btns.addWidget(b_mailto)
+
+        b_prev = QPushButton("👁 Предпросмотр лога")
+        b_prev.setObjectName("ghost")
+        b_prev.setCursor(Qt.PointingHandCursor)
+        b_prev.clicked.connect(self._support_preview_diag)
+        btns.addWidget(b_prev)
+
+        b_copy = QPushButton("📋 Скопировать отчёт")
+        b_copy.setObjectName("ghost")
+        b_copy.setCursor(Qt.PointingHandCursor)
+        b_copy.clicked.connect(self._support_copy_diag)
+        btns.addWidget(b_copy)
+        cv2.addLayout(btns)
+
+        self.sup_status_lbl = QLabel("")
+        self.sup_status_lbl.setWordWrap(True)
+        self.sup_status_lbl.setObjectName("subtitle")
+        cv2.addWidget(self.sup_status_lbl)
+
+        self.sup_preview_out = QPlainTextEdit()
+        self.sup_preview_out.setReadOnly(True)
+        self.sup_preview_out.setMinimumHeight(140)
+        self.sup_preview_out.setPlaceholderText(
+            "Здесь отображается собираемый диагностический пакет или текст выбранного отчёта…"
+        )
+        cv2.addWidget(self.sup_preview_out)
+        v.addWidget(c_mail)
+
+        # Карточка 3: Журнал авто-отчётов и писем
+        c_hist = self._card()
+        cv3 = QVBoxLayout(c_hist)
+        cv3.setContentsMargins(16, 14, 16, 14)
+        cv3.setSpacing(8)
+        cv3.addWidget(self._card_title("История отчётов об ошибках и обращений"))
+
+        hbtns = FlowLayout(margin=0, spacing=8)
+        for lbl, slot in (
+            ("↻ Обновить", self._refresh_support_page),
+            ("📤 Доотправить очередь", self._support_flush_outbox),
+            ("🧪 Проверить фиксацию ошибки", self._support_test_error),
+            ("🗑 Очистить историю", self._support_clear_history),
+        ):
+            hb = QPushButton(lbl)
+            hb.setObjectName("ghost")
+            hb.setCursor(Qt.PointingHandCursor)
+            hb.clicked.connect(slot)
+            hbtns.addWidget(hb)
+        cv3.addLayout(hbtns)
+
+        self.sup_history_list = QListWidget()
+        self.sup_history_list.setMinimumHeight(160)
+        self.sup_history_list.itemClicked.connect(self._support_history_clicked)
+        cv3.addWidget(self.sup_history_list)
+        v.addWidget(c_hist)
+
+        v.addStretch(1)
+        return w
+
+    def _refresh_support_page(self) -> None:
+        self.cfg = cfgmod.load()
+        self._apply_support_status({
+            "settings": supportmod.support_settings(self.cfg),
+            "transport": supportmod.detect_transport_status(self.cfg),
+            "history": supportmod.list_history(60),
+        })
+        self.bus.send({"type": "support.status"})
+
+    def _apply_support_status(self, payload: dict) -> None:
+        s_cfg = payload.get("settings") or {}
+        if hasattr(self, "sup_auto_cb") and "auto_send_errors" in s_cfg:
+            self.sup_auto_cb.blockSignals(True)
+            self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+            self.sup_auto_cb.blockSignals(False)
+        if hasattr(self, "sup_logs_cb") and "include_logs" in s_cfg:
+            self.sup_logs_cb.blockSignals(True)
+            self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+            self.sup_logs_cb.blockSignals(False)
+        if hasattr(self, "sup_contact_ed") and "sender_contact" in s_cfg:
+            if not self.sup_contact_ed.hasFocus():
+                self.sup_contact_ed.setText(str(s_cfg.get("sender_contact") or ""))
+        tr = payload.get("transport") or {}
+        if hasattr(self, "sup_transport_lbl") and tr:
+            state = "✔ Автоотправка активна" if tr.get("ready") else "ℹ Резервный режим (mailto: + локальная очередь)"
+            self.sup_transport_lbl.setText(f"{state} — {tr.get('label', '')}")
+        if hasattr(self, "sup_history_list") and "history" in payload:
+            self.sup_history_list.clear()
+            _st_map = {
+                "sent_smtp": "✔ Отправлено SMTP",
+                "sent_gmail": "✔ Отправлено Gmail",
+                "mailto_opened": "🌐 Открыто mailto",
+                "queued_outbox": "⏳ В очереди",
+                "error": "⚠ Ошибка отправки",
+            }
+            for it in payload.get("history") or []:
+                st_lbl = _st_map.get(str(it.get("status") or ""), str(it.get("status") or "?"))
+                line = (
+                    f"[{it.get('ts', '?')}] {st_lbl} | {it.get('category', '')} | "
+                    f"{it.get('subject', '')} — {it.get('info', '')}"
+                )
+                item = QListWidgetItem(line)
+                item.setData(Qt.UserRole, str(it.get("report_file") or ""))
+                self.sup_history_list.addItem(item)
+
+    def _support_save_settings(self) -> None:
+        self.bus.send({
+            "type": "support.save_settings",
+            "auto_send_errors": self.sup_auto_cb.isChecked(),
+            "include_logs": self.sup_logs_cb.isChecked(),
+            "sender_contact": self.sup_contact_ed.text().strip(),
+        })
+        self._toast(APP_NAME, "Настройки поддержки сохранены.", 3500)
+
+    def _support_send_letter(self) -> None:
+        subj = self.sup_subject_ed.text().strip()
+        body = self.sup_body_ed.toPlainText().strip()
+        if not subj and not body:
+            self._toast(APP_NAME, "Напишите тему или текст обращения перед отправкой.", 4500)
+            return
+        cat = self.sup_cat_cb.currentText()
+        if hasattr(self, "sup_status_lbl"):
+            self.sup_status_lbl.setText(f"Отправляю обращение на {supportmod.SUPPORT_EMAIL}…")
+        self.bus.send({
+            "type": "support.send",
+            "category": cat,
+            "subject": subj or f"[Ной] {cat}",
+            "message": body,
+            "include_diag": self.sup_attach_diag_cb.isChecked(),
+            "contact": self.sup_contact_ed.text().strip(),
+            "open_mailto": True,
+        })
+
+    def _support_open_mailto(self) -> None:
+        cat = self.sup_cat_cb.currentText()
+        subj = self.sup_subject_ed.text().strip() or f"[Ной v{__version__}] {cat}"
+        body = self.sup_body_ed.toPlainText().strip()
+        if self.sup_attach_diag_cb.isChecked():
+            pkg = supportmod.collect_diagnostic_package(
+                category=cat,
+                summary=body or subj,
+                contact=self.sup_contact_ed.text().strip(),
+            )
+            self.sup_preview_out.setPlainText(pkg)
+            full_text = pkg
+        else:
+            full_text = supportmod.sanitize_report_text(body, self.cfg)
+        url = supportmod.compose_mailto_url(subj, full_text)
+        QDesktopServices.openUrl(QUrl(url))
+        self._toast(APP_NAME, f"Открываю почтовый клиент для {supportmod.SUPPORT_EMAIL}.", 4500)
+
+    def _support_preview_diag(self) -> None:
+        self.bus.send({
+            "type": "support.preview",
+            "category": self.sup_cat_cb.currentText(),
+            "subject": self.sup_subject_ed.text().strip(),
+            "message": self.sup_body_ed.toPlainText().strip(),
+            "contact": self.sup_contact_ed.text().strip(),
+        })
+
+    def _support_copy_diag(self) -> None:
+        txt = self.sup_preview_out.toPlainText().strip()
+        if not txt:
+            txt = supportmod.collect_diagnostic_package(
+                category=self.sup_cat_cb.currentText(),
+                summary=self.sup_body_ed.toPlainText().strip() or self.sup_subject_ed.text().strip(),
+                contact=self.sup_contact_ed.text().strip(),
+            )
+            self.sup_preview_out.setPlainText(txt)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(txt)
+        self._toast(APP_NAME, "Диагностический отчёт скопирован в буфер обмена.", 3500)
+
+    def _support_flush_outbox(self) -> None:
+        self.bus.send({"type": "support.flush"})
+
+    def _support_test_error(self) -> None:
+        journal.error("проверка_поддержки", "тестовая фиксация сбоя пользователем", "проверка тракта Поддержки ПО")
+        QTimer.singleShot(400, self._refresh_support_page)
+        self._toast(APP_NAME, f"Тестовая ошибка зафиксирована (цель: {supportmod.SUPPORT_EMAIL}).", 5000)
+
+    def _support_clear_history(self) -> None:
+        self.bus.send({"type": "support.clear"})
+
+    def _support_history_clicked(self, item: QListWidgetItem) -> None:
+        rf = str(item.data(Qt.UserRole) or "").strip()
+        if rf and Path(rf).is_file():
+            try:
+                self.sup_preview_out.setPlainText(Path(rf).read_text(encoding="utf-8", errors="replace"))
+            except Exception as exc:
+                self.sup_preview_out.setPlainText(f"Не удалось прочитать файл отчёта: {exc}")
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
@@ -5055,8 +6298,8 @@ class Panel(QMainWindow):
 
         self.cb_model.currentTextChanged.connect(_local_model_hint_update)
         _local_model_hint_update(self.cb_model.currentText())
-        self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 512)))
-        self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
+        self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 3072)))
+        self.ed_num_predict.setPlaceholderText("3072 (или до 16384) — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
         fl.addRow("Максимум ответа (токены):", self.ed_num_predict)
         # Выбор слоёв GPU (brains.local.num_gpu) для Ollama и llama.cpp
@@ -5099,6 +6342,41 @@ class Panel(QMainWindow):
         _hw_row.addWidget(self.btn_hw_refresh, 0)
         fl.addRow("Железо и VRAM:", _hw_row)
         self._refresh_hw_status(force=False)
+        self.cmb_setup_profile = QComboBox()
+        _no_wheel(self.cmb_setup_profile)
+        for _prof_lbl, _prof_val in (
+            ("Умный автоподбор под ваш ПК (рекомендуется)", "recommended"),
+            ("Лёгкий режим (CPU / до 2.6 ГБ)", "lite"),
+            ("Максимальное качество (16+ ГБ RAM / GPU)", "performance"),
+            ("Ручной / только облако (без автозагрузки)", "manual"),
+        ):
+            self.cmb_setup_profile.addItem(_prof_lbl, _prof_val)
+        _cur_sp = str(self.cfg["brains"].get("setup_profile", "recommended") or "recommended").strip().lower()
+        _sp_idx = self.cmb_setup_profile.findData(_cur_sp)
+        self.cmb_setup_profile.setCurrentIndex(_sp_idx if _sp_idx >= 0 else 0)
+        self.cmb_setup_profile.setToolTip(
+            "Профиль подбора локальных ИИ-моделей при первом запуске или переподборе."
+        )
+        fl.addRow("Профиль моделей ИИ:", self.cmb_setup_profile)
+
+        _mdir_row = QHBoxLayout()
+        self.ed_models_dir = QLineEdit(str(self.cfg["brains"].get("models_dir", "") or ""))
+        self.ed_models_dir.setPlaceholderText("Автовыбор лучшего диска (или укажите свой путь, например D:\\Noah\\models)")
+        self.btn_models_dir_browse = QPushButton("Обзор…")
+        self.btn_models_dir_browse.setObjectName("ghost")
+        self.btn_models_dir_browse.setCursor(Qt.PointingHandCursor)
+
+        def _pick_models_dir() -> None:
+            start_dir = self.ed_models_dir.text().strip() or str(Path.home())
+            chosen = QFileDialog.getExistingDirectory(self, "Папка для хранения моделей ИИ", start_dir)
+            if chosen:
+                self.ed_models_dir.setText(chosen)
+
+        self.btn_models_dir_browse.clicked.connect(_pick_models_dir)
+        _mdir_row.addWidget(self.ed_models_dir, 1)
+        _mdir_row.addWidget(self.btn_models_dir_browse, 0)
+        fl.addRow("Папка моделей ИИ:", _mdir_row)
+
         _prov_row = QHBoxLayout()
         self.lbl_storage_dir = QLabel(self._format_storage_label())
         self.lbl_storage_dir.setObjectName("pageSub")
@@ -5724,7 +7002,7 @@ class Panel(QMainWindow):
         self.btn_avatar_install = QPushButton("Установить выбранный аватар")
         self.btn_avatar_install.setObjectName("ghost")
         self.btn_avatar_install.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_install.clicked.connect(self._avatar_install)
+        self.btn_avatar_install.clicked.connect(lambda _=False: self._avatar_install())
         _avatar_row.addWidget(self.btn_avatar_install, 1)
         self.btn_avatar_import_vrm = QPushButton("Импорт .vrm / .glb…")
         self.btn_avatar_import_vrm.setObjectName("ghost")
@@ -5748,6 +7026,11 @@ class Panel(QMainWindow):
         self.cmb_avatar_renderer.setCurrentIndex(_ridx if _ridx >= 0 else 0)
         self.cmb_avatar_renderer.currentIndexChanged.connect(self._avatar_renderer_changed)
         flu.addRow("Рендер аватара:", self.cmb_avatar_renderer)
+        _btn_open_studio = QPushButton("🎭 Открыть Студию персонажа и галерею (40+ моделей)…")
+        _btn_open_studio.setObjectName("ghost")
+        _btn_open_studio.setCursor(Qt.PointingHandCursor)
+        _btn_open_studio.clicked.connect(lambda: self._switch_page(self.PAGE_AVATAR))
+        flu.addRow("", _btn_open_studio)
         # совместимость со старым кодом/тестами: кнопка «Самурай» — это
         # установка выбранной модели (раньше проект знал только самурая)
         self.btn_samurai = self.btn_avatar_install
@@ -6545,15 +7828,39 @@ class Panel(QMainWindow):
         cv.addLayout(row)
         v.addWidget(card, 1)
 
-        # v0.32.4: системные навыки SKILL.md — читаем из реестра напрямую
-        # (read-only: тело не выполняется, только показываем).
+        # v0.32.4 / v0.38.1: системные навыки SKILL.md — каталогизированы по категориям,
+        # предназначениям, поиску и сортировке (read-only: тело не выполняется, только показываем).
         scard = self._card()
         scv = QVBoxLayout(scard)
         scv.setContentsMargins(16, 14, 16, 14)
         scv.setSpacing(8)
-        scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
+        scv.addWidget(self._card_title("Системные навыки (SKILL.md) — каталог"))
+
+        sfilt = FlowLayout(margin=0, spacing=8)
+        self.skills_sys_search = QLineEdit()
+        self.skills_sys_search.setPlaceholderText("Поиск по навыкам (название, тема, инструмент)…")
+        self.skills_sys_search.setMinimumWidth(220)
+        self.skills_sys_search.textChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_cat = QComboBox()
+        _no_wheel(self.skills_sys_cat)
+        self.skills_sys_cat.addItem("Все категории", "")
+        self.skills_sys_cat.currentIndexChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_purpose = QComboBox()
+        _no_wheel(self.skills_sys_purpose)
+        self.skills_sys_purpose.addItem("Все назначения", "")
+        self.skills_sys_purpose.currentIndexChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_sort = QComboBox()
+        _no_wheel(self.skills_sys_sort)
+        self.skills_sys_sort.addItem("Сортировка: по категориям", "category")
+        self.skills_sys_sort.addItem("Сортировка: по названию (А–Я)", "title")
+        self.skills_sys_sort.addItem("Сортировка: по назначению", "purpose")
+        self.skills_sys_sort.currentIndexChanged.connect(self._apply_system_skills_filter)
+        for _fw in (self.skills_sys_search, self.skills_sys_cat, self.skills_sys_purpose, self.skills_sys_sort):
+            sfilt.addWidget(_fw)
+        scv.addLayout(sfilt)
+
         self.system_skills_list = QListWidget()
-        self.system_skills_list.setMinimumHeight(180)
+        self.system_skills_list.setMinimumHeight(240)
         self.system_skills_list.setWordWrap(True)
         self.system_skills_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.system_skills_list.setUniformItemSizes(False)
@@ -6580,11 +7887,17 @@ class Panel(QMainWindow):
         self.system_skills_status.setObjectName("pageSub")
         self.system_skills_status.setWordWrap(True)
         scv.addWidget(self.system_skills_status)
+        self.system_skills_body_scroll = QScrollArea()
+        self.system_skills_body_scroll.setWidgetResizable(True)
+        self.system_skills_body_scroll.setMaximumHeight(240)
+        self.system_skills_body_scroll.setVisible(False)
         self.system_skills_body = QLabel("")
         self.system_skills_body.setObjectName("pageSub")
         self.system_skills_body.setWordWrap(True)
+        self.system_skills_body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.system_skills_body.setVisible(False)
-        scv.addWidget(self.system_skills_body)
+        self.system_skills_body_scroll.setWidget(self.system_skills_body)
+        scv.addWidget(self.system_skills_body_scroll)
         v.addWidget(scard)
 
         # Кликабельные плагины (hot-plug без перезапуска)
@@ -6794,12 +8107,14 @@ class Panel(QMainWindow):
         self.bus.send({"type": "skills.uninstall", "name": pl.get("name")})
 
     def _load_system_skills(self) -> None:
-        """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
+        """Системные навыки SKILL.md — читаем реестр напрямую и раскладываем по категориям."""
         status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
         try:
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
             items = reg.list_skills()
+            cats = reg.categories_summary()
+            purps = reg.purposes_summary()
             try:
                 self._fill_plugins(reg.list_plugins(), total=len(items))
             except Exception:
@@ -6807,29 +8122,118 @@ class Panel(QMainWindow):
         except Exception as exc:
             self.system_skills_list.clear()
             self.system_skills_body.setVisible(False)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(False)
             status_lbl.setText(f"Системные навыки недоступны: {exc}")
             return
-        self.system_skills_list.clear()
+
         self._system_skills_cache = items
+        if hasattr(self, "skills_sys_cat"):
+            cur_cat = str(self.skills_sys_cat.currentData() or "")
+            self.skills_sys_cat.blockSignals(True)
+            self.skills_sys_cat.clear()
+            self.skills_sys_cat.addItem(f"Все категории ({len(items)})", "")
+            for c in cats:
+                if int(c.get("count") or 0) > 0:
+                    self.skills_sys_cat.addItem(
+                        f"{c.get('icon', '')} {c['label']} ({c['count']})".strip(),
+                        c["id"],
+                    )
+            idx_c = self.skills_sys_cat.findData(cur_cat)
+            self.skills_sys_cat.setCurrentIndex(idx_c if idx_c >= 0 else 0)
+            self.skills_sys_cat.blockSignals(False)
+
+        if hasattr(self, "skills_sys_purpose"):
+            cur_p = str(self.skills_sys_purpose.currentData() or "")
+            self.skills_sys_purpose.blockSignals(True)
+            self.skills_sys_purpose.clear()
+            self.skills_sys_purpose.addItem("Все назначения", "")
+            for p in purps:
+                if int(p.get("count") or 0) > 0:
+                    self.skills_sys_purpose.addItem(f"{p['label']} ({p['count']})", p["id"])
+            idx_p = self.skills_sys_purpose.findData(cur_p)
+            self.skills_sys_purpose.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+            self.skills_sys_purpose.blockSignals(False)
+
+        self._apply_system_skills_filter()
+
+    def _apply_system_skills_filter(self, *_args) -> None:
+        status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
+        items = list(getattr(self, "_system_skills_cache", []) or [])
+        cat = str(self.skills_sys_cat.currentData() or "") if hasattr(self, "skills_sys_cat") else ""
+        purp = str(self.skills_sys_purpose.currentData() or "") if hasattr(self, "skills_sys_purpose") else ""
+        q = self.skills_sys_search.text().strip().lower() if hasattr(self, "skills_sys_search") else ""
+        sort_by = str(self.skills_sys_sort.currentData() or "category") if hasattr(self, "skills_sys_sort") else "category"
+
+        filtered = []
         for s in items:
+            if cat and s.get("category") != cat:
+                continue
+            if purp and s.get("purpose") != purp:
+                continue
+            if q:
+                hay = " ".join(
+                    str(s.get(k) or "") for k in ("name", "title", "description", "category_label", "purpose_label")
+                ).lower()
+                if q not in hay:
+                    continue
+            filtered.append(s)
+
+        if sort_by == "title":
+            filtered.sort(key=lambda s: str(s.get("title") or s.get("name") or "").lower())
+        elif sort_by == "purpose":
+            filtered.sort(key=lambda s: (str(s.get("purpose_label") or ""), str(s.get("title") or s.get("name") or "").lower()))
+        else:
+            try:
+                from noah.skills import SKILL_CATEGORIES
+                order = {row[0]: i for i, row in enumerate(SKILL_CATEGORIES)}
+            except Exception:
+                order = {}
+            filtered.sort(key=lambda s: (
+                order.get(str(s.get("category") or ""), 99),
+                str(s.get("title") or s.get("name") or "").lower(),
+            ))
+
+        self.system_skills_list.clear()
+        last_cat = None
+        grouped = (sort_by == "category" and not cat and len(filtered) > 0)
+        for s in filtered:
+            if grouped and s.get("category") != last_cat:
+                last_cat = s.get("category")
+                cat_cnt = sum(1 for x in filtered if x.get("category") == last_cat)
+                hdr = QListWidgetItem(
+                    f"── {s.get('category_icon', '📁')} {str(s.get('category_label') or last_cat).upper()} ({cat_cnt}) ──"
+                )
+                hdr.setFlags(Qt.NoItemFlags)
+                hdr.setData(Qt.UserRole, "")
+                self.system_skills_list.addItem(hdr)
             _title = str(s.get("title") or s.get("name", "?"))
             _desc = str(s.get("description", "") or "")
-            it = QListWidgetItem(f"📘  {_title}\n     {_desc}")
+            _cat_badge = f"{s.get('category_icon', '📘')} {s.get('category_label', '')}".strip()
+            _purp_badge = str(s.get("purpose_label") or "")
+            _meta = f"[{_cat_badge} · {_purp_badge}]" if (_cat_badge and _purp_badge) else ""
+            it = QListWidgetItem(f"{s.get('category_icon', '📘')}  {_title}   {_meta}\n     {_desc}")
             it.setData(Qt.UserRole, s.get("name"))
-            it.setToolTip(f"{s.get('name', '')}: {_desc}")
+            it.setToolTip(f"{s.get('name', '')} · {_cat_badge} · {_purp_badge}\n{_desc}")
             self.system_skills_list.addItem(it)
+
         if not items:
             status_lbl.setText("Системных навыков (SKILL.md) нет.")
+        elif not filtered:
+            status_lbl.setText("По выбранным фильтрам навыки не найдены. Сбросьте поиск или категорию.")
         else:
             status_lbl.setText(
-                f"Системных навыков (SKILL.md): {len(items)}. "
-                "Открыть подробную инструкцию — кнопка «Показать инструкции».")
+                f"Показано системных навыков (SKILL.md): {len(filtered)} из {len(items)}. "
+                "Кликните по навыку, чтобы открыть инструкции."
+            )
 
     def _show_system_skill(self) -> None:
         it = self.system_skills_list.currentItem()
         if it is None:
             return
-        name = it.data(Qt.UserRole)
+        name = str(it.data(Qt.UserRole) or "").strip()
+        if not name:
+            return
         try:
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
@@ -6837,16 +8241,27 @@ class Panel(QMainWindow):
         except Exception as exc:
             self.system_skills_body.setText(f"Ошибка: {exc}")
             self.system_skills_body.setVisible(True)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(True)
             return
         if not sk:
             self.system_skills_body.setText(f"Навык «{name}» не найден.")
             self.system_skills_body.setVisible(True)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(True)
             return
         _title = str(sk.get("title") or sk["name"])
+        _cat = str(sk.get("category_label") or "")
+        _purp = str(sk.get("purpose_label") or "")
         self.system_skills_body.setText(
-            f"{_title} ({sk['name']}):\n{sk['description']}\n\n"
-            f"Инструкции:\n{sk['body']}")
+            f"{_title} ({sk['name']})\n"
+            + (f"Категория: {_cat} · Назначение: {_purp}\n" if _cat or _purp else "")
+            + f"{sk['description']}\n\n"
+            + f"Инструкции:\n{sk['body']}"
+        )
         self.system_skills_body.setVisible(True)
+        if hasattr(self, "system_skills_body_scroll"):
+            self.system_skills_body_scroll.setVisible(True)
 
     # ================================================== v0.9.0 ПРОЕКТЫ
     def _projects_page(self) -> QWidget:
@@ -7380,27 +8795,26 @@ class Panel(QMainWindow):
                      ts: float | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
-            meta = f'<span style="color:{ACCENT_TEXT};font-size:11px;font-weight:600;">Вы · {t}</span>'
-            body = (f'<div style="margin:4px 2px 4px 96px; padding:10px 16px; '
-                    f'background:qlineargradient(x1:0,y1:0,x2:1,y2:0,'
-                    f'stop:0 rgba(139,92,246,0.20), stop:1 rgba(139,92,246,0.32)); '
-                    f'border:1px solid rgba(139,92,246,0.40); '
+            meta = f'<span style="color:#ddd6fe;font-size:11px;font-weight:700;">Вы · {t}</span>'
+            body = (f'<div style="margin:6px 4px 6px 88px; padding:11px 16px; '
+                    f'background-color:#261b4d; '
+                    f'border:1px solid rgba(167,139,250,0.45); '
                     f'border-radius:16px 16px 4px 16px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:{TEXT2};font-size:11px;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
-                    f'background:rgba(22,22,40,0.94); '
-                    f'border:1px solid rgba(139,92,246,0.25); '
+            meta = (f'<span style="color:#a78bfa;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
+            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
+                    f'background-color:#151428; '
+                    f'border:1px solid rgba(139,92,246,0.28); border-left:3px solid {ACCENT}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
-            meta = f'<span style="color:{TEXT2};font-size:11px;">Ной · {t}{meta_extra}</span>'
-            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
-                    f'background:rgba(22,22,40,0.94); '
-                    f'border:1px solid rgba(139,92,246,0.18); '
+            meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
+                    f'background-color:#151428; '
+                    f'border:1px solid rgba(139,92,246,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         return body
@@ -8003,13 +9417,16 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_aidx)
                     self.cmb_avatar_style.blockSignals(False)
-            if self.avatar is not None and (_p_avatar == "android" or alib.style_ready(_p_avatar)):
+            if self.avatar is not None and (alib.is_builtin(_p_avatar) or alib.style_ready(_p_avatar)):
                 self.avatar.set_style(_p_avatar)
             try:
                 ve.ENGINE.reconfigure(self.cfg)
             except Exception:
                 pass
             self._apply_ui_language(_p_lang)
+            self._sync_avatar_preview()
+            self._rebuild_avatar_gallery()
+            self._update_avatar_lib_label()
             self._refresh_users()
             # v0.8.0 «конфиденциальность»: чужой диалог не остаётся на экране —
             # при смене профиля чат очищается, у каждого свои сообщения
@@ -8299,6 +9716,7 @@ class Panel(QMainWindow):
             if hasattr(self, "studio_out") and msg.get("note"):
                 self.studio_out.appendPlainText(str(msg.get("note")))
         elif mtype == "studio.result":
+            self._studio_set_busy(False)
             if hasattr(self, "studio_prog"):
                 self.studio_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "studio_out"):
@@ -8306,7 +9724,9 @@ class Panel(QMainWindow):
             if hasattr(self, "studio_gallery_list") and msg.get("gallery") is not None:
                 self.studio_gallery_list.clear()
                 for item in msg.get("gallery") or []:
-                    self.studio_gallery_list.addItem(f"[{item.get('kind')}] {item.get('name')} ({item.get('path')})")
+                    _li = QListWidgetItem(f"[{item.get('kind')}] {item.get('name')} ({item.get('path')})")
+                    _li.setData(Qt.UserRole, str(item.get("path") or ""))
+                    self.studio_gallery_list.addItem(_li)
         elif mtype == "appgen.progress":
             if hasattr(self, "appgen_prog"):
                 self.appgen_prog.setValue(int(msg.get("pct") or 0))
@@ -8317,21 +9737,49 @@ class Panel(QMainWindow):
                 self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
+            if hasattr(self, "appgen_apps_list") and msg.get("apps") is not None:
+                self.appgen_apps_list.clear()
+                for ap in msg.get("apps") or []:
+                    _s = str(ap.get("slug") or "")
+                    _k = str(ap.get("kind") or "web")
+                    _li = QListWidgetItem(f"{_s} [{_k}]")
+                    _li.setData(Qt.UserRole, _s)
+                    self.appgen_apps_list.addItem(_li)
+            if msg.get("url"):
+                self._appgen_last_url = str(msg.get("url") or "")
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(True)
         elif mtype == "archmap.result":
             if msg.get("html_path"):
                 self._archmap_html_path = str(msg.get("html_path"))
+            if msg.get("svg_path"):
+                self._archmap_svg_path = str(msg.get("svg_path"))
             if hasattr(self, "archmap_out"):
                 self.archmap_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "security.result":
             if hasattr(self, "security_out"):
                 self.security_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("leftover_paths") is not None:
+                self._sec_leftover_paths = [str(p) for p in (msg.get("leftover_paths") or []) if str(p)]
+                if hasattr(self, "btn_sec_clean_leftovers"):
+                    self.btn_sec_clean_leftovers.setEnabled(bool(self._sec_leftover_paths))
+            elif msg.get("action") == "leftovers_clean":
+                self._sec_leftover_paths = []
+                if hasattr(self, "btn_sec_clean_leftovers"):
+                    self.btn_sec_clean_leftovers.setEnabled(False)
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("office_url"):
+                self._auto_office_url = str(msg.get("office_url"))
+                if msg.get("action") == "office_url":
+                    QDesktopServices.openUrl(QUrl(self._auto_office_url))
         elif mtype == "search_agents.result":
             if hasattr(self, "search_agents_out"):
                 self.search_agents_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "mind_pro.result":
+            if msg.get("script_path"):
+                self._mp_script_path = str(msg.get("script_path"))
             if hasattr(self, "mind_pro_out"):
                 self.mind_pro_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "relay.status":
@@ -8347,6 +9795,29 @@ class Panel(QMainWindow):
                     self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}).")
                 else:
                     self.lbl_relay_status.setText("Статус релея: выключен (резерв — Telegram Bot API).")
+        elif mtype == "support.status":
+            self._apply_support_status(msg)
+        elif mtype == "support.preview":
+            if hasattr(self, "sup_preview_out"):
+                self.sup_preview_out.setPlainText(str(msg.get("text") or ""))
+        elif mtype == "support.sent":
+            info_txt = str(msg.get("message") or "")
+            if hasattr(self, "sup_status_lbl"):
+                self.sup_status_lbl.setText(info_txt)
+            self._apply_support_status(msg)
+            if msg.get("ok"):
+                if hasattr(self, "sup_subject_ed"):
+                    self.sup_subject_ed.clear()
+                if hasattr(self, "sup_body_ed"):
+                    self.sup_body_ed.clear()
+            self._toast(APP_NAME, info_txt or "Обращение обработано.", 6000)
+        elif mtype == "support.flush_result":
+            info_txt = str(msg.get("message") or "")
+            if hasattr(self, "sup_status_lbl") and info_txt:
+                self.sup_status_lbl.setText(info_txt)
+            self._apply_support_status(msg)
+            if info_txt:
+                self._toast(APP_NAME, info_txt, 5000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -8433,40 +9904,51 @@ class Panel(QMainWindow):
 
     # ================================================================== НАСТРОЙКИ
     def _refresh_models(self) -> None:
-        self.cb_model.clear()
-        self.cb_model.addItem("auto")
-        seen = {"auto"}
-        # Локальные GGUF-модели из каталога / modelstore
+        cur_txt = self.cb_model.currentText().strip() if hasattr(self, "cb_model") else ""
+        self.cb_model.blockSignals(True)
         try:
-            from noah import modelstore
-            for spec in modelstore.installed_models():
-                if spec.id not in seen:
-                    seen.add(spec.id)
-                    self.cb_model.addItem(spec.id)
-            if "bonsai-2.5-27b-q2" not in seen:
-                seen.add("bonsai-2.5-27b-q2")
-                self.cb_model.addItem("bonsai-2.5-27b-q2")
-        except Exception:
-            pass
-        base = self.ed_base_url.text().rstrip("/")
-        try:
-            r = requests.get(f"{base}/api/tags", timeout=3)
-            for m in r.json().get("models", []):
-                name = str(m.get("name", "")).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    self.cb_model.addItem(name)
-        except Exception:
-            pass
-        try:
-            r2 = requests.get(f"{base}/v1/models", timeout=3)
-            for m in r2.json().get("data", []):
-                name = str(m.get("id", "")).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    self.cb_model.addItem(name)
-        except Exception:
-            pass
+            self.cb_model.clear()
+            self.cb_model.addItem("auto")
+            seen = {"auto"}
+            # Локальные GGUF-модели из каталога / modelstore
+            try:
+                from noah import modelstore
+                for spec in modelstore.installed_models():
+                    if spec.id not in seen:
+                        seen.add(spec.id)
+                        self.cb_model.addItem(spec.id)
+                if "bonsai-2.5-27b-q2" not in seen:
+                    seen.add("bonsai-2.5-27b-q2")
+                    self.cb_model.addItem("bonsai-2.5-27b-q2")
+            except Exception:
+                pass
+            base = self.ed_base_url.text().rstrip("/")
+            try:
+                r = requests.get(f"{base}/api/tags", timeout=3)
+                for m in r.json().get("models", []):
+                    name = str(m.get("name", "")).strip()
+                    if name and name not in seen:
+                        seen.add(name)
+                        self.cb_model.addItem(name)
+            except Exception:
+                pass
+            try:
+                r2 = requests.get(f"{base}/v1/models", timeout=3)
+                for m in r2.json().get("data", []):
+                    name = str(m.get("id", "")).strip()
+                    if name and name not in seen:
+                        seen.add(name)
+                        self.cb_model.addItem(name)
+            except Exception:
+                pass
+            if cur_txt:
+                idx = self.cb_model.findText(cur_txt)
+                if idx >= 0:
+                    self.cb_model.setCurrentIndex(idx)
+                else:
+                    self.cb_model.setEditText(cur_txt)
+        finally:
+            self.cb_model.blockSignals(False)
 
     # ---------------------------------------------------------------- ключ: проверка
     @staticmethod
@@ -8828,7 +10310,9 @@ class Panel(QMainWindow):
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия
         # self.cfg затирала флаг wizard_done и прочие записи ядра (тот же
         # класс ошибки, что и в _remember_geometry)
+        import copy as _copy
         cfg = cfgmod.load()
+        prev_cfg = _copy.deepcopy(cfg)
         self.cfg = cfg
         # Фаза 5: имя и город хранятся в данных АКТИВНОГО профиля
         _prof = cfg.setdefault("profiles", {})
@@ -8862,9 +10346,13 @@ class Panel(QMainWindow):
             pass
         try:
             np_ = int(self.ed_num_predict.text())
-            cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 512
+            cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 3072
         except ValueError:
             pass
+        if hasattr(self, "cmb_setup_profile"):
+            cfg["brains"]["setup_profile"] = str(self.cmb_setup_profile.currentData() or "recommended")
+        if hasattr(self, "ed_models_dir"):
+            cfg["brains"]["models_dir"] = self.ed_models_dir.text().strip()
         cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()
         cfg["brains"]["local"]["fast"] = self.cb_fast.isChecked()
         cfg["brains"]["cloud"]["enabled"] = self.cb_cloud_on.isChecked()
@@ -8929,11 +10417,13 @@ class Panel(QMainWindow):
         _vt["api_key"] = self.ed_vt_key.text().strip()
         if hasattr(self, "cb_auto_adapt"):
             _aa_val = bool(self.cb_auto_adapt.isChecked())
+            _prev_aa = bool(_sec.get("auto_adapt_whitelist", True))
             _sec["auto_adapt_whitelist"] = _aa_val
-            try:
-                supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
-            except Exception:
-                pass
+            if _aa_val != _prev_aa:
+                try:
+                    supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
+                except Exception:
+                    pass
         try:
             supervisor_mod.adapt_whitelist_from_config(cfg, who="settings_save")
             self._refresh_hosts_ui()
@@ -8945,18 +10435,26 @@ class Panel(QMainWindow):
             interval = max(5, int(self.ed_ss_interval.text()))
         except ValueError:
             interval = 20
-        cfg["screensense"] = {
+        _ss = cfg.setdefault("screensense", {})
+        if not isinstance(_ss, dict):
+            _ss = {}
+            cfg["screensense"] = _ss
+        _ss.update({
             "enabled": self.cb_ss_on.isChecked(),
             "watch_interval_sec": interval,
             "vision_enabled": self.cb_vision_on.isChecked(),
             "vision_model": self.cb_vision_model.currentText().strip() or "auto",
-        }
+        })
         cfg["ui"]["show_avatar"] = self.cb_avatar.isChecked()
         cfg["ui"]["avatar_pin_pos"] = self.cb_avatar_pin.isChecked()
         _sel_avatar = str(self.cmb_avatar_style.currentData() or "android")
         cfg["ui"]["avatar_style"] = _sel_avatar
         if hasattr(self, "cmb_avatar_renderer"):
             cfg["ui"]["avatar_renderer"] = str(self.cmb_avatar_renderer.currentData() or "auto")
+        if hasattr(self, "avp_size_slider"):
+            cfg["ui"]["avatar_size"] = int(self.avp_size_slider.value())
+        if hasattr(self, "avp_cam_cmb"):
+            cfg["ui"]["avatar_camera"] = str(self.avp_cam_cmb.currentData() or "portrait")
         _sel_lang = i18nmod.normalize_lang(
             str(self.cmb_ui_lang.currentData() or "ru")
             if hasattr(self, "cmb_ui_lang") else "ru"
@@ -9097,8 +10595,12 @@ class Panel(QMainWindow):
             _rel["secret"] = self.ed_relay_secret.text().strip()
             _rel["client_key"] = self.ed_relay_client_key.text().strip()
             _rel["node_id"] = self.ed_relay_node.text().strip() or "default"
-        cfgmod.save(cfg)
-        self.bus.send({"type": "config.updated"})
+        cfg_changed = (cfg != prev_cfg)
+        if cfg_changed:
+            cfgmod.save(cfg)
+            self.bus.send({"type": "config.updated"})
+        elif silent:
+            return
         _pd = cfg.get("profiles", {}).get("data", {}).get(_active, {})
         _nm = str(_pd.get("user_name") or "")
         self.hero_title.setText(
@@ -9136,7 +10638,7 @@ class Panel(QMainWindow):
                     self.glow.hide()
                     if self._glow_timer2 is None:
                         self._glow_timer2 = QTimer(self)
-                        self._glow_timer2.setInterval(40)
+                        self._glow_timer2.setInterval(100)
                         self._glow_timer2.timeout.connect(self._glow_follow_cursor)
                     self._glow_timer2.start()
             elif not want_glow and self.glow is not None:
@@ -9214,6 +10716,8 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
         self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
 
     def _avatar_renderer_changed(self, _idx: int) -> None:
         if not hasattr(self, "cmb_avatar_renderer"):
@@ -9229,6 +10733,13 @@ class Panel(QMainWindow):
         if self.avatar is not None and hasattr(self.avatar, "set_renderer"):
             actual = self.avatar.set_renderer(rend)
             self._toast(APP_NAME, f"Рендер аватара: {actual} (выбрано {rend}).", 5000)
+        if hasattr(self, "avp_rend_cmb"):
+            ridx = self.avp_rend_cmb.findData(rend)
+            if ridx >= 0:
+                self.avp_rend_cmb.blockSignals(True)
+                self.avp_rend_cmb.setCurrentIndex(ridx)
+                self.avp_rend_cmb.blockSignals(False)
+        self._sync_avatar_preview()
         self._update_avatar_lib_label()
 
     def _avatar_import_vrm(self) -> None:
@@ -9259,6 +10770,8 @@ class Panel(QMainWindow):
             if self.avatar is not None:
                 self.avatar.set_style(style)
             self._update_avatar_lib_label()
+            self._sync_avatar_preview()
+            self._rebuild_avatar_gallery()
             self._toast(APP_NAME, f"3D-модель «{style}» ({info['format'].upper()}) подключена к профилю.", 6000)
         except Exception as exc:
             self._toast(APP_NAME, f"Импорт модели не удался: {exc}", 7000)
@@ -9292,6 +10805,8 @@ class Panel(QMainWindow):
             17: "nav.automation",
             18: "nav.search_agents",
             19: "nav.mind_pro",
+            20: "nav.avatar",
+            21: "nav.support",
         }
         for b in getattr(self, "nav_buttons", []) or []:
             try:
@@ -9358,6 +10873,39 @@ class Panel(QMainWindow):
                 self.cancel_btn.setText("■ " + i18nmod.tr("btn.stop", code))
             except Exception:
                 pass
+        if hasattr(self, "_side_ears") and self._side_ears is not None:
+            try:
+                self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
+            except Exception:
+                pass
+        if hasattr(self, "profile_btn") and self.profile_btn is not None:
+            try:
+                _ptip = i18nmod.tr("btn.profile_prefix", code, profile=self._profile_v)
+                self.profile_btn.setToolTip(_ptip)
+                if not getattr(self, "_sidebar_collapsed", False):
+                    self.profile_btn.setText(_ptip)
+            except Exception:
+                pass
+        if hasattr(self, "_side_collapse_btn") and self._side_collapse_btn is not None:
+            try:
+                _c = bool(getattr(self, "_sidebar_collapsed", False))
+                self._side_collapse_btn.setToolTip(
+                    i18nmod.tr("side.expand" if _c else "side.collapse", code))
+            except Exception:
+                pass
+        for wdg, key, kind in getattr(self, "_i18n_bindings", []) or []:
+            if wdg is None or not key:
+                continue
+            try:
+                val = i18nmod.tr(key, code)
+                if kind == "placeholder" and hasattr(wdg, "setPlaceholderText"):
+                    wdg.setPlaceholderText(val)
+                elif kind == "tooltip" and hasattr(wdg, "setToolTip"):
+                    wdg.setToolTip(val)
+                elif kind == "text" and hasattr(wdg, "setText"):
+                    wdg.setText(val)
+            except Exception:
+                pass
         if hasattr(self, "_last_status_state"):
             try:
                 self._set_status(self._last_status_state)
@@ -9420,13 +10968,13 @@ class Panel(QMainWindow):
         finally:
             self.cmb_avatar_style.blockSignals(False)
 
-    def _avatar_install(self) -> None:
+    def _avatar_install(self, explicit_style: str | None = None) -> None:
         """v0.36.4: скачать выбранную модель библиотеки Grab3D (CC0).
 
         В фоновом потоке: портрет, GLB-модель и генерация спрайтов состояний;
         результат возвращается в Qt-поток строго через сигнал avatar_install_done.
         """
-        style = str(self.cmb_avatar_style.currentData() or "android")
+        style = str(explicit_style or self.cmb_avatar_style.currentData() or "android")
         if style == "android":
             self._toast(APP_NAME, "Встроенный андроид уже готов — файлы не нужны.",
                         5000)
@@ -9468,13 +11016,7 @@ class Panel(QMainWindow):
                     model_ok = True
                 if model_ok:
                     try:
-                        import subprocess
-                        import sys
-                        r = subprocess.run(
-                            [sys.executable, "-m", "noah.ui.render_sprites",
-                             "--style", style],
-                            capture_output=True, text=True, timeout=300)
-                        sprites_ok = (r.returncode == 0 and alib.sprites_ready(style))
+                        sprites_ok = alib.run_render_sprites(style=style)
                     except Exception:
                         sprites_ok = False
             except Exception as e:                        # noqa: BLE001
@@ -9520,10 +11062,13 @@ class Panel(QMainWindow):
             self.cfg = fresh_cfg
         except Exception:
             self.cfg.setdefault("ui", {})["avatar_style"] = style
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
         self._refresh_avatar_combo(select_style=style)
         if self.avatar is not None:
             self.avatar.set_style(style)
         self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
         if sprites_ok:
             self._toast(APP_NAME,
                         f"Аватар «{name}» готов полностью: портрет, модель и "
@@ -9548,8 +11093,11 @@ class Panel(QMainWindow):
             free_txt = f"{cur['free_gb']:.1f} ГБ свободно" if cur else ""
             drv_txt = f" · найдено дисков: {len(cands)}" if len(cands) > 1 else ""
             inst = modelstore.installed_models()
-            chat_cnt = sum(1 for s in inst if s.role != "vision")
-            vis_cnt = sum(1 for s in inst if s.role == "vision")
+            vis_cnt = sum(
+                1 for s in inst
+                if (getattr(modelstore.model(s.model_id), "role_hint", "") == "vision")
+            )
+            chat_cnt = len(inst) - vis_cnt
             return (
                 f"Папка моделей: {mdir}"
                 + (f" ({free_txt}{drv_txt})" if free_txt else "")
@@ -9655,20 +11203,39 @@ class Panel(QMainWindow):
                 "noah",
                 f"✔ Автонастройка завершена ({summary}). Модели сохранены в: {mdir}.",
             )
-        # Синхронизируем виджеты настроек и ядро с новой конфигурацией
+        # Синхронизируем виджеты настроек и ядро с новой конфигурацией (без лишнего автосохранения)
         try:
             loc = (self.cfg.get("brains") or {}).get("local") or {}
             if hasattr(self, "cmb_local_provider") and loc.get("provider"):
-                self.cmb_local_provider.setCurrentText(str(loc.get("provider")))
+                self.cmb_local_provider.blockSignals(True)
+                try:
+                    self.cmb_local_provider.setCurrentText(str(loc.get("provider")))
+                finally:
+                    self.cmb_local_provider.blockSignals(False)
             _mval = str(loc.get("model") or loc.get("preferred_model") or "").strip()
             if hasattr(self, "cb_model") and _mval:
-                self.cb_model.setCurrentText(_mval)
+                self.cb_model.blockSignals(True)
+                try:
+                    idx = self.cb_model.findText(_mval)
+                    if idx >= 0:
+                        self.cb_model.setCurrentIndex(idx)
+                    else:
+                        self.cb_model.setCurrentText(_mval)
+                finally:
+                    self.cb_model.blockSignals(False)
             ss = self.cfg.get("screensense") or {}
             if hasattr(self, "cb_vision_model") and ss.get("vision_model"):
-                self.cb_vision_model.setCurrentText(str(ss.get("vision_model")))
+                self.cb_vision_model.blockSignals(True)
+                try:
+                    self.cb_vision_model.setCurrentText(str(ss.get("vision_model")))
+                finally:
+                    self.cb_vision_model.blockSignals(False)
+            if hasattr(self, "_settings_autosave") and self._settings_autosave.isActive():
+                self._settings_autosave.stop()
         except Exception:
             pass
-        self.bus.send({"type": "config.updated"})
+        if data.get("installed"):
+            self.bus.send({"type": "config.updated"})
 
     def _open_n8n_setup_dialog(self, detail: str = "") -> None:
         """Дружественное окно настройки n8n вместо красной ошибки при недоступном сервисе."""
@@ -9825,7 +11392,8 @@ class Panel(QMainWindow):
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
             rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
-            self.avatar = Avatar(size=size, fps=fps, renderer=rend)
+            cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam)
             # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
             _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
@@ -9841,6 +11409,9 @@ class Panel(QMainWindow):
                     except Exception:
                         pass
             self.avatar.openPanelRequested.connect(self._raise_panel)
+            self.avatar.openGalleryRequested.connect(lambda: (self._raise_panel(), self._switch_page(self.PAGE_AVATAR)))
+            self.avatar.sizeChanged.connect(self._on_avatar_size_changed)
+            self.avatar.cameraModeChanged.connect(self._on_avatar_camera_changed)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()
@@ -9852,17 +11423,51 @@ class Panel(QMainWindow):
                 pass
             self.avatar.close()
             self.avatar = None
+        if hasattr(self, "avp_cb_show"):
+            self.avp_cb_show.blockSignals(True)
+            self.avp_cb_show.setChecked(bool(show))
+            self.avp_cb_show.blockSignals(False)
+
+    def _set_idle_timers_active(self, active: bool) -> None:
+        """При свёрнутом/скрытом окне останавливать высокочастотные таймеры экономии ради."""
+        for tname in ("_sensor_timer", "_glow_timer2"):
+            t = getattr(self, tname, None)
+            if t is None:
+                continue
+            try:
+                if active and not t.isActive():
+                    if tname == "_glow_timer2" and getattr(self, "glow", None) is None:
+                        continue
+                    t.start()
+                elif not active and t.isActive():
+                    t.stop()
+            except Exception:
+                pass
 
     def changeEvent(self, event) -> None:  # noqa: N802
         if event.type() == QEvent.WindowStateChange:
             if not self.isMinimized() and self.isVisible():
                 self._was_maximized = self.isMaximized()
+                self._set_idle_timers_active(True)
+            elif self.isMinimized():
+                self._set_idle_timers_active(False)
             self._sync_avatar_overlap()
         elif event.type() in (QEvent.WindowActivate, QEvent.WindowDeactivate):
             self._sync_avatar_overlap()
         super().changeEvent(event)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._set_idle_timers_active(not self.isMinimized())
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused") and getattr(self, "stack", None) is not None:
+            prev.set_paused(self.stack.currentIndex() != self.PAGE_AVATAR)
+        super().showEvent(event)
+
     def hideEvent(self, event) -> None:  # noqa: N802
+        self._set_idle_timers_active(False)
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused"):
+            prev.set_paused(True)
         self._sync_avatar_overlap()
         super().hideEvent(event)
 
@@ -9904,6 +11509,11 @@ class Panel(QMainWindow):
             pass
         self.bus.stop()
         NotificationBubble.close_all()
+        if getattr(self, "_avp_preview", None) is not None:
+            try:
+                self._avp_preview.shutdown_web3d()
+            except Exception:
+                pass
         if self.avatar:
             try:
                 self.avatar.shutdown_web3d()
@@ -9955,6 +11565,16 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         journal.log("панель", "интерфейс запускается…")
     except Exception:
         pass
+    # QtWebEngine требует AA_ShareOpenGLContexts до создания QApplication и
+    # мягких GPU-флагов, чтобы две WebGL-сцены не роняли драйвер на Windows.
+    try:
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+    except Exception:
+        pass
+    if not os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS"):
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+            "--disable-gpu-sandbox --ignore-gpu-blocklist --enable-webgl"
+        )
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
@@ -9990,5 +11610,10 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         journal.log("панель", "интерфейс готов")
     except Exception:
         pass
-    return app.exec()
+    rc = app.exec()
+    try:
+        journal.close_native_faulthandler()
+    except Exception:
+        pass
+    return rc
 

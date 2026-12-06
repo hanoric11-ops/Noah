@@ -49,4 +49,4 @@ __all__ = (
     "__version__",
     "APP_NAME",
 )
-__version__ = "0.38.0"
+__version__ = "1.0"

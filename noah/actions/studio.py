@@ -1070,12 +1070,17 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
     if not git_exe:
         return {"ok": False, "message": f"Для установки {folder_name} нужен git. Установите Git и повторите."}
 
+    py_exe = (
+        (shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
+        if getattr(sys, "frozen", False)
+        else sys.executable
+    )
     steps_plan = [
         [git_exe, "clone", "--depth", "1", repo_url, str(dest)],
-        [sys.executable, "-m", "pip", "install", "-r", str(dest / "requirements.txt")],
+        ([py_exe, "-m", "pip", "install", "-r", str(dest / "requirements.txt")] if py_exe else []),
     ]
     if dry_run:
-        return {"ok": True, "dry_run": True, "path": str(dest), "commands": steps_plan,
+        return {"ok": True, "dry_run": True, "path": str(dest), "commands": [s for s in steps_plan if s],
                 "message": f"План установки {folder_name} в {dest} готов."}
 
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1086,6 +1091,9 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
                 return {"ok": False, "message": f"Ошибка git clone {folder_name}: {(r1.stderr or r1.stdout)[:300]}"}
         req_f = dest / "requirements.txt"
         if req_f.is_file():
+            if not steps_plan[1]:
+                return {"ok": False, "path": str(dest),
+                        "message": f"Репозиторий склонирован в {dest}, но для установки зависимостей требуется Python в PATH."}
             r2 = subprocess.run(steps_plan[1], capture_output=True, text=True, timeout=600, shell=False)
             if r2.returncode != 0:
                 return {"ok": False, "path": str(dest),

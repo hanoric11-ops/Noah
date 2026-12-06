@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero.svg" alt="Ной (Noah) v0.38.0 — приватный локальный ИИ-ассистент" width="100%"/>
+<img src="assets/readme/hero.svg" alt="Ной (Noah) v1.0 — приватный локальный ИИ-ассистент" width="100%"/>
 
 <p align="center">
   <b>🇷🇺 Русский</b> &nbsp;|&nbsp; <a href="README.en.md">🇬🇧 English</a>
@@ -13,22 +13,22 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe">
-    <img src="assets/readme/dl_windows.svg" alt="Скачать Noah.exe для Windows" width="275"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe">
+    <img src="assets/readme/dl_windows.svg" alt="Скачать установщик Noah-Setup-v1.0.exe для Windows" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip">
     <img src="assets/readme/dl_portable.svg" alt="Скачать Portable ZIP" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk">
     <img src="assets/readme/dl_android.svg" alt="Скачать NoahMobile.apk для Android" width="275"/>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.0">
-    <img src="assets/readme/dl_releases.svg" alt="Все файлы релиза v0.38.0 и SHA256SUMS.txt" width="390"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v1.0">
+    <img src="assets/readme/dl_releases.svg" alt="Все файлы релиза v1.0 и SHA256SUMS.txt" width="390"/>
   </a>
 </p>
 
@@ -46,12 +46,12 @@
 
 <br/>
 
-| Возможность | Обычный облачный бот | **Ной v0.38.0 на вашем ПК** |
+| Возможность | Обычный облачный бот | **Ной v1.0 на вашем ПК** |
 |---|---|---|
 | **Приватность и данные** | Переписка и файлы уходят в облако | **Хранится локально в вашей папке `data/`** + DLP-фильтр |
-| **Работа с компьютером** | Только копипаст ответов вручную | **132 встроенных действия:** файлы, офис, экран, ОС, игры, CLI |
-| **Мультиязычность (i18n)** | Один общий язык без локальной речи | **7 языков (`RU/EN/DE/FR/ES/UK/KK`), интерфейс `RU/EN`**, привязка к профилю + `Speaches` |
-| **Голос и персонаж** | Нет или платная подписка | **Офлайн-речь** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) и **живой 3D-аватар** |
+| **Работа с компьютером** | Только копипаст ответов вручную | **133 встроенных действия:** файлы, офис, экран, ОС, игры, CLI |
+| **Мультиязычность (i18n)** | Один общий язык без локальной речи | **Полный интерфейс и речь на 7 языках (`RU/EN/DE/FR/ES/UK/KK`)**, привязка к профилю + `Speaches` |
+| **Голос и персонаж** | Нет или платная подписка | **Офлайн-речь** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) и **живой 3D/2D-аватар** (`Connor RK900` / `Aria`) |
 | **Адаптация под железо** | Зависимость от тарифа сервера | **`PrismML llama.cpp` (`CUDA / Vulkan / CPU`)**, `vram_cap_gb`, квантование GGUF |
 | **Несколько человек за ПК** | Один общий аккаунт | **Изолированные профили** с уровнями доверия (`owner` / `verified` / `unverified`) |
 | **Телефон и удалёнка** | Отдельный чат без доступа к ПК | **`NoahMobile.apk` + веб-пульт + OpenAI API + VPS-релей + Telegram-мост** |
@@ -59,15 +59,15 @@
 
 ---
 
-## 🎯 Полный обзор возможностей Ноя (v0.38.0)
+## 🎯 Полный обзор возможностей Ноя (v1.0)
 
 Ниже перечислены все реальные модули и функции Ноя — кликните на нужный раздел, чтобы раскрыть детали:
 
 <details>
-<summary><b>🌍 Мультиязычность (`i18n`) и привязка языка к профилю</b> — 7 языков, интерфейс RU/EN и сервер `Speaches`</summary>
+<summary><b>🌍 Мультиязычность (`i18n`) и привязка языка к профилю</b> — 7 языков интерфейса/речи и сервер `Speaches`</summary>
 
 - **7 поддерживаемых языков (`noah/i18n/`):** Русский (`ru`), English (`en`), Deutsch (`de`), Français (`fr`), Español (`es`), Українська (`uk`) и Қазақша (`kk`).
-- **Локализация интерфейса (`RU` / `EN`):** полное переключение языка панели, меню и системных сообщений (с английским резервом для остальных языков) и мгновенной сменой в настройках.
+- **Локализация интерфейса (7 языков):** мгновенное переключение языка меню, разделов, кнопок и статусов прямо в настройках.
 - **Язык для каждого пользователя:** у каждого профиля своя привязка языка интерфейса, голоса озвучки, речи распознавания и 3D-аватара.
 - **Автомаршрутизация STT + `Speaches`:** для русской речи используется локальный `GigaAM-v3`, для других языков — `faster-whisper`, а при подключении OpenAI-совместимого аудиосервера **`Speaches`** (`/v1/audio/speech` и `/v1/audio/transcriptions`) Ной озвучивает и распознаёт речь на иностранных языках с автоматическим фолбэком на встроенные движки.
 
@@ -160,9 +160,9 @@
 Выберите свою платформу, чтобы увидеть пошаговую инструкцию:
 
 <details open>
-<summary><b>🪟 Windows 10 / 11 (x64) — готовый Noah.exe или запуск из исходников</b></summary>
+<summary><b>🪟 Windows 10 / 11 (x64) — установщик, Noah.exe или запуск из исходников</b></summary>
 
-**Самый быстрый способ:** скачайте [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe) или распакуйте [`Noah-v0.38.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip) и запустите программу.
+**Самый быстрый способ:** запустите графический установщик [`Noah-Setup-v1.0.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe) (с выбором папки программы, диска для ИИ-моделей и профиля), либо скачайте автономный [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah.exe) / архив [`Noah-v1.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip).
 
 **Запуск из исходного кода:**
 ```bat
@@ -213,7 +213,7 @@ cd Noah
 <details>
 <summary><b>📱 Android + Удалённый доступ из любой точки мира (VPS-релей)</b></summary>
 
-1. Установите [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk) на смартфон (Android 7.0+).
+1. Установите [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) на смартфон (Android 7.0+).
 2. На компьютере откройте вкладку **«Настройки → Мобильный пульт»** (сервер на порту `8800`) и отсканируйте QR-код / укажите адрес ПК и токен доступа в приложении.
 3. Чтобы управлять домашним компьютером через мобильный интернет без белого IP, поднимите лёгкий `relay/noah_relay.py` на любом минимальном VPS по инструкции в [`relay/README.md`](relay/README.md) (или используйте встроенный Telegram-мост).
 

@@ -62,6 +62,7 @@ class ModelSpec:
     mmproj_filename: str = ""
     mmproj_url: str = ""
     mmproj_size_gb: float = 0.0
+    fallback_urls: tuple[str, ...] = ()
 
 
 CATALOG: tuple[ModelSpec, ...] = (
@@ -75,6 +76,12 @@ CATALOG: tuple[ModelSpec, ...] = (
         filename="Qwen3-4B-Q4_K_M.gguf",
         url="https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
             "Qwen3-4B-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/"
+            "Qwen_Qwen3-4B-Q4_K_M.gguf",
+            "https://hf-mirror.com/Qwen/Qwen3-4B-GGUF/resolve/main/"
+            "Qwen3-4B-Q4_K_M.gguf",
+        ),
         context=4096,
         runtime_flavor="stock",
         role_hint="main",
@@ -84,11 +91,19 @@ CATALOG: tuple[ModelSpec, ...] = (
         name="Qwen2.5 7B (баланс)",
         description="Баланс качества и скорости — разговор, действия, "
                     "навыки, длинный текст. Подойдёт на 16 ГБ ОЗУ.",
-        size_gb=4.4, min_ram_gb=16.0, min_vram_gb=4.0, disk_gb=10.0,
+        size_gb=4.7, min_ram_gb=16.0, min_vram_gb=4.0, disk_gb=10.0,
         profile="balanced",
         filename="Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        url="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
-            "qwen2.5-7b-instruct-q4_k_m.gguf",
+        url="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/unsloth/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            "https://huggingface.co/mradermacher/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct.Q4_K_M.gguf",
+            "https://hf-mirror.com/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        ),
         context=8192,
         runtime_flavor="stock",
         role_hint="main",
@@ -98,11 +113,17 @@ CATALOG: tuple[ModelSpec, ...] = (
         name="Qwen2.5 14B (сильная)",
         description="Сильная модель для сложных задач: длинный текст, код, "
                     "анализ. Подойдёт на 32 ГБ ОЗУ.",
-        size_gb=8.5, min_ram_gb=32.0, min_vram_gb=8.0, disk_gb=16.0,
+        size_gb=9.0, min_ram_gb=32.0, min_vram_gb=8.0, disk_gb=16.0,
         profile="strong",
         filename="Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-        url="https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
-            "qwen2.5-14b-instruct-q4_k_m.gguf",
+        url="https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/unsloth/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            "https://hf-mirror.com/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        ),
         context=8192,
         runtime_flavor="stock",
         role_hint="all",
@@ -187,7 +208,7 @@ def _is_isolated_data_env() -> bool:
         return True
     try:
         from noah import paths as _paths
-        if getattr(_paths, "_data_override", None) is not None:
+        if getattr(_paths, "_config_override", None) is not None:
             return True
     except Exception:
         pass
@@ -287,19 +308,13 @@ def select_optimal_models_dir(
 ) -> tuple[Path, dict]:
     """Выбрать оптимальную папку хранения моделей с учётом свободного места на всех дисках."""
     default_dir = app_data_dir() / "models"
-    if _is_isolated_data_env() and candidates is None:
-        default_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            du = shutil.disk_usage(default_dir)
-            free_gb = round(du.free / (1 << 30), 2)
-        except Exception:
-            free_gb = 0.0
-        return default_dir, {"path": str(default_dir), "free_gb": free_gb, "reason": "изолированный каталог"}
-
     if candidates is None:
-        from noah.config import load as _load_cfg
-        cfg = _load_cfg()
-        saved = str((cfg.get("brains") or {}).get("models_dir") or "").strip()
+        try:
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg()
+            saved = str((cfg.get("brains") or {}).get("models_dir") or "").strip()
+        except Exception:
+            saved = ""
         if saved:
             sp = Path(saved)
             try:
@@ -311,6 +326,14 @@ def select_optimal_models_dir(
                         return sp, {"path": str(sp), "free_gb": s_free, "reason": "выбранная папка моделей"}
             except Exception:
                 pass
+        if _is_isolated_data_env():
+            default_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                du = shutil.disk_usage(default_dir)
+                free_gb = round(du.free / (1 << 30), 2)
+            except Exception:
+                free_gb = 0.0
+            return default_dir, {"path": str(default_dir), "free_gb": free_gb, "reason": "изолированный каталог"}
         cands = discover_storage_candidates()
     else:
         cands = list(candidates)
@@ -355,17 +378,16 @@ def select_optimal_models_dir(
 
 
 def models_dir() -> Path:
-    """Папка локальных моделей (либо оптимальный диск из config, либо data/models)."""
-    if not _is_isolated_data_env():
-        try:
-            from noah.config import load as _load_cfg
-            saved = str(((_load_cfg().get("brains") or {}).get("models_dir")) or "").strip()
-            if saved:
-                sp = Path(saved)
-                if _dir_writable(sp):
-                    return sp
-        except Exception:
-            pass
+    """Папка локальных моделей (либо явно выбранный путь из config, либо data/models)."""
+    try:
+        from noah.config import load as _load_cfg
+        saved = str(((_load_cfg().get("brains") or {}).get("models_dir")) or "").strip()
+        if saved:
+            sp = Path(saved)
+            if _dir_writable(sp):
+                return sp
+    except Exception:
+        pass
     p = app_data_dir() / "models"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -634,15 +656,21 @@ def install(model_id: str, *, progress=None, on_done=None,
         dst = target_dir / spec.filename
     model_only_gb = max(0.05, float(spec.size_gb) - float(spec.mmproj_size_gb or 0.0))
     with _lock:
+        import inspect as _insp
         from noah import dlman
-        path = dlman.download(
-            key=f"model:{spec.id}", url=spec.url, dst=dst,
-            min_size=int(model_only_gb * (1 << 30) * 0.75),
-            progress=progress,
-            on_done=(None if spec.mmproj_url else on_done),
-            force=force,
-            note_done=f"{spec.name} уже установлена",
-        )
+        dl_kw: dict = {
+            "min_size": int(model_only_gb * (1 << 30) * 0.75),
+            "progress": progress,
+            "on_done": (None if spec.mmproj_url else on_done),
+            "force": force,
+            "note_done": f"{spec.name} уже установлена",
+        }
+        try:
+            if "fallback_urls" in _insp.signature(dlman.download).parameters and spec.fallback_urls:
+                dl_kw["fallback_urls"] = spec.fallback_urls
+        except Exception:
+            pass
+        path = dlman.download(key=f"model:{spec.id}", url=spec.url, dst=dst, **dl_kw)
         if spec.mmproj_url and spec.mmproj_filename:
             mp_dst = _mmproj_path(spec)
             if mp_dst is None or not mp_dst.exists():
@@ -719,7 +747,7 @@ def remove(model_id: str) -> str:
         local["enabled"] = False
     ss = cfg.setdefault("screensense", {})
     if ss.get("vision_model") in (spec.id, spec.filename):
-        ss["vision_model"] = "moondream"
+        ss["vision_model"] = "auto"
     _save_cfg(cfg)
     return (f"Модель {spec.name} удалена." if removed
             else f"Модель {spec.name} не была установлена — настройки сброшены.")
