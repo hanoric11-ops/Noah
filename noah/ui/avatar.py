@@ -2,8 +2,8 @@
 
 Особенности:
   • всегда поверх окон (в режиме оверлея), без рамки, прозрачный фон;
-  • встроенные 3D/2D персонажи: «android» (RK900 Кибер-андроид) и «aria-3d» (Ария);
-  • поддержка 39 моделей каталога Grab3D (CC0) и своих .vrm / .glb файлов;
+  • встроенные 3D/2D аватары в стиле J.A.R.V.I.S.: «android» (Сфера Ноя Core) и «aria-3d» (Сфера Ария Astral);
+  • поддержка 39 моделей каталога Grab3D (CC0) и своих .vrm / .glb файлов с костями/авто-ригом;
   • живое поведение: дыхание, моргание, саккады и слежение взглядом за курсором,
     липсинк при речи, микроэмоции и кивок по клику;
   • перетаскивание мышью с запоминанием позиции (data/avatar_pos.json),
@@ -199,6 +199,9 @@ class Avatar(QWidget):
         self._web_server: Web3DAssetServer | None = None
         self._web_ready = False
         self._web_failed = False
+        self._web_loaded_style = ""
+        self._web_loaded_model = ""
+        self._web_probe_retries = 0
         if renderer is None:
             try:
                 from noah import config as cfgmod
@@ -384,16 +387,25 @@ class Avatar(QWidget):
                 self._web_server = srv
                 self._web_view = view
                 self._web_overlay = overlay
+                self._web_probe_retries = 0
                 bg_mode = "stage" if self._embedded else "transparent"
                 qurl = (
                     f"http://127.0.0.1:{port}/?style={quote(self._style)}"
                     f"&cam={quote(self._camera_mode)}&bg={bg_mode}"
                 )
                 mp = alib.resolve_3d_model_path(self._style)
+                mtag = ""
                 if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
                     murl = srv.model_url_for_path(mp)
                     if murl:
+                        try:
+                            mtag = str(mp.stat().st_mtime_ns)
+                            murl = f"{murl}?t={mtag}"
+                        except Exception:
+                            mtag = str(mp)
                         qurl += f"&model={quote(murl)}"
+                self._web_loaded_style = self._style
+                self._web_loaded_model = f"{mp or ''}:{mtag}"
                 view.load(_RawQUrl(qurl))
             except Exception as e:
                 self._fallback_to_qpainter(f"ошибка инициализации WebEngine: {e}")
@@ -442,11 +454,32 @@ class Avatar(QWidget):
         except Exception:
             pass
 
+    def _cur_model_signature(self) -> tuple[str, str]:
+        mp = alib.resolve_3d_model_path(self._style)
+        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+            try:
+                return str(mp), str(mp.stat().st_mtime_ns)
+            except Exception:
+                return str(mp), ""
+        return "", ""
+
     def _probe_webgl_and_sync(self) -> None:
-        def _after_probe(has_gl) -> None:
-            if has_gl is False:
+        def _after_probe(status) -> None:
+            if status in ("nogl", False):
                 self._fallback_to_qpainter("WebGL недоступен в драйвере — откат на QPainter")
                 return
+            if status != "ok":
+                retries = getattr(self, "_web_probe_retries", 0)
+                if retries < 12 and self._web_ready and not self._web_failed:
+                    self._web_probe_retries = retries + 1
+                    QTimer.singleShot(120, self._probe_webgl_and_sync)
+                    return
+                self._fallback_to_qpainter("3D-сцена WebEngine не инициализировалась — откат на QPainter")
+                return
+            mp_str, mtag = self._cur_model_signature()
+            cur_sig = f"{mp_str}:{mtag}"
+            if self._style != getattr(self, "_web_loaded_style", "") or cur_sig != getattr(self, "_web_loaded_model", ""):
+                self._push_web3d_style()
             self._push_web3d_state()
             self._push_web3d_emotion()
             self._push_web3d_speaking()
@@ -455,7 +488,7 @@ class Avatar(QWidget):
                 self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused(true);")
 
         self._run_js(
-            "Boolean(window.NoahAvatarAPI && window.NoahAvatarAPI.hasWebGL())",
+            "window.NoahAvatarAPI ? (window.NoahAvatarAPI.hasWebGL() ? 'ok' : 'nogl') : 'pending'",
             _after_probe,
         )
 
@@ -464,8 +497,17 @@ class Avatar(QWidget):
             return
         mp = alib.resolve_3d_model_path(self._style)
         murl = ""
+        mtag = ""
         if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
             murl = self._web_server.model_url_for_path(mp)
+            if murl:
+                try:
+                    mtag = str(mp.stat().st_mtime_ns)
+                    murl = f"{murl}?t={mtag}"
+                except Exception:
+                    pass
+        self._web_loaded_style = self._style
+        self._web_loaded_model = f"{mp or ''}:{mtag}"
         self._run_js(
             f"window.NoahAvatarAPI && (window.NoahAvatarAPI.setCameraMode({json.dumps(self._camera_mode)}), "
             f"window.NoahAvatarAPI.setStyle({json.dumps(self._style)}, {json.dumps(murl)}));"
@@ -495,6 +537,8 @@ class Avatar(QWidget):
     def shutdown_web3d(self) -> None:
         """Остановить локальный asset-сервер 3D-аватара и освободить WebEngine."""
         self._web_ready = False
+        self._web_loaded_style = ""
+        self._web_loaded_model = ""
         if self._web_overlay is not None:
             try:
                 self._web_overlay.hide()
@@ -551,9 +595,8 @@ class Avatar(QWidget):
             else:
                 self.clearMask()
             return
-        head = QRegion(int(w * 0.14), int(h * 0.04), int(w * 0.72), int(h * 0.62), QRegion.Ellipse)
-        body = QRegion(int(w * 0.08), int(h * 0.56), int(w * 0.84), int(h * 0.44), QRegion.Ellipse)
-        self.setMask(head | body)
+        pad = max(6, int(min(w, h) * 0.04))
+        self.setMask(QRegion(pad, pad, max(1, w - 2 * pad), max(1, h - 2 * pad), QRegion.Ellipse))
 
     # ------------------------------------------------------------ поведение
     def _blink_factor(self, now: float | None = None) -> float:
@@ -1024,471 +1067,176 @@ class Avatar(QWidget):
         self._draw_android(now, blink, speak_lvl)
 
     def _draw_android(self, now: float, blink: float, speak_lvl: float) -> None:
-        """Портрет кибер-андроида (RK900 CyberLife) на QPainter — светлый пиджак, живые глаза, LED на виске."""
-        p = QPainter(self)
-        try:
-            self._draw_android_impl(p, now, blink, speak_lvl)
-        finally:
-            if not hasattr(p, "isActive") or p.isActive():
-                p.end()
-
-    def _draw_android_impl(self, p: QPainter, now: float, blink: float, speak_lvl: float) -> None:
-        p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.fillRect(self.rect(), Qt.transparent)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = self.width(), self.height()
-        cx = w / 2.0
-        color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-        if self._emotion == "happy":
-            color = QColor("#34d399")
-        t = now - self._t0
-        bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
-
-        # 1) мягкое свечение позади + живая голографическая дуга состояния
-        pulse = 0.22 + 0.12 * math.sin(t * 2.4) + speak_lvl * 0.20
-        glow = QRadialGradient(cx, h * 0.48, w * 0.50)
-        gc = QColor(color); gc.setAlphaF(min(0.80, pulse))
-        gc2 = QColor(color); gc2.setAlphaF(0.0)
-        glow.setColorAt(0.30, gc)
-        glow.setColorAt(1.0, gc2)
-        p.setBrush(QBrush(glow))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(self.rect())
-
-        arc_col = QColor(color)
-        arc_col.setAlphaF(0.42 if self._state == "idle" else 0.78)
-        p.setPen(QPen(arc_col, max(1.4, w * 0.011), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        arc_pad = w * 0.075
-        p.drawArc(
-            QRectF(arc_pad, arc_pad, w - 2 * arc_pad, h - 2 * arc_pad),
-            int((self._rot * 0.6) * 16),
-            int(110 * 16),
-        )
-
-        # 2) Плечи / светлый кибер-пиджак RK900
-        body_top = h * 0.68 + bob
-        jacket = QLinearGradient(cx, body_top, cx, h)
-        jacket.setColorAt(0.0, QColor("#f1f5f9"))
-        jacket.setColorAt(1.0, QColor("#cbd5e1"))
-        p.setBrush(QBrush(jacket))
-        body_path = QPainterPath()
-        bw = w * 0.37
-        body_path.moveTo(cx - bw, h)
-        body_path.cubicTo(cx - bw, body_top, cx - w * 0.16, body_top - h * 0.03, cx - w * 0.09, body_top)
-        body_path.lineTo(cx + w * 0.09, body_top)
-        body_path.cubicTo(cx + w * 0.16, body_top - h * 0.03, cx + bw, body_top, cx + bw, h)
-        body_path.closeSubpath()
-        p.drawPath(body_path)
-
-        # Тёмный V-вырез, синий галстук RK900 и зажим поверх тёмной манишки
-        p.setBrush(QColor("#0f172a"))
-        vpath = QPainterPath()
-        vpath.moveTo(cx - w * 0.075, body_top - h * 0.005)
-        vpath.lineTo(cx + w * 0.075, body_top - h * 0.005)
-        vpath.lineTo(cx, h * 0.96)
-        vpath.closeSubpath()
-        p.drawPath(vpath)
-
-        tie_g = QLinearGradient(cx, body_top, cx, h * 0.96)
-        tie_g.setColorAt(0.0, QColor("#2563eb"))
-        tie_g.setColorAt(1.0, QColor("#1e3a8a"))
-        p.setBrush(QBrush(tie_g))
-        tie_path = QPainterPath()
-        tie_path.moveTo(cx - w * 0.024, body_top + h * 0.004)
-        tie_path.lineTo(cx + w * 0.024, body_top + h * 0.004)
-        tie_path.lineTo(cx + w * 0.030, h * 0.88)
-        tie_path.lineTo(cx, h * 0.945)
-        tie_path.lineTo(cx - w * 0.030, h * 0.88)
-        tie_path.closeSubpath()
-        p.drawPath(tie_path)
-
-        p.setBrush(QColor("#cbd5e1"))
-        p.drawRoundedRect(QRectF(cx - w * 0.006, h * 0.81 + bob * 0.4, w * 0.036, max(1.5, h * 0.011)), 1, 1)
-
-        # Высокий воротник-стойка и светящиеся кибер-швы RK900
-        p.setPen(QPen(QColor("#1e293b"), max(2.0, w * 0.025), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(cx - w * 0.09, body_top - h * 0.02, w * 0.18, h * 0.08),
-                  195 * 16, 150 * 16)
-        p.setPen(QPen(color, max(1.1, w * 0.007), Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(QRectF(cx - w * 0.092, body_top - h * 0.024, w * 0.184, h * 0.075),
-                  198 * 16, 144 * 16)
-        for side in (-1, 1):
-            p.drawLine(QPointF(cx + side * w * 0.12, body_top + h * 0.012),
-                       QPointF(cx + side * w * 0.30, body_top + h * 0.065))
-
-        # Светящийся треугольник CyberLife и индекс-полоска на груди справа
-        p.setPen(QPen(color, max(1.4, w * 0.011)))
-        p.setBrush(Qt.NoBrush)
-        tx = cx + w * 0.14
-        ty = h * 0.84 + bob * 0.3
-        tr = w * 0.034
-        tri = QPainterPath()
-        tri.moveTo(tx - tr, ty - tr * 0.7)
-        tri.lineTo(tx + tr, ty - tr * 0.7)
-        tri.lineTo(tx, ty + tr * 1.0)
-        tri.closeSubpath()
-        p.drawPath(tri)
-        p.drawLine(QPointF(tx - tr * 0.9, ty + tr * 1.35), QPointF(tx + tr * 0.9, ty + tr * 1.35))
-
-        # 3) Шея с мягкой тенью подбородка
-        p.setPen(Qt.NoPen)
-        neck_g = QLinearGradient(cx, h * 0.54 + bob, cx, body_top + 4)
-        neck_g.setColorAt(0.0, QColor("#d9c2b8"))
-        neck_g.setColorAt(1.0, QColor("#f2e3da"))
-        p.setBrush(QBrush(neck_g))
-        p.drawRoundedRect(QRectF(cx - w * 0.068, h * 0.55 + bob, w * 0.136, h * 0.15), 4, 4)
-
-        # 4) Голова + волосы + живые черты лица
-        head_cy = h * 0.39 + bob
-        hx, hy = w * 0.225, h * 0.255
-        p.save()
-        p.translate(cx, head_cy)
-        p.rotate(self._tilt_deg)
-        p.translate(-cx, -head_cy)
-
-        # Уши
-        p.setBrush(QColor("#e8d3c8"))
-        for side in (-1, 1):
-            p.drawEllipse(QPointF(cx + side * hx * 0.98, head_cy + hy * 0.08), w * 0.028, h * 0.055)
-
-        # Затылок/объём каштановых волос Коннора
-        p.setBrush(QColor("#261b16"))
-        p.drawEllipse(QPointF(cx, head_cy - hy * 0.24), hx * 1.06, hy * 0.96)
-
-        # Лицо (скульптурный мягкий овал)
-        face_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
-        face_g.setColorAt(0.0, QColor("#faf0ea"))
-        face_g.setColorAt(0.65, QColor("#f0ded4"))
-        face_g.setColorAt(1.0, QColor("#ddc4b8"))
-        p.setBrush(QBrush(face_g))
-        face = QPainterPath()
-        face.moveTo(cx - hx * 0.94, head_cy - hy * 0.20)
-        face.cubicTo(cx - hx * 0.98, head_cy - hy * 0.95, cx + hx * 0.98, head_cy - hy * 0.95, cx + hx * 0.94, head_cy - hy * 0.20)
-        face.cubicTo(cx + hx * 0.88, head_cy + hy * 0.55, cx + hx * 0.42, head_cy + hy * 0.98, cx, head_cy + hy * 1.00)
-        face.cubicTo(cx - hx * 0.42, head_cy + hy * 0.98, cx - hx * 0.88, head_cy + hy * 0.55, cx - hx * 0.94, head_cy - hy * 0.20)
-        p.drawPath(face)
-
-        # Каштановая причёска на боковой пробор + фирменная прядь Коннора
-        hair_g = QLinearGradient(cx, head_cy - hy * 1.25, cx, head_cy - hy * 0.35)
-        hair_g.setColorAt(0.0, QColor("#4f3b31"))
-        hair_g.setColorAt(1.0, QColor("#241914"))
-        p.setBrush(QBrush(hair_g))
-        hair_path = QPainterPath()
-        hair_path.moveTo(cx - hx * 0.96, head_cy - hy * 0.16)
-        hair_path.cubicTo(cx - hx * 1.06, head_cy - hy * 0.98, cx - hx * 0.30, head_cy - hy * 1.26, cx + hx * 0.24, head_cy - hy * 1.18)
-        hair_path.cubicTo(cx + hx * 0.88, head_cy - hy * 1.05, cx + hx * 1.06, head_cy - hy * 0.55, cx + hx * 0.95, head_cy - hy * 0.16)
-        hair_path.cubicTo(cx + hx * 0.72, head_cy - hy * 0.52, cx + hx * 0.42, head_cy - hy * 0.34, cx + hx * 0.32, head_cy - hy * 0.28)
-        hair_path.cubicTo(cx + hx * 0.24, head_cy - hy * 0.46, cx - hx * 0.14, head_cy - hy * 0.56, cx - hx * 0.52, head_cy - hy * 0.64)
-        hair_path.cubicTo(cx - hx * 0.78, head_cy - hy * 0.56, cx - hx * 0.90, head_cy - hy * 0.32, cx - hx * 0.96, head_cy - hy * 0.16)
-        p.drawPath(hair_path)
-
-        # Тёплый блик на волосах
-        p.setPen(QPen(QColor(214, 185, 165, 80), max(1.5, w * 0.014), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(cx - hx * 0.75, head_cy - hy * 1.08, hx * 1.48, hy * 0.78), 35 * 16, 105 * 16)
-
-        # Живые глаза (склера + градиентная радужка + зрачок + двойной блик + моргание)
-        eye_y = head_cy - hy * 0.06
-        eye_dx = hx * 0.42
-        ew, eh = hx * 0.26, hy * 0.13
-        open_k = max(0.08, 1.0 - blink * 0.92)
-        gx = self._gaze_x * (ew * 0.18)
-        gy = self._gaze_y * (eh * 0.25)
-        for side in (-1, 1):
-            ex = cx + side * eye_dx
-            # Склера
-            p.setBrush(QColor("#f8fafc"))
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(QPointF(ex, eye_y), ew, eh * open_k)
-            if open_k > 0.25:
-                ir = min(ew * 0.58, eh * 0.92)
-                ix = ex + gx
-                iy = eye_y + gy
-                ir_g = QRadialGradient(ix, iy, ir)
-                ir_g.setColorAt(0.0, QColor("#38bdf8"))
-                ir_g.setColorAt(0.65, QColor("#0284c7"))
-                ir_g.setColorAt(1.0, QColor("#0c4a6e"))
-                p.setBrush(QBrush(ir_g))
-                p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
-                p.setBrush(QColor("#090d16"))
-                p.drawEllipse(QPointF(ix, iy), ir * 0.46, ir * 0.46 * min(1.0, open_k * 1.15))
-                p.setBrush(QColor("#ffffff"))
-                p.drawEllipse(QPointF(ix - ir * 0.32, iy - ir * 0.32), ir * 0.23, ir * 0.23)
-                p.setBrush(QColor(255, 255, 255, 175))
-                p.drawEllipse(QPointF(ix + ir * 0.24, iy + ir * 0.22), ir * 0.11, ir * 0.11)
-            # Ресничная линия верхнего века
-            p.setPen(QPen(QColor("#1e293b"), max(1.2, w * 0.011), Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(QRectF(ex - ew, eye_y - eh * open_k, ew * 2, eh * 2 * open_k),
-                      15 * 16, 150 * 16)
-
-        # Брови (реакция на эмоции)
-        brow_lift = -hy * (0.04 if self._emotion in ("happy", "alert") else 0.0)
-        p.setPen(QPen(QColor("#2c1f19"), max(1.6, w * 0.015), Qt.SolidLine, Qt.RoundCap))
-        for side in (-1, 1):
-            bx = cx + side * eye_dx
-            extra = -hy * 0.045 if (self._emotion == "curious" and side == 1) else 0.0
-            by = eye_y - eh * 1.85 + brow_lift + extra
-            tilt = (0.06 if self._emotion == "focused" else -0.02) * side
-            p.drawLine(QPointF(bx - ew * 0.85, by + ew * tilt), QPointF(bx + ew * 0.85, by - ew * tilt))
-
-        # Нос (тонкая тень переносицы и кончика)
-        p.setPen(QPen(QColor(175, 140, 128, 155), max(1.0, w * 0.008), Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(cx, head_cy - hy * 0.02), QPointF(cx - w * 0.01, head_cy + hy * 0.24))
-        p.drawArc(QRectF(cx - w * 0.022, head_cy + hy * 0.21, w * 0.044, h * 0.022), 200 * 16, 140 * 16)
-
-        # Губы (мягкая улыбка или живой открытый рот при речи)
-        mouth_y = head_cy + hy * 0.54
-        mw = hx * 0.34
-        if speak_lvl > 0.05:
-            mh = hy * (0.04 + 0.14 * speak_lvl)
-            p.setPen(QPen(QColor("#9d6e6c"), max(1.2, w * 0.010)))
-            p.setBrush(QColor("#2c1519"))
-            p.drawEllipse(QPointF(cx, mouth_y), mw * 0.82, mh)
-            if speak_lvl > 0.25:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(245, 240, 238, 190))
-                p.drawRoundedRect(QRectF(cx - mw * 0.48, mouth_y - mh * 0.65, mw * 0.96, mh * 0.35), 2, 2)
-        else:
-            smile = hy * (0.058 if self._emotion == "happy" else 0.022)
-            p.setPen(QPen(QColor("#a87b78"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
-            mpath = QPainterPath()
-            mpath.moveTo(cx - mw, mouth_y - smile * 0.4)
-            mpath.quadTo(cx, mouth_y + smile, cx + mw, mouth_y - smile * 0.4)
-            p.drawPath(mpath)
-
-        # Фирменное LED-кольцо CyberLife на правом виске
-        led_r = w * 0.038
-        led_cx, led_cy = cx + hx * 0.78, head_cy - hy * 0.34
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#0d0a17"))
-        p.drawEllipse(QPointF(led_cx, led_cy), led_r * 1.4, led_r * 1.4)
-        pen = QPen(color, max(1.5, w * 0.013))
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
-                  int(-self._rot * 16), int(140 * 16))
-        p.setPen(QPen(QColor(255, 255, 255, 160), max(1.0, w * 0.007)))
-        p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
-                  int((-self._rot + 165) * 16), int(45 * 16))
-        p.restore()
+        """2D-откат встроенного аватара «Сфера Ноя (Core)» в стиле J.A.R.V.I.S."""
+        self._draw_sphere_2d(now, blink, speak_lvl, astral=False)
 
     def _paint_aria_2d(self, now: float, blink: float, speak_lvl: float) -> None:
-        """Женственный стилизованный 2D-портрет «Ария» (без мужского шлема)."""
+        """2D-откат встроенного аватара «Сфера Ария (Astral)» в стиле J.A.R.V.I.S."""
+        self._draw_sphere_2d(now, blink, speak_lvl, astral=True)
+
+    def _draw_sphere_2d(self, now: float, blink: float, speak_lvl: float,
+                        astral: bool = False) -> None:
+        """Голографическая сфера в стиле J.A.R.V.I.S. под Ноя (Core / Astral) на QPainter."""
         p = QPainter(self)
         try:
-            self._paint_aria_2d_impl(p, now, blink, speak_lvl)
+            self._draw_sphere_2d_impl(p, now, blink, speak_lvl, astral=astral)
         finally:
             if not hasattr(p, "isActive") or p.isActive():
                 p.end()
 
-    def _paint_aria_2d_impl(self, p: QPainter, now: float, blink: float, speak_lvl: float) -> None:
+    def _draw_sphere_2d_impl(self, p: QPainter, now: float, blink: float,
+                             speak_lvl: float, astral: bool = False) -> None:
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(self.rect(), Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.Antialiasing, True)
+
         w, h = self.width(), self.height()
-        cx = w / 2.0
-        color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["thinking"]))
-        if self._emotion == "happy":
-            color = QColor("#f472b6")
+        dim = min(w, h)
+        cx, cy = w / 2.0, h / 2.0
         t = now - self._t0
-        bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
 
-        # Мягкий неоновый ореол Арии
-        pulse = 0.22 + 0.11 * math.sin(t * 2.2) + speak_lvl * 0.18
-        aglow = QRadialGradient(cx, h * 0.48, w * 0.50)
-        agc = QColor(color); agc.setAlphaF(min(0.75, pulse))
-        agc2 = QColor(color); agc2.setAlphaF(0.0)
-        aglow.setColorAt(0.30, agc)
-        aglow.setColorAt(1.0, agc2)
-        p.setBrush(QBrush(aglow))
+        state_primary = {
+            "idle": "#a78bfa" if astral else "#22d3ee",
+            "listening": "#38bdf8",
+            "thinking": "#a78bfa",
+            "acting": "#f59e0b",
+            "waiting_confirm": "#f472b6",
+            "error": "#ef4444",
+        }.get(self._state, "#22d3ee")
+        state_secondary = {
+            "idle": "#f472b6" if astral else "#6366f1",
+            "listening": "#06b6d4",
+            "thinking": "#6d28d9",
+            "acting": "#ea580c",
+            "waiting_confirm": "#9333ea",
+            "error": "#991b1b",
+        }.get(self._state, "#6366f1")
+        state_accent = "#67e8f9" if astral else "#a5f3fc"
+        if self._emotion == "happy":
+            state_accent = "#fbcfe8" if astral else "#6ee7b7"
+
+        c_prim = QColor(state_primary)
+        c_sec = QColor(state_secondary)
+        c_acc = QColor(state_accent)
+
+        speed_mult = 1.0
+        if self._state == "thinking":
+            speed_mult = 1.85
+        elif self._state == "acting":
+            speed_mult = 2.25
+        elif self._speaking:
+            speed_mult = 1.55
+
+        bob = math.sin(t * 1.45) * (dim * 0.012)
+        cy_orb = cy + bob
+        gx = self._gaze_x * (dim * 0.028)
+        gy = self._gaze_y * (dim * 0.028)
+
+        breath = 1.0 + 0.018 * math.sin(t * 2.1) + speak_lvl * 0.055
+        core_r = dim * 0.255 * breath
+
+        # 1) Внешнее голографическое гало
+        halo_r = dim * 0.48
+        halo = QRadialGradient(cx, cy_orb, halo_r)
+        h_mid = QColor(c_prim); h_mid.setAlphaF(min(0.65, 0.28 + speak_lvl * 0.25))
+        h_edge = QColor(c_sec); h_edge.setAlphaF(0.0)
+        halo.setColorAt(0.22, h_mid)
+        halo.setColorAt(0.68, QColor(c_sec.red() if hasattr(c_sec, "red") else 99,
+                                     c_sec.green() if hasattr(c_sec, "green") else 102,
+                                     c_sec.blue() if hasattr(c_sec, "blue") else 241, 35)
+                        if hasattr(QColor, "red") else h_edge)
+        halo.setColorAt(1.0, h_edge)
         p.setPen(Qt.NoPen)
-        p.drawEllipse(self.rect())
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(cx, cy_orb), halo_r, halo_r)
 
-        # Задние локоны волос (глубокий индиго-сливовый)
-        head_cy = h * 0.39 + bob
-        hx, hy = w * 0.215, h * 0.245
+        # 2) Внутреннее энергетическое тело сферы
+        sphere_grad = QRadialGradient(cx + gx * 0.8 - core_r * 0.22,
+                                      cy_orb + gy * 0.8 - core_r * 0.22,
+                                      core_r * 1.18)
+        g_core = QColor("#ffffff"); g_core.setAlphaF(0.90)
+        g_inner = QColor(c_acc); g_inner.setAlphaF(0.84)
+        g_body = QColor(c_prim); g_body.setAlphaF(0.62)
+        g_rim = QColor(c_sec); g_rim.setAlphaF(0.88)
+        sphere_grad.setColorAt(0.0, g_core)
+        sphere_grad.setColorAt(0.24, g_inner)
+        sphere_grad.setColorAt(0.66, g_body)
+        sphere_grad.setColorAt(1.0, g_rim)
+        p.setBrush(QBrush(sphere_grad))
+        p.drawEllipse(QPointF(cx, cy_orb), core_r, core_r)
+
+        # 3) Переплетающиеся энергетические орбиты внутри плазмы
+        for ri, tilt_deg, amp_k in ((0, 26.0, 0.56), (1, -38.0, 0.44), (2, 74.0, 0.34)):
+            p.save()
+            p.translate(cx + gx * 0.35, cy_orb + gy * 0.35)
+            p.rotate(tilt_deg + math.sin(t * 0.8 + ri * 1.7) * 14.0 + self._tilt_deg)
+            rx = core_r * 0.90
+            ry = core_r * amp_k
+            col_fil = QColor(c_acc if ri % 2 == 0 else c_sec)
+            col_fil.setAlphaF(min(0.92, 0.48 + speak_lvl * 0.35))
+            p.setPen(QPen(col_fil, max(1.1, dim * 0.009), Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(0.0, 0.0), rx, ry)
+            p.restore()
+
+        # 4) Сердечник кристалла (следит за курсором + пульсирует при речи и моргании)
+        k_r = core_r * (0.28 + speak_lvl * 0.14) * (1.0 - blink * 0.25)
+        kx, ky = cx + gx * 0.75, cy_orb + gy * 0.75
+        diamond = QPainterPath()
+        diamond.moveTo(kx, ky - k_r)
+        diamond.cubicTo(kx + k_r * 0.35, ky - k_r * 0.35, kx + k_r * 0.35, ky - k_r * 0.35, kx + k_r, ky)
+        diamond.cubicTo(kx + k_r * 0.35, ky + k_r * 0.35, kx + k_r * 0.35, ky + k_r * 0.35, kx, ky + k_r)
+        diamond.cubicTo(kx - k_r * 0.35, ky + k_r * 0.35, kx - k_r * 0.35, ky + k_r * 0.35, kx - k_r, ky)
+        diamond.cubicTo(kx - k_r * 0.35, ky - k_r * 0.35, kx - k_r * 0.35, ky - k_r * 0.35, kx, ky - k_r)
+        diamond.closeSubpath()
+        k_col = QColor("#ffffff")
+        k_col.setAlphaF(min(0.98, 0.72 + speak_lvl * 0.26))
         p.setPen(Qt.NoPen)
-        back_hair = QLinearGradient(cx, head_cy - hy * 1.1, cx, h * 0.85)
-        back_hair.setColorAt(0.0, QColor("#3b2868"))
-        back_hair.setColorAt(1.0, QColor("#1c1236"))
-        p.setBrush(QBrush(back_hair))
-        hair_bg = QPainterPath()
-        hair_bg.moveTo(cx - hx * 1.24, h * 0.72)
-        hair_bg.cubicTo(cx - hx * 1.38, head_cy, cx - hx * 1.15, head_cy - hy * 1.22, cx, head_cy - hy * 1.22)
-        hair_bg.cubicTo(cx + hx * 1.15, head_cy - hy * 1.22, cx + hx * 1.38, head_cy, cx + hx * 1.24, h * 0.72)
-        hair_bg.quadTo(cx, h * 0.78, cx - hx * 1.24, h * 0.72)
-        p.drawPath(hair_bg)
+        p.setBrush(k_col)
+        p.drawPath(diamond)
 
-        # Плечи и жакет Арии
-        body_top = h * 0.69 + bob
-        jacket = QLinearGradient(cx, body_top, cx, h)
-        jacket.setColorAt(0.0, QColor("#433470"))
-        jacket.setColorAt(1.0, QColor("#1f173b"))
-        p.setBrush(QBrush(jacket))
-        body_path = QPainterPath()
-        bw = w * 0.33
-        body_path.moveTo(cx - bw, h)
-        body_path.cubicTo(cx - bw, body_top, cx - w * 0.14, body_top - h * 0.025, cx - w * 0.08, body_top)
-        body_path.lineTo(cx + w * 0.08, body_top)
-        body_path.cubicTo(cx + w * 0.14, body_top - h * 0.025, cx + bw, body_top, cx + bw, h)
-        body_path.closeSubpath()
-        p.drawPath(body_path)
+        # 5) 24-полосный голосовой эквалайзер по окружности сферы
+        eq_count = 24
+        eq_base_r = dim * 0.305
+        for i in range(eq_count):
+            ang = (i / eq_count) * math.pi * 2.0 + t * 0.35 * speed_mult
+            wave = 0.55 + 0.45 * math.sin(t * 13.0 + i * 1.35)
+            bar_len = dim * (0.016 + speak_lvl * 0.072 * max(0.2, wave))
+            if self._state == "listening" and speak_lvl <= 0.05:
+                bar_len = dim * (0.024 + 0.016 * max(0.0, math.sin(t * 4.2 - i * 0.5)))
+            x1 = cx + math.cos(ang) * eq_base_r
+            y1 = cy_orb + math.sin(ang) * eq_base_r
+            x2 = cx + math.cos(ang) * (eq_base_r + bar_len)
+            y2 = cy_orb + math.sin(ang) * (eq_base_r + bar_len)
+            bc = QColor(c_acc if i % 2 == 0 else c_prim)
+            bc.setAlphaF(min(0.95, 0.38 + speak_lvl * 0.55))
+            p.setPen(QPen(bc, max(1.4, dim * 0.012), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
-        # Сияющий ромб-кристалл на груди
-        p.setPen(QPen(color, max(1.4, w * 0.011)))
+        # 6) 3 концентрических HUD-кольца Джарвиса + шкала телеметрии
         p.setBrush(Qt.NoBrush)
-        cr = w * 0.030
-        cy_gem = h * 0.85 + bob * 0.3
-        gem = QPainterPath()
-        gem.moveTo(cx, cy_gem - cr)
-        gem.lineTo(cx + cr, cy_gem)
-        gem.lineTo(cx, cy_gem + cr)
-        gem.lineTo(cx - cr, cy_gem)
-        gem.closeSubpath()
-        p.drawPath(gem)
+        rot_base = (t * 44.0 * speed_mult) % 360.0
+        for ring_r, lw, span1, span2, off, rcol in (
+            (dim * 0.365, max(1.6, dim * 0.013), 125, 115, rot_base, c_prim),
+            (dim * 0.405, max(1.3, dim * 0.010), 82, 82, -rot_base * 1.35, c_sec),
+            (dim * 0.438, max(1.1, dim * 0.008), 54, 54, rot_base * 0.72 + self._gaze_x * 22.0, c_acc),
+        ):
+            rc = QColor(rcol)
+            rc.setAlphaF(0.84 if ring_r < dim * 0.42 else 0.68)
+            p.setPen(QPen(rc, lw, Qt.SolidLine, Qt.RoundCap))
+            rect = QRectF(cx - ring_r, cy_orb - ring_r, ring_r * 2.0, ring_r * 2.0)
+            p.drawArc(rect, int(off * 16), int(span1 * 16))
+            p.drawArc(rect, int((off + 180.0) * 16), int(span2 * 16))
 
-        # Изящная шея и тонкий светящийся кибер-чокер Арии
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#f5dfd6"))
-        p.drawRoundedRect(QRectF(cx - w * 0.055, h * 0.55 + bob, w * 0.11, h * 0.15), 4, 4)
-        p.setPen(QPen(QColor("#2c1d4d"), max(1.8, w * 0.014), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(cx - w * 0.055, h * 0.625 + bob), QPointF(cx + w * 0.055, h * 0.625 + bob))
-        p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        p.drawEllipse(QPointF(cx, h * 0.625 + bob), w * 0.013, w * 0.013)
-
-        # Голова с лёгким наклоном
-        p.save()
-        p.translate(cx, head_cy)
-        p.rotate(self._tilt_deg)
-        p.translate(-cx, -head_cy)
-
-        # Передние пряди волос поверх плеч + светящиеся серьги-капли Арии
-        p.setBrush(QBrush(back_hair))
-        for side in (-1, 1):
-            lock = QPainterPath()
-            lock.moveTo(cx + side * hx * 0.94, head_cy + hy * 0.05)
-            lock.cubicTo(cx + side * hx * 1.10, head_cy + hy * 0.55,
-                       cx + side * hx * 0.98, h * 0.72,
-                       cx + side * hx * 0.76, h * 0.78)
-            lock.cubicTo(cx + side * hx * 0.88, head_cy + hy * 0.55,
-                       cx + side * hx * 0.88, head_cy + hy * 0.10,
-                       cx + side * hx * 0.94, head_cy + hy * 0.05)
-            p.drawPath(lock)
-            p.setBrush(color)
-            p.drawEllipse(QPointF(cx + side * hx * 0.96, head_cy + hy * 0.30), w * 0.013, h * 0.025)
-            p.setBrush(QBrush(back_hair))
-
-        face_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
-        face_g.setColorAt(0.0, QColor("#fdf0eb"))
-        face_g.setColorAt(0.7, QColor("#f5dbd2"))
-        face_g.setColorAt(1.0, QColor("#e6c2b7"))
-        p.setBrush(QBrush(face_g))
-        face = QPainterPath()
-        face.moveTo(cx - hx * 0.92, head_cy - hy * 0.22)
-        face.cubicTo(cx - hx * 0.94, head_cy - hy * 0.92, cx + hx * 0.94, head_cy - hy * 0.92, cx + hx * 0.92, head_cy - hy * 0.22)
-        face.cubicTo(cx + hx * 0.86, head_cy + hy * 0.54, cx + hx * 0.34, head_cy + hy * 0.96, cx, head_cy + hy * 0.98)
-        face.cubicTo(cx - hx * 0.34, head_cy + hy * 0.96, cx - hx * 0.86, head_cy + hy * 0.54, cx - hx * 0.92, head_cy - hy * 0.22)
-        p.drawPath(face)
-
-        # Нежный румянец
-        p.setBrush(QColor(244, 130, 146, 52))
-        for side in (-1, 1):
-            p.drawEllipse(QPointF(cx + side * hx * 0.54, head_cy + hy * 0.22), hx * 0.22, hy * 0.11)
-
-        # Передние пряди и косая чёлка
-        p.setBrush(QBrush(back_hair))
-        bang = QPainterPath()
-        bang.moveTo(cx - hx * 1.05, head_cy - hy * 0.10)
-        bang.cubicTo(cx - hx * 1.08, head_cy - hy * 1.10, cx + hx * 1.08, head_cy - hy * 1.10, cx + hx * 1.05, head_cy - hy * 0.10)
-        bang.cubicTo(cx + hx * 0.80, head_cy - hy * 0.65, cx + hx * 0.18, head_cy - hy * 0.42, cx - hx * 0.05, head_cy - hy * 0.58)
-        bang.cubicTo(cx - hx * 0.32, head_cy - hy * 0.45, cx - hx * 0.82, head_cy - hy * 0.65, cx - hx * 1.05, head_cy - hy * 0.10)
-        p.drawPath(bang)
-
-        # Кибер-ободок со светящимися узлами
-        p.setPen(QPen(color, max(1.5, w * 0.012), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(cx - hx * 1.06, head_cy - hy * 0.98, hx * 2.12, hy * 1.40), 25 * 16, 130 * 16)
-        p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        for side in (-1, 1):
-            p.drawEllipse(QPointF(cx + side * hx * 1.01, head_cy - hy * 0.36), w * 0.016, w * 0.016)
-
-        # Глаза с ресницами и градиентной фиолетово-циановой радужкой
-        eye_y = head_cy - hy * 0.04
-        eye_dx = hx * 0.41
-        ew, eh = hx * 0.27, hy * 0.145
-        open_k = max(0.08, 1.0 - blink * 0.92)
-        gx = self._gaze_x * (ew * 0.18)
-        gy = self._gaze_y * (eh * 0.24)
-        for side in (-1, 1):
-            ex = cx + side * eye_dx
-            p.setBrush(QColor("#ffffff"))
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(QPointF(ex, eye_y), ew, eh * open_k)
-            if open_k > 0.25:
-                ir = min(ew * 0.60, eh * 0.92)
-                ix = ex + gx
-                iy = eye_y + gy
-                ir_g = QRadialGradient(ix, iy, ir)
-                ir_g.setColorAt(0.0, QColor("#a78bfa"))
-                ir_g.setColorAt(0.65, QColor("#7c3aed"))
-                ir_g.setColorAt(1.0, QColor("#3b1d7a"))
-                p.setBrush(QBrush(ir_g))
-                p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
-                p.setBrush(QColor("#090d16"))
-                p.drawEllipse(QPointF(ix, iy), ir * 0.44, ir * 0.44 * min(1.0, open_k * 1.15))
-                p.setBrush(QColor("#ffffff"))
-                p.drawEllipse(QPointF(ix - ir * 0.30, iy - ir * 0.30), ir * 0.24, ir * 0.24)
-                p.setBrush(QColor(255, 255, 255, 180))
-                p.drawEllipse(QPointF(ix + ir * 0.22, iy + ir * 0.20), ir * 0.11, ir * 0.11)
-            p.setPen(QPen(QColor("#1e1336"), max(1.4, w * 0.012), Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(QRectF(ex - ew * 1.04, eye_y - eh * open_k, ew * 2.08, eh * 2 * open_k),
-                      10 * 16, 160 * 16)
-
-        # Брови
-        p.setPen(QPen(QColor("#2c1d4d"), max(1.2, w * 0.011), Qt.SolidLine, Qt.RoundCap))
-        for side in (-1, 1):
-            bx = cx + side * eye_dx
-            extra = -hy * 0.04 if (self._emotion == "curious" and side == 1) else 0.0
-            by = eye_y - eh * 1.85 + extra
-            p.drawArc(QRectF(bx - ew * 0.9, by - eh * 0.4, ew * 1.8, eh * 0.9), 20 * 16, 140 * 16)
-
-        # Носик
-        p.setPen(QPen(QColor(185, 138, 132, 130), max(1.0, w * 0.007), Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(QRectF(cx - w * 0.018, head_cy + hy * 0.20, w * 0.036, h * 0.018), 200 * 16, 140 * 16)
-
-        # Губы (лук Купидона и живая артикуляция)
-        mouth_y = head_cy + hy * 0.54
-        mw = hx * 0.31
-        if speak_lvl > 0.05:
-            mh = hy * (0.04 + 0.14 * speak_lvl)
-            p.setPen(QPen(QColor("#c85a77"), max(1.2, w * 0.010)))
-            p.setBrush(QColor("#381523"))
-            p.drawEllipse(QPointF(cx, mouth_y), mw * 0.78, mh)
-            if speak_lvl > 0.25:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(250, 244, 246, 200))
-                p.drawRoundedRect(QRectF(cx - mw * 0.42, mouth_y - mh * 0.62, mw * 0.84, mh * 0.32), 2, 2)
-        else:
-            smile = hy * (0.068 if self._emotion == "happy" else 0.036)
-            p.setPen(QPen(QColor("#c85a77"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
-            mpath = QPainterPath()
-            mpath.moveTo(cx - mw, mouth_y - smile * 0.45)
-            mpath.quadTo(cx, mouth_y + smile, cx + mw, mouth_y - smile * 0.45)
-            p.drawPath(mpath)
-            # Лёгкая дуга верхней губы (лук Купидона)
-            p.setPen(QPen(QColor("#b94b69"), max(1.1, w * 0.009), Qt.SolidLine, Qt.RoundCap))
-            top_m = QPainterPath()
-            top_m.moveTo(cx - mw * 0.72, mouth_y - smile * 0.35)
-            top_m.quadTo(cx - mw * 0.25, mouth_y - smile * 0.75, cx, mouth_y - smile * 0.38)
-            top_m.quadTo(cx + mw * 0.25, mouth_y - smile * 0.75, cx + mw * 0.72, mouth_y - smile * 0.35)
-            p.drawPath(top_m)
-
-        p.restore()
+        tick_r1 = dim * 0.392
+        tick_r2 = dim * 0.415
+        tc = QColor(c_acc)
+        tc.setAlphaF(0.45)
+        p.setPen(QPen(tc, max(1.0, dim * 0.007), Qt.SolidLine, Qt.RoundCap))
+        for ti in range(12):
+            ang = (ti / 12.0) * math.pi * 2.0 + t * 0.2
+            p.drawLine(
+                QPointF(cx + math.cos(ang) * tick_r1, cy_orb + math.sin(ang) * tick_r1),
+                QPointF(cx + math.cos(ang) * tick_r2, cy_orb + math.sin(ang) * tick_r2),
+            )

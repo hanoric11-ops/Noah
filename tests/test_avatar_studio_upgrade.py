@@ -93,13 +93,13 @@ for (const style of ['android', 'aria-3d']) {
       }
     });
     activeRoot.updateMatrixWorld(true);
-    const eyeWorld = new THREE.Vector3();
-    builtinRig.eyeL.eyeball.getWorldPosition(eyeWorld);
     return {
       meshes, tris,
-      femalePreset: Boolean(builtinRig.femalePreset),
-      hasEyelids: Boolean(builtinRig.eyeL && builtinRig.eyeR && builtinRig.eyeL.topLid && builtinRig.eyeR.topLid),
-      eyeWorldZ: Number(eyeWorld.z.toFixed(4)),
+      isSphere: Boolean(builtinRig && builtinRig.isSphere),
+      astralPreset: Boolean(builtinRig && builtinRig.astralPreset),
+      eqBarsCount: builtinRig && builtinRig.eqBars ? builtinRig.eqBars.length : 0,
+      hasPlasmaShader: Boolean(builtinRig && builtinRig.plasmaUniforms && builtinRig.plasmaUniforms.uSpeak),
+      hasParticles: Boolean(builtinRig && builtinRig.particleCloud && builtinRig.particleCloud.isPoints),
       camZ: Number(camera.position.z.toFixed(3)),
     };
   })()`, ctx);
@@ -113,13 +113,211 @@ console.log(JSON.stringify(report));
     rep = json.loads(r.stdout.strip().splitlines()[-1])
     for style in ("android", "aria-3d"):
         st = rep[style]
-        assert st["meshes"] >= 20
+        assert st["isSphere"] is True
+        assert st["meshes"] >= 30
         assert st["tris"] >= 10_000
-        assert st["hasEyelids"] is True
-        assert st["eyeWorldZ"] > 0.10
-        assert st["camZ"] > 1.3
-    assert rep["android"]["femalePreset"] is False
-    assert rep["aria-3d"]["femalePreset"] is True
+        assert st["eqBarsCount"] == 48
+        assert st["hasPlasmaShader"] is True
+        assert st["hasParticles"] is True
+        assert st["camZ"] > 2.0
+    assert rep["android"]["astralPreset"] is False
+    assert rep["aria-3d"]["astralPreset"] is True
+
+
+def test_web3d_humanoid_autorig_and_skeletal_motion_with_node():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js не установлен в среде теста")
+
+    script = r"""
+import fs from 'node:fs';
+import vm from 'node:vm';
+import * as THREE from './noah/ui/web3d/vendor/three.module.js';
+
+const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
+  .replace(/import \* as THREE from .*?;/, '')
+  .replace(/import \{ GLTFLoader \} from .*?;/, '')
+  .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, '');
+
+class MockWebGLRenderer {
+  constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; }
+  setPixelRatio() {} setSize() {} setClearColor() {} render() {}
+}
+const MockTHREE = Object.create(THREE);
+MockTHREE.WebGLRenderer = MockWebGLRenderer;
+MockTHREE.PMREMGenerator = class {
+  compileEquirectangularShader() {}
+  fromScene() { return { texture: new THREE.Texture() }; }
+  dispose() {}
+};
+
+const ctx = vm.createContext({
+  THREE: MockTHREE,
+  GLTFLoader: class { register() {} },
+  VRMLoaderPlugin: class {},
+  VRMUtils: { deepDispose() {}, removeUnnecessaryVertices() {}, removeUnnecessaryJoints() {}, rotateVRM0() {} },
+  document: {
+    body: { classList: { add: () => {} } },
+    getElementById: () => ({ width: 320, height: 320, style: {} }),
+    createElement: () => ({ width: 256, height: 256, getContext: () => ({
+      fillStyle: '', strokeStyle: '', lineWidth: 1,
+      save: () => {}, restore: () => {}, translate: () => {}, scale: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+      fillRect: () => {}, beginPath: () => {}, arc: () => {},
+      fill: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {},
+    }) }),
+  },
+  window: {
+    devicePixelRatio: 1, innerWidth: 320, innerHeight: 320,
+    location: { search: '?style=android' },
+    addEventListener: () => {},
+  },
+  performance: { now: () => 0 },
+  requestAnimationFrame: () => {},
+  URLSearchParams, console, Math, Number, String, Boolean, Object, Array, Float32Array, Uint16Array,
+});
+vm.runInContext(src, ctx, { filename: 'scene.js' });
+
+const out = vm.runInContext(`(() => {
+  // А. Статический A-pose GLB без костей -> авто-риггинг
+  const human = new THREE.Group();
+  const addPart = (w, h, d, x, y, z, rz=0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d, 4, 8, 4), new THREE.MeshStandardMaterial());
+    m.position.set(x, y, z);
+    m.rotation.z = rz;
+    human.add(m);
+  };
+  addPart(0.22, 0.24, 0.16, 0, 1.52, 0);
+  addPart(0.32, 0.56, 0.20, 0, 1.08, 0);
+  addPart(0.12, 0.78, 0.12, 0.12, 0.40, 0);
+  addPart(0.12, 0.78, 0.12, -0.12, 0.40, 0);
+  addPart(0.10, 0.58, 0.10, 0.34, 1.12, 0, 0.68);
+  addPart(0.10, 0.58, 0.10, -0.34, 1.12, 0, -0.68);
+
+  clearModel();
+  activeRoot = human;
+  state.mode = 'glb';
+  normalizeExternalRoot(activeRoot);
+  const autoOk = autoRigStaticHumanoid(activeRoot);
+  glbRig = bindGlbSkeleton(activeRoot, true);
+  scene.add(activeRoot);
+
+  let skinnedCount = 0;
+  let badWeightVerts = 0;
+  activeRoot.traverse((o) => {
+    if (o.isSkinnedMesh) {
+      skinnedCount += 1;
+      const wAttr = o.geometry.attributes.skinWeight;
+      for (let i = 0; i < wAttr.count; i += 1) {
+        const s = wAttr.getX(i) + wAttr.getY(i) + wAttr.getZ(i) + wAttr.getW(i);
+        if (Math.abs(s - 1.0) > 1e-3) badWeightVerts += 1;
+      }
+    }
+  });
+
+  const vecDir = (a, b) => {
+    activeRoot.updateMatrixWorld(true);
+    const pA = new THREE.Vector3(), pB = new THREE.Vector3();
+    a.node.getWorldPosition(pA);
+    b.node.getWorldPosition(pB);
+    return pB.sub(pA).normalize();
+  };
+  const relaxedL = vecDir(glbRig.bones.armL, glbRig.bones.handL);
+
+  state.speaking = true; state.speakLevel = 0.9;
+  stepLiveness(1.2, 0.016);
+  const speakHand = new THREE.Vector3();
+  activeRoot.updateMatrixWorld(true);
+  glbRig.bones.handL.node.getWorldPosition(speakHand);
+
+  const beforeY = Number(activeRoot.position.y.toFixed(4));
+  state.speaking = false; state.aiState = 'thinking';
+  stepLiveness(2.0, 0.016);
+  const thinkHandR = new THREE.Vector3();
+  activeRoot.updateMatrixWorld(true);
+  glbRig.bones.handR.node.getWorldPosition(thinkHandR);
+  const afterY = Number(activeRoot.position.y.toFixed(4));
+  const groundBox = new THREE.Box3().setFromObject(activeRoot);
+
+  // Б. Проверка фильтра клипов: walk/run не подменяет idle и не замораживает скелет
+  const walkOnly = pickEmbeddedIdleClip([{ name: 'Walk', duration: 1.2 }, { name: 'Run', duration: 0.8 }]);
+  const hasIdle = pickEmbeddedIdleClip([{ name: 'Walk', duration: 1.2 }, { name: 'Idle_Standing', duration: 2.0 }]);
+
+  return {
+    autoOk,
+    skinnedCount,
+    badWeightVerts,
+    bonesCount: Object.keys(glbRig.bones).length,
+    relaxedLY: Number(relaxedL.y.toFixed(3)),
+    speakHandZ: Number(speakHand.z.toFixed(3)),
+    speakHandY: Number(speakHand.y.toFixed(3)),
+    thinkHandRY: Number(thinkHandR.y.toFixed(3)),
+    thinkHandRZ: Number(thinkHandR.z.toFixed(3)),
+    rootStationaryY: Math.abs(afterY - beforeY) < 1e-6,
+    worldMinY: Number(groundBox.min.y.toFixed(3)),
+    walkOnlyPicked: Boolean(walkOnly),
+    idlePicked: hasIdle ? hasIdle.name : '',
+  };
+})()`, ctx);
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run([node, "--input-type=module", "-e", script],
+                       cwd=str(ROOT), capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"Node humanoid probe failed: {r.stderr}"
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["autoOk"] is True
+    assert res["skinnedCount"] == 6
+    assert res["badWeightVerts"] == 0
+    assert res["bonesCount"] == 19
+    assert res["relaxedLY"] < -0.75
+    assert res["speakHandZ"] > 0.15 and res["speakHandY"] > 0.90
+    assert res["thinkHandRY"] > 1.15 and res["thinkHandRZ"] > 0.15
+    assert res["rootStationaryY"] is True
+    assert abs(res["worldMinY"]) < 0.05
+    assert res["walkOnlyPicked"] is False
+    assert res["idlePicked"] == "Idle_Standing"
+
+
+def test_avatar_lib_glb_skeleton_detection_and_rigged_upgrade(monkeypatch, tmp_path):
+    import struct
+    from noah.ui import avatar_lib as alib
+    import noah.dlman as dlman
+
+    def _make_glb(path: Path, payload: dict) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        pad = (4 - len(raw) % 4) % 4
+        raw += b" " * pad
+        hdr = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(raw))
+        chdr = struct.pack("<II", len(raw), 0x4E4F534A)
+        path.write_bytes(hdr + chdr + raw)
+
+    static_glb = tmp_path / "cyborg_static.glb"
+    rigged_glb = tmp_path / "cyborg_rigged.glb"
+    _make_glb(static_glb, {"asset": {"version": "2.0"}, "nodes": [{"name": "Mesh"}]})
+    _make_glb(rigged_glb, {"asset": {"version": "2.0"}, "skins": [{"joints": [0]}]})
+
+    assert alib.glb_has_skeleton(static_glb) is False
+    assert alib.glb_has_skeleton(rigged_glb) is True
+
+    monkeypatch.setattr(alib, "AVATARS_DIR", tmp_path)
+    calls: list[tuple[str, str, bool]] = []
+
+    def fake_download(key, url, dst, **kw):
+        calls.append((key, url, bool(kw.get("force"))))
+        raise RuntimeError("404 Not Found")
+
+    monkeypatch.setattr(dlman, "download", fake_download)
+    with pytest.raises(RuntimeError):
+        alib.download_model("cyborg", variant="rigged", force=True, only_variant=True)
+    assert len(calls) == 1
+    assert calls[0][1].endswith("/cyborg-rigged.glb")
+    assert calls[0][2] is True
+
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert '("rigged", "light", "glb")' in panel_src
+    assert "glb_has_skeleton" in panel_src or "model_has_skeleton" in panel_src
+    assert "Сфера Ноя" in panel_src
 
 
 def test_avatar_widget_transparency_size_camera_and_aria_2d():
