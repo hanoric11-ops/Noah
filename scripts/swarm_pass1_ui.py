@@ -235,14 +235,22 @@ def main() -> int:
                     reg2 = SkillRegistry()
                     assert reg2.get_skill("ui-click-skill") is not None
 
-                    # Системный навык — клик прямо по строке списка
+                    # Системный навык — клик прямо по первой выбираемой строке навыка (пропуская заголовки категорий)
                     if sa is not None:
                         sa.ensureWidgetVisible(win.system_skills_list)
                         _pump(app, 40)
                     assert win.system_skills_list.count() > 0
-                    _click_list_row(QTest, Qt, win.system_skills_list, 0)
+                    skill_row = next(
+                        (i for i in range(win.system_skills_list.count())
+                         if str(win.system_skills_list.item(i).data(Qt.UserRole) or "").strip()),
+                        0,
+                    )
+                    _click_list_row(QTest, Qt, win.system_skills_list, skill_row)
                     _pump(app, 80)
-                    assert win.system_skills_body.isVisible() and len(win.system_skills_body.text().strip()) > 10
+                    assert win.system_skills_body.isVisible() and len(win.system_skills_body.text().strip()) > 10, (
+                        f"system_skills_body не открылся (row={skill_row}, visible={win.system_skills_body.isVisible()}, "
+                        f"text={win.system_skills_body.text()[:80]!r})"
+                    )
 
                     # Удаление плагина кнопкой
                     if sa is not None:

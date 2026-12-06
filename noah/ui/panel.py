@@ -8171,7 +8171,7 @@ class Panel(QMainWindow):
             self._on_plugin_clicked(lst.item(0))
         else:
             lbl = getattr(self, "plugins_detail", None)
-            if lbl is not None:
+            if lbl is not None and not lbl.text().startswith("Сначала выберите плагин"):
                 lbl.setText("Пользовательских плагинов (plugin.json) пока нет — подключите папку кнопкой выше.")
 
     def _plugin_current(self) -> dict | None:

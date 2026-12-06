@@ -562,3 +562,22 @@ def test_hwprobe_ram_gb_windows_fallback_without_psutil(monkeypatch):
     monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
     assert hp._ram_gb() == 32.0
 
+
+def test_sandbox_boot_loads_sitecustomize_with_isolated_python(tmp_path):
+    """Даже при запуске python -I (где PYTHONPATH игнорируется, как при Windows ._pth),
+    sandbox_python загружает sitecustomize.py через _noah_sb_boot.py и блокирует сеть."""
+    import subprocess
+    from noah.actions import sandbox as sb
+
+    sb._write_network_guard_sitecustomize(str(tmp_path))
+    target = tmp_path / "run.py"
+    target.write_text(
+        "import socket; s = socket.socket(); s.settimeout(1); s.connect(('1.1.1.1', 80))\n",
+        encoding="utf-8",
+    )
+    boot = sb._write_sandbox_boot(str(tmp_path), target_script=str(target))
+    env = sb._sanitized_sandbox_env(str(tmp_path), allow_network=False)
+    r = subprocess.run([sys.executable, "-I", boot], cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode != 0
+    assert "Песочница Ноя" in (r.stderr + r.stdout) or "запрещено" in (r.stderr + r.stdout)
+

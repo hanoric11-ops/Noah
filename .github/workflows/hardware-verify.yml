@@ -70,12 +70,16 @@ jobs:
           $toolCache = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } elseif ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $env:GITHUB_WORKSPACE ".ci_cache" }
           $runnerTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $env:GITHUB_WORKSPACE ".ci_temp" }
           $dataDir = ($runnerTemp + "\noah-ci-data")
+          $tmpDir = ($runnerTemp + "\noah-ci-tmp")
           $ciCache = ($toolCache + "\_noah_ci_cache")
           $artDir = ($env:GITHUB_WORKSPACE + "\ci_artifacts")
-          New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $artDir, $tmpDir | Out-Null
           Set-GhEnv "NOAH_DATA_DIR" $dataDir
           Set-GhEnv "NOAH_CI_CACHE" $ciCache
           Set-GhEnv "VERIFY_ARTIFACTS_DIR" $artDir
+          # When runner executes as NetworkService, Windows TEMP defaults to C:\Windows\ServiceProfiles\... which is rightly protected
+          Set-GhEnv "TMP" $tmpDir
+          Set-GhEnv "TEMP" $tmpDir
 
           try {
             $cacheRoot = Join-Path $toolCache "_noah_ci_env"
