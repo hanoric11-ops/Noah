@@ -728,7 +728,6 @@ def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tupl
     try:
         import socket as _sock
         from urllib.parse import urlparse as _up
-        from noah.brains import Router
         from noah.config import load as _load_cfg
         cfg = _load_cfg() or {}
         brains = cfg.get("brains") or {}
@@ -741,14 +740,16 @@ def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tupl
         if local.get("enabled", True):
             try:
                 u = _up(str(local.get("base_url") or "http://127.0.0.1:8080/v1"))
-                host = u.hostname or "127.0.0.1"
+                raw_host = u.hostname or "127.0.0.1"
+                host = "127.0.0.1" if raw_host.lower() == "localhost" else raw_host
                 port = u.port or (443 if u.scheme == "https" else 80)
-                with _sock.create_connection((host, port), timeout=0.4):
+                with _sock.create_connection((host, port), timeout=0.25):
                     local_ready = True
             except Exception:
                 local_ready = False
         if not local_ready and not cloud_ready:
             return False, ""
+        from noah.brains import Router
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
         msgs = []
         if system:
@@ -985,6 +986,7 @@ def studio_book(
     fmt: str = "md",
     style: str = "",
     author: str = "Ной",
+    use_llm: bool = True,
     progress_cb=None,
 ) -> str:
     """Сгенерировать книгу по главам с удержанием сюжета в памяти (confirm)."""
@@ -997,6 +999,7 @@ def studio_book(
         fmt=fmt,
         style=style,
         author=author,
+        use_llm=use_llm,
         progress_cb=progress_cb,
     )
     return str(res.get("message") or res)

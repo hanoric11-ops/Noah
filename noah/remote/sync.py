@@ -453,6 +453,7 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
                 chapters=max(1, min(12, int(p.get("chapters") or 2))),
                 words_per_chapter=max(80, min(1500, int(p.get("words_per_chapter") or 250))),
                 fmt=str(p.get("fmt") or "md"),
+                use_llm=bool(p.get("use_llm", True)),
             )
         if mode == "image":
             return _call("studio_generate_image", prompt=txt or "minimalist studio illustration")
