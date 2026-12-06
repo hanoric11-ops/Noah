@@ -1,15 +1,15 @@
-"""Мобильный ассистент Ноя (Этап 4: полная синхронизация, VPS-релей, PairDrop, тяжелые фичи).
+"""Мобильный ассистент Ноя — удалённый доступ, синхронизация и веб-пульт.
 
 Локальный HTTP-сервер (без внешних зависимостей) + шина Ноя + опциональный
 исходящий туннель к минимальному VPS-релею (noah/remote/relay_client.py):
 - диалог с Ноем с синхронизацией сессий чата ПК ↔ телефон;
 - полная синхронизация (профили, память, напоминания, контакты, проекты,
   привычки, монитор ПК, скриншоты, бэкапы, подтверждения confirm-действий);
-- удалённый запуск тяжёлых фич ПК (Studio, AppGen, ArchMap, RAG, Fine-tune,
-  Code Review, Skill Forge, Browser Use) с получением готовых файлов;
-- локальный и вне-LAN обмен файлами PairDrop (прямой, чанковый через VPS и
+- удалённый запуск функций ПК (студия, генератор приложений, архитектура,
+  поиск, дообучение, код-ревью, навыки, браузер) с получением готовых файлов;
+- локальный и вне-LAN обмен файлами (прямой, чанковый через VPS и
   через Telegram Bot API);
-- локальный веб-офис Univer, превью Appgen и OpenAI-совместимый API (/v1/*).
+- локальный веб-просмотр документов, превью приложений и OpenAI-совместимый API (/v1/*).
 
 Запуск: RemoteServer(port=...) — start()/stop(). В build: python -m noah.remote.
 """
@@ -620,45 +620,61 @@ def _html_page(token: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Ассистент Ной</title>
 <style>
-:root{{--bg:#0f1420;--fg:#e8ecf4;--acc:#4dabf7;--card:#1a2233;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
+:root{{--bg:#0d0c16;--bg2:#131221;--fg:#f0eff7;--muted:#9d9ab8;--acc:#8b5cf6;--acc2:#a78bfa;--cyan:#38bdf8;--card:rgba(26,26,46,.88);--border:rgba(139,92,246,.22);--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
 *{{box-sizing:border-box}}
-body{{margin:0 auto;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);padding:12px;max-width:780px}}
-h1{{font-size:18px;color:var(--acc);margin:4px 0}}
-#status{{font-size:12px;opacity:.85;margin:4px 0 10px}}
+body{{margin:0 auto;font-family:system-ui,-apple-system,Segoe UI,Inter,Arial,sans-serif;background:radial-gradient(circle at top right,rgba(139,92,246,.14),transparent 42%),var(--bg);color:var(--fg);padding:12px;max-width:820px;min-height:100vh}}
+.topbar{{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}}
+h1{{font-size:19px;color:var(--acc2);margin:4px 0;letter-spacing:.3px}}
+.hdrTools{{display:flex;align-items:center;gap:6px;flex-wrap:wrap}}
+.badge{{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.12);color:#6ee7b7}}
+.badge.warn{{border-color:rgba(251,191,36,.42);background:rgba(251,191,36,.14);color:#fde68a}}
+#status{{font-size:12px;color:var(--muted);margin:4px 0 10px}}
 .tabs{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}}
-.tabs button{{padding:7px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:var(--card);color:var(--fg);cursor:pointer;font-size:12.5px}}
-.tabs button.active{{background:var(--acc);color:#08111f;border-color:var(--acc);font-weight:600}}
-.card{{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}}
+.tabs button{{padding:7px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer;font-size:12.5px;transition:.15s}}
+.tabs button:hover{{border-color:rgba(167,139,250,.55)}}
+.tabs button.active{{background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;border-color:var(--acc2);font-weight:600}}
+.card{{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:13px;margin-bottom:12px}}
 .row{{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}}
-input[type=text],textarea,select{{padding:9px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.14);background:#0b1119;color:var(--fg);font-size:14px}}
-#chat input{{flex:1;padding:12px;border-radius:22px;border:0;background:#0b1119;color:var(--fg);font-size:16px;min-width:160px}}
-#chat button{{padding:11px 16px;border:0;border-radius:22px;background:var(--acc);color:#08111f;cursor:pointer;font-size:15px}}
-#mic{{background:transparent;color:var(--acc);font-size:20px;border:0;cursor:pointer}}
-#log{{margin-top:10px;font-size:15px;line-height:1.5;word-break:break-word;max-height:46vh;overflow-y:auto}}
-#log .me{{color:var(--acc);text-align:right;margin:5px 0}}
-#log .noah{{color:var(--fg);margin:5px 0;background:rgba(255,255,255,.03);padding:6px 9px;border-radius:10px}}
-#log .sys{{opacity:.7;font-size:12px;text-align:center;margin:4px 0}}
+input[type=text],textarea,select{{padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:#0b0a14;color:var(--fg);font-size:14px}}
+input[type=text]:focus,textarea:focus,select:focus{{outline:none;border-color:var(--acc2)}}
+#chat input{{flex:1;padding:12px 14px;border-radius:22px;border:1px solid var(--border);background:#0b0a14;color:var(--fg);font-size:16px;min-width:160px}}
+#chat button{{padding:11px 16px;border:0;border-radius:22px;background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;cursor:pointer;font-size:15px;font-weight:600}}
+#mic{{background:transparent!important;color:var(--acc2)!important;font-size:20px;border:0;cursor:pointer}}
+#log{{margin-top:10px;font-size:15px;line-height:1.55;word-break:break-word;max-height:46vh;overflow-y:auto}}
+#log .me{{color:#c4b5fd;text-align:right;margin:6px 0}}
+#log .noah{{color:var(--fg);margin:6px 0;background:rgba(139,92,246,.08);border:1px solid rgba(139,92,246,.14);padding:8px 11px;border-radius:12px}}
+#log .sys{{opacity:.78;font-size:12px;text-align:center;margin:4px 0}}
 #quick{{display:flex;flex-wrap:wrap;gap:8px}}
-#quick button,.pill{{padding:7px 13px;border:0;border-radius:18px;background:#0b1119;color:var(--fg);cursor:pointer;font-size:13px}}
-.pill.acc{{background:var(--acc);color:#08111f;font-weight:600}}
-.pill.ok{{background:var(--ok);color:#06231a;font-weight:600}}
-.pill.danger{{background:#e03131;color:#fff}}
-#memory{{font-size:13px;opacity:.85}}
-iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:#090d16;margin-top:8px}}
-.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.06)}}
+#quick button,.pill{{padding:7px 13px;border:1px solid var(--border);border-radius:18px;background:#100f1e;color:var(--fg);cursor:pointer;font-size:13px}}
+.pill.acc{{background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;border-color:var(--acc2);font-weight:600}}
+.pill.ok{{background:var(--ok);color:#06231a;border-color:var(--ok);font-weight:600}}
+.pill.danger{{background:#dc2626;color:#fff;border-color:#ef4444}}
+#memory{{font-size:13px;color:var(--muted)}}
+iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-radius:10px;background:#090d16;margin-top:8px}}
+.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(139,92,246,.12)}}
 .act b{{font-size:13px;font-weight:600}}
-.act span{{font-size:11.5px;opacity:.72}}
-.act button{{padding:6px 11px;border:0;border-radius:8px;background:var(--acc);color:#08111f;cursor:pointer;font-size:12px}}
-.act button.danger{{background:#e03131;color:#fff}}
+.act span{{font-size:11.5px;color:var(--muted)}}
+.act button{{padding:6px 11px;border:0;border-radius:8px;background:var(--acc);color:#ffffff;cursor:pointer;font-size:12px}}
+.act button.danger{{background:#dc2626;color:#fff}}
 .grid2{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:8px}}
-.statbox{{background:#0b1119;border-radius:9px;padding:9px;font-size:12.5px}}
-.statbox b{{display:block;font-size:15px;color:var(--acc);margin-top:2px}}
-#confirmBanner{{background:#3b1e0a;border:1px solid var(--warn);border-radius:10px;padding:10px;margin-bottom:10px}}
+.statbox{{background:#0b0a14;border:1px solid var(--border);border-radius:10px;padding:10px;font-size:12.5px}}
+.statbox b{{display:block;font-size:15px;color:var(--acc2);margin-top:2px}}
+.tag{{display:inline-block;padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:700;margin-right:6px}}
+.tag.base{{background:rgba(56,189,248,.16);color:#7dd3fc}}
+.tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
+.tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
+#confirmBanner{{background:#3b1e0a;border:1px solid var(--warn);border-radius:12px;padding:10px;margin-bottom:10px}}
 .hidden{{display:none}}
 </style>
 </head>
 <body>
-<h1>🧠 Ассистент Ной</h1>
+<div class="topbar">
+  <h1 id="hdrTitle">🧠 Ассистент Ной</h1>
+  <div class="hdrTools">
+    <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
+    <button id="langToggle" class="pill" onclick="toggleRemoteLang()">RU / EN</button>
+  </div>
+</div>
 <div id="status">подключение…</div>
 <div id="confirmBanner" class="hidden"></div>
 
@@ -666,6 +682,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
   <button id="tab-btn-heavy" onclick="showTab('heavy-tab', this)">Тяжёлые фичи</button>
   <button id="tab-btn-sync" onclick="showTab('sync-tab', this)">Синхронизация ПК</button>
+  <button id="tab-btn-guard" onclick="showTab('guard-tab', this)">🛡 Страж и Сеть</button>
   <button id="tab-btn-office" onclick="showTab('office-tab', this)">Офис (Univer)</button>
   <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
   <button id="tab-btn-share" onclick="showTab('share-tab', this)">Файлы (PairDrop)</button>
@@ -697,7 +714,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   </div>
 
   <div class="card">
-    <b>Личность (SillyTavern)</b>
+    <b>Личность персонажа</b>
     <div class="row">
       <select id="personaSel"><option value="">По умолчанию (обычный Ной)</option></select>
       <button class="pill" onclick="applyPersona()">Применить</button>
@@ -795,6 +812,44 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
   </div>
 </div>
 
+<div id="guard-tab" class="hidden">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>🛡 Надзиратель и сетевой белый список</b>
+      <button class="pill" onclick="loadWhitelist()">↻ Обновить</button>
+    </div>
+    <div class="grid2" id="guardGrid"></div>
+    <div class="row" style="margin-top:10px">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+        <input id="wlAutoToggle" type="checkbox" onchange="toggleAutoAdapt(this.checked)">
+        <span>Автоадаптация белых списков (безопасные домены из настроек)</span>
+      </label>
+      <button class="pill acc" onclick="adaptWhitelistNow()">⚡ Адаптировать сейчас</button>
+    </div>
+    <div id="guardNote" style="font-size:12px;color:var(--muted);margin-top:8px">Надзиратель контролирует исходящие сетевые запросы и автоматически адаптирует доверенные сервисы.</div>
+  </div>
+  <div class="card">
+    <b>Проверить или добавить домен в whitelist</b>
+    <div class="row">
+      <input id="wlHostInput" type="text" placeholder="Домен или URL (например: api.groq.com)" style="flex:1">
+      <button class="pill" onclick="assessWhitelistHost()">🔎 Проверить</button>
+      <button class="pill acc" onclick="addWhitelistHost()">➕ Добавить</button>
+    </div>
+    <div id="wlAssessOut" style="font-size:12.5px;margin-top:8px;white-space:pre-wrap"></div>
+  </div>
+  <div class="card">
+    <b>🚫 Недавние блокировки запросов</b>
+    <div id="wlBlocksList" style="margin-top:8px;font-size:12.5px"><span style="opacity:.7">Блокировок не зафиксировано.</span></div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>Разрешённые домены</b>
+      <input id="wlFilter" type="text" placeholder="Поиск по домену…" oninput="renderWhitelistHosts()" style="min-width:160px;padding:6px 10px;font-size:13px">
+    </div>
+    <div id="wlHostList" style="margin-top:8px;max-height:40vh;overflow-y:auto"></div>
+  </div>
+</div>
+
 <div id="office-tab" class="hidden">
   <div class="card">
     <b>Локальный веб-офис Univer (Таблицы + Документы оффлайн)</b>
@@ -818,7 +873,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid rgba(255,255,255,.1);bo
 
 <div id="apps-tab" class="hidden">
   <div class="card">
-    <b>Живое превью приложений (Appgen + Onlook)</b>
+    <b>Живое превью приложений и редактор тем</b>
     <div class="row">
       <select id="appSel"><option value="">Выберите приложение…</option></select>
       <button class="pill" onclick="openAppPreview()">Обновить превью</button>
@@ -870,7 +925,7 @@ let _curSession = '';
 let _lastEvTs = 0;
 
 function showTab(tabId, btn) {{
-  ['chat-tab', 'heavy-tab', 'sync-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
+  ['chat-tab', 'heavy-tab', 'sync-tab', 'guard-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
@@ -878,6 +933,7 @@ function showTab(tabId, btn) {{
   if (btn) btn.classList.add('active');
   if (tabId === 'heavy-tab') loadHeavyJobs();
   if (tabId === 'sync-tab') loadSyncSnapshot();
+  if (tabId === 'guard-tab') loadWhitelist();
   if (tabId === 'office-tab') officeLoadList();
   if (tabId === 'apps-tab') loadApps();
   if (tabId === 'share-tab') loadSharedFiles();
@@ -1536,8 +1592,168 @@ async function uploadSharedFile() {{
   }});
 }})();
 
+// ---------- Страж и белые списки ----------
+let _wlData = {{hosts: [], integrity: {{}}, auto_adapt: true, locked: false, recent_blocks: []}};
+let _uiLang = localStorage.getItem('noah_remote_lang') || 'ru';
+
+function applyRemoteLang() {{
+  const en = _uiLang === 'en';
+  const map = {{
+    'hdrTitle': en ? '🧠 Noah Assistant' : '🧠 Ассистент Ной',
+    'tab-btn-chat': en ? 'Chat' : 'Диалог',
+    'tab-btn-heavy': en ? 'Heavy Tasks' : 'Тяжёлые фичи',
+    'tab-btn-sync': en ? 'PC Sync' : 'Синхронизация ПК',
+    'tab-btn-guard': en ? '🛡 Guardian' : '🛡 Страж и Сеть',
+    'tab-btn-office': en ? 'Office (Univer)' : 'Офис (Univer)',
+    'tab-btn-apps': en ? 'Studio (Appgen)' : 'Студия (Appgen)',
+    'tab-btn-share': en ? 'Files (PairDrop)' : 'Файлы (PairDrop)',
+    'tab-btn-actions': en ? 'Actions' : 'Действия',
+  }};
+  Object.entries(map).forEach(([id, txt]) => {{
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  }});
+  const qInp = document.getElementById('q');
+  if (qInp) qInp.placeholder = en ? 'Ask Noah…' : 'Спросите…';
+  const lt = document.getElementById('langToggle');
+  if (lt) lt.textContent = en ? 'EN / RU' : 'RU / EN';
+}}
+
+function toggleRemoteLang() {{
+  _uiLang = _uiLang === 'en' ? 'ru' : 'en';
+  try {{ localStorage.setItem('noah_remote_lang', _uiLang); }} catch (e) {{}}
+  applyRemoteLang();
+  loadWhitelist();
+}}
+
+function renderWhitelistHosts() {{
+  const box = document.getElementById('wlHostList');
+  if (!box) return;
+  const q = (document.getElementById('wlFilter')?.value || '').trim().toLowerCase();
+  const items = (_wlData.hosts || []).filter(it => !q || String(it.host || '').toLowerCase().includes(q) || String(it.reason || '').toLowerCase().includes(q));
+  box.innerHTML = '';
+  if (!items.length) {{
+    box.innerHTML = '<span style="opacity:.7">Ничего не найдено.</span>';
+    return;
+  }}
+  items.forEach(it => {{
+    const row = document.createElement('div');
+    row.className = 'act';
+    const left = document.createElement('div');
+    const tagCls = it.kind === 'auto' ? 'auto' : (it.kind === 'custom' ? 'custom' : 'base');
+    const tagLbl = it.kind === 'auto' ? 'АВТО' : (it.kind === 'custom' ? 'СВОЙ' : 'БАЗА');
+    left.innerHTML = '<span class="tag ' + tagCls + '">' + tagLbl + '</span><b></b><br><span></span>';
+    left.querySelector('b').textContent = it.host;
+    left.querySelector('span:last-child').textContent = it.reason || '';
+    row.appendChild(left);
+    if (it.kind === 'custom' && !_wlData.locked) {{
+      const rm = document.createElement('button');
+      rm.className = 'danger';
+      rm.textContent = 'Убрать';
+      rm.onclick = () => removeWhitelistHost(it.host);
+      row.appendChild(rm);
+    }}
+    box.appendChild(row);
+  }});
+}}
+
+async function loadWhitelist() {{
+  try {{
+    const d = await apiGet('/api/whitelist');
+    if (!d.ok) return;
+    _wlData = d;
+    const chip = document.getElementById('guardChip');
+    if (chip) {{
+      const n = (d.hosts || []).length;
+      chip.textContent = (_uiLang === 'en' ? '🛡 Guard: ' : '🛡 Страж: ') + n;
+      chip.classList.toggle('warn', Boolean(d.locked));
+    }}
+    const tog = document.getElementById('wlAutoToggle');
+    if (tog) tog.checked = Boolean(d.auto_adapt);
+    const gg = document.getElementById('guardGrid');
+    if (gg) {{
+      const itg = d.integrity || {{}};
+      gg.innerHTML = '';
+      [
+        [_uiLang === 'en' ? 'Total domains' : 'Всего доменов', String((d.hosts || []).length)],
+        [_uiLang === 'en' ? 'Base (locked)' : 'Базовые (код)', String(itg.base_count ?? 0)],
+        [_uiLang === 'en' ? 'Auto-adapted' : 'Автоадаптировано', String(itg.auto_count ?? 0)],
+        [_uiLang === 'en' ? 'Custom' : 'Свои (пользов.)', String(itg.extra_count ?? 0)],
+        [_uiLang === 'en' ? 'Mode' : 'Режим', d.locked ? '🔒 Строгий' : '🛡 Активен'],
+      ].forEach(([k, v]) => {{
+        const b = document.createElement('div');
+        b.className = 'statbox';
+        b.innerHTML = '<span></span><b></b>';
+        b.querySelector('span').textContent = k;
+        b.querySelector('b').textContent = v;
+        gg.appendChild(b);
+      }});
+    }}
+    const blkBox = document.getElementById('wlBlocksList');
+    if (blkBox) {{
+      const blks = d.recent_blocks || [];
+      blkBox.innerHTML = '';
+      if (!blks.length) {{
+        blkBox.innerHTML = '<span style="opacity:.7">Блокировок запросов за эту сессию нет.</span>';
+      }} else {{
+        blks.forEach(b => {{
+          const row = document.createElement('div');
+          row.className = 'act';
+          row.innerHTML = '<div><b></b><br><span></span></div>';
+          row.querySelector('b').textContent = '[' + (b.channel || 'сеть') + '] ' + (b.service || b.host || b.url);
+          row.querySelector('span').textContent = b.reason || 'не внесён в белые списки';
+          blkBox.appendChild(row);
+        }});
+      }}
+    }}
+    renderWhitelistHosts();
+  }} catch (e) {{}}
+}}
+
+async function toggleAutoAdapt(enabled) {{
+  const r = await api('/api/whitelist/auto', {{enabled: Boolean(enabled)}});
+  document.getElementById('guardNote').textContent = r.message || (enabled ? 'Автоадаптация включена.' : 'Автоадаптация выключена.');
+  await loadWhitelist();
+}}
+
+async function adaptWhitelistNow() {{
+  const r = await api('/api/whitelist/adapt', {{}});
+  document.getElementById('guardNote').textContent = r.summary || r.message || 'Адаптация завершена.';
+  await loadWhitelist();
+}}
+
+async function assessWhitelistHost() {{
+  const host = (document.getElementById('wlHostInput')?.value || '').trim();
+  const out = document.getElementById('wlAssessOut');
+  if (!host) {{ out.textContent = 'Введите домен или URL.'; return; }}
+  const r = await api('/api/whitelist/assess', {{host}});
+  const v = r.verdict || {{}};
+  out.textContent = ((v.allowed ?? v.safe) ? '✅ Безопасен' : '⛔ Заблокирован') +
+    ' · Доверие: ' + (v.score ?? 0) + '/100' +
+    ' · ' + (v.reason || '') +
+    (r.already_allowed ? ' (уже в белом списке)' : '');
+}}
+
+async function addWhitelistHost() {{
+  const inp = document.getElementById('wlHostInput');
+  const host = (inp?.value || '').trim();
+  if (!host) return;
+  const r = await api('/api/whitelist/add', {{host}});
+  document.getElementById('wlAssessOut').textContent = r.message || (r.ok ? 'Добавлено в белый список.' : 'Отклонено.');
+  if (r.ok && inp) inp.value = '';
+  await loadWhitelist();
+}}
+
+async function removeWhitelistHost(host) {{
+  const r = await api('/api/whitelist/remove', {{host}});
+  document.getElementById('guardNote').textContent = r.message || (r.ok ? 'Удалено.' : 'Нельзя удалить.');
+  await loadWhitelist();
+}}
+
 loadPersonas();
 loadSyncSnapshot();
+loadWhitelist();
+applyRemoteLang();
 setInterval(async () => {{
   try {{
     const c = await apiGet('/api/confirms');
@@ -1860,6 +2076,41 @@ class _Handler(BaseHTTPRequestHandler):
                      for a in sorted(REGISTRY.values(), key=lambda x: (x.risk_for({}), x.name))]
             self._json(200, {"ok": True, "actions": items})
             return
+        if parsed.path == "/api/whitelist":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            from noah.supervisor import (
+                ALLOWED_HOSTS,
+                get_allowed_hosts,
+                get_recent_whitelist_blocks,
+                is_auto_adapt_enabled,
+                is_whitelist_locked,
+                verify_whitelist_integrity,
+            )
+            from noah.config import load as _load_cfg
+            _cfg = _load_cfg() or {}
+            _sec = _cfg.get("security") or {}
+            _base_set = {h for h, _w in ALLOWED_HOSTS}
+            _auto_set = {
+                str(x.get("host") or "").strip().lower()
+                for x in (_sec.get("allowed_hosts_auto") or [])
+                if isinstance(x, dict) and x.get("host")
+            }
+            hosts_payload = []
+            for h, w in get_allowed_hosts():
+                hl = str(h or "").strip().lower()
+                kind = "base" if hl in _base_set else ("auto" if hl in _auto_set else "custom")
+                hosts_payload.append({"host": h, "reason": w, "kind": kind})
+            self._json(200, {
+                "ok": True,
+                "hosts": hosts_payload,
+                "auto_adapt": is_auto_adapt_enabled(),
+                "locked": is_whitelist_locked(),
+                "integrity": verify_whitelist_integrity(),
+                "recent_blocks": get_recent_whitelist_blocks(20),
+            })
+            return
         if parsed.path == "/api/personas":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
@@ -1929,7 +2180,9 @@ class _Handler(BaseHTTPRequestHandler):
             models = [{"id": "noah-local", "object": "model", "created": int(time.time()), "owned_by": "noah"}]
             try:
                 from noah.brains import Router
-                info = Router().info()
+                from noah.config import load as _load_cfg
+                _rcfg = _load_cfg() or {}
+                info = Router(_rcfg.get("brains"), _rcfg.get("privacy")).info()
                 mname = str(info.get("chat_model") or info.get("local_model") or "").strip()
                 if mname and mname != "noah-local":
                     models.append({"id": mname, "object": "model", "created": int(time.time()), "owned_by": "local"})
@@ -2098,6 +2351,63 @@ class _Handler(BaseHTTPRequestHandler):
             detail = str(body.get("detail", "") or "")
             st = self.state.record_usage(kind, detail)
             self._json(200, st)
+            return
+        if parsed.path == "/api/whitelist/adapt":
+            from noah.supervisor import adapt_whitelist_from_config
+            rep = adapt_whitelist_from_config(who="remote_mobile")
+            if rep.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "supervisor.adapt", "who": "remote_mobile"})
+            self._json(200 if rep.get("ok") else 403, rep)
+            return
+        if parsed.path == "/api/whitelist/auto":
+            from noah.supervisor import adapt_whitelist_from_config, set_auto_adapt_enabled
+            enabled = bool(body.get("enabled", True))
+            r = set_auto_adapt_enabled(enabled, who="remote_mobile")
+            rep = adapt_whitelist_from_config(who="remote_mobile_enable") if (r.get("ok") and enabled) else None
+            msg = (rep.get("summary") if rep else r.get("error") or ("Автоадаптация включена." if enabled else "Автоадаптация выключена."))
+            if r.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "supervisor.set_auto_adapt", "enabled": enabled, "who": "remote_mobile"})
+            self._json(200 if r.get("ok") else 403, {"ok": bool(r.get("ok")), "enabled": enabled, "message": msg, "report": rep})
+            return
+        if parsed.path == "/api/whitelist/assess":
+            from noah.supervisor import assess_host_safety, is_host_allowed
+            target = str(body.get("host") or "").strip()
+            v = assess_host_safety(target)
+            clean = str(v.get("host") or target)
+            self._json(200, {
+                "ok": True,
+                "verdict": v,
+                "already_allowed": bool(clean and is_host_allowed(clean)),
+            })
+            return
+        if parsed.path == "/api/whitelist/add":
+            from noah.supervisor import add_allowed_host, assess_host_safety
+            raw_host = str(body.get("host") or "").strip()
+            v = assess_host_safety(raw_host)
+            clean = str(v.get("host") or raw_host)
+            if not v.get("allowed", v.get("safe")):
+                self._json(400, {"ok": False, "message": f"Отклонено Надзирателем: {v.get('reason')}", "verdict": v})
+                return
+            r = add_allowed_host(clean, who="remote_mobile")
+            if r.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "supervisor.host_add", "host": clean, "who": "remote_mobile"})
+            self._json(200 if r.get("ok") else 400, {
+                "ok": bool(r.get("ok")),
+                "host": clean,
+                "message": (f"Хост «{clean}» добавлен в белый список." if r.get("ok") else str(r.get("error") or "Отклонено.")),
+            })
+            return
+        if parsed.path == "/api/whitelist/remove":
+            from noah.supervisor import remove_allowed_host
+            raw_host = str(body.get("host") or "").strip()
+            r = remove_allowed_host(raw_host, who="remote_mobile")
+            if r.get("ok") and self.state.bus.connected:
+                self.state.bus.send({"type": "supervisor.host_remove", "host": raw_host, "who": "remote_mobile"})
+            self._json(200 if r.get("ok") else 400, {
+                "ok": bool(r.get("ok")),
+                "host": raw_host,
+                "message": (f"Хост «{raw_host}» удалён." if r.get("ok") else str(r.get("error") or "Нельзя удалить базовый хост.")),
+            })
             return
         if parsed.path == "/api/persona":
             from noah import personas as _personas_mod

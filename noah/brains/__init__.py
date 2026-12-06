@@ -428,7 +428,7 @@ class Router:
         is_heavy = prof in ("code", "appgen", "studio", "rag", "planner", "selfdev") or role in ("selfdev", "planner")
         unlim = (self.unlimited_heavy_mode and is_heavy) if unlimited is None else bool(unlimited)
 
-        # v0.27.0 + Этап 3 (3.1): своя локальная модель для роли/профиля (и без лимита при unlim=True)
+        # Локальная модель для роли/профиля (без лимита при unlim=True)
         local = self._local_for_role(role, task_profile=prof, unlimited=unlim)
 
         # специалист по роли идёт первым; локальный llama.cpp-специалист работает даже в local_only / при блокировке облака
@@ -490,8 +490,20 @@ class Router:
                 errors.append(f"{provider.label()}: {e}")
                 log.warning("Фолбэк: %s", e)
             except Exception as e:
+                try:
+                    from noah.supervisor import find_whitelist_block_in_exception
+                    blk = find_whitelist_block_in_exception(e)
+                    if blk is not None:
+                        errors.append(f"{provider.label()}: {blk}")
+                        log.warning("Блок белого списка у %s: %s", provider.label(), blk)
+                        continue
+                except Exception:
+                    pass
                 errors.append(f"{provider.label()}: {e.__class__.__name__}: {e}")
                 log.exception("Ошибка провайдера %s", provider.label())
+        if errors and all("не внесён в белые списки" in str(er).lower() or "not in the guardian whitelist" in str(er).lower() for er in errors):
+            from noah.supervisor import WhitelistBlockedError
+            raise WhitelistBlockedError(reason=errors[0])
         hint = ""
         if force_local:
             hint = " (сообщение содержит конфиденциальные данные — облако заблокировано защитой)"

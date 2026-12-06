@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Подготовка релиза и коммерческая упаковка Ной (пункт 7, Этап 6).
+"""Подготовка релиза и упаковка переносимого архива Ной.
 
-Скрипт собирает коммерческий релиз без личных данных автора/владельца:
+Скрипт собирает чистый релиз без личных данных и локальных секретов:
   1) проверка чистоты дерева (личные следы исключены из git, версии синхронизированы);
   2) скан реестра действий (`REGISTRY`) и валидация навыков (`docs/skills/`);
   3) сборка чистого переносимого ZIP-архива `--pack` с очищенным `config.json`
@@ -12,7 +12,7 @@
 Использование (с ПК):
     python scripts/prepare_release.py            # отчёт в data/release/
     python scripts/prepare_release.py --check    # строгая проверка готовности
-    python scripts/prepare_release.py --pack     # проверка + коммерческий ZIP + SHA256
+    python scripts/prepare_release.py --pack     # проверка + portable ZIP + SHA256
     python scripts/prepare_release.py --clean    # очистка data/release/
 """
 from __future__ import annotations
@@ -39,6 +39,7 @@ _FORBIDDEN = (
 _PACK_ROOT_FILES = (
     "VERSION.txt",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "README.md",
     "requirements.txt",
     "run_noah.py",
@@ -58,6 +59,17 @@ _PACK_ROOT_FILES = (
 _PACK_DIRS = ("noah", "docs", "assets", "scripts", "relay")
 _SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+_SKIP_DEV_SCRIPTS = {
+    "ci_runner.py",
+    "verify_hardware.py",
+    "swarm_common.py",
+    "swarm_pass1_ui.py",
+    "swarm_pass2_chat.py",
+    "swarm_pass3_fuzz.py",
+    "swarm_pass4_integrations.py",
+    "swarm_pass5_contracts.py",
+    "check_workspace_not_tracked.sh",
+}
 
 
 def _version() -> str:
@@ -274,6 +286,8 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
                     if fn in _FORBIDDEN or fp.suffix.lower() in _SKIP_SUFFIXES:
                         continue
                     rel = fp.relative_to(ROOT).as_posix()
+                    if dname == "scripts" and fn in _SKIP_DEV_SCRIPTS:
+                        continue
                     zf.write(fp, f"{root_prefix}/{rel}")
                     files_count += 1
 
@@ -288,7 +302,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true",
                     help="только проверка, без записи")
     ap.add_argument("--pack", action="store_true",
-                    help="собрать чистый коммерческий portable-ZIP и SHA256SUMS.txt")
+                    help="собрать чистый portable-ZIP и SHA256SUMS.txt")
     ap.add_argument("--clean", action="store_true",
                     help="очистить предыдущий релизный вывод")
     args = ap.parse_args()

@@ -34,14 +34,14 @@ from noah.web import weather_response
 from noah.paths import app_data_dir
 from noah.actions.vision import whats_on_screen
 
-# v0.29.0 «Разум Ouroboros»: память, саморазвитие, модули по запросу.
+# Модуль «Разум»: долговременная память, саморазвитие, модули по запросу.
 # Импорт защищён: даже если Разум сломается, ядро продолжит работать.
 try:
     from noah.mind import Mind
 except Exception:                                       # pragma: no cover
     Mind = None                                         # type: ignore[assignment]
 
-# v0.32.2: системные навыки SKILL.md (требование №4).
+# Системные навыки SKILL.md.
 try:
     from noah.skills import SkillRegistry
 except Exception:                                       # pragma: no cover
@@ -258,15 +258,11 @@ class NoahCore:
         self._journal_path = _data_dir / "journal.log"
         self._cliplog_path = _data_dir / "cliplog.db"
         self._journal_file = self._journal_path
-        self._router = Router()
+        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
         self._port = port
 
-        # v0.29.0 «Разум Ouroboros»: долговременная память, саморазвитие,
-        # модули по запросу. Данные Разума — в data/mind/ (как в
-        # noah/mind/memory.py: «Хранилище: SQLite data/mind/memory.db»).
-        # v0.30.0: раньше передавался data/ разом с журналом, и базы
-        # Разума (notes/note_versions/reflections) делили файл с памятью
-        # диалогов (messages) — теперь Разум в своей подпапке.
+        # Модуль «Разум»: долговременная память, саморазвитие,
+        # модули по запросу. Данные Разума — в data/mind/.
         self._mind = None
         if Mind is not None \
                 and bool(self._config.get("mind", {}).get("enabled", True)):
@@ -295,8 +291,8 @@ class NoahCore:
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
 
-        # Этап 1: контекстный компрессор (billion-context) и попользовательская
-        # изоляция памяти (TencentDB-Agent-Memory поверх Memory + Mind + access_tiers).
+        # Контекстный компрессор и попользовательская изоляция памяти
+        # (ScopedMemoryManager поверх Memory + Mind + access_tiers).
         self._context_compressor = None
         self._scoped_mem = None
         try:
@@ -317,7 +313,7 @@ class NoahCore:
         except Exception:
             pass
 
-        # Этап 2 (Мозг v2): формальный MCP-мост + планировщик/пул под-агентов
+        # Формальный MCP-мост + планировщик/пул под-агентов
         self._mcp_bridge = None
         self._agent_pool = None
         try:
@@ -337,7 +333,7 @@ class NoahCore:
         except Exception:
             pass
 
-        # v0.32.2: системные навыки SKILL.md (требование №4).
+        # Системные навыки SKILL.md.
         self._skills = None
         if SkillRegistry is not None:
             try:
@@ -380,9 +376,13 @@ class NoahCore:
         self._tasks = None
         self._screenwatcher = None
         try:
-            from noah.supervisor import Supervisor
+            from noah.supervisor import Supervisor, adapt_whitelist_from_config
             self._supervisor = Supervisor(data_dir=_data_dir)
             self._supervisor_ipc = self._connect_isolated_supervisor(_data_dir)
+            try:
+                adapt_whitelist_from_config(self._config, who="core_startup")
+            except Exception:
+                pass
         except Exception as exc:
             journal_log("ядро", "supervisor_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
@@ -1226,7 +1226,7 @@ class NoahCore:
                     done_steps.append(f"{st.goal}: {st.output[:120]}")
             if task.final_answer:
                 lines.append("\n" + task.final_answer)
-            # Авто-предложение навыка при >=2 успешных шагах (hermes-agent, Stage 3.6)
+            # Авто-предложение нового навыка при >=2 успешных шагах
             if len(done_steps) >= 2:
                 try:
                     from noah.skill_forge import SkillForge
@@ -1358,6 +1358,7 @@ class NoahCore:
             # исполнение действий, которые вызвал мозг (максимум 3 круга)
             rounds = 0
             denied_in_turn: set[str] = set()
+            wl_blocked_notes: list[str] = []
             while tcs and self._action_execute is not None and rounds < 3:
                 if _cancel_ev is not None and _cancel_ev.is_set():
                     return {"role": "assistant",
@@ -1426,6 +1427,9 @@ class NoahCore:
                     else:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
+                    _out_l = out.lower()
+                    if "не внесён в белые списки" in _out_l or "not in the guardian whitelist" in _out_l:
+                        wl_blocked_notes.append(out)
                     tool_results.append({
                         "role": "tool",
                         "tool_call_id": str(tc.get("id") or "call_0"),
@@ -1456,6 +1460,11 @@ class NoahCore:
                     tcs = []
                     if not (text_response or "").strip():
                         text_response = "Хорошо, действие отменено."
+
+            if wl_blocked_notes:
+                _tr_l = (text_response or "").lower()
+                if "белые списк" not in _tr_l and "whitelist" not in _tr_l:
+                    text_response = ((text_response or "").strip() + ("\n\n" if (text_response or "").strip() else "") + wl_blocked_notes[-1])
 
             if tcs:
                 names = ", ".join(sorted({str(tc.get("name") or "?") for tc in tcs if tc.get("name")}))
@@ -1509,6 +1518,16 @@ class NoahCore:
                 return {"role": "assistant",
                         "content": "Генерация остановлена пользователем.",
                         "cancelled": True}
+            try:
+                from noah.supervisor import find_whitelist_block_in_exception
+                blk = find_whitelist_block_in_exception(exc)
+                if blk is not None:
+                    return {"role": "assistant", "content": str(blk)}
+            except Exception:
+                pass
+            _exc_str = str(exc)
+            if "не внесён в белые списки" in _exc_str.lower() or "not in the guardian whitelist" in _exc_str.lower():
+                return {"role": "assistant", "content": _exc_str}
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "error_router_chat", detail=error_msg, level="e")
@@ -1759,10 +1778,7 @@ class NoahCore:
         """
         msg_type = message.get("type", "")
         content = message.get("content", "")
-        # v0.34.10 (пункт 2): обработка сообщения — активное взаимодействие.
-        # Фоновые службы переходят в «актив» (интенсивные интервалы), чтобы
-        # параллельно уследить за request-ом, а после — снова «прост»
-        # (цель: нагрузка в простое 0–3%).
+        # При обработке сообщения фоновые службы переходят в активный режим.
         self._set_bg_active(True)
         scope = None
         scoped_mgr = getattr(self, "_scoped_mem", None)
@@ -1818,7 +1834,7 @@ class NoahCore:
                 else:
                     mind_reply = None
 
-                # Автономный режим Planner + AgentPool (Этап 3.6) для явных агентных/многошаговых целей
+                # Автономный режим Planner + AgentPool для явных агентных/многошаговых целей
                 if mind_reply is None and is_default_owner and not (message.get("attachments") or []):
                     _use_pool, _pool_goal = self._should_use_agent_pool(str(content or ""), message)
                     if _use_pool and _pool_goal:
@@ -1918,9 +1934,9 @@ class NoahCore:
                                 "рамках текущего вопроса, не раскрывая личные сведения."
                             ),
                         })
-                    # Активная карточка личности (v0.37 шаг 1 №30 SillyTavern):
-                    # всегда прикладываем к единому главному системному промпту (messages[0]),
-                    # чтобы личность не терялась в хвосте и всегда была в messages[0].
+                    # Активная карточка личности:
+                    # прикладываем к главному системному промпту (messages[0]),
+                    # чтобы личность не терялась при длинном контексте.
                     _pb = ""
                     if scope is None or scope.tier != "unverified":
                         try:
@@ -1981,7 +1997,7 @@ class NoahCore:
                         if _pb:
                             chat_msgs.insert(0, {"role": "system", "content": _pb})
 
-                    # Этап 1: прокси-сжатие контекста (billion-context) под num_ctx
+                    # Прокси-сжатие контекста под num_ctx
                     scope_prof = scope.profile if scope is not None else None
                     scope_tier = scope.tier if scope is not None else None
                     compressor = getattr(self, "_context_compressor", None)
@@ -2022,7 +2038,7 @@ class NoahCore:
                         scoped_mgr.record_turn(scope, "assistant", response.get("content", ""),
                                                brain="main")
 
-                    # Авто-извлечение явных фактов/триплетов в граф знаний (cognee)
+                    # Авто-извлечение явных фактов/триплетов в граф знаний
                     if active_mind is not None and (scope is None or scope.can_write_long_term):
                         try:
                             active_mind.cognify_turn(str(content or ""))
@@ -2252,8 +2268,7 @@ class NoahCore:
                 else:
                     result = {"status": "unknown_action"}
 
-            # v0.33 (пункт дипсику №7): изменения whitelist host — через
-            # надзирателя, с логированием (кто/когда/host/действие).
+            # Изменения whitelist host — через Надзирателя, с аудитом (кто/когда/host/действие).
             # host/who могут идти как на верхнем уровне, так и в content.
             elif msg_type in ("supervisor.host_add", "supervisor.host_remove"):
                 if isinstance(content, dict):
@@ -2268,7 +2283,8 @@ class NoahCore:
                     try:
                         from noah.supervisor import (add_allowed_host,
                                                       get_allowed_hosts,
-                                                      remove_allowed_host)
+                                                      remove_allowed_host,
+                                                      verify_whitelist_integrity)
                         if msg_type == "supervisor.host_add":
                             r = add_allowed_host(host, who=who)
                         else:
@@ -2276,13 +2292,64 @@ class NoahCore:
                         result = {"status": "ok" if r.get("ok") else "error",
                                   "message": r.get("error", ""),
                                   "host": host,
-                                  "hosts": get_allowed_hosts()}
+                                  "hosts": get_allowed_hosts(),
+                                  "integrity": verify_whitelist_integrity()}
                     except Exception as exc:
                         result = {"status": "error",
                                   "message": f"{type(exc).__name__}: {exc}"}
                     self._memory.add("supervisor_host_change",
                                      f"{msg_type} host={host} by={who}",
                                      brain="mind")
+
+            elif msg_type == "supervisor.adapt":
+                try:
+                    from noah.supervisor import (
+                        adapt_whitelist_from_config,
+                        get_allowed_hosts,
+                        get_recent_whitelist_blocks,
+                        verify_whitelist_integrity,
+                    )
+                    rep = adapt_whitelist_from_config(who=str(message.get("who") or "panel_adapt"))
+                    result = {
+                        "status": "ok" if rep.get("ok") else "error",
+                        "message": rep.get("summary", ""),
+                        "report": rep,
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                        "recent_blocks": get_recent_whitelist_blocks(15),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
+            elif msg_type == "supervisor.set_auto_adapt":
+                try:
+                    from noah.supervisor import (
+                        adapt_whitelist_from_config,
+                        get_allowed_hosts,
+                        set_auto_adapt_enabled,
+                        verify_whitelist_integrity,
+                    )
+                    enabled = bool(message.get("enabled", True))
+                    r = set_auto_adapt_enabled(enabled, who=str(message.get("who") or "panel"))
+                    rep = adapt_whitelist_from_config(who="auto_adapt_enable") if (r.get("ok") and enabled) else None
+                    result = {
+                        "status": "ok" if r.get("ok") else "error",
+                        "message": (rep.get("summary") if rep else r.get("error", "")),
+                        "auto_adapt": bool(enabled and r.get("ok")),
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
+            elif msg_type == "supervisor.assess_host":
+                try:
+                    from noah.supervisor import assess_host_safety
+                    target = str(message.get("host") or content or "").strip()
+                    v = assess_host_safety(target)
+                    result = {"status": "ok", "verdict": v}
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
 
             else:
                 result = {"role": "assistant",
@@ -2319,7 +2386,7 @@ class NoahCore:
     # вовсе — интерфейс получал пустоту.
 
     def _set_bg_active(self, active: bool) -> None:
-        """v0.34.10 (пункт 2): переключить фоновые службы в актив/прост.
+        """Переключить фоновые службы в активный/фоновый режим.
 
         Не бросает — если bgops не запущен, просто игнорируем (функция
         не критична для обработки сообщения).
@@ -3012,7 +3079,7 @@ class BrainManager:
     
     def __init__(self, config=None):
         self._config = load_config() if config is None else config
-        self._router = Router()
+        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
     
     def get_model_for_role(self, role: str) -> str:
         """Получить модель для конкретной роли."""
@@ -3384,26 +3451,27 @@ _KNOWN_TYPES = frozenset((
     "files.rescan", "files.status", "clip.copied",
     "action.confirm_response",
     "supervisor.host_add", "supervisor.host_remove",
+    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.assess_host",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
-    # Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост
+    # Пул агентов, IPW-метрики, MCP-мост
     "agents.status", "agents.plan", "agents.run", "agents.cancel",
     "ipw.status", "mcp.list",
-    # v0.37 (шаг 1 №30 SillyTavern): выбор/импорт/сброс карточек личности
+    # выбор/импорт/сброс карточек личности
     "persona.list", "persona.set", "persona.off", "persona.import", "persona.delete",
-    # v0.37 (шаг 6 OpenJarvis): hot-plug плагинов и навыков без перезапуска
+    # hot-plug плагинов и навыков без перезапуска
     "skills.plugins", "skills.reload", "skills.toggle", "skills.install", "skills.uninstall",
-    # v0.37 (шаг 7 №29 Airi): игровой мост
+    # игровой мост
     "game.status", "game.connect", "game.command", "game.state", "game.disconnect",
-    # Этап 2/5: мультипользовательский мессенджер-шлюз и A2A
+    # мультипользовательский мессенджер-шлюз и A2A
     "gateway.status", "gateway.inbound", "a2a.message",
-    # Этап 3: Open-WebUI UX в чате + 7 тяжёлых разделов UI
+    # чат и 7 специализированных разделов UI
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "automation.action", "search_agents.action", "mind_pro.action",
-    # Этап 4: удалённый confirm-список и управление VPS-релеем
+    # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
-    # Этап 5: диагностика задержек голоса и статус Qwen3-TTS
+    # диагностика задержек голоса и статус Qwen3-TTS
     "voice.latency_report", "voice.qwen3_status",
 ))
 
@@ -4100,7 +4168,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                           "ok": _r.get("status") == "ok", "result": _r})
             return
 
-        # ---- Этап 2 (Мозг v2): пул агентов, IPW-метрики, MCP-мост ----
+        # ---- Пул агентов, IPW-метрики, MCP-мост ----
         if msg_type in ("agents.status", "agents.plan", "agents.run", "agents.cancel"):
             from noah.agents import AgentBudget, get_agent_pool
             from noah.ipw import get_tracker
@@ -4232,7 +4300,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             })
             return
 
-        # ---- Этап 3: обработчики 7 тяжёлых страниц интерфейса ----
+        # ---- Обработчики 7 специализированных страниц интерфейса ----
         if msg_type == "studio.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             out_msg = ""
@@ -4368,13 +4436,42 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             msg_out = ""
             if act == "status":
                 from noah.actions.sandbox import sandbox_status
-                from noah.supervisor import get_allowed_hosts, is_whitelist_locked
+                from noah.supervisor import (
+                    get_allowed_hosts,
+                    get_recent_whitelist_blocks,
+                    is_auto_adapt_enabled,
+                    is_whitelist_locked,
+                    verify_whitelist_integrity,
+                )
                 _hosts = get_allowed_hosts()
+                _wl = verify_whitelist_integrity()
+                _blocks = get_recent_whitelist_blocks(5)
                 _sup_txt = (
                     f"Надзиратель: whitelist {'ЗАБЛОКИРОВАН (строгий режим)' if is_whitelist_locked() else 'активен'}, "
-                    f"разрешённых доменов: {len(_hosts)}."
+                    f"автоадаптация={'ВКЛ' if is_auto_adapt_enabled() else 'ВЫКЛ'}, "
+                    f"доменов={len(_hosts)} (база={_wl.get('base_count')}, "
+                    f"авто={_wl.get('auto_count')}, свои={_wl.get('extra_count')})."
                 )
+                if _blocks:
+                    _sup_txt += "\nНедавние блокировки сервисов:\n" + "\n".join(
+                        f"  • {b.get('service') or b.get('host')} — {b.get('reason') or 'вне белого списка'}"
+                        for b in _blocks
+                    )
                 msg_out = _sup_txt + "\n\n" + sandbox_status()
+            elif act in ("adapt_whitelist", "adapt"):
+                from noah.supervisor import adapt_whitelist_from_config, get_recent_whitelist_blocks
+                rep = adapt_whitelist_from_config(who="security_panel")
+                lines = [str(rep.get("summary") or "")]
+                for it in rep.get("added") or []:
+                    lines.append(f"  + {it.get('host')} ({it.get('reason')}, доверие {it.get('score')}/100)")
+                for it in rep.get("rejected") or []:
+                    lines.append(f"  ✖ {it.get('host')} — отклонено ({it.get('reason')})")
+                blocks = get_recent_whitelist_blocks(5)
+                if blocks:
+                    lines.append("\nНедавние блокировки запросов:")
+                    for b in blocks:
+                        lines.append(f"  • {b.get('service') or b.get('host')} — {b.get('reason') or 'вне белого списка'}")
+                msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
                 msg_out = codebase_security_audit()
@@ -4617,9 +4714,8 @@ def serve_forever(port: int) -> int:
                 core.reload_runtime_config()
     except Exception:
         pass
-    # v0.34.9 (пункт 1: standalone exe): локальная модель БЕЗ Ollama —
-    # llama.cpp сервер запускается сам, если в настройках выбрана
-    # локальная модель (noah/llama_server.py). В фоне, без блокировки.
+    # Локальная модель может запускаться без Ollama: встроенный llama.cpp сервер
+    # (noah/llama_server.py) стартует автоматически в фоне, без блокировки.
     _llama_starting_bg = False
     try:
         from noah.llama_server import ensure_for_config as _ensure_llama
@@ -4637,9 +4733,7 @@ def serve_forever(port: int) -> int:
             core._router.warmup_async(delay_s=0.5)
         except Exception:
             pass
-    # v0.34.10 (пункт 2): фоновые службы (надзиратель, наблюдатель,
-    # контроль нагрузки) — в адаптивном режиме: в простое редкие опросы
-    # (цель 0–3%), при обработке запроса — интенсивные.
+    # Фоновые службы (надзиратель, наблюдатель, контроль нагрузки) в адаптивном режиме.
     try:
         from noah.bgops import get_bgops as _get_bgops
         _bgops = _get_bgops(supervisor=getattr(core, "_supervisor", None),

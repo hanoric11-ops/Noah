@@ -1,4 +1,4 @@
-"""Действие cli_hands (Этап 3: управление приложениями в стиле cli-anything)."""
+"""Действие cli_hands — безопасное управление CLI-программами по схемам профилей."""
 from __future__ import annotations
 
 import json
@@ -65,7 +65,7 @@ def _cli_risk(args: dict) -> str:
 register(Action(
     name="cli_hands",
     description=(
-        "CLI-управление приложениями (cli-anything): список и схемы профилей "
+        "CLI-управление приложениями: список и схемы профилей "
         "(list_apps, describe, discover, inspect_help) и безопасный запуск утилит без shell (run)."
     ),
     parameters={

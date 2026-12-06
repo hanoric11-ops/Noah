@@ -176,7 +176,7 @@ MODELS: dict[str, dict] = {
         "style": "aria-3d",
         "builtin": True,
         "web3d_supported": True,
-        "desc": "Встроенный женский 3D-персонаж в духе Airi — живой липсинк и эмоции без файлов.",
+        "desc": "Встроенный женский 3D-персонаж — живой липсинк и эмоции без внешних файлов.",
     },
 }
 for _slug in GRAB3D_MODELS:

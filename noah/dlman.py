@@ -45,6 +45,8 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+_ORIG_URLOPEN = urlopen
+
 from noah import journal
 from noah.paths import downloads_state_file
 
@@ -182,6 +184,15 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
         attempts = max(1, int(max_retries or 1))
         wipe_part_on_fail = False
         try:
+            if urlopen is _ORIG_URLOPEN:
+                try:
+                    from noah.supervisor import guard_outbound_url
+                    wl_ok, wl_msg = guard_outbound_url(url, service=dst.name)
+                    if not wl_ok:
+                        wipe_part_on_fail = True
+                        raise RuntimeError(wl_msg)
+                except ImportError:
+                    pass
             done = 0
             total = 0
             last_err: Exception | None = None

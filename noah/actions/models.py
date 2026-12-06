@@ -1,6 +1,6 @@
-"""Действия Ной: управление локальными моделями (пункт 1: standalone exe).
+"""Действия Ноя: управление локальными моделями.
 
-Сценарий пользователя (29.11.2026, пункт 1):
+Доступные действия:
   • `models_recommend` — сверка с железом + рекомендации моделей;
   • `models_install`   — скачать модель в корень программы (confirm,
                           прогресс по закону dlman в панели);
@@ -213,7 +213,7 @@ register(Action(
 
 
 def models_quant_plan(params_b: float = 4.0, vram_gb: float = 5.5, ctx: int = 4096) -> str:
-    """Подобрать оптимальное квантование GGUF под бюджет видеопамяти (Model-Optimizer, safe)."""
+    """Подобрать оптимальное квантование GGUF под бюджет видеопамяти (safe)."""
     from noah.model_optimizer import recommend_quant_for_vram
 
     res = recommend_quant_for_vram(params_b=params_b, vram_gb=vram_gb, ctx=ctx)

@@ -1,4 +1,4 @@
-"""Сохранения игр: автопоиск, бэкап с ротацией и анализ (Этап 2 п. 2.5).
+"""Сохранения игр: автопоиск, бэкап с ротацией и анализ.
 
 Возможности:
   - Автопоиск папок сохранений в известных локациях (Saved Games,
@@ -253,7 +253,11 @@ def create_game_backup(
             return {"ok": True, "skipped_unchanged": True, "game": g_name, "latest": existing[0].name}
 
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    zp = bdir / f"save_{stamp}.zip"
+    seq = 0
+    zp = bdir / f"save_{stamp}_{seq:02d}.zip"
+    while zp.exists():
+        seq += 1
+        zp = bdir / f"save_{stamp}_{seq:02d}.zip"
     meta = {
         "game": g_name,
         "slug": slug,

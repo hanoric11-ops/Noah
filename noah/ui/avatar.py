@@ -120,7 +120,7 @@ class Avatar(QWidget):
         self._dragging = False
         self._moved = False
 
-        # v0.37 Шаг 2 (№29 Airi): живость — моргание, взгляд, речь и микроэмоции
+        # Живость аватара: моргание, саккады взгляда, речь и микроэмоции
         self._speaking = False
         self._speech_level = 0.0
         self._emotion = "neutral"
@@ -136,7 +136,7 @@ class Avatar(QWidget):
         self._gaze_next_t = self._t0 + 1.5
         self._tilt_deg = 0.0
 
-        # Этап 5.1: QtWebEngine + Three.js + @pixiv/three-vrm с честным откатом на QPainter
+        # QtWebEngine + Three.js + @pixiv/three-vrm с откатом на QPainter
         self._web_view = None
         self._web_overlay = None
         self._web_server: Web3DAssetServer | None = None
@@ -893,7 +893,7 @@ class Avatar(QWidget):
         p.setBrush(QColor("#0f0c1a"))
         p.drawRect(int(cx - w * 0.055), int(h * 0.60 + bob), int(w * 0.11), int(h * 0.12))
 
-        # 5) голова-шлем (с живым микро-наклоном головы Airi)
+        # 5) голова-шлем (с живым микро-наклоном головы)
         head_cy = h * 0.40 + bob
         hx, hy = w * 0.30, h * 0.30
         p.save()

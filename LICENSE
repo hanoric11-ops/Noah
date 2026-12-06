@@ -1,21 +1,62 @@
-MIT License
+Noah Personal Non-Commercial License
 
-Copyright (c) 2026 Noah (hanoric11-ops)
+Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)
+All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Разрешённое использование (только для физических лиц)
+Правообладатель безвозмездно предоставляет физическим лицам (частным
+пользователям) неисключительную, непередаваемую лицензию на загрузку,
+установку, запуск и использование данного программного обеспечения (в виде
+исходного кода, исполняемых файлов, установщиков и мобильных пакетов)
+исключительно для личных, бытовых, семейных и иных некоммерческих нужд,
+не связанных с извлечением прибыли или предпринимательской деятельностью.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Ограничения и запреты
+Без предварительного письменного разрешения и отдельного лицензионного
+соглашения с правообладателем категорически запрещается:
+  a) использование программного обеспечения, его частей или производных
+     продуктов юридическими лицами, индивидуальными предпринимателями,
+     государственными или коммерческими организациями, а также в рамках
+     служебных, корпоративных, коммерческих или клиентских проектов;
+  b) продажа, перепродажа, сдача в аренду, сублицензирование, платное
+     распространение или распространение в составе коммерческих продуктов,
+     подписок, сервисов (включая SaaS/API-хостинг) или услуг;
+  c) удаление, изменение или сокрытие настоящего лицензионного соглашения,
+     уведомлений об авторских правах и сведений о сторонних компонентах.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. Коммерческое использование и сотрудничество
+Для получения коммерческой лицензии, использования в бизнесе, внедрения в
+организациях, партнёрства или индивидуальных доработок свяжитесь с автором:
+  - Telegram: https://t.me/hanoric1 (@hanoric1)
+  - Email:    hanoric11@gmail.com
+
+4. Сторонние компоненты
+Отдельные сторонние библиотеки, файлы и материалы, включённые в состав
+репозитория или дистрибутива, распространяются по условиям их собственных
+лицензий. Перечень обязательных уведомлений и лицензий приведён в файле
+THIRD_PARTY_NOTICES.md (а также в соответствующих каталогах компонентов).
+
+5. Отказ от гарантий и ограничение ответственности
+ПРОГРАММНОЕ ОБЕСПЕЧЕНИЕ ПРЕДОСТАВЛЯЕТСЯ «КАК ЕСТЬ» (AS IS), БЕЗ КАКИХ-ЛИБО
+ГАРАНТИЙ, ЯВНЫХ ИЛИ ПОДРАЗУМЕВАЕМЫХ, ВКЛЮЧАЯ ГАРАНТИИ ПРИГОДНОСТИ ДЛЯ
+КОНКРЕТНОЙ ЦЕЛИ И ОТСУТСТВИЯ НАРУШЕНИЯ ПРАВ. НИ ПРИ КАКИХ ОБСТОЯТЕЛЬСТВАХ
+ПРАВООБЛАДАТЕЛЬ НЕ НЕСЁТ ОТВЕТСТВЕННОСТИ ЗА КАКИЕ-ЛИБО УБЫТКИ, ПОТЕРЮ ДАННЫХ
+ИЛИ ИНОЙ УЩЕРБ, ВОЗНИКШИЙ В РЕЗУЛЬТАТЕ ИСПОЛЬЗОВАНИЯ ИЛИ НЕВОЗМОЖНОСТИ
+ИСПОЛЬЗОВАНИЯ ПРОГРАММНОГО ОБЕСПЕЧЕНИЯ.
+
+-------------------------------------------------------------------------------
+
+English Summary
+
+Noah is licensed strictly for personal, non-commercial use by private
+individuals. Any business, corporate, or commercial use, as well as resale,
+paid redistribution, sublicensing, or SaaS offering without explicit written
+permission from the copyright holder is strictly prohibited.
+
+For commercial licensing, enterprise use, or collaboration, contact:
+  - Telegram: @hanoric1 (https://t.me/hanoric1)
+  - Email:    hanoric11@gmail.com
+
+Third-party open-source components included in this distribution remain
+governed by their respective licenses as detailed in THIRD_PARTY_NOTICES.md.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.

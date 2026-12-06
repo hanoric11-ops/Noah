@@ -1,8 +1,8 @@
-"""Семантическая память и граф знаний в стиле Cognee (Этап 1).
+"""Семантическая память и граф знаний.
 
 Надстройка поверх ``noah/mind/memory.py::KnowledgeStore`` без обязательных
 тяжёлых зависимостей (работает 100% локально на stdlib + SQLite, при наличии
-Ollama-эмбеддингов может учитывать векторное сходство):
+эмбеддингов может учитывать векторное сходство):
 
   1. ``cognify(text, source, topic)`` — извлекает факты и триплеты связей
      ``(src, relation, dst)`` на русском/английском и индексирует чанки.
@@ -352,7 +352,7 @@ def extract_knowledge_triplets(text: str) -> list[tuple[str, str, str]]:
 
 
 class SemanticLayer:
-    """Cognee-слой семантической памяти и Graph RAG поверх KnowledgeStore."""
+    """Слой семантической памяти и Graph RAG поверх KnowledgeStore."""
 
     def __init__(self, store: KnowledgeStore, profile: str | None = None,
                  embed_fn: Callable[[str], list[float] | None] | None = None):
@@ -471,7 +471,7 @@ class SemanticLayer:
     def cognify(self, text: str, source: str = "диалог",
                 topic: str | None = None, importance: int = 1,
                 store_note: bool = True, note_id: int | None = None) -> dict:
-        """Cognee-пайплайн: текст → заметка + граф-триплеты + семантический индекс."""
+        """Пайплайн индексации: текст → заметка + граф-триплеты + семантический индекс."""
         clean = str(text or "").strip()[:4000]
         if not clean:
             return {"status": "ignored", "note_id": 0, "triplets": 0, "chunks": 0}

@@ -1,4 +1,4 @@
-"""CLI-адаптер для приложений (паттерн hkuds/cli-anything, Этап 3).
+"""CLI-адаптер для запуска внешних приложений без shell=True.
 
 Единый управляемый слой запуска CLI-приложений без ``shell=True``:
   • каталог безопасных CLI-профилей приложений (``git``, ``python``, ``ffmpeg``,
@@ -132,7 +132,7 @@ def validate_cli_args(app: str, args: list[str] | tuple[str, ...] | str) -> tupl
 
 
 class CLIHands:
-    """Унифицированный фасад запуска CLI-приложений в стиле cli-anything."""
+    """Унифицированный фасад запуска CLI-приложений."""
 
     def list_apps(self) -> list[dict]:
         rows: list[dict] = []
@@ -148,7 +148,7 @@ class CLIHands:
         return rows
 
     def discover_installed_clis(self, extra_candidates: tuple[str, ...] = ()) -> list[dict]:
-        """Автообнаружение установленных CLI-инструментов в PATH (паттерн cli-anything)."""
+        """Автообнаружение установленных CLI-инструментов в PATH."""
         candidates = (
             "python", "git", "gh", "ollama", "ffmpeg", "docker", "node", "npm", "code",
             "curl", "rg", "jq", "uv", "pip", "cmake", "cargo", "go", "sqlite3", "tesseract",

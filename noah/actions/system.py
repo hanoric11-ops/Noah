@@ -727,12 +727,20 @@ def take_screenshot(save_path: str = "") -> str:
 # ---------------------------------------------------------------- браузер и буфер
 
 def open_url(url: str) -> str:
-    """Открыть ссылку в браузере по умолчанию."""
+    """Открыть ссылку в браузере по умолчанию (с проверкой белых списков)."""
     u = str(url or "").strip()
     if not u:
         return "Ошибка: пустой адрес."
     if not u.lower().startswith(("http://", "https://", "file://")):
         u = "https://" + u
+    if u.lower().startswith(("http://", "https://")):
+        try:
+            from noah.supervisor import guard_outbound_url
+            ok_wl, msg_wl = guard_outbound_url(u)
+            if not ok_wl:
+                return msg_wl
+        except Exception:
+            pass
     try:
         ok = webbrowser.open(u)
         return f"Открыл в браузере: {u}" if ok else f"Не удалось открыть: {u}"
@@ -1259,7 +1267,7 @@ register(Action(
 ))
 
 
-# ------------------------------------------------- бэкапы и откат Ноя (Этап 1 п. 1.1)
+# ------------------------------------------------- бэкапы и откат Ноя
 
 def noah_backup(action: str = "list", name: str = "", tag: str = "") -> str:
     """Управление бэкапами и откатом Ноя: list | status | create | restore."""
@@ -1325,7 +1333,7 @@ register(Action(
 ))
 
 
-# ------------------------------------------------- Надзиратель / Guard (Этап 2 п. 2.1)
+# ------------------------------------------------- Надзиратель / Guard
 
 def supervisor_guard_status(use_guard: bool = False, limit: int = 20) -> str:
     """Проверить состояние Надзирателя, изолированного процесса, прав ROOT и прогнать отчёт через роль guard."""
@@ -1405,4 +1413,84 @@ register(Action(
     risk="safe",
     func=supervisor_guard_status,
 ))
+
+
+def supervisor_adapt_whitelist(action: str = "adapt", host: str = "") -> str:
+    """Автоматическая адаптация и проверка белых списков Надзирателя."""
+    from noah.supervisor import (
+        adapt_whitelist_from_config,
+        add_allowed_host,
+        assess_host_safety,
+        get_allowed_hosts,
+        get_recent_whitelist_blocks,
+        remove_allowed_host,
+        verify_whitelist_integrity,
+    )
+
+    act = str(action or "adapt").strip().lower()
+    target = str(host or "").strip()
+    if act == "check":
+        if not target:
+            return "Укажите домен или URL в параметре host для проверки."
+        v = assess_host_safety(target)
+        mark = "МОЖНО" if v["allowed"] else ("НУЖНО ОДОБРЕНИЕ" if v["decision"] == "unknown" else "НЕЛЬЗЯ")
+        return (
+            f"Оценка сервиса {v['host']}: {mark} (доверие {v['score']}/100, "
+            f"категория={v['category']}). {v['reason']}"
+        )
+    if act == "add":
+        if not target:
+            return "Укажите домен в параметре host для добавления."
+        r = add_allowed_host(target, who="action")
+        return f"Сервис {target} добавлен в белый список." if r.get("ok") else f"Отказ: {r.get('error')}"
+    if act == "remove":
+        if not target:
+            return "Укажите домен в параметре host для удаления."
+        r = remove_allowed_host(target, who="action")
+        return f"Сервис {target} удалён из добавленных белых списков." if r.get("ok") else f"Отказ: {r.get('error')}"
+    if act == "status":
+        wl = verify_whitelist_integrity()
+        hosts = get_allowed_hosts()
+        blocks = get_recent_whitelist_blocks(5)
+        lines = [
+            f"Белые списки Надзирателя: всего {len(hosts)} "
+            f"(базовых={wl['base_count']}, автоадаптация={wl['auto_count']}, своих={wl['extra_count']}), "
+            f"автоадаптация={'вкл' if wl.get('auto_adapt') else 'выкл'}, "
+            f"блокировка={wl.get('locked')}.",
+        ]
+        if blocks:
+            lines.append("Недавние блокировки:")
+            for b in blocks:
+                lines.append(f"  • {b.get('service') or b.get('host')} — {b.get('reason') or 'вне белого списка'}")
+        return "\n".join(lines)
+
+    res = adapt_whitelist_from_config(who="action_adapt")
+    lines = [str(res.get("summary") or "")]
+    for item in res.get("added") or []:
+        lines.append(f"  + {item.get('host')} ({item.get('reason')}, {item.get('score')}/100)")
+    for item in res.get("rejected") or []:
+        lines.append(f"  ✖ {item.get('host')} — отклонено ({item.get('reason')})")
+    return "\n".join(lines)
+
+
+def _whitelist_risk(args: dict) -> str:
+    act = str((args or {}).get("action", "adapt") or "adapt").strip().lower()
+    return "confirm" if act in ("add", "remove") else "safe"
+
+
+register(Action(
+    name="supervisor_adapt_whitelist",
+    description="Автоматическая адаптация и диагностика белых списков Надзирателя "
+                "(action: adapt | status | check | add | remove).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "adapt / status / check / add / remove", "default": "adapt"},
+            "host": {"type": "string", "description": "Домен или URL для check / add / remove"},
+        },
+    },
+    risk=_whitelist_risk,
+    func=supervisor_adapt_whitelist,
+))
+
 

@@ -1,18 +1,15 @@
-"""Движок саморазвития Ной (v0.29.0 «Разум Ouroboros»).
+"""Движок саморазвития Ноя.
 
-Адаптация функционала саморазвития razzant/ouroboros (MIT):
-  • `/evolve on|off`  → фразы «включи/выключи саморазвитие» и API;
-  • `/review`         → цикл самоанализа: сбор фактов → мозг (роль selfdev) →
-                        отчёт с датой → уроки в память → идеи в бэклог;
-  • бэклог улучшений  → идеи со статусами (новая/одобрена/отклонена/сделана),
-                        как improvement backlog ouroboros;
-  • proposals         → одобренная идея становится файлом-предложением в
-                        data/mind/proposals/ — ПОРЯДК НОЯ: код саморазвитием
-                        не переписывается, каждое изменение кода проходит
-                        через хозяина и Надзирателя (правило задач Ной).
+Поддерживает:
+  • управление режимом самоанализа («включи/выключи саморазвитие» и API);
+  • цикл самоанализа: сбор фактов → модель (роль selfdev) →
+    отчёт с датой → уроки в память → идеи в бэклог;
+  • бэклог улучшений со статусами (новая/одобрена/отклонена/сделана);
+  • предложения (proposals) в data/mind/proposals/: код саморазвитием
+    не перезаписывается автоматически, каждое изменение проверяется
+    Надзирателем и утверждается пользователем.
 
-Ничего не бросает: мозг недоступен → отчёт «только факты», задачи Ной
-не должны падать из-за размышлений.
+Ничего не бросает при недоступности модели, формируя сводку по фактам.
 """
 from __future__ import annotations
 
@@ -120,7 +117,7 @@ class EvolutionEngine:
 
     # ------------------------------------------------------------------ факты
     def collect_facts(self) -> dict:
-        """Сбор фактов о себе и ПК: то, что у ouroboros читает host facts."""
+        """Сбор диагностических фактов о состоянии проекта и окружения."""
         facts: dict = {
             "version": self.version,
             "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -539,7 +536,7 @@ class EvolutionEngine:
         from noah.actions.sandbox import test_patch_in_sandbox
         return test_patch_in_sandbox(patch_files=patch_files, run_selftest=run_selftest)
 
-    # ------------------------------------------------------------ чекпоинты (Этап 5.3)
+    # ------------------------------------------------------------ чекпоинты
     _PROTECTED_FILES = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
 
     def create_checkpoint(self, label: str = "auto",
@@ -675,7 +672,7 @@ class EvolutionEngine:
         test_targets: list[str] | None = None,
         run_selftest: bool = True,
     ) -> dict:
-        """Безопасный конвейер Ouroboros для саморазвития:
+        """Безопасный конвейер для предложений по саморазвитию:
         checkpoint -> EvolutionWorktree -> triad_review -> safe_test_supervisor -> proposal.
         Никогда не перезаписывает живой код автоматически.
         """
@@ -782,7 +779,7 @@ class EvolutionEngine:
 
 
 def triad_review(patch_files: dict[str, str], brain=None) -> dict:
-    """Тройное ревью патча (Ouroboros triad):
+    """Тройное ревью патча:
     1) Security Guard — защита Надзирателя, DLP секретов и опасных вызовов;
     2) Architect — синтаксис AST, CRLF-контракт panel.py, чистота модулей;
     3) Test/Quality Auditor — проверка полноты (и LLM-проверка если brain передан).
@@ -890,7 +887,7 @@ def triad_review(patch_files: dict[str, str], brain=None) -> dict:
 
 
 class UpdateRecovery:
-    """Аварийное восстановление при сбое обновления/саморазвития (Этап 5.3)."""
+    """Аварийное восстановление при сбое обновления/саморазвития."""
 
     def __init__(self, engine: EvolutionEngine) -> None:
         self._engine = engine

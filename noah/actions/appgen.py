@@ -1,19 +1,19 @@
-"""Генератор приложений Ноя (требование №2 + v0.37 шаг 3: bolt.diy + onlook).
+"""Генератор приложений Ноя.
 
 Генерирует приложение по описанию на естественном языке — локально,
-без сети (если мозг не настроен, использует шаблонный прототип).
-Генерация — действие confirm (создает файлы приложения). Запуск приложения
+без сети (если модель не настроена, использует шаблонный прототип).
+Генерация — действие confirm (создаёт файлы приложения). Запуск приложения
 — отдельное confirm-действие (открывает окно процесса/браузер).
 
 Сгенерированные приложения сохраняются в `<DATA_DIR>/apps/<slug>/`:
   - web-прототип: index.html + style.css + app.js (шаблоны: default,
-    landing, dashboard, portfolio, tool);
+    landing, dashboard, portfolio, tool, store);
   - fullstack: index.html + style.css + app.js + server.py — веб-приложение
     с формой/таблицей и Python-сервером (без внешних зависимостей) с
     JSON-хранением;
   - python-приложение: main.py (консольное/простой скрипт).
 
-Итеративный цикл (bolt.diy) и визуальный инспектор/дизайнер (onlook):
+Итеративный цикл правок и визуальный инспектор/дизайнер:
   - `.history/v1`, `.history/v2`, … — автоматические снапшоты перед
     любой правкой и быстрый откат (`appgen_rollback`);
   - `appgen_files` — файлы и история ревизий;
@@ -650,7 +650,7 @@ def _snapshot(app_dir: str, note: str = "") -> int:
 
 
 def appgen_files(slug: str) -> str:
-    """Файлы приложения и сохранённые ревизии (bolt.diy)."""
+    """Файлы приложения и сохранённые ревизии (.history)."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -668,7 +668,7 @@ def appgen_files(slug: str) -> str:
 
 def appgen_iterate(slug: str, file: str, content: str = "",
                    find: str = "", replace: str = "", note: str = "") -> str:
-    """Итеративно изменить или создать файл приложения (bolt.diy, confirm)."""
+    """Итеративно изменить или создать файл приложения (confirm)."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -747,7 +747,7 @@ def appgen_rollback(slug: str, version: int = 0) -> str:
 
 
 class _DomInspector(HTMLParser):
-    """Лёгкий парсер структуры DOM для визуального инспектора Onlook."""
+    """Лёгкий парсер структуры DOM для визуального инспектора страниц."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -792,7 +792,7 @@ def _extract_css_vars(css_text: str) -> dict[str, str]:
 
 
 def appgen_inspect(slug: str) -> str:
-    """Визуальный инспектор (onlook, safe): дерево DOM и CSS-палитра приложения."""
+    """Визуальный инспектор (safe): дерево DOM и CSS-палитра приложения."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -827,7 +827,7 @@ _CSS_VAL_BAD = re.compile(r"[;{}<>\"']")
 def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
                  fg: str = "", card: str = "", radius: str = "",
                  selector: str = "", text: str = "") -> str:
-    """Визуальная доводка (onlook, confirm): тема/CSS-токены и текст элемента."""
+    """Визуальная доводка (confirm): тема/CSS-токены и текст элемента."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -854,7 +854,7 @@ def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
     if not updates and not has_text:
         return "Генератор: задайте тему/CSS-параметр (theme/accent/bg/fg/card/radius) или selector + text."
 
-    snap_v = _snapshot(app_dir, note="onlook style edit")
+    snap_v = _snapshot(app_dir, note="visual style edit")
     changed: list[str] = []
 
     if updates and os.path.isfile(css_p):
@@ -996,7 +996,7 @@ register(Action(
 
 register(Action(
     name="appgen_iterate",
-    description="Итеративно изменить файл приложения (bolt.diy: снапшот, find/replace или content, AST-проверка .py).",
+    description="Итеративно изменить файл приложения (снапшот, find/replace или content, AST-проверка .py).",
     parameters={
         "type": "object",
         "properties": {
@@ -1030,7 +1030,7 @@ register(Action(
 
 register(Action(
     name="appgen_inspect",
-    description="Визуальный инспектор (onlook): разобрать DOM-элементы index.html и CSS-палитру.",
+    description="Визуальный инспектор: разобрать DOM-элементы index.html и CSS-палитру.",
     parameters={
         "type": "object",
         "properties": {"slug": {"type": "string", "description": "Имя/slug приложения."}},
@@ -1042,7 +1042,7 @@ register(Action(
 
 register(Action(
     name="appgen_style",
-    description="Визуально изменить тему/CSS-токены или текст элемента index.html (onlook, со снапшотом).",
+    description="Визуально изменить тему/CSS-токены или текст элемента index.html (со снапшотом).",
     parameters={
         "type": "object",
         "properties": {
@@ -1125,7 +1125,7 @@ register(Action(
 
 
 # =============================================================================
-# Этап 3 (3.3): LLM-генерация + живой раннер/логи + Dyad autofix + ветки дизайна
+# LLM-генерация + живой раннер/логи + автофикс + ветки дизайна
 # =============================================================================
 
 _APP_PROCS: dict[str, dict] = {}
@@ -1314,7 +1314,7 @@ def appgen_logs(slug: str, tail: int = 50) -> str:
 
 
 def appgen_autofix(slug: str, error_log: str = "", file: str = "") -> str:
-    """Кнопка «Исправить ошибку» (как в Dyad, confirm): анализ ошибки и автоправка."""
+    """Кнопка «Исправить ошибку» (confirm): анализ ошибки и автоправка."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -1402,7 +1402,7 @@ def appgen_autofix(slug: str, error_log: str = "", file: str = "") -> str:
     snap_v = _snapshot(app_dir, note=f"autofix {target_rel}")
     with open(target_full, "w", encoding="utf-8") as fh:
         fh.write(fixed)
-    return f"Автофикс (Dyad): файл '{target_rel}' исправлен и проверен (снапшот до правки: v{snap_v})."
+    return f"Автофикс: файл '{target_rel}' исправлен и проверен (снапшот до правки: v{snap_v})."
 
 
 def appgen_branch(slug: str, action: str = "list", branch: str = "variant-1",
@@ -1477,7 +1477,7 @@ register(Action(
 
 register(Action(
     name="appgen_autofix",
-    description="Автоматически исправить ошибку в файле приложения (паттерн Dyad, со снапшотом и код-ревью).",
+    description="Автоматически исправить ошибку в файле приложения (со снапшотом и код-ревью).",
     parameters={
         "type": "object",
         "properties": {

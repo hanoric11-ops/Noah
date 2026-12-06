@@ -55,6 +55,13 @@ class SpeachesClient:
         ok = False
         err = ""
         try:
+            from noah.supervisor import guard_outbound_url
+            wl_ok, wl_msg = guard_outbound_url(self.base_url, service=f"Speaches ({self.base_url})")
+            if not wl_ok:
+                return {"ok": False, "base_url": self.base_url, "models": [], "voices": [], "error": wl_msg}
+        except Exception:
+            pass
+        try:
             r = requests.get(f"{self.base_url}/health", headers=self._headers(), timeout=min(4.0, self.timeout))
             ok = r.status_code < 400
         except Exception as exc:
@@ -99,6 +106,10 @@ class SpeachesClient:
             "response_format": "wav",
             "speed": max(0.5, min(2.0, float(speed or 1.0))),
         }
+        from noah.supervisor import guard_outbound_url, WhitelistBlockedError
+        wl_ok, wl_msg = guard_outbound_url(self.base_url, service=f"Speaches ({self.base_url})")
+        if not wl_ok:
+            raise WhitelistBlockedError(self.base_url, reason=wl_msg)
         headers = {**self._headers(), "Content-Type": "application/json"}
         resp = requests.post(
             f"{self.base_url}/v1/audio/speech",
@@ -140,6 +151,10 @@ class SpeachesClient:
             data["language"] = str(language).split("-")[0].lower()
         if prompt:
             data["prompt"] = str(prompt)
+        from noah.supervisor import guard_outbound_url, WhitelistBlockedError
+        wl_ok, wl_msg = guard_outbound_url(self.base_url, service=f"Speaches ({self.base_url})")
+        if not wl_ok:
+            raise WhitelistBlockedError(self.base_url, reason=wl_msg)
         with p.open("rb") as fh:
             files = {"file": (p.name, fh, "audio/wav")}
             resp = requests.post(

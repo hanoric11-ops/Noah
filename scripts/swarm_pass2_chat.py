@@ -53,7 +53,7 @@ def main() -> int:
     if ggufs:
         gguf = ggufs[0]
         llm_port = free_port()
-        ls.start(gguf, port=llm_port, ctx=2048, n_gpu_layers="auto", flash_attn=True)
+        ls.start(gguf, port=llm_port, ctx=8192, n_gpu_layers="auto", flash_attn=True)
         deadline = time.time() + 120.0
         while time.time() < deadline:
             try:
@@ -155,6 +155,7 @@ def main() -> int:
                                 time.sleep(0.08)
                             assert seen_thinking, "не было статуса thinking"
                             assert ans, "пустой ответ chat.assistant от живого llama-server"
+                            assert not ans.startswith("[ОШИБКА]"), f"ошибка ядра в GPU E2E чате: {ans}"
                             hist = core._memory.get_history(core._memory.session, limit=20)
                             assert any(h.get("role") == "assistant" and ans[:12] in str(h.get("content", "")) for h in hist)
                             return f"GPU ответ: {ans[:80]!r}, сохранено записей в SQLite: {len(hist)}"
@@ -171,6 +172,7 @@ def main() -> int:
                                 on_delta=chunks.append,
                             )
                             assert txt.strip(), "пустой стриминг-ответ"
+                            assert "Ð" not in txt and "Ñ" not in txt, f"mojibake в SSE-стриминге: {txt[:80]!r}"
                             assert len(chunks) >= 2, f"ожидался потоковый SSE из >=2 чанков, пришло {len(chunks)}"
                             assert calls == []
                             return f"стриминг отдал {len(chunks)} чанков: {txt.strip()[:60]!r}"
@@ -241,7 +243,7 @@ def main() -> int:
 
                     rep.check("Интерактивный диалог подтверждения по живой шине (deny/approve)", _test_live_ws_confirm)
 
-                    # 5. Сессии, сжатие контекста, личности SillyTavern, Router, профили
+                    # 5. Сессии, сжатие контекста, карточки личностей, Router, профили
                     def _test_sessions_personas_router():
                         # Сессии
                         sid_old = core._memory.session

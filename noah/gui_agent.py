@@ -1,4 +1,4 @@
-"""GUI-агент управления экраном и UI (паттерн UI-TARS-desktop, Этап 3).
+"""GUI-агент управления экраном и интерфейсом приложений.
 
 Принципы работы:
   1. Наблюдение (observe): снимок экрана и текстовое описание через локальный vision
@@ -150,7 +150,7 @@ def validate_gui_step(step: GUIStep | dict, screen_size: tuple[int, int] = (3840
 
 
 class GUIAgent:
-    """Агент экранных действий в стиле UI-TARS-desktop с подтверждением каждого действия."""
+    """Агент экранных действий с подтверждением каждого шага пользователем."""
 
     def __init__(self, driver: GUIDriver | None = None, watcher=None) -> None:
         self._driver = driver or PyAutoGUIDriver()

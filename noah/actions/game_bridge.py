@@ -1,4 +1,4 @@
-"""Действия игрового моста Ноя (v0.37 шаг 7: №29 Airi game bridge)."""
+"""Действия игрового моста Ноя."""
 from __future__ import annotations
 
 import json
@@ -32,7 +32,7 @@ def game_disconnect() -> str:
 
 register(Action(
     name="game_status",
-    description="Показать статус игрового моста (Airi) и телеметрию персонажа.",
+    description="Показать статус игрового моста и телеметрию персонажа.",
     parameters={"type": "object", "properties": {}, "required": []},
     risk="safe",
     func=game_status,

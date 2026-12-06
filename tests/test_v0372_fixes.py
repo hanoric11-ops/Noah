@@ -217,3 +217,112 @@ def test_swarm_unlimited_and_attachments_and_panel_markers(tmp_path):
     # Проверка APK naming в workflow
     apk_wf = Path(".github/workflows/build_apk.yml").read_text(encoding="utf-8")
     assert "NoahMobile.apk" in apk_wf
+
+
+def test_game_saves_same_timestamp_collision_and_llamacpp_tools_fallback(tmp_path, monkeypatch):
+    import datetime as _dt
+    from noah.actions import game_saves as gs
+    from noah.brains import llamacpp as lc_mod
+    from noah import backup as bak_mod, paths as paths_mod
+
+    # 1. Имитируем замороженные часы (как в тике системного таймера Windows)
+    monkeypatch.setenv("NOAH_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(paths_mod, "_app_data_done", False)
+    monkeypatch.setattr(bak_mod, "resolve_backup_root", lambda: tmp_path / "backups")
+
+    class _FrozenDT(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 20, 0, 0, 123456)
+
+    monkeypatch.setattr(gs._dt, "datetime", _FrozenDT)
+
+    save_dir = tmp_path / "saves"
+    save_dir.mkdir(parents=True)
+    sf = save_dir / "slot1.sav"
+    sf.write_bytes(b"V1")
+    r1 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    sf.write_bytes(b"V2")
+    r2 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    sf.write_bytes(b"V3")
+    r3 = gs.create_game_backup("TestGame", path=str(save_dir), keep=2)
+    assert r1["ok"] and r2["ok"] and r3["ok"]
+    assert len({r1["archive"], r2["archive"], r3["archive"]}) == 3
+
+    zips = sorted(gs.game_saves_backups_dir("testgame").glob("save_*.zip"))
+    assert len(zips) == 2
+    rest = gs.restore_game_backup("TestGame", archive=zips[0].name, path=str(save_dir))
+    assert rest["ok"] and sf.read_bytes() == b"V2"
+
+    # 2. LlamaCppProvider.chat при HTTP 400 с tools повторяет без tools
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, code, data=None, text=""):
+            self.status_code = code
+            self._data = data or {}
+            self.text = text
+
+        def json(self):
+            return self._data
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **kw):
+        calls.append(dict(json or {}))
+        if (json or {}).get("tools"):
+            return _FakeResp(400, text="exceed_context_size_error")
+        return _FakeResp(200, data={"choices": [{"message": {"content": "Принято"}}]})
+
+    monkeypatch.setattr(lc_mod.requests, "post", _fake_post)
+    prov = lc_mod.LlamaCppProvider(base_url="http://127.0.0.1:8080/v1", model="test.gguf")
+    out_txt, out_tcs = prov.chat(
+        [{"role": "user", "content": "привет"}],
+        tools=[{"type": "function", "function": {"name": "a", "parameters": {}}}],
+    )
+    assert len(calls) == 2
+    assert "tools" in calls[0] and "tools" not in calls[1]
+    assert out_txt == "Принято" and out_tcs == []
+
+    # 3. NoahCore.__init__ сразу инициализирует Router из config.json (без пустого Ollama)
+    from noah import core as core_mod
+    from noah import config as cfg_mod
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", tmp_path / "config.json")
+    (tmp_path / "config.json").write_text(
+        json.dumps({
+            "brains": {
+                "route_mode": "local_only",
+                "local": {
+                    "enabled": True,
+                    "provider": "llamacpp",
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "model": "test-custom.gguf",
+                },
+            }
+        }),
+        encoding="utf-8",
+    )
+    c = core_mod.NoahCore(port=0)
+    try:
+        assert isinstance(c._router.local, lc_mod.LlamaCppProvider)
+        assert c._router.local.model == "test-custom.gguf"
+        assert c._router.route_mode == "local_only"
+    finally:
+        c.stop()
+
+    # 4. SSE-стриминг llama.cpp в UTF-8 байтах не искажает кириллицу как Latin-1
+    class _StreamResp:
+        status_code = 200
+        encoding = None
+
+        def iter_lines(self, decode_unicode=False):
+            chunk = b'data: {"choices":[{"delta":{"content":"\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82, \xd0\xbc\xd0\xb8\xd1\x80!"}}]}\n'
+            yield chunk.decode("latin-1") if decode_unicode else chunk
+            yield "[DONE]" if decode_unicode else b"data: [DONE]"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lc_mod.requests, "post", lambda *a, **kw: _StreamResp())
+    deltas = []
+    st_txt, st_tcs = prov.chat([{"role": "user", "content": "тест"}], tools=None, on_delta=deltas.append)
+    assert st_txt == "Привет, мир!" and st_tcs == [] and deltas == ["Привет, мир!"]

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Сборка Ной в один установочный exe и сценарий инсталлятора (требование №13, Этап 6).
+"""Сборка Ной в один установочный exe и сценарий инсталлятора.
 
 Сборка через PyInstaller — один файл `Noah.exe`, в котором:
 - лаунчер `run_noah.py` (графический/скрытый/консольный режим);
 - весь пакет noah + ресурсы (`docs/skills`, `docs/assets`, `assets`, `noah/templates`);
 - очищенный `config.default.json` без личных ключей и токенов пользователя;
 - корректный Windows `VSVersionInfo(...)` с версией Ноя;
+- лицензия и уведомления о сторонних компонентах (`LICENSE`, `THIRD_PARTY_NOTICES.md`);
 - проверка целостности runtime (`noah/runtime_check.py`) при старте.
 
 Использование (с ПК, после установки PyInstaller):
@@ -129,7 +130,7 @@ def _write_sanitized_default_config(out_path: Path) -> Path:
 
 
 def write_installer_script(version_str: str | None = None) -> Path:
-    """Сгенерировать Inno Setup скрипт build/Noah_Setup.iss (Этап 6: простой инсталлятор)."""
+    """Сгенерировать Inno Setup скрипт build/Noah_Setup.iss."""
     if not version_str:
         from noah import __version__ as version_str
     out = ROOT / "build" / "Noah_Setup.iss"
@@ -256,7 +257,7 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         p = ROOT / res
         if p.exists():
             cmd += ["--add-data", f"{res}{os.pathsep}{res}"]
-    for root_file in ("VERSION.txt", "Noah.ico", "Noah.png"):
+    for root_file in ("VERSION.txt", "Noah.ico", "Noah.png", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         p = ROOT / root_file
         if p.is_file():
             cmd += ["--add-data", f"{root_file}{os.pathsep}."]

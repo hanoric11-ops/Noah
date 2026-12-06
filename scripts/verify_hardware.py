@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Комплексная проверка Ноя на реальном ПК (GPU CUDA, PySide6 13 вкладок, Avatar,
-PrismML llama-server, аудио-тракт, 104 умения, 219 навыков, RemoteServer, selfdev, mail).
+"""Комплексная проверка Ноя на реальном ПК (GPU CUDA, PySide6 20 разделов, Avatar,
+PrismML llama-server, аудио-тракт, 132 действия, 394 навыка, RemoteServer, selfdev, mail).
 
 Скрипт предназначен как для локального запуска на ПК, так и для GitHub Actions
 self-hosted runner. Все настройки/БД пишутся в изолированную папку NOAH_DATA_DIR
@@ -181,7 +181,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         if bad_icons:
             lines.append(f"  - Битые иконки: `{bad_icons}`")
 
-        # 2b. Открытие Panel и проверка ВСЕХ 13 страниц (0..12)
+        # 2b. Открытие Panel и проверка ВСЕХ страниц панели (0..19)
         win = pmod.Panel(port=8765)
         win.resize(1240, 860)
         win.show()
@@ -199,7 +199,7 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
             elif idx == win.PAGE_MIND:
                 win.grab().save(str(art_dir / "panel_mind.png"))
         lines.append(
-            f"- Все {len(win.PAGE_LABELS)} страниц панели (0..12): "
+            f"- Все {len(win.PAGE_LABELS)} страниц панели (0..{len(win.PAGE_LABELS) - 1}): "
             f"`{'OK' if not bad_pages else 'BAD: ' + ', '.join(bad_pages)}`"
         )
 
@@ -559,9 +559,12 @@ def check_audio_and_voice(lines: list[str]) -> bool:
 
 
 def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
-    lines.append("## 5. Полная проверка умений (104), навыков (219), пульта, саморазвития, шлюза и почты")
-    import requests
     import noah.actions as A
+    from noah.skills import _registry as sk_reg, reload_registry as sk_reload
+    act_cnt = len(A.REGISTRY)
+    sk_cnt = len(sk_reg().list_skills())
+    lines.append(f"## 5. Полная проверка умений ({act_cnt}), навыков ({sk_cnt}), пульта, саморазвития, шлюза и почты")
+    import requests
     import noah.actions.email_imap as em
     import noah.config as cfgmod
     from noah import backup, personas, supervisor
@@ -569,7 +572,6 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
     from noah.gateway import GatewayRouter, sign_a2a_envelope, verify_a2a_envelope
     from noah.mind.evolution import EvolutionEngine
     from noah.remote import RemoteServer
-    from noah.skills import _registry as sk_reg, reload_registry as sk_reload
 
     ok = True
 
@@ -595,7 +597,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
         for pname, p in params.items():
             if p.default is inspect.Parameter.empty and pname not in req and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
                 mismatches.append(f"{name}:missing_req:{pname}")
-    lines.append(f"- Паритет схемы 104 умений `REGISTRY`: несоответствий=`{len(mismatches)}`")
+    lines.append(f"- Паритет схемы {len(A.REGISTRY)} умений `REGISTRY`: несоответствий=`{len(mismatches)}`")
     if mismatches:
         lines.append(f"  - `{mismatches[:5]}`")
         ok = False
@@ -622,14 +624,14 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
         or "не настроен" in studio_txt.lower()
     ), studio_txt
     lines.append(
-        f"- Умения (Appgen/SillyTavern/Sandbox/Finetune/Cleanup/Sync/Studio): "
+        f"- Умения (Appgen/Personas/Sandbox/Finetune/Cleanup/Sync/Studio): "
         f"appgen=`{'OK' if 'hw-web' in app_out and 'применены' in st_out.lower() else 'FAIL'}`, "
         f"persona=`{'OK' if 'Ари' in p_imp or 'persona' in p_imp else 'FAIL'}`, "
         f"sandbox=`42`, sync=`{'OK' if '.zip' in sync_out.lower() else 'FAIL'}`"
     )
     _ = (p_set, p_off, top_out, dup_out)
 
-    # 5d. Навыки (219) + hot-plug плагина без перезапуска
+    # 5d. Навыки (394+) + hot-plug плагина без перезапуска
     reg = sk_reg()
     base_cnt = len(reg.list_skills())
     plug_dir = data_dir / "hw-plug"
@@ -728,7 +730,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
 
 
 def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
-    lines.append("## 6. Этап 5 (Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery)")
+    lines.append("## 6. Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery")
     from noah.memory import Memory
     from noah.mind.evolution import EvolutionEngine, UpdateRecovery
     from noah.mind.memory import KnowledgeStore, MemoryConsolidator
@@ -870,7 +872,7 @@ def main() -> int:
                 ok_all = False
         except Exception as exc:
             ok_all = False
-            lines.append(f"- ОШИБКА раздела 6 (Этап 5): `{type(exc).__name__}: {exc}`\n")
+            lines.append(f"- ОШИБКА раздела 6 (Web3D / VoiceDirector): `{type(exc).__name__}: {exc}`\n")
     finally:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")

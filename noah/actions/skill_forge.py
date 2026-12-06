@@ -1,4 +1,4 @@
-"""Действие skill_forge (Этап 3 + v0.37 шаг 6: hermes-agent + hot-plug плагинов)."""
+"""Действие skill_forge — автосоздание навыков и hot-plug плагинов."""
 from __future__ import annotations
 
 import json

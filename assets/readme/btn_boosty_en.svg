@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="388" height="88" viewBox="0 0 388 88" role="img" aria-label="Support on Boosty">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2e1018"/>
+      <stop offset="55%" stop-color="#6b1d2f"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="384" height="84" rx="18" fill="url(#bg)"/>
+  <rect x="2" y="2" width="384" height="84" rx="18" fill="none" stroke="#fb923c" stroke-opacity="0.55" stroke-width="1.5"/>
+  <rect x="18" y="18" width="52" height="52" rx="14" fill="url(#badge)"/>
+  <path d="M44 28 C44 28 53 37 53 46 C53 51.5 49 56 44 56 C39 56 35 51.5 35 46 C35 41.5 37.5 37.5 40 35 C40 38 42 40 44 40 C42 36 44 28 44 28 Z" fill="#ffffff"/>
+  <text x="86" y="38" fill="#ffffff" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="17" font-weight="800">Support on Boosty</text>
+  <text x="86" y="60" fill="#fed7aa" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13" font-weight="500">One-time donation or membership</text>
+</svg>

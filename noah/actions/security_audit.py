@@ -1,4 +1,4 @@
-"""Аудит безопасности ссылок и файлов (Этап 5: urlscan + rea/reverse-skill).
+"""Аудит безопасности ссылок и файлов (urlscan.io и статический реверс-аудит).
 
 Два строго read-only (`risk="safe"`) инструмента без исполнения чужих файлов:
   • ``check_url`` — проверка URL на фишинг, IDN/punycode-омоглифы, @-подмену,
@@ -102,6 +102,10 @@ def _urlscan_domain_lookup(host: str) -> dict:
     if not host or _is_ip_host(host) or host in ("localhost",):
         return {"checked": False, "note": "локальный/IP адрес не отправляется вовне"}
     try:
+        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+        wl_ok, wl_msg = guard_outbound_url("https://urlscan.io/api/v1/search/", service="urlscan.io")
+        if not wl_ok:
+            return {"checked": False, "note": wl_msg}
         import requests
         r = requests.get(
             "https://urlscan.io/api/v1/search/",
@@ -116,6 +120,12 @@ def _urlscan_domain_lookup(host: str) -> dict:
         total = int(data.get("total", len(results)) or 0)
         return {"checked": True, "total_scans": total, "sample_count": len(results)}
     except Exception as exc:
+        try:
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return {"checked": False, "note": str(blk)}
+        except Exception:
+            pass
         return {"checked": False, "note": f"urlscan.io недоступен: {type(exc).__name__}"}
 
 
@@ -423,7 +433,7 @@ def reverse_audit(path: str, deep: bool = True) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Многофазный аудит кодовой базы (паттерн cloudflare/security-audit-skill)
+# Многофазный статический аудит безопасности кодовой базы
 # ---------------------------------------------------------------------------
 
 _SKIP_AUDIT_DIRS = {
@@ -467,7 +477,7 @@ _VULN_RULES: tuple[tuple[str, str, str, re.Pattern], ...] = (
 
 
 def _scan_codebase_phases(root: Path, focus: str = "all", max_files: int = 250) -> dict:
-    """Провести read-only 6-фазный аудит каталога по методологии Cloudflare Security Audit."""
+    """Провести read-only 6-фазный статический аудит каталога проекта."""
     files_scanned = 0
     total_bytes = 0
     ext_counts: Counter = Counter()
@@ -593,7 +603,7 @@ def _scan_codebase_phases(root: Path, focus: str = "all", max_files: int = 250) 
 
 
 def codebase_security_audit(path: str = ".", focus: str = "all", max_files: int = 250) -> str:
-    """Многофазный аудит безопасности проекта/папки (cloudflare/security-audit-skill, safe, read-only)."""
+    """Многофазный статический аудит безопасности проекта/папки (safe, read-only)."""
     target = Path(str(path or ".").strip()).expanduser()
     if not target.exists():
         return f"Аудит кода: путь не найден — {target}"
@@ -605,7 +615,7 @@ def codebase_security_audit(path: str = ".", focus: str = "all", max_files: int 
     counts = Counter(f["severity"] for f in finds)
 
     lines = [
-        f"Аудит безопасности проекта (Cloudflare 6-phase workflow, read-only): {rep['root']}",
+        f"Аудит безопасности проекта (6-phase workflow, read-only): {rep['root']}",
         f"Проверено файлов: {rep['files_scanned']} ({rep['total_kb']} КБ) · Языки: {rep['languages']}",
         f"Точки входа: {', '.join(rep['entrypoints']) or 'не определены'} · Манифесты: {', '.join(rep['manifests']) or 'нет'}",
         (
@@ -632,7 +642,7 @@ def codebase_security_audit(path: str = ".", focus: str = "all", max_files: int 
 
 register(Action(
     name="codebase_security_audit",
-    description="Многофазный статический аудит безопасности проекта/папки (паттерн Cloudflare security-audit-skill: разведка, секреты, инъекции, AST, supply-chain, Coverage Ledger).",
+    description="Многофазный статический аудит безопасности проекта/папки (разведка, секреты, инъекции, AST, supply-chain, Coverage Ledger).",
     parameters={
         "type": "object",
         "properties": {

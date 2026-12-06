@@ -219,7 +219,7 @@ function buildBuiltinAndroid(femalePreset = false) {
   head.add(cap);
 
   if (femalePreset) {
-    // Боковые пряди волос для силуэта женского аватара Airi
+    // Боковые пряди волос для силуэта женского аватара
     const strandGeo = new THREE.CapsuleGeometry(0.045, 0.22, 8, 12);
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x45327a, roughness: 0.42, metalness: 0.18 });
     const leftHair = new THREE.Mesh(strandGeo, hairMat);

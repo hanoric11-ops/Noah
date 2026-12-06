@@ -158,6 +158,13 @@ def browser_search(task: str) -> str:
         return (f"Браузер не уложился в лимит {cfg['timeout']} с. "
                 "Скратите задачу или увеличите timeout в config.json → browser_use.")
     except Exception as e:
+        try:
+            from noah.supervisor import find_whitelist_block_in_exception
+            blk = find_whitelist_block_in_exception(e)
+            if blk is not None:
+                return str(blk)
+        except Exception:
+            pass
         return (f"Ошибка выполнения задачи в браузере: {e}. "
                 "Проверьте, что запущен локальный LLM (Ollama) с моделью "
                 f"{cfg['model']} или укажите облачный адрес в config.json.")

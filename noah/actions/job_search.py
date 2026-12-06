@@ -1,4 +1,4 @@
-"""Инструмент поиска работы ai-job-search (Этап 1.8, приоритет хозяина).
+"""Инструмент поиска работы и подготовки резюме.
 
 Локальный помощник соискателя поверх SQLite с изоляцией по профилям:
   • профиль кандидата (должность, навыки, опыт, зарплата, формат, резюме);
@@ -862,6 +862,10 @@ def _search_hh_live(
     if salary_min and int(salary_min) > 0:
         params["salary"] = int(salary_min)
         params["only_with_salary"] = "true"
+    from noah.supervisor import guard_outbound_url, WhitelistBlockedError
+    wl_ok, wl_msg = guard_outbound_url("https://api.hh.ru/vacancies", service="api.hh.ru")
+    if not wl_ok:
+        raise WhitelistBlockedError("api.hh.ru", reason=wl_msg)
     resp = requests.get(
         "https://api.hh.ru/vacancies",
         params=params,
@@ -901,6 +905,10 @@ def _search_habr_live(
     params: dict = {"q": query, "perPage": max(1, min(int(limit or 8), 20)), "page": 1}
     if remote:
         params["remote"] = "true"
+    from noah.supervisor import guard_outbound_url, WhitelistBlockedError
+    wl_ok, wl_msg = guard_outbound_url("https://career.habr.com/api/frontend/vacancies", service="career.habr.com")
+    if not wl_ok:
+        raise WhitelistBlockedError("career.habr.com", reason=wl_msg)
     resp = requests.get(
         "https://career.habr.com/api/frontend/vacancies",
         params=params,
@@ -1033,6 +1041,10 @@ def _fetch_vacancy(prof: str, *, url: str = "", hh_id: str = "", save: bool = Fa
 
     import requests
     if vid_hh:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url("https://api.hh.ru/vacancies", service="api.hh.ru")
+        if not wl_ok:
+            return wl_msg
         resp = requests.get(
             f"https://api.hh.ru/vacancies/{vid_hh}",
             headers={"User-Agent": "NoahAssistant/1.0"},
@@ -1056,7 +1068,17 @@ def _fetch_vacancy(prof: str, *, url: str = "", hh_id: str = "", save: bool = Fa
         ok_u, why_u = _is_public_http_url(raw_url)
         if not ok_u:
             return f"URL отклонён политикой безопасности: {why_u}"
-        resp = requests.get(raw_url, headers={"User-Agent": "NoahAssistant/1.0"}, timeout=12)
+        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+        wl_ok, wl_msg = guard_outbound_url(raw_url)
+        if not wl_ok:
+            return wl_msg
+        try:
+            resp = requests.get(raw_url, headers={"User-Agent": "NoahAssistant/1.0"}, timeout=12)
+        except Exception as exc:
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return str(blk)
+            raise
         if resp.status_code >= 400:
             return f"Ошибка загрузки вакансии: HTTP {resp.status_code}"
         body = resp.text[:250000]

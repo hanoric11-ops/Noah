@@ -1,6 +1,6 @@
-"""Формальный MCP-слой (Model Context Protocol) поверх noah/actions (Этап 2).
+"""Формальный MCP-слой (Model Context Protocol) поверх реестра действий Ноя.
 
-Стандартизирует реестр действий Ноя по протоколу MCP (паттерн goose / open-jarvis):
+Стандартизирует реестр действий по протоколу MCP:
   • ``tools/list``   — JSON-Schema инструменты с аннотациями риска и учётом access-tier;
   • ``tools/call``   — унифицированный вызов с защитой Human-in-the-loop (confirm);
   • ``handle_jsonrpc`` — JSON-RPC 2.0 диспетчер (initialize, ping, tools/list, tools/call);

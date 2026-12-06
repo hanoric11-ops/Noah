@@ -1,6 +1,6 @@
-# Сборка установочного Noah.exe, переносимого коммерческого ZIP и (опционально) NoahMobile.apk.
+# Сборка установочного Noah.exe, переносимого ZIP-архива и (опционально) NoahMobile.apk.
 # Запуск: Actions → «Build Noah.exe (Windows)» → Run workflow (или автоматически на теге v*).
-# Выполняется на облачных раннерах (не нагружает ПК владельца).
+# Выполняется на облачных раннерах.
 name: Build Noah.exe (Windows)
 
 on:
@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: python scripts/build_exe.py
 
-      - name: Коммерческий portable-пакет (prepare_release --pack)
+      - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
         run: python scripts/prepare_release.py --pack
 

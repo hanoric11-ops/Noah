@@ -42,14 +42,14 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
-# v0.34.2 (пункт 5 капы 29.11): новые 2026-ые SVG-иконки (linear style,
-# встроенные — без внешних ресурсов). Возвращает QIcon или None.
+# Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
+# Возвращает QIcon или None.
 from noah.ui import icons as _icons
 def _qicon(name: str):
     return _icons.qicon(name)
 
 
-# v0.34.0 (пункт 3/4): ленивый requests — UI стартует без ~60 мс
+# Ленивый импорт requests — UI стартует быстрее.
 class _LazyRequests:
     """Первый доступ к атрибуту импортирует requests."""
 
@@ -97,8 +97,8 @@ STATE_LABELS = {
 RISK_LABELS = {"safe": "безопасно", "confirm": "с подтверждением",
                "динамический": "зависит от ситуации"}
 
-# ============================================================ токены KIRA
-# Извлечены из out/renderer/assets/index-bjMSI6AF.css (app.asar Киры)
+# ============================================================ цветовые токены
+# Тёмная палитра интерфейса Ноя (глубокий тёмный фон + фиолетовый акцент)
 # v0.30.5: palette refined — deeper blacks, warmer accents, clearer hierarchy
 BG0 = "#06060c"        # --bg-0   самый тёмный (шапка, тёмные фоны)
 BG1 = "#0b0b14"        # --bg-1   фон окна
@@ -135,6 +135,17 @@ QLabel#brandSub { color: @TEXT2@; font-size: 12px; }
 QLineEdit#search { background: @BG2@; border: 1px solid @BORDER@; border-radius: 9px;
                    padding: 6px 14px; color: @TEXT0@; }
 QLineEdit#search:focus { border: 1px solid @ACCENT@; }
+QPushButton#guardBadge { background: rgba(52, 211, 153, 0.12);
+                         border: 1px solid rgba(52, 211, 153, 0.30);
+                         border-radius: 9px; padding: 4px 10px;
+                         color: #6ee7b7; font-size: 11px; font-weight: 700; }
+QPushButton#guardBadge:hover { background: rgba(52, 211, 153, 0.22);
+                               border: 1px solid rgba(52, 211, 153, 0.55); color: #ffffff; }
+QPushButton#guardBadgeWarn { background: rgba(251, 191, 36, 0.14);
+                             border: 1px solid rgba(251, 191, 36, 0.36);
+                             border-radius: 9px; padding: 4px 10px;
+                             color: #fde68a; font-size: 11px; font-weight: 700; }
+QPushButton#guardBadgeWarn:hover { background: rgba(251, 191, 36, 0.26); color: #ffffff; }
 QPushButton#wbtn { background: transparent; border: none; border-radius: 8px;
                    padding: 5px 13px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
 QPushButton#wbtn:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
@@ -774,18 +785,30 @@ class TitleBar(QFrame):
         h.addWidget(brand)
         sub = QLabel("персональный ассистент")
         sub.setObjectName("brandSub")
+        self.sub = sub
         h.addWidget(sub)
         h.addStretch(1)
 
         self.search = QLineEdit()
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Глобальный поиск      Ctrl+K")
-        self.search.setFixedWidth(380)
+        self.search.setFixedWidth(360)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(self._on_search_go)
         self.search.installEventFilter(self)
         h.addWidget(self.search)
+
+        try:
+            _n_hosts = len(supervisor_mod.get_allowed_hosts())
+        except Exception:
+            _n_hosts = 0
+        self.guard_btn = QPushButton(f"🛡 Страж: {_n_hosts}")
+        self.guard_btn.setObjectName("guardBadge")
+        self.guard_btn.setCursor(Qt.PointingHandCursor)
+        self.guard_btn.setToolTip("Открыть раздел «Безопасность» и белые списки Стража")
+        self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
+        h.addWidget(self.guard_btn)
         h.addStretch(1)
 
         for text, cb, name in (("—", panel.showMinimized, "wbtn"),
@@ -1008,7 +1031,7 @@ class Panel(QMainWindow):
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
     # v0.33.13: «Разум» — память, идеи, модули саморазвития
     PAGE_MIND = 12
-    # Этап 3: 7 тяжёлых разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
+    # 7 специализированных разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
     PAGE_STUDIO, PAGE_APPGEN, PAGE_ARCHMAP, PAGE_SECURITY = range(13, 17)
     PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO = range(17, 20)
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
@@ -3053,7 +3076,7 @@ class Panel(QMainWindow):
             f"v{__version__} · Голос: 15 голосов Blue TTS v3, уши GigaAM-v3\n"
             "Надзиратель — ГОТОВ: белый список сети, socket-guard, DLP\n"
             "Разум + Саморазвитие — граф знаний, пул агентов, песочница\n"
-            "Этапы 1–6 — Вакансии, Плагины, Platega, Model-Optimizer, exo, Релиз EXE")
+            "Умения — Вакансии, Плагины, Офис, Студия, Генератор приложений, Мобильный пульт")
         self.home_road.setObjectName("sysLine")
         self.home_road.setWordWrap(True)
         self.home_road.setAlignment(Qt.AlignTop)
@@ -4037,7 +4060,7 @@ class Panel(QMainWindow):
         gv.addWidget(self.mind_graph_v)
         v.addWidget(gr_card)
 
-        # ---------------- пул агентов, IPW и MCP (Мозг v2, Этап 2)
+        # ---------------- пул агентов, метрики IPW и MCP
         ag_card = self._card()
         agv = QVBoxLayout(ag_card)
         agv.setContentsMargins(16, 14, 16, 14)
@@ -4239,7 +4262,7 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Генератор приложений (Appgen)",
             "Full-stack генерация через LLM + двухфазное код-ревью, окно прогресса, "
-            "живой раннер с логами, Dyad-кнопка «Исправить ошибку» и ветки дизайна.",
+            "живой раннер с логами, автоисправление ошибок и ветки дизайна.",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -4358,9 +4381,56 @@ class Panel(QMainWindow):
     def _security_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Безопасность, Песочница и Обслуживание",
-            "Единый центр: статус Надзирателя (DLP + whitelist), Песочница, "
+            "Единый центр: статус Надзирателя (DLP + whitelist + автоадаптация), Песочница, "
             "аудит кода, скан хвостов/карантин, бэкапы ОС и игровых сейвов.",
         )
+        # Живая панель Надзирателя и сетевого белого списка
+        g_card = self._card()
+        gv = QVBoxLayout(g_card)
+        gv.setContentsMargins(16, 14, 16, 14)
+        gv.setSpacing(8)
+        gv.addWidget(self._card_title("🛡 Надзиратель и сетевой белый список"))
+        self.lbl_sec_guard_status = QLabel("Загрузка статуса Надзирателя…")
+        self.lbl_sec_guard_status.setObjectName("heroSub")
+        self.lbl_sec_guard_status.setWordWrap(True)
+        gv.addWidget(self.lbl_sec_guard_status)
+
+        g_top = QHBoxLayout()
+        self.cb_sec_auto_adapt = QCheckBox("Автоадаптация белых списков (безопасные сервисы из настроек)")
+        try:
+            self.cb_sec_auto_adapt.setChecked(supervisor_mod.is_auto_adapt_enabled())
+        except Exception:
+            self.cb_sec_auto_adapt.setChecked(True)
+        self.cb_sec_auto_adapt.toggled.connect(self._sec_auto_adapt_toggled)
+        g_top.addWidget(self.cb_sec_auto_adapt, 1)
+        btn_adapt_now = QPushButton("⚡ Адаптировать сейчас")
+        btn_adapt_now.setObjectName("ghost")
+        btn_adapt_now.setCursor(Qt.PointingHandCursor)
+        btn_adapt_now.clicked.connect(self._adapt_hosts_clicked)
+        g_top.addWidget(btn_adapt_now)
+        btn_blocks = QPushButton("🚫 Блокировки")
+        btn_blocks.setObjectName("ghost")
+        btn_blocks.setCursor(Qt.PointingHandCursor)
+        btn_blocks.clicked.connect(self._show_whitelist_blocks)
+        g_top.addWidget(btn_blocks)
+        gv.addLayout(g_top)
+
+        g_cand = QHBoxLayout()
+        self.ed_sec_host = QLineEdit()
+        self.ed_sec_host.setPlaceholderText("Домен или URL для проверки / добавления (например: api.groq.com)")
+        g_cand.addWidget(self.ed_sec_host, 1)
+        btn_assess = QPushButton("🔎 Проверить домен")
+        btn_assess.setObjectName("ghost")
+        btn_assess.setCursor(Qt.PointingHandCursor)
+        btn_assess.clicked.connect(self._sec_assess_host_clicked)
+        g_cand.addWidget(btn_assess)
+        btn_sec_add = QPushButton("➕ Добавить в whitelist")
+        btn_sec_add.setCursor(Qt.PointingHandCursor)
+        btn_sec_add.clicked.connect(self._sec_add_host_clicked)
+        g_cand.addWidget(btn_sec_add)
+        gv.addLayout(g_cand)
+        v.addWidget(g_card)
+
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
@@ -4368,6 +4438,7 @@ class Panel(QMainWindow):
         r = QHBoxLayout()
         for lbl, act in (
             ("🛡 Статус защиты", "status"),
+            ("⚡ Отчёт адаптации", "adapt_whitelist"),
             ("🔍 Аудит кода", "audit"),
             ("🧹 Скан хвостов", "leftovers_scan"),
             ("💾 Бэкап ОС", "os_backup"),
@@ -4384,6 +4455,9 @@ class Panel(QMainWindow):
         self.security_out = QPlainTextEdit()
         self.security_out.setReadOnly(True)
         self.security_out.setMinimumHeight(240)
+        self.security_out.setPlaceholderText(
+            "Здесь появится отчёт Надзирателя, проверка доменов, журнал заблокированных запросов или аудит кода…"
+        )
         cv.addWidget(self.security_out)
         v.addWidget(c)
         v.addStretch(1)
@@ -5131,6 +5205,24 @@ class Panel(QMainWindow):
         self.cb_privacy = QCheckBox("Блокировать облако, если в сообщении есть номер карты")
         self.cb_privacy.setChecked(bool(self.cfg.get("privacy", {}).get("block_cloud_on_card_numbers", True)))
         flr.addRow(self.cb_privacy)
+        self.cb_auto_adapt = QCheckBox("Автоадаптация белых списков (безопасные API из настроек)")
+        try:
+            _aa_def = bool((self.cfg.get("security") or {}).get("auto_adapt_whitelist", supervisor_mod.is_auto_adapt_enabled()))
+        except Exception:
+            _aa_def = True
+        self.cb_auto_adapt.setChecked(_aa_def)
+        flr.addRow(self.cb_auto_adapt)
+        _guard_simple_row = QHBoxLayout()
+        self.lbl_guard_summary = QLabel("🛡 Страж активен")
+        self.lbl_guard_summary.setObjectName("pageSub")
+        self.lbl_guard_summary.setWordWrap(True)
+        btn_open_guard = QPushButton("Белые списки →")
+        btn_open_guard.setObjectName("miniGhost")
+        btn_open_guard.setCursor(Qt.PointingHandCursor)
+        btn_open_guard.clicked.connect(lambda: self._switch_page(self.PAGE_SECURITY))
+        _guard_simple_row.addWidget(self.lbl_guard_summary, 1)
+        _guard_simple_row.addWidget(btn_open_guard)
+        flr.addRow("Сетевой щит:", _guard_simple_row)
         iv.addWidget(gb_route)
 
         # Саморазвитие: приоритет фонового анализа при работе ПК + ночной режим
@@ -5498,12 +5590,12 @@ class Panel(QMainWindow):
             self._update_avatar_lib_label()
         except Exception:
             pass
-        # v0.37 (шаг 1 №30 SillyTavern): карточка личности / персонажа
+        # Карточка личности / персонажа
         _pers_row = QHBoxLayout()
         self.cmb_persona = QComboBox()
         _no_wheel(self.cmb_persona)
         self.cmb_persona.setToolTip(
-            "Карточка личности (формат SillyTavern JSON/PNG): меняет характер, "
+            "Карточка личности (JSON/PNG chara_card): меняет характер, "
             "тон и манеру диалога Ноя, не отменяя правил безопасности и действий.")
         self.cmb_persona.currentIndexChanged.connect(self._persona_changed)
         _pers_row.addWidget(self.cmb_persona, 1)
@@ -5559,9 +5651,8 @@ class Panel(QMainWindow):
         self.btn_voice_test = QPushButton("Послушать")
         self.btn_voice_test.setToolTip("Произнести тестовую фразу выбранным голосом")
         self.btn_voice_test.clicked.connect(self._voice_test)
-        # v0.30.0 «Диагностика голоса в интерфейсе» (план п.1): полная
-        # проверка тракта «уши → мозг → рот» в отдельном окне с живым
-        # уровнем микрофона — как Ной_Диагностика.bat, но из панели.
+        # Полная проверка голосового тракта «уши → модель → речь» в отдельном окне
+        # с живым уровнем микрофона (как Noah_VoiceDiag.bat, но прямо из панели).
         self.btn_voice_diag = QPushButton("Диагностика")
         self.btn_voice_diag.setToolTip("Открыть окно диагностики голоса: "
                                        "микрофон, уши, рот, отчёт в файл")
@@ -5713,7 +5804,7 @@ class Panel(QMainWindow):
         iv.addWidget(gb_bak)
         self._settings_extra.append(gb_bak)
 
-        # Этап 4: Удалённый доступ вне LAN через минимальный VPS-релей
+        # Удалённый доступ вне дома через минимальный VPS-релей
         gb_relay = QGroupBox("Удалённый доступ вне дома (VPS-релей)")
         frl = QFormLayout(gb_relay)
         _rcfg = ((self.cfg.get("remote") or {}).get("relay") or {})
@@ -5751,32 +5842,40 @@ class Panel(QMainWindow):
         iv.addWidget(gb_relay)
         self._settings_extra.append(gb_relay)
 
-        # v0.33 (пункт дипсику №7): панель белого списка сетевых host.
-        # Базовые host — код (не обходятся правками конфига); пользователь
-        # может добавить/убрать host — каждое изменение логируется (кто/когда/host).
+        # Панель белого списка сетевых host.
+        # Базовые host защищены в коде; пользователь может добавить/убрать host —
+        # каждое изменение логируется.
         gb_hosts = QGroupBox("Белый список сетевых host — Страж")
         fhl = QFormLayout(gb_hosts)
-        # v0.36.2: get_allowed_hosts() отдаёт пары (host, «зачем разрешён»).
-        # Здесь стоял "\n".join(_hosts) — склейка КОРТЕЖЕЙ вместо строк:
-        # TypeError: sequence item 0: expected str instance, tuple found,
-        # и панель падала на странице НАСТРОЙКИ — окно не открывалось.
         _hosts = supervisor_mod.get_allowed_hosts()
         _base_names = {x for x, _y in supervisor_mod.ALLOWED_HOSTS}
         _base = [h for h, _w in _hosts if h in _base_names]
         _extra = [h for h, _w in _hosts if h not in _base_names]
         _hosts_txt = "\n".join(f"{h} — {w}" if w else h for h, w in _hosts)
+        _hf_row = QHBoxLayout()
+        self.ed_host_filter = QLineEdit()
+        self.ed_host_filter.setPlaceholderText("Фильтр по домену (github, openai, hh.ru…)")
+        self.ed_host_filter.setClearButtonEnabled(True)
+        self.ed_host_filter.textChanged.connect(self._filter_hosts_view)
+        btn_host_adapt = QPushButton("⚡ Автоадаптация")
+        btn_host_adapt.setObjectName("miniGhost")
+        btn_host_adapt.setCursor(Qt.PointingHandCursor)
+        btn_host_adapt.clicked.connect(self._adapt_hosts_clicked)
+        _hf_row.addWidget(self.ed_host_filter, 1)
+        _hf_row.addWidget(btn_host_adapt)
+        fhl.addRow("Поиск / адаптация:", _hf_row)
         self.ed_hosts = QPlainTextEdit(_hosts_txt)
         self.ed_hosts.setReadOnly(True)
-        self.ed_hosts.setMaximumHeight(120)
-        fhl.addRow("Текущий whitelist (просмотр, нечитаемый):", self.ed_hosts)
-        _hosts_hint = QLabel(
+        self.ed_hosts.setMaximumHeight(140)
+        fhl.addRow("Текущий whitelist (только чтение):", self.ed_hosts)
+        self.lbl_hosts_hint = QLabel(
             f"Адреса, куда Ной может иметь дело: {len(_base)} базовых (код, не меняются) "
-            f"+ {len(_extra)} добавлено из настроек. Любое добавление логируется в "
+            f"+ {len(_extra)} адаптировано/добавлено. Любое добавление логируется в "
             "data/supervisor.db и journal.log (кто/когда/host)."
         )
-        _hosts_hint.setObjectName("pageSub")
-        _hosts_hint.setWordWrap(True)
-        fhl.addRow(_hosts_hint)
+        self.lbl_hosts_hint.setObjectName("pageSub")
+        self.lbl_hosts_hint.setWordWrap(True)
+        fhl.addRow(self.lbl_hosts_hint)
         _h_row1 = QHBoxLayout()
         self.ed_host_add = QLineEdit()
         self.ed_host_add.setPlaceholderText("host, например: my-api.example.com")
@@ -5808,6 +5907,10 @@ class Panel(QMainWindow):
 
         # Простой режим при старте действительно скрывает расширенные блоки
         self._toggle_settings_simple(self.cb_settings_simple.isChecked())
+        try:
+            self._refresh_hosts_ui()
+        except Exception:
+            pass
 
         # Автосохранение всех настроек с задержкой 500 мс (без лишней кнопки)
         self._settings_autosave = QTimer(self)
@@ -5839,7 +5942,7 @@ class Panel(QMainWindow):
         checks = [
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
             self.cb_email_on,
-            self.cb_confirm_all, self.cb_privacy, self.cb_ss_on, self.cb_vision_on,
+            self.cb_confirm_all, self.cb_privacy, self.cb_auto_adapt, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
             self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
@@ -6319,7 +6422,7 @@ class Panel(QMainWindow):
         scv.addWidget(self.system_skills_body)
         v.addWidget(scard)
 
-        # v0.37 (шаг 6 OpenJarvis): кликабельные плагины (hot-plug без перезапуска)
+        # Кликабельные плагины (hot-plug без перезапуска)
         pcard = self._card()
         pv = QVBoxLayout(pcard)
         pv.setContentsMargins(16, 14, 16, 14)
@@ -6436,7 +6539,7 @@ class Panel(QMainWindow):
 
     # ---------------- v0.32.4: системные навыки SKILL.md
     def _reload_skills_hotplug(self) -> None:
-        """Hot-plug перезагрузка навыков и плагинов через шину (OpenJarvis)."""
+        """Hot-plug перезагрузка навыков и плагинов через шину."""
         self.bus.send({"type": "skills.reload"})
         self._load_system_skills()
 
@@ -8002,19 +8105,25 @@ class Panel(QMainWindow):
                         self.ed_host_add.clear()
                     elif rtype == "supervisor.host_remove" and hasattr(self, "ed_host_remove"):
                         self.ed_host_remove.clear()
-                    try:
-                        _hosts = res.get("hosts") or supervisor_mod.get_allowed_hosts()
-                        if hasattr(self, "ed_hosts"):
-                            self.ed_hosts.setPlainText(
-                                "\n".join(f"{h} — {w}" if w else str(h) for h, w in _hosts))
-                    except Exception:
-                        pass
+                    self._refresh_hosts_ui()
                     note = (f"Хост «{host}» добавлен в белый список."
                             if rtype == "supervisor.host_add"
                             else f"Хост «{host}» удалён из белого списка.")
                 else:
                     note = str(res.get("message") or "Операция над списком хостов не выполнена.")
                 self._toast(APP_NAME, note, 5000)
+            elif rtype in ("supervisor.adapt", "supervisor.set_auto_adapt") and isinstance(res, dict):
+                self._refresh_hosts_ui()
+                note = str(res.get("message") or "Белый список Надзирателя обновлён.")
+                if hasattr(self, "security_out") and rtype == "supervisor.adapt" and res.get("report"):
+                    rep = res.get("report") or {}
+                    lines = [note]
+                    for it in rep.get("added") or []:
+                        lines.append(f"  + {it.get('host')} ({it.get('reason')})")
+                    for it in rep.get("rejected") or []:
+                        lines.append(f"  ✖ {it.get('host')} — {it.get('reason')}")
+                    self.security_out.setPlainText("\n".join(lines))
+                self._toast(APP_NAME, note, 4000)
         elif mtype == "studio.result":
             if hasattr(self, "studio_out"):
                 self.studio_out.setPlainText(str(msg.get("message") or ""))
@@ -8352,6 +8461,148 @@ class Panel(QMainWindow):
                   .get("user_name", "")) or ""
         self.bus.send({"type": "supervisor.host_remove", "host": host, "who": who})
 
+    def _filter_hosts_view(self, query: str = "") -> None:
+        if not hasattr(self, "ed_hosts"):
+            return
+        try:
+            _hosts = supervisor_mod.get_allowed_hosts()
+            q = (query or "").strip().lower()
+            if q:
+                _hosts = [(h, w) for h, w in _hosts if q in str(h).lower() or q in str(w).lower()]
+            self.ed_hosts.setPlainText(
+                "\n".join(f"{h} — {w}" if w else str(h) for h, w in _hosts)
+            )
+        except Exception:
+            pass
+
+    def _refresh_hosts_ui(self) -> None:
+        try:
+            _hosts = supervisor_mod.get_allowed_hosts()
+            _wl = supervisor_mod.verify_whitelist_integrity()
+            _auto_on = supervisor_mod.is_auto_adapt_enabled()
+            _locked = supervisor_mod.is_whitelist_locked()
+            _q = (self.ed_host_filter.text() if hasattr(self, "ed_host_filter") else "")
+            self._filter_hosts_view(_q)
+            if hasattr(self, "lbl_hosts_hint"):
+                self.lbl_hosts_hint.setText(
+                    f"Адреса, куда Ной может иметь дело: {_wl.get('base_count', 0)} базовых + "
+                    f"{_wl.get('auto_count', 0)} автоадаптировано + {_wl.get('extra_count', 0)} добавлено. "
+                    "Любое изменение логируется в data/supervisor.db и journal.log."
+                )
+            if hasattr(self, "lbl_guard_summary"):
+                self.lbl_guard_summary.setText(
+                    f"🛡 {'Строгий режим' if _locked else 'Активен'} · "
+                    f"{len(_hosts)} доменов · автоадаптация {'ВКЛ' if _auto_on else 'ВЫКЛ'}"
+                )
+            if hasattr(self, "lbl_sec_guard_status"):
+                self.lbl_sec_guard_status.setText(
+                    f"Режим: {'ЗАБЛОКИРОВАН (строгий)' if _locked else 'Активен'} | "
+                    f"Автоадаптация: {'ВКЛ' if _auto_on else 'ВЫКЛ'} | "
+                    f"Доменов всего: {len(_hosts)} (база: {_wl.get('base_count', 0)}, "
+                    f"авто: {_wl.get('auto_count', 0)}, свои: {_wl.get('extra_count', 0)})"
+                )
+            for _cb in (getattr(self, "cb_auto_adapt", None), getattr(self, "cb_sec_auto_adapt", None)):
+                if _cb is not None:
+                    _cb.blockSignals(True)
+                    _cb.setChecked(_auto_on)
+                    _cb.blockSignals(False)
+            if hasattr(self, "titlebar") and hasattr(self.titlebar, "guard_btn"):
+                lang = getattr(self, "_ui_lang", "ru")
+                self.titlebar.guard_btn.setText(i18nmod.tr("guard.chip", lang, n=len(_hosts)))
+                self.titlebar.guard_btn.setObjectName("guardBadgeWarn" if _locked else "guardBadge")
+                self.titlebar.guard_btn.style().unpolish(self.titlebar.guard_btn)
+                self.titlebar.guard_btn.style().polish(self.titlebar.guard_btn)
+        except Exception:
+            pass
+
+    def _adapt_hosts_clicked(self) -> None:
+        try:
+            rep = supervisor_mod.adapt_whitelist_from_config(cfgmod.load(), who="panel_adapt")
+            self._refresh_hosts_ui()
+            summary = str(rep.get("summary") or "Адаптация завершена.")
+            if hasattr(self, "security_out"):
+                lines = [summary]
+                for it in rep.get("added") or []:
+                    lines.append(f"  + {it.get('host')} ({it.get('reason')}, доверие {it.get('score')}/100)")
+                for it in rep.get("rejected") or []:
+                    lines.append(f"  ✖ {it.get('host')} — отклонено ({it.get('reason')})")
+                self.security_out.setPlainText("\n".join(lines))
+            self._toast(APP_NAME, summary, 5000)
+        except Exception as exc:
+            self._toast(APP_NAME, f"Ошибка автоадаптации: {exc}", 5000)
+
+    def _sec_auto_adapt_toggled(self, checked: bool) -> None:
+        try:
+            r = supervisor_mod.set_auto_adapt_enabled(bool(checked), who="security_panel")
+            if r.get("ok") and checked:
+                supervisor_mod.adapt_whitelist_from_config(cfgmod.load(), who="security_panel")
+            self._refresh_hosts_ui()
+            self.bus.send({"type": "supervisor.set_auto_adapt", "enabled": bool(checked), "who": "security_panel"})
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось изменить автоадаптацию: {exc}", 4000)
+
+    def _sec_assess_host_clicked(self) -> None:
+        target = (self.ed_sec_host.text() or "").strip() if hasattr(self, "ed_sec_host") else ""
+        if not target:
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText("Введите домен или URL для оценки безопасности Надзирателем.")
+            return
+        try:
+            v = supervisor_mod.assess_host_safety(target)
+            already = supervisor_mod.is_host_allowed(v.get("host") or target)
+            _is_ok = bool(v.get("allowed", v.get("safe")))
+            lines = [
+                f"Проверка домена: {v.get('host') or target}",
+                f"Статус в whitelist: {'УЖЕ РАЗРЕШЁН' if already else 'НЕ В СПИСКЕ'}",
+                f"Вердикт Надзирателя: {'✅ БЕЗОПАСЕН' if _is_ok else '⛔ ЗАБЛОКИРОВАН'} (доверие: {v.get('score', 0)}/100)",
+                f"Причина: {v.get('reason', '—')}",
+            ]
+            if v.get("warnings"):
+                lines.append("Предупреждения: " + "; ".join(str(x) for x in v.get("warnings")))
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText("\n".join(lines))
+        except Exception as exc:
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText(f"Ошибка проверки домена: {exc}")
+
+    def _sec_add_host_clicked(self) -> None:
+        target = (self.ed_sec_host.text() or "").strip() if hasattr(self, "ed_sec_host") else ""
+        if not target:
+            return
+        try:
+            v = supervisor_mod.assess_host_safety(target)
+            clean = str(v.get("host") or target)
+            if not v.get("allowed", v.get("safe")):
+                if hasattr(self, "security_out"):
+                    self.security_out.setPlainText(
+                        f"Отказ: домен «{clean}» отклонён Надзирателем ({v.get('reason')})."
+                    )
+                self._toast(APP_NAME, f"Небезопасный домен отклонён: {v.get('reason')}", 5000)
+                return
+            self.bus.send({"type": "supervisor.host_add", "host": clean, "who": "security_panel"})
+            self.ed_sec_host.clear()
+        except Exception as exc:
+            self._toast(APP_NAME, f"Ошибка добавления домена: {exc}", 5000)
+
+    def _show_whitelist_blocks(self) -> None:
+        try:
+            blocks = supervisor_mod.get_recent_whitelist_blocks(25)
+            if not blocks:
+                txt = "Заблокированных обращений по белому списку за эту сессию не зафиксировано."
+            else:
+                lines = [f"Недавние блокировки по белому списку ({len(blocks)}):"]
+                for b in blocks:
+                    lines.append(
+                        f"• [{b.get('channel') or 'сеть'}] {b.get('service') or b.get('host') or b.get('url')} — "
+                        f"{b.get('reason') or 'не внесён в белые списки'}"
+                    )
+                txt = "\n".join(lines)
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText(txt)
+        except Exception as exc:
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText(f"Ошибка чтения журнала блокировок: {exc}")
+
     def _security_check_url_clicked(self) -> None:
         val = (self.ed_sec_check.text() or "").strip() if hasattr(self, "ed_sec_check") else ""
         if not val:
@@ -8459,6 +8710,18 @@ class Panel(QMainWindow):
         _sec = cfg.setdefault("security", {})
         _vt = _sec.setdefault("virustotal", {})
         _vt["api_key"] = self.ed_vt_key.text().strip()
+        if hasattr(self, "cb_auto_adapt"):
+            _aa_val = bool(self.cb_auto_adapt.isChecked())
+            _sec["auto_adapt_whitelist"] = _aa_val
+            try:
+                supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
+            except Exception:
+                pass
+        try:
+            supervisor_mod.adapt_whitelist_from_config(cfg, who="settings_save")
+            self._refresh_hosts_ui()
+        except Exception:
+            pass
         cfg["actions"]["confirm_all"] = self.cb_confirm_all.isChecked()
         cfg["privacy"]["block_cloud_on_card_numbers"] = self.cb_privacy.isChecked()
         try:
@@ -8812,6 +9075,13 @@ class Panel(QMainWindow):
             10: "Projects",
             11: "Explorer",
             12: i18nmod.tr("nav.mind", code),
+            13: "Studio",
+            14: "Apps",
+            15: "Architecture",
+            16: i18nmod.tr("nav.security", code),
+            17: "Auto & Office",
+            18: "Search & Agents",
+            19: "Mind PRO",
         }
         ru_pages = dict(self.PAGE_LABELS)
         for b in getattr(self, "nav_buttons", []) or []:
@@ -8823,6 +9093,31 @@ class Panel(QMainWindow):
                     b.setToolTip(lbl)
                     if not getattr(self, "_sidebar_collapsed", False):
                         b.setText(lbl)
+            except Exception:
+                pass
+        _group_keys = ("nav.group.noah", "nav.group.personal", "nav.group.tools",
+                       "nav.group.pro", "nav.group.system")
+        for g_lbl, g_key in zip(getattr(self, "_nav_group_labels", []) or [], _group_keys):
+            try:
+                g_lbl.setText(i18nmod.tr(g_key, code))
+            except Exception:
+                pass
+        if hasattr(self, "titlebar"):
+            try:
+                if hasattr(self.titlebar, "sub"):
+                    self.titlebar.sub.setText(i18nmod.tr("title.sub", code))
+                if hasattr(self.titlebar, "search"):
+                    self.titlebar.search.setPlaceholderText(i18nmod.tr("title.search", code))
+                if hasattr(self.titlebar, "guard_btn"):
+                    _hn = len(supervisor_mod.get_allowed_hosts())
+                    self.titlebar.guard_btn.setText(i18nmod.tr("guard.chip", code, n=_hn))
+                    self.titlebar.guard_btn.setToolTip(i18nmod.tr("guard.chip_tip", code))
+            except Exception:
+                pass
+        if hasattr(self, "_side_speak") and self._side_speak is not None:
+            try:
+                if not getattr(self, "_sidebar_collapsed", False):
+                    self._side_speak.setText(" " + i18nmod.tr("btn.speak", code))
             except Exception:
                 pass
         if hasattr(self, "input") and self.input is not None:
@@ -9265,7 +9560,7 @@ class Panel(QMainWindow):
         try:
             path, _ = QFileDialog.getOpenFileName(
                 self,
-                "Импорт карточки персонажа (SillyTavern)",
+                "Импорт карточки персонажа",
                 str(Path.home()),
                 "Карточки персонажей (*.json *.png);;Все файлы (*)",
             )

@@ -158,6 +158,13 @@ def _ping(provider: str, api_key: str, model: str,
     url = ((base_url or "").strip() or preset["base_url"]).rstrip("/") \
         + "/chat/completions"
     try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url(url, service=f"{provider} ({url})")
+        if not wl_ok:
+            return -2, wl_msg, url
+    except Exception:
+        pass
+    try:
         r = requests.post(
             url,
             headers={"Authorization": f"Bearer {api_key}",
@@ -171,6 +178,13 @@ def _ping(provider: str, api_key: str, model: str,
         )
         return r.status_code, (r.text or "")[:300], url
     except requests.exceptions.RequestException as e:
+        try:
+            from noah.supervisor import find_whitelist_block_in_exception
+            blk = find_whitelist_block_in_exception(e)
+            if blk is not None:
+                return -2, str(blk), url
+        except Exception:
+            pass
         return -1, e.__class__.__name__, url
 
 
@@ -181,6 +195,13 @@ def fetch_models(provider: str, api_key: str,
     Возвращает (список id | None, человекочитаемая ошибка)."""
     preset = PRESETS.get(provider, PRESETS["groq"])
     url = ((base_url or "").strip() or preset["base_url"]).rstrip("/") + "/models"
+    try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url(url, service=f"{provider} ({url})")
+        if not wl_ok:
+            return None, wl_msg
+    except Exception:
+        pass
     try:
         r = requests.get(
             url,
@@ -279,6 +300,8 @@ def test_connection(provider: str, api_key: str, model: str = "",
     if status == 200:
         return ("ok", f"Ключ и модель работают: {provider} · {model}. "
                 "Можно включать специалиста и сохранять настройки.", None)
+    if status == -2:
+        return ("net", body, None)
     if status == -1:
         return ("net", f"Не удалось связаться с {url} ({body}). "
                 "Проверьте интернет или поле «Свой адрес».", None)
@@ -473,13 +496,22 @@ class OpenAICompatProvider:
             if tools:
                 payload["tools"] = tools
             try:
+                from noah.supervisor import guard_outbound_url, WhitelistBlockedError, find_whitelist_block_in_exception
+                wl_ok, wl_msg = guard_outbound_url(self.base_url, service=f"{self.provider} ({self.base_url})")
+                if not wl_ok:
+                    raise WhitelistBlockedError(host=self.base_url, url=self.base_url, service=self.base_url, reason=wl_msg)
                 r = requests.post(
                     f"{self.base_url}/chat/completions",
                     headers=self._headers(),
                     json=payload,
                     timeout=(10, 120),
                 )
+            except WhitelistBlockedError:
+                raise
             except requests.exceptions.RequestException as e:
+                blk = find_whitelist_block_in_exception(e)
+                if blk is not None:
+                    raise blk from e
                 raise FallbackNeeded(f"Облако недоступно: {e.__class__.__name__}")
             if r.status_code == 200:
                 return self._parse_ok(r)
