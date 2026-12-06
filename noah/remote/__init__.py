@@ -462,23 +462,22 @@ class _RemoteState:
 
     def _on_bus(self, msg: dict) -> None:
         mtype = str(msg.get("type", ""))
-        if mtype in ("chat.assistant", "chat.status"):
+        if mtype == "chat.assistant":
             rid = str(msg.get("rid", ""))
             with self._lock:
                 pend = self._pending.get(rid)
             if pend is not None:
                 pend["msg"] = msg
                 pend["done"].set()
-            if mtype == "chat.assistant":
-                ev = {"type": "chat.assistant", "text": str(msg.get("text") or ""), "rid": rid}
-                self.push_event(ev)
-                try:
-                    with _STATE_LOCK:
-                        rel = _ACTIVE_RELAY
-                    if rel is not None and rel.connected:
-                        rel.push_event(ev)
-                except Exception:
-                    pass
+            ev = {"type": "chat.assistant", "text": str(msg.get("text") or ""), "rid": rid}
+            self.push_event(ev)
+            try:
+                with _STATE_LOCK:
+                    rel = _ACTIVE_RELAY
+                if rel is not None and rel.connected:
+                    rel.push_event(ev)
+            except Exception:
+                pass
         elif mtype == "action.confirm_request":
             req_id = str(msg.get("id") or "")
             if req_id:
@@ -2256,7 +2255,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length", 0) or 0)
-            body = json.loads(self.rfile.read(n) or "{}")
+        except Exception:
+            self._json(400, {"error": "некорректный Content-Length"})
+            return
+        if n < 0:
+            self._json(400, {"error": "отрицательный Content-Length"})
+            return
+        if n > 40 * 1024 * 1024:
+            self._json(413, {"error": "слишком большое тело запроса"})
+            return
+        try:
+            raw_body = self.rfile.read(n) if n > 0 else b""
+            body = json.loads(raw_body.decode("utf-8", errors="replace") or "{}")
+            if not isinstance(body, dict):
+                body = {}
         except Exception:
             self._json(400, {"error": "плохой JSON"})
             return

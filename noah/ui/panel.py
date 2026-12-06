@@ -266,8 +266,8 @@ QComboBox QLineEdit {
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-    selection-background-color: rgba(139, 92, 246, 0.35); padding: 4px; outline: none; }
-QComboBox QAbstractItemView::item { padding: 6px 12px; min-height: 22px; }
+    selection-background-color: rgba(139, 92, 246, 0.35); padding: 6px 8px; outline: none; }
+QComboBox QAbstractItemView::item { padding: 6px 14px; min-height: 24px; }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
 QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
 
@@ -947,10 +947,13 @@ class _WheelGuard(QObject):
 def _fit_combo_popup(combo, min_width: int = 0) -> None:
     """Настраивает ширину выпадающего списка QComboBox так, чтобы пункты не обрезались слева/справа."""
     try:
-        combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        if not combo.isEditable():
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(14)
         view = combo.view()
         if view is not None:
             view.setTextElideMode(Qt.ElideNone)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             try:
                 fm = combo.fontMetrics()
                 max_w = max(
@@ -959,7 +962,7 @@ def _fit_combo_popup(combo, min_width: int = 0) -> None:
                 )
             except Exception:
                 max_w = 180
-            target_w = max(int(min_width or 0), min(max_w + 52, 460))
+            target_w = max(int(min_width or 0), int(combo.width() or 0), min(max_w + 64, 480))
             view.setMinimumWidth(target_w)
         if min_width > 0:
             combo.setMinimumWidth(int(min_width))
@@ -2880,6 +2883,8 @@ class Panel(QMainWindow):
             self._refresh_avatar_page()
         elif idx == self.PAGE_SUPPORT:
             self._refresh_support_page()
+        elif idx == self.PAGE_SETTINGS:
+            self.bus.send({"type": "relay.status"})
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -3508,6 +3513,7 @@ class Panel(QMainWindow):
         self.chat_model_cb.setMinimumWidth(160)
         self.chat_model_cb.setToolTip("Быстрое переключение активной модели прямо в диалоге")
         self.chat_model_cb.addItem("auto")
+        _no_wheel(self.chat_model_cb)
         self.chat_model_cb.currentTextChanged.connect(self._on_chat_model_picked)
         top_bar.addWidget(self.chat_model_cb)
 
@@ -3620,7 +3626,7 @@ class Panel(QMainWindow):
         self.send_btn.setMinimumWidth(96)
         self.send_btn.setFixedHeight(42)
         self.send_btn.setStyleSheet("padding: 8px 14px;")
-        self.send_btn.clicked.connect(self._send)
+        self.send_btn.clicked.connect(lambda _=False: self._send())
         self.cancel_btn = QPushButton("■ Стоп")
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
@@ -4364,6 +4370,7 @@ class Panel(QMainWindow):
         self.studio_chapters.setValue(3)
         self.studio_book_fmt = QComboBox()
         self.studio_book_fmt.addItems(["md", "docx", "pdf", "fb2"])
+        _no_wheel(self.studio_book_fmt)
         r1.addWidget(self.studio_book_title, 2)
         r1.addWidget(self.studio_chapters_lbl)
         r1.addWidget(self.studio_chapters)
@@ -4602,6 +4609,7 @@ class Panel(QMainWindow):
             return
         slug = str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0]).strip()
         self.appgen_name.setText(slug)
+        self._appgen_last_url = ""
         try:
             from noah.actions.appgen import _path
             app_dir = _path(slug)
@@ -4611,6 +4619,8 @@ class Panel(QMainWindow):
                 self._appgen_last_entry = idx
                 if hasattr(self, "appgen_open_url_btn"):
                     self.appgen_open_url_btn.setEnabled(True)
+            else:
+                self._appgen_last_entry = ""
         except Exception:
             pass
 
@@ -4921,6 +4931,7 @@ class Panel(QMainWindow):
         self._reg_i18n(self.auto_rule_name, "automation.name_ph", "placeholder")
         self.auto_rule_trig = QComboBox()
         self.auto_rule_trig.addItems(["manual", "webhook", "schedule"])
+        _no_wheel(self.auto_rule_trig)
         self.auto_rule_act = QLineEdit()
         self.auto_rule_act.setPlaceholderText("Действие Ноя (напр. brain_ipw)")
         self._reg_i18n(self.auto_rule_act, "automation.act_ph", "placeholder")
@@ -5763,6 +5774,7 @@ class Panel(QMainWindow):
             "Другое",
         ])
         self.sup_cat_cb.setMinimumWidth(190)
+        _no_wheel(self.sup_cat_cb)
         row_meta.addWidget(self.sup_cat_cb)
         self.sup_subject_ed = QLineEdit()
         self.sup_subject_ed.setPlaceholderText("Тема письма (например: Ошибка при запуске голоса / модели)…")
@@ -9895,6 +9907,8 @@ class Panel(QMainWindow):
         elif mtype == "appgen.result":
             if hasattr(self, "appgen_prog") and msg.get("action") == "generate":
                 self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
+            if msg.get("action") in ("generate", "stop") and not msg.get("url"):
+                self._appgen_last_url = ""
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
             if msg.get("slug") and hasattr(self, "appgen_name") and msg.get("action") == "generate":
@@ -9955,16 +9969,31 @@ class Panel(QMainWindow):
         elif mtype == "relay.status":
             rel = msg.get("relay") or {}
             if hasattr(self, "lbl_relay_status"):
+                lan_hint = ""
+                try:
+                    from noah.remote import DEFAULT_PORT, lan_ip_candidates
+                    rport = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+                    lan_ip = lan_ip_candidates()[0]
+                    lan_hint = f" · LAN-пульт: http://{lan_ip}:{rport}/"
+                except Exception:
+                    pass
                 if rel.get("connected"):
                     self.lbl_relay_status.setText(
-                        f"Статус релея: онлайн ({rel.get('ws_url') or ''}, запросов: {rel.get('requests_proxied', 0)})."
+                        f"Статус релея: онлайн ({rel.get('ws_url') or ''}, запросов: {rel.get('requests_proxied', 0)}){lan_hint}."
                     )
                 elif rel.get("last_error"):
-                    self.lbl_relay_status.setText(f"Статус релея: {rel.get('last_error')}")
+                    self.lbl_relay_status.setText(f"Статус релея: {rel.get('last_error')}{lan_hint}")
                 elif rel.get("configured"):
-                    self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}).")
+                    self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}){lan_hint}.")
                 else:
-                    self.lbl_relay_status.setText("Статус релея: выключен (резерв — Telegram Bot API).")
+                    self.lbl_relay_status.setText(f"Статус релея: выключен (резерв — Telegram Bot API){lan_hint}.")
+        elif mtype == "config.updated":
+            if msg.get("from") == "core":
+                try:
+                    self.cfg = cfgmod.load()
+                    self._refresh_hosts_ui()
+                except Exception:
+                    pass
         elif mtype == "support.status":
             self._apply_support_status(msg)
         elif mtype == "support.preview":
@@ -10271,8 +10300,10 @@ class Panel(QMainWindow):
     def _copy_mobile_pairing_clicked(self) -> None:
         self._save_settings(silent=True)
         try:
-            from noah.remote import build_mobile_connect_uri, lan_ip_candidates
+            from noah.remote import DEFAULT_PORT, build_mobile_connect_uri, lan_ip_candidates
+            rport = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
             uri = build_mobile_connect_uri(
+                port=rport,
                 relay_url=(self.ed_relay_url.text() or "").strip() if hasattr(self, "ed_relay_url") else "",
                 relay_key=(self.ed_relay_client_key.text() or "").strip() if hasattr(self, "ed_relay_client_key") else "",
                 node_id=(self.ed_relay_node.text() or "").strip() if hasattr(self, "ed_relay_node") else "default",
@@ -10283,7 +10314,7 @@ class Panel(QMainWindow):
             lan_ip = lan_ip_candidates()[0]
             if hasattr(self, "lbl_relay_status"):
                 self.lbl_relay_status.setText(
-                    f"Ссылка noah://connect скопирована в буфер (LAN: {lan_ip}). "
+                    f"Ссылка noah://connect скопирована в буфер (LAN: {lan_ip}:{rport}). "
                     "В приложении NoahMobile нажмите «Вставить конфиг с ПК»."
                 )
         except Exception as exc:

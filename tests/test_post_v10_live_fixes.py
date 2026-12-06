@@ -457,5 +457,76 @@ def test_studio_appgen_n8n_and_panel_contracts(tmp_path, monkeypatch):
         "_regen_answers",
         "Созданные приложения (клик — выбрать, двойной клик — запустить):",
         "📂 Папка",
+        "lambda _=False: self._send()",
+        "elif idx == self.PAGE_SETTINGS:",
+        "AdjustToMinimumContentsLengthWithIcon",
     ):
         assert marker in ptxt, f"В panel.py не найден ожидаемый маркер: {marker}"
+    assert "self.send_btn.clicked.connect(self._send)" not in ptxt
+
+
+def test_remote_ask_chat_ignores_chat_status_and_validates_content_length(tmp_path, monkeypatch):
+    import socket
+    import threading
+    import http.client
+    from noah.actions import appgen as ag_mod
+    from noah.remote import RemoteServer
+    from noah.remote.sync import start_heavy_job
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = int(s.getsockname()[1])
+    s.close()
+
+    srv = RemoteServer(port=port, token="tok-remote-fix")
+    srv.start()
+    try:
+        # 1) _on_bus не разблокирует ask_chat на chat.status с тем же rid
+        res_holder: dict = {}
+        srv.state.bus.send = lambda _msg: None
+
+        def _ask():
+            res_holder["out"] = srv.state.ask_chat("Привет", "rid-1")
+
+        t = threading.Thread(target=_ask, daemon=True)
+        t.start()
+        for _ in range(50):
+            if "rid-1" in srv.state._pending:
+                break
+            threading.Event().wait(0.02)
+        srv.state._on_bus({"type": "chat.status", "state": "thinking", "rid": "rid-1"})
+        threading.Event().wait(0.05)
+        assert "out" not in res_holder, "chat.status не должен разблокировать ask_chat"
+        srv.state._on_bus({"type": "chat.assistant", "text": "Полный ответ", "rid": "rid-1", "brain": "main"})
+        t.join(timeout=2.0)
+        assert res_holder["out"]["ok"] is True
+        assert res_holder["out"]["answer"] == "Полный ответ"
+
+        # 2) Защита от отрицательного / огромного Content-Length в do_POST
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.putrequest("POST", "/api/chat")
+        conn.putheader("X-Noah-Token", "tok-remote-fix")
+        conn.putheader("Content-Length", "-5")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 400
+        conn.close()
+
+        conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn2.putrequest("POST", "/api/chat")
+        conn2.putheader("X-Noah-Token", "tok-remote-fix")
+        conn2.putheader("Content-Length", str(50 * 1024 * 1024))
+        conn2.endheaders()
+        resp2 = conn2.getresponse()
+        assert resp2.status == 413
+        conn2.close()
+    finally:
+        srv.stop()
+
+    # 3) Повторный start_heavy_job(kind="appgen") с пустым name не падает на коллизии имён
+    monkeypatch.setattr(ag_mod, "_apps_dir", lambda: str(tmp_path / "sync_apps"))
+    j1 = start_heavy_job(kind="appgen", prompt="Трекер привычек", params={"use_llm": False}, confirmed=True, sync_wait_s=5.0)
+    j2 = start_heavy_job(kind="appgen", prompt="Трекер привычек", params={"use_llm": False}, confirmed=True, sync_wait_s=5.0)
+    assert j1["status"] == "done" and "уже существует" not in j1["summary"].lower()
+    assert j2["status"] == "done" and "уже существует" not in j2["summary"].lower()
+
