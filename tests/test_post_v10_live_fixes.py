@@ -577,7 +577,17 @@ def test_sandbox_boot_loads_sitecustomize_with_isolated_python(tmp_path):
     )
     boot = sb._write_sandbox_boot(str(tmp_path), target_script=str(target))
     env = sb._sanitized_sandbox_env(str(tmp_path), allow_network=False)
-    r = subprocess.run([sys.executable, "-I", boot], cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=10)
+    r = subprocess.run(
+        [sys.executable, "-I", "-X", "utf8", boot],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    )
+    out = (r.stderr or "") + (r.stdout or "")
     assert r.returncode != 0
-    assert "Песочница Ноя" in (r.stderr + r.stdout) or "запрещено" in (r.stderr + r.stdout)
+    assert "Песочница Ноя" in out or "запрещено" in out, f"got: {out!r}"
 

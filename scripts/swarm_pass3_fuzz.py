@@ -282,7 +282,9 @@ def main() -> int:
                     win._plugin_toggle_clicked()
                     win._plugin_uninstall_clicked()
                     app.processEvents()
-                    assert "Выберите" in win.plugins_detail.text() or "Сначала" in win.plugins_detail.text()
+                    assert "Выберите" in win.plugins_detail.text() or "Сначала" in win.plugins_detail.text(), (
+                        f"unexpected plugins_detail={win.plugins_detail.text()!r}"
+                    )
                     return "негативные пустые/невалидные действия в живой UI Panel обработаны безопасно"
                 finally:
                     NotificationBubble.close_all()

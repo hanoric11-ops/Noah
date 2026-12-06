@@ -225,6 +225,8 @@ def _sanitized_sandbox_env(tmp_dir: str, *, allow_network: bool = False, extra_p
             env.pop(k, None)
     env["NOAH_SANDBOX"] = "1"
     env["NOAH_SANDBOX_NET"] = "whitelist" if allow_network else "deny"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     pp_parts = [tmp_dir] + list(extra_pythonpath or [])
     env["PYTHONPATH"] = os.pathsep.join(pp_parts)
     env["NOAH_SANDBOX_EXTRA_PYTHONPATH"] = os.pathsep.join(list(extra_pythonpath or []))
@@ -241,6 +243,11 @@ def _write_sandbox_boot(
     boot_path = os.path.join(tmp_dir, "_noah_sb_boot.py")
     code = (
         "import importlib.util, os, runpy, sys\n"
+        "for _s in (sys.stdout, sys.stderr):\n"
+        "    try:\n"
+        "        _s.reconfigure(encoding='utf-8', errors='replace')\n"
+        "    except Exception:\n"
+        "        pass\n"
         "_sb_dir = os.path.dirname(os.path.abspath(__file__))\n"
         "_extra = [p for p in os.environ.get('NOAH_SANDBOX_EXTRA_PYTHONPATH', '').split(os.pathsep) if p]\n"
         "for _p in reversed([_sb_dir] + _extra):\n"

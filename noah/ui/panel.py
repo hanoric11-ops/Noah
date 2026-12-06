@@ -8136,13 +8136,21 @@ class Panel(QMainWindow):
 
     def _fill_plugins(self, items: list[dict], total: int | None = None) -> None:
         """Заполнить список hot-plug плагинов в разделе Навыки."""
-        self._plugins_cache = [dict(x) for x in (items or [])]
         lst = getattr(self, "plugins_list", None)
         if lst is None or not isinstance(lst.count(), int):
+            self._plugins_cache = [dict(x) for x in (items or [])]
             return
         cur_name = ""
         if lst.currentItem() is not None:
             cur_name = str(lst.currentItem().data(Qt.UserRole) or "")
+        lbl = getattr(self, "plugins_detail", None)
+        cur_detail = lbl.text() if lbl is not None else ""
+        if cur_name == "" and cur_detail.startswith("Сначала выберите плагин") and (
+            [(str(p.get("name") or ""), bool(p.get("enabled", True))) for p in getattr(self, "_plugins_cache", [])]
+            == [(str(p.get("name") or ""), bool(p.get("enabled", True))) for p in (items or [])]
+        ):
+            return
+        self._plugins_cache = [dict(x) for x in (items or [])]
         lst.clear()
         reselect = None
         for pl in self._plugins_cache:
