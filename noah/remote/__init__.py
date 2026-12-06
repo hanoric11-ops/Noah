@@ -620,50 +620,57 @@ def _html_page(token: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Ассистент Ной</title>
 <style>
-:root{{--bg:#0d0c16;--bg2:#131221;--fg:#f0eff7;--muted:#9d9ab8;--acc:#8b5cf6;--acc2:#a78bfa;--cyan:#38bdf8;--card:rgba(26,26,46,.88);--border:rgba(139,92,246,.22);--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
-*{{box-sizing:border-box}}
-body{{margin:0 auto;font-family:system-ui,-apple-system,Segoe UI,Inter,Arial,sans-serif;background:radial-gradient(circle at top right,rgba(139,92,246,.14),transparent 42%),var(--bg);color:var(--fg);padding:12px;max-width:820px;min-height:100vh}}
+:root{{--bg:#090812;--bg2:#121022;--fg:#f2f0fb;--muted:#9d9ab8;--acc:#8b5cf6;--acc2:#a78bfa;--cyan:#38bdf8;--card:rgba(20,18,38,.86);--border:rgba(139,92,246,.24);--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
+*{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
+body{{margin:0 auto;font-family:system-ui,-apple-system,Segoe UI,Inter,Arial,sans-serif;background:radial-gradient(circle at 88% -5%,rgba(139,92,246,.22),transparent 42%),radial-gradient(circle at 8% 18%,rgba(56,189,248,.12),transparent 36%),var(--bg);color:var(--fg);padding:12px 12px 24px;max-width:860px;min-height:100vh}}
 .topbar{{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}}
-h1{{font-size:19px;color:var(--acc2);margin:4px 0;letter-spacing:.3px}}
+h1{{font-size:20px;background:linear-gradient(120deg,#f5f3ff,#c4b5fd,#67e8f9);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin:2px 0;letter-spacing:.2px;font-weight:800}}
 .hdrTools{{display:flex;align-items:center;gap:6px;flex-wrap:wrap}}
-.badge{{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.12);color:#6ee7b7}}
-.badge.warn{{border-color:rgba(251,191,36,.42);background:rgba(251,191,36,.14);color:#fde68a}}
-#status{{font-size:12px;color:var(--muted);margin:4px 0 10px}}
-.tabs{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}}
-.tabs button{{padding:7px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer;font-size:12.5px;transition:.15s}}
-.tabs button:hover{{border-color:rgba(167,139,250,.55)}}
-.tabs button.active{{background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;border-color:var(--acc2);font-weight:600}}
-.card{{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:13px;margin-bottom:12px}}
+.badge{{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid rgba(52,211,153,.38);background:rgba(52,211,153,.13);color:#6ee7b7;transition:.15s}}
+.badge:hover{{transform:translateY(-1px)}}
+.badge.warn{{border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.15);color:#fde68a}}
+.statusRow{{display:flex;align-items:center;gap:7px;margin:2px 0 10px}}
+.dot{{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok);flex-shrink:0}}
+#status{{font-size:12px;color:var(--muted)}}
+.tabs{{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;margin-bottom:12px;padding-bottom:2px}}
+.tabs::-webkit-scrollbar{{display:none}}
+.tabs button{{flex:0 0 auto;padding:8px 13px;border-radius:11px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer;font-size:12.5px;font-weight:500;white-space:nowrap;transition:.15s}}
+.tabs button:hover{{border-color:rgba(167,139,250,.55);background:rgba(30,27,54,.92)}}
+.tabs button.active{{background:linear-gradient(135deg,var(--acc),#6366f1);color:#ffffff;border-color:rgba(196,181,253,.65);font-weight:700;box-shadow:0 4px 14px rgba(139,92,246,.32)}}
+.card{{background:var(--card);backdrop-filter:blur(12px);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 8px 26px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.04)}}
 .row{{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}}
-input[type=text],textarea,select{{padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:#0b0a14;color:var(--fg);font-size:14px}}
-input[type=text]:focus,textarea:focus,select:focus{{outline:none;border-color:var(--acc2)}}
-#chat input{{flex:1;padding:12px 14px;border-radius:22px;border:1px solid var(--border);background:#0b0a14;color:var(--fg);font-size:16px;min-width:160px}}
-#chat button{{padding:11px 16px;border:0;border-radius:22px;background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;cursor:pointer;font-size:15px;font-weight:600}}
-#mic{{background:transparent!important;color:var(--acc2)!important;font-size:20px;border:0;cursor:pointer}}
-#log{{margin-top:10px;font-size:15px;line-height:1.55;word-break:break-word;max-height:46vh;overflow-y:auto}}
-#log .me{{color:#c4b5fd;text-align:right;margin:6px 0}}
-#log .noah{{color:var(--fg);margin:6px 0;background:rgba(139,92,246,.08);border:1px solid rgba(139,92,246,.14);padding:8px 11px;border-radius:12px}}
-#log .sys{{opacity:.78;font-size:12px;text-align:center;margin:4px 0}}
-#quick{{display:flex;flex-wrap:wrap;gap:8px}}
-#quick button,.pill{{padding:7px 13px;border:1px solid var(--border);border-radius:18px;background:#100f1e;color:var(--fg);cursor:pointer;font-size:13px}}
-.pill.acc{{background:linear-gradient(135deg,var(--acc),#6d28d9);color:#ffffff;border-color:var(--acc2);font-weight:600}}
-.pill.ok{{background:var(--ok);color:#06231a;border-color:var(--ok);font-weight:600}}
-.pill.danger{{background:#dc2626;color:#fff;border-color:#ef4444}}
+input[type=text],textarea,select{{padding:9px 12px;border-radius:11px;border:1px solid var(--border);background:rgba(11,10,20,.9);color:var(--fg);font-size:14px;transition:border-color .15s}}
+input[type=text]:focus,textarea:focus,select:focus{{outline:none;border-color:var(--acc2);box-shadow:0 0 0 2px rgba(139,92,246,.2)}}
+#chat input{{flex:1;padding:12px 15px;border-radius:22px;border:1px solid var(--border);background:rgba(11,10,20,.92);color:var(--fg);font-size:15.5px;min-width:150px}}
+#chat button.sendBtn{{padding:11px 17px;border:0;border-radius:22px;background:linear-gradient(135deg,var(--acc),#6366f1);color:#ffffff;cursor:pointer;font-size:15px;font-weight:700;box-shadow:0 4px 14px rgba(139,92,246,.35)}}
+#mic{{background:rgba(139,92,246,.14)!important;color:var(--acc2)!important;font-size:18px;border:1px solid var(--border)!important;border-radius:50%;width:42px;height:42px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0!important}}
+#log{{margin-top:10px;font-size:14.5px;line-height:1.52;word-break:break-word;max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}}
+#log .me{{align-self:flex-end;max-width:86%;color:#f5f3ff;background:linear-gradient(135deg,rgba(139,92,246,.34),rgba(99,102,241,.28));border:1px solid rgba(167,139,250,.38);padding:9px 13px;border-radius:16px 16px 4px 16px;text-align:left}}
+#log .noah{{align-self:flex-start;max-width:92%;color:var(--fg);background:rgba(17,15,34,.92);border:1px solid rgba(139,92,246,.22);border-left:3px solid var(--acc);padding:10px 13px;border-radius:14px 16px 16px 4px}}
+#log .sys{{opacity:.8;font-size:12px;text-align:center;margin:2px auto;padding:4px 10px;background:rgba(255,255,255,.04);border-radius:99px}}
+#log .typing{{align-self:flex-start;font-size:13px;color:var(--acc2);background:rgba(139,92,246,.1);border:1px dashed rgba(167,139,250,.35);padding:7px 12px;border-radius:12px;animation:pulse 1.2s ease-in-out infinite}}
+@keyframes pulse{{0%,100%{{opacity:.55}}50%{{opacity:1}}}}
+#quick{{display:flex;flex-wrap:wrap;gap:7px}}
+#quick button,.pill{{padding:7px 13px;border:1px solid var(--border);border-radius:18px;background:rgba(16,15,30,.92);color:var(--fg);cursor:pointer;font-size:12.5px;font-weight:500;transition:.14s}}
+#quick button:hover,.pill:hover{{border-color:rgba(167,139,250,.55);background:rgba(34,30,64,.95)}}
+.pill.acc{{background:linear-gradient(135deg,var(--acc),#6366f1);color:#ffffff;border-color:rgba(196,181,253,.55);font-weight:700}}
+.pill.ok{{background:var(--ok);color:#06231a;border-color:var(--ok);font-weight:700}}
+.pill.danger{{background:#dc2626;color:#fff;border-color:#ef4444;font-weight:600}}
 #memory{{font-size:13px;color:var(--muted)}}
-iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-radius:10px;background:#090d16;margin-top:8px}}
-.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(139,92,246,.12)}}
+iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-radius:12px;background:#090d16;margin-top:8px}}
+.act{{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid rgba(139,92,246,.12)}}
 .act b{{font-size:13px;font-weight:600}}
 .act span{{font-size:11.5px;color:var(--muted)}}
-.act button{{padding:6px 11px;border:0;border-radius:8px;background:var(--acc);color:#ffffff;cursor:pointer;font-size:12px}}
+.act button{{padding:6px 12px;border:0;border-radius:9px;background:linear-gradient(135deg,var(--acc),#6366f1);color:#ffffff;cursor:pointer;font-size:12px;font-weight:600}}
 .act button.danger{{background:#dc2626;color:#fff}}
-.grid2{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:8px}}
-.statbox{{background:#0b0a14;border:1px solid var(--border);border-radius:10px;padding:10px;font-size:12.5px}}
-.statbox b{{display:block;font-size:15px;color:var(--acc2);margin-top:2px}}
+.grid2{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px}}
+.statbox{{background:rgba(11,10,20,.88);border:1px solid var(--border);border-top:2px solid rgba(139,92,246,.45);border-radius:12px;padding:10px 11px;font-size:12px}}
+.statbox b{{display:block;font-size:15.5px;color:var(--acc2);margin-top:3px}}
 .tag{{display:inline-block;padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:700;margin-right:6px}}
 .tag.base{{background:rgba(56,189,248,.16);color:#7dd3fc}}
 .tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
 .tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
-#confirmBanner{{background:#3b1e0a;border:1px solid var(--warn);border-radius:12px;padding:10px;margin-bottom:10px}}
+#confirmBanner{{background:rgba(59,30,10,.92);border:1px solid var(--warn);border-radius:14px;padding:11px;margin-bottom:10px}}
 .hidden{{display:none}}
 </style>
 </head>
@@ -673,9 +680,10 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   <div class="hdrTools">
     <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
     <button id="langToggle" class="pill" onclick="toggleRemoteLang()">RU / EN</button>
+    <button id="androidCfgBtn" class="pill hidden" onclick="window.NoahAndroid && window.NoahAndroid.openSettings()" title="Настройки подключения">⚙</button>
   </div>
 </div>
-<div id="status">подключение…</div>
+<div class="statusRow"><span class="dot"></span><div id="status">подключение…</div></div>
 <div id="confirmBanner" class="hidden"></div>
 
 <div class="tabs">
@@ -709,7 +717,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
     <div class="row">
       <input id="q" type="text" placeholder="Спросите…" autocomplete="off">
       <button id="mic" title="Голосовой ввод" onclick="startVoiceInput()">🎤</button>
-      <button onclick="send()">Отпр.</button>
+      <button class="sendBtn" onclick="send()">Отпр.</button>
     </div>
   </div>
 
@@ -1010,13 +1018,25 @@ function addLog(text, cls) {{
   span.textContent = text;
   d.appendChild(span);
   if (cls === 'noah' && String(text || '').trim()) {{
+    const tools = document.createElement('span');
+    tools.style.cssText = 'display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle';
     const spk = document.createElement('button');
     spk.className = 'pill';
-    spk.style.cssText = 'margin-left:8px;padding:2px 7px;font-size:11px;vertical-align:middle';
+    spk.style.cssText = 'padding:2px 7px;font-size:11px';
     spk.textContent = '🔊';
     spk.title = 'Озвучить ответ';
     spk.onclick = () => speakText(text);
-    d.appendChild(spk);
+    const cp = document.createElement('button');
+    cp.className = 'pill';
+    cp.style.cssText = 'padding:2px 7px;font-size:11px';
+    cp.textContent = '📋';
+    cp.title = 'Копировать';
+    cp.onclick = async () => {{
+      try {{ await navigator.clipboard.writeText(String(text)); cp.textContent = '✓'; setTimeout(() => cp.textContent = '📋', 1200); }} catch (e) {{}}
+    }};
+    tools.appendChild(spk);
+    tools.appendChild(cp);
+    d.appendChild(tools);
   }}
   const log = document.getElementById('log');
   if (log.firstChild && log.firstChild.style && log.firstChild.style.opacity === '0.6') log.innerHTML = '';
@@ -1029,11 +1049,23 @@ async function send(text) {{
   const t = (text || q.value).trim();
   if (!t) return;
   q.value = '';
-  addLog('Я: ' + t, 'me');
-  const r = await api('/api/chat', {{text: t, rid: rid(), session_id: _curSession}});
-  const ans = r.answer || '(нет ответа)';
-  addLog(ans, r.ok ? 'noah' : 'sys');
-  if (r.ok && document.getElementById('ttsAuto')?.checked) speakText(ans);
+  addLog(t, 'me');
+  const log = document.getElementById('log');
+  const typ = document.createElement('div');
+  typ.className = 'typing';
+  typ.textContent = (_uiLang === 'en' ? 'Noah is thinking…' : 'Ной думает…');
+  log.appendChild(typ);
+  log.scrollTop = log.scrollHeight;
+  try {{
+    const r = await api('/api/chat', {{text: t, rid: rid(), session_id: _curSession}});
+    typ.remove();
+    const ans = r.answer || '(нет ответа)';
+    addLog(ans, r.ok ? 'noah' : 'sys');
+    if (r.ok && document.getElementById('ttsAuto')?.checked) speakText(ans);
+  }} catch (e) {{
+    typ.remove();
+    addLog('⚠ Ошибка соединения с ПК', 'sys');
+  }}
 }}
 
 document.getElementById('q').addEventListener('keydown', e => {{
@@ -1754,6 +1786,10 @@ loadPersonas();
 loadSyncSnapshot();
 loadWhitelist();
 applyRemoteLang();
+if (window.NoahAndroid && typeof window.NoahAndroid.openSettings === 'function') {{
+  const cfgBtn = document.getElementById('androidCfgBtn');
+  if (cfgBtn) cfgBtn.classList.remove('hidden');
+}}
 setInterval(async () => {{
   try {{
     const c = await apiGet('/api/confirms');

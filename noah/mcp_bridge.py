@@ -213,7 +213,7 @@ class MCPBridge:
             try:
                 from noah import __version__ as _ver
             except Exception:
-                _ver = "0.38.0"
+                _ver = "0.38.1"
             return {
                 "jsonrpc": "2.0",
                 "id": rpc_id,

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero_en.svg" alt="Noah v0.38.0 — Private Local AI Assistant" width="100%"/>
+<img src="assets/readme/hero_en.svg" alt="Noah v0.38.1 — Private Local AI Assistant" width="100%"/>
 
 <p align="center">
   <a href="README.md">🇷🇺 Русский</a> &nbsp;|&nbsp; <b>🇬🇧 English</b>
@@ -13,22 +13,22 @@ remembers your projects, and runs even without internet access — on **Windows*
 <br/>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe">
-    <img src="assets/readme/dl_windows_en.svg" alt="Download Noah.exe for Windows" width="275"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe">
+    <img src="assets/readme/dl_windows_en.svg" alt="Download Noah-Setup-v0.38.1.exe Installer for Windows" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip">
     <img src="assets/readme/dl_portable_en.svg" alt="Download Portable ZIP" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk">
     <img src="assets/readme/dl_android_en.svg" alt="Download NoahMobile.apk for Android" width="275"/>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.0">
-    <img src="assets/readme/dl_releases_en.svg" alt="All v0.38.0 release files and SHA256SUMS.txt" width="390"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.1">
+    <img src="assets/readme/dl_releases_en.svg" alt="All v0.38.1 release files and SHA256SUMS.txt" width="390"/>
   </a>
 </p>
 
@@ -46,7 +46,7 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 
 <br/>
 
-| Capability | Typical Cloud Chatbot | **Noah v0.38.0 on Your PC** |
+| Capability | Typical Cloud Chatbot | **Noah v0.38.1 on Your PC** |
 |---|---|---|
 | **Privacy & Data** | Chats and files go to remote servers | **Stored locally in your `data/` folder** + DLP filter |
 | **PC Control** | Manual copy-pasting of replies | **132 built-in actions:** files, office, screen, OS tweaks, games, CLI |
@@ -59,7 +59,7 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 
 ---
 
-## 🎯 Full Feature Overview (v0.38.0)
+## 🎯 Full Feature Overview (v0.38.1)
 
 Click any section below to inspect every real module and capability included in Noah:
 
@@ -160,9 +160,9 @@ Click any section below to inspect every real module and capability included in 
 Choose your platform to see setup instructions:
 
 <details open>
-<summary><b>🪟 Windows 10 / 11 (x64) — Noah.exe or Run from Source</b></summary>
+<summary><b>🪟 Windows 10 / 11 (x64) — Installer, Noah.exe or Run from Source</b></summary>
 
-**Fastest way:** download [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe) or extract [`Noah-v0.38.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip) and run it.
+**Fastest way:** run the graphical installer [`Noah-Setup-v0.38.1.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe) (lets you pick the app folder, AI models drive, and setup profile), or download standalone [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah.exe) / [`Noah-v0.38.1-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip).
 
 **Run from source:**
 ```bat
@@ -213,7 +213,7 @@ cd Noah
 <details>
 <summary><b>📱 Android + Remote Access from Anywhere (VPS Relay)</b></summary>
 
-1. Install [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk) on your phone (Android 7.0+).
+1. Install [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk) on your phone (Android 7.0+).
 2. On your PC, open **Settings → Mobile Remote** (port `8800`) and scan the QR code or enter your PC address and access token in the app.
 3. To reach your home PC over cellular networks without a static IP, deploy `relay/noah_relay.py` on any minimal VPS following [`relay/README.md`](relay/README.md) (or use the built-in Telegram bridge).
 

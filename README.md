@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero.svg" alt="Ной (Noah) v0.38.0 — приватный локальный ИИ-ассистент" width="100%"/>
+<img src="assets/readme/hero.svg" alt="Ной (Noah) v0.38.1 — приватный локальный ИИ-ассистент" width="100%"/>
 
 <p align="center">
   <b>🇷🇺 Русский</b> &nbsp;|&nbsp; <a href="README.en.md">🇬🇧 English</a>
@@ -13,22 +13,22 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe">
-    <img src="assets/readme/dl_windows.svg" alt="Скачать Noah.exe для Windows" width="275"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe">
+    <img src="assets/readme/dl_windows.svg" alt="Скачать установщик Noah-Setup-v0.38.1.exe для Windows" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip">
     <img src="assets/readme/dl_portable.svg" alt="Скачать Portable ZIP" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk">
     <img src="assets/readme/dl_android.svg" alt="Скачать NoahMobile.apk для Android" width="275"/>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.0">
-    <img src="assets/readme/dl_releases.svg" alt="Все файлы релиза v0.38.0 и SHA256SUMS.txt" width="390"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.1">
+    <img src="assets/readme/dl_releases.svg" alt="Все файлы релиза v0.38.1 и SHA256SUMS.txt" width="390"/>
   </a>
 </p>
 
@@ -46,7 +46,7 @@
 
 <br/>
 
-| Возможность | Обычный облачный бот | **Ной v0.38.0 на вашем ПК** |
+| Возможность | Обычный облачный бот | **Ной v0.38.1 на вашем ПК** |
 |---|---|---|
 | **Приватность и данные** | Переписка и файлы уходят в облако | **Хранится локально в вашей папке `data/`** + DLP-фильтр |
 | **Работа с компьютером** | Только копипаст ответов вручную | **132 встроенных действия:** файлы, офис, экран, ОС, игры, CLI |
@@ -59,7 +59,7 @@
 
 ---
 
-## 🎯 Полный обзор возможностей Ноя (v0.38.0)
+## 🎯 Полный обзор возможностей Ноя (v0.38.1)
 
 Ниже перечислены все реальные модули и функции Ноя — кликните на нужный раздел, чтобы раскрыть детали:
 
@@ -160,9 +160,9 @@
 Выберите свою платформу, чтобы увидеть пошаговую инструкцию:
 
 <details open>
-<summary><b>🪟 Windows 10 / 11 (x64) — готовый Noah.exe или запуск из исходников</b></summary>
+<summary><b>🪟 Windows 10 / 11 (x64) — установщик, Noah.exe или запуск из исходников</b></summary>
 
-**Самый быстрый способ:** скачайте [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah.exe) или распакуйте [`Noah-v0.38.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/Noah-v0.38.0-portable.zip) и запустите программу.
+**Самый быстрый способ:** запустите графический установщик [`Noah-Setup-v0.38.1.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe) (с выбором папки программы, диска для ИИ-моделей и профиля), либо скачайте автономный [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah.exe) / архив [`Noah-v0.38.1-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip).
 
 **Запуск из исходного кода:**
 ```bat
@@ -213,7 +213,7 @@ cd Noah
 <details>
 <summary><b>📱 Android + Удалённый доступ из любой точки мира (VPS-релей)</b></summary>
 
-1. Установите [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.0/NoahMobile.apk) на смартфон (Android 7.0+).
+1. Установите [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk) на смартфон (Android 7.0+).
 2. На компьютере откройте вкладку **«Настройки → Мобильный пульт»** (сервер на порту `8800`) и отсканируйте QR-код / укажите адрес ПК и токен доступа в приложении.
 3. Чтобы управлять домашним компьютером через мобильный интернет без белого IP, поднимите лёгкий `relay/noah_relay.py` на любом минимальном VPS по инструкции в [`relay/README.md`](relay/README.md) (или используйте встроенный Telegram-мост).
 

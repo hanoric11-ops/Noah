@@ -521,8 +521,12 @@ function buildBuiltinAndroid(femalePreset = false) {
     roughness: 0.55,
     metalness: 0.15,
   });
-  const glowMat = new THREE.MeshBasicMaterial({
+  const glowMat = new THREE.MeshStandardMaterial({
     color: STATE_HEX[state.aiState] || STATE_HEX.idle,
+    emissive: STATE_HEX[state.aiState] || STATE_HEX.idle,
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+    metalness: 0.1,
   });
   const skinMat = new THREE.MeshPhysicalMaterial({
     map: skinMap,
@@ -705,6 +709,13 @@ function buildBuiltinAndroid(femalePreset = false) {
     );
     headband.position.set(0, 0.045, -0.004);
     head.add(headband);
+
+    // Светящиеся кристаллы по краям кибер-ободка Арии
+    for (const side of [-1, 1]) {
+      const nodeGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 0), glowMat);
+      nodeGem.position.set(side * 0.132, 0.045, 0.036);
+      head.add(nodeGem);
+    }
   } else {
     // RK900 Андроид: естественная цельная укладка на боковой пробор без труб-сосисок
     const crownCrest = new THREE.Mesh(new THREE.SphereGeometry(0.124, 28, 18), hairMat);
@@ -847,6 +858,19 @@ function buildBuiltinAndroid(femalePreset = false) {
   ], femalePreset ? 0.0037 : 0.0034, lipMat, 8, true);
   jawGroup.add(lipBot);
 
+  // Парящие светящиеся орбитальные микро-индикаторы состояния
+  const auraRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.28, 0.0022, 8, 56, Math.PI * 0.65),
+    glowMat,
+  );
+  auraRing.position.set(0, 1.18, -0.05);
+  auraRing.rotation.x = Math.PI * 0.42;
+  bodyGroup.add(auraRing);
+
+  const auraOrb = new THREE.Mesh(new THREE.SphereGeometry(0.009, 12, 12), glowMat);
+  auraOrb.position.set(0.26, 1.24, -0.02);
+  bodyGroup.add(auraOrb);
+
   activeRoot = root;
   scene.add(root);
   applyBuiltinCamera();
@@ -861,6 +885,8 @@ function buildBuiltinAndroid(femalePreset = false) {
     head,
     jawGroup,
     glowMat,
+    auraRing,
+    auraOrb,
     eyeL,
     eyeR,
     lipTop,
@@ -1106,7 +1132,12 @@ async function loadExternalModel(url, kindHint = 'auto') {
 function applyAccentColor() {
   const hex = STATE_HEX[state.aiState] || STATE_HEX.idle;
   if (rimLight) rimLight.color.setHex(hex);
-  if (builtinRig) builtinRig.glowMat.color.setHex(hex);
+  if (builtinRig) {
+    builtinRig.glowMat.color.setHex(hex);
+    if (builtinRig.glowMat.emissive) {
+      builtinRig.glowMat.emissive.setHex(hex);
+    }
+  }
 }
 
 function stepLiveness(nowS, dt) {
@@ -1154,8 +1185,26 @@ function stepLiveness(nowS, dt) {
     builtinRig.armPivotR.rotation.z = -Math.sin(nowS * 1.9) * 0.02;
 
     builtinRig.head.rotation.y = swayY;
-    builtinRig.head.rotation.x = swayX + (state.aiState === 'thinking' ? -0.045 : 0.0);
-    builtinRig.head.rotation.z = state.emotion === 'curious' ? 0.08 : Math.sin(nowS * 0.65) * 0.02;
+    builtinRig.head.rotation.x = swayX + (state.aiState === 'thinking' ? -0.045 : (state.emotion === 'focused' ? 0.035 : 0.0));
+    builtinRig.head.rotation.z = state.emotion === 'curious'
+      ? 0.085
+      : (state.aiState === 'thinking' ? -0.045 + Math.sin(nowS * 0.9) * 0.025 : Math.sin(nowS * 0.65) * 0.02);
+
+    if (builtinRig.glowMat && typeof builtinRig.glowMat.emissiveIntensity === 'number') {
+      const glowFreq = state.aiState === 'thinking' ? 4.8 : (state.speaking ? 8.0 : 2.1);
+      builtinRig.glowMat.emissiveIntensity = 1.2 + 0.55 * (0.5 + 0.5 * Math.sin(nowS * glowFreq)) + state.mouth * 0.9;
+    }
+    if (builtinRig.auraRing) {
+      const orbitSpeed = state.aiState === 'thinking' ? 1.45 : (state.aiState === 'acting' ? 2.1 : 0.48);
+      builtinRig.auraRing.rotation.z = nowS * orbitSpeed;
+      builtinRig.auraRing.rotation.y = Math.sin(nowS * 0.7) * 0.25;
+    }
+    if (builtinRig.auraOrb) {
+      const orbSpd = state.aiState === 'thinking' ? 1.85 : 0.68;
+      builtinRig.auraOrb.position.x = Math.cos(nowS * orbSpd) * 0.25;
+      builtinRig.auraOrb.position.z = Math.sin(nowS * orbSpd) * 0.14 - 0.03;
+      builtinRig.auraOrb.position.y = 1.24 + Math.sin(nowS * 1.9) * 0.035;
+    }
 
     const lidRot = -0.52 + state.blink * 0.90;
     builtinRig.eyeL.topLid.rotation.x = lidRot;

@@ -324,14 +324,30 @@ def _kill_bus_holders(port: int) -> None:
     pids: set[str] = set()
     my_pid = str(os.getpid())
     parent_pid = str(os.getppid()) if hasattr(os, "getppid") else ""
+    safe_pids: set[str] = {my_pid, "0", "4"}
+    if parent_pid:
+        safe_pids.add(parent_pid)
+    try:
+        import psutil as _ps_anc
+        _cur = _ps_anc.Process(os.getpid())
+        for _ in range(12):
+            _par = _cur.parent()
+            if not _par:
+                break
+            safe_pids.add(str(_par.pid))
+            _cur = _par
+    except Exception:
+        pass
     try:
         out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
                              capture_output=True, text=True, timeout=15)
         for line in (out.stdout or "").splitlines():
             parts = line.split()
-            if len(parts) >= 5 and (parts[1].endswith(f":{port}") or parts[2].endswith(f":{port}")) \
-                    and parts[-1].isdigit():
-                pids.add(parts[-1])
+            if len(parts) >= 5 and parts[-1].isdigit():
+                local_hit = parts[1].endswith(f":{port}")
+                listen_hit = parts[2].endswith(f":{port}") and "LISTEN" in line.upper()
+                if local_hit or listen_hit:
+                    pids.add(parts[-1])
     except Exception as _ne:                              # noqa: BLE001
         journal.log("запуск", f"netstat не ответил ({_ne}) — продолжаю как есть")
     # Добиваем и осиротевшие экземпляры Noah.exe / noah.ui.panel, чтобы не плодилось 2 аватара
@@ -340,9 +356,11 @@ def _kill_bus_holders(port: int) -> None:
         for proc in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
                 p_id = str(proc.info.get("pid") or "")
-                if not p_id or p_id in (my_pid, parent_pid, "0", "4"):
+                if not p_id or p_id in safe_pids:
                     continue
                 pname = str(proc.info.get("name") or "").lower()
+                if "setup" in pname:
+                    continue
                 cmd = " ".join(proc.info.get("cmdline") or []).lower()
                 if ("noah.exe" in pname or "ной.exe" in pname
                         or "noah.ui.panel" in cmd or "noah.core" in cmd):
@@ -351,10 +369,10 @@ def _kill_bus_holders(port: int) -> None:
                 continue
     except Exception:
         pass
-    if pids:
-        journal.log("запуск", f"завершаю предыдущие процессы Ной ({len(pids)})…")
+    if pids - safe_pids:
+        journal.log("запуск", f"завершаю предыдущие процессы Ной ({len(pids - safe_pids)})…")
     for pid in pids:
-        if pid in (my_pid, parent_pid, "0", "4"):
+        if pid in safe_pids:
             continue
         try:
             subprocess.run(["taskkill", "/F", "/PID", pid],
@@ -630,11 +648,61 @@ def _release_single_instance(lp: "_Path | None") -> None:
         pass
 
 
+def _run_smoke_check() -> int:
+    """Быстрая самопроверка собранного Noah.exe (импорты, ресурсы _MEIPASS, версия)."""
+    import importlib
+    from noah import RESOURCE_DIR
+
+    required_mods = (
+        "noah.core",
+        "noah.hub",
+        "noah.config",
+        "noah.firstrun",
+        "noah.modelstore",
+        "noah.support",
+        "noah.remote",
+        "noah.remote.relay_client",
+        "noah.ui.panel",
+        "noah.ui.avatar",
+    )
+    missing_mods: list[str] = []
+    for mod in required_mods:
+        try:
+            importlib.import_module(mod)
+        except Exception as exc:
+            missing_mods.append(f"{mod}: {exc}")
+
+    required_res = (
+        RESOURCE_DIR / "Noah.png",
+        RESOURCE_DIR / "assets" / "calculator.html",
+        RESOURCE_DIR / "assets" / "sound_samples" / "tone_440hz.wav",
+        RESOURCE_DIR / "noah" / "ui" / "web3d" / "index.html",
+    )
+    missing_res = [str(p) for p in required_res if not p.exists()]
+    if missing_mods or missing_res:
+        print("SMOKE FAIL")
+        if missing_mods:
+            print("Missing modules:", "; ".join(missing_mods))
+        if missing_res:
+            print("Missing resources:", "; ".join(missing_res))
+        return 1
+    print(f"SMOKE OK: Noah v{_NOAH_VERSION}")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Лаунчер Ной")
     parser.add_argument("--console", action="store_true", help="консольный режим без графики")
     parser.add_argument("--hidden", action="store_true", help="скрытый старт: панель спрятана, Ной в трее")
+    parser.add_argument("--version", action="store_true", help="показать версию Ной и выйти")
+    parser.add_argument("--smoke-check", action="store_true", help="проверить импорты и встроенные ресурсы и выйти")
     args = parser.parse_args()
+
+    if args.version:
+        print(f"Noah v{_NOAH_VERSION}")
+        sys.exit(0)
+    if args.smoke_check:
+        sys.exit(_run_smoke_check())
 
     # ─── v0.9.17: чёрный ящик включается ДО всего остального.
     journal.install_excepthook()

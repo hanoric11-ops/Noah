@@ -848,6 +848,13 @@ class Avatar(QWidget):
         if self._embedded:
             return
         menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background:#141226; color:#f0eff7; border:1px solid #4c3b9e; "
+            "border-radius:10px; padding:5px; } "
+            "QMenu::item { padding:6px 14px; border-radius:6px; } "
+            "QMenu::item:selected { background:#7c3aed; color:#ffffff; } "
+            "QMenu::separator { height:1px; background:#2b274a; margin:4px 8px; }"
+        )
         menu.addAction("Открыть панель Ноя", self.openPanelRequested.emit)
         menu.addAction("Галерея персонажей…", self.openGalleryRequested.emit)
         menu.addSeparator()
@@ -1005,16 +1012,27 @@ class Avatar(QWidget):
         t = now - self._t0
         bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
 
-        # 1) мягкое свечение позади
-        pulse = 0.18 + 0.10 * math.sin(t * 2.2) + speak_lvl * 0.18
-        glow = QRadialGradient(cx, h * 0.50, w * 0.52)
-        gc = QColor(color); gc.setAlphaF(min(0.75, pulse))
+        # 1) мягкое свечение позади + живая голографическая дуга состояния
+        pulse = 0.22 + 0.12 * math.sin(t * 2.4) + speak_lvl * 0.20
+        glow = QRadialGradient(cx, h * 0.48, w * 0.50)
+        gc = QColor(color); gc.setAlphaF(min(0.80, pulse))
         gc2 = QColor(color); gc2.setAlphaF(0.0)
-        glow.setColorAt(0.35, gc)
+        glow.setColorAt(0.30, gc)
         glow.setColorAt(1.0, gc2)
         p.setBrush(QBrush(glow))
         p.setPen(Qt.NoPen)
         p.drawEllipse(self.rect())
+
+        arc_col = QColor(color)
+        arc_col.setAlphaF(0.42 if self._state == "idle" else 0.78)
+        p.setPen(QPen(arc_col, max(1.4, w * 0.011), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        arc_pad = w * 0.075
+        p.drawArc(
+            QRectF(arc_pad, arc_pad, w - 2 * arc_pad, h - 2 * arc_pad),
+            int((self._rot * 0.6) * 16),
+            int(110 * 16),
+        )
 
         # 2) Плечи / светлый кибер-пиджак RK900
         body_top = h * 0.68 + bob
@@ -1109,7 +1127,12 @@ class Avatar(QWidget):
         hair_path.cubicTo(cx - hx * 0.78, head_cy - hy * 0.56, cx - hx * 0.90, head_cy - hy * 0.32, cx - hx * 0.96, head_cy - hy * 0.16)
         p.drawPath(hair_path)
 
-        # Живые глаза (склера + голубая радужка + зрачок + блики + моргание)
+        # Блик на волосах
+        p.setPen(QPen(QColor(148, 163, 184, 70), max(1.5, w * 0.014), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(cx - hx * 0.75, head_cy - hy * 1.08, hx * 1.48, hy * 0.78), 35 * 16, 105 * 16)
+
+        # Живые глаза (склера + градиентная радужка + зрачок + двойной блик + моргание)
         eye_y = head_cy - hy * 0.06
         eye_dx = hx * 0.42
         ew, eh = hx * 0.26, hy * 0.13
@@ -1126,12 +1149,18 @@ class Avatar(QWidget):
                 ir = min(ew * 0.58, eh * 0.92)
                 ix = ex + gx
                 iy = eye_y + gy
-                p.setBrush(QColor("#0284c7"))
+                ir_g = QRadialGradient(ix, iy, ir)
+                ir_g.setColorAt(0.0, QColor("#38bdf8"))
+                ir_g.setColorAt(0.65, QColor("#0284c7"))
+                ir_g.setColorAt(1.0, QColor("#0c4a6e"))
+                p.setBrush(QBrush(ir_g))
                 p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
                 p.setBrush(QColor("#090d16"))
-                p.drawEllipse(QPointF(ix, iy), ir * 0.48, ir * 0.48 * min(1.0, open_k * 1.15))
+                p.drawEllipse(QPointF(ix, iy), ir * 0.46, ir * 0.46 * min(1.0, open_k * 1.15))
                 p.setBrush(QColor("#ffffff"))
-                p.drawEllipse(QPointF(ix - ir * 0.32, iy - ir * 0.32), ir * 0.22, ir * 0.22)
+                p.drawEllipse(QPointF(ix - ir * 0.32, iy - ir * 0.32), ir * 0.23, ir * 0.23)
+                p.setBrush(QColor(255, 255, 255, 175))
+                p.drawEllipse(QPointF(ix + ir * 0.24, iy + ir * 0.22), ir * 0.11, ir * 0.11)
             # Ресничная линия верхнего века
             p.setPen(QPen(QColor("#1e293b"), max(1.2, w * 0.011), Qt.SolidLine, Qt.RoundCap))
             p.drawArc(QRectF(ex - ew, eye_y - eh * open_k, ew * 2, eh * 2 * open_k),
@@ -1200,6 +1229,17 @@ class Avatar(QWidget):
             color = QColor("#f472b6")
         t = now - self._t0
         bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
+
+        # Мягкий неоновый ореол Арии
+        pulse = 0.22 + 0.11 * math.sin(t * 2.2) + speak_lvl * 0.18
+        aglow = QRadialGradient(cx, h * 0.48, w * 0.50)
+        agc = QColor(color); agc.setAlphaF(min(0.75, pulse))
+        agc2 = QColor(color); agc2.setAlphaF(0.0)
+        aglow.setColorAt(0.30, agc)
+        aglow.setColorAt(1.0, agc2)
+        p.setBrush(QBrush(aglow))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(self.rect())
 
         # Задние локоны волос (глубокий индиго-сливовый)
         head_cy = h * 0.39 + bob
@@ -1281,12 +1321,16 @@ class Avatar(QWidget):
         bang.cubicTo(cx - hx * 0.32, head_cy - hy * 0.45, cx - hx * 0.82, head_cy - hy * 0.65, cx - hx * 1.05, head_cy - hy * 0.10)
         p.drawPath(bang)
 
-        # Кибер-ободок со светящимися точками
+        # Кибер-ободок со светящимися узлами
         p.setPen(QPen(color, max(1.5, w * 0.012), Qt.SolidLine, Qt.RoundCap))
         p.setBrush(Qt.NoBrush)
         p.drawArc(QRectF(cx - hx * 1.06, head_cy - hy * 0.98, hx * 2.12, hy * 1.40), 25 * 16, 130 * 16)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        for side in (-1, 1):
+            p.drawEllipse(QPointF(cx + side * hx * 1.01, head_cy - hy * 0.36), w * 0.016, w * 0.016)
 
-        # Глаза с ресницами и фиолетово-лавандовой радужкой
+        # Глаза с ресницами и градиентной фиолетово-циановой радужкой
         eye_y = head_cy - hy * 0.04
         eye_dx = hx * 0.41
         ew, eh = hx * 0.27, hy * 0.145
@@ -1302,12 +1346,18 @@ class Avatar(QWidget):
                 ir = min(ew * 0.60, eh * 0.92)
                 ix = ex + gx
                 iy = eye_y + gy
-                p.setBrush(QColor("#7c3aed"))
+                ir_g = QRadialGradient(ix, iy, ir)
+                ir_g.setColorAt(0.0, QColor("#a78bfa"))
+                ir_g.setColorAt(0.65, QColor("#7c3aed"))
+                ir_g.setColorAt(1.0, QColor("#3b1d7a"))
+                p.setBrush(QBrush(ir_g))
                 p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
                 p.setBrush(QColor("#090d16"))
-                p.drawEllipse(QPointF(ix, iy), ir * 0.46, ir * 0.46 * min(1.0, open_k * 1.15))
+                p.drawEllipse(QPointF(ix, iy), ir * 0.44, ir * 0.44 * min(1.0, open_k * 1.15))
                 p.setBrush(QColor("#ffffff"))
                 p.drawEllipse(QPointF(ix - ir * 0.30, iy - ir * 0.30), ir * 0.24, ir * 0.24)
+                p.setBrush(QColor(255, 255, 255, 180))
+                p.drawEllipse(QPointF(ix + ir * 0.22, iy + ir * 0.20), ir * 0.11, ir * 0.11)
             p.setPen(QPen(QColor("#1e1336"), max(1.4, w * 0.012), Qt.SolidLine, Qt.RoundCap))
             p.drawArc(QRectF(ex - ew * 1.04, eye_y - eh * open_k, ew * 2.08, eh * 2 * open_k),
                       10 * 16, 160 * 16)

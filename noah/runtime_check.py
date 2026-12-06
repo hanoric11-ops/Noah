@@ -57,6 +57,8 @@ def build_manifest(force: bool = False) -> Path:
     """
     mpath = _manifest_path()
     rd = runtime_dir()
+    if not rd.is_dir():
+        raise FileNotFoundError(f"Папка runtime/ не найдена: {rd}")
     files: dict[str, str] = {}
     for rel in _RUNTIME_TARGETS:
         p = rd / rel

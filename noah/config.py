@@ -42,7 +42,51 @@ def _resolve_write_path() -> Path:
     env_p = str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()
     if env_p:
         return Path(env_p)
+    if RESOURCE_DIR != BASE_DIR:
+        user_p = Path(app_data_dir()) / "config.json"
+        if user_p.exists() or not CONFIG_PATH.exists():
+            return user_p
+        if (BASE_DIR / "unins000.exe").exists():
+            return user_p
     return CONFIG_PATH
+
+
+def _apply_installer_prefs(cfg: dict) -> None:
+    """Применить стартовые предпочтения от установщика Noah-Setup (если они ещё не применены)."""
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from noah.paths import data_root
+        cands = [Path(app_data_dir()) / "installer_prefs.json", BASE_DIR / "installer_prefs.json", data_root() / "installer_prefs.json"]
+    except Exception:
+        cands = [BASE_DIR / "installer_prefs.json"]
+    for p in cands:
+        if not p.is_file():
+            continue
+        try:
+            prefs = json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(prefs, dict):
+            continue
+        if prefs.get("models_dir") and not (cfg.get("brains") or {}).get("models_dir"):
+            cfg.setdefault("brains", {})["models_dir"] = str(prefs["models_dir"]).strip()
+        sp = str(prefs.get("setup_profile") or "").strip().lower()
+        if sp in ("recommended", "lite", "performance", "manual"):
+            cfg.setdefault("brains", {})["setup_profile"] = sp
+            if sp == "manual":
+                cfg.setdefault("brains", {})["route_mode"] = "cloud_first"
+        if "show_avatar" in prefs:
+            cfg.setdefault("ui", {})["show_avatar"] = bool(prefs["show_avatar"])
+        if "remote_enabled" in prefs:
+            cfg.setdefault("remote", {})["enabled"] = bool(prefs["remote_enabled"])
+        if "auto_adapt_whitelist" in prefs:
+            cfg.setdefault("security", {})["auto_adapt_whitelist"] = bool(prefs["auto_adapt_whitelist"])
+        if prefs.get("disclaimer_accepted"):
+            cfg.setdefault("legal", {})["disclaimer_accepted"] = True
+            cfg.setdefault("legal", {})["disclaimer_version"] = str(prefs.get("disclaimer_version") or "1.0")
+            cfg.setdefault("ui", {})["welcome_wizard_done"] = True
+        break
 
 DEFAULTS: dict = {
     "hub_port": 8765,
@@ -99,6 +143,7 @@ DEFAULTS: dict = {
         "vram_budget_gb": 5.5,           # целевой бюджет видеопамяти (5–6 ГБ) для IPW-маршрутизации
         "vram_cap_gb": 8.0,              # массовый потолок VRAM (<= 8 ГБ; остаток слоёв в ОЗУ)
         "models_dir": "",                # авто-выбор лучшего диска (пусто → анализ дисков)
+        "setup_profile": "recommended",  # recommended | lite | performance | manual
         "exo": {                         # опциональный LAN-кластер вывода
             "enabled": False,
             "nodes": ["http://127.0.0.1:52415"],
@@ -194,6 +239,7 @@ DEFAULTS: dict = {
         "close_to_tray": True,       # закрытие панели прячет её в трей, а не выключает
         "avatar_pin_pos": True,      # эмблема запоминает своё место на экране
         "avatar_click_through": True,# мышь проходит насквозь мимо силуэта эмблемы
+        "welcome_wizard_done": False,# мастер первичных настроек и согласия выполнен
         "clip_history": True,        # локальная история буфера обмена («помнит буфер»)
         "cursor_glow": True,         # v0.9.1: мягкое свечение рядом с курсором (наш «огонёк»)
         "notify_bubble": True,       # v0.9.2: облачко уведомления у аватара, висит до закрытия
@@ -290,6 +336,10 @@ DEFAULTS: dict = {
     },
     "backup": {
         "keep": 5,                   # сколько бэкапов хранить (ротация)
+    },
+    "legal": {
+        "disclaimer_accepted": False,
+        "disclaimer_version": "",
     },
     "remote": {
         "enabled": True,             # автостарт локального web/mobile пульта (порт 8800)
@@ -463,6 +513,8 @@ def load() -> dict:
             except Exception:
                 raw = {}
         cfg = deep_merge(DEFAULTS, raw)
+        if not raw:
+            _apply_installer_prefs(cfg)
     try:
         _migrate_profiles(cfg)
     except Exception:

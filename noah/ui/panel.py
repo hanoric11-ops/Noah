@@ -62,7 +62,7 @@ class _LazyRequests:
 
 requests = _LazyRequests()
 import psutil
-from noah import APP_NAME, BASE_DIR, __version__
+from noah import APP_NAME, BASE_DIR, RESOURCE_DIR, __version__
 from noah import config as cfgmod
 from noah import backup as backupmod
 from noah import i18n as i18nmod
@@ -163,8 +163,10 @@ QPushButton#nav { background: transparent; color: @TEXT1@; text-align: left;
                   font-weight: 600; font-size: 14px; }
 QPushButton#nav:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@;
                         border: 1px solid @BORDER@; }
-QPushButton#nav:checked { background: rgba(139, 92, 246, 0.16);
-                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
+QPushButton#nav:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                          stop:0 rgba(139, 92, 246, 0.24), stop:1 rgba(99, 102, 241, 0.12));
+                          border: 1px solid @BORDER_STRONG@;
+                          border-left: 3px solid @ACCENT_LIGHT@; color: #ffffff; }
 QPushButton#nav:checked:disabled { color: @TEXT0@; }
 QLabel#miniState { color: @TEXT2@; font-size: 11px; }
 
@@ -206,10 +208,16 @@ QPushButton#danger { background: rgba(239, 68, 68, 0.12);
 QPushButton#danger:hover { background: rgba(239, 68, 68, 0.22); color: #ffffff; }
 
 /* ---------- карточки ---------- */
-QFrame#card { background: rgba(26, 26, 46, 0.82); border: 1px solid @BORDER@;
-              border-radius: 14px; }
+QFrame#card { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+              stop:0 rgba(28, 26, 48, 0.88), stop:1 rgba(18, 17, 34, 0.90));
+              border: 1px solid @BORDER@; border-radius: 14px; }
 QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
-                    background: rgba(30, 30, 52, 0.90); }
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 rgba(34, 31, 60, 0.94), stop:1 rgba(22, 20, 40, 0.95)); }
+QFrame#heroCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                  stop:0 rgba(139, 92, 246, 0.22), stop:0.55 rgba(30, 26, 58, 0.92),
+                  stop:1 rgba(14, 18, 36, 0.95));
+                  border: 1px solid rgba(167, 139, 250, 0.36); border-radius: 16px; }
 QFrame#cardActive { background: rgba(139, 92, 246, 0.14); border: 2px solid @ACCENT@;
                     border-radius: 14px; }
 QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: @BG3@; }
@@ -2395,7 +2403,9 @@ class Panel(QMainWindow):
         устройстве. Это ЗВУК БЕЗ голосового движка — если не слышно,
         проблема точно в Windows/громкости, а не в Ной.
         """
-        sample = BASE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
+        sample = RESOURCE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
+        if not sample.exists():
+            sample = BASE_DIR / "assets" / "sound_samples" / "tone_440hz.wav"
         if not sample.exists():
             self.voice_error.emit("Файл сэмпла не найден — переустановите Ной "
                                   "(поверх, конфиг сохранится).")
@@ -2890,6 +2900,7 @@ class Panel(QMainWindow):
 
         # герой
         hero = self._card()
+        hero.setObjectName("heroCard")
         # v0.9.3: FlowLayout — на узком окне кнопка «＋ Диалог» переносится
         # под текст, ничего не обрезается
         hv = FlowLayout(hero, spacing=16)
@@ -6016,6 +6027,41 @@ class Panel(QMainWindow):
         _hw_row.addWidget(self.btn_hw_refresh, 0)
         fl.addRow("Железо и VRAM:", _hw_row)
         self._refresh_hw_status(force=False)
+        self.cmb_setup_profile = QComboBox()
+        _no_wheel(self.cmb_setup_profile)
+        for _prof_lbl, _prof_val in (
+            ("Умный автоподбор под ваш ПК (рекомендуется)", "recommended"),
+            ("Лёгкий режим (CPU / до 2.6 ГБ)", "lite"),
+            ("Максимальное качество (16+ ГБ RAM / GPU)", "performance"),
+            ("Ручной / только облако (без автозагрузки)", "manual"),
+        ):
+            self.cmb_setup_profile.addItem(_prof_lbl, _prof_val)
+        _cur_sp = str(self.cfg["brains"].get("setup_profile", "recommended") or "recommended").strip().lower()
+        _sp_idx = self.cmb_setup_profile.findData(_cur_sp)
+        self.cmb_setup_profile.setCurrentIndex(_sp_idx if _sp_idx >= 0 else 0)
+        self.cmb_setup_profile.setToolTip(
+            "Профиль подбора локальных ИИ-моделей при первом запуске или переподборе."
+        )
+        fl.addRow("Профиль моделей ИИ:", self.cmb_setup_profile)
+
+        _mdir_row = QHBoxLayout()
+        self.ed_models_dir = QLineEdit(str(self.cfg["brains"].get("models_dir", "") or ""))
+        self.ed_models_dir.setPlaceholderText("Автовыбор лучшего диска (или укажите свой путь, например D:\\Noah\\models)")
+        self.btn_models_dir_browse = QPushButton("Обзор…")
+        self.btn_models_dir_browse.setObjectName("ghost")
+        self.btn_models_dir_browse.setCursor(Qt.PointingHandCursor)
+
+        def _pick_models_dir() -> None:
+            start_dir = self.ed_models_dir.text().strip() or str(Path.home())
+            chosen = QFileDialog.getExistingDirectory(self, "Папка для хранения моделей ИИ", start_dir)
+            if chosen:
+                self.ed_models_dir.setText(chosen)
+
+        self.btn_models_dir_browse.clicked.connect(_pick_models_dir)
+        _mdir_row.addWidget(self.ed_models_dir, 1)
+        _mdir_row.addWidget(self.btn_models_dir_browse, 0)
+        fl.addRow("Папка моделей ИИ:", _mdir_row)
+
         _prov_row = QHBoxLayout()
         self.lbl_storage_dir = QLabel(self._format_storage_label())
         self.lbl_storage_dir.setObjectName("pageSub")
@@ -8434,27 +8480,26 @@ class Panel(QMainWindow):
                      ts: float | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
-            meta = f'<span style="color:{ACCENT_TEXT};font-size:11px;font-weight:600;">Вы · {t}</span>'
-            body = (f'<div style="margin:4px 2px 4px 96px; padding:10px 16px; '
-                    f'background:qlineargradient(x1:0,y1:0,x2:1,y2:0,'
-                    f'stop:0 rgba(139,92,246,0.20), stop:1 rgba(139,92,246,0.32)); '
-                    f'border:1px solid rgba(139,92,246,0.40); '
+            meta = f'<span style="color:#ddd6fe;font-size:11px;font-weight:700;">Вы · {t}</span>'
+            body = (f'<div style="margin:6px 4px 6px 88px; padding:11px 16px; '
+                    f'background-color:#261b4d; '
+                    f'border:1px solid rgba(167,139,250,0.45); '
                     f'border-radius:16px 16px 4px 16px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:{TEXT2};font-size:11px;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
-                    f'background:rgba(22,22,40,0.94); '
-                    f'border:1px solid rgba(139,92,246,0.25); '
+            meta = (f'<span style="color:#a78bfa;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
+            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
+                    f'background-color:#151428; '
+                    f'border:1px solid rgba(139,92,246,0.28); border-left:3px solid {ACCENT}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
-            meta = f'<span style="color:{TEXT2};font-size:11px;">Ной · {t}{meta_extra}</span>'
-            body = (f'<div style="margin:4px 96px 4px 2px; padding:10px 16px; '
-                    f'background:rgba(22,22,40,0.94); '
-                    f'border:1px solid rgba(139,92,246,0.18); '
+            meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
+                    f'background-color:#151428; '
+                    f'border:1px solid rgba(139,92,246,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         return body
@@ -9958,6 +10003,10 @@ class Panel(QMainWindow):
             cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 512
         except ValueError:
             pass
+        if hasattr(self, "cmb_setup_profile"):
+            cfg["brains"]["setup_profile"] = str(self.cmb_setup_profile.currentData() or "recommended")
+        if hasattr(self, "ed_models_dir"):
+            cfg["brains"]["models_dir"] = self.ed_models_dir.text().strip()
         cfg["brains"]["local"]["num_gpu"] = self._selected_num_gpu()
         cfg["brains"]["local"]["fast"] = self.cb_fast.isChecked()
         cfg["brains"]["cloud"]["enabled"] = self.cb_cloud_on.isChecked()

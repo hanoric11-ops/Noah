@@ -17,7 +17,15 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from noah import BASE_DIR, DATA_DIR
+from noah import BASE_DIR, DATA_DIR, RESOURCE_DIR
+
+
+def _resource_file(*parts: str) -> Path:
+    """Путь к встроенному ресурсу (сначала _MEIPASS / RESOURCE_DIR, затем BASE_DIR)."""
+    cand_res = RESOURCE_DIR.joinpath(*parts)
+    if cand_res.exists():
+        return cand_res
+    return BASE_DIR.joinpath(*parts)
 from noah.actions import Action, register
 from noah.actions.files import _norm, _fmt_size
 
@@ -282,7 +290,7 @@ def _launch_calc() -> str | None:
                 return f"Калькулятор запущен ({exe.name})."
             except Exception:
                 pass
-        html_calc = BASE_DIR / "assets" / "calculator.html"
+        html_calc = _resource_file("assets", "calculator.html")
         if html_calc.exists():
             try:
                 webbrowser.open(html_calc.as_uri())
@@ -315,7 +323,7 @@ def _launch_calc() -> str | None:
             return "Калькулятор запущен (calc.exe)."
         except Exception:
             pass
-    html_calc = BASE_DIR / "assets" / "calculator.html"
+    html_calc = _resource_file("assets", "calculator.html")
     if html_calc.exists():
         try:
             startfile = getattr(os, "startfile", None)
@@ -956,7 +964,7 @@ def setup_autostart(enable: bool = True) -> str:
             return "Автозапуск и так был выключен."
         desktop.parent.mkdir(parents=True, exist_ok=True)
         py = _find_linux_python()
-        icon = BASE_DIR / "Noah.png"
+        icon = _resource_file("Noah.png")
         exec_line = (
             f"\"{sys.executable}\" --hidden"
             if getattr(sys, "frozen", False)

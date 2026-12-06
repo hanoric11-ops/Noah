@@ -28,7 +28,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from noah import BASE_DIR
+from noah import BASE_DIR, RESOURCE_DIR
 from noah.voice_engine import BLUE_VOICES
 
 # Эмоция -> (speed_mul, cfg_scale, silence_s)
@@ -300,7 +300,13 @@ class Qwen3TTSStudio:
         env = str(os.environ.get("NOAH_QWENTTS_BIN", "") or "").strip()
         if env and Path(env).is_file():
             return str(Path(env))
-        for d in (self._data_dir / "bin", BASE_DIR / "bin", BASE_DIR / "runtime"):
+        for d in (
+            self._data_dir / "bin",
+            BASE_DIR / "bin",
+            RESOURCE_DIR / "bin",
+            BASE_DIR / "runtime",
+            RESOURCE_DIR / "runtime",
+        ):
             for nm in ("qwentts-cli.exe", "qwentts-cli", "qwentts.exe", "qwentts"):
                 cand = d / nm
                 if cand.is_file():
@@ -312,9 +318,25 @@ class Qwen3TTSStudio:
         return None
 
     def _find_gguf_model(self) -> str | None:
-        for md in (self._data_dir / "models", BASE_DIR / "models"):
-            if not md.is_dir():
+        dirs = [self._data_dir / "models", BASE_DIR / "models", RESOURCE_DIR / "models"]
+        try:
+            from noah.config import load as _load_cfg
+            from noah.modelstore import select_optimal_models_dir
+            cfg = _load_cfg()
+            cfg_md = str((cfg.get("brains") or {}).get("models_dir") or "").strip()
+            if cfg_md:
+                dirs.insert(0, Path(cfg_md))
+            opt_md = select_optimal_models_dir()
+            if opt_md:
+                dirs.append(Path(opt_md))
+        except Exception:
+            pass
+        seen: set[str] = set()
+        for md in dirs:
+            key = str(md)
+            if key in seen or not md.is_dir():
                 continue
+            seen.add(key)
             for f in sorted(md.iterdir()):
                 if f.is_file() and "qwen3-tts" in f.name.lower() and f.suffix.lower() in (".gguf", ".bin"):
                     return str(f)
