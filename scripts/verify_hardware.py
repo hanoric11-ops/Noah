@@ -518,6 +518,8 @@ def check_prismml_and_server(lines: list[str], cache_dir: Path, hw_info: dict) -
         finally:
             ls.stop_port(port)
             _ = ls.is_up(port, timeout=0.4)
+    elif not _flag("VERIFY_RUN_SERVER_TEST", "1"):
+        lines.append("- Загрузка модели в `llama-server` на GPU пропущена (`VERIFY_RUN_SERVER_TEST=0` — защита активного обучения на видеокарте).")
     else:
         lines.append("- Локальных `.gguf` моделей в кэше пока нет — серверная загрузка пропущена (включите `download_bonsai_27b=true` в `workflow_dispatch`).")
 
@@ -823,6 +825,362 @@ def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> 
     return ok
 
 
+def _build_probe_humanoid_glb() -> bytes:
+    """Собрать компактный валидный glTF 2.0 (.glb) с человекоподобным мешем (>= 200 вершин)."""
+    import struct
+
+    boxes = [
+        # (cx, cy, cz, sx, sy, sz) — высота ~1.72, A-поза рук, 8*36 = 288 вершин
+        (0.0, 1.56, 0.0, 0.22, 0.24, 0.22),      # голова
+        (0.0, 1.40, 0.0, 0.09, 0.10, 0.09),      # шея
+        (0.0, 1.12, 0.0, 0.34, 0.48, 0.20),      # торс
+        (0.29, 1.06, 0.02, 0.12, 0.50, 0.12),    # левая рука (+X)
+        (-0.29, 1.06, 0.02, 0.12, 0.50, 0.12),   # правая рука (-X)
+        (0.11, 0.44, 0.0, 0.14, 0.84, 0.16),     # левая нога (+X)
+        (-0.11, 0.44, 0.0, 0.14, 0.84, 0.16),    # правая нога (-X)
+        (0.0, 1.58, 0.11, 0.16, 0.06, 0.03),     # визор
+    ]
+    cube_faces = [
+        # (+Z, -Z, +X, -X, +Y, -Y), 2 треугольника на грань
+        ((0, 0, 1), [(-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, -1, 1), (1, 1, 1), (-1, 1, 1)]),
+        ((0, 0, -1), [(1, -1, -1), (-1, -1, -1), (-1, 1, -1), (1, -1, -1), (-1, 1, -1), (1, 1, -1)]),
+        ((1, 0, 0), [(1, -1, 1), (1, -1, -1), (1, 1, -1), (1, -1, 1), (1, 1, -1), (1, 1, 1)]),
+        ((-1, 0, 0), [(-1, -1, -1), (-1, -1, 1), (-1, 1, 1), (-1, -1, -1), (-1, 1, 1), (-1, 1, -1)]),
+        ((0, 1, 0), [(-1, 1, 1), (1, 1, 1), (1, 1, -1), (-1, 1, 1), (1, 1, -1), (-1, 1, -1)]),
+        ((0, -1, 0), [(-1, -1, -1), (1, -1, -1), (1, -1, 1), (-1, -1, -1), (1, -1, 1), (-1, -1, 1)]),
+    ]
+
+    pos_floats: list[float] = []
+    nrm_floats: list[float] = []
+    min_v = [1e9, 1e9, 1e9]
+    max_v = [-1e9, -1e9, -1e9]
+    for cx, cy, cz, sx, sy, sz in boxes:
+        hx, hy, hz = sx * 0.5, sy * 0.5, sz * 0.5
+        for nrm, corners in cube_faces:
+            for vx, vy, vz in corners:
+                px = cx + vx * hx
+                py = cy + vy * hy
+                pz = cz + vz * hz
+                pos_floats.extend((px, py, pz))
+                nrm_floats.extend((float(nrm[0]), float(nrm[1]), float(nrm[2])))
+                min_v[0] = min(min_v[0], px)
+                min_v[1] = min(min_v[1], py)
+                min_v[2] = min(min_v[2], pz)
+                max_v[0] = max(max_v[0], px)
+                max_v[1] = max(max_v[1], py)
+                max_v[2] = max(max_v[2], pz)
+
+    n_verts = len(pos_floats) // 3
+    pos_bin = struct.pack(f"<{len(pos_floats)}f", *pos_floats)
+    nrm_bin = struct.pack(f"<{len(nrm_floats)}f", *nrm_floats)
+    bin_raw = pos_bin + nrm_bin
+    while len(bin_raw) % 4 != 0:
+        bin_raw += b"\x00"
+
+    gltf = {
+        "asset": {"version": "2.0", "generator": "NoahVerifyProbe"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "NoahProbeHumanoid"}],
+        "meshes": [{
+            "primitives": [{
+                "attributes": {"POSITION": 0, "NORMAL": 1},
+                "material": 0,
+            }],
+        }],
+        "materials": [{
+            "name": "NoahAccent",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.36, 0.72, 0.98, 1.0],
+                "metallicFactor": 0.25,
+                "roughnessFactor": 0.42,
+            },
+        }],
+        "buffers": [{"byteLength": len(bin_raw)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bin), "target": 34962},
+            {"buffer": 0, "byteOffset": len(pos_bin), "byteLength": len(nrm_bin), "target": 34962},
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": n_verts,
+                "type": "VEC3",
+                "min": [round(x, 5) for x in min_v],
+                "max": [round(x, 5) for x in max_v],
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5126,
+                "count": n_verts,
+                "type": "VEC3",
+            },
+        ],
+    }
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(json_bytes) % 4 != 0:
+        json_bytes += b" "
+
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_raw)
+    header = struct.pack("<III", 0x46546C67, 2, total_len)
+    json_hdr = struct.pack("<II", len(json_bytes), 0x4E4F534A)
+    bin_hdr = struct.pack("<II", len(bin_raw), 0x004E4942)
+    return header + json_hdr + json_bytes + bin_hdr + bin_raw
+
+
+def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
+    lines.append("## 7. Чистый старт portable-сборки, Stage 2 (без мутаций), Web3D-орбита и аудио-зонд")
+    import hashlib
+    import zipfile
+    import noah.actions as A
+    from noah.ui import avatar_lib as alib
+    from scripts.prepare_release import pack_portable_release
+
+    ok = True
+
+    # 7a. Чистый старт portable-архива БЕЗ исходников репозитория
+    pack_out = data_dir / "pack_out"
+    unpack_dir = data_dir / "portable_clean"
+    port_app_data = data_dir / "portable_appdata"
+    try:
+        zip_path, sums_path, files_cnt = pack_portable_release(out_dir=pack_out)
+        expected_sha = sums_path.read_text(encoding="utf-8").split()[0].strip()
+        actual_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        assert expected_sha == actual_sha, "SHA256 mismatch in portable ZIP"
+
+        unpack_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(unpack_dir)
+        roots = [p for p in unpack_dir.iterdir() if p.is_dir() and p.name.startswith("Noah-v")]
+        assert roots, f"Не найдена папка Noah-v* внутри {unpack_dir}"
+        p_root = roots[0].resolve()
+
+        port_app_data.mkdir(parents=True, exist_ok=True)
+        probe_code = "\n".join([
+            "import json, os, sys",
+            "from pathlib import Path",
+            f"pr = Path({str(p_root)!r}).resolve()",
+            f"repo = Path({str(ROOT.resolve())!r}).resolve()",
+            "def _keep(p):",
+            "    if not p:",
+            "        return False",
+            "    try:",
+            "        return Path(p).resolve() != repo",
+            "    except Exception:",
+            "        return True",
+            "sys.path[:] = [str(pr)] + [p for p in sys.path if _keep(p)]",
+            "import noah, noah.config as cfgmod, noah.paths as pmod, noah.skills as sk, noah.ui.avatar_lib as alib",
+            "from noah.memory import Memory",
+            "assert Path(noah.__file__).resolve().is_relative_to(pr), noah.__file__",
+            "cfg = json.loads((pr / 'config.json').read_text(encoding='utf-8'))",
+            "assert cfg.get('user_name', '') == ''",
+            "assert ((cfg.get('email') or {}).get('address') or '') == ''",
+            "assert (((cfg.get('remote') or {}).get('relay') or {}).get('secret') or '') == ''",
+            "assert (cfg.get('telegram') or {}).get('chat_id', '') == ''",
+            "assert alib.web3d_ready() is True",
+            "skills_n = len(sk._registry().list_skills())",
+            "assert skills_n >= 390, skills_n",
+            "dd = pmod.app_data_dir()",
+            "assert Path(dd).resolve() == Path(os.environ['NOAH_DATA_DIR']).resolve(), dd",
+            "m = Memory(Path(dd) / 'portable_mem.db', profile='default')",
+            "m.add('user', 'portable clean start ok', session='p1')",
+            "assert len(m.search_dialogues('portable')) >= 1",
+            "m.close()",
+            "print(json.dumps({'skills': skills_n, 'data_dir': str(dd), 'web3d': True}))",
+        ])
+        penv = dict(os.environ)
+        penv["NOAH_DATA_DIR"] = str(port_app_data)
+        penv["NOAH_SKIP_AUTO_DOWNLOAD"] = "1"
+        penv["PYTHONPATH"] = str(p_root)
+        proc = subprocess.run(
+            [sys.executable, "-c", probe_code],
+            cwd=str(p_root),
+            env=penv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            ok = False
+            lines.append(f"- Portable чистый старт: **FAIL** (rc={proc.returncode})\n```\n{(proc.stdout + proc.stderr)[-800:]}\n```")
+        else:
+            meta = json.loads(proc.stdout.strip().splitlines()[-1])
+            lines.append(
+                f"- Portable чистый старт (`{zip_path.name}`, {files_cnt} файлов, SHA256 OK): "
+                f"**OK** (`skills={meta.get('skills')}`, `web3d={meta.get('web3d')}`, секретов=0, `app_data_dir` изолирован)"
+            )
+    except Exception as exc:
+        ok = False
+        lines.append(f"- Portable чистый старт: ОШИБКА `{type(exc).__name__}: {exc}`")
+    finally:
+        shutil.rmtree(pack_out, ignore_errors=True)
+        shutil.rmtree(unpack_dir, ignore_errors=True)
+        shutil.rmtree(port_app_data, ignore_errors=True)
+
+    # 7b. Неразрушающие системные проверки Этапа 2 (без изменений темы/реестра ПК)
+    try:
+        rc_svc, out_svc = _run_cmd(
+            [sys.executable, str(ROOT / "scripts" / "install_service.py"), "--data-dir", str(data_dir / "svc"), "--dry-run", "--install"],
+            timeout=20,
+        )
+        svc_ok = (rc_svc == 0 and '"dry_run": true' in out_svc.lower())
+        wsb_msg = A.execute("sandbox_files", {"action": "wsb"})
+        wsb_path = data_dir / "sandbox" / "files" / "noah_sandbox.wsb"
+        wsb_ok = ("noah_sandbox.wsb" in wsb_msg) and wsb_path.is_file() and "<Configuration>" in wsb_path.read_text(encoding="utf-8")
+        sb_tree = A.execute(
+            "sandbox_python",
+            {"code": "import subprocess, sys; r = subprocess.run([sys.executable, '-c', 'print(123)'], capture_output=True, text=True); print('CHILD:', r.stdout.strip())"},
+        )
+        sb_tree_ok = ("CHILD: 123" in sb_tree)
+        left_res = A.execute("cleanup_leftovers_scan", {})
+        left_ok = isinstance(left_res, str) and len(left_res.strip()) > 0
+        gs_res = A.execute("game_saves", {"action": "scan"})
+        gs_ok = isinstance(gs_res, str) and len(gs_res.strip()) > 0
+        osb_res = A.execute("os_backup", {"action": "list"})
+        osb_ok = isinstance(osb_res, str) and len(osb_res.strip()) > 0
+        st2_ok = svc_ok and wsb_ok and sb_tree_ok and left_ok and gs_ok and osb_ok
+        if not st2_ok:
+            ok = False
+        lines.append(
+            f"- Stage 2 (без мутаций ОС): `install_service --dry-run`={svc_ok}, `.wsb`={wsb_ok}, "
+            f"`sandbox_python`={sb_tree_ok}, `cleanup_leftovers_scan`={left_ok}, `game_saves(scan)`={gs_ok}, `os_backup(list)`={osb_ok}"
+        )
+    except Exception as exc:
+        ok = False
+        lines.append(f"- Stage 2 проверки: ОШИБКА `{type(exc).__name__}: {exc}`")
+
+    # 7c. Глубокая проверка Web3D в QtWebEngine: 360° орбита, сброс и загрузка .glb с авто-ригом
+    try:
+        from noah.ui import avatar as avmod
+    except Exception as exc:
+        avmod = None
+        lines.append(f"- Web3D QtWebEngine проверка пропущена (нет GUI/OpenGL библиотек: `{type(exc).__name__}: {exc}`).")
+
+    if avmod is not None and bool(getattr(avmod, "_HAS_WEBENGINE", False)):
+        av_ext = None
+        probe_dir = alib.AVATARS_DIR / "probe-humanoid"
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication
+            if QApplication.instance() is None and hasattr(Qt, "AA_ShareOpenGLContexts"):
+                QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+            app = QApplication.instance() or QApplication(["verify_hardware.py"])
+
+            probe_dir.mkdir(parents=True, exist_ok=True)
+            glb_path = probe_dir / "probe-humanoid.glb"
+            glb_path.write_bytes(_build_probe_humanoid_glb())
+
+            av_ext = avmod.Avatar(size=220, fps=20, renderer="auto", embedded=True)
+            av_ext.set_style("android")
+            av_ext.show()
+
+            deadline = time.time() + 7.0
+            while time.time() < deadline:
+                app.processEvents()
+                if av_ext._web_ready or av_ext._web_failed:
+                    break
+                time.sleep(0.05)
+
+            for _ in range(12):
+                app.processEvents()
+                time.sleep(0.04)
+
+            av_ext.set_style("aria-3d")
+            av_ext._push_web3d_orbit(42.0, -14.0)
+            for _ in range(10):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_orbit.png"))
+            av_ext.reset_orbit()
+
+            # Загрузка процедурного .glb + проверка autoRigStaticHumanoid через NoahAvatarAPI
+            stats_box: dict = {}
+            if av_ext._web_view is not None and av_ext._web_server is not None and not av_ext._web_failed:
+                murl = av_ext._web_server.model_url_for_path(glb_path)
+                js_code = (
+                    "window.__noahProbeGlb = null;"
+                    "(async () => {"
+                    "try {"
+                    f"const r = await window.NoahAvatarAPI.setStyle('probe-humanoid', {json.dumps(murl)});"
+                    "const st = window.NoahAvatarAPI.getStats();"
+                    "window.__noahProbeGlb = {"
+                    "done: true, loadOk: Boolean(r && r.ok), mode: st.mode, webgl: st.webgl, "
+                    "hasBones: st.hasBones, autoRigged: st.autoRigged, triangles: st.triangles, "
+                    "error: (r && r.error) ? String(r.error) : ''"
+                    "};"
+                    "} catch (e) {"
+                    "window.__noahProbeGlb = {done: true, loadOk: false, error: String(e)};"
+                    "}"
+                    "})();"
+                )
+                av_ext._web_view.page().runJavaScript(js_code)
+                t_js = time.time() + 6.0
+                while time.time() < t_js:
+                    cur_done = [False]
+
+                    def _on_probe(val):
+                        if isinstance(val, dict) and val.get("done"):
+                            stats_box.update(val)
+                        cur_done[0] = True
+
+                    av_ext._web_view.page().runJavaScript("window.__noahProbeGlb", _on_probe)
+                    t_cb = time.time() + 0.5
+                    while not cur_done[0] and time.time() < t_cb:
+                        app.processEvents()
+                        time.sleep(0.02)
+                    if stats_box.get("done"):
+                        break
+                    time.sleep(0.05)
+                for _ in range(6):
+                    app.processEvents()
+                    time.sleep(0.03)
+                av_ext.grab().save(str(art_dir / "avatar_web3d_glb.png"))
+
+            lines.append(
+                f"- Web3D орбита и GLB+AutoRig: web_ready=`{av_ext._web_ready}`, "
+                f"stats=`{json.dumps({k: stats_box.get(k) for k in ('mode', 'webgl', 'hasBones', 'autoRigged', 'triangles')}, ensure_ascii=False)}`"
+            )
+            if av_ext._web_failed or (stats_box and not stats_box.get("webgl")):
+                ok = False
+        except Exception as exc:
+            ok = False
+            lines.append(f"- Web3D углублённая проверка: ОШИБКА `{type(exc).__name__}: {exc}`")
+        finally:
+            if av_ext is not None:
+                try:
+                    av_ext.shutdown_web3d()
+                    av_ext.close()
+                except Exception:
+                    pass
+            shutil.rmtree(probe_dir, ignore_errors=True)
+
+    # 7d. Неблокирующий зонд реального аудио-входа (без распознавания речи)
+    try:
+        import sounddevice as sd
+        in_idx = None
+        in_sr = 16000
+        for i, d in enumerate(sd.query_devices()):
+            if int(d.get("max_input_channels") or 0) > 0:
+                in_idx = i
+                in_sr = int(float(d.get("default_samplerate") or 16000))
+                break
+        if in_idx is not None:
+            buf = sd.rec(max(160, int(0.12 * in_sr)), samplerate=in_sr, channels=1, dtype="float32", device=in_idx)
+            sd.wait()
+            peak = float(abs(buf).max()) if getattr(buf, "size", 0) else 0.0
+            lines.append(f"- Зонд аудио-входа (`device={in_idx}`, `sr={in_sr}`): **OK** (frames={len(buf)}, peak={peak:.5f})")
+        else:
+            lines.append("- Зонд аудио-входа: входные аудиоустройства не обнаружены (пропущено).")
+    except Exception as exc:
+        lines.append(f"- Зонд аудио-входа: предупреждение `{type(exc).__name__}: {exc}`")
+
+    lines.append("")
+    return ok
+
+
 def main() -> int:
     art_dir = Path(os.environ.get("VERIFY_ARTIFACTS_DIR") or (ROOT / "ci_artifacts")).resolve()
     art_dir.mkdir(parents=True, exist_ok=True)
@@ -888,6 +1246,12 @@ def main() -> int:
         except Exception as exc:
             ok_all = False
             lines.append(f"- ОШИБКА раздела 6 (Web3D / VoiceDirector): `{type(exc).__name__}: {exc}`\n")
+        try:
+            if not check_extended_pc_and_portable(lines, tmp_data, art_dir):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            lines.append(f"- ОШИБКА раздела 7 (Portable / Stage 2 / Web3D / Аудио): `{type(exc).__name__}: {exc}`\n")
     finally:
         report_path = art_dir / "verify_report.md"
         report_path.write_text("\n".join(lines), encoding="utf-8")
