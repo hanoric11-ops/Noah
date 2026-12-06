@@ -50,6 +50,12 @@ const state = {
   pointerX: 0.0,
   pointerY: 0.0,
   pointerUntil: 0.0,
+  orbitYaw: 0.0,
+  orbitPitch: 0.0,
+  orbitTargetYaw: 0.0,
+  orbitTargetPitch: 0.0,
+  orbitHoldUntil: 0.0,
+  baseRootRotY: 0.0,
   nodImpulse: 0.0,
   nextSaccadeAt: 1.4,
   frameCount: 0,
@@ -421,6 +427,12 @@ function makeOrbitArcGroup(radius, tube, arcSpans, mat, ticksCount = 0, tickMat 
 
 function buildBuiltinSphere(astralPreset = false) {
   clearModel();
+  state.baseRootRotY = 0.0;
+  state.orbitYaw = 0.0;
+  state.orbitPitch = 0.0;
+  state.orbitTargetYaw = 0.0;
+  state.orbitTargetPitch = 0.0;
+  state.orbitHoldUntil = 0.0;
   const root = new THREE.Group();
   const coreGroup = new THREE.Group();
   coreGroup.position.set(0, 1.15, 0);
@@ -1590,6 +1602,12 @@ async function loadExternalModel(url, _kindHint = 'auto') {
     }
 
     scene.add(activeRoot);
+    state.baseRootRotY = activeRoot.rotation.y || 0.0;
+    state.orbitYaw = 0.0;
+    state.orbitPitch = 0.0;
+    state.orbitTargetYaw = 0.0;
+    state.orbitTargetPitch = 0.0;
+    state.orbitHoldUntil = 0.0;
     groundShadow = createGroundShadow();
     scene.add(groundShadow);
 
@@ -1659,6 +1677,8 @@ function stepSphereRig(nowS, pointerActive) {
 
   rig.coreGroup.position.y = 1.15 + floatY;
   rig.coreGroup.scale.setScalar(nodScale);
+  rig.coreGroup.rotation.y = state.orbitYaw;
+  rig.coreGroup.rotation.x = state.orbitPitch;
 
   // Плазменный шейдер и частицы
   rig.plasmaUniforms.uTime.value = nowS;
@@ -1933,6 +1953,16 @@ function stepLiveness(nowS, dt) {
   if (state.nodImpulse > 0.001) {
     state.nodImpulse = Math.max(0.0, state.nodImpulse - dt * 2.8);
   }
+
+  if (nowS >= state.orbitHoldUntil) {
+    const decay = Math.max(0.0, 1.0 - dt * 3.0);
+    state.orbitTargetYaw *= decay;
+    state.orbitTargetPitch *= decay;
+    if (Math.abs(state.orbitTargetYaw) < 0.002) state.orbitTargetYaw = 0.0;
+    if (Math.abs(state.orbitTargetPitch) < 0.002) state.orbitTargetPitch = 0.0;
+  }
+  state.orbitYaw += (state.orbitTargetYaw - state.orbitYaw) * Math.min(1.0, dt * 12.0);
+  state.orbitPitch += (state.orbitTargetPitch - state.orbitPitch) * Math.min(1.0, dt * 12.0);
   const nodAngle = Math.sin(state.nodImpulse * Math.PI * 2.0) * state.nodImpulse * 0.15;
 
   // Многочастотный слоговый липсинк
@@ -1974,6 +2004,10 @@ function stepLiveness(nowS, dt) {
     if (vrmRig && vrmRig.hasBones) {
       stepHumanoidBones(vrmRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ);
     }
+    if (activeRoot) {
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw;
+      activeRoot.rotation.x = state.orbitPitch * 0.45;
+    }
     currentVrm.update(dt);
   } else if (activeRoot) {
     if (mixer) {
@@ -1982,8 +2016,12 @@ function stepLiveness(nowS, dt) {
       if (glbRig && glbRig.bones && glbRig.bones.head) {
         applyWorldPoseDelta(glbRig.bones.head, swayX * 0.5, swayY * 0.7, 0);
       }
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw;
+      activeRoot.rotation.x = state.orbitPitch * 0.45;
     } else if (glbRig && glbRig.hasBones) {
       stepHumanoidBones(glbRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ);
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw;
+      activeRoot.rotation.x = state.orbitPitch * 0.45;
     } else {
       // Fallback для не-гуманоидных объектов (без отрыва от земли)
       const bx = glbRig ? (glbRig.baseX || 0) : 0;
@@ -1991,8 +2029,8 @@ function stepLiveness(nowS, dt) {
       const brotY = glbRig ? (glbRig.baseRotY || 0) : 0;
       activeRoot.position.x = bx + Math.sin(nowS * 0.41) * 0.008;
       activeRoot.position.y = by;
-      activeRoot.rotation.y = brotY + swayY * 0.65 + torsoTurnY * 0.55;
-      activeRoot.rotation.x = swayX * 0.32;
+      activeRoot.rotation.y = brotY + swayY * 0.65 + torsoTurnY * 0.55 + state.orbitYaw;
+      activeRoot.rotation.x = swayX * 0.32 + state.orbitPitch * 0.45;
       activeRoot.rotation.z = torsoTiltZ * 0.65;
     }
 
@@ -2072,6 +2110,20 @@ window.NoahAvatarAPI = {
   },
   triggerNod() {
     state.nodImpulse = 1.0;
+  },
+  setOrbit(yawDelta = 0, pitchDelta = 0) {
+    state.orbitTargetYaw += Number(yawDelta) || 0;
+    state.orbitTargetPitch = THREE.MathUtils.clamp(
+      state.orbitTargetPitch + (Number(pitchDelta) || 0),
+      -0.45,
+      0.45,
+    );
+    state.orbitHoldUntil = performance.now() / 1000 + 3.5;
+  },
+  resetOrbit() {
+    state.orbitTargetYaw = 0.0;
+    state.orbitTargetPitch = 0.0;
+    state.orbitHoldUntil = 0.0;
   },
   setCameraMode(mode) {
     const m = String(mode || 'portrait').toLowerCase();

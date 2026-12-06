@@ -5,9 +5,9 @@ rem cmd.exe read it in OEM codepage and lines fell apart into garbage
 rem commands ("ho", quote fragments, broken file names). Pure ASCII works
 rem in every codepage. Project folder = this bat's folder only - no hardcoded
 rem old paths (they made data and reports land in the old copy).
-rem The GUI panel needs tkinter, which the embedded runtime/ Python lacks,
-rem so candidates are probed with "import tkinter" first; if none has it,
-rem we still start - Noah itself falls back to console mode.
+rem Candidate Pythons are probed for PySide6 + QtWebEngineWidgets first (full
+rem panel + 3D WebGL avatar), then PySide6 (2D sphere fallback), then legacy
+rem tkinter, and finally any working Python (falls back to console mode).
 rem v0.29.4: when run_noah.py exits with an error, the window points to
 rem data\crash\ - the newest crash_*.log explains the reason.
 rem v0.29.5: every step is appended to data\boot_log.txt (folder, version,
@@ -43,7 +43,7 @@ if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_tk
 if defined PYEXE goto run
-rem No Python with tkinter found - take any working one.
+rem No GUI Python found - take any working one.
 call :pick_basic
 if defined PYEXE goto run
 echo [%date% %time%] result: working Python not found>>"%BOOTLOG%"
@@ -81,6 +81,38 @@ exit /b 1
 
 :pick_tk
 set "PYEXE="
+if not exist "runtime\python.exe" goto tk_we_sys
+"runtime\python.exe" -c "import PySide6, PySide6.QtWebEngineWidgets" >nul 2>&1
+if errorlevel 1 goto tk_we_sys
+set "PYEXE=runtime\python.exe"
+exit /b 0
+:tk_we_sys
+python -c "import PySide6, PySide6.QtWebEngineWidgets" >nul 2>&1
+if errorlevel 1 goto tk_we_py
+set "PYEXE=python"
+exit /b 0
+:tk_we_py
+py -c "import PySide6, PySide6.QtWebEngineWidgets" >nul 2>&1
+if errorlevel 1 goto tk_ps_rt
+set "PYEXE=py"
+exit /b 0
+:tk_ps_rt
+if not exist "runtime\python.exe" goto tk_ps_sys
+"runtime\python.exe" -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_ps_sys
+set "PYEXE=runtime\python.exe"
+exit /b 0
+:tk_ps_sys
+python -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_ps_py
+set "PYEXE=python"
+exit /b 0
+:tk_ps_py
+py -c "import PySide6" >nul 2>&1
+if errorlevel 1 goto tk_rt
+set "PYEXE=py"
+exit /b 0
+:tk_rt
 if not exist "runtime\python.exe" goto tk_sys
 "runtime\python.exe" -c "import tkinter" >nul 2>&1
 if errorlevel 1 goto tk_sys

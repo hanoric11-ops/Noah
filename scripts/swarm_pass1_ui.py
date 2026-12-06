@@ -54,6 +54,8 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QScrollArea
 
     QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
+    if QApplication.instance() is None and hasattr(Qt, "AA_ShareOpenGLContexts"):
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication.instance() or QApplication(sys.argv)
 
     qt_errors: list[str] = []

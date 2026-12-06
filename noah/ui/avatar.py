@@ -171,6 +171,9 @@ class Avatar(QWidget):
         self._drag_off = QPoint()
         self._dragging = False
         self._moved = False
+        self._orbit_dragging = False
+        self._orbit_last = None
+        self._orbit_moved = False
 
         # Живость аватара: моргание, саккады взгляда, речь, наведение и микроэмоции
         self._speaking = False
@@ -360,6 +363,8 @@ class Avatar(QWidget):
                         st = view.settings()
                         st.setAttribute(_RawWebEngineSettings.WebGLEnabled, True)
                         st.setAttribute(_RawWebEngineSettings.Accelerated2dCanvasEnabled, True)
+                        if hasattr(_RawWebEngineSettings, "ShowScrollBars"):
+                            st.setAttribute(_RawWebEngineSettings.ShowScrollBars, False)
                     except Exception:
                         pass
 
@@ -470,9 +475,9 @@ class Avatar(QWidget):
                 return
             if status != "ok":
                 retries = getattr(self, "_web_probe_retries", 0)
-                if retries < 12 and self._web_ready and not self._web_failed:
+                if retries < 24 and self._web_ready and not self._web_failed:
                     self._web_probe_retries = retries + 1
-                    QTimer.singleShot(120, self._probe_webgl_and_sync)
+                    QTimer.singleShot(150, self._probe_webgl_and_sync)
                     return
                 self._fallback_to_qpainter("3D-сцена WebEngine не инициализировалась — откат на QPainter")
                 return
@@ -533,6 +538,15 @@ class Avatar(QWidget):
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPointer({float(nx):.3f}, {float(ny):.3f});"
         )
+
+    def _push_web3d_orbit(self, dyaw: float, dpitch: float) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setOrbit({float(dyaw):.4f}, {float(dpitch):.4f});"
+        )
+
+    def reset_orbit(self) -> None:
+        """Сбросить угол обзора 3D-сцены в предпросмотре."""
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.resetOrbit();")
 
     def shutdown_web3d(self) -> None:
         """Остановить локальный asset-сервер 3D-аватара и освободить WebEngine."""
@@ -878,14 +892,29 @@ class Avatar(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            self.trigger_nod()
-            if not self._embedded:
+            if self._embedded:
+                self._orbit_dragging = True
+                self._orbit_moved = False
+                try:
+                    self._orbit_last = event.position()
+                except Exception:
+                    self._orbit_last = None
+            else:
+                self.trigger_nod()
                 self._dragging = True
                 self._drag_off = event.globalPosition().toPoint() - self.pos()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         try:
             pt = event.position()
+            if self._embedded and self._orbit_dragging and self._orbit_last is not None:
+                dx = float(pt.x() - self._orbit_last.x())
+                dy = float(pt.y() - self._orbit_last.y())
+                if abs(dx) > 1.5 or abs(dy) > 1.5:
+                    self._orbit_moved = True
+                    self._orbit_last = pt
+                    self._push_web3d_orbit(dx * 0.018, dy * 0.011)
+                    return
             nx = max(-1.0, min(1.0, (pt.x() / max(1.0, self.width())) * 2.0 - 1.0))
             ny = max(-1.0, min(1.0, (pt.y() / max(1.0, self.height())) * 2.0 - 1.0))
             self._gaze_tx = nx * 0.65
@@ -899,12 +928,23 @@ class Avatar(QWidget):
             self._moved = True
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._embedded:
+            if self._orbit_dragging and not self._orbit_moved:
+                self.trigger_nod()
+            self._orbit_dragging = False
+            self._orbit_last = None
+            self._orbit_moved = False
+            return
         if self._dragging and self._moved:
             self._save_pos()
         self._dragging = False
         self._moved = False
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if self._embedded:
+            self.reset_orbit()
+            self.trigger_nod()
+            return
         self.openPanelRequested.emit()
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
