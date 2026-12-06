@@ -181,10 +181,31 @@ def _append(line: str) -> None:
             pass
 
 
+def _notify_support(where: str, action: str, detail: str = "", exc=None, is_crash: bool = False) -> None:
+    """Автоматически отправить сбой/ошибку в Поддержку ПО (не блокирует основной поток)."""
+    if (os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("CI")
+            or "pytest" in sys.modules):
+        return
+    try:
+        from noah import support  # noqa: PLC0415
+        support.report_runtime_error(
+            where=str(where or "система"),
+            action=str(action or ""),
+            detail=str(detail or ""),
+            exc=exc,
+            is_crash=is_crash,
+        )
+    except Exception:
+        pass
+
+
 def log(where: str, action: str, detail: str = "", level: str = "i") -> None:
     """Записать действие. where — подсистема («ядро», «студия», «pip»…),
     action — что происходило, detail — детали (длины/коды/пути, НЕ приватное)."""
     _append(_fmt(level, str(where), str(action), str(detail or "")))
+    if str(level).lower() == "e":
+        _notify_support(str(where), str(action), str(detail or ""))
 
 
 def error(where: str, action: str, detail: str = "", exc=None) -> None:
@@ -193,6 +214,13 @@ def error(where: str, action: str, detail: str = "", exc=None) -> None:
     if exc is not None:
         d = f"{d} | {type(exc).__name__}: {exc}".strip(" |")
     _append(_fmt("!", str(where), str(action), d))
+    _notify_support(
+        str(where),
+        str(action),
+        d,
+        exc=exc,
+        is_crash=(str(where or "").strip().lower() == "сбой"),
+    )
 
 
 def startup(version: str = "", port: int | None = None) -> None:

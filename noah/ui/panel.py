@@ -75,6 +75,7 @@ from noah import voice as voicemod
 from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
 from noah import hardware as hwmod
 from noah import journal  # v0.9.17: чёрный ящик — панель тоже пишет шаги
+from noah import support as supportmod  # поддержка ПО и отчёты разработчику
 from noah import supervisor as supervisor_mod  # v0.33: белый список host в настройках
 from noah.supervisor import ALLOWED_HOSTS
 from noah.bus import BusClient
@@ -1040,6 +1041,7 @@ class Panel(QMainWindow):
     # 7 специализированных разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
     PAGE_STUDIO, PAGE_APPGEN, PAGE_ARCHMAP, PAGE_SECURITY = range(13, 17)
     PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO, PAGE_AVATAR = range(17, 21)
+    PAGE_SUPPORT = 21
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
                    (3, "Память"), (4, "Действия"), (5, "Настройки"), (6, "Журнал"),
                    (7, "Пользователи"), (8, "Контакты"), (9, "Навыки"),
@@ -1047,7 +1049,7 @@ class Panel(QMainWindow):
                    (13, "Студия"), (14, "Приложения"), (15, "Архитектура"),
                    (16, "Безопасность"), (17, "Авто и Офис"),
                    (18, "Поиск и Агенты"), (19, "Разум PRO"),
-                   (20, "Персонаж")]
+                   (20, "Персонаж"), (21, "Поддержка")]
 
     # v0.9.4 «Говорящий Ной»: голос из аудио-потока → GUI (Qt сам переносит
     # сигнал в поток интерфейса — трогать виджеты из потока звука нельзя)
@@ -1635,7 +1637,7 @@ class Panel(QMainWindow):
                               (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
                               (19, "sparkle", "Разум PRO"))),
             ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
-                          (12, "brain", "Разум"))),
+                          (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
         )
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
@@ -1911,10 +1913,18 @@ class Panel(QMainWindow):
         self.input.setPlaceholderText(f"🎤 {text}")
 
     def _voice_error_gui(self, text: str) -> None:
-        # v0.9.17: голосовые ошибки/замечания — в чёрный ящик (виден в чате
-        # по «покажи журнал» и в data/journal.log — хозяин пришлёт файл)
+        # v0.9.17: голосовые ошибки/замечания — в чёрный ящик и авто-поддержку
+        msg_s = str(text or "")[:300]
+        low = msg_s.lower()
+        is_err = any(k in low for k in (
+            "ошиб", "сбой", "не удал", "fail", "error", "exception",
+            "отсутств", "не найден", "not found", "timeout", "нет микрофон",
+        ))
         try:
-            journal.log("панель", "голос: " + str(text)[:200])
+            if is_err:
+                journal.error("голос", "ошибка голосовой подсистемы", msg_s)
+            else:
+                journal.log("панель", "голос: " + msg_s[:200])
         except Exception:
             pass
         self._speak_state(False)
@@ -2263,17 +2273,29 @@ class Panel(QMainWindow):
         запустится — импорт окна в процессе панели не нужен.
         """
         try:
+            import shutil as _sh
             import subprocess
             import sys
             script = BASE_DIR / "check_voice.py"
-            if not script.is_file():
-                self.voice_error.emit("check_voice.py не найден — переустановите Ной.")
+            py_exe = (
+                (_sh.which("python") or _sh.which("py") or _sh.which("python3") or "")
+                if getattr(sys, "frozen", False)
+                else sys.executable
+            )
+            if not script.is_file() or not py_exe:
+                # Внутри собранного Noah.exe показываем быструю встроенную диагностику голоса
+                try:
+                    info = ve.ENGINE.status_line()
+                except Exception:
+                    info = "Голосовой движок инициализируется."
+                self._toast(APP_NAME, f"Диагностика голоса: {info}", 7000)
+                journal.log("панель", "голос: встроенная диагностика", info)
                 return
             kwargs = {}
             if sys.platform == "win32":
                 kwargs["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
             try:
-                subprocess.Popen([sys.executable, str(script), "--gui"],
+                subprocess.Popen([py_exe, str(script), "--gui"],
                                  cwd=str(BASE_DIR), **kwargs)
                 journal.log("панель", "голос: диагностика запущена в окне")
             except Exception as e:
@@ -2741,6 +2763,7 @@ class Panel(QMainWindow):
         self.stack.addWidget(self._search_agents_page())  # 18 «Поиск и Агенты»
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
         self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
+        self.stack.addWidget(self._support_page())    # 21 «Поддержка»
         return self.stack
 
     def _switch_page(self, idx: int) -> None:
@@ -2796,6 +2819,8 @@ class Panel(QMainWindow):
             self.bus.send({"type": "mind_pro.action", "action": "status"})
         elif idx == self.PAGE_AVATAR:
             self._refresh_avatar_page()
+        elif idx == self.PAGE_SUPPORT:
+            self._refresh_support_page()
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -5234,6 +5259,304 @@ class Panel(QMainWindow):
 
         threading.Thread(target=_work, daemon=True, name="avatar-render-sprites").start()
         self._toast(APP_NAME, f"Генерирую спрайты для «{disp_name}» в фоне…", 5000)
+
+    # ============================================================== ПОДДЕРЖКА ПО
+    def _support_page(self) -> QWidget:
+        w, v = self._wrap_scroll_page(
+            "Поддержка ПО и отчёты разработчику",
+            f"Автоматический сбор и отправка журналов сбоев и ошибок (включая голос, "
+            f"мозги, 3D-персонажа и все разделы), а также форма прямого обращения "
+            f"на почту разработчика: {supportmod.SUPPORT_EMAIL}.",
+        )
+        # Карточка 1: Канал доставки и авто-отчёты
+        c_cfg = self._card()
+        cv1 = QVBoxLayout(c_cfg)
+        cv1.setContentsMargins(16, 14, 16, 14)
+        cv1.setSpacing(8)
+        cv1.addWidget(self._card_title(f"Канал доставки ({supportmod.SUPPORT_EMAIL}) и авто-отчёты"))
+
+        row_tr = QHBoxLayout()
+        row_tr.setSpacing(8)
+        self.sup_transport_lbl = QLabel("Определяю настроенную почту…")
+        self.sup_transport_lbl.setWordWrap(True)
+        self.sup_transport_lbl.setObjectName("subtitle")
+        row_tr.addWidget(self.sup_transport_lbl, 1)
+        b_mail_cfg = QPushButton("⚙ Настроить почту")
+        b_mail_cfg.setObjectName("ghost")
+        b_mail_cfg.setCursor(Qt.PointingHandCursor)
+        b_mail_cfg.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+        row_tr.addWidget(b_mail_cfg)
+        cv1.addLayout(row_tr)
+
+        s_cfg = supportmod.support_settings(self.cfg)
+        self.sup_auto_cb = QCheckBox(
+            f"Автоматически собирать и отправлять отчёт о сбоях и системных ошибках на {supportmod.SUPPORT_EMAIL}"
+        )
+        self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+        cv1.addWidget(self.sup_auto_cb)
+
+        self.sup_logs_cb = QCheckBox(
+            "Прикладывать санитизированный журнал действий, crash-логи и параметры ПК "
+            "(пароли, токены, API-ключи и номера карт вырезаются)"
+        )
+        self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+        cv1.addWidget(self.sup_logs_cb)
+
+        row_cnt = QHBoxLayout()
+        row_cnt.setSpacing(8)
+        self.sup_contact_ed = QLineEdit()
+        self.sup_contact_ed.setText(str(s_cfg.get("sender_contact") or ""))
+        self.sup_contact_ed.setPlaceholderText("Ваш email или Telegram для обратного ответа (необязательно)…")
+        row_cnt.addWidget(self.sup_contact_ed, 1)
+        b_save_sup = QPushButton("💾 Сохранить")
+        b_save_sup.setObjectName("ghost")
+        b_save_sup.setCursor(Qt.PointingHandCursor)
+        b_save_sup.clicked.connect(self._support_save_settings)
+        row_cnt.addWidget(b_save_sup)
+        cv1.addLayout(row_cnt)
+        v.addWidget(c_cfg)
+
+        # Карточка 2: Написать письмо в поддержку
+        c_mail = self._card()
+        cv2 = QVBoxLayout(c_mail)
+        cv2.setContentsMargins(16, 14, 16, 14)
+        cv2.setSpacing(8)
+        cv2.addWidget(self._card_title(f"Написать письмо разработчику ({supportmod.SUPPORT_EMAIL})"))
+
+        row_meta = QHBoxLayout()
+        row_meta.setSpacing(8)
+        self.sup_cat_cb = QComboBox()
+        self.sup_cat_cb.addItems([
+            "Ошибка в разделе",
+            "Сбой или зависание",
+            "Голос и микрофон",
+            "Модели и GPU",
+            "3D-персонаж",
+            "Предложение по улучшению",
+            "Другое",
+        ])
+        self.sup_cat_cb.setMinimumWidth(190)
+        row_meta.addWidget(self.sup_cat_cb)
+        self.sup_subject_ed = QLineEdit()
+        self.sup_subject_ed.setPlaceholderText("Тема письма (например: Ошибка при запуске голоса / модели)…")
+        row_meta.addWidget(self.sup_subject_ed, 1)
+        cv2.addLayout(row_meta)
+
+        self.sup_body_ed = QPlainTextEdit()
+        self.sup_body_ed.setPlaceholderText(
+            "Опишите, что произошло, что вы нажимали перед ошибкой и какой результат ожидали…"
+        )
+        self.sup_body_ed.setMinimumHeight(110)
+        cv2.addWidget(self.sup_body_ed)
+
+        self.sup_attach_diag_cb = QCheckBox(
+            "Приложить диагностический пакет (последние ошибки, хвост журнала, crash-логи и параметры ПК)"
+        )
+        self.sup_attach_diag_cb.setChecked(True)
+        cv2.addWidget(self.sup_attach_diag_cb)
+
+        btns = FlowLayout(margin=0, spacing=8)
+        b_send = QPushButton(f"✉ Отправить на {supportmod.SUPPORT_EMAIL}")
+        b_send.setObjectName("accent")
+        b_send.setCursor(Qt.PointingHandCursor)
+        b_send.clicked.connect(self._support_send_letter)
+        btns.addWidget(b_send)
+
+        b_mailto = QPushButton("🌐 Открыть в почтовике (mailto:)")
+        b_mailto.setObjectName("ghost")
+        b_mailto.setCursor(Qt.PointingHandCursor)
+        b_mailto.clicked.connect(self._support_open_mailto)
+        btns.addWidget(b_mailto)
+
+        b_prev = QPushButton("👁 Предпросмотр лога")
+        b_prev.setObjectName("ghost")
+        b_prev.setCursor(Qt.PointingHandCursor)
+        b_prev.clicked.connect(self._support_preview_diag)
+        btns.addWidget(b_prev)
+
+        b_copy = QPushButton("📋 Скопировать отчёт")
+        b_copy.setObjectName("ghost")
+        b_copy.setCursor(Qt.PointingHandCursor)
+        b_copy.clicked.connect(self._support_copy_diag)
+        btns.addWidget(b_copy)
+        cv2.addLayout(btns)
+
+        self.sup_status_lbl = QLabel("")
+        self.sup_status_lbl.setWordWrap(True)
+        self.sup_status_lbl.setObjectName("subtitle")
+        cv2.addWidget(self.sup_status_lbl)
+
+        self.sup_preview_out = QPlainTextEdit()
+        self.sup_preview_out.setReadOnly(True)
+        self.sup_preview_out.setMinimumHeight(140)
+        self.sup_preview_out.setPlaceholderText(
+            "Здесь отображается собираемый диагностический пакет или текст выбранного отчёта…"
+        )
+        cv2.addWidget(self.sup_preview_out)
+        v.addWidget(c_mail)
+
+        # Карточка 3: Журнал авто-отчётов и писем
+        c_hist = self._card()
+        cv3 = QVBoxLayout(c_hist)
+        cv3.setContentsMargins(16, 14, 16, 14)
+        cv3.setSpacing(8)
+        cv3.addWidget(self._card_title("История отчётов об ошибках и обращений"))
+
+        hbtns = FlowLayout(margin=0, spacing=8)
+        for lbl, slot in (
+            ("↻ Обновить", self._refresh_support_page),
+            ("📤 Доотправить очередь", self._support_flush_outbox),
+            ("🧪 Проверить фиксацию ошибки", self._support_test_error),
+            ("🗑 Очистить историю", self._support_clear_history),
+        ):
+            hb = QPushButton(lbl)
+            hb.setObjectName("ghost")
+            hb.setCursor(Qt.PointingHandCursor)
+            hb.clicked.connect(slot)
+            hbtns.addWidget(hb)
+        cv3.addLayout(hbtns)
+
+        self.sup_history_list = QListWidget()
+        self.sup_history_list.setMinimumHeight(160)
+        self.sup_history_list.itemClicked.connect(self._support_history_clicked)
+        cv3.addWidget(self.sup_history_list)
+        v.addWidget(c_hist)
+
+        v.addStretch(1)
+        return w
+
+    def _refresh_support_page(self) -> None:
+        self.cfg = cfgmod.load()
+        self._apply_support_status({
+            "settings": supportmod.support_settings(self.cfg),
+            "transport": supportmod.detect_transport_status(self.cfg),
+            "history": supportmod.list_history(60),
+        })
+        self.bus.send({"type": "support.status"})
+
+    def _apply_support_status(self, payload: dict) -> None:
+        s_cfg = payload.get("settings") or {}
+        if hasattr(self, "sup_auto_cb") and "auto_send_errors" in s_cfg:
+            self.sup_auto_cb.blockSignals(True)
+            self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+            self.sup_auto_cb.blockSignals(False)
+        if hasattr(self, "sup_logs_cb") and "include_logs" in s_cfg:
+            self.sup_logs_cb.blockSignals(True)
+            self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+            self.sup_logs_cb.blockSignals(False)
+        if hasattr(self, "sup_contact_ed") and "sender_contact" in s_cfg:
+            if not self.sup_contact_ed.hasFocus():
+                self.sup_contact_ed.setText(str(s_cfg.get("sender_contact") or ""))
+        tr = payload.get("transport") or {}
+        if hasattr(self, "sup_transport_lbl") and tr:
+            state = "✔ Автоотправка активна" if tr.get("ready") else "ℹ Резервный режим (mailto: + локальная очередь)"
+            self.sup_transport_lbl.setText(f"{state} — {tr.get('label', '')}")
+        if hasattr(self, "sup_history_list") and "history" in payload:
+            self.sup_history_list.clear()
+            _st_map = {
+                "sent_smtp": "✔ Отправлено SMTP",
+                "sent_gmail": "✔ Отправлено Gmail",
+                "mailto_opened": "🌐 Открыто mailto",
+                "queued_outbox": "⏳ В очереди",
+                "error": "⚠ Ошибка отправки",
+            }
+            for it in payload.get("history") or []:
+                st_lbl = _st_map.get(str(it.get("status") or ""), str(it.get("status") or "?"))
+                line = (
+                    f"[{it.get('ts', '?')}] {st_lbl} | {it.get('category', '')} | "
+                    f"{it.get('subject', '')} — {it.get('info', '')}"
+                )
+                item = QListWidgetItem(line)
+                item.setData(Qt.UserRole, str(it.get("report_file") or ""))
+                self.sup_history_list.addItem(item)
+
+    def _support_save_settings(self) -> None:
+        self.bus.send({
+            "type": "support.save_settings",
+            "auto_send_errors": self.sup_auto_cb.isChecked(),
+            "include_logs": self.sup_logs_cb.isChecked(),
+            "sender_contact": self.sup_contact_ed.text().strip(),
+        })
+        self._toast(APP_NAME, "Настройки поддержки сохранены.", 3500)
+
+    def _support_send_letter(self) -> None:
+        subj = self.sup_subject_ed.text().strip()
+        body = self.sup_body_ed.toPlainText().strip()
+        if not subj and not body:
+            self._toast(APP_NAME, "Напишите тему или текст обращения перед отправкой.", 4500)
+            return
+        cat = self.sup_cat_cb.currentText()
+        if hasattr(self, "sup_status_lbl"):
+            self.sup_status_lbl.setText(f"Отправляю обращение на {supportmod.SUPPORT_EMAIL}…")
+        self.bus.send({
+            "type": "support.send",
+            "category": cat,
+            "subject": subj or f"[Ной] {cat}",
+            "message": body,
+            "include_diag": self.sup_attach_diag_cb.isChecked(),
+            "contact": self.sup_contact_ed.text().strip(),
+            "open_mailto": True,
+        })
+
+    def _support_open_mailto(self) -> None:
+        cat = self.sup_cat_cb.currentText()
+        subj = self.sup_subject_ed.text().strip() or f"[Ной v{__version__}] {cat}"
+        body = self.sup_body_ed.toPlainText().strip()
+        if self.sup_attach_diag_cb.isChecked():
+            pkg = supportmod.collect_diagnostic_package(
+                category=cat,
+                summary=body or subj,
+                contact=self.sup_contact_ed.text().strip(),
+            )
+            self.sup_preview_out.setPlainText(pkg)
+            full_text = pkg
+        else:
+            full_text = supportmod.sanitize_report_text(body, self.cfg)
+        url = supportmod.compose_mailto_url(subj, full_text)
+        QDesktopServices.openUrl(QUrl(url))
+        self._toast(APP_NAME, f"Открываю почтовый клиент для {supportmod.SUPPORT_EMAIL}.", 4500)
+
+    def _support_preview_diag(self) -> None:
+        self.bus.send({
+            "type": "support.preview",
+            "category": self.sup_cat_cb.currentText(),
+            "subject": self.sup_subject_ed.text().strip(),
+            "message": self.sup_body_ed.toPlainText().strip(),
+            "contact": self.sup_contact_ed.text().strip(),
+        })
+
+    def _support_copy_diag(self) -> None:
+        txt = self.sup_preview_out.toPlainText().strip()
+        if not txt:
+            txt = supportmod.collect_diagnostic_package(
+                category=self.sup_cat_cb.currentText(),
+                summary=self.sup_body_ed.toPlainText().strip() or self.sup_subject_ed.text().strip(),
+                contact=self.sup_contact_ed.text().strip(),
+            )
+            self.sup_preview_out.setPlainText(txt)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(txt)
+        self._toast(APP_NAME, "Диагностический отчёт скопирован в буфер обмена.", 3500)
+
+    def _support_flush_outbox(self) -> None:
+        self.bus.send({"type": "support.flush"})
+
+    def _support_test_error(self) -> None:
+        journal.error("проверка_поддержки", "тестовая фиксация сбоя пользователем", "проверка тракта Поддержки ПО")
+        QTimer.singleShot(400, self._refresh_support_page)
+        self._toast(APP_NAME, f"Тестовая ошибка зафиксирована (цель: {supportmod.SUPPORT_EMAIL}).", 5000)
+
+    def _support_clear_history(self) -> None:
+        self.bus.send({"type": "support.clear"})
+
+    def _support_history_clicked(self, item: QListWidgetItem) -> None:
+        rf = str(item.data(Qt.UserRole) or "").strip()
+        if rf and Path(rf).is_file():
+            try:
+                self.sup_preview_out.setPlainText(Path(rf).read_text(encoding="utf-8", errors="replace"))
+            except Exception as exc:
+                self.sup_preview_out.setPlainText(f"Не удалось прочитать файл отчёта: {exc}")
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
@@ -9081,6 +9404,29 @@ class Panel(QMainWindow):
                     self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}).")
                 else:
                     self.lbl_relay_status.setText("Статус релея: выключен (резерв — Telegram Bot API).")
+        elif mtype == "support.status":
+            self._apply_support_status(msg)
+        elif mtype == "support.preview":
+            if hasattr(self, "sup_preview_out"):
+                self.sup_preview_out.setPlainText(str(msg.get("text") or ""))
+        elif mtype == "support.sent":
+            info_txt = str(msg.get("message") or "")
+            if hasattr(self, "sup_status_lbl"):
+                self.sup_status_lbl.setText(info_txt)
+            self._apply_support_status(msg)
+            if msg.get("ok"):
+                if hasattr(self, "sup_subject_ed"):
+                    self.sup_subject_ed.clear()
+                if hasattr(self, "sup_body_ed"):
+                    self.sup_body_ed.clear()
+            self._toast(APP_NAME, info_txt or "Обращение обработано.", 6000)
+        elif mtype == "support.flush_result":
+            info_txt = str(msg.get("message") or "")
+            if hasattr(self, "sup_status_lbl") and info_txt:
+                self.sup_status_lbl.setText(info_txt)
+            self._apply_support_status(msg)
+            if info_txt:
+                self._toast(APP_NAME, info_txt, 5000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -10065,6 +10411,7 @@ class Panel(QMainWindow):
             18: "nav.search_agents",
             19: "nav.mind_pro",
             20: "nav.avatar",
+            21: "nav.support",
         }
         for b in getattr(self, "nav_buttons", []) or []:
             try:

@@ -400,6 +400,14 @@ DEFAULTS: dict = {
         "enabled": True,
         "max_results": 6,
     },
+    # Поддержка ПО: авто-отчёты о сбоях/ошибках и прямые письма разработчику
+    "support": {
+        "developer_email": "hanoric11@gmail.com",
+        "auto_send_errors": True,
+        "include_logs": True,
+        "include_hardware": True,
+        "sender_contact": "",
+    },
 }
 
 _LOCK = threading.Lock()

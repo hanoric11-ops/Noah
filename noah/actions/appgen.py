@@ -923,19 +923,40 @@ def appgen_open(slug: str, kind: str = "", port: int = 0) -> str:
             webbrowser.open(url)
             return f"Генератор: открыто приложение '{slug}' в браузере."
         if k == "fullstack":
-            # локальный dev-сервер в новом окне процесса (8000 или ближайший свободный)
+            import shutil as _sh
             import subprocess
             import sys
             chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
-            subprocess.Popen([sys.executable, "-m", "http.server", str(chosen_port),
+            if getattr(sys, "frozen", False):
+                py_exe = _sh.which("python") or _sh.which("py") or _sh.which("python3")
+                if not py_exe:
+                    import functools
+                    import http.server
+                    import threading
+                    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=path)
+                    srv = http.server.ThreadingHTTPServer(("127.0.0.1", chosen_port), handler)
+                    threading.Thread(target=srv.serve_forever, daemon=True, name=f"appgen-{slug}").start()
+                    return (f"Генератор: запущен встроенный сервер '{slug}' (full-stack): "
+                            f"http://127.0.0.1:{chosen_port}")
+            else:
+                py_exe = sys.executable
+            subprocess.Popen([py_exe, "-m", "http.server", str(chosen_port),
                               "--directory", path],
                              cwd=path, shell=False)
             return (f"Генератор: запущено приложение '{slug}' (full-stack) "
                     f"в новом окне: http://127.0.0.1:{chosen_port}")
         if k == "python":
+            import shutil as _sh
             import subprocess
             import sys
-            subprocess.Popen([sys.executable, os.path.join(path, "main.py")],
+            py_exe = (
+                (_sh.which("python") or _sh.which("py") or _sh.which("python3"))
+                if getattr(sys, "frozen", False)
+                else sys.executable
+            )
+            if not py_exe:
+                return f"Генератор: для запуска {slug}/main.py нужен установленный Python в PATH."
+            subprocess.Popen([py_exe, os.path.join(path, "main.py")],
                              cwd=path, shell=False)
             return f"Генератор: запущено приложение '{slug}' (python) в новом окне."
         return f"Генератор: неизвестный тип приложения '{slug}'."

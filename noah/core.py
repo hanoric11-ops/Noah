@@ -441,6 +441,9 @@ class NoahCore:
         self._chat_cancel_event = threading.Event()
         self._chat_lock = threading.Lock()
         self._chat_seq = 0
+        self._stopped = False
+        self._bus_workers_lock = threading.Lock()
+        self._bus_workers: set[threading.Thread] = set()
         self._confirm_lock = threading.Lock()
         self._pending_confirms: dict[str, dict] = {}
         self._ui_bus_seen = False
@@ -581,6 +584,34 @@ class NoahCore:
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
+        self._stopped = True
+        try:
+            self.cancel_chat()
+        except Exception:
+            pass
+        # v0.33.3: сначала останавливаем шину, затем ждём фоновые потоки обработчиков,
+        # и только потом закрываем SQLite-хранилища (иначе гонка write after close).
+        if getattr(self, "_bus", None) is not None:
+            try:
+                self._bus.stop()
+            except Exception:
+                pass
+            self._bus = None
+            self._inbox = None
+        workers_lock = getattr(self, "_bus_workers_lock", None)
+        workers_set = getattr(self, "_bus_workers", None)
+        if workers_lock is not None and workers_set is not None:
+            with workers_lock:
+                pending = list(workers_set)
+            deadline = time.time() + 2.0
+            for th in pending:
+                rem = max(0.0, deadline - time.time())
+                if rem <= 0.0:
+                    break
+                try:
+                    th.join(timeout=rem)
+                except Exception:
+                    pass
         if getattr(self, "_supervisor_proc", None) is not None:
             try:
                 if self._supervisor_proc.poll() is None:
@@ -617,14 +648,6 @@ class NoahCore:
                 self._screenwatcher.stop()
             except Exception:
                 pass
-        # v0.33.3: корректная остановка связи с шиной (если ядро подключилось).
-        if getattr(self, "_bus", None) is not None:
-            try:
-                self._bus.stop()
-            except Exception:
-                pass
-            self._bus = None
-            self._inbox = None
         if self._journal_file:
             journal_log("ядро", "core_stopped")
         print("[NoahCore] Ядро Noah остановлено.")
@@ -1776,6 +1799,8 @@ class NoahCore:
         обратно в шину). Прежние вызовы, игнорировавшие возвращаемое
         значение, продолжают работать как раньше.
         """
+        if getattr(self, "_stopped", False):
+            return {"ok": False, "stopped": True}
         msg_type = message.get("type", "")
         content = message.get("content", "")
         # При обработке сообщения фоновые службы переходят в активный режим.
@@ -3482,6 +3507,9 @@ _KNOWN_TYPES = frozenset((
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
     "voice.latency_report", "voice.qwen3_status",
+    # поддержка ПО: диагностика и письма разработчику
+    "support.status", "support.preview", "support.send",
+    "support.flush", "support.clear", "support.save_settings",
 ))
 
 
@@ -4658,6 +4686,76 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     msg_out = "\n".join(lines)
             bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out})
             return
+
+        if msg_type in (
+            "support.status",
+            "support.preview",
+            "support.send",
+            "support.flush",
+            "support.clear",
+            "support.save_settings",
+        ):
+            from noah import support as _sup
+            if msg_type == "support.save_settings":
+                _sup.save_support_settings(
+                    auto_send_errors=message.get("auto_send_errors"),
+                    include_logs=message.get("include_logs"),
+                    include_hardware=message.get("include_hardware"),
+                    sender_contact=message.get("sender_contact"),
+                )
+            elif msg_type == "support.clear":
+                _sup.clear_history()
+            elif msg_type == "support.preview":
+                pkg = _sup.collect_diagnostic_package(
+                    category=str(message.get("category") or "диагностика"),
+                    summary=str(message.get("subject") or ""),
+                    detail=str(message.get("message") or ""),
+                    contact=str(message.get("contact") or ""),
+                )
+                bus.send({"type": "support.preview", "ok": True, "text": pkg})
+                return
+            elif msg_type == "support.send":
+                res = _sup.send_report(
+                    category=str(message.get("category") or "обращение"),
+                    subject=str(message.get("subject") or ""),
+                    message=str(message.get("message") or ""),
+                    include_diag=bool(message.get("include_diag", True)),
+                    kind=str(message.get("kind") or "manual_letter"),
+                    contact=str(message.get("contact") or ""),
+                    open_mailto_if_unconfigured=bool(message.get("open_mailto", True)),
+                )
+                bus.send({
+                    "type": "support.sent",
+                    "ok": bool(res.get("ok")),
+                    "status": res.get("status"),
+                    "message": res.get("message"),
+                    "mailto_url": res.get("mailto_url"),
+                    "report_file": res.get("report_file"),
+                    "history": _sup.list_history(60),
+                    "transport": _sup.detect_transport_status(),
+                })
+                return
+            elif msg_type == "support.flush":
+                res = _sup.flush_outbox()
+                bus.send({
+                    "type": "support.flush_result",
+                    "ok": bool(res.get("ok")),
+                    "sent": int(res.get("sent", 0)),
+                    "pending": int(res.get("pending", 0)),
+                    "message": str(res.get("message") or ""),
+                    "history": _sup.list_history(60),
+                })
+                return
+
+            bus.send({
+                "type": "support.status",
+                "ok": True,
+                "developer_email": _sup.SUPPORT_EMAIL,
+                "settings": _sup.support_settings(),
+                "transport": _sup.detect_transport_status(),
+                "history": _sup.list_history(60),
+            })
+            return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
@@ -4670,6 +4768,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "automation.action": "automation.result",
             "search_agents.action": "search_agents.result",
             "mind_pro.action": "mind_pro.result",
+            "support.send": "support.sent",
+            "support.flush": "support.flush_result",
             "quick.run": "action.executed",
         }
         if msg_type in _err_map:
@@ -4704,6 +4804,8 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
     """Диспетчер цикла шины: тяжёлые и IO-запросы выполняются в фоновых потоках,
     чтобы цикл продолжал принимать chat.cancel и опрашивать напоминания без задержек."""
     mtype = str((message or {}).get("type", ""))
+    if getattr(core, "_stopped", False):
+        return
     _ASYNC_TYPES = (
         "chat.user", "chat", "chat.regen", "agents.run",
         "files.rescan", "files.status", "files.search", "files.smart_search", "files.open",
@@ -4712,12 +4814,18 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+        "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:
         def _run() -> None:
+            cur = threading.current_thread()
             try:
+                if getattr(core, "_stopped", False):
+                    return
                 _process_bus_message(core, bus, message)
             except Exception as _dexc:
+                if getattr(core, "_stopped", False):
+                    return
                 journal_log("ядро", "serve_message_error",
                             detail=f"ошибка фоновой обработки {mtype}: {_dexc}",
                             level="e")
@@ -4726,8 +4834,22 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         bus.send({"type": "chat.status", "state": "idle", "detail": "ошибка обработки"})
                     except Exception:
                         pass
-        threading.Thread(target=_run, daemon=True,
-                         name=f"noah-bus-{mtype[:16]}").start()
+            finally:
+                wlock = getattr(core, "_bus_workers_lock", None)
+                wset = getattr(core, "_bus_workers", None)
+                if wlock is not None and wset is not None:
+                    with wlock:
+                        wset.discard(cur)
+
+        th = threading.Thread(target=_run, daemon=True, name=f"noah-bus-{mtype[:16]}")
+        wlock = getattr(core, "_bus_workers_lock", None)
+        wset = getattr(core, "_bus_workers", None)
+        if wlock is not None and wset is not None:
+            with wlock:
+                if getattr(core, "_stopped", False):
+                    return
+                wset.add(th)
+        th.start()
         return
     _process_bus_message(core, bus, message)
 

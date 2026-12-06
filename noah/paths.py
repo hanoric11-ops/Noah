@@ -89,17 +89,16 @@ def app_data_dir() -> Path:
     fileindex.db, data/mind Разума, скриншоты), идёт ОТСЮДА.
     """
     global _app_data_cache, _app_data_done
+    env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
+    if env and not _config_override:
+        p = Path(env)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     if not _app_data_done:
         _app_data_done = True
         try:
             if _config_override:
                 p = Path(_config_override)
-                p.mkdir(parents=True, exist_ok=True)
-                _app_data_cache = p
-                return p
-            env = str(os.environ.get("NOAH_DATA_DIR") or "").strip()
-            if env:
-                p = Path(env)
                 p.mkdir(parents=True, exist_ok=True)
                 _app_data_cache = p
                 return p
