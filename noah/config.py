@@ -64,7 +64,15 @@ def _apply_installer_prefs(cfg: dict) -> None:
         if not p.is_file():
             continue
         try:
-            prefs = json.loads(p.read_text(encoding="utf-8-sig"))
+            raw_bytes = p.read_bytes()
+            text = None
+            for enc in ("utf-8-sig", "mbcs", "cp1251", "latin-1"):
+                try:
+                    text = raw_bytes.decode(enc)
+                    break
+                except (UnicodeDecodeError, LookupError):
+                    continue
+            prefs = json.loads(text or "")
         except Exception:
             continue
         if not isinstance(prefs, dict):

@@ -113,11 +113,13 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
             "ModelsDirPage",
             "ProfilePage",
             "UxOptionsPage",
+            "UxOptionsPage.Values[0]",
             "installer_prefs.json",
             "wizard_banner.bmp",
             "wizard_small.bmp",
         ):
             assert token in iss_body, f"В ISS не найден {token}"
+        assert "UxOptionsPage.Checked" not in iss_body
     finally:
         be._clean_artifacts()
 

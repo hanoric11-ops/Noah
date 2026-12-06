@@ -602,9 +602,9 @@ begin
   UxOptionsPage.Add(CustomMessage('UxAvatar'));
   UxOptionsPage.Add(CustomMessage('UxRemote'));
   UxOptionsPage.Add(CustomMessage('UxGuard'));
-  UxOptionsPage.Checked[0] := True;
-  UxOptionsPage.Checked[1] := True;
-  UxOptionsPage.Checked[2] := True;
+  UxOptionsPage.Values[0] := True;
+  UxOptionsPage.Values[1] := True;
+  UxOptionsPage.Values[2] := True;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -654,9 +654,9 @@ begin
       '  "disclaimer_version": "v__VERSION__",' + #13#10 +
       '  "models_dir": "' + JsonEscape(ModelsPath) + '",' + #13#10 +
       '  "setup_profile": "' + SelectedProfileKey() + '",' + #13#10 +
-      '  "show_avatar": ' + BoolToJson(UxOptionsPage.Checked[0]) + ',' + #13#10 +
-      '  "remote_enabled": ' + BoolToJson(UxOptionsPage.Checked[1]) + ',' + #13#10 +
-      '  "auto_adapt_whitelist": ' + BoolToJson(UxOptionsPage.Checked[2]) + #13#10 +
+      '  "show_avatar": ' + BoolToJson(UxOptionsPage.Values[0]) + ',' + #13#10 +
+      '  "remote_enabled": ' + BoolToJson(UxOptionsPage.Values[1]) + ',' + #13#10 +
+      '  "auto_adapt_whitelist": ' + BoolToJson(UxOptionsPage.Values[2]) + #13#10 +
       '}' + #13#10;
 
     AppPrefsPath := ExpandConstant('{app}\installer_prefs.json');
