@@ -12,6 +12,8 @@ import os
 import sys
 import types
 
+import pytest
+
 if "requests" not in sys.modules:
     req = types.ModuleType("requests")
 
@@ -23,7 +25,14 @@ if "requests" not in sys.modules:
     sys.modules["requests"] = req
 
 import noah.actions as A  # noqa: E402
+from noah.actions import appgen as appgen_mod  # noqa: E402
 from noah.actions import execute  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_llm_in_template_tests(monkeypatch):
+    """Не стучаться в живой локальный/облачный LLM при unit-тестах шаблонов appgen."""
+    monkeypatch.setattr(appgen_mod, "_try_llm_generate", lambda *a, **k: None)
 
 
 def test_appgen_actions_registered():
