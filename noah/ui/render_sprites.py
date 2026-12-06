@@ -55,25 +55,45 @@ def _model_path(explicit: str | None = None,
 
 
 def _render_one(trimesh, scene, out: Path, size: int, cam_angle: float) -> bool:
-    """Рендергнуть один кадр в PNG (прозрачный фон)."""
-    # Для упрощённого рендера — берём первый mesh, ставим в центр
-    meshes = [g for g in scene.geometry.values()] if scene.geometry else []
-    if not meshes:
-        return False
-    # Собираем в один объект (упрощённо: первый with greatest bounds)
-    m = max(meshes, key=lambda g: g.extents[0] if hasattr(g, "extents") else 0)
-    # Применяем камеру: поворот для «кадров» состояний
-    m = m.copy()
-    # Размер кадра
+    """Рендергнуть один кадр всей сцены (все меши) в PNG с прозрачным фоном."""
+    m = None
+    try:
+        dumped = scene.dump(concatenate=True)
+        if dumped is not None and len(getattr(dumped, "vertices", [])) > 0:
+            m = dumped
+    except Exception:
+        m = None
+    if m is None:
+        meshes = [g.copy() for g in scene.geometry.values()] if scene.geometry else []
+        if not meshes:
+            return False
+        try:
+            m = trimesh.util.concatenate(meshes)
+        except Exception:
+            m = max(meshes, key=lambda g: float(max(g.extents)) if hasattr(g, "extents") else 0.0)
+            m = m.copy()
+
     bounds = m.bounds
-    center = (bounds[0] + bounds[1]) / 2
-    max_ext = max(1.0, float(max(bounds[1] - bounds[0])))
-    scale = (size * 0.58) / max_ext
+    if bounds is None:
+        return False
+    extents = bounds[1] - bounds[0]
+    w_ext, h_ext, d_ext = float(extents[0]), float(extents[1]), float(extents[2])
+    center = (bounds[0] + bounds[1]) / 2.0
+    # Для ростовых фигур смещаем центр чуть выше (к верхней части туловища/голове)
+    if h_ext > max(w_ext, d_ext) * 1.45:
+        center[1] = float(bounds[0][1]) + h_ext * 0.62
+        max_ext = max(1e-4, max(w_ext, h_ext * 0.72))
+    else:
+        max_ext = max(1e-4, float(max(extents)))
+    scale = (size * 0.66) / max_ext
     m.apply_translation(-center)
     m.apply_scale(scale)
-    # Поворот для разных состояний (иллюзия движения)
-    m.apply_rotation([0, 0, math.radians(cam_angle)])
-    # Рендер через scene
+    # Поворот вокруг вертикальной оси Y (а не Z)
+    try:
+        rot = trimesh.transformations.rotation_matrix(math.radians(cam_angle), [0, 1, 0])
+        m.apply_transform(rot)
+    except Exception:
+        pass
     try:
         png = m.scene().save_image(resolution=[size, size],
                                    background_color=[0, 0, 0, 0])

@@ -1,27 +1,13 @@
-"""Оверлей-аватар Ной 2.0: персонаж-андроид поверх рабочего стола.
+"""Оверлей-аватар Ной: живой 3D (Three.js + VRM) и детализированный 2D (QPainter).
 
-Вместо абстрактного кружка — стилизованный андроид (в духе RK900 из
-Detroit: Become Human), нарисованный средствами QPainter (никаких 3D —
-лёгкий, работает даже на слабых ПК):
-
-  • тёмный шлем со светящейся визор-полосой (глаз) цвета состояния;
-  • LED-кольцо на виске — вращающийся сектор, как у андроидов Detroit;
-  • плечи с пульсирующим ядром на груди;
-  • тонкие вращающиеся орбиты позади и мягкое свечение состояния.
-
-Поведение:
-  • всегда поверх всех окон, без рамки, прозрачный фон;
-  • перетаскивается мышью и ЗАПОМИНАЕТ место (data/avatar_pos.json);
-  • клики проходят СКВОЗЬ мимо эмблемы: мышь «цепляется» только за сам
-    силуэт (шлем + плечи), а по углам проходит насквозь к окнам под ней
-    (маска QRegion, отключается в настройках ui.avatar_click_through);
-  • двойной клик — открыть панель;
-  • правый клик — меню (панель / скрыть аватар / выход);
-  • анимация ставится на паузу, когда аватар скрыт (экономия ресурсов).
-
-Цвета состояния: голубой — готов, фиолетовый — думает, янтарный — действует,
-розовый — ждёт подтверждения, красный — ошибка. Материалы шлема и плеч
-имеют фиолетовый отлив — в тон интерфейсу KIRA (v0.5.0).
+Особенности:
+  • всегда поверх окон (в режиме оверлея), без рамки, прозрачный фон;
+  • встроенные 3D/2D персонажи: «android» (RK900 Кибер-андроид) и «aria-3d» (Ария);
+  • поддержка 39 моделей каталога Grab3D (CC0) и своих .vrm / .glb файлов;
+  • живое поведение: дыхание, моргание, саккады и слежение взглядом за курсором,
+    липсинк при речи, микроэмоции и кивок по клику;
+  • перетаскивание мышью с запоминанием позиции (data/avatar_pos.json),
+    регулируемый размер и ракурс («Портрет / По пояс / Полный рост»).
 """
 import json
 import math
@@ -30,8 +16,18 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import Qt, QTimer, QPoint, QRectF, Signal
-from PySide6.QtGui import QPainter, QColor, QRadialGradient, QPen, QBrush, QLinearGradient, QPainterPath, QRegion, QPixmap
+from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF, Signal
+from PySide6.QtGui import (
+    QPainter,
+    QColor,
+    QRadialGradient,
+    QPen,
+    QBrush,
+    QLinearGradient,
+    QPainterPath,
+    QRegion,
+    QPixmap,
+)
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
@@ -56,13 +52,47 @@ except Exception:
 POS_FILE = Path(DATA_DIR) / "avatar_pos.json"
 
 
+def _set_transparent_attrs(widget) -> None:
+    """Безопасно выставить флаги настоящей альфа-прозрачности (вкл. Windows WebEngine)."""
+    for attr_name, val in (
+        ("WA_TranslucentBackground", True),
+        ("WA_NoSystemBackground", True),
+        ("WA_OpaquePaintEvent", False),
+    ):
+        flag = getattr(Qt, attr_name, None)
+        if flag is not None:
+            try:
+                widget.setAttribute(flag, val)
+            except Exception:
+                pass
+    try:
+        widget.setAutoFillBackground(False)
+    except Exception:
+        pass
+
+
 class _AvatarMouseOverlay(QWidget):
-    """Прозрачная прослойка над QWebEngineView: перехватывает клики и drag окна."""
+    """Прозрачная прослойка над QWebEngineView: перехватывает клики, hover и drag окна."""
 
     def __init__(self, owner: "Avatar") -> None:
         super().__init__(owner)
         self._owner = owner
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        _set_transparent_attrs(self)
+        try:
+            self.setMouseTracking(True)
+        except Exception:
+            pass
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        try:
+            p = QPainter(self)
+            comp = getattr(QPainter, "CompositionMode_Source", None)
+            if comp is not None:
+                p.setCompositionMode(comp)
+            p.fillRect(self.rect(), QColor(0, 0, 0, 0))
+            p.end()
+        except Exception:
+            pass
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self._owner.mousePressEvent(event)
@@ -79,6 +109,7 @@ class _AvatarMouseOverlay(QWidget):
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         self._owner.contextMenuEvent(event)
 
+
 STATE_COLORS = {
     "idle":            QColor("#22d3ee"),   # голубой
     "listening":       QColor("#38bdf8"),   # небесно-голубой (слушает)
@@ -89,6 +120,7 @@ STATE_COLORS = {
 }
 
 VALID_EMOTIONS = ("neutral", "happy", "curious", "focused", "alert")
+VALID_CAMERA_MODES = ("portrait", "bust", "full")
 
 _STATE_DEFAULT_EMOTION = {
     "idle": "neutral",
@@ -100,27 +132,47 @@ _STATE_DEFAULT_EMOTION = {
 }
 
 
-class Avatar(QWidget):
-    openPanelRequested = Signal()
-    hideRequested = Signal()
-    quitRequested = Signal()
+def _sig(*types):
+    """Создать PySide6 Signal с типом или безопасный заглушечный Signal() в тестах."""
+    try:
+        return Signal(*types)
+    except TypeError:
+        return Signal()
 
-    def __init__(self, size: int = 150, fps: int = 20, parent=None,
-                 renderer: str | None = None):
+
+class Avatar(QWidget):
+    openPanelRequested = _sig()
+    openGalleryRequested = _sig()
+    hideRequested = _sig()
+    quitRequested = _sig()
+    sizeChanged = _sig(int)
+    cameraModeChanged = _sig(str)
+
+    def __init__(self, size: int = 160, fps: int = 20, parent=None,
+                 renderer: str | None = None, embedded: bool = False,
+                 camera_mode: str = "portrait"):
         super().__init__(parent)
+        self._embedded = bool(embedded)
+        size = max(80, min(360, int(size or 160)))
         self.setFixedSize(size, size)
-        self.setWindowFlags(
-            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        if not self._embedded:
+            self.setWindowFlags(
+                Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+            )
+        _set_transparent_attrs(self)
+        try:
+            self.setMouseTracking(True)
+        except Exception:
+            pass
+
         self._state = "idle"
-        self._rot = 0.0          # угол LED-сектора и орбит
+        self._rot = 0.0
         self._t0 = time.time()
         self._drag_off = QPoint()
         self._dragging = False
         self._moved = False
 
-        # Живость аватара: моргание, саккады взгляда, речь и микроэмоции
+        # Живость аватара: моргание, саккады взгляда, речь, наведение и микроэмоции
         self._speaking = False
         self._speech_level = 0.0
         self._emotion = "neutral"
@@ -134,7 +186,11 @@ class Avatar(QWidget):
         self._gaze_tx = 0.0
         self._gaze_ty = 0.0
         self._gaze_next_t = self._t0 + 1.5
+        self._pointer_until = 0.0
         self._tilt_deg = 0.0
+
+        cam_norm = str(camera_mode or "portrait").strip().lower()
+        self._camera_mode = cam_norm if cam_norm in VALID_CAMERA_MODES else "portrait"
 
         # QtWebEngine + Three.js + @pixiv/three-vrm с откатом на QPainter
         self._web_view = None
@@ -151,7 +207,7 @@ class Avatar(QWidget):
         rnorm = str(renderer or "auto").strip().lower()
         self._renderer_pref = rnorm if rnorm in ("auto", "web3d", "qpainter") else "auto"
 
-        # v0.32.0: стиль аватара (android / aria-3d / Grab3D / свой .vrm/.glb)
+        # Стиль аватара (android / aria-3d / Grab3D / свой .vrm/.glb)
         self._style = "android"
         self._sprites: dict[str, QPixmap] = {}
         self._portrait: QPixmap | None = None
@@ -193,6 +249,38 @@ class Avatar(QWidget):
         self.update()
         return self.renderer_mode()
 
+    def set_size(self, size: int) -> None:
+        """Изменить размер окна аватара на лету."""
+        sz = max(80, min(360, int(size or 160)))
+        self.setFixedSize(sz, sz)
+        if self._web_view is not None:
+            try:
+                self._web_view.setGeometry(0, 0, sz, sz)
+            except Exception:
+                pass
+        if self._web_overlay is not None:
+            try:
+                self._web_overlay.setGeometry(0, 0, sz, sz)
+            except Exception:
+                pass
+        self._apply_click_through()
+        self.update()
+
+    def set_camera_mode(self, mode: str) -> None:
+        """Выбрать ракурс камеры ('portrait' | 'bust' | 'full')."""
+        m = str(mode or "portrait").strip().lower()
+        if m not in VALID_CAMERA_MODES:
+            m = "portrait"
+        self._camera_mode = m
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setCameraMode({json.dumps(m)});"
+        )
+        self.update()
+
+    def trigger_nod(self) -> None:
+        """Дружелюбный кивок при взаимодействии."""
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerNod();")
+
     def _sync_web3d_backend(self) -> None:
         """Поднять или скрыть QtWebEngine 3D-виджет в зависимости от настроек и стиля."""
         want_web = (
@@ -221,10 +309,10 @@ class Avatar(QWidget):
                 port = srv.start()
                 view = _RawWebEngineView(self)
                 view.setGeometry(0, 0, self.width(), self.height())
-                view.setAttribute(Qt.WA_TranslucentBackground, True)
+                _set_transparent_attrs(view)
                 view.setStyleSheet("background: transparent;")
                 page = view.page()
-                page.setBackgroundColor(Qt.transparent)
+                page.setBackgroundColor(QColor(0, 0, 0, 0))
                 if _RawWebEngineSettings is not None:
                     try:
                         st = view.settings()
@@ -257,7 +345,10 @@ class Avatar(QWidget):
                 self._web_server = srv
                 self._web_view = view
                 self._web_overlay = overlay
-                qurl = f"http://127.0.0.1:{port}/?style={quote(self._style)}"
+                qurl = (
+                    f"http://127.0.0.1:{port}/?style={quote(self._style)}"
+                    f"&cam={quote(self._camera_mode)}"
+                )
                 mp = alib.resolve_3d_model_path(self._style)
                 if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
                     murl = srv.model_url_for_path(mp)
@@ -333,8 +424,8 @@ class Avatar(QWidget):
         if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
             murl = self._web_server.model_url_for_path(mp)
         self._run_js(
-            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setStyle("
-            f"{json.dumps(self._style)}, {json.dumps(murl)});"
+            f"window.NoahAvatarAPI && (window.NoahAvatarAPI.setCameraMode({json.dumps(self._camera_mode)}), "
+            f"window.NoahAvatarAPI.setStyle({json.dumps(self._style)}, {json.dumps(murl)}));"
         )
 
     def _push_web3d_state(self) -> None:
@@ -351,6 +442,11 @@ class Avatar(QWidget):
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setSpeaking("
             f"{'true' if self._speaking else 'false'}, {float(self._speech_level):.3f});"
+        )
+
+    def _push_web3d_pointer(self, nx: float, ny: float) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPointer({float(nx):.3f}, {float(ny):.3f});"
         )
 
     def shutdown_web3d(self) -> None:
@@ -387,13 +483,10 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ маска кликов
     def _apply_click_through(self) -> None:
-        """Мимо силуэта мышь проходит насквозь.
-
-        Для встроенного андроида используется форма «шлем + плечи».
-        Для сторонних моделей (Grab3D спрайты/портрет) маска андроида
-        НЕ применяется: прозрачные спрайты рисуются без обрезки, а портрет
-        вписывается в ровный круг без голубой рамки и лишних краёв.
-        """
+        """Мимо силуэта мышь проходит насквозь (отключается в настройках или в preview)."""
+        if self._embedded:
+            self.clearMask()
+            return
         from noah import config as cfgmod
         try:
             enabled = bool(cfgmod.load().get("ui", {}).get("avatar_click_through", True))
@@ -415,8 +508,8 @@ class Avatar(QWidget):
             else:
                 self.clearMask()
             return
-        head = QRegion(int(w * 0.06), 0, int(w * 0.88), int(h * 0.74), QRegion.Ellipse)
-        body = QRegion(int(w * 0.08), int(h * 0.55), int(w * 0.84), int(h * 0.46), QRegion.Ellipse)
+        head = QRegion(int(w * 0.14), int(h * 0.04), int(w * 0.72), int(h * 0.62), QRegion.Ellipse)
+        body = QRegion(int(w * 0.08), int(h * 0.56), int(w * 0.84), int(h * 0.44), QRegion.Ellipse)
         self.setMask(head | body)
 
     # ------------------------------------------------------------ поведение
@@ -433,13 +526,11 @@ class Avatar(QWidget):
     def _step_liveness(self, now: float | None = None) -> None:
         """Обновить моргание, микросаккады взгляда, речь и наклон головы."""
         t = time.time() if now is None else float(now)
-        # 1) Затухание временной эмоции в базовую эмоцию текущего состояния
         if self._emotion_until > 0.0 and t >= self._emotion_until:
             self._emotion_until = 0.0
             self._emotion = _STATE_DEFAULT_EMOTION.get(self._state, "neutral")
             self._push_web3d_emotion()
 
-        # 2) Цикл естественного моргания (иногда двойной)
         if t >= self._blink_next_t:
             self._blink_t0 = t
             self._blink_dur = 0.15 if self._state != "thinking" else 0.19
@@ -450,8 +541,7 @@ class Avatar(QWidget):
                 self._blink_double = (random.random() < 0.18)
                 self._blink_next_t = t + random.uniform(3.0, 5.8)
 
-        # 3) Взгляд (микросаккады и плавное слежение)
-        if t >= self._gaze_next_t:
+        if t >= self._pointer_until and t >= self._gaze_next_t:
             if self._state == "thinking":
                 self._gaze_tx = random.choice((-0.55, 0.55))
                 self._gaze_ty = -0.35
@@ -464,13 +554,11 @@ class Avatar(QWidget):
                 self._gaze_tx = random.uniform(-0.42, 0.42)
                 self._gaze_ty = random.uniform(-0.18, 0.18)
                 self._gaze_next_t = t + random.uniform(1.6, 3.8)
-        self._gaze_x += (self._gaze_tx - self._gaze_x) * 0.18
-        self._gaze_y += (self._gaze_ty - self._gaze_y) * 0.18
+        self._gaze_x += (self._gaze_tx - self._gaze_x) * 0.20
+        self._gaze_y += (self._gaze_ty - self._gaze_y) * 0.20
 
-        # 4) Речевая огибающая и живой наклон головы
         rel_t = t - self._t0
         if self._speaking:
-            # Естественная пульсация слогов, если внешняя громкость не подана
             wave = 0.55 + 0.25 * math.sin(rel_t * 15.0) + 0.20 * math.sin(rel_t * 23.0 + 1.1)
             target_lvl = max(0.25, min(1.0, wave if self._speech_level <= 0.05 else self._speech_level))
             self._speech_level += (target_lvl - self._speech_level) * 0.45
@@ -500,14 +588,7 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ стиль
     def _load_style(self) -> None:
-        """v0.36.4: выбрать стиль аватару из библиотеки Grab3D.
-
-        android — QPainter (встроено, без файлов).
-        любая модель каталога — PNG-спрайты состояний (если их отрендерили
-        из GLB), иначе портрет модели (превью Grab3D, ~30 КБ).
-        Нет ни того, ни другого — честно падаем на android и пишем причину
-        в журнал (не молчим).
-        """
+        """Загрузить выбранный стиль аватара (встроенный / Grab3D / свой .vrm/.glb)."""
         style = alib.active_style()
         self._style = style
         self._portrait = None
@@ -642,6 +723,7 @@ class Avatar(QWidget):
             "state": self._state,
             "style": self._style,
             "renderer": self.renderer_mode(),
+            "camera_mode": self._camera_mode,
             "speaking": bool(self._speaking),
             "mouth": lvl,
             "speech_level": lvl,
@@ -652,7 +734,8 @@ class Avatar(QWidget):
         }
 
     def place_default(self) -> None:
-        # восстановить запомненное место (если влезает в текущий экран)
+        if self._embedded:
+            return
         try:
             if POS_FILE.exists():
                 pos = json.loads(POS_FILE.read_text(encoding="utf-8"))
@@ -668,58 +751,104 @@ class Avatar(QWidget):
                   screen.bottom() - self.height() - 40)
 
     def _save_pos(self) -> None:
+        if self._embedded:
+            return
         try:
             POS_FILE.write_text(json.dumps({"x": self.x(), "y": self.y()}), encoding="utf-8")
         except Exception:
             pass
 
-    def showEvent(self, event) -> None:
+    def showEvent(self, event) -> None:  # noqa: N802
         if not self._timer.isActive():
             self._timer.start()
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)
 
-    def hideEvent(self, event) -> None:
-        self._timer.stop()  # скрытый аватар не тратит ресурсы
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
         super().hideEvent(event)
 
-    def mousePressEvent(self, event) -> None:
+    def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            self._dragging = True
-            self._drag_off = event.globalPosition().toPoint() - self.pos()
+            self.trigger_nod()
+            if not self._embedded:
+                self._dragging = True
+                self._drag_off = event.globalPosition().toPoint() - self.pos()
 
-    def mouseMoveEvent(self, event) -> None:
-        if self._dragging:
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        try:
+            pt = event.position()
+            nx = max(-1.0, min(1.0, (pt.x() / max(1.0, self.width())) * 2.0 - 1.0))
+            ny = max(-1.0, min(1.0, (pt.y() / max(1.0, self.height())) * 2.0 - 1.0))
+            self._gaze_tx = nx * 0.65
+            self._gaze_ty = ny * 0.45
+            self._pointer_until = time.time() + 1.8
+            self._push_web3d_pointer(nx, -ny)
+        except Exception:
+            pass
+        if self._dragging and not self._embedded:
             self.move(event.globalPosition().toPoint() - self._drag_off)
             self._moved = True
 
-    def mouseReleaseEvent(self, event) -> None:
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._dragging and self._moved:
             self._save_pos()
         self._dragging = False
         self._moved = False
 
-    def mouseDoubleClickEvent(self, event) -> None:
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         self.openPanelRequested.emit()
 
-    def contextMenuEvent(self, event) -> None:
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if self._embedded:
+            return
         menu = QMenu(self)
-        menu.addAction("Открыть панель", self.openPanelRequested.emit)
-        menu.addAction("Скрыть аватар", self.hideRequested.emit)
+        menu.addAction("Открыть панель Ноя", self.openPanelRequested.emit)
+        menu.addAction("Галерея персонажей…", self.openGalleryRequested.emit)
         menu.addSeparator()
+        cam_menu = menu.addMenu("Ракурс 3D")
+        for lbl, mode in (("Портрет (крупно)", "portrait"),
+                          ("По пояс", "bust"),
+                          ("В полный рост", "full")):
+            act = cam_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._camera_mode == mode)
+            act.triggered.connect(lambda _=False, m=mode: (
+                self.set_camera_mode(m),
+                self.cameraModeChanged.emit(m),
+            ))
+        sz_menu = menu.addMenu("Размер")
+        cur_w = self.width()
+        for lbl, px in (("Малый (120 px)", 120),
+                        ("Средний (160 px)", 160),
+                        ("Крупный (200 px)", 200),
+                        ("Максимум (240 px)", 240)):
+            act = sz_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(abs(cur_w - px) <= 15)
+            act.triggered.connect(lambda _=False, s=px: (
+                self.set_size(s),
+                self.sizeChanged.emit(s),
+            ))
+        menu.addSeparator()
+        menu.addAction("Скрыть аватар", self.hideRequested.emit)
         menu.addAction("Выход из Ной", self.quitRequested.emit)
         menu.exec(event.globalPos())
 
-    # ------------------------------------------------------------ отрисовка
-    def paintEvent(self, _event) -> None:
+    # ------------------------------------------------------------ отрисовка 2D
+    def paintEvent(self, _event) -> None:  # noqa: N802
         if self.renderer_mode() == "web3d":
             return
         now = time.time()
         blink = self._blink_factor(now)
         speak_lvl = self._speech_level if self._speaking else self._speech_level * 0.5
 
-        # v0.32.0: 3D-модель (спрайты состояний) — соразмерна андроиду и с живой реакцией
+        if self._style == "aria-3d":
+            self._paint_aria_2d(now, blink, speak_lvl)
+            return
+
+        # 3D-модель (спрайты состояний) — соразмерна андроиду и с живой реакцией
         if not alib.is_builtin(self._style) and self._sprites:
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
@@ -763,8 +892,8 @@ class Avatar(QWidget):
                 p.restore()
                 p.end()
                 return
-        # v0.36.4: библиотека Grab3D без спрайтов — соразмерный живой портрет без
-        # голубого ореола и рамки (голубое свечение оставлено только для android).
+
+        # Библиотека Grab3D без спрайтов — соразмерный живой портрет без голубого ореола и рамки
         if not alib.is_builtin(self._style) and self._style != "android" and self._portrait is not None:
             p = QPainter(self)
             p.setCompositionMode(QPainter.CompositionMode_Source)
@@ -815,147 +944,357 @@ class Avatar(QWidget):
             p.end()
             return
 
+        self._draw_android(now, blink, speak_lvl)
+
+    def _draw_android(self, now: float, blink: float, speak_lvl: float) -> None:
+        """Портрет кибер-андроида (RK900 CyberLife) на QPainter — светлый пиджак, живые глаза, LED на виске."""
         p = QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(self.rect(), Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
-        cx = w / 2
+        cx = w / 2.0
         color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
         if self._emotion == "happy":
             color = QColor("#34d399")
         t = now - self._t0
+        bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
 
-        # лёгкое «дыхание» персонажа по вертикали
-        bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.012)
-
-        # 1) мягкое свечение позади (пульс + всплеск при речи, без орбит/нимба)
-        pulse = 0.24 + 0.14 * math.sin(t * 2.2) + speak_lvl * 0.22
-        glow = QRadialGradient(cx, h * 0.54, w * 0.58)
-        gc = QColor(color); gc.setAlphaF(min(0.85, pulse))
+        # 1) мягкое свечение позади
+        pulse = 0.18 + 0.10 * math.sin(t * 2.2) + speak_lvl * 0.18
+        glow = QRadialGradient(cx, h * 0.50, w * 0.52)
+        gc = QColor(color); gc.setAlphaF(min(0.75, pulse))
         gc2 = QColor(color); gc2.setAlphaF(0.0)
-        glow.setColorAt(0.42, gc)
+        glow.setColorAt(0.35, gc)
         glow.setColorAt(1.0, gc2)
         p.setBrush(QBrush(glow))
         p.setPen(Qt.NoPen)
         p.drawEllipse(self.rect())
 
-        # 2) плечи/грудь
-        p.setPen(Qt.NoPen)
-        body_top = h * 0.70 + bob
-        body = QLinearGradient(cx, body_top, cx, h)
-        body.setColorAt(0.0, QColor("#2c2444"))   # фиолетовый отлив — палитра KIRA
-        body.setColorAt(1.0, QColor("#171226"))
-        p.setBrush(QBrush(body))
-        path = QPainterPath()
-        bw = w * 0.36          # полуширина плеч
-        path.moveTo(cx - bw, h)
-        path.cubicTo(cx - bw, body_top, cx - w * 0.16, body_top - h * 0.03, cx - w * 0.10, body_top)
-        path.lineTo(cx + w * 0.10, body_top)
-        path.cubicTo(cx + w * 0.16, body_top - h * 0.03, cx + bw, body_top, cx + bw, h)
-        path.closeSubpath()
-        p.drawPath(path)
+        # 2) Плечи / светлый кибер-пиджак RK900
+        body_top = h * 0.68 + bob
+        jacket = QLinearGradient(cx, body_top, cx, h)
+        jacket.setColorAt(0.0, QColor("#f1f5f9"))
+        jacket.setColorAt(1.0, QColor("#cbd5e1"))
+        p.setBrush(QBrush(jacket))
+        body_path = QPainterPath()
+        bw = w * 0.37
+        body_path.moveTo(cx - bw, h)
+        body_path.cubicTo(cx - bw, body_top, cx - w * 0.16, body_top - h * 0.03, cx - w * 0.09, body_top)
+        body_path.lineTo(cx + w * 0.09, body_top)
+        body_path.cubicTo(cx + w * 0.16, body_top - h * 0.03, cx + bw, body_top, cx + bw, h)
+        body_path.closeSubpath()
+        p.drawPath(body_path)
 
-        # тонкая световая кромка на плечах
-        p.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 120), max(1.0, w * 0.010)))
+        # Тёмный V-вырез и галстук
+        p.setBrush(QColor("#0f172a"))
+        vpath = QPainterPath()
+        vpath.moveTo(cx - w * 0.075, body_top - h * 0.005)
+        vpath.lineTo(cx + w * 0.075, body_top - h * 0.005)
+        vpath.lineTo(cx, h * 0.96)
+        vpath.closeSubpath()
+        p.drawPath(vpath)
+
+        # Тонкий воротник-стойка
+        p.setPen(QPen(QColor("#1e293b"), max(2.0, w * 0.025), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(QRectF(cx - w * 0.09, body_top - h * 0.02, w * 0.18, h * 0.08),
+                  195 * 16, 150 * 16)
+
+        # Светящийся треугольник CyberLife на груди справа
+        p.setPen(QPen(color, max(1.4, w * 0.011)))
         p.setBrush(Qt.NoBrush)
-        p.drawPath(path)
+        tx = cx + w * 0.14
+        ty = h * 0.84 + bob * 0.3
+        tr = w * 0.034
+        tri = QPainterPath()
+        tri.moveTo(tx - tr, ty - tr * 0.7)
+        tri.lineTo(tx + tr, ty - tr * 0.7)
+        tri.lineTo(tx, ty + tr * 1.0)
+        tri.closeSubpath()
+        p.drawPath(tri)
 
-        # ядро на груди (пульсирует + реагирует на речь)
-        core_r = w * (0.050 + 0.008 * math.sin(t * 3.1) + speak_lvl * 0.018)
-        core_g = QRadialGradient(cx, h * 0.87 + bob * 0.4, core_r * 2.4)
-        c1 = QColor("white"); c1.setAlphaF(0.95)
-        c2 = QColor(color); c2.setAlphaF(0.9)
-        c3 = QColor(color); c3.setAlphaF(0.0)
-        core_g.setColorAt(0.0, c1)
-        core_g.setColorAt(0.35, c2)
-        core_g.setColorAt(1.0, c3)
-        p.setBrush(QBrush(core_g))
+        # 3) Шея с мягкой тенью подбородка
         p.setPen(Qt.NoPen)
-        p.drawEllipse(QPoint(int(cx), int(h * 0.87 + bob * 0.4)), int(core_r * 2.2), int(core_r * 2.2))
+        neck_g = QLinearGradient(cx, h * 0.54 + bob, cx, body_top + 4)
+        neck_g.setColorAt(0.0, QColor("#d9c2b8"))
+        neck_g.setColorAt(1.0, QColor("#f2e3da"))
+        p.setBrush(QBrush(neck_g))
+        p.drawRoundedRect(QRectF(cx - w * 0.068, h * 0.55 + bob, w * 0.136, h * 0.15), 4, 4)
 
-        # 4) шея
-        p.setBrush(QColor("#0f0c1a"))
-        p.drawRect(int(cx - w * 0.055), int(h * 0.60 + bob), int(w * 0.11), int(h * 0.12))
-
-        # 5) голова-шлем (с живым микро-наклоном головы)
-        head_cy = h * 0.40 + bob
-        hx, hy = w * 0.30, h * 0.30
+        # 4) Голова + волосы + живые черты лица
+        head_cy = h * 0.39 + bob
+        hx, hy = w * 0.225, h * 0.255
         p.save()
         p.translate(cx, head_cy)
         p.rotate(self._tilt_deg)
         p.translate(-cx, -head_cy)
 
-        head_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
-        head_g.setColorAt(0.0, QColor("#3a3157"))   # шлем в тон тёмно-фиолетовой темы
-        head_g.setColorAt(0.5, QColor("#221c38"))
-        head_g.setColorAt(1.0, QColor("#120e20"))
-        p.setBrush(QBrush(head_g))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(QPoint(int(cx), int(head_cy)), int(hx), int(hy))
-
-        # обводка шлема цветом состояния (едва заметная)
-        p.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 70), max(1.0, w * 0.008)))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPoint(int(cx), int(head_cy)), int(hx), int(hy))
-
-        # 6) визор + живые глаза (моргание + взгляд + эмоции)
-        vw, vh = hx * 1.18, hy * 0.34
-        vis_g = QLinearGradient(cx - vw / 2, head_cy, cx + vw / 2, head_cy)
-        vc = QColor(color)
-        vis_g.setColorAt(0.0, QColor(vc.red(), vc.green(), vc.blue(), 60))
-        vis_g.setColorAt(0.5, QColor(vc.red(), vc.green(), vc.blue(), 220))
-        vis_g.setColorAt(1.0, QColor(vc.red(), vc.green(), vc.blue(), 60))
-        p.setBrush(QBrush(vis_g))
-        p.setPen(Qt.NoPen)
-        eye_open = max(0.08, 1.0 - blink * 0.92)
-        cur_vh = max(2.0, vh * eye_open)
-        p.drawRoundedRect(int(cx - vw / 2), int(head_cy - cur_vh / 2), int(vw), int(cur_vh),
-                          int(cur_vh / 2), int(cur_vh / 2))
-
-        # Два живых глаза/зрачка внутри визора (следят и моргают)
-        eye_dx = vw * 0.24
-        gx = self._gaze_x * (vw * 0.10)
-        gy = self._gaze_y * (vh * 0.22)
-        ew = vw * 0.15
-        eh = max(1.5, vh * 0.56 * eye_open)
-        wc = QColor("white"); wc.setAlphaF(0.75 + 0.18 * math.sin(t * 2.0))
-        p.setBrush(wc)
+        # Уши
+        p.setBrush(QColor("#e8d3c8"))
         for side in (-1, 1):
-            ex = cx + side * eye_dx + gx
-            ey = head_cy + gy
-            p.drawRoundedRect(int(ex - ew / 2), int(ey - eh / 2), int(ew), int(eh),
-                              int(min(ew, eh) / 2), int(min(ew, eh) / 2))
+            p.drawEllipse(QPointF(cx + side * hx * 0.98, head_cy + hy * 0.08), w * 0.028, h * 0.055)
 
-        # 6b) голосовой эквалайзер / рот на нижней части шлема во время речи
-        if speak_lvl > 0.03:
-            mouth_y = head_cy + hy * 0.56
-            bar_w = max(2.0, w * 0.018)
-            gap = w * 0.032
-            for bi in (-2, -1, 0, 1, 2):
-                weight = 1.0 - abs(bi) * 0.24
-                bh = max(2.0, hy * 0.26 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
-                bx = cx + bi * gap - bar_w / 2
-                mc = QColor("white" if abs(bi) <= 1 else color)
-                mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
-                p.setBrush(mc)
-                p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
-                                  int(bar_w / 2), int(bar_w / 2))
+        # Затылок/объём волос
+        p.setBrush(QColor("#1e293b"))
+        p.drawEllipse(QPointF(cx, head_cy - hy * 0.24), hx * 1.06, hy * 0.96)
 
-        # 7) LED-кольцо на виске (как у андроидов) — вращающийся сектор
-        led_r = w * 0.052
-        led_cx, led_cy = cx + hx * 0.80, head_cy - hy * 0.30
+        # Лицо (скульптурный мягкий овал)
+        face_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
+        face_g.setColorAt(0.0, QColor("#faf0ea"))
+        face_g.setColorAt(0.65, QColor("#f0ded4"))
+        face_g.setColorAt(1.0, QColor("#ddc4b8"))
+        p.setBrush(QBrush(face_g))
+        face = QPainterPath()
+        face.moveTo(cx - hx * 0.94, head_cy - hy * 0.20)
+        face.cubicTo(cx - hx * 0.98, head_cy - hy * 0.95, cx + hx * 0.98, head_cy - hy * 0.95, cx + hx * 0.94, head_cy - hy * 0.20)
+        face.cubicTo(cx + hx * 0.88, head_cy + hy * 0.55, cx + hx * 0.42, head_cy + hy * 0.98, cx, head_cy + hy * 1.00)
+        face.cubicTo(cx - hx * 0.42, head_cy + hy * 0.98, cx - hx * 0.88, head_cy + hy * 0.55, cx - hx * 0.94, head_cy - hy * 0.20)
+        p.drawPath(face)
+
+        # Причёска на боковой пробор (строго над лбом, НЕ закрывает глаза)
+        hair_g = QLinearGradient(cx, head_cy - hy * 1.25, cx, head_cy - hy * 0.35)
+        hair_g.setColorAt(0.0, QColor("#334155"))
+        hair_g.setColorAt(1.0, QColor("#172033"))
+        p.setBrush(QBrush(hair_g))
+        hair_path = QPainterPath()
+        hair_path.moveTo(cx - hx * 0.96, head_cy - hy * 0.16)
+        hair_path.cubicTo(cx - hx * 1.06, head_cy - hy * 0.98, cx - hx * 0.30, head_cy - hy * 1.26, cx + hx * 0.24, head_cy - hy * 1.18)
+        hair_path.cubicTo(cx + hx * 0.88, head_cy - hy * 1.05, cx + hx * 1.06, head_cy - hy * 0.55, cx + hx * 0.95, head_cy - hy * 0.16)
+        hair_path.cubicTo(cx + hx * 0.65, head_cy - hy * 0.56, cx - hx * 0.10, head_cy - hy * 0.52, cx - hx * 0.52, head_cy - hy * 0.64)
+        hair_path.cubicTo(cx - hx * 0.78, head_cy - hy * 0.56, cx - hx * 0.90, head_cy - hy * 0.32, cx - hx * 0.96, head_cy - hy * 0.16)
+        p.drawPath(hair_path)
+
+        # Живые глаза (склера + голубая радужка + зрачок + блики + моргание)
+        eye_y = head_cy - hy * 0.06
+        eye_dx = hx * 0.42
+        ew, eh = hx * 0.26, hy * 0.13
+        open_k = max(0.08, 1.0 - blink * 0.92)
+        gx = self._gaze_x * (ew * 0.18)
+        gy = self._gaze_y * (eh * 0.25)
+        for side in (-1, 1):
+            ex = cx + side * eye_dx
+            # Склера
+            p.setBrush(QColor("#f8fafc"))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(ex, eye_y), ew, eh * open_k)
+            if open_k > 0.25:
+                ir = min(ew * 0.58, eh * 0.92)
+                ix = ex + gx
+                iy = eye_y + gy
+                p.setBrush(QColor("#0284c7"))
+                p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
+                p.setBrush(QColor("#090d16"))
+                p.drawEllipse(QPointF(ix, iy), ir * 0.48, ir * 0.48 * min(1.0, open_k * 1.15))
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(ix - ir * 0.32, iy - ir * 0.32), ir * 0.22, ir * 0.22)
+            # Ресничная линия верхнего века
+            p.setPen(QPen(QColor("#1e293b"), max(1.2, w * 0.011), Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(QRectF(ex - ew, eye_y - eh * open_k, ew * 2, eh * 2 * open_k),
+                      15 * 16, 150 * 16)
+
+        # Брови (реакция на эмоции)
+        brow_lift = -hy * (0.04 if self._emotion in ("happy", "alert") else 0.0)
+        p.setPen(QPen(QColor("#1e293b"), max(1.6, w * 0.015), Qt.SolidLine, Qt.RoundCap))
+        for side in (-1, 1):
+            bx = cx + side * eye_dx
+            extra = -hy * 0.045 if (self._emotion == "curious" and side == 1) else 0.0
+            by = eye_y - eh * 1.85 + brow_lift + extra
+            tilt = (0.06 if self._emotion == "focused" else -0.02) * side
+            p.drawLine(QPointF(bx - ew * 0.85, by + ew * tilt), QPointF(bx + ew * 0.85, by - ew * tilt))
+
+        # Нос (тонкая тень переносицы и кончика)
+        p.setPen(QPen(QColor(175, 140, 128, 155), max(1.0, w * 0.008), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx, head_cy - hy * 0.02), QPointF(cx - w * 0.01, head_cy + hy * 0.24))
+        p.drawArc(QRectF(cx - w * 0.022, head_cy + hy * 0.21, w * 0.044, h * 0.022), 200 * 16, 140 * 16)
+
+        # Губы (мягкая улыбка или открытый рот при речи)
+        mouth_y = head_cy + hy * 0.54
+        mw = hx * 0.34
+        if speak_lvl > 0.05:
+            mh = hy * (0.04 + 0.14 * speak_lvl)
+            p.setPen(QPen(QColor("#9d6e6c"), max(1.2, w * 0.010)))
+            p.setBrush(QColor("#2c1519"))
+            p.drawEllipse(QPointF(cx, mouth_y), mw * 0.82, mh)
+        else:
+            smile = hy * (0.055 if self._emotion == "happy" else 0.020)
+            p.setPen(QPen(QColor("#a87b78"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
+            mpath = QPainterPath()
+            mpath.moveTo(cx - mw, mouth_y - smile * 0.4)
+            mpath.quadTo(cx, mouth_y + smile, cx + mw, mouth_y - smile * 0.4)
+            p.drawPath(mpath)
+
+        # Фирменное LED-кольцо CyberLife на правом виске
+        led_r = w * 0.038
+        led_cx, led_cy = cx + hx * 0.78, head_cy - hy * 0.34
+        p.setPen(Qt.NoPen)
         p.setBrush(QColor("#0d0a17"))
-        p.drawEllipse(QPoint(int(led_cx), int(led_cy)), int(led_r * 1.5), int(led_r * 1.5))
-        pen = QPen(QColor(color), max(1.6, w * 0.014))
+        p.drawEllipse(QPointF(led_cx, led_cy), led_r * 1.4, led_r * 1.4)
+        pen = QPen(color, max(1.5, w * 0.013))
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
-                  int(-self._rot * 16), int(120 * 16))
-        p.setPen(QPen(QColor(255, 255, 255, 140), max(1.0, w * 0.008)))
+                  int(-self._rot * 16), int(140 * 16))
+        p.setPen(QPen(QColor(255, 255, 255, 160), max(1.0, w * 0.007)))
         p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
-                  int((-self._rot + 150) * 16), int(40 * 16))
+                  int((-self._rot + 165) * 16), int(45 * 16))
+        p.restore()
+        p.end()
+
+    def _paint_aria_2d(self, now: float, blink: float, speak_lvl: float) -> None:
+        """Женственный стилизованный 2D-портрет «Ария» (без мужского шлема)."""
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+        cx = w / 2.0
+        color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["thinking"]))
+        if self._emotion == "happy":
+            color = QColor("#f472b6")
+        t = now - self._t0
+        bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.011)
+
+        # Задние локоны волос (глубокий индиго-сливовый)
+        head_cy = h * 0.39 + bob
+        hx, hy = w * 0.215, h * 0.245
+        p.setPen(Qt.NoPen)
+        back_hair = QLinearGradient(cx, head_cy - hy * 1.1, cx, h * 0.85)
+        back_hair.setColorAt(0.0, QColor("#3b2868"))
+        back_hair.setColorAt(1.0, QColor("#1c1236"))
+        p.setBrush(QBrush(back_hair))
+        hair_bg = QPainterPath()
+        hair_bg.moveTo(cx - hx * 1.24, h * 0.72)
+        hair_bg.cubicTo(cx - hx * 1.38, head_cy, cx - hx * 1.15, head_cy - hy * 1.22, cx, head_cy - hy * 1.22)
+        hair_bg.cubicTo(cx + hx * 1.15, head_cy - hy * 1.22, cx + hx * 1.38, head_cy, cx + hx * 1.24, h * 0.72)
+        hair_bg.quadraticCurveTo(cx, h * 0.78, cx - hx * 1.24, h * 0.72)
+        p.drawPath(hair_bg)
+
+        # Плечи и жакет Арии
+        body_top = h * 0.69 + bob
+        jacket = QLinearGradient(cx, body_top, cx, h)
+        jacket.setColorAt(0.0, QColor("#433470"))
+        jacket.setColorAt(1.0, QColor("#1f173b"))
+        p.setBrush(QBrush(jacket))
+        body_path = QPainterPath()
+        bw = w * 0.33
+        body_path.moveTo(cx - bw, h)
+        body_path.cubicTo(cx - bw, body_top, cx - w * 0.14, body_top - h * 0.025, cx - w * 0.08, body_top)
+        body_path.lineTo(cx + w * 0.08, body_top)
+        body_path.cubicTo(cx + w * 0.14, body_top - h * 0.025, cx + bw, body_top, cx + bw, h)
+        body_path.closeSubpath()
+        p.drawPath(body_path)
+
+        # Сияющий ромб-кристалл на груди
+        p.setPen(QPen(color, max(1.4, w * 0.011)))
+        p.setBrush(Qt.NoBrush)
+        cr = w * 0.030
+        cy_gem = h * 0.85 + bob * 0.3
+        gem = QPainterPath()
+        gem.moveTo(cx, cy_gem - cr)
+        gem.lineTo(cx + cr, cy_gem)
+        gem.lineTo(cx, cy_gem + cr)
+        gem.lineTo(cx - cr, cy_gem)
+        gem.closeSubpath()
+        p.drawPath(gem)
+
+        # Изящная шея
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#f5dfd6"))
+        p.drawRoundedRect(QRectF(cx - w * 0.055, h * 0.55 + bob, w * 0.11, h * 0.15), 4, 4)
+
+        # Голова с лёгким наклоном
+        p.save()
+        p.translate(cx, head_cy)
+        p.rotate(self._tilt_deg)
+        p.translate(-cx, -head_cy)
+
+        face_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
+        face_g.setColorAt(0.0, QColor("#fdf0eb"))
+        face_g.setColorAt(0.7, QColor("#f5dbd2"))
+        face_g.setColorAt(1.0, QColor("#e6c2b7"))
+        p.setBrush(QBrush(face_g))
+        face = QPainterPath()
+        face.moveTo(cx - hx * 0.92, head_cy - hy * 0.22)
+        face.cubicTo(cx - hx * 0.94, head_cy - hy * 0.92, cx + hx * 0.94, head_cy - hy * 0.92, cx + hx * 0.92, head_cy - hy * 0.22)
+        face.cubicTo(cx + hx * 0.86, head_cy + hy * 0.54, cx + hx * 0.34, head_cy + hy * 0.96, cx, head_cy + hy * 0.98)
+        face.cubicTo(cx - hx * 0.34, head_cy + hy * 0.96, cx - hx * 0.86, head_cy + hy * 0.54, cx - hx * 0.92, head_cy - hy * 0.22)
+        p.drawPath(face)
+
+        # Нежный румянец
+        p.setBrush(QColor(244, 130, 146, 52))
+        for side in (-1, 1):
+            p.drawEllipse(QPointF(cx + side * hx * 0.54, head_cy + hy * 0.22), hx * 0.22, hy * 0.11)
+
+        # Передние пряди и косая чёлка
+        p.setBrush(QBrush(back_hair))
+        bang = QPainterPath()
+        bang.moveTo(cx - hx * 1.05, head_cy - hy * 0.10)
+        bang.cubicTo(cx - hx * 1.08, head_cy - hy * 1.10, cx + hx * 1.08, head_cy - hy * 1.10, cx + hx * 1.05, head_cy - hy * 0.10)
+        bang.cubicTo(cx + hx * 0.80, head_cy - hy * 0.65, cx + hx * 0.18, head_cy - hy * 0.42, cx - hx * 0.05, head_cy - hy * 0.58)
+        bang.cubicTo(cx - hx * 0.32, head_cy - hy * 0.45, cx - hx * 0.82, head_cy - hy * 0.65, cx - hx * 1.05, head_cy - hy * 0.10)
+        p.drawPath(bang)
+
+        # Кибер-ободок со светящимися точками
+        p.setPen(QPen(color, max(1.5, w * 0.012), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(cx - hx * 1.06, head_cy - hy * 0.98, hx * 2.12, hy * 1.40), 25 * 16, 130 * 16)
+
+        # Глаза с ресницами и фиолетово-лавандовой радужкой
+        eye_y = head_cy - hy * 0.04
+        eye_dx = hx * 0.41
+        ew, eh = hx * 0.27, hy * 0.145
+        open_k = max(0.08, 1.0 - blink * 0.92)
+        gx = self._gaze_x * (ew * 0.18)
+        gy = self._gaze_y * (eh * 0.24)
+        for side in (-1, 1):
+            ex = cx + side * eye_dx
+            p.setBrush(QColor("#ffffff"))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(ex, eye_y), ew, eh * open_k)
+            if open_k > 0.25:
+                ir = min(ew * 0.60, eh * 0.92)
+                ix = ex + gx
+                iy = eye_y + gy
+                p.setBrush(QColor("#7c3aed"))
+                p.drawEllipse(QPointF(ix, iy), ir, ir * min(1.0, open_k * 1.15))
+                p.setBrush(QColor("#090d16"))
+                p.drawEllipse(QPointF(ix, iy), ir * 0.46, ir * 0.46 * min(1.0, open_k * 1.15))
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(ix - ir * 0.30, iy - ir * 0.30), ir * 0.24, ir * 0.24)
+            p.setPen(QPen(QColor("#1e1336"), max(1.4, w * 0.012), Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(QRectF(ex - ew * 1.04, eye_y - eh * open_k, ew * 2.08, eh * 2 * open_k),
+                      10 * 16, 160 * 16)
+
+        # Брови
+        p.setPen(QPen(QColor("#2c1d4d"), max(1.2, w * 0.011), Qt.SolidLine, Qt.RoundCap))
+        for side in (-1, 1):
+            bx = cx + side * eye_dx
+            extra = -hy * 0.04 if (self._emotion == "curious" and side == 1) else 0.0
+            by = eye_y - eh * 1.85 + extra
+            p.drawArc(QRectF(bx - ew * 0.9, by - eh * 0.4, ew * 1.8, eh * 0.9), 20 * 16, 140 * 16)
+
+        # Носик
+        p.setPen(QPen(QColor(185, 138, 132, 130), max(1.0, w * 0.007), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(QRectF(cx - w * 0.018, head_cy + hy * 0.20, w * 0.036, h * 0.018), 200 * 16, 140 * 16)
+
+        # Губы
+        mouth_y = head_cy + hy * 0.54
+        mw = hx * 0.31
+        if speak_lvl > 0.05:
+            mh = hy * (0.04 + 0.14 * speak_lvl)
+            p.setPen(QPen(QColor("#c85a77"), max(1.2, w * 0.010)))
+            p.setBrush(QColor("#381523"))
+            p.drawEllipse(QPointF(cx, mouth_y), mw * 0.78, mh)
+        else:
+            smile = hy * (0.065 if self._emotion == "happy" else 0.035)
+            p.setPen(QPen(QColor("#c85a77"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
+            mpath = QPainterPath()
+            mpath.moveTo(cx - mw, mouth_y - smile * 0.45)
+            mpath.quadTo(cx, mouth_y + smile, cx + mw, mouth_y - smile * 0.45)
+            p.drawPath(mpath)
+
         p.restore()
         p.end()

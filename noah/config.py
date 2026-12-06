@@ -186,6 +186,7 @@ DEFAULTS: dict = {
         "language": "ru",            # язык интерфейса (ru | en | ...)
         "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)
         "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
+        "avatar_camera": "portrait", # ракурс 3D-камеры: portrait | bust | full
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "avatar_size": 150,

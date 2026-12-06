@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
-    QSizePolicy,
+    QSizePolicy, QSlider,
 )
 
 # Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
@@ -209,6 +209,12 @@ QFrame#card { background: rgba(26, 26, 46, 0.82); border: 1px solid @BORDER@;
               border-radius: 14px; }
 QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
                     background: rgba(30, 30, 52, 0.90); }
+QFrame#cardActive { background: rgba(139, 92, 246, 0.14); border: 2px solid @ACCENT@;
+                    border-radius: 14px; }
+QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: @BG3@; }
+QSlider::sub-page:horizontal { border-radius: 3px; background: @ACCENT@; }
+QSlider::handle:horizontal { width: 16px; height: 16px; margin: -5px 0; border-radius: 8px;
+                             background: #ffffff; border: 2px solid @ACCENT@; }
 QLabel#heroTitle { font-size: 26px; font-weight: 800; color: #ffffff; }
 QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
 QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
@@ -1033,14 +1039,15 @@ class Panel(QMainWindow):
     PAGE_MIND = 12
     # 7 специализированных разделов (Студия, Генератор, Архитектура, Безопасность, Авто+Офис, Поиск+Агенты, Разум PRO)
     PAGE_STUDIO, PAGE_APPGEN, PAGE_ARCHMAP, PAGE_SECURITY = range(13, 17)
-    PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO = range(17, 20)
+    PAGE_AUTOMATION, PAGE_SEARCH_AGENTS, PAGE_MIND_PRO, PAGE_AVATAR = range(17, 21)
     PAGE_LABELS = [(0, "Командный центр"), (1, "Диалог"), (2, "Напоминания"),
                    (3, "Память"), (4, "Действия"), (5, "Настройки"), (6, "Журнал"),
                    (7, "Пользователи"), (8, "Контакты"), (9, "Навыки"),
                    (10, "Проекты"), (11, "Проводник"), (12, "Разум"),
                    (13, "Студия"), (14, "Приложения"), (15, "Архитектура"),
                    (16, "Безопасность"), (17, "Авто и Офис"),
-                   (18, "Поиск и Агенты"), (19, "Разум PRO")]
+                   (18, "Поиск и Агенты"), (19, "Разум PRO"),
+                   (20, "Персонаж")]
 
     # v0.9.4 «Говорящий Ной»: голос из аудио-потока → GUI (Qt сам переносит
     # сигнал в поток интерфейса — трогать виджеты из потока звука нельзя)
@@ -1618,8 +1625,8 @@ class Panel(QMainWindow):
         # Проекты, Файлы) — с иконками, как в современных лаунчерах
         groups = (
             ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
-            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (3, "memory", "Память"),
-                        (8, "contact", "Контакты"))),
+            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
+                        (3, "memory", "Память"), (8, "contact", "Контакты"))),
             ("ИНСТРУМЕНТЫ", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
                              (10, "folder", "Проекты"), (11, "folder", "Проводник"),
                              (4, "zap", "Действия"))),
@@ -2733,6 +2740,7 @@ class Panel(QMainWindow):
         self.stack.addWidget(self._automation_page()) # 17 «Авто и Офис»
         self.stack.addWidget(self._search_agents_page())  # 18 «Поиск и Агенты»
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
+        self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
         return self.stack
 
     def _switch_page(self, idx: int) -> None:
@@ -2783,6 +2791,8 @@ class Panel(QMainWindow):
             self.bus.send({"type": "search_agents.action", "action": "browser_status"})
         elif idx == self.PAGE_MIND_PRO:
             self.bus.send({"type": "mind_pro.action", "action": "status"})
+        elif idx == self.PAGE_AVATAR:
+            self._refresh_avatar_page()
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -4641,6 +4651,585 @@ class Panel(QMainWindow):
         v.addStretch(1)
         return w
 
+    def _avatar_page(self) -> QWidget:
+        w, v = self._wrap_scroll_page(
+            "Персонаж и 3D-аватар",
+            "Живой 3D/2D предпросмотр, настройка размера и ракурса, тест мимики и речи, "
+            "галерея 40+ CC0-моделей Grab3D и импорт своих .vrm / .glb файлов.",
+        )
+        # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
+        top_row = QHBoxLayout()
+        top_row.setSpacing(14)
+
+        # Левая карточка: живая сцена предпросмотра
+        prev_card = self._card()
+        prev_card.setFixedWidth(290)
+        pv = QVBoxLayout(prev_card)
+        pv.setContentsMargins(16, 14, 16, 14)
+        pv.setSpacing(10)
+        pv.addWidget(self._card_title("Живой предпросмотр"))
+
+        self._avp_stage_box = QFrame()
+        self._avp_stage_box.setFixedSize(256, 256)
+        self._avp_stage_box.setStyleSheet(
+            "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.62, "
+            "stop:0 #231e4f, stop:0.65 #131129, stop:1 #0b0a17); "
+            "border: 1px solid rgba(167, 139, 250, 0.35); border-radius: 16px; }"
+        )
+        stage_lay = QVBoxLayout(self._avp_stage_box)
+        stage_lay.setContentsMargins(18, 18, 18, 18)
+        stage_lay.setAlignment(Qt.AlignCenter)
+        self._avp_stage_lay = stage_lay
+        self._avp_preview = None
+        pv.addWidget(self._avp_stage_box, 0, Qt.AlignHCenter)
+
+        self.avp_status_lbl = QLabel("Активен: Андроид RK900")
+        self.avp_status_lbl.setObjectName("pageSub")
+        self.avp_status_lbl.setWordWrap(True)
+        self.avp_status_lbl.setAlignment(Qt.AlignCenter)
+        pv.addWidget(self.avp_status_lbl)
+        top_row.addWidget(prev_card, 0)
+
+        # Правая карточка: Параметры + Тест мимики + Импорт
+        ctrl_card = self._card()
+        cv = QVBoxLayout(ctrl_card)
+        cv.setContentsMargins(16, 14, 16, 14)
+        cv.setSpacing(10)
+        cv.addWidget(self._card_title("Параметры отображения и живость"))
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        # Размер на экране (90..280 px)
+        sz_row = QHBoxLayout()
+        cur_sz = int(self.cfg.get("ui", {}).get("avatar_size", 150) or 150)
+        self.avp_size_slider = QSlider(Qt.Horizontal)
+        self.avp_size_slider.setRange(90, 280)
+        self.avp_size_slider.setValue(max(90, min(280, cur_sz)))
+        self.avp_size_val = QLabel(f"{self.avp_size_slider.value()} px")
+        self.avp_size_val.setFixedWidth(56)
+        self.avp_size_slider.valueChanged.connect(self._on_avatar_size_changed)
+        sz_row.addWidget(self.avp_size_slider, 1)
+        sz_row.addWidget(self.avp_size_val)
+        form.addRow("Размер на экране:", sz_row)
+
+        # Ракурс камеры 3D
+        self.avp_cam_cmb = QComboBox()
+        _no_wheel(self.avp_cam_cmb)
+        for clbl, cmode in (("Портрет (крупно)", "portrait"),
+                            ("По пояс", "bust"),
+                            ("В полный рост", "full")):
+            self.avp_cam_cmb.addItem(clbl, cmode)
+        cur_cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait").lower()
+        cidx = self.avp_cam_cmb.findData(cur_cam)
+        self.avp_cam_cmb.setCurrentIndex(cidx if cidx >= 0 else 0)
+        self.avp_cam_cmb.currentIndexChanged.connect(
+            lambda _i: self._on_avatar_camera_changed(str(self.avp_cam_cmb.currentData() or "portrait"))
+        )
+        form.addRow("Ракурс 3D-камеры:", self.avp_cam_cmb)
+
+        # Режим рендера (синхронизируется с Настройками)
+        self.avp_rend_cmb = QComboBox()
+        _no_wheel(self.avp_rend_cmb)
+        for rlbl, rval in (
+            ("Авто (3D WebEngine + 2D откат)", "auto"),
+            ("Живой 3D (WebEngine + Three.js / VRM)", "web3d"),
+            ("Лёгкий 2D (QPainter)", "qpainter"),
+        ):
+            self.avp_rend_cmb.addItem(rlbl, rval)
+        cur_r = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto").lower()
+        ridx = self.avp_rend_cmb.findData(cur_r)
+        self.avp_rend_cmb.setCurrentIndex(ridx if ridx >= 0 else 0)
+        self.avp_rend_cmb.currentIndexChanged.connect(self._on_avatar_page_renderer_changed)
+        form.addRow("Движок рендера:", self.avp_rend_cmb)
+
+        # Поверх окон + сброс позиции
+        vis_row = QHBoxLayout()
+        self.avp_cb_show = QCheckBox("Показывать поверх всех окон")
+        self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
+        self.avp_cb_show.toggled.connect(self._on_avatar_page_show_toggled)
+        btn_reset_pos = QPushButton("⌖ Сбросить место")
+        btn_reset_pos.setObjectName("miniGhost")
+        btn_reset_pos.setCursor(Qt.PointingHandCursor)
+        btn_reset_pos.clicked.connect(self._avatar_reset_position)
+        vis_row.addWidget(self.avp_cb_show, 1)
+        vis_row.addWidget(btn_reset_pos)
+        form.addRow("Оверлей:", vis_row)
+        cv.addLayout(form)
+
+        # Тест состояний и эмоций
+        cv.addWidget(QLabel("Проверка состояний и мимики:"))
+        state_flow = FlowLayout(margin=0, spacing=6)
+        for slbl, sval in (
+            ("Покой", "idle"),
+            ("Слушает", "listening"),
+            ("Думает", "thinking"),
+            ("Действует", "acting"),
+            ("Ждёт ответа", "waiting_confirm"),
+            ("Ошибка", "error"),
+        ):
+            sb = QPushButton(slbl)
+            sb.setObjectName("miniGhost")
+            sb.setCursor(Qt.PointingHandCursor)
+            sb.clicked.connect(lambda _=False, st=sval: self._avatar_test_state(st))
+            state_flow.addWidget(sb)
+        cv.addLayout(state_flow)
+
+        emo_flow = FlowLayout(margin=0, spacing=6)
+        for elbl, eval_s in (
+            ("Нейтрально", "neutral"),
+            ("Радость", "happy"),
+            ("Любопытство", "curious"),
+            ("Фокус", "focused"),
+            ("Тревога", "alert"),
+        ):
+            eb = QPushButton(elbl)
+            eb.setObjectName("miniGhost")
+            eb.setCursor(Qt.PointingHandCursor)
+            eb.clicked.connect(lambda _=False, em=eval_s: self._avatar_test_emotion(em))
+            emo_flow.addWidget(eb)
+        b_talk = QPushButton("🗣 Тест липсинка (3 с)")
+        b_talk.setObjectName("miniGhost")
+        b_talk.setCursor(Qt.PointingHandCursor)
+        b_talk.clicked.connect(self._avatar_test_speech)
+        emo_flow.addWidget(b_talk)
+        b_nod = QPushButton("👋 Кивок")
+        b_nod.setObjectName("miniGhost")
+        b_nod.setCursor(Qt.PointingHandCursor)
+        b_nod.clicked.connect(self._avatar_test_nod)
+        emo_flow.addWidget(b_nod)
+        cv.addLayout(emo_flow)
+
+        # Кнопки импорта своих моделей
+        imp_row = FlowLayout(margin=0, spacing=8)
+        b_imp = QPushButton("＋ Импорт .vrm / .glb…")
+        b_imp.setObjectName("ghost")
+        b_imp.setCursor(Qt.PointingHandCursor)
+        b_imp.clicked.connect(self._avatar_import_vrm)
+        b_scan = QPushButton("📁 Папка с моделями…")
+        b_scan.setObjectName("ghost")
+        b_scan.setCursor(Qt.PointingHandCursor)
+        b_scan.clicked.connect(self._avatar_scan_folder)
+        b_spr = QPushButton("🎨 Сгенерировать спрайты 2D")
+        b_spr.setObjectName("ghost")
+        b_spr.setCursor(Qt.PointingHandCursor)
+        b_spr.setToolTip("Создать PNG-спрайты из текущей GLB-модели через render_sprites (нужен trimesh)")
+        b_spr.clicked.connect(self._avatar_render_sprites_cur)
+        for btn_x in (b_imp, b_scan, b_spr):
+            imp_row.addWidget(btn_x)
+        cv.addLayout(imp_row)
+        cv.addStretch(1)
+        top_row.addWidget(ctrl_card, 1)
+        v.addLayout(top_row)
+
+        # ── Нижняя карточка: Галерея персонажей с фильтрами ──
+        gal_card = self._card()
+        gv = QVBoxLayout(gal_card)
+        gv.setContentsMargins(16, 14, 16, 14)
+        gv.setSpacing(10)
+        gv.addWidget(self._card_title("Галерея персонажей (встроенные, Grab3D CC0 и свои файлы)"))
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        self.avp_search = QLineEdit()
+        self.avp_search.setPlaceholderText("Поиск персонажа по имени или описанию…")
+        self.avp_search.textChanged.connect(lambda _t: self._rebuild_avatar_gallery())
+        self.avp_cb_ready_only = QCheckBox("Только готовые")
+        self.avp_cb_ready_only.toggled.connect(lambda _b: self._rebuild_avatar_gallery())
+        filter_row.addWidget(self.avp_search, 1)
+        filter_row.addWidget(self.avp_cb_ready_only)
+        gv.addLayout(filter_row)
+
+        self._avp_cat = "all"
+        self._avp_cat_btns: dict[str, QPushButton] = {}
+        cat_flow = FlowLayout(margin=0, spacing=6)
+        for cat_id, cat_name in alib.GALLERY_CATEGORIES:
+            cb = QPushButton(cat_name)
+            cb.setObjectName("chipBtn")
+            cb.setCheckable(True)
+            cb.setChecked(cat_id == "all")
+            cb.setCursor(Qt.PointingHandCursor)
+            cb.clicked.connect(lambda _=False, cid=cat_id: self._set_avatar_gallery_cat(cid))
+            self._avp_cat_btns[cat_id] = cb
+            cat_flow.addWidget(cb)
+        gv.addLayout(cat_flow)
+
+        self._avp_grid_host = QWidget()
+        self._avp_grid = QGridLayout(self._avp_grid_host)
+        self._avp_grid.setContentsMargins(0, 4, 0, 0)
+        self._avp_grid.setSpacing(10)
+        gv.addWidget(self._avp_grid_host)
+        v.addWidget(gal_card)
+        v.addStretch(1)
+        return w
+
+    def _ensure_avatar_preview(self) -> None:
+        if not hasattr(self, "_avp_stage_lay"):
+            return
+        if self._avp_preview is None:
+            rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            prev = Avatar(size=220, fps=24, parent=self._avp_stage_box,
+                          renderer=rend, embedded=True, camera_mode=cam)
+            self._avp_stage_lay.addWidget(prev, 0, Qt.AlignCenter)
+            self._avp_preview = prev
+            prev.show()
+
+    def _sync_avatar_preview(self) -> None:
+        prev = getattr(self, "_avp_preview", None)
+        if prev is None:
+            return
+        cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+        if cur and (alib.is_builtin(cur) or alib.style_ready(cur)):
+            prev.set_style(cur)
+        rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+        if prev._renderer_pref != rend:
+            prev.set_renderer(rend)
+        cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+        prev.set_camera_mode(cam)
+        if hasattr(self, "avp_status_lbl"):
+            name = alib.MODELS.get(cur, {}).get("name", cur)
+            rmode = prev.renderer_mode()
+            self.avp_status_lbl.setText(
+                f"Активен: {name} · профиль «{getattr(self, '_profile_v', 'default')}» · рендер {rmode}"
+            )
+
+    def _refresh_avatar_page(self) -> None:
+        if not hasattr(self, "_avp_grid"):
+            return
+        self._ensure_avatar_preview()
+        self._sync_avatar_preview()
+        if hasattr(self, "avp_size_slider"):
+            cur_sz = int(self.cfg.get("ui", {}).get("avatar_size", 150) or 150)
+            self.avp_size_slider.blockSignals(True)
+            self.avp_size_slider.setValue(max(90, min(280, cur_sz)))
+            self.avp_size_slider.blockSignals(False)
+            self.avp_size_val.setText(f"{self.avp_size_slider.value()} px")
+        if hasattr(self, "avp_cam_cmb"):
+            cur_cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            idx = self.avp_cam_cmb.findData(cur_cam)
+            if idx >= 0:
+                self.avp_cam_cmb.blockSignals(True)
+                self.avp_cam_cmb.setCurrentIndex(idx)
+                self.avp_cam_cmb.blockSignals(False)
+        if hasattr(self, "avp_rend_cmb"):
+            cur_r = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
+            idx = self.avp_rend_cmb.findData(cur_r)
+            if idx >= 0:
+                self.avp_rend_cmb.blockSignals(True)
+                self.avp_rend_cmb.setCurrentIndex(idx)
+                self.avp_rend_cmb.blockSignals(False)
+        if hasattr(self, "avp_cb_show"):
+            self.avp_cb_show.blockSignals(True)
+            self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
+            self.avp_cb_show.blockSignals(False)
+        self._rebuild_avatar_gallery()
+
+    def _set_avatar_gallery_cat(self, cat_id: str) -> None:
+        self._avp_cat = cat_id
+        for cid, btn in getattr(self, "_avp_cat_btns", {}).items():
+            btn.setChecked(cid == cat_id)
+        self._rebuild_avatar_gallery()
+
+    def _rebuild_avatar_gallery(self) -> None:
+        if not hasattr(self, "_avp_grid"):
+            return
+        while self._avp_grid.count():
+            item = self._avp_grid.takeAt(0)
+            wdg = item.widget()
+            if wdg is not None:
+                wdg.deleteLater()
+
+        q = self.avp_search.text().strip().lower() if hasattr(self, "avp_search") else ""
+        ready_only = bool(self.avp_cb_ready_only.isChecked()) if hasattr(self, "avp_cb_ready_only") else False
+        cat = getattr(self, "_avp_cat", "all")
+        active_st = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+
+        rows = []
+        for m in alib.list_models():
+            grp = str(m.get("ui_group") or ("builtin" if m.get("builtin") else "casual"))
+            if cat != "all" and grp != cat:
+                continue
+            if ready_only and not m.get("ready"):
+                continue
+            if q:
+                hay = f"{m.get('name', '')} {m.get('style', '')} {m.get('desc', '')}".lower()
+                if q not in hay:
+                    continue
+            rows.append(m)
+
+        if not rows:
+            empty = QLabel("По выбранным фильтрам персонажей не найдено.")
+            empty.setObjectName("pageSub")
+            self._avp_grid.addWidget(empty, 0, 0)
+            return
+
+        cols = 3
+        for idx, m in enumerate(rows):
+            st = str(m["style"])
+            is_act = (st == active_st)
+            is_ready = bool(m.get("ready"))
+
+            card = QFrame()
+            card.setObjectName("cardActive" if is_act else "card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(12, 10, 12, 10)
+            cl.setSpacing(6)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(10)
+            thumb = QLabel()
+            thumb.setFixedSize(46, 46)
+            thumb.setAlignment(Qt.AlignCenter)
+            pp = alib.portrait_path(st) if not m.get("builtin") else None
+            pm_ok = False
+            if pp is not None:
+                try:
+                    pm = QPixmap(str(pp))
+                    if not pm.isNull():
+                        thumb.setPixmap(pm.scaled(46, 46, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+                        pm_ok = True
+                except Exception:
+                    pm_ok = False
+            if not pm_ok:
+                if st == "android":
+                    thumb.setText("RK")
+                    thumb.setStyleSheet(
+                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0ea5e9, stop:1 #1e293b); "
+                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                    )
+                elif st == "aria-3d":
+                    thumb.setText("АР")
+                    thumb.setStyleSheet(
+                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #8b5cf6, stop:1 #312e81); "
+                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                    )
+                else:
+                    thumb.setText("3D" if is_ready else "CC0")
+                    thumb.setStyleSheet(
+                        "background: rgba(139, 92, 246, 0.18); color: #c4b5fd; "
+                        "font-weight: 700; font-size: 12px; border-radius: 10px;"
+                    )
+            hdr.addWidget(thumb)
+
+            title_box = QVBoxLayout()
+            title_box.setSpacing(2)
+            t_lbl = QLabel(str(m.get("name", st)))
+            t_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #ffffff;")
+            t_lbl.setWordWrap(True)
+            badge_txt = str(m.get("ui_badge") or ("Встроенный" if m.get("builtin") else "CC0 3D"))
+            if is_act:
+                badge_txt += " · ★ Активен"
+            elif is_ready:
+                badge_txt += " · ✓ Готов"
+            b_lbl = QLabel(badge_txt)
+            b_lbl.setStyleSheet("font-size: 11px; color: #a78bfa;" if is_act or is_ready else "font-size: 11px; color: #94a3b8;")
+            title_box.addWidget(t_lbl)
+            title_box.addWidget(b_lbl)
+            hdr.addLayout(title_box, 1)
+            cl.addLayout(hdr)
+
+            desc_lbl = QLabel(str(m.get("desc", "")))
+            desc_lbl.setObjectName("pageSub")
+            desc_lbl.setWordWrap(True)
+            desc_lbl.setMaximumHeight(40)
+            cl.addWidget(desc_lbl)
+
+            act_row = QHBoxLayout()
+            act_row.setSpacing(6)
+            if is_act:
+                btn = QPushButton("✓ Выбран сейчас")
+                btn.setObjectName("ghost")
+                btn.setEnabled(False)
+            elif is_ready:
+                btn = QPushButton("Выбрать")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, s=st: self._select_avatar_style(s))
+            else:
+                btn = QPushButton("Скачать и выбрать")
+                btn.setObjectName("ghost")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, s=st: self._avatar_install(explicit_style=s))
+            act_row.addWidget(btn, 1)
+
+            if m.get("custom"):
+                b_del = QPushButton("✕")
+                b_del.setObjectName("danger")
+                b_del.setFixedWidth(34)
+                b_del.setCursor(Qt.PointingHandCursor)
+                b_del.setToolTip("Удалить импортированный файл")
+                b_del.clicked.connect(lambda _=False, s=st: self._avatar_remove_custom(s))
+                act_row.addWidget(b_del)
+
+            cl.addLayout(act_row)
+            self._avp_grid.addWidget(card, idx // cols, idx % cols)
+
+    def _select_avatar_style(self, style: str) -> None:
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+        try:
+            fresh = cfgmod.load()
+            alib.bind_profile_avatar(fresh, getattr(self, "_profile_v", None), style)
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+        try:
+            alib.set_active(style)
+        except Exception:
+            pass
+        if hasattr(self, "cmb_avatar_style"):
+            idx = self.cmb_avatar_style.findData(style)
+            if idx >= 0:
+                self.cmb_avatar_style.blockSignals(True)
+                self.cmb_avatar_style.setCurrentIndex(idx)
+                self.cmb_avatar_style.blockSignals(False)
+        if self.avatar is not None:
+            self.avatar.set_style(style)
+        self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
+
+    def _avatar_remove_custom(self, style: str) -> None:
+        if alib.remove_custom(style):
+            cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+            if cur == style:
+                self._select_avatar_style("android")
+            else:
+                self._refresh_avatar_combo()
+                self._rebuild_avatar_gallery()
+
+    def _on_avatar_size_changed(self, size: int) -> None:
+        sz = max(80, min(360, int(size or 150)))
+        self.cfg.setdefault("ui", {})["avatar_size"] = sz
+        if hasattr(self, "avp_size_slider"):
+            self.avp_size_slider.blockSignals(True)
+            self.avp_size_slider.setValue(max(90, min(280, sz)))
+            self.avp_size_slider.blockSignals(False)
+        if hasattr(self, "avp_size_val"):
+            self.avp_size_val.setText(f"{sz} px")
+        if self.avatar is not None and hasattr(self.avatar, "set_size"):
+            self.avatar.set_size(sz)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_size"] = sz
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_camera_changed(self, mode: str) -> None:
+        m = str(mode or "portrait").strip().lower()
+        if m not in ("portrait", "bust", "full"):
+            m = "portrait"
+        self.cfg.setdefault("ui", {})["avatar_camera"] = m
+        if hasattr(self, "avp_cam_cmb"):
+            idx = self.avp_cam_cmb.findData(m)
+            if idx >= 0:
+                self.avp_cam_cmb.blockSignals(True)
+                self.avp_cam_cmb.setCurrentIndex(idx)
+                self.avp_cam_cmb.blockSignals(False)
+        if self.avatar is not None and hasattr(self.avatar, "set_camera_mode"):
+            self.avatar.set_camera_mode(m)
+        if getattr(self, "_avp_preview", None) is not None:
+            self._avp_preview.set_camera_mode(m)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_camera"] = m
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_page_renderer_changed(self, _idx: int) -> None:
+        if not hasattr(self, "avp_rend_cmb"):
+            return
+        rend = str(self.avp_rend_cmb.currentData() or "auto")
+        if hasattr(self, "cmb_avatar_renderer"):
+            ridx = self.cmb_avatar_renderer.findData(rend)
+            if ridx >= 0:
+                self.cmb_avatar_renderer.setCurrentIndex(ridx)
+                return
+        self.cfg.setdefault("ui", {})["avatar_renderer"] = rend
+        if self.avatar is not None:
+            self.avatar.set_renderer(rend)
+        self._sync_avatar_preview()
+
+    def _on_avatar_page_show_toggled(self, checked: bool) -> None:
+        if hasattr(self, "cb_avatar"):
+            self.cb_avatar.setChecked(bool(checked))
+        else:
+            self._show_avatar(bool(checked))
+
+    def _avatar_reset_position(self) -> None:
+        try:
+            from noah.ui.avatar import POS_FILE
+            if POS_FILE.exists():
+                POS_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+        if self.avatar is not None:
+            self.avatar.place_default()
+        self._toast(APP_NAME, "Позиция аватара сброшена в правый нижний угол.", 4000)
+
+    def _avatar_test_state(self, st: str) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_state(st)
+
+    def _avatar_test_emotion(self, em: str) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_emotion(em, duration_s=4.5)
+
+    def _avatar_test_speech(self) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None:
+                w.set_speaking(True, 0.80)
+        QTimer.singleShot(2800, lambda: [
+            w.set_speaking(False)
+            for w in (self.avatar, getattr(self, "_avp_preview", None))
+            if w is not None
+        ])
+
+    def _avatar_test_nod(self) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None and hasattr(w, "trigger_nod"):
+                w.trigger_nod()
+
+    def _avatar_scan_folder(self) -> None:
+        try:
+            folder = QFileDialog.getExistingDirectory(self, "Папка с 3D-моделями (.vrm / .glb)", str(Path.home()))
+        except Exception:
+            folder = ""
+        if not folder:
+            return
+        try:
+            added = alib.scan_folder(folder)
+            self._refresh_avatar_combo()
+            self._refresh_avatar_page()
+            self._toast(APP_NAME, f"Найдено и подключено моделей: {len(added)}.", 5000)
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось просканировать папку: {exc}", 6000)
+
+    def _avatar_render_sprites_cur(self) -> None:
+        cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
+        if alib.is_builtin(cur):
+            self._toast(APP_NAME, "Встроенные 3D-персонажи не нуждаются в спрайтах.", 5000)
+            return
+        mp = alib.resolve_3d_model_path(cur) or alib.model_path(cur)
+        if mp is None:
+            self._toast(APP_NAME, "Сначала скачайте или импортируйте 3D-модель.", 5000)
+            return
+
+        def _work():
+            import subprocess, sys as _sys
+            r = subprocess.run(
+                [_sys.executable, "-m", "noah.ui.render_sprites", "--model", str(mp), "--style", cur],
+                capture_output=True, text=True, timeout=300,
+            )
+            ok = (r.returncode == 0 and alib.sprites_ready(cur))
+            self.avatar_install_done.emit((cur, cur, alib.portrait_ready(cur), True, ok, ""))
+
+        threading.Thread(target=_work, daemon=True, name="avatar-render-sprites").start()
+        self._toast(APP_NAME, f"Генерирую спрайты для «{cur}» в фоне…", 5000)
+
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
 
@@ -5748,6 +6337,11 @@ class Panel(QMainWindow):
         self.cmb_avatar_renderer.setCurrentIndex(_ridx if _ridx >= 0 else 0)
         self.cmb_avatar_renderer.currentIndexChanged.connect(self._avatar_renderer_changed)
         flu.addRow("Рендер аватара:", self.cmb_avatar_renderer)
+        _btn_open_studio = QPushButton("🎭 Открыть Студию персонажа и галерею (40+ моделей)…")
+        _btn_open_studio.setObjectName("ghost")
+        _btn_open_studio.setCursor(Qt.PointingHandCursor)
+        _btn_open_studio.clicked.connect(lambda: self._switch_page(self.PAGE_AVATAR))
+        flu.addRow("", _btn_open_studio)
         # совместимость со старым кодом/тестами: кнопка «Самурай» — это
         # установка выбранной модели (раньше проект знал только самурая)
         self.btn_samurai = self.btn_avatar_install
@@ -8003,13 +8597,16 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_aidx)
                     self.cmb_avatar_style.blockSignals(False)
-            if self.avatar is not None and (_p_avatar == "android" or alib.style_ready(_p_avatar)):
+            if self.avatar is not None and (alib.is_builtin(_p_avatar) or alib.style_ready(_p_avatar)):
                 self.avatar.set_style(_p_avatar)
             try:
                 ve.ENGINE.reconfigure(self.cfg)
             except Exception:
                 pass
             self._apply_ui_language(_p_lang)
+            self._sync_avatar_preview()
+            self._rebuild_avatar_gallery()
+            self._update_avatar_lib_label()
             self._refresh_users()
             # v0.8.0 «конфиденциальность»: чужой диалог не остаётся на экране —
             # при смене профиля чат очищается, у каждого свои сообщения
@@ -8957,6 +9554,10 @@ class Panel(QMainWindow):
         cfg["ui"]["avatar_style"] = _sel_avatar
         if hasattr(self, "cmb_avatar_renderer"):
             cfg["ui"]["avatar_renderer"] = str(self.cmb_avatar_renderer.currentData() or "auto")
+        if hasattr(self, "avp_size_slider"):
+            cfg["ui"]["avatar_size"] = int(self.avp_size_slider.value())
+        if hasattr(self, "avp_cam_cmb"):
+            cfg["ui"]["avatar_camera"] = str(self.avp_cam_cmb.currentData() or "portrait")
         _sel_lang = i18nmod.normalize_lang(
             str(self.cmb_ui_lang.currentData() or "ru")
             if hasattr(self, "cmb_ui_lang") else "ru"
@@ -9214,6 +9815,8 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
         self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
 
     def _avatar_renderer_changed(self, _idx: int) -> None:
         if not hasattr(self, "cmb_avatar_renderer"):
@@ -9229,6 +9832,13 @@ class Panel(QMainWindow):
         if self.avatar is not None and hasattr(self.avatar, "set_renderer"):
             actual = self.avatar.set_renderer(rend)
             self._toast(APP_NAME, f"Рендер аватара: {actual} (выбрано {rend}).", 5000)
+        if hasattr(self, "avp_rend_cmb"):
+            ridx = self.avp_rend_cmb.findData(rend)
+            if ridx >= 0:
+                self.avp_rend_cmb.blockSignals(True)
+                self.avp_rend_cmb.setCurrentIndex(ridx)
+                self.avp_rend_cmb.blockSignals(False)
+        self._sync_avatar_preview()
         self._update_avatar_lib_label()
 
     def _avatar_import_vrm(self) -> None:
@@ -9259,6 +9869,8 @@ class Panel(QMainWindow):
             if self.avatar is not None:
                 self.avatar.set_style(style)
             self._update_avatar_lib_label()
+            self._sync_avatar_preview()
+            self._rebuild_avatar_gallery()
             self._toast(APP_NAME, f"3D-модель «{style}» ({info['format'].upper()}) подключена к профилю.", 6000)
         except Exception as exc:
             self._toast(APP_NAME, f"Импорт модели не удался: {exc}", 7000)
@@ -9292,6 +9904,7 @@ class Panel(QMainWindow):
             17: "nav.automation",
             18: "nav.search_agents",
             19: "nav.mind_pro",
+            20: "nav.avatar",
         }
         for b in getattr(self, "nav_buttons", []) or []:
             try:
@@ -9420,13 +10033,13 @@ class Panel(QMainWindow):
         finally:
             self.cmb_avatar_style.blockSignals(False)
 
-    def _avatar_install(self) -> None:
+    def _avatar_install(self, explicit_style: str | None = None) -> None:
         """v0.36.4: скачать выбранную модель библиотеки Grab3D (CC0).
 
         В фоновом потоке: портрет, GLB-модель и генерация спрайтов состояний;
         результат возвращается в Qt-поток строго через сигнал avatar_install_done.
         """
-        style = str(self.cmb_avatar_style.currentData() or "android")
+        style = str(explicit_style or self.cmb_avatar_style.currentData() or "android")
         if style == "android":
             self._toast(APP_NAME, "Встроенный андроид уже готов — файлы не нужны.",
                         5000)
@@ -9520,10 +10133,13 @@ class Panel(QMainWindow):
             self.cfg = fresh_cfg
         except Exception:
             self.cfg.setdefault("ui", {})["avatar_style"] = style
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
         self._refresh_avatar_combo(select_style=style)
         if self.avatar is not None:
             self.avatar.set_style(style)
         self._update_avatar_lib_label()
+        self._sync_avatar_preview()
+        self._rebuild_avatar_gallery()
         if sprites_ok:
             self._toast(APP_NAME,
                         f"Аватар «{name}» готов полностью: портрет, модель и "
@@ -9825,7 +10441,8 @@ class Panel(QMainWindow):
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
             rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
-            self.avatar = Avatar(size=size, fps=fps, renderer=rend)
+            cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
+            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam)
             # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
             _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
@@ -9841,6 +10458,9 @@ class Panel(QMainWindow):
                     except Exception:
                         pass
             self.avatar.openPanelRequested.connect(self._raise_panel)
+            self.avatar.openGalleryRequested.connect(lambda: (self._raise_panel(), self._switch_page(self.PAGE_AVATAR)))
+            self.avatar.sizeChanged.connect(self._on_avatar_size_changed)
+            self.avatar.cameraModeChanged.connect(self._on_avatar_camera_changed)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()
@@ -9852,6 +10472,10 @@ class Panel(QMainWindow):
                 pass
             self.avatar.close()
             self.avatar = None
+        if hasattr(self, "avp_cb_show"):
+            self.avp_cb_show.blockSignals(True)
+            self.avp_cb_show.setChecked(bool(show))
+            self.avp_cb_show.blockSignals(False)
 
     def changeEvent(self, event) -> None:  # noqa: N802
         if event.type() == QEvent.WindowStateChange:
@@ -9904,6 +10528,11 @@ class Panel(QMainWindow):
             pass
         self.bus.stop()
         NotificationBubble.close_all()
+        if getattr(self, "_avp_preview", None) is not None:
+            try:
+                self._avp_preview.shutdown_web3d()
+            except Exception:
+                pass
         if self.avatar:
             try:
                 self.avatar.shutdown_web3d()
