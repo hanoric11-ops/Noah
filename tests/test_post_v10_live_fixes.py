@@ -530,3 +530,35 @@ def test_remote_ask_chat_ignores_chat_status_and_validates_content_length(tmp_pa
     assert j1["status"] == "done" and "уже существует" not in j1["summary"].lower()
     assert j2["status"] == "done" and "уже существует" not in j2["summary"].lower()
 
+
+def test_hwprobe_ram_gb_windows_fallback_without_psutil(monkeypatch):
+    import builtins
+    import noah.hwprobe as hp
+
+    real_import = builtins.__import__
+
+    def _no_psutil(name, *args, **kwargs):
+        if name == "psutil":
+            raise ImportError("psutil mocked missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_psutil)
+    monkeypatch.setattr(hp.sys, "platform", "win32")
+
+    class _FakeKernel32:
+        @staticmethod
+        def GlobalMemoryStatusEx(ptr):
+            ptr._obj.ullTotalPhys = 32 * (1 << 30)
+            return 1
+
+    fake_ctypes = types.SimpleNamespace(
+        Structure=__import__("ctypes").Structure,
+        c_ulong=__import__("ctypes").c_ulong,
+        c_ulonglong=__import__("ctypes").c_ulonglong,
+        sizeof=__import__("ctypes").sizeof,
+        byref=__import__("ctypes").byref,
+        windll=types.SimpleNamespace(kernel32=_FakeKernel32()),
+    )
+    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
+    assert hp._ram_gb() == 32.0
+
