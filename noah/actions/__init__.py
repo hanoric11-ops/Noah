@@ -82,10 +82,37 @@ def execute(name: str, args: dict) -> str:
     if action is None:
         return f"Неизвестное действие: {name}"
     try:
-        return str(action.func(**(args or {})))
+        try:
+            from noah.supervisor import clear_thread_whitelist_block
+            clear_thread_whitelist_block()
+        except Exception:
+            pass
+        out = str(action.func(**(args or {})))
+        try:
+            from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
+            low = out.lower()
+            if "не внесён в белые списки" not in low and "not in the guardian whitelist" not in low:
+                blk = pop_recent_whitelist_block(max_age_s=6.0, clear=False, thread_only=True)
+                if blk and any(m in low for m in ("ошибка", "недоступ", "сбой", "не удалось", "таймаут")):
+                    pop_recent_whitelist_block(max_age_s=6.0, clear=True, thread_only=True)
+                    return format_whitelist_blocked_message(
+                        str(blk.get("service") or blk.get("host") or ""),
+                        url=str(blk.get("url") or ""),
+                        reason=str(blk.get("reason") or ""),
+                    )
+        except Exception:
+            pass
+        return out
     except TypeError as e:
         return f"Неверные параметры для «{name}»: {e}"
     except Exception as e:
+        try:
+            from noah.supervisor import find_whitelist_block_in_exception
+            blk = find_whitelist_block_in_exception(e)
+            if blk is not None:
+                return str(blk)
+        except Exception:
+            pass
         return f"Ошибка выполнения «{name}»: {e}"
 
 

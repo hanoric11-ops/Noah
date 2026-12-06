@@ -375,7 +375,9 @@ DEFAULTS: dict = {
         "user_email": "me",
     },
     "security": {
-        "lock_whitelist": False,     # запретить чтение allowed_hosts_extra из config.json
+        "lock_whitelist": False,     # запретить чтение allowed_hosts_extra / auto из config.json
+        "auto_adapt_whitelist": True,  # автоматическая адаптация белых списков (умный допуск)
+        "allowed_hosts_auto": [],    # домены, автоматически проверенные и добавленные Ноем
         "virustotal": {
             "api_key": "",
         },

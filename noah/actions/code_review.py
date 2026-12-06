@@ -129,6 +129,10 @@ def _virustotal_check(file_path: Path) -> dict:
     if not key:
         return {"checked": False, "note": "нет API-ключа VirusTotal — пропущено"}
     try:
+        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+        wl_ok, wl_msg = guard_outbound_url("https://www.virustotal.com/api/v3/", service="virustotal.com")
+        if not wl_ok:
+            return {"checked": False, "note": wl_msg}
         import requests
         data = file_path.read_bytes()
         sha256 = hashlib.sha256(data).hexdigest()
@@ -150,6 +154,12 @@ def _virustotal_check(file_path: Path) -> dict:
             "sha256": sha256,
         }
     except Exception as e:
+        try:
+            blk = find_whitelist_block_in_exception(e)
+            if blk is not None:
+                return {"checked": False, "note": str(blk)}
+        except Exception:
+            pass
         return {"checked": False, "note": f"ошибка VirusTotal: {e}"}
 
 

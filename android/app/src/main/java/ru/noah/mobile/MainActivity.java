@@ -231,7 +231,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         activeTransport = MODE_AUTO;
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0F1420"));
+        scroll.setBackgroundColor(Color.parseColor("#0D0C16"));
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -290,8 +290,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         Button btnPaste = new Button(this);
         btnPaste.setText("📋 " + getString(R.string.paste_config));
         btnPaste.setAllCaps(false);
-        btnPaste.setBackgroundColor(Color.parseColor("#25314D"));
-        btnPaste.setTextColor(Color.parseColor("#E8ECF4"));
+        btnPaste.setBackgroundColor(Color.parseColor("#211E3A"));
+        btnPaste.setTextColor(Color.parseColor("#F0EFF7"));
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         plp.topMargin = dp(14);
@@ -338,8 +338,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         Button connect = new Button(this);
         connect.setText(getString(R.string.connect));
-        connect.setBackgroundColor(Color.parseColor("#4DABF7"));
-        connect.setTextColor(Color.parseColor("#08111F"));
+        connect.setBackgroundColor(Color.parseColor("#8B5CF6"));
+        connect.setTextColor(Color.parseColor("#FFFFFF"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(10);
@@ -391,7 +391,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         LinearLayout waitBox = new LinearLayout(this);
         waitBox.setOrientation(LinearLayout.VERTICAL);
         waitBox.setGravity(Gravity.CENTER);
-        waitBox.setBackgroundColor(Color.parseColor("#0F1420"));
+        waitBox.setBackgroundColor(Color.parseColor("#0D0C16"));
         waitBox.setPadding(dp(24), dp(24), dp(24), dp(24));
 
         TextView msg = makeTitle(getString(R.string.connecting), 16);
@@ -853,17 +853,17 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F1420"));
+        root.setBackgroundColor(Color.parseColor("#0D0C16"));
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(dp(10), dp(8), dp(10), dp(8));
-        bar.setBackgroundColor(Color.parseColor("#161D2E"));
+        bar.setBackgroundColor(Color.parseColor("#161426"));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
         title.setText("Ной · ✈ Telegram-мост");
-        title.setTextColor(Color.parseColor("#34D399"));
+        title.setTextColor(Color.parseColor("#A78BFA"));
         title.setTextSize(14);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(title);
@@ -1223,7 +1223,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private TextView makeTitle(String txt, int sp) {
         TextView tv = new TextView(this);
         tv.setText(txt);
-        tv.setTextColor(Color.parseColor("#E8ECF4"));
+        tv.setTextColor(Color.parseColor("#F0EFF7"));
         tv.setTextSize(sp);
         return tv;
     }
@@ -1231,7 +1231,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private TextView makeLabel(String txt) {
         TextView tv = new TextView(this);
         tv.setText(txt);
-        tv.setTextColor(Color.parseColor("#A5B4CF"));
+        tv.setTextColor(Color.parseColor("#B8B5D0"));
         tv.setTextSize(13);
         tv.setPadding(0, dp(12), 0, dp(4));
         return tv;
@@ -1244,8 +1244,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         ed.setHint(hint);
         ed.setText(value);
         ed.setTextColor(Color.WHITE);
-        ed.setHintTextColor(Color.parseColor("#6B7280"));
-        ed.setBackgroundColor(Color.parseColor("#0B1119"));
+        ed.setHintTextColor(Color.parseColor("#6E6C8A"));
+        ed.setBackgroundColor(Color.parseColor("#161426"));
         ed.setPadding(dp(10), dp(10), dp(10), dp(10));
         box.addView(ed);
         return ed;
@@ -1256,8 +1256,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         b.setText(txt);
         b.setAllCaps(false);
         b.setTextSize(12);
-        b.setTextColor(Color.parseColor("#E8ECF4"));
-        b.setBackgroundColor(Color.parseColor("#25314D"));
+        b.setTextColor(Color.parseColor("#F0EFF7"));
+        b.setBackgroundColor(Color.parseColor("#211E3A"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(4);

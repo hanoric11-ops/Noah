@@ -139,6 +139,10 @@ def _not_configured_msg(cfg: dict) -> str:
 
 
 def _imap_connect(cfg: dict) -> imaplib.IMAP4:
+    from noah.supervisor import guard_outbound_url, WhitelistBlockedError
+    wl_ok, wl_msg = guard_outbound_url(cfg["imap_host"], service=cfg["imap_host"])
+    if not wl_ok:
+        raise WhitelistBlockedError(host=cfg["imap_host"], service=cfg["imap_host"], reason=wl_msg)
     if cfg["use_ssl"]:
         conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(cfg["imap_host"], cfg["imap_port"], timeout=cfg["timeout"])
     else:
@@ -269,6 +273,11 @@ def mail_send(to: str, subject: str, text: str) -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
 
+    from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+    wl_ok, wl_msg = guard_outbound_url(cfg["smtp_host"], service=cfg["smtp_host"])
+    if not wl_ok:
+        return wl_msg
+
     msg = EmailMessage()
     msg["From"] = cfg["address"]
     msg["To"] = to_addr
@@ -288,6 +297,9 @@ def mail_send(to: str, subject: str, text: str) -> str:
                 srv.send_message(msg)
         return f"Почта ({cfg['preset']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
     except Exception as exc:
+        blk = find_whitelist_block_in_exception(exc)
+        if blk is not None:
+            return str(blk)
         return f"Почта: ошибка отправки SMTP — {type(exc).__name__}: {exc}"
 
 

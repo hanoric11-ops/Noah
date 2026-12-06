@@ -232,6 +232,17 @@ def web_search(query: str, max_results: int = 6) -> str:
     wiki_title, wiki_text = _wiki_ru(query)
 
     if not results and not wiki_text:
+        try:
+            from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
+            blk = pop_recent_whitelist_block(max_age_s=10.0)
+            if blk is not None:
+                return format_whitelist_blocked_message(
+                    str(blk.get("service") or blk.get("host") or ""),
+                    url=str(blk.get("url") or ""),
+                    reason=str(blk.get("reason") or ""),
+                )
+        except Exception:
+            pass
         return ("Ошибка: поиск не дал результатов — поисковики не ответили "
                 "(DuckDuckGo, Bing, Википедия). Проверьте интернет и "
                 "попробуйте другой запрос.")
@@ -483,6 +494,17 @@ def get_weather(city: str = "") -> str:
         # геокодер недоступен или город не найден — пробуем wttr.in по названию
         cur = _wttr_now(city)
         if cur is None:
+            try:
+                from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
+                blk = pop_recent_whitelist_block(max_age_s=10.0)
+                if blk is not None:
+                    return format_whitelist_blocked_message(
+                        str(blk.get("service") or blk.get("host") or ""),
+                        url=str(blk.get("url") or ""),
+                        reason=str(blk.get("reason") or ""),
+                    )
+            except Exception:
+                pass
             return (f"Ошибка: город «{city}» не найден или сервисы погоды "
                     "недоступны. Проверьте название и интернет.")
         place = cur.get("name") or city
@@ -493,6 +515,17 @@ def get_weather(city: str = "") -> str:
         if cur is None:
             cur = _wttr_now(f"{res['latitude']},{res['longitude']}")
         if cur is None:
+            try:
+                from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
+                blk = pop_recent_whitelist_block(max_age_s=10.0)
+                if blk is not None:
+                    return format_whitelist_blocked_message(
+                        str(blk.get("service") or blk.get("host") or ""),
+                        url=str(blk.get("url") or ""),
+                        reason=str(blk.get("reason") or ""),
+                    )
+            except Exception:
+                pass
             return ("Ошибка: сервисы погоды сейчас недоступны "
                     "(Open-Meteo и wttr.in не ответили). Проверьте интернет "
                     "и попробуйте ещё раз.")

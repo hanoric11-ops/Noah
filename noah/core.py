@@ -376,9 +376,13 @@ class NoahCore:
         self._tasks = None
         self._screenwatcher = None
         try:
-            from noah.supervisor import Supervisor
+            from noah.supervisor import Supervisor, adapt_whitelist_from_config
             self._supervisor = Supervisor(data_dir=_data_dir)
             self._supervisor_ipc = self._connect_isolated_supervisor(_data_dir)
+            try:
+                adapt_whitelist_from_config(self._config, who="core_startup")
+            except Exception:
+                pass
         except Exception as exc:
             journal_log("ядро", "supervisor_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
@@ -1354,6 +1358,7 @@ class NoahCore:
             # исполнение действий, которые вызвал мозг (максимум 3 круга)
             rounds = 0
             denied_in_turn: set[str] = set()
+            wl_blocked_notes: list[str] = []
             while tcs and self._action_execute is not None and rounds < 3:
                 if _cancel_ev is not None and _cancel_ev.is_set():
                     return {"role": "assistant",
@@ -1422,6 +1427,9 @@ class NoahCore:
                     else:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
+                    _out_l = out.lower()
+                    if "не внесён в белые списки" in _out_l or "not in the guardian whitelist" in _out_l:
+                        wl_blocked_notes.append(out)
                     tool_results.append({
                         "role": "tool",
                         "tool_call_id": str(tc.get("id") or "call_0"),
@@ -1452,6 +1460,11 @@ class NoahCore:
                     tcs = []
                     if not (text_response or "").strip():
                         text_response = "Хорошо, действие отменено."
+
+            if wl_blocked_notes:
+                _tr_l = (text_response or "").lower()
+                if "белые списк" not in _tr_l and "whitelist" not in _tr_l:
+                    text_response = ((text_response or "").strip() + ("\n\n" if (text_response or "").strip() else "") + wl_blocked_notes[-1])
 
             if tcs:
                 names = ", ".join(sorted({str(tc.get("name") or "?") for tc in tcs if tc.get("name")}))
@@ -1505,6 +1518,16 @@ class NoahCore:
                 return {"role": "assistant",
                         "content": "Генерация остановлена пользователем.",
                         "cancelled": True}
+            try:
+                from noah.supervisor import find_whitelist_block_in_exception
+                blk = find_whitelist_block_in_exception(exc)
+                if blk is not None:
+                    return {"role": "assistant", "content": str(blk)}
+            except Exception:
+                pass
+            _exc_str = str(exc)
+            if "не внесён в белые списки" in _exc_str.lower() or "not in the guardian whitelist" in _exc_str.lower():
+                return {"role": "assistant", "content": _exc_str}
             error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "error_router_chat", detail=error_msg, level="e")
@@ -2260,7 +2283,8 @@ class NoahCore:
                     try:
                         from noah.supervisor import (add_allowed_host,
                                                       get_allowed_hosts,
-                                                      remove_allowed_host)
+                                                      remove_allowed_host,
+                                                      verify_whitelist_integrity)
                         if msg_type == "supervisor.host_add":
                             r = add_allowed_host(host, who=who)
                         else:
@@ -2268,13 +2292,64 @@ class NoahCore:
                         result = {"status": "ok" if r.get("ok") else "error",
                                   "message": r.get("error", ""),
                                   "host": host,
-                                  "hosts": get_allowed_hosts()}
+                                  "hosts": get_allowed_hosts(),
+                                  "integrity": verify_whitelist_integrity()}
                     except Exception as exc:
                         result = {"status": "error",
                                   "message": f"{type(exc).__name__}: {exc}"}
                     self._memory.add("supervisor_host_change",
                                      f"{msg_type} host={host} by={who}",
                                      brain="mind")
+
+            elif msg_type == "supervisor.adapt":
+                try:
+                    from noah.supervisor import (
+                        adapt_whitelist_from_config,
+                        get_allowed_hosts,
+                        get_recent_whitelist_blocks,
+                        verify_whitelist_integrity,
+                    )
+                    rep = adapt_whitelist_from_config(who=str(message.get("who") or "panel_adapt"))
+                    result = {
+                        "status": "ok" if rep.get("ok") else "error",
+                        "message": rep.get("summary", ""),
+                        "report": rep,
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                        "recent_blocks": get_recent_whitelist_blocks(15),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
+            elif msg_type == "supervisor.set_auto_adapt":
+                try:
+                    from noah.supervisor import (
+                        adapt_whitelist_from_config,
+                        get_allowed_hosts,
+                        set_auto_adapt_enabled,
+                        verify_whitelist_integrity,
+                    )
+                    enabled = bool(message.get("enabled", True))
+                    r = set_auto_adapt_enabled(enabled, who=str(message.get("who") or "panel"))
+                    rep = adapt_whitelist_from_config(who="auto_adapt_enable") if (r.get("ok") and enabled) else None
+                    result = {
+                        "status": "ok" if r.get("ok") else "error",
+                        "message": (rep.get("summary") if rep else r.get("error", "")),
+                        "auto_adapt": bool(enabled and r.get("ok")),
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
+            elif msg_type == "supervisor.assess_host":
+                try:
+                    from noah.supervisor import assess_host_safety
+                    target = str(message.get("host") or content or "").strip()
+                    v = assess_host_safety(target)
+                    result = {"status": "ok", "verdict": v}
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
 
             else:
                 result = {"role": "assistant",
@@ -3376,6 +3451,7 @@ _KNOWN_TYPES = frozenset((
     "files.rescan", "files.status", "clip.copied",
     "action.confirm_response",
     "supervisor.host_add", "supervisor.host_remove",
+    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.assess_host",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
     # Пул агентов, IPW-метрики, MCP-мост
@@ -4360,13 +4436,42 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             msg_out = ""
             if act == "status":
                 from noah.actions.sandbox import sandbox_status
-                from noah.supervisor import get_allowed_hosts, is_whitelist_locked
+                from noah.supervisor import (
+                    get_allowed_hosts,
+                    get_recent_whitelist_blocks,
+                    is_auto_adapt_enabled,
+                    is_whitelist_locked,
+                    verify_whitelist_integrity,
+                )
                 _hosts = get_allowed_hosts()
+                _wl = verify_whitelist_integrity()
+                _blocks = get_recent_whitelist_blocks(5)
                 _sup_txt = (
                     f"Надзиратель: whitelist {'ЗАБЛОКИРОВАН (строгий режим)' if is_whitelist_locked() else 'активен'}, "
-                    f"разрешённых доменов: {len(_hosts)}."
+                    f"автоадаптация={'ВКЛ' if is_auto_adapt_enabled() else 'ВЫКЛ'}, "
+                    f"доменов={len(_hosts)} (база={_wl.get('base_count')}, "
+                    f"авто={_wl.get('auto_count')}, свои={_wl.get('extra_count')})."
                 )
+                if _blocks:
+                    _sup_txt += "\nНедавние блокировки сервисов:\n" + "\n".join(
+                        f"  • {b.get('service') or b.get('host')} — {b.get('reason') or 'вне белого списка'}"
+                        for b in _blocks
+                    )
                 msg_out = _sup_txt + "\n\n" + sandbox_status()
+            elif act in ("adapt_whitelist", "adapt"):
+                from noah.supervisor import adapt_whitelist_from_config, get_recent_whitelist_blocks
+                rep = adapt_whitelist_from_config(who="security_panel")
+                lines = [str(rep.get("summary") or "")]
+                for it in rep.get("added") or []:
+                    lines.append(f"  + {it.get('host')} ({it.get('reason')}, доверие {it.get('score')}/100)")
+                for it in rep.get("rejected") or []:
+                    lines.append(f"  ✖ {it.get('host')} — отклонено ({it.get('reason')})")
+                blocks = get_recent_whitelist_blocks(5)
+                if blocks:
+                    lines.append("\nНедавние блокировки запросов:")
+                    for b in blocks:
+                        lines.append(f"  • {b.get('service') or b.get('host')} — {b.get('reason') or 'вне белого списка'}")
+                msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
                 msg_out = codebase_security_audit()

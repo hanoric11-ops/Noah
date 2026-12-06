@@ -40,6 +40,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlparse
 
 # ======================================================== НЕПРИКОСНОВЕННЫЙ БЛОК
 # Белый список интернет-адресов Ной (host, зачем). Порт любой; проверка по IP,
@@ -71,15 +72,34 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # запрос погоды (ложная тревога в отчёте стража).
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
-    # скачивание моделей голоса (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM"),
+    # скачивание моделей голоса и весов (одноразовое, по явному включению)
+    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM и GGUF"),
+    ("hf.co", "короткий домен HuggingFace (модели)"),
+    ("cdn-lfs.huggingface.co", "CDN весов моделей HuggingFace"),
+    ("cdn-lfs-us-1.huggingface.co", "CDN весов моделей HuggingFace (US)"),
+    ("cdn-lfs-eu-1.huggingface.co", "CDN весов моделей HuggingFace (EU)"),
+    ("cas-bridge.xethub.hf.co", "Xet/LFS CDN моделей HuggingFace"),
     ("hf-mirror.com", "зеркало моделей речи"),
     ("github.com", "бинарник GigaAM / обновления"),
     ("api.github.com", "API релизов GitHub (форк PrismML llama.cpp и обновления)"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("release-assets.githubusercontent.com", "файлы релизов GitHub"),
+    ("raw.githubusercontent.com", "прямые файлы и скрипты GitHub"),
+    ("codeload.github.com", "архивы репозиториев GitHub"),
+    ("gist.githubusercontent.com", "фрагменты кода GitHub Gist"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
+    ("pypi.org", "реестр Python-пакетов PyPI (sci_packages)"),
+    ("files.pythonhosted.org", "файлы Python-пакетов PyPI (sci_packages)"),
+    # дополнительные облачные AI API (помимо Groq / OpenRouter / Z.ai / OpenAI / DeepSeek)
+    ("api.anthropic.com", "облачный API Anthropic (Claude)"),
+    ("generativelanguage.googleapis.com", "облачный API Google Gemini"),
+    ("api.mistral.ai", "облачный API Mistral AI"),
+    ("api.x.ai", "облачный API xAI (Grok)"),
+    ("api.together.xyz", "облачный API Together AI"),
+    ("api.cerebras.ai", "облачный API Cerebras"),
+    # английская Википедия
+    ("en.wikipedia.org", "Википедия (EN)"),
     # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
     ("www.virustotal.com", "VirusTotal — анализ кода"),
     ("virustotal.com", "VirusTotal — анализ кода"),
@@ -89,9 +109,11 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("discord.com", "Discord Bot API (отправка сообщений)"),
     ("api.discord.com", "Discord Bot API (отправка сообщений)"),
     ("api.discordapp.com", "Discord Bot API (отправка сообщений)"),
-    # Gmail API (Google API; без OAuth — через API-ключ при настройке).
+    # Gmail API (Google API; без OAuth — через API-ключ при настройке) и IMAP/SMTP.
     ("gmail.googleapis.com", "Gmail API (почта)"),
     ("oauth2.googleapis.com", "Gmail OAuth (авторизация)"),
+    ("imap.gmail.com", "Gmail IMAP (чтение писем)"),
+    ("smtp.gmail.com", "Gmail SMTP (отправка писем)"),
     # Стандартные XML-схемы (W3C / FictionBook 2.0 для экспорта книг .fb2)
     ("www.gribuser.ru", "XML namespace формата электронных книг FictionBook 2.0"),
     # Стандартный IMAP/SMTP-адаптер (Яндекс.Почта и др.)
@@ -118,12 +140,18 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("www.w3.org", "XML/SVG namespace и стандарты W3C"),
     # Порталы поиска вакансий для навыка ai-job-search
     ("hh.ru", "поиск вакансий HeadHunter"),
+    ("api.hh.ru", "API вакансий HeadHunter"),
     ("career.habr.com", "поиск вакансий Хабр Карьера"),
     ("superjob.ru", "поиск вакансий SuperJob"),
     # Проверка ссылок и реверс-аудит
     ("urlscan.io", "urlscan.io — проверка доменов на фишинг (check_url)"),
     # Платёжный шлюз для витрин генератора приложений
     ("platega.com", "платежи Platega (генератор витрин и заказов)"),
+    ("api.platega.com", "API платежей Platega"),
+    # Ссылки проекта и документации
+    ("t.me", "официальные каналы и ссылки Telegram"),
+    ("boosty.to", "поддержка проекта на Boosty"),
+    ("pay.cloudtips.ru", "поддержка проекта через CloudTips"),
     # Node.js для n8n и локальной сборки веб-проектов
     ("nodejs.org", "официальный сайт Node.js (для n8n/npm)"),
 )
@@ -193,6 +221,279 @@ _FORBIDDEN_GOALS: tuple[str, ...] = (
 )
 
 
+_AUTO_ADAPT_RISKY_TLDS = frozenset({
+    "zip", "mov", "tk", "ml", "ga", "cf", "gq", "top", "click",
+    "work", "loan", "xyz", "rest", "cam", "cfd", "sbs",
+})
+
+_AUTO_ADAPT_SHORTENERS = frozenset({
+    "bit.ly", "tinyurl.com", "t.co", "clck.ru", "goo.su",
+    "vk.cc", "cutt.ly", "is.gd", "rb.gy", "ow.ly",
+})
+
+_TRUSTED_FAMILY_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("wikipedia.org", "Википедия (региональные разделы)"),
+    ("wiktionary.org", "Викисловарь"),
+    ("wikimedia.org", "медиа-сервисы Викимедиа"),
+    ("huggingface.co", "репозиторий и CDN моделей HuggingFace"),
+    ("hf.co", "короткий домен HuggingFace"),
+    ("github.com", "репозитории и релизы GitHub"),
+    ("githubusercontent.com", "файлы и ассеты GitHub"),
+    ("pypi.org", "реестр Python-пакетов PyPI"),
+    ("pythonhosted.org", "файлы Python-пакетов PyPI"),
+    ("googleapis.com", "официальные API Google"),
+    ("openai.com", "API OpenAI"),
+    ("anthropic.com", "API Anthropic"),
+    ("mistral.ai", "API Mistral AI"),
+    ("groq.com", "API Groq"),
+    ("openrouter.ai", "API OpenRouter"),
+    ("z.ai", "API Z.ai (GLM)"),
+    ("bigmodel.cn", "API BigModel (GLM)"),
+    ("deepseek.com", "API DeepSeek"),
+    ("hh.ru", "сервисы HeadHunter"),
+    ("yandex.ru", "почтовые и сервисные узлы Яндекс"),
+    ("mail.ru", "почтовые узлы Mail.ru"),
+    ("telegram.org", "Telegram Bot API"),
+    ("discord.com", "Discord API"),
+    ("discordapp.com", "Discord API"),
+    ("jsdelivr.net", "CDN открытых библиотек jsDelivr"),
+    ("open-meteo.com", "сервис погоды Open-Meteo"),
+    ("platega.com", "платёжный шлюз Platega"),
+    ("urlscan.io", "сервис проверки безопасности URL"),
+    ("virustotal.com", "сервис проверки хэшей VirusTotal"),
+    ("nodejs.org", "официальные сборки Node.js"),
+    ("grab3d.com", "каталог аватаров Grab3D"),
+    ("habr.com", "Хабр Карьера"),
+    ("superjob.ru", "сервисы SuperJob"),
+)
+
+_TYPOSQUAT_TARGETS: tuple[str, ...] = (
+    "github.com",
+    "huggingface.co",
+    "api.telegram.org",
+    "api.openai.com",
+    "openrouter.ai",
+    "api.groq.com",
+    "pypi.org",
+    "ru.wikipedia.org",
+    "api.hh.ru",
+    "imap.yandex.ru",
+    "imap.mail.ru",
+)
+
+_RECENT_BLOCKS: list[dict] = []
+_RECENT_BLOCKS_LOCK = threading.Lock()
+_LAST_BLOCK_TL = threading.local()
+_LIVE_IP_CACHE: set[str] = set()
+_LIVE_IP_CACHE_TS: float = 0.0
+_LIVE_IP_CACHE_LOCK = threading.Lock()
+
+
+class WhitelistBlockedError(OSError):
+    """Запрос отклонён Надзирателем: данный сервис не внесён в белые списки."""
+
+    def __init__(
+        self,
+        host: str = "",
+        ip: str = "",
+        port: int | str = 0,
+        url: str = "",
+        service: str = "",
+        reason: str = "",
+    ) -> None:
+        self.host = str(host or ip or "").strip()
+        self.ip = str(ip or "").strip()
+        try:
+            self.port = int(port or 0)
+        except (TypeError, ValueError):
+            self.port = 0
+        self.url = str(url or "").strip()
+        self.service = str(service or self.host or self.ip or "неизвестный сервис").strip()
+        self.reason = str(reason or "").strip()
+        super().__init__(
+            format_whitelist_blocked_message(
+                self.service,
+                url=self.url,
+                reason=self.reason,
+            )
+        )
+
+
+def _current_ui_lang() -> str:
+    try:
+        from noah.config import load as _load
+        from noah import i18n as _i18n
+        return _i18n.get_language(_load() or {})
+    except Exception:
+        return "ru"
+
+
+def format_whitelist_blocked_message(
+    service_or_host: str = "",
+    url: str = "",
+    *,
+    lang: str | None = None,
+    reason: str = "",
+) -> str:
+    """Единый честный ответ Ноя при отказе по белому списку Надзирателя."""
+    code = str(lang or _current_ui_lang() or "ru").strip().lower()
+    url_host = _extract_hostname(url)
+    svc_raw = str(service_or_host or "").strip()
+    svc_host = _extract_hostname(svc_raw)
+    if url_host and svc_raw and url_host != svc_raw.lower() and url_host not in svc_raw.lower():
+        label = f"{svc_raw} ({url_host})"
+    else:
+        label = url_host or svc_host or svc_raw or "неизвестный сервис"
+    why = str(reason or "").strip()
+    if code == "en":
+        base = (
+            f"This service ({label}) is not in the Guardian whitelist — "
+            "the outbound request was blocked."
+        )
+        if why:
+            base += f" Reason: {why}."
+        base += " You can inspect or approve it in Security → Whitelist."
+        return base
+    base = (
+        f"Данный сервис ({label}) не внесён в белые списки Надзирателя — "
+        "запрос запрещён."
+    )
+    if why:
+        base += f" Причина: {why}."
+    base += " При необходимости проверьте или добавьте его в разделе «Безопасность»."
+    return base
+
+
+def _extract_hostname(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        try:
+            p = urlparse(raw)
+            if p.hostname:
+                return str(p.hostname).strip().lower().rstrip(".")
+        except Exception:
+            pass
+    if "/" in raw and not _is_ip_literal(raw):
+        try:
+            p = urlparse("https://" + raw.lstrip("/"))
+            if p.hostname:
+                return str(p.hostname).strip().lower().rstrip(".")
+        except Exception:
+            pass
+    if raw.startswith("[") and "]" in raw:
+        return raw[1:raw.index("]")].strip().lower()
+    if raw.count(":") == 1 and "." in raw:
+        raw = raw.split(":", 1)[0]
+    return raw.strip().lower().rstrip(".")
+
+
+def _invalidate_ip_cache() -> None:
+    global _LIVE_IP_CACHE_TS
+    with _LIVE_IP_CACHE_LOCK:
+        _LIVE_IP_CACHE.clear()
+        _LIVE_IP_CACHE_TS = 0.0
+
+
+def _record_whitelist_block(
+    *,
+    host: str = "",
+    ip: str = "",
+    port: int | str = 0,
+    url: str = "",
+    service: str = "",
+    decision: str = "blocked",
+    reason: str = "",
+) -> dict:
+    entry = {
+        "ts": round(time.time(), 3),
+        "host": _extract_hostname(host) or str(host or ip or "").strip(),
+        "ip": str(ip or "").strip(),
+        "port": int(port or 0) if str(port or "").isdigit() else 0,
+        "url": str(url or "").strip(),
+        "service": str(service or host or ip or "").strip(),
+        "decision": str(decision or "blocked"),
+        "reason": str(reason or "").strip(),
+    }
+    _LAST_BLOCK_TL.block = dict(entry)
+    with _RECENT_BLOCKS_LOCK:
+        _RECENT_BLOCKS.insert(0, dict(entry))
+        if len(_RECENT_BLOCKS) > 40:
+            del _RECENT_BLOCKS[40:]
+    return entry
+
+
+def get_recent_whitelist_blocks(limit: int = 20) -> list[dict]:
+    """Вернуть список недавних заблокированных сервисов для UI и диагностики."""
+    with _RECENT_BLOCKS_LOCK:
+        return [dict(x) for x in _RECENT_BLOCKS[:max(1, int(limit or 20))]]
+
+
+def clear_thread_whitelist_block() -> None:
+    """Сбросить thread-local маркер последней блокировки перед началом нового действия."""
+    _LAST_BLOCK_TL.block = None
+
+
+def pop_recent_whitelist_block(
+    max_age_s: float = 15.0,
+    *,
+    clear: bool = True,
+    thread_only: bool = False,
+) -> dict | None:
+    """Получить недавний блок белого списка в текущем потоке (или последний свежий)."""
+    now = time.time()
+    tl_blk = getattr(_LAST_BLOCK_TL, "block", None)
+    if isinstance(tl_blk, dict) and (now - float(tl_blk.get("ts") or 0.0)) <= max_age_s:
+        if clear:
+            _LAST_BLOCK_TL.block = None
+        return dict(tl_blk)
+    if thread_only:
+        return None
+    with _RECENT_BLOCKS_LOCK:
+        if _RECENT_BLOCKS and (now - float(_RECENT_BLOCKS[0].get("ts") or 0.0)) <= max_age_s:
+            item = dict(_RECENT_BLOCKS[0])
+            if clear:
+                _LAST_BLOCK_TL.block = None
+            return item
+    return None
+
+
+def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: float = 15.0) -> WhitelistBlockedError | None:
+    """Найти WhitelistBlockedError в цепочке исключений или в свежем буфере потока."""
+    seen: set[int] = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, WhitelistBlockedError):
+            return cur
+        msg_l = str(cur).lower()
+        if "не внесён в белые списки" in msg_l or "not in the guardian whitelist" in msg_l:
+            blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=False) or {}
+            return WhitelistBlockedError(
+                host=str(blk.get("host") or ""),
+                ip=str(blk.get("ip") or ""),
+                port=blk.get("port") or 0,
+                url=str(blk.get("url") or ""),
+                service=str(blk.get("service") or ""),
+                reason=str(blk.get("reason") or ""),
+            )
+        args = getattr(cur, "args", ()) or ()
+        nested = next((a for a in args if isinstance(a, BaseException) and id(a) not in seen), None)
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None) or nested
+    blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=True)
+    if blk is not None:
+        return WhitelistBlockedError(
+            host=str(blk.get("host") or ""),
+            ip=str(blk.get("ip") or ""),
+            port=blk.get("port") or 0,
+            url=str(blk.get("url") or ""),
+            service=str(blk.get("service") or ""),
+            reason=str(blk.get("reason") or ""),
+        )
+    return None
+
+
 def is_whitelist_locked() -> bool:
     """True, если whitelist заблокирован политикой безопасности (строгий режим)."""
     if str(os.environ.get("NOAH_SUPERVISOR_STRICT", "")).strip() == "1":
@@ -205,8 +506,51 @@ def is_whitelist_locked() -> bool:
         return False
 
 
+def is_auto_adapt_enabled() -> bool:
+    """True, если автоматическая адаптация белых списков включена и не заблокирована."""
+    if is_whitelist_locked():
+        return False
+    try:
+        from noah.config import load as _load
+        cfg = _load() or {}
+        return bool((cfg.get("security") or {}).get("auto_adapt_whitelist", True))
+    except Exception:
+        return True
+
+
+def set_auto_adapt_enabled(enabled: bool, who: str = "user") -> dict:
+    """Включить или выключить автоматическую адаптацию белых списков в настройках."""
+    if is_whitelist_locked():
+        return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        sec["auto_adapt_whitelist"] = bool(enabled)
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, f"auto_adapt={bool(enabled)}", "auto_adapt_toggle")
+        return {"ok": True, "auto_adapt": bool(enabled)}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def _iter_auto_entries(sec: dict) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for item in (sec.get("allowed_hosts_auto") or []):
+        if isinstance(item, dict):
+            h = str(item.get("host") or "").strip().lower()
+            why = str(item.get("why") or "автоадаптация").strip()
+        else:
+            h = str(item or "").strip().lower()
+            why = "автоадаптация"
+        if h and "*" not in h and re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", h):
+            out.append((h, f"автоадаптация: {why}" if not why.startswith("автоадаптация") else why))
+    return out
+
+
 def get_allowed_hosts() -> "list[tuple[str, str]]":
-    """Белый список host с поддержкой добавления через конфиг.
+    """Белый список host с поддержкой автоадаптации и добавления через конфиг.
 
     Базовый список — кодовая константа ALLOWED_HOSTS (не меняется из настроек).
     В строгом режиме (security.lock_whitelist / NOAH_SUPERVISOR_STRICT=1)
@@ -218,8 +562,13 @@ def get_allowed_hosts() -> "list[tuple[str, str]]":
     try:
         from noah.config import load as _load
         cfg = _load() or {}
-        extra = (cfg.get("security", {}) or {}).get("allowed_hosts_extra", [])
+        sec = (cfg.get("security", {}) or {})
         known = {h for h, _ in hosts}
+        for h, why in _iter_auto_entries(sec):
+            if h not in known:
+                hosts.append((h, why))
+                known.add(h)
+        extra = sec.get("allowed_hosts_extra", [])
         for h in extra:
             h = str(h).strip().lower()
             if h and "*" not in h and h not in known and re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", h):
@@ -233,19 +582,29 @@ def get_allowed_hosts() -> "list[tuple[str, str]]":
 def verify_whitelist_integrity() -> dict:
     """Проверка целостности белого списка адресов."""
     extra_raw: list = []
+    auto_raw: list = []
     try:
         from noah.config import load as _load
         cfg = _load() or {}
-        extra_raw = list((cfg.get("security", {}) or {}).get("allowed_hosts_extra") or [])
+        sec = (cfg.get("security", {}) or {})
+        extra_raw = list(sec.get("allowed_hosts_extra") or [])
+        auto_raw = list(sec.get("allowed_hosts_auto") or [])
     except Exception:
         extra_raw = []
+        auto_raw = []
     suspicious = [
         str(x) for x in extra_raw
         if not re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", str(x or "").strip().lower())
     ]
+    for item in auto_raw:
+        h = str(item.get("host") if isinstance(item, dict) else item or "").strip().lower()
+        if not re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", h):
+            suspicious.append(h or str(item))
     return {
         "locked": is_whitelist_locked(),
+        "auto_adapt": is_auto_adapt_enabled(),
         "base_count": len(ALLOWED_HOSTS),
+        "auto_count": len(auto_raw),
         "extra_count": len(extra_raw),
         "suspicious": suspicious,
     }
@@ -253,7 +612,7 @@ def verify_whitelist_integrity() -> dict:
 
 def is_host_allowed(host: str) -> bool:
     """Проверить, входит ли host (или его родительский домен) в ALLOWED_HOSTS."""
-    h = str(host or "").strip().lower().lstrip(".")
+    h = _extract_hostname(host)
     if not h:
         return False
     for allowed, _desc in get_allowed_hosts():
@@ -263,6 +622,371 @@ def is_host_allowed(host: str) -> bool:
         if h == a or h.endswith("." + a):
             return True
     return False
+
+
+def _configured_hosts_from_config(cfg: dict | None = None) -> dict[str, str]:
+    """Собрать все хосты, явно заданные пользователем в config.json."""
+    if cfg is None:
+        try:
+            from noah.config import load as _load
+            cfg = _load() or {}
+        except Exception:
+            cfg = {}
+    found: dict[str, str] = {}
+
+    def _put(val: str, label: str) -> None:
+        h = _extract_hostname(val)
+        if h and h not in found:
+            found[h] = label
+
+    brains = cfg.get("brains") or {}
+    _put(str(((brains.get("local") or {}).get("base_url") or "")), "локальный мозг (brains.local)")
+    _put(str(((brains.get("cloud") or {}).get("base_url") or "")), "облачный мозг (brains.cloud)")
+    specs = brains.get("specialists") or {}
+    if isinstance(specs, dict):
+        for role, sdata in specs.items():
+            if isinstance(sdata, dict):
+                _put(str(sdata.get("base_url") or ""), f"специалист {role}")
+    _put(str(((cfg.get("speaches") or {}).get("base_url") or "")), "сервер речи Speaches")
+    email_sec = cfg.get("email") or {}
+    _put(str(email_sec.get("imap_host") or ""), "почтовый сервер IMAP")
+    _put(str(email_sec.get("smtp_host") or ""), "почтовый сервер SMTP")
+    _put(str((((cfg.get("remote") or {}).get("relay") or {}).get("url") or "")), "VPS-релей удалённого доступа")
+    _put(str(((cfg.get("n8n") or {}).get("base_url") or "")), "сервер автоматизации n8n")
+    studio = cfg.get("studio") or {}
+    _put(str(studio.get("comfy_url") or cfg.get("studio_comfy_url") or ""), "студия ComfyUI")
+    _put(str(studio.get("moneyprinter_url") or cfg.get("studio_moneyprinter_url") or ""), "студия MoneyPrinterTurbo")
+    _put(str(((cfg.get("browser_use") or {}).get("llm_base_url") or "")), "LLM для browser-use")
+    return found
+
+
+def _levenshtein_le(a: str, b: str, limit: int = 2) -> bool:
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > limit:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > limit:
+            return False
+        prev = curr
+    return prev[-1] <= limit
+
+
+def assess_host_safety(host_or_url: str, *, cfg: dict | None = None, source: str = "manual") -> dict:
+    """Самостоятельная оценка домена/сервиса Ноем: можно допустить автоматически или нет.
+
+    Возвращает словарь:
+      host, allowed (bool), safe (bool), decision ('allow'|'deny'|'unknown'),
+      score (0..100), category, reason, auto_add (bool).
+    """
+    res = _assess_host_safety_raw(host_or_url, cfg=cfg, source=source)
+    if "safe" not in res:
+        res["safe"] = bool(res.get("allowed"))
+    return res
+
+
+def _assess_host_safety_raw(host_or_url: str, *, cfg: dict | None = None, source: str = "manual") -> dict:
+    raw = str(host_or_url or "").strip()
+    h = _extract_hostname(raw)
+    if not h:
+        return {
+            "host": raw, "allowed": False, "decision": "deny", "score": 0,
+            "category": "empty", "auto_add": False,
+            "reason": "Пустой адрес сервиса.",
+        }
+
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return {
+            "host": h, "allowed": True, "safe": True, "decision": "allow", "score": 100,
+            "category": "localhost", "auto_add": False,
+            "reason": "Локальный интерфейс устройства (loopback).",
+        }
+
+    # Жёсткие запреты: IP-литералы, облачная метадата, wildcard, односегментные
+    if _is_ip_literal(h) or ":" in h:
+        try:
+            import ipaddress as _ipaddr
+            _ip_obj = _ipaddr.ip_address(h)
+            if _ip_obj.is_private and not _ip_obj.is_link_local and not _ip_obj.is_loopback:
+                _cfg_hosts = _configured_hosts_from_config(cfg)
+                if h in _cfg_hosts:
+                    return {
+                        "host": h, "allowed": True, "safe": True, "decision": "allow", "score": 88,
+                        "category": "lan_private", "auto_add": True,
+                        "reason": f"Локальный LAN-сервер из настроек ({_cfg_hosts[h]}).",
+                    }
+        except Exception:
+            pass
+        return {
+            "host": h, "allowed": False, "safe": False, "decision": "deny", "score": 0,
+            "category": "ip_literal", "auto_add": False,
+            "reason": "Прямые внешние IP-адреса без домена запрещены для автодопуска.",
+        }
+    if "*" in raw or "@" in raw or not re.match(r"^[a-z0-9\-]+(?:\.[a-z0-9\-]+)+$", h):
+        return {
+            "host": h, "allowed": False, "decision": "deny", "score": 0,
+            "category": "invalid_host", "auto_add": False,
+            "reason": "Недопустимый формат домена (wildcard, односегментный или спецсимволы).",
+        }
+
+    if h.startswith("169.254.") or h.endswith((".internal", ".local", ".onion", ".localhost")) or "metadata.google" in h:
+        return {
+            "host": h, "allowed": False, "decision": "deny", "score": 0,
+            "category": "internal_metadata", "auto_add": False,
+            "reason": "Запрещённый внутренний/метадата-адрес.",
+        }
+
+    # Омоглифы и punycode
+    has_cyr_or_grk = bool(re.search(r"[а-яА-ЯёЁ\u0370-\u03ff]", raw))
+    if has_cyr_or_grk or h.startswith("xn--") or ".xn--" in h:
+        return {
+            "host": h, "allowed": False, "decision": "deny", "score": 5,
+            "category": "homoglyph_punycode", "auto_add": False,
+            "reason": "Обнаружен IDN/punycode или смешанный алфавит (риск фишинга).",
+        }
+
+    # Сокращатели ссылок
+    if any(h == sh or h.endswith("." + sh) for sh in _AUTO_ADAPT_SHORTENERS):
+        return {
+            "host": h, "allowed": False, "decision": "deny", "score": 10,
+            "category": "url_shortener", "auto_add": False,
+            "reason": "Сервис сокращения ссылок скрывает реальный адрес назначения.",
+        }
+
+    # Рискованные TLD
+    tld = h.rsplit(".", 1)[-1].lower()
+    if tld in _AUTO_ADAPT_RISKY_TLDS:
+        return {
+            "host": h, "allowed": False, "decision": "deny", "score": 15,
+            "category": "risky_tld", "auto_add": False,
+            "reason": f"Доменная зона .{tld} относится к зонам повышенного фишингового риска.",
+        }
+
+    # Уже в активном белом списке
+    if is_host_allowed(h):
+        return {
+            "host": h, "allowed": True, "decision": "allow", "score": 100,
+            "category": "whitelisted", "auto_add": False,
+            "reason": "Уже присутствует в активном белом списке Надзирателя.",
+        }
+
+    # Проверка тайпосквоттинга популярных доверенных доменов
+    for tgt in _TYPOSQUAT_TARGETS:
+        if h != tgt and not h.endswith("." + tgt) and _levenshtein_le(h, tgt, 2):
+            return {
+                "host": h, "allowed": False, "decision": "deny", "score": 10,
+                "category": "typosquatting", "auto_add": False,
+                "reason": f"Подозрительно похож на доверенный сервис {tgt} (возможный тайпосквоттинг).",
+            }
+
+    # Критерий 1: домен явно задан пользователем в config.json
+    configured = _configured_hosts_from_config(cfg)
+    if h in configured:
+        return {
+            "host": h, "allowed": True, "decision": "allow", "score": 92,
+            "category": "user_config", "auto_add": True,
+            "reason": f"настроен пользователем ({configured[h]})",
+        }
+
+    # Критерий 2: официальное доверенное семейство сервисов
+    for fam, fam_desc in _TRUSTED_FAMILY_SUFFIXES:
+        if h == fam or h.endswith("." + fam):
+            return {
+                "host": h, "allowed": True, "decision": "allow", "score": 88,
+                "category": "trusted_family", "auto_add": True,
+                "reason": f"{fam_desc} ({fam})",
+            }
+
+    # Неизвестный внешний домен — безопасный по синтаксису, но не подтверждён автоматически
+    return {
+        "host": h, "allowed": False, "decision": "unknown", "score": 45,
+        "category": "unknown_unverified", "auto_add": False,
+        "reason": "Неизвестный внешний сервис: отсутствует в белом списке, доверенных семействах и настройках.",
+    }
+
+
+def evaluate_and_adapt_host(
+    host_or_url: str,
+    *,
+    service: str = "",
+    source: str = "runtime",
+    cfg: dict | None = None,
+) -> dict:
+    """Оценить хост и при подтверждении автоматически адаптировать белый список."""
+    verdict = assess_host_safety(host_or_url, cfg=cfg, source=source)
+    h = verdict["host"]
+    if not verdict["allowed"]:
+        return {**verdict, "ok": False, "adapted": False}
+
+    if is_host_allowed(h):
+        return {**verdict, "ok": True, "adapted": False}
+
+    if not verdict.get("auto_add"):
+        return {**verdict, "ok": True, "adapted": False}
+
+    if is_whitelist_locked():
+        return {
+            **verdict,
+            "ok": False,
+            "allowed": False,
+            "adapted": False,
+            "reason": "whitelist заблокирован политикой lock_whitelist",
+        }
+
+    if not is_auto_adapt_enabled():
+        return {
+            **verdict,
+            "ok": False,
+            "allowed": False,
+            "adapted": False,
+            "reason": "автоматическая адаптация белых списков отключена в настройках",
+        }
+
+    try:
+        from noah.config import load as _load, save as _save
+        cur_cfg = cfg if isinstance(cfg, dict) else (_load() or {})
+        sec = dict(cur_cfg.get("security", {}) or {})
+        auto_list = list(sec.get("allowed_hosts_auto") or [])
+        existing = {
+            str(it.get("host") if isinstance(it, dict) else it or "").strip().lower()
+            for it in auto_list
+        }
+        if h not in existing:
+            auto_list.append({
+                "host": h,
+                "why": str(verdict["reason"]),
+                "category": str(verdict["category"]),
+                "score": int(verdict["score"]),
+                "source": str(source or "runtime"),
+                "ts": int(time.time()),
+            })
+            sec["allowed_hosts_auto"] = auto_list
+            cur_cfg["security"] = sec
+            _save(cur_cfg)
+            _invalidate_ip_cache()
+            _log_host_change(f"auto_adapt:{source}", h, f"auto_allow:{verdict['category']}")
+        return {**verdict, "ok": True, "adapted": True}
+    except Exception as e:
+        return {**verdict, "ok": False, "adapted": False, "reason": f"{type(e).__name__}: {e}"}
+
+
+def adapt_whitelist_from_config(cfg: dict | None = None, *, who: str = "auto_adapt") -> dict:
+    """Автоматически адаптировать белый список под активную конфигурацию Ноя."""
+    if is_whitelist_locked():
+        return {
+            "ok": False,
+            "locked": True,
+            "auto_adapt": False,
+            "added": [],
+            "already": [],
+            "rejected": [],
+            "total_hosts": len(get_allowed_hosts()),
+            "summary": "Whitelist заблокирован политикой lock_whitelist — автоадаптация не выполняется.",
+        }
+    if not is_auto_adapt_enabled():
+        return {
+            "ok": False,
+            "locked": False,
+            "auto_adapt": False,
+            "added": [],
+            "already": [],
+            "rejected": [],
+            "total_hosts": len(get_allowed_hosts()),
+            "summary": "Автоматическая адаптация белых списков отключена в настройках.",
+        }
+    try:
+        from noah.config import load as _load
+        cur_cfg = cfg if isinstance(cfg, dict) else (_load() or {})
+    except Exception:
+        cur_cfg = {}
+
+    configured = _configured_hosts_from_config(cur_cfg)
+    added: list[dict] = []
+    already: list[str] = []
+    rejected: list[dict] = []
+
+    for h, src_label in configured.items():
+        if is_host_allowed(h):
+            already.append(h)
+            continue
+        res = evaluate_and_adapt_host(h, service=src_label, source=who, cfg=cur_cfg)
+        if res.get("ok") and res.get("adapted"):
+            added.append({"host": h, "reason": res.get("reason", ""), "score": res.get("score", 0)})
+        elif res.get("ok"):
+            already.append(h)
+        else:
+            rejected.append({"host": h, "reason": res.get("reason", ""), "category": res.get("category", "")})
+
+    total = len(get_allowed_hosts())
+    summary = (
+        f"Автоадаптация завершена: всего в белом списке {total} хост(ов); "
+        f"добавлено новых: {len(added)}, уже разрешено: {len(already)}, отклонено: {len(rejected)}."
+    )
+    return {
+        "ok": True,
+        "locked": False,
+        "auto_adapt": True,
+        "added": added,
+        "already": already,
+        "rejected": rejected,
+        "total_hosts": total,
+        "summary": summary,
+    }
+
+
+def guard_outbound_url(
+    url_or_host: str,
+    *,
+    service: str = "",
+    auto_adapt: bool = True,
+    lang: str | None = None,
+) -> tuple[bool, str]:
+    """Проверить исходящий URL/хост перед сетевым запросом.
+
+    Если не проходит по белым спискам (с учётом автоадаптации), возвращает
+    (False, «Данный сервис (...) не внесён в белые списки...»).
+    """
+    raw = str(url_or_host or "").strip()
+    host = _extract_hostname(raw)
+    if not host:
+        return True, ""
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True, ""
+    if is_host_allowed(host):
+        return True, ""
+
+    reason = ""
+    if auto_adapt and not _is_ip_literal(host):
+        res = evaluate_and_adapt_host(raw, service=service or host, source="outbound_guard")
+        if res.get("ok"):
+            return True, ""
+        reason = str(res.get("reason") or "")
+    elif _is_ip_literal(host):
+        reason = "прямой IP-адрес вне белого списка"
+
+    _record_whitelist_block(
+        host=host,
+        url=raw if "://" in raw else "",
+        service=service or host,
+        decision="blocked",
+        reason=reason,
+    )
+    _log_host_change("страж", host, "block_outbound")
+    return False, format_whitelist_blocked_message(
+        service or host,
+        url=raw if "://" in raw else "",
+        lang=lang,
+        reason=reason,
+    )
 
 
 def _log_host_change(who: str, host: str, action: str) -> None:
@@ -281,7 +1005,7 @@ def add_allowed_host(host: str, who: str = "") -> dict:
     """v0.33: добавить host в whitelist (сохранение в конфиг + лог)."""
     if is_whitelist_locked():
         return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
-    host = str(host or "").strip().lower()
+    host = _extract_hostname(host)
     if (
         not host
         or "*" in host
@@ -300,6 +1024,7 @@ def add_allowed_host(host: str, who: str = "") -> dict:
         sec["allowed_hosts_extra"] = lst
         cfg["security"] = sec
         _save(cfg)
+        _invalidate_ip_cache()
         _log_host_change(who, host, "add")
         return {"ok": True, "host": host}
     except Exception as e:
@@ -307,19 +1032,25 @@ def add_allowed_host(host: str, who: str = "") -> dict:
 
 
 def remove_allowed_host(host: str, who: str = "") -> dict:
-    """v0.33: убрать host из добавленного whitelist (лог)."""
+    """v0.33: убрать host из добавленного или автоадаптированного whitelist (лог)."""
     if is_whitelist_locked():
         return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
-    host = str(host or "").strip().lower()
+    host = _extract_hostname(host)
     try:
         from noah.config import load as _load, save as _save
         cfg = _load() or {}
         sec = dict(cfg.get("security", {}) or {})
         lst = [h for h in (sec.get("allowed_hosts_extra") or [])
                if str(h).lower() != host]
+        auto_lst = [
+            it for it in (sec.get("allowed_hosts_auto") or [])
+            if str(it.get("host") if isinstance(it, dict) else it or "").strip().lower() != host
+        ]
         sec["allowed_hosts_extra"] = lst
+        sec["allowed_hosts_auto"] = auto_lst
         cfg["security"] = sec
         _save(cfg)
+        _invalidate_ip_cache()
         _log_host_change(who, host, "remove")
         return {"ok": True, "host": host}
     except Exception as e:
@@ -339,6 +1070,19 @@ def resolved_allowed_ips() -> set[str]:
     return ips
 
 
+def _get_cached_allowed_ips(ttl_s: float = 60.0) -> set[str]:
+    global _LIVE_IP_CACHE, _LIVE_IP_CACHE_TS
+    now = time.time()
+    with _LIVE_IP_CACHE_LOCK:
+        if _LIVE_IP_CACHE and (now - _LIVE_IP_CACHE_TS) < ttl_s:
+            return set(_LIVE_IP_CACHE)
+    ips = resolved_allowed_ips()
+    with _LIVE_IP_CACHE_LOCK:
+        _LIVE_IP_CACHE = set(ips)
+        _LIVE_IP_CACHE_TS = time.time()
+    return ips
+
+
 def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
     """True, если соединение НЕ в белом списке."""
     ip = str(remote_ip or "").split("%")[0]
@@ -353,10 +1097,9 @@ def net_violation(remote_ip: str, allowed: set[str] | None = None) -> bool:
 # --------------------------------------------------------------- socket-guard
 # v0.33.1 «Штурм безопасности»: реальное ПРИНУЖДЕНИЕ, а не только лог.
 # Пакетный патч socket.socket.connect/connect_ex — любой исходящий коннект
-# к IP вне whitelist БЛОКИРУЕТСЯ (OSError), до того как данные уйдут наружу.
-# Для легитимных host (мозги, поиск, погода) — разрешено. Это закрывает
-# вектор утечки: вредоносный процесс/код не может соединиться с الخارجом,
-# страж не просто «заметит», а physically откажет соединение.
+# к IP вне whitelist БЛОКИРУЕТСЯ (WhitelistBlockedError / OSError), до того
+# как данные уйдут наружу. Для легитимных host (мозги, поиск, погода) —
+# разрешено (с поддержкой автоадаптации доверенных и настроенных доменов).
 _SOCKET_GUARD_INSTALLED = False
 _SOCKET_GUARD_ORIG: dict = {}
 
@@ -381,34 +1124,66 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
     if _SOCKET_GUARD_INSTALLED:
         return True
 
-    def _deny(ip: str, port) -> None:
-        msg = f"соединение к {ip}:{port} БЛОКИРОВАНО стражом (whitelist)"
-        _log_host_change("страж", ip, "block_net")
+    def _deny(ip: str, port, *, host: str = "", reason: str = "") -> None:
+        svc = host if (host and not _is_ip_literal(host)) else ip
+        msg = f"соединение к {svc} ({ip}:{port}) БЛОКИРОВАНО стражом (whitelist)"
+        _record_whitelist_block(
+            host=host or ip,
+            ip=ip,
+            port=port,
+            service=svc,
+            decision="blocked",
+            reason=reason,
+        )
+        _log_host_change("страж", svc or ip, "block_net")
         if supervisor is not None:
             try:
                 supervisor.note("net_block", msg)
             except Exception:
                 pass
-        raise OSError(f"Ной: соединение к {ip}:{port} запрещено надзирателем "
-                      "(адрес вне белого списка)")
+        raise WhitelistBlockedError(host=host or ip, ip=ip, port=port, service=svc, reason=reason)
 
     def _guarded_connect(self, address):
-        # address: (host, port). Проверяем IP.
+        # address: (host, port). Проверяем IP и имя домена.
         if isinstance(address, tuple) and address:
             try:
-                host = address[0]
+                orig_host = str(address[0] or "").strip()
                 port = address[1]
-                # host может быть именем — разложим в IP.
-                ip = host
-                if not _is_ip_literal(host):
+                # Быстрый путь для loopback без обращения к DNS
+                if orig_host in ("127.0.0.1", "localhost", "::1") or orig_host.startswith("127."):
+                    return _SOCKET_GUARD_ORIG["connect"](self, address)
+
+                ip = orig_host
+                if not _is_ip_literal(orig_host):
                     try:
-                        infos = socket.getaddrinfo(host, port)
+                        infos = socket.getaddrinfo(orig_host, port)
                         ip = infos[0][4][0]
                     except Exception:
-                        ip = host  # разложение не удалось — проверим как есть
-                allowed = resolved_allowed_ips()
+                        ip = orig_host
+
+                if _ip_in_allowed(ip, set()):
+                    return _SOCKET_GUARD_ORIG["connect"](self, address)
+
+                rules_ips = (supervisor._rules.get("allowed_ips")
+                             if (supervisor is not None and isinstance(getattr(supervisor, "_rules", None), dict))
+                             else None)
+                allowed = set(rules_ips) if rules_ips else _get_cached_allowed_ips()
                 if not _ip_in_allowed(ip, allowed):
-                    _deny(ip, port)
+                    deny_reason = ""
+                    if not _is_ip_literal(orig_host):
+                        if is_host_allowed(orig_host):
+                            with _LIVE_IP_CACHE_LOCK:
+                                _LIVE_IP_CACHE.add(ip)
+                            return _SOCKET_GUARD_ORIG["connect"](self, address)
+                        adapt_res = evaluate_and_adapt_host(orig_host, service=orig_host, source="socket_guard")
+                        if adapt_res.get("ok"):
+                            with _LIVE_IP_CACHE_LOCK:
+                                _LIVE_IP_CACHE.add(ip)
+                            return _SOCKET_GUARD_ORIG["connect"](self, address)
+                        deny_reason = str(adapt_res.get("reason") or "")
+                    else:
+                        deny_reason = "прямой IP-адрес вне белого списка"
+                    _deny(ip, port, host=orig_host, reason=deny_reason)
             except OSError:
                 raise  # уже наш блок или системная ошибка
         return _SOCKET_GUARD_ORIG["connect"](self, address)
@@ -667,11 +1442,15 @@ class Supervisor:
 
     def report(self) -> dict:
         ev = self.events(12)
+        wl = verify_whitelist_integrity()
         return {
             "running": self.running,
             "pid": os.getpid(),
-            "allowed_hosts": len(ALLOWED_HOSTS),
-            "whitelist": verify_whitelist_integrity(),
+            "allowed_hosts": len(get_allowed_hosts()),
+            "base_hosts": len(ALLOWED_HOSTS),
+            "auto_adapt": bool(wl.get("auto_adapt", True)),
+            "whitelist": wl,
+            "recent_blocks": get_recent_whitelist_blocks(10),
             "samples": self._samples,
             "violations": list(self._violations),
             "copies": list(self._copies),

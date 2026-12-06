@@ -490,8 +490,20 @@ class Router:
                 errors.append(f"{provider.label()}: {e}")
                 log.warning("Фолбэк: %s", e)
             except Exception as e:
+                try:
+                    from noah.supervisor import find_whitelist_block_in_exception
+                    blk = find_whitelist_block_in_exception(e)
+                    if blk is not None:
+                        errors.append(f"{provider.label()}: {blk}")
+                        log.warning("Блок белого списка у %s: %s", provider.label(), blk)
+                        continue
+                except Exception:
+                    pass
                 errors.append(f"{provider.label()}: {e.__class__.__name__}: {e}")
                 log.exception("Ошибка провайдера %s", provider.label())
+        if errors and all("не внесён в белые списки" in str(er).lower() or "not in the guardian whitelist" in str(er).lower() for er in errors):
+            from noah.supervisor import WhitelistBlockedError
+            raise WhitelistBlockedError(reason=errors[0])
         hint = ""
         if force_local:
             hint = " (сообщение содержит конфиденциальные данные — облако заблокировано защитой)"

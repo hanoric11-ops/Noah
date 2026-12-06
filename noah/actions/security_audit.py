@@ -102,6 +102,10 @@ def _urlscan_domain_lookup(host: str) -> dict:
     if not host or _is_ip_host(host) or host in ("localhost",):
         return {"checked": False, "note": "локальный/IP адрес не отправляется вовне"}
     try:
+        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+        wl_ok, wl_msg = guard_outbound_url("https://urlscan.io/api/v1/search/", service="urlscan.io")
+        if not wl_ok:
+            return {"checked": False, "note": wl_msg}
         import requests
         r = requests.get(
             "https://urlscan.io/api/v1/search/",
@@ -116,6 +120,12 @@ def _urlscan_domain_lookup(host: str) -> dict:
         total = int(data.get("total", len(results)) or 0)
         return {"checked": True, "total_scans": total, "sample_count": len(results)}
     except Exception as exc:
+        try:
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return {"checked": False, "note": str(blk)}
+        except Exception:
+            pass
         return {"checked": False, "note": f"urlscan.io недоступен: {type(exc).__name__}"}
 
 

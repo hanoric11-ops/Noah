@@ -104,17 +104,36 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         return 0, "requests не установлен — действие недоступно в этом окружении."
     url = cfg["base"] + path
     try:
+        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
+        wl_ok, wl_msg = guard_outbound_url(url, service=f"n8n ({cfg['base']})")
+        if not wl_ok:
+            return 0, wl_msg
+    except Exception:
+        pass
+    try:
         r = requests.request(method, url, headers=_headers(cfg),
                              json=kw.get("json"), params=kw.get("params"),
                              timeout=cfg["timeout"])
         if r.status_code == 0:
             return 0, _unavailable_message(cfg)
         return r.status_code, r.text
-    except requests.exceptions.ConnectionError:
+    except requests.exceptions.ConnectionError as exc:
+        try:
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return 0, str(blk)
+        except Exception:
+            pass
         return 0, _unavailable_message(cfg)
     except requests.exceptions.Timeout:
         return 0, f"Таймаут при обращении к n8n ({cfg['timeout']} с). Проверьте сервер n8n."
     except Exception as e:
+        try:
+            blk = find_whitelist_block_in_exception(e)
+            if blk is not None:
+                return 0, str(blk)
+        except Exception:
+            pass
         return 0, f"Обращение к n8n не выполнено: {e}"
 
 

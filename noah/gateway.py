@@ -848,7 +848,17 @@ def _is_a2a_url_allowed(url: str) -> tuple[bool, str, str]:
         return False, "В URL узла A2A отсутствует хост.", ""
     if host in ("127.0.0.1", "localhost", "::1") or is_host_allowed(host):
         return True, "", host
-    return False, f"Хост '{host}' не разрешён (разрешены localhost/127.0.0.1 или ALLOWED_HOSTS).", host
+    try:
+        from noah.supervisor import guard_outbound_url
+        ok_wl, msg_wl = guard_outbound_url(url, service=host)
+        if ok_wl:
+            return True, "", host
+        return False, f"Хост '{host}' не разрешён: {msg_wl}", host
+    except Exception:
+        return False, (
+            f"Хост '{host}' не разрешён — данный сервис ({host}) не внесён в белые списки "
+            "Надзирателя (разрешены localhost/127.0.0.1 или ALLOWED_HOSTS)."
+        ), host
 
 
 def send_a2a_task(
