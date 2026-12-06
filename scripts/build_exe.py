@@ -447,7 +447,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "LICENSE_DIS
 
 [CustomMessages]
 russian.WelcomeHeadline=Добро пожаловать в Ной v__VERSION__!
-russian.WelcomeBody=Ной — ваш персональный локальный ИИ-ассистент для Windows.%n%n• Общение, код, документы и голос работают прямо на вашем ПК.%n• Живой 3D-аватар (RK900 и Ария), зрение экрана и Надзиратель.%n• Мобильный пульт управления для Android по Wi-Fi и VPS-релею.%n%nДалее вы сможете принять условия и отказ от ответственности, выбрать папку установки, диск для моделей ИИ и рекомендуемый профиль.
+russian.WelcomeBody=Ной — ваш персональный локальный ИИ-ассистент для Windows.%n%n• Общение, код, документы и голос работают прямо на вашем ПК.%n• Живой 3D-аватар (Сфера Ноя и 39 моделей), зрение экрана и Надзиратель.%n• Мобильный пульт управления для Android по Wi-Fi и VPS-релею.%n%nДалее вы сможете принять условия и отказ от ответственности, выбрать папку установки, диск для моделей ИИ и рекомендуемый профиль.
 english.WelcomeHeadline=Welcome to Noah AI v__VERSION__!
 english.WelcomeBody=Noah is your local-first personal AI assistant for Windows.%n%n• Chat, coding, documents, vision and voice run directly on your PC.%n• Live 3D Avatar, Guardian security shield and Android remote control.%n%nNext, please review the disclaimer, choose your install folder, AI models drive and recommended setup profile.
 russian.ModelsDirTitle=Папка для моделей ИИ (GGUF, зрение и голос)

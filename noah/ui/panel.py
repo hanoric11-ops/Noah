@@ -5149,7 +5149,7 @@ class Panel(QMainWindow):
         self._avp_preview = None
         pv.addWidget(self._avp_stage_box, 0, Qt.AlignHCenter)
 
-        self.avp_status_lbl = QLabel("Активен: Андроид RK900")
+        self.avp_status_lbl = QLabel("Активен: Сфера Ноя (Core)")
         self.avp_status_lbl.setObjectName("pageSub")
         self.avp_status_lbl.setWordWrap(True)
         self.avp_status_lbl.setAlignment(Qt.AlignCenter)
@@ -5441,6 +5441,10 @@ class Panel(QMainWindow):
             st = str(m["style"])
             is_act = (st == active_st)
             is_ready = bool(m.get("ready"))
+            is_model = bool(m.get("model_ready"))
+            is_rigged = bool(m.get("rigged"))
+            is_builtin = bool(m.get("builtin"))
+            is_custom = bool(m.get("custom"))
 
             card = QFrame()
             card.setObjectName("cardActive" if is_act else "card")
@@ -5453,7 +5457,7 @@ class Panel(QMainWindow):
             thumb = QLabel()
             thumb.setFixedSize(46, 46)
             thumb.setAlignment(Qt.AlignCenter)
-            pp = alib.portrait_path(st) if not m.get("builtin") else None
+            pp = alib.portrait_path(st) if not is_builtin else None
             pm_ok = False
             if pp is not None:
                 try:
@@ -5465,19 +5469,19 @@ class Panel(QMainWindow):
                     pm_ok = False
             if not pm_ok:
                 if st == "android":
-                    thumb.setText("RK")
+                    thumb.setText("CORE")
                     thumb.setStyleSheet(
-                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0ea5e9, stop:1 #1e293b); "
-                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #67e8f9, stop:0.55 #0284c7, stop:1 #0f172a); "
+                        "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 elif st == "aria-3d":
-                    thumb.setText("АР")
+                    thumb.setText("ORB")
                     thumb.setStyleSheet(
-                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #8b5cf6, stop:1 #312e81); "
-                        "color: #ffffff; font-weight: 800; font-size: 15px; border-radius: 10px;"
+                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #f472b6, stop:0.55 #7c3aed, stop:1 #1e1b4b); "
+                        "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 else:
-                    thumb.setText("3D" if is_ready else "CC0")
+                    thumb.setText("3D" if is_model else ("IMG" if is_ready else "CC0"))
                     thumb.setStyleSheet(
                         "background: rgba(139, 92, 246, 0.18); color: #c4b5fd; "
                         "font-weight: 700; font-size: 12px; border-radius: 10px;"
@@ -5489,9 +5493,16 @@ class Panel(QMainWindow):
             t_lbl = QLabel(str(m.get("name", st)))
             t_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #ffffff;")
             t_lbl.setWordWrap(True)
-            badge_txt = str(m.get("ui_badge") or ("Встроенный" if m.get("builtin") else "CC0 3D"))
+            badge_txt = str(m.get("ui_badge") or ("Встроенный" if is_builtin else "CC0 3D"))
             if is_act:
                 badge_txt += " · ★ Активен"
+            elif not is_builtin and not is_custom:
+                if is_model and is_rigged:
+                    badge_txt += " · ✓ 3D + Скелет"
+                elif is_model:
+                    badge_txt += " · ✓ 3D (авто-кости)"
+                elif is_ready:
+                    badge_txt += " · Только превью (без 3D)"
             elif is_ready:
                 badge_txt += " · ✓ Готов"
             b_lbl = QLabel(badge_txt)
@@ -5510,19 +5521,33 @@ class Panel(QMainWindow):
             act_row = QHBoxLayout()
             act_row.setSpacing(6)
             if is_act:
-                btn = QPushButton("✓ Выбран сейчас")
-                btn.setObjectName("ghost")
-                btn.setEnabled(False)
-            elif is_ready:
+                if not is_builtin and not is_custom and not is_model:
+                    btn = QPushButton("⬇ Скачать 3D")
+                    btn.setObjectName("ghost")
+                    btn.setCursor(Qt.PointingHandCursor)
+                    btn.clicked.connect(lambda _=False, s=st: self._avatar_install(explicit_style=s))
+                else:
+                    btn = QPushButton("✓ Выбран сейчас")
+                    btn.setObjectName("ghost")
+                    btn.setEnabled(False)
+            elif is_builtin or is_custom or is_model:
                 btn = QPushButton("Выбрать")
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(lambda _=False, s=st: self._select_avatar_style(s))
             else:
-                btn = QPushButton("Скачать и выбрать")
+                btn = QPushButton("Скачать 3D и выбрать")
                 btn.setObjectName("ghost")
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(lambda _=False, s=st: self._avatar_install(explicit_style=s))
             act_row.addWidget(btn, 1)
+            if not is_builtin and not is_custom and is_model and not is_rigged:
+                b_up = QPushButton("⟳")
+                b_up.setObjectName("miniGhost")
+                b_up.setFixedWidth(34)
+                b_up.setCursor(Qt.PointingHandCursor)
+                b_up.setToolTip("Проверить и скачать версию со скелетом (rigged)")
+                b_up.clicked.connect(lambda _=False, s=st: self._avatar_install(explicit_style=s))
+                act_row.addWidget(b_up)
 
             if m.get("custom"):
                 b_del = QPushButton("✕")
@@ -10900,7 +10925,6 @@ class Panel(QMainWindow):
         остаётся прежним, а панель честно говорит «нажмите Установить».
         """
         style = str(self.cmb_avatar_style.currentData() or "android")
-        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
         if not alib.is_builtin(style) and not alib.style_ready(style):
             name = alib.MODELS.get(style, {}).get("name", style)
             self._toast(APP_NAME,
@@ -10909,10 +10933,6 @@ class Panel(QMainWindow):
                         8000)
             self._update_avatar_lib_label()
             return
-        try:
-            alib.set_active(style)
-        except Exception:
-            pass
         if self.avatar is not None:
             if not self.avatar.set_style(style):
                 self._toast(APP_NAME,
@@ -10924,6 +10944,18 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_idx2)
                     self.cmb_avatar_style.blockSignals(False)
+                return
+        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+        try:
+            fresh = cfgmod.load()
+            alib.bind_profile_avatar(fresh, getattr(self, "_profile_v", None), style)
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+        try:
+            alib.set_active(style)
+        except Exception:
+            pass
         self._update_avatar_lib_label()
         self._sync_avatar_preview()
         self._rebuild_avatar_gallery()
@@ -11184,8 +11216,8 @@ class Panel(QMainWindow):
         результат возвращается в Qt-поток строго через сигнал avatar_install_done.
         """
         style = str(explicit_style or self.cmb_avatar_style.currentData() or "android")
-        if style == "android":
-            self._toast(APP_NAME, "Встроенный андроид уже готов — файлы не нужны.",
+        if alib.is_builtin(style):
+            self._toast(APP_NAME, "Встроенная голографическая сфера уже готова — файлы не нужны.",
                         5000)
             return
         if style not in alib.GRAB3D_MODELS:
@@ -11212,9 +11244,10 @@ class Panel(QMainWindow):
                 except Exception as _pe:                  # noqa: BLE001
                     last_err = f"{type(_pe).__name__}: {_pe}"
                 if not alib.model_ready(style):
-                    for variant in ("light", "glb", "rigged"):
+                    for variant in ("rigged", "light", "glb"):
                         try:
                             alib.download_model(style, variant,
+                                                only_variant=True,
                                                 on_done=lambda k, ok, note: None)
                             if alib.model_ready(style):
                                 model_ok = True
@@ -11223,6 +11256,13 @@ class Panel(QMainWindow):
                             last_err = f"{type(_me).__name__}: {_me}"
                 else:
                     model_ok = True
+                    if not alib.model_has_skeleton(style):
+                        try:
+                            alib.download_model(style, "rigged",
+                                                force=True, only_variant=True,
+                                                on_done=lambda k, ok, note: None)
+                        except Exception as _me:          # noqa: BLE001
+                            last_err = f"{type(_me).__name__}: {_me}"
                 if model_ok:
                     try:
                         sprites_ok = alib.run_render_sprites(style=style)

@@ -216,22 +216,22 @@ def _model_entry(slug: str) -> dict:
 
 MODELS: dict[str, dict] = {
     "android": {
-        "name": "Андроид RK900",
+        "name": "Сфера Ноя (Core)",
         "style": "android",
         "builtin": True,
         "web3d_supported": True,
         "ui_group": "builtin",
         "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Элитный кибер-андроид с LED-виском CyberLife и живой мимикой (без внешних файлов).",
+        "desc": "Голографическая сфера в стиле J.A.R.V.I.S. под Ноя: плазменное ядро, 4 HUD-орбиты, 420 частиц и голосовой эквалайзер.",
     },
     "aria-3d": {
-        "name": "Ария",
+        "name": "Сфера Ария (Astral)",
         "style": "aria-3d",
         "builtin": True,
         "web3d_supported": True,
         "ui_group": "builtin",
         "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Женский 3D-персонаж в стиле кибер-аниме: выразительные глаза, липсинк и эмоции.",
+        "desc": "Астральная голографическая сфера в стиле J.A.R.V.I.S.: фиолетово-лазурная плазма, HUD-кольца и реакция на голос.",
     },
 }
 for _slug in GRAB3D_MODELS:
@@ -647,6 +647,46 @@ def resolve_3d_model_path(style: str) -> Path | None:
     return None
 
 
+def glb_has_skeleton(path: Path | str | None) -> bool:
+    """Быстро проверить по JSON-заголовку GLB/VRM/GLTF, содержит ли файл скелет (`skins`)."""
+    if path is None:
+        return False
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size < 20:
+            return False
+        ext = p.suffix.lower()
+        if ext == ".gltf":
+            data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+            return bool(isinstance(data, dict) and data.get("skins"))
+        if ext not in (".glb", ".vrm"):
+            return False
+        import struct
+        with p.open("rb") as fh:
+            hdr = fh.read(12)
+            if len(hdr) < 12 or hdr[:4] != b"glTF":
+                return False
+            c_hdr = fh.read(8)
+            if len(c_hdr) < 8:
+                return False
+            c_len, c_type = struct.unpack("<II", c_hdr)
+            if c_type != 0x4E4F534A or c_len <= 0 or c_len > 16 * 1024 * 1024:
+                return False
+            raw_json = fh.read(c_len)
+        data = json.loads(raw_json.decode("utf-8", errors="ignore"))
+        return bool(isinstance(data, dict) and data.get("skins"))
+    except Exception:
+        return False
+
+
+def model_has_skeleton(style: str) -> bool:
+    """Есть ли у выбранной модели на диске реальный 3D-скелет (`skins`)."""
+    if is_builtin(style):
+        return True
+    mp = resolve_3d_model_path(style) or model_path(style)
+    return glb_has_skeleton(mp)
+
+
 def status() -> dict:
     """Общий отчёт о библиотеке: что готово, что нет."""
     out = {}
@@ -657,6 +697,7 @@ def status() -> dict:
             "sprites_ready": sprites_ready(key),
             "portrait_ready": portrait_ready(key),
             "model_ready": mp is not None or is_builtin(key),
+            "rigged": is_builtin(key) or glb_has_skeleton(mp),
             "ready": style_ready(key),
             "model_path": str(mp) if mp else "",
             "has_vrm": bool(mp and mp.suffix.lower() == ".vrm"),
@@ -682,6 +723,7 @@ def status() -> dict:
             "sprites_ready": sprites_ready(ckey),
             "portrait_ready": portrait_ready(ckey),
             "model_ready": cp is not None,
+            "rigged": glb_has_skeleton(cp),
             "ready": style_ready(ckey),
             "model_path": str(cp) if cp else "",
             "has_vrm": bool(cp and cp.suffix.lower() == ".vrm"),
@@ -875,7 +917,8 @@ class Web3DAssetServer:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def download_model(slug: str, variant: str = "glb", progress=None,
-                   on_done=None) -> Path:
+                   on_done=None, force: bool = False,
+                   only_variant: bool = False) -> Path:
     """Скачать GLB-модель выбранного аватара с Grab3D (атомарно, с fallback).
 
     variant: "full"/"glb" (полная), "light" (1K-текстуры), "rigged" (со скелетом)
@@ -885,7 +928,10 @@ def download_model(slug: str, variant: str = "glb", progress=None,
     if slug not in GRAB3D_MODELS:
         raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
     v = str(variant or "glb").strip().lower()
-    if v in ("glb", "full"):
+    if only_variant:
+        cand_key = "full" if v == "glb" else v
+        order = [cand_key] if cand_key in ("full", "light", "rigged") else ["rigged"]
+    elif v in ("glb", "full"):
         order = ["full", "light", "rigged"]
     elif v == "light":
         order = ["light", "full", "rigged"]
@@ -896,6 +942,7 @@ def download_model(slug: str, variant: str = "glb", progress=None,
 
     urls = glb_urls(slug)
     dst = model_file(slug, "glb")
+    dl_kw = {"force": True} if force else {}
     last_err: Exception | None = None
     for cand in order:
         url = urls.get(cand)
@@ -906,6 +953,7 @@ def download_model(slug: str, variant: str = "glb", progress=None,
                 f"avatar.{slug}.{cand}", url, dst, min_size=10_000,
                 progress=progress, on_done=on_done,
                 note_done=f"модель «{MODELS[slug]['name']}» уже скачана",
+                **dl_kw,
             )
         except Exception as e:
             last_err = e
