@@ -71,7 +71,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Ассистент Ной на Android (v0.38.1).
+ * Ассистент Ной на Android (v1.0).
  *
  * Три канала связи с автопереключением:
  *  1. LAN — прямое подключение к ПК (http://<ip>:8800).
@@ -95,7 +95,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final String MODE_LAN = "lan";
     private static final String MODE_RELAY = "relay";
     private static final String MODE_TG = "telegram";
-    private static final String APP_VERSION = "0.38.1";
+    private static final String APP_VERSION = "1.0";
 
     private SharedPreferences prefs;
     private WebView web;
@@ -390,7 +390,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         mainCard.addView(modeSpin);
 
         final EditText edLan = addField(mainCard, getString(R.string.hint_address),
-                "192.168.1.5:8800", prefs.getString("host", ""));
+                "<LAN-IP-ПК>:8800", prefs.getString("host", ""));
         final EditText edRelay = addField(mainCard, getString(R.string.hint_relay),
                 "https://relay.example", prefs.getString("relay_url", ""));
         final EditText edToken = addField(mainCard, getString(R.string.hint_token),

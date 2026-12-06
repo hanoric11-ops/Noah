@@ -83,7 +83,7 @@ class Router:
                     num_ctx=local_cfg.get("num_ctx", 8192),
                     temperature=local_cfg.get("temperature", 0.7),
                     keep_alive=local_cfg.get("keep_alive", "15m"),
-                    num_predict=local_cfg.get("num_predict", 512),
+                    num_predict=local_cfg.get("num_predict", 3072),
                     fast=bool(local_cfg.get("fast", True)),
                     num_gpu=local_cfg.get("num_gpu"),
                 )
@@ -296,7 +296,7 @@ class Router:
                     )
                 else:
                     num_ctx = max(16384, int(lc.get("num_ctx", 8192) or 8192)) if unlimited else lc.get("num_ctx", 8192)
-                    num_pred = max(8192, int(lc.get("num_predict", 512) or 512)) if unlimited else lc.get("num_predict", 512)
+                    num_pred = max(8192, int(lc.get("num_predict", 3072) or 3072)) if unlimited else int(lc.get("num_predict") or 3072)
                     prov = OllamaProvider(
                         base_url=lc.get("base_url", "http://localhost:11434"),
                         model=eff_model,

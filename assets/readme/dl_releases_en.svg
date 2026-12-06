@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="490" height="44" viewBox="0 0 490 44" role="img" aria-label="All v0.38.1 Release Files and Checksums">
+<svg xmlns="http://www.w3.org/2000/svg" width="490" height="44" viewBox="0 0 490 44" role="img" aria-label="All v1.0 Release Files and Checksums">
   <rect x="1" y="1" width="488" height="42" rx="12" fill="#111827" stroke="#475569" stroke-opacity="0.7" stroke-width="1.2"/>
   <g transform="translate(20, 13)" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M9 1v12M4 8l5 5 5-5M1 16h16"/>
   </g>
-  <text x="50" y="27" fill="#e2e8f0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13.5" font-weight="600">All v0.38.1 release files, installer &amp; SHA256SUMS.txt</text>
+  <text x="50" y="27" fill="#e2e8f0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13.5" font-weight="600">All v1.0 release files, installer &amp; SHA256SUMS.txt</text>
 </svg>

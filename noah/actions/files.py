@@ -5,6 +5,7 @@
   • перезапись существующих файлов запрещена без явного параметра append/разрешения;
   • все «изменяющие» действия помечены риском confirm.
 """
+import fnmatch
 import os
 import platform
 import shutil
@@ -80,16 +81,20 @@ def _fmt_ts(ts: float) -> str:
 
 def list_files(path: str = "~", pattern: str = "*", limit: int = 200) -> str:
     """Список файлов и папок."""
-    p = _norm(path)
+    p = _norm(path or "~")
     if not p.exists():
         return f"Папка не найдена: {p}"
     if not p.is_dir():
         return f"Это не папка, а файл: {p}"
-    limit = max(1, min(int(limit or 200), 500))
+    pat = str(pattern or "*").strip() or "*"
+    limit = max(1, min(int(limit or 200), 2000))
     try:
         entries = sorted(p.iterdir(), key=lambda x: (x.is_file(), x.name.lower()))
     except PermissionError:
         return f"Нет доступа к папке: {p}"
+    if pat != "*":
+        pat_low = pat.lower()
+        entries = [e for e in entries if fnmatch.fnmatch(e.name.lower(), pat_low)]
     lines = [f"Содержимое: {p}"]
     shown = 0
     for e in entries:
@@ -106,16 +111,16 @@ def list_files(path: str = "~", pattern: str = "*", limit: int = 200) -> str:
             lines.append(f"[?]       {e.name} (нет доступа)")
         shown += 1
     if shown == 0:
-        lines.append("(папка пуста)")
+        lines.append(f"(нет объектов по маске «{pat}»)" if pat != "*" else "(папка пуста)")
     return "\n".join(lines)
 
 
 def find_files(folder: str = "~", pattern: str = "*", recursive: bool = True, limit: int = 50) -> str:
     """Поиск файлов по маске (например *.pdf, отчёт*, *.mp3)."""
-    p = _norm(folder)
+    p = _norm(folder or "~")
     if not p.is_dir():
         return f"Папка не найдена: {p}"
-    limit = max(1, min(int(limit or 50), 200))
+    limit = max(1, min(int(limit or 50), 1000))
     it = p.rglob(pattern) if recursive else p.glob(pattern)
     found = []
     for f in it:
@@ -390,10 +395,10 @@ def files(action: str = "list", path: str = "", folder: str = "",
           "limit": limit, "recursive": recursive, "text": text,
           "new_name": new_name, "content": content, "append": append}
     if a in ("list", "list_files"):
-        return list_files(path=kw["path"], pattern=kw["pattern"],
+        return list_files(path=kw["path"] or "~", pattern=kw["pattern"],
                           limit=kw["limit"] or 200)
     if a in ("find", "find_files"):
-        return find_files(folder=kw["folder"] or kw["path"],
+        return find_files(folder=kw["folder"] or kw["path"] or "~",
                           pattern=kw["pattern"], recursive=kw["recursive"],
                           limit=kw["limit"] or 50)
     if a == "read":
@@ -456,7 +461,7 @@ def file_index_search(query: str = "", limit: int = 12) -> str:
     if not q:
         return "Пустой запрос."
     try:
-        items = _INDEX.search(q, limit=max(1, min(int(limit), 25)))
+        items = _INDEX.search(q, limit=max(1, min(int(limit), 100)))
     except Exception as e:
         return f"Ошибка поиска по индексу: {e}"
     if not items:

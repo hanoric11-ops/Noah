@@ -369,7 +369,7 @@ class FileIndex:
                                  and idle is not None and not idle.is_set())),
         }
 
-    def scan_folder(self, folder: str | Path, max_depth: int = 2, limit_files: int = 400) -> int:
+    def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
         """Быстро доиндексировать одну открытую в проводнике папку."""
         p = Path(str(folder or "")).expanduser()
         if not p.is_dir():
@@ -485,18 +485,24 @@ class FileIndex:
         return [item for _score, item in ranked[:int(limit)]]
 
     def _fuzzy_scan(self, q_low: str, limit: int) -> list[tuple]:
-        """Нечёткий проход по всему индексу (difflib). Индекс до ~150 тыс.
-        строк — быстрый quick_ratio отсекает большинство, ratio только для
-        кандидатов. Сравниваем и с полным именем, и с именем БЕЗ расширения
-        («кираа» должно находить «кира.txt»). Вызывается редко (когда точных
-        совпадений почти нет)."""
+        """Нечёткий проход по индексу (difflib). На очень больших индексах
+        (>50 тыс. строк) фильтруем кандидатов по похожей длине имени, чтобы
+        поиск по опечаткам продолжал работать без тормозов."""
         try:
             with self._lock:
                 total = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
-                if total > 150000:
-                    return []
-                rows = self._conn.execute(
-                    "SELECT path, name, ext, dir, size, mtime, name_low FROM files").fetchall()
+                if total > 50000:
+                    q_len = max(3, len(q_low))
+                    rows = self._conn.execute(
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
+                        "WHERE LENGTH(name_low) BETWEEN ? AND ? "
+                        "LIMIT 50000",
+                        (max(1, q_len - 3), q_len + 12),
+                    ).fetchall()
+                else:
+                    rows = self._conn.execute(
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files"
+                    ).fetchall()
         except Exception:
             return []
         sm = difflib.SequenceMatcher(None, q_low, "")

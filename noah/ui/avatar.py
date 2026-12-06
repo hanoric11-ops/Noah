@@ -175,6 +175,7 @@ class Avatar(QWidget):
         # Живость аватара: моргание, саккады взгляда, речь, наведение и микроэмоции
         self._speaking = False
         self._speech_level = 0.0
+        self._speech_target = 0.0
         self._emotion = "neutral"
         self._emotion_until = 0.0
         self._blink_t0 = 0.0
@@ -596,20 +597,29 @@ class Avatar(QWidget):
 
         rel_t = t - self._t0
         if self._speaking:
-            wave = 0.55 + 0.25 * math.sin(rel_t * 15.0) + 0.20 * math.sin(rel_t * 23.0 + 1.1)
-            target_lvl = max(0.25, min(1.0, wave if self._speech_level <= 0.05 else self._speech_level))
-            self._speech_level += (target_lvl - self._speech_level) * 0.45
-            target_tilt = math.sin(rel_t * 2.4) * 2.8
+            wave = (
+                0.76
+                + 0.16 * math.sin(rel_t * 14.5)
+                + 0.10 * math.sin(rel_t * 23.1 + 1.1)
+                + 0.06 * math.cos(rel_t * 8.9)
+            )
+            base_lvl = self._speech_target if self._speech_target > 0.05 else 0.72
+            target_lvl = max(0.24, min(1.0, base_lvl * wave))
+            self._speech_level += (target_lvl - self._speech_level) * 0.48
+            target_tilt = math.sin(rel_t * 2.3) * 2.4 + math.cos(rel_t * 1.4) * 1.1
         else:
+            self._speech_target = 0.0
             self._speech_level *= 0.72
             if self._speech_level < 0.02:
                 self._speech_level = 0.0
             if self._emotion == "curious":
                 target_tilt = 3.8 + math.sin(rel_t * 1.1) * 0.7
             elif self._state == "thinking":
-                target_tilt = -2.2 + math.sin(rel_t * 1.3) * 0.8
+                target_tilt = -2.2 + math.sin(rel_t * 1.17) * 0.85 + math.cos(rel_t * 0.53) * 0.45
+            elif self._state == "listening":
+                target_tilt = 1.6 + math.sin(rel_t * 0.95) * 0.8
             else:
-                target_tilt = math.sin(rel_t * 0.9) * 0.9
+                target_tilt = math.sin(rel_t * 0.73) * 0.95 + math.cos(rel_t * 0.41) * 0.55
         self._tilt_deg += (target_tilt - self._tilt_deg) * 0.16
 
     def _tick(self) -> None:
@@ -729,9 +739,14 @@ class Avatar(QWidget):
         """Включить/выключить реакцию аватара на речь (губы, волна, наклон)."""
         self._speaking = bool(speaking)
         if level is not None:
-            self._speech_level = max(0.0, min(1.0, float(level)))
+            lvl = max(0.0, min(1.0, float(level)))
+            self._speech_target = lvl
+            self._speech_level = lvl
         elif not self._speaking:
+            self._speech_target = 0.0
             self._speech_level = 0.0
+        else:
+            self._speech_target = 0.72
         self._push_web3d_speaking()
         self.update()
 
@@ -1049,7 +1064,7 @@ class Avatar(QWidget):
         body_path.closeSubpath()
         p.drawPath(body_path)
 
-        # Тёмный V-вырез и галстук
+        # Тёмный V-вырез, синий галстук RK900 и зажим поверх тёмной манишки
         p.setBrush(QColor("#0f172a"))
         vpath = QPainterPath()
         vpath.moveTo(cx - w * 0.075, body_top - h * 0.005)
@@ -1058,12 +1073,35 @@ class Avatar(QWidget):
         vpath.closeSubpath()
         p.drawPath(vpath)
 
-        # Тонкий воротник-стойка
+        tie_g = QLinearGradient(cx, body_top, cx, h * 0.96)
+        tie_g.setColorAt(0.0, QColor("#2563eb"))
+        tie_g.setColorAt(1.0, QColor("#1e3a8a"))
+        p.setBrush(QBrush(tie_g))
+        tie_path = QPainterPath()
+        tie_path.moveTo(cx - w * 0.024, body_top + h * 0.004)
+        tie_path.lineTo(cx + w * 0.024, body_top + h * 0.004)
+        tie_path.lineTo(cx + w * 0.030, h * 0.88)
+        tie_path.lineTo(cx, h * 0.945)
+        tie_path.lineTo(cx - w * 0.030, h * 0.88)
+        tie_path.closeSubpath()
+        p.drawPath(tie_path)
+
+        p.setBrush(QColor("#cbd5e1"))
+        p.drawRoundedRect(QRectF(cx - w * 0.006, h * 0.81 + bob * 0.4, w * 0.036, max(1.5, h * 0.011)), 1, 1)
+
+        # Высокий воротник-стойка и светящиеся кибер-швы RK900
         p.setPen(QPen(QColor("#1e293b"), max(2.0, w * 0.025), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
         p.drawArc(QRectF(cx - w * 0.09, body_top - h * 0.02, w * 0.18, h * 0.08),
                   195 * 16, 150 * 16)
+        p.setPen(QPen(color, max(1.1, w * 0.007), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(QRectF(cx - w * 0.092, body_top - h * 0.024, w * 0.184, h * 0.075),
+                  198 * 16, 144 * 16)
+        for side in (-1, 1):
+            p.drawLine(QPointF(cx + side * w * 0.12, body_top + h * 0.012),
+                       QPointF(cx + side * w * 0.30, body_top + h * 0.065))
 
-        # Светящийся треугольник CyberLife на груди справа
+        # Светящийся треугольник CyberLife и индекс-полоска на груди справа
         p.setPen(QPen(color, max(1.4, w * 0.011)))
         p.setBrush(Qt.NoBrush)
         tx = cx + w * 0.14
@@ -1075,6 +1113,7 @@ class Avatar(QWidget):
         tri.lineTo(tx, ty + tr * 1.0)
         tri.closeSubpath()
         p.drawPath(tri)
+        p.drawLine(QPointF(tx - tr * 0.9, ty + tr * 1.35), QPointF(tx + tr * 0.9, ty + tr * 1.35))
 
         # 3) Шея с мягкой тенью подбородка
         p.setPen(Qt.NoPen)
@@ -1097,8 +1136,8 @@ class Avatar(QWidget):
         for side in (-1, 1):
             p.drawEllipse(QPointF(cx + side * hx * 0.98, head_cy + hy * 0.08), w * 0.028, h * 0.055)
 
-        # Затылок/объём волос
-        p.setBrush(QColor("#1e293b"))
+        # Затылок/объём каштановых волос Коннора
+        p.setBrush(QColor("#261b16"))
         p.drawEllipse(QPointF(cx, head_cy - hy * 0.24), hx * 1.06, hy * 0.96)
 
         # Лицо (скульптурный мягкий овал)
@@ -1114,21 +1153,22 @@ class Avatar(QWidget):
         face.cubicTo(cx - hx * 0.42, head_cy + hy * 0.98, cx - hx * 0.88, head_cy + hy * 0.55, cx - hx * 0.94, head_cy - hy * 0.20)
         p.drawPath(face)
 
-        # Причёска на боковой пробор (строго над лбом, НЕ закрывает глаза)
+        # Каштановая причёска на боковой пробор + фирменная прядь Коннора
         hair_g = QLinearGradient(cx, head_cy - hy * 1.25, cx, head_cy - hy * 0.35)
-        hair_g.setColorAt(0.0, QColor("#334155"))
-        hair_g.setColorAt(1.0, QColor("#172033"))
+        hair_g.setColorAt(0.0, QColor("#4f3b31"))
+        hair_g.setColorAt(1.0, QColor("#241914"))
         p.setBrush(QBrush(hair_g))
         hair_path = QPainterPath()
         hair_path.moveTo(cx - hx * 0.96, head_cy - hy * 0.16)
         hair_path.cubicTo(cx - hx * 1.06, head_cy - hy * 0.98, cx - hx * 0.30, head_cy - hy * 1.26, cx + hx * 0.24, head_cy - hy * 1.18)
         hair_path.cubicTo(cx + hx * 0.88, head_cy - hy * 1.05, cx + hx * 1.06, head_cy - hy * 0.55, cx + hx * 0.95, head_cy - hy * 0.16)
-        hair_path.cubicTo(cx + hx * 0.65, head_cy - hy * 0.56, cx - hx * 0.10, head_cy - hy * 0.52, cx - hx * 0.52, head_cy - hy * 0.64)
+        hair_path.cubicTo(cx + hx * 0.72, head_cy - hy * 0.52, cx + hx * 0.42, head_cy - hy * 0.34, cx + hx * 0.32, head_cy - hy * 0.28)
+        hair_path.cubicTo(cx + hx * 0.24, head_cy - hy * 0.46, cx - hx * 0.14, head_cy - hy * 0.56, cx - hx * 0.52, head_cy - hy * 0.64)
         hair_path.cubicTo(cx - hx * 0.78, head_cy - hy * 0.56, cx - hx * 0.90, head_cy - hy * 0.32, cx - hx * 0.96, head_cy - hy * 0.16)
         p.drawPath(hair_path)
 
-        # Блик на волосах
-        p.setPen(QPen(QColor(148, 163, 184, 70), max(1.5, w * 0.014), Qt.SolidLine, Qt.RoundCap))
+        # Тёплый блик на волосах
+        p.setPen(QPen(QColor(214, 185, 165, 80), max(1.5, w * 0.014), Qt.SolidLine, Qt.RoundCap))
         p.setBrush(Qt.NoBrush)
         p.drawArc(QRectF(cx - hx * 0.75, head_cy - hy * 1.08, hx * 1.48, hy * 0.78), 35 * 16, 105 * 16)
 
@@ -1168,7 +1208,7 @@ class Avatar(QWidget):
 
         # Брови (реакция на эмоции)
         brow_lift = -hy * (0.04 if self._emotion in ("happy", "alert") else 0.0)
-        p.setPen(QPen(QColor("#1e293b"), max(1.6, w * 0.015), Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor("#2c1f19"), max(1.6, w * 0.015), Qt.SolidLine, Qt.RoundCap))
         for side in (-1, 1):
             bx = cx + side * eye_dx
             extra = -hy * 0.045 if (self._emotion == "curious" and side == 1) else 0.0
@@ -1181,7 +1221,7 @@ class Avatar(QWidget):
         p.drawLine(QPointF(cx, head_cy - hy * 0.02), QPointF(cx - w * 0.01, head_cy + hy * 0.24))
         p.drawArc(QRectF(cx - w * 0.022, head_cy + hy * 0.21, w * 0.044, h * 0.022), 200 * 16, 140 * 16)
 
-        # Губы (мягкая улыбка или открытый рот при речи)
+        # Губы (мягкая улыбка или живой открытый рот при речи)
         mouth_y = head_cy + hy * 0.54
         mw = hx * 0.34
         if speak_lvl > 0.05:
@@ -1189,8 +1229,12 @@ class Avatar(QWidget):
             p.setPen(QPen(QColor("#9d6e6c"), max(1.2, w * 0.010)))
             p.setBrush(QColor("#2c1519"))
             p.drawEllipse(QPointF(cx, mouth_y), mw * 0.82, mh)
+            if speak_lvl > 0.25:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(245, 240, 238, 190))
+                p.drawRoundedRect(QRectF(cx - mw * 0.48, mouth_y - mh * 0.65, mw * 0.96, mh * 0.35), 2, 2)
         else:
-            smile = hy * (0.055 if self._emotion == "happy" else 0.020)
+            smile = hy * (0.058 if self._emotion == "happy" else 0.022)
             p.setPen(QPen(QColor("#a87b78"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
             mpath = QPainterPath()
             mpath.moveTo(cx - mw, mouth_y - smile * 0.4)
@@ -1284,16 +1328,38 @@ class Avatar(QWidget):
         gem.closeSubpath()
         p.drawPath(gem)
 
-        # Изящная шея
+        # Изящная шея и тонкий светящийся кибер-чокер Арии
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#f5dfd6"))
         p.drawRoundedRect(QRectF(cx - w * 0.055, h * 0.55 + bob, w * 0.11, h * 0.15), 4, 4)
+        p.setPen(QPen(QColor("#2c1d4d"), max(1.8, w * 0.014), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(cx - w * 0.055, h * 0.625 + bob), QPointF(cx + w * 0.055, h * 0.625 + bob))
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(cx, h * 0.625 + bob), w * 0.013, w * 0.013)
 
         # Голова с лёгким наклоном
         p.save()
         p.translate(cx, head_cy)
         p.rotate(self._tilt_deg)
         p.translate(-cx, -head_cy)
+
+        # Передние пряди волос поверх плеч + светящиеся серьги-капли Арии
+        p.setBrush(QBrush(back_hair))
+        for side in (-1, 1):
+            lock = QPainterPath()
+            lock.moveTo(cx + side * hx * 0.94, head_cy + hy * 0.05)
+            lock.cubicTo(cx + side * hx * 1.10, head_cy + hy * 0.55,
+                       cx + side * hx * 0.98, h * 0.72,
+                       cx + side * hx * 0.76, h * 0.78)
+            lock.cubicTo(cx + side * hx * 0.88, head_cy + hy * 0.55,
+                       cx + side * hx * 0.88, head_cy + hy * 0.10,
+                       cx + side * hx * 0.94, head_cy + hy * 0.05)
+            p.drawPath(lock)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(cx + side * hx * 0.96, head_cy + hy * 0.30), w * 0.013, h * 0.025)
+            p.setBrush(QBrush(back_hair))
 
         face_g = QLinearGradient(cx - hx, head_cy - hy, cx + hx, head_cy + hy)
         face_g.setColorAt(0.0, QColor("#fdf0eb"))
@@ -1374,7 +1440,7 @@ class Avatar(QWidget):
         p.setPen(QPen(QColor(185, 138, 132, 130), max(1.0, w * 0.007), Qt.SolidLine, Qt.RoundCap))
         p.drawArc(QRectF(cx - w * 0.018, head_cy + hy * 0.20, w * 0.036, h * 0.018), 200 * 16, 140 * 16)
 
-        # Губы
+        # Губы (лук Купидона и живая артикуляция)
         mouth_y = head_cy + hy * 0.54
         mw = hx * 0.31
         if speak_lvl > 0.05:
@@ -1382,13 +1448,24 @@ class Avatar(QWidget):
             p.setPen(QPen(QColor("#c85a77"), max(1.2, w * 0.010)))
             p.setBrush(QColor("#381523"))
             p.drawEllipse(QPointF(cx, mouth_y), mw * 0.78, mh)
+            if speak_lvl > 0.25:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(250, 244, 246, 200))
+                p.drawRoundedRect(QRectF(cx - mw * 0.42, mouth_y - mh * 0.62, mw * 0.84, mh * 0.32), 2, 2)
         else:
-            smile = hy * (0.065 if self._emotion == "happy" else 0.035)
+            smile = hy * (0.068 if self._emotion == "happy" else 0.036)
             p.setPen(QPen(QColor("#c85a77"), max(1.6, w * 0.014), Qt.SolidLine, Qt.RoundCap))
             mpath = QPainterPath()
             mpath.moveTo(cx - mw, mouth_y - smile * 0.45)
             mpath.quadTo(cx, mouth_y + smile, cx + mw, mouth_y - smile * 0.45)
             p.drawPath(mpath)
+            # Лёгкая дуга верхней губы (лук Купидона)
+            p.setPen(QPen(QColor("#b94b69"), max(1.1, w * 0.009), Qt.SolidLine, Qt.RoundCap))
+            top_m = QPainterPath()
+            top_m.moveTo(cx - mw * 0.72, mouth_y - smile * 0.35)
+            top_m.quadTo(cx - mw * 0.25, mouth_y - smile * 0.75, cx, mouth_y - smile * 0.38)
+            top_m.quadTo(cx + mw * 0.25, mouth_y - smile * 0.75, cx + mw * 0.72, mouth_y - smile * 0.35)
+            p.drawPath(top_m)
 
         p.restore()
         p.end()

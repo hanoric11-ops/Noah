@@ -46,9 +46,12 @@ requests = _LazyRequests()
 
 
 try:  # мягкий импорт: старые сборки без strip_think продолжают работать
-    from noah.brains.ollama_local import strip_think, FallbackNeeded
+    from noah.brains.ollama_local import strip_think, FallbackNeeded, GenerationCancelled
 except ImportError:  # pragma: no cover
     from noah.brains.ollama_local import FallbackNeeded
+
+    class GenerationCancelled(Exception):
+        pass
 
     def strip_think(text: str) -> str:
         return text
@@ -323,7 +326,7 @@ def test_connection(provider: str, api_key: str, model: str = "",
     if status == 429:
         is_balance = bool(_BALANCE_RE.search(body))
         for prov, m in _repair_candidates(provider, model)[:4]:
-            st2, body2, _u2 = _ping(prov, key, m)
+            st2, body2, _u2 = _ping(prov, key, m, base_url if prov == provider else "")
             if st2 == 200:
                 how = "родственный бесплатный эндпоинт" if prov != provider \
                     else "другая бесплатная модель"
@@ -343,7 +346,7 @@ def test_connection(provider: str, api_key: str, model: str = "",
         if ids:
             m = pick_free_model(ids, provider)
             if m:
-                st2, body2, _u2 = _ping(provider, key, m)
+                st2, body2, _u2 = _ping(provider, key, m, base_url)
                 if st2 == 200:
                     return ("ok",
                             f"Модель «{model}» серверу неизвестна, но я спросил у API "
@@ -471,7 +474,10 @@ class OpenAICompatProvider:
             raise FallbackNeeded("Пустой ответ облака")
         return content, tcs
 
-    def chat(self, messages: list[dict], tools: list[dict] | None, on_delta=None):
+    def chat(self, messages: list[dict], tools: list[dict] | None,
+             on_delta=None, cancel_event=None):
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled("Остановлено пользователем")
         # Подклассы, работающие без ключа (например локальный llama.cpp),
         # переопределяют requires_api_key = False — проверка пропускается.
         if self.requires_api_key and not self.api_key:
@@ -479,7 +485,11 @@ class OpenAICompatProvider:
         detected = detect_provider(self.api_key)
         last_err = ""
         tried: set[tuple[str, str]] = set()   # v0.30.8: связку пробуем один раз
+        retried_without_tools = False
+        cur_tools = tools
         for round_no in range(6):
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled("Остановлено пользователем")
             # v0.30.8: кандидаты пересобираются каждый круг от ТЕКУЩЕГО
             # провайдера. Раньше после смены провайдера по виду ключа
             # «перебор» уводил Ной обратно на чужой эндпоинт.
@@ -493,8 +503,8 @@ class OpenAICompatProvider:
                 # по умолчанию шлёт SSE-поток, и парсер ловил «неожиданный ответ»
                 "stream": False,
             }
-            if tools:
-                payload["tools"] = tools
+            if cur_tools:
+                payload["tools"] = cur_tools
             try:
                 from noah.supervisor import guard_outbound_url, WhitelistBlockedError, find_whitelist_block_in_exception
                 wl_ok, wl_msg = guard_outbound_url(self.base_url, service=f"{self.provider} ({self.base_url})")
@@ -518,6 +528,11 @@ class OpenAICompatProvider:
             text = r.text or ""
             last_err = f"HTTP {r.status_code}: {text[:200]}"
             log.info("Облако %s: %s (модель %s)", self.provider, last_err, self.model)
+            # Если сервер отклонил запрос 400 из-за tools — повторяем без tools
+            if r.status_code == 400 and cur_tools and not retried_without_tools:
+                retried_without_tools = True
+                cur_tools = None
+                continue
             # v0.30.8: сбой самого сервера (5xx) — одна повторная попытка
             # той же связкой с короткой паузой (раньше сразу FallbackNeeded)
             if r.status_code >= 500 and round_no < 5:
@@ -531,7 +546,7 @@ class OpenAICompatProvider:
                 continue
             # неизвестная модель — спрашиваем у API список и берём бесплатную
             if r.status_code in (400, 404):
-                ids, _ferr = fetch_models(self.provider, self.api_key)
+                ids, _ferr = fetch_models(self.provider, self.api_key, self.base_url)
                 m = pick_free_model(ids, self.provider)
                 if m and m != self.model:
                     self.model = m

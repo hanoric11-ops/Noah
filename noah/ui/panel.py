@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
-    QSizePolicy, QSlider,
+    QSizePolicy, QSlider, QSpinBox,
 )
 
 # Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
@@ -1167,6 +1167,12 @@ class Panel(QMainWindow):
         self._voice_stream_spoken = False    # ушла ли в рот хотя бы одна фраза
         self._flush_pending = False          # throttle-флаг _flush_chat_now
         self._banner: QFrame | None = None
+        self._i18n_bindings: list[tuple[object, str, str]] = []
+        self._sec_leftover_paths: list[str] = []
+        self._archmap_svg_path = ""
+        self._appgen_last_url = ""
+        self._mp_script_path = ""
+        self._auto_office_url = ""
         # Фаза 5 «Профили»: кто сейчас за компьютером
         self._profile_v = str(self.cfg.get("profiles", {}).get("active") or "default")
         self._profiles_known = [str(k) for k in
@@ -1242,6 +1248,16 @@ class Panel(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
+        QShortcut(QKeySequence("Ctrl+1"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_HOME))
+        QShortcut(QKeySequence("Ctrl+2"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_CHAT))
+        QShortcut(QKeySequence("Ctrl+3"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_FILES))
+        QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(
+            lambda: self._switch_page(self.PAGE_SETTINGS))
+        QShortcut(QKeySequence("Ctrl+Shift+M"), self).activated.connect(
+            self._speak_clicked)
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
@@ -1795,17 +1811,19 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
+        _lang_cur = getattr(self, "_ui_lang", "ru")
+        _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
         if collapsed:
             _uic = _qicon("users")
             self.profile_btn.setIcon(_uic if _uic is not None else QIcon())
             self.profile_btn.setText("" if _uic is not None else "👤")
-            self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
+            self.profile_btn.setToolTip(_prof_tip)
         else:
             self.profile_btn.setIcon(QIcon())
-            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+            self.profile_btn.setText(_prof_tip)
         self._side_collapse_btn.setText("▸" if collapsed else "◂")
         self._side_collapse_btn.setToolTip(
-            "Развернуть меню" if collapsed else "Свернуть меню (узкий режим)")
+            i18nmod.tr("side.expand" if collapsed else "side.collapse", _lang_cur))
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
             self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
@@ -1859,7 +1877,8 @@ class Panel(QMainWindow):
     def _set_ears_state(self, enabled: bool) -> None:
         btn = getattr(self, "_side_ears", None)
         if btn is not None:
-            btn.setText(" 👂 Уши: вкл" if enabled else " 👂 Уши: выкл")
+            lang = getattr(self, "_ui_lang", "ru")
+            btn.setText(i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang))
 
     def _voice_setup(self) -> None:
         """Подготовка ушей в фоне: наш движок faster-whisper → старт слушания.
@@ -4241,7 +4260,26 @@ class Panel(QMainWindow):
             self.mind_agents_list.addItem(item)
 
     # ================================================================== ЭТАП 3: 7 ТЯЖЁЛЫХ РАЗДЕЛОВ UI
-    def _wrap_scroll_page(self, title: str, subtitle: str):
+    def _reg_i18n(self, widget, key: str, kind: str = "text"):
+        """Зарегистрировать виджет для живой смены языка через _apply_ui_language."""
+        if not hasattr(self, "_i18n_bindings") or self._i18n_bindings is None:
+            self._i18n_bindings = []
+        self._i18n_bindings.append((widget, key, kind))
+        return widget
+
+    def _browse_into(self, line_edit: QLineEdit, mode: str = "file",
+                     caption: str = "Выбор пути", filt: str = "All Files (*)") -> None:
+        """Открыть диалог выбора файла или папки и записать путь в QLineEdit."""
+        start_dir = line_edit.text().strip() or str(Path.home())
+        if mode == "dir":
+            chosen = QFileDialog.getExistingDirectory(self, caption, start_dir)
+        else:
+            chosen, _ = QFileDialog.getOpenFileName(self, caption, start_dir, filt)
+        if chosen:
+            line_edit.setText(chosen)
+
+    def _wrap_scroll_page(self, title: str, subtitle: str,
+                          title_key: str = "", sub_key: str = ""):
         w = QWidget()
         outer = QVBoxLayout(w)
         outer.setContentsMargins(22, 20, 22, 20)
@@ -4255,10 +4293,14 @@ class Panel(QMainWindow):
         v.setSpacing(12)
         cap = QLabel(title)
         cap.setObjectName("page")
+        if title_key:
+            self._reg_i18n(cap, title_key, "text")
         v.addWidget(cap)
         sub = QLabel(subtitle)
         sub.setObjectName("pageSub")
         sub.setWordWrap(True)
+        if sub_key:
+            self._reg_i18n(sub, sub_key, "text")
         v.addWidget(sub)
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
@@ -4267,8 +4309,10 @@ class Panel(QMainWindow):
     def _studio_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Студия (картинки, видео, книги)",
-            "Генерация изображений, видео и многоглавых книг (.md/.docx/.pdf/.fb2) "
+            "Генерация изображений, видео, фильмов, текстов и многоглавых книг (.md/.docx/.pdf/.fb2) "
             "с автовыгрузкой VRAM под тяжёлые движки ComfyUI и MoneyPrinterTurbo.",
+            title_key="studio.title",
+            sub_key="studio.sub",
         )
         c1 = self._card()
         cv1 = QVBoxLayout(c1)
@@ -4276,35 +4320,55 @@ class Panel(QMainWindow):
         cv1.setSpacing(8)
         cv1.addWidget(self._card_title("Создать медиа или книгу"))
         self.studio_prompt = QLineEdit()
-        self.studio_prompt.setPlaceholderText("Промпт / тема книги или ролика…")
+        self.studio_prompt.setPlaceholderText("Промпт / тема книги, фильма, текста или ролика…")
+        self._reg_i18n(self.studio_prompt, "studio.prompt_ph", "placeholder")
         cv1.addWidget(self.studio_prompt)
         r1 = QHBoxLayout()
         self.studio_book_title = QLineEdit()
         self.studio_book_title.setPlaceholderText("Название книги (для экспорта книги)")
+        self._reg_i18n(self.studio_book_title, "studio.title_ph", "placeholder")
+        self.studio_chapters_lbl = QLabel("Глав:")
+        self._reg_i18n(self.studio_chapters_lbl, "studio.chapters_lbl", "text")
+        self.studio_chapters = QSpinBox()
+        self.studio_chapters.setRange(1, 20)
+        self.studio_chapters.setValue(3)
         self.studio_book_fmt = QComboBox()
         self.studio_book_fmt.addItems(["md", "docx", "pdf", "fb2"])
         r1.addWidget(self.studio_book_title, 2)
+        r1.addWidget(self.studio_chapters_lbl)
+        r1.addWidget(self.studio_chapters)
         r1.addWidget(self.studio_book_fmt)
         cv1.addLayout(r1)
         r2 = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🎨 Картинка", "image"),
-            ("🎬 Видео", "video"),
-            ("📚 Книга", "book"),
-            ("↻ Галерея и движки", "status"),
+        self._studio_action_btns: list[QPushButton] = []
+        for lbl, key, act in (
+            ("🎨 Картинка", "studio.image", "image"),
+            ("🎬 Видео", "studio.video", "video"),
+            ("🎞 Фильм", "studio.movie", "movie"),
+            ("📝 Текст", "studio.text", "text"),
+            ("📚 Книга", "studio.book", "book"),
+            ("↻ Галерея и движки", "", "status"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            if key:
+                self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self._studio_send(a))
             r2.addWidget(b)
+            if act in ("image", "video", "movie", "text", "book"):
+                self._studio_action_btns.append(b)
         b_comfy = QPushButton("▶ ComfyUI")
         b_comfy.setObjectName("ghost")
         b_comfy.setCursor(Qt.PointingHandCursor)
-        b_comfy.clicked.connect(lambda: self.bus.send({
-            "type": "studio.action", "action": "engine", "sub": "start", "engine": "comfyui",
-        }))
+        b_comfy.clicked.connect(lambda: self._studio_send_engine("comfyui"))
         r2.addWidget(b_comfy)
+        b_mp = QPushButton("▶ MoneyPrinter")
+        b_mp.setObjectName("ghost")
+        b_mp.setCursor(Qt.PointingHandCursor)
+        b_mp.clicked.connect(lambda: self._studio_send_engine("moneyprinter"))
+        r2.addWidget(b_mp)
+        self._studio_action_btns.extend([b_comfy, b_mp])
         cv1.addLayout(r2)
         self.studio_prog = QProgressBar()
         self.studio_prog.setRange(0, 100)
@@ -4316,27 +4380,83 @@ class Panel(QMainWindow):
         self.studio_out.setReadOnly(True)
         self.studio_out.setMinimumHeight(140)
         cv1.addWidget(self.studio_out)
+        gal_row = QHBoxLayout()
+        gal_lbl = QLabel("Локальная галерея (двойной клик откроет файл):")
+        gal_lbl.setObjectName("pageSub")
+        self._reg_i18n(gal_lbl, "studio.gallery", "text")
+        gal_row.addWidget(gal_lbl, 1)
+        b_gal_open = QPushButton("📂 Открыть файл")
+        b_gal_open.setObjectName("ghost")
+        b_gal_open.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_gal_open, "btn.open", "text")
+        b_gal_open.clicked.connect(self._studio_open_selected)
+        gal_row.addWidget(b_gal_open)
+        cv1.addLayout(gal_row)
         self.studio_gallery_list = QListWidget()
         self.studio_gallery_list.setMinimumHeight(120)
+        self.studio_gallery_list.itemDoubleClicked.connect(lambda _it: self._studio_open_selected())
         cv1.addWidget(self.studio_gallery_list)
         v.addWidget(c1)
         v.addStretch(1)
         return w
 
-    def _studio_send(self, action: str) -> None:
+    def _studio_set_busy(self, busy: bool) -> None:
+        for b in getattr(self, "_studio_action_btns", []) or []:
+            try:
+                b.setEnabled(not busy)
+            except Exception:
+                pass
+
+    def _studio_send_engine(self, engine: str) -> None:
+        self._studio_set_busy(True)
         if hasattr(self, "studio_prog"):
-            if action in ("image", "video", "book", "engine"):
+            self.studio_prog.setValue(10)
+            self.studio_prog.show()
+        if hasattr(self, "studio_out"):
+            self.studio_out.setPlainText(f"Запускаю движок {engine}…")
+        self.bus.send({
+            "type": "studio.action",
+            "action": "engine",
+            "sub": "start",
+            "engine": engine,
+        })
+
+    def _studio_open_selected(self) -> None:
+        lst = getattr(self, "studio_gallery_list", None)
+        if lst is None or lst.currentItem() is None:
+            self._toast(APP_NAME, "Выберите файл в галерее Студии.", 3000)
+            return
+        it = lst.currentItem()
+        p = str(it.data(Qt.UserRole) or "").strip()
+        if not p:
+            txt = it.text()
+            if "(" in txt and txt.endswith(")"):
+                p = txt.rsplit("(", 1)[-1][:-1].strip()
+        if p and Path(p).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+        elif p:
+            self.bus.send({"type": "studio.action", "action": "open", "path": p})
+
+    def _studio_send(self, action: str) -> None:
+        if action in ("image", "video", "movie", "text", "book", "engine"):
+            self._studio_set_busy(True)
+        if hasattr(self, "studio_prog"):
+            if action in ("image", "video", "movie", "text", "book", "engine"):
                 self.studio_prog.setValue(8)
                 self.studio_prog.show()
             else:
                 self.studio_prog.hide()
         if hasattr(self, "studio_out") and action != "status":
             self.studio_out.setPlainText("Выполняю запрос в Студии…")
+        ch = int(self.studio_chapters.value()) if hasattr(self, "studio_chapters") else 3
+        prompt_val = self.studio_prompt.text().strip()
         self.bus.send({
             "type": "studio.action",
             "action": action,
-            "prompt": self.studio_prompt.text().strip(),
+            "prompt": prompt_val,
+            "script": prompt_val,
             "title": self.studio_book_title.text().strip() or "Книга Ноя",
+            "chapters": ch,
             "fmt": self.studio_book_fmt.currentText(),
         })
 
@@ -4344,7 +4464,9 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Генератор приложений (Appgen)",
             "Full-stack генерация через LLM + двухфазное код-ревью, окно прогресса, "
-            "живой раннер с логами, автоисправление ошибок и ветки дизайна.",
+            "живой раннер с логами, автоисправление ошибок, темы и ветки дизайна.",
+            title_key="appgen.title",
+            sub_key="appgen.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -4354,16 +4476,21 @@ class Panel(QMainWindow):
         r_in = QHBoxLayout()
         self.appgen_name = QLineEdit()
         self.appgen_name.setPlaceholderText("Имя приложения (или slug из списка)")
+        self._reg_i18n(self.appgen_name, "appgen.name_ph", "placeholder")
         self.appgen_kind = QComboBox()
         self.appgen_kind.addItems(["web", "fullstack", "python"])
         self.appgen_tpl = QComboBox()
         self.appgen_tpl.addItems(["default", "landing", "dashboard", "portfolio", "tool", "store"])
+        self.appgen_theme = QComboBox()
+        self.appgen_theme.addItems(["ocean", "emerald", "sunset", "dark", "light"])
         r_in.addWidget(self.appgen_name, 2)
         r_in.addWidget(self.appgen_kind)
         r_in.addWidget(self.appgen_tpl)
+        r_in.addWidget(self.appgen_theme)
         cv.addLayout(r_in)
         self.appgen_desc = QLineEdit()
         self.appgen_desc.setPlaceholderText("ТЗ / описание: что должно делать приложение…")
+        self._reg_i18n(self.appgen_desc, "appgen.prompt_ph", "placeholder")
         cv.addWidget(self.appgen_desc)
         self.appgen_prog = QProgressBar()
         self.appgen_prog.setRange(0, 100)
@@ -4371,28 +4498,56 @@ class Panel(QMainWindow):
         self.appgen_prog.setTextVisible(False)
         cv.addWidget(self.appgen_prog)
         rb = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("⚡ Создать", "generate"),
-            ("▶ Запустить", "start"),
-            ("■ Стоп", "stop"),
-            ("📜 Логи", "logs"),
-            ("🛠 Исправить ошибку", "autofix"),
-            ("🌿 Сохранить ветку", "branch"),
-            ("↻ Список", "list"),
+        for lbl, key, act in (
+            ("⚡ Создать", "appgen.generate", "generate"),
+            ("▶ Запустить", "appgen.start", "start"),
+            ("■ Стоп", "appgen.stop", "stop"),
+            ("🎨 Применить тему", "", "style"),
+            ("📜 Логи", "", "logs"),
+            ("🛠 Исправить ошибку", "", "autofix"),
+            ("🌿 Сохранить ветку", "", "branch"),
+            ("↻ Список", "appgen.list", "list"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            if key:
+                self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self._appgen_send(a))
             rb.addWidget(b)
+        self.appgen_open_url_btn = QPushButton("🌐 Открыть в браузере")
+        self.appgen_open_url_btn.setObjectName("ghost")
+        self.appgen_open_url_btn.setCursor(Qt.PointingHandCursor)
+        self.appgen_open_url_btn.setEnabled(False)
+        self.appgen_open_url_btn.clicked.connect(self._appgen_open_url)
+        rb.addWidget(self.appgen_open_url_btn)
         cv.addLayout(rb)
+        self.appgen_apps_list = QListWidget()
+        self.appgen_apps_list.setMaximumHeight(110)
+        self.appgen_apps_list.itemClicked.connect(
+            lambda it: self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0]))
+        )
+        self.appgen_apps_list.itemDoubleClicked.connect(
+            lambda it: (
+                self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0])),
+                self._appgen_send("start"),
+            )
+        )
+        cv.addWidget(self.appgen_apps_list)
         self.appgen_out = QPlainTextEdit()
         self.appgen_out.setReadOnly(True)
-        self.appgen_out.setMinimumHeight(200)
+        self.appgen_out.setMinimumHeight(180)
         cv.addWidget(self.appgen_out)
         v.addWidget(c)
         v.addStretch(1)
         return w
+
+    def _appgen_open_url(self) -> None:
+        url = str(getattr(self, "_appgen_last_url", "") or "").strip()
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+        else:
+            self._toast(APP_NAME, "Сначала запустите приложение.", 3000)
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
@@ -4408,6 +4563,7 @@ class Panel(QMainWindow):
             "description": self.appgen_desc.text().strip(),
             "kind": self.appgen_kind.currentText(),
             "template": self.appgen_tpl.currentText(),
+            "theme": self.appgen_theme.currentText() if hasattr(self, "appgen_theme") else "ocean",
         }
         if action == "branch":
             msg["sub"] = "save"
@@ -4419,30 +4575,52 @@ class Panel(QMainWindow):
             "Карта архитектуры (Archmap)",
             "Построение графа зависимостей проекта или текстового описания в SVG, PNG "
             "и интерактивный оффлайновый HTML-просмотрщик с zoom/pan и инспектором.",
+            title_key="archmap.title",
+            sub_key="archmap.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        repo_row = QHBoxLayout()
         self.archmap_repo = QLineEdit()
         self.archmap_repo.setPlaceholderText("Путь к локальной папке или GitHub URL (пусто — пакет Ноя)")
+        self._reg_i18n(self.archmap_repo, "archmap.root_ph", "placeholder")
+        b_repo_browse = QPushButton("📁 Обзор…")
+        b_repo_browse.setObjectName("ghost")
+        b_repo_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_repo_browse, "btn.browse", "text")
+        b_repo_browse.clicked.connect(
+            lambda: self._browse_into(self.archmap_repo, mode="dir", caption="Выберите папку проекта")
+        )
+        repo_row.addWidget(self.archmap_repo, 1)
+        repo_row.addWidget(b_repo_browse)
+        cv.addLayout(repo_row)
         self.archmap_desc = QLineEdit()
         self.archmap_desc.setPlaceholderText("Или описание: Gateway -> Auth -> Postgres; Worker -> Redis")
-        cv.addWidget(self.archmap_repo)
         cv.addWidget(self.archmap_desc)
         r = FlowLayout(margin=0, spacing=8)
         b_gen = QPushButton("🗺 Построить (SVG + HTML)")
         b_gen.setObjectName("ghost")
         b_gen.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_gen, "archmap.build", "text")
         b_gen.clicked.connect(self._archmap_build_clicked)
+        b_svg = QPushButton("🖼 Открыть SVG")
+        b_svg.setObjectName("ghost")
+        b_svg.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_svg, "archmap.svg", "text")
+        b_svg.clicked.connect(self._open_archmap_svg)
         b_open = QPushButton("🌐 Открыть HTML-карту")
         b_open.setObjectName("ghost")
         b_open.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_open, "archmap.html", "text")
         b_open.clicked.connect(self._open_archmap_html)
         r.addWidget(b_gen)
+        r.addWidget(b_svg)
         r.addWidget(b_open)
         cv.addLayout(r)
         self._archmap_html_path = ""
+        self._archmap_svg_path = ""
         self.archmap_out = QPlainTextEdit()
         self.archmap_out.setReadOnly(True)
         self.archmap_out.setMinimumHeight(180)
@@ -4469,11 +4647,20 @@ class Panel(QMainWindow):
         else:
             self._toast(APP_NAME, "Сначала постройте карту архитектуры.", 4000)
 
+    def _open_archmap_svg(self) -> None:
+        p = str(getattr(self, "_archmap_svg_path", "") or "")
+        if p and Path(p).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+        else:
+            self._toast(APP_NAME, "Сначала постройте карту архитектуры (SVG).", 4000)
+
     def _security_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Безопасность, Песочница и Обслуживание",
             "Единый центр: статус Надзирателя (DLP + whitelist + автоадаптация), Песочница, "
-            "аудит кода, скан хвостов/карантин, бэкапы ОС и игровых сейвов.",
+            "аудит кода, URL и файлов, скан хвостов/карантин, бэкапы ОС и игровых сейвов.",
+            title_key="security.title",
+            sub_key="security.sub",
         )
         # Живая панель Надзирателя и сетевого белого списка
         g_card = self._card()
@@ -4526,26 +4713,74 @@ class Panel(QMainWindow):
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        url_row = QHBoxLayout()
+        self.ed_sec_url = QLineEdit()
+        self.ed_sec_url.setPlaceholderText("URL или домен для аудита безопасности (https://…)")
+        self._reg_i18n(self.ed_sec_url, "security.url_ph", "placeholder")
+        b_url_chk = QPushButton("🌐 Проверить URL")
+        b_url_chk.setObjectName("ghost")
+        b_url_chk.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_url_chk, "security.audit_url", "text")
+        b_url_chk.clicked.connect(lambda: self.bus.send({
+            "type": "security.action", "action": "audit_url",
+            "url": self.ed_sec_url.text().strip(),
+        }))
+        url_row.addWidget(self.ed_sec_url, 1)
+        url_row.addWidget(b_url_chk)
+        cv.addLayout(url_row)
+
+        file_row = QHBoxLayout()
+        self.ed_sec_audit_path = QLineEdit()
+        self.ed_sec_audit_path.setPlaceholderText("Путь к файлу или архиву для анализа…")
+        self._reg_i18n(self.ed_sec_audit_path, "security.file_ph", "placeholder")
+        b_sec_browse = QPushButton("📁 Обзор…")
+        b_sec_browse.setObjectName("ghost")
+        b_sec_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_sec_browse, "btn.browse", "text")
+        b_sec_browse.clicked.connect(
+            lambda: self._browse_into(self.ed_sec_audit_path, mode="file", caption="Файл для аудита")
+        )
+        b_file_chk = QPushButton("🧪 Проверить файл")
+        b_file_chk.setObjectName("ghost")
+        b_file_chk.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_file_chk, "security.audit_file", "text")
+        b_file_chk.clicked.connect(lambda: self.bus.send({
+            "type": "security.action", "action": "audit_file",
+            "path": self.ed_sec_audit_path.text().strip(),
+        }))
+        file_row.addWidget(self.ed_sec_audit_path, 1)
+        file_row.addWidget(b_sec_browse)
+        file_row.addWidget(b_file_chk)
+        cv.addLayout(file_row)
+
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🛡 Статус защиты", "status"),
-            ("⚡ Отчёт адаптации", "adapt_whitelist"),
-            ("🔍 Аудит кода", "audit"),
-            ("🧹 Скан хвостов", "leftovers_scan"),
-            ("💾 Бэкап ОС", "os_backup"),
-            ("🎮 Сейвы игр", "game_saves"),
+        for lbl, key, act in (
+            ("🛡 Статус защиты", "security.status", "status"),
+            ("⚡ Отчёт адаптации", "security.adapt", "adapt_whitelist"),
+            ("🔍 Аудит кода", "security.audit", "audit"),
+            ("🧹 Скан хвостов", "security.leftovers", "leftovers_scan"),
+            ("💾 Бэкап ОС", "security.backup", "os_backup"),
+            ("🎮 Сейвы игр", "security.saves", "game_saves"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "security.action", "action": a,
             }))
             r.addWidget(b)
+        self.btn_sec_clean_leftovers = QPushButton("♻️ Убрать найденные в карантин")
+        self.btn_sec_clean_leftovers.setObjectName("ghost")
+        self.btn_sec_clean_leftovers.setCursor(Qt.PointingHandCursor)
+        self.btn_sec_clean_leftovers.setEnabled(False)
+        self._reg_i18n(self.btn_sec_clean_leftovers, "security.leftovers_clean", "text")
+        self.btn_sec_clean_leftovers.clicked.connect(self._sec_clean_leftovers_clicked)
+        r.addWidget(self.btn_sec_clean_leftovers)
         cv.addLayout(r)
         self.security_out = QPlainTextEdit()
         self.security_out.setReadOnly(True)
-        self.security_out.setMinimumHeight(240)
+        self.security_out.setMinimumHeight(220)
         self.security_out.setPlaceholderText(
             "Здесь появится отчёт Надзирателя, проверка доменов, журнал заблокированных запросов или аудит кода…"
         )
@@ -4554,11 +4789,32 @@ class Panel(QMainWindow):
         v.addStretch(1)
         return w
 
+    def _sec_clean_leftovers_clicked(self) -> None:
+        paths = list(getattr(self, "_sec_leftover_paths", []) or [])
+        if not paths:
+            self._toast(APP_NAME, "Сначала запустите скан хвостов программ.", 3000)
+            return
+        reply = QMessageBox.question(
+            self,
+            "Карантинная очистка",
+            f"Перенести найденные папки-хвосты ({len(paths)}) в архив-карантин?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            self.bus.send({
+                "type": "security.action",
+                "action": "leftovers_clean",
+                "paths": paths,
+            })
+
     def _automation_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Автоматизация (n8n) и Веб-офис (Univer)",
             "Автообнаружение и запуск n8n, локальный движок правил «Триггер → Действие» "
             "и локальный табличный/текстовый веб-редактор Univer.",
+            title_key="automation.title",
+            sub_key="automation.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
@@ -4566,28 +4822,38 @@ class Panel(QMainWindow):
         cv.setSpacing(8)
         r_rule = QHBoxLayout()
         self.auto_rule_name = QLineEdit()
-        self.auto_rule_name.setPlaceholderText("Имя правила или триггера")
+        self.auto_rule_name.setPlaceholderText("Имя правила или ID воркфлоу")
+        self._reg_i18n(self.auto_rule_name, "automation.name_ph", "placeholder")
+        self.auto_rule_trig = QComboBox()
+        self.auto_rule_trig.addItems(["manual", "webhook", "schedule"])
         self.auto_rule_act = QLineEdit()
         self.auto_rule_act.setPlaceholderText("Действие Ноя (напр. brain_ipw)")
+        self._reg_i18n(self.auto_rule_act, "automation.act_ph", "placeholder")
         r_rule.addWidget(self.auto_rule_name, 1)
+        r_rule.addWidget(self.auto_rule_trig)
         r_rule.addWidget(self.auto_rule_act, 1)
         cv.addLayout(r_rule)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("↻ Статус n8n", "status"),
-            ("▶ Запустить n8n", "setup"),
-            ("📋 Правила", "rules"),
-            ("➕ Добавить правило", "add_rule"),
-            ("📊 Веб-офис (Univer)", "office_url"),
-            ("📂 Файлы офиса", "office_list"),
+        for lbl, key, act in (
+            ("↻ Статус n8n", "automation.status", "status"),
+            ("▶ Запустить n8n", "automation.setup", "setup"),
+            ("📋 Правила", "automation.rules", "rules"),
+            ("🔗 Воркфлоу", "automation.workflows", "workflows"),
+            ("➕ Добавить правило", "automation.add_rule", "add_rule"),
+            ("🗑 Удалить правило", "automation.del_rule", "delete_rule"),
+            ("▶ Выполнить правило", "automation.trig_rule", "trigger_rule"),
+            ("📊 Веб-офис (Univer)", "automation.office_url", "office_url"),
+            ("📂 Файлы офиса", "automation.office_list", "office_list"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "automation.action",
                 "action": a,
                 "name": self.auto_rule_name.text().strip(),
+                "trigger": self.auto_rule_trig.currentText() if hasattr(self, "auto_rule_trig") else "manual",
                 "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
             }))
             r.addWidget(b)
@@ -4604,39 +4870,59 @@ class Panel(QMainWindow):
         w, v = self._wrap_scroll_page(
             "Умный поиск (FTS5 + DeepDoc) и Агенты-руки",
             "Полнотекстовый FTS5-поиск по файлам, индексация DOCX/PDF/MD в RAG, "
-            "установка Browser-use в 1 клик, автообнаружение CLI, GUI OCR и SkillForge.",
+            "автономный браузер Browser-use, автообнаружение CLI, GUI OCR и SkillForge.",
+            title_key="search_agents.title",
+            sub_key="search_agents.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         self.sa_query = QLineEdit()
-        self.sa_query.setPlaceholderText("Запрос для FTS5-поиска или путь к документу для DeepDoc RAG…")
+        self.sa_query.setPlaceholderText("Запрос для FTS5-поиска или задача для браузер-агента…")
+        self._reg_i18n(self.sa_query, "search_agents.query_ph", "placeholder")
         cv.addWidget(self.sa_query)
+        doc_row = QHBoxLayout()
+        self.sa_doc_path = QLineEdit()
+        self.sa_doc_path.setPlaceholderText("Путь к документу (.md, .txt, .docx, .pdf) для DeepDoc RAG…")
+        self._reg_i18n(self.sa_doc_path, "search_agents.doc_ph", "placeholder")
+        b_sa_browse = QPushButton("📄 Обзор…")
+        b_sa_browse.setObjectName("ghost")
+        b_sa_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_sa_browse, "btn.browse", "text")
+        b_sa_browse.clicked.connect(lambda: self._browse_into(
+            self.sa_doc_path, mode="file", caption="Документ для индексации",
+            filt="Documents (*.md *.txt *.docx *.pdf *.py);;All Files (*)",
+        ))
+        doc_row.addWidget(self.sa_doc_path, 1)
+        doc_row.addWidget(b_sa_browse)
+        cv.addLayout(doc_row)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("🔎 FTS5 поиск", "fts_search"),
-            ("📑 В RAG (DeepDoc)", "ingest_doc"),
-            ("🌐 Browser статус", "browser_status"),
-            ("⬇ Установить Browser-use", "browser_install"),
-            ("⌨ CLI утилиты", "cli_discover"),
-            ("👁 GUI снимок", "gui_observe"),
-            ("✨ Предложить навык", "skill_suggest"),
+        for lbl, key, act in (
+            ("🔎 FTS5 поиск", "search_agents.fts", "fts_search"),
+            ("📑 В RAG (DeepDoc)", "search_agents.ingest", "ingest_doc"),
+            ("🚀 Запустить в браузере", "search_agents.browser_run", "browser_search"),
+            ("🌐 Browser статус", "search_agents.browser", "browser_status"),
+            ("⬇ Установить Browser-use", "search_agents.browser_install", "browser_install"),
+            ("⌨ CLI утилиты", "search_agents.cli", "cli_discover"),
+            ("👁 GUI снимок", "search_agents.gui", "gui_observe"),
+            ("✨ Предложить навык", "search_agents.skill", "skill_suggest"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
+            self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "search_agents.action",
                 "action": a,
                 "query": self.sa_query.text().strip(),
-                "path": self.sa_query.text().strip(),
+                "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
             }))
             r.addWidget(b)
         cv.addLayout(r)
         self.search_agents_out = QPlainTextEdit()
         self.search_agents_out.setReadOnly(True)
-        self.search_agents_out.setMinimumHeight(220)
+        self.search_agents_out.setMinimumHeight(210)
         cv.addWidget(self.search_agents_out)
         v.addWidget(c)
         v.addStretch(1)
@@ -4647,44 +4933,73 @@ class Panel(QMainWindow):
             "Разум PRO: Мозги, Безлимит, Дообучение и Код-ревью",
             "Адаптивный роутинг под тип задачи, выгрузка LLM из VRAM для Студии, "
             "безлимитный режим, QLoRA/Unsloth датасет + журнал и двухфазное код-ревью.",
+            title_key="mind_pro.title",
+            sub_key="mind_pro.sub",
         )
         c = self._card()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
+        top_flags = FlowLayout(margin=0, spacing=12)
         self.mp_unlimited = QCheckBox("Безлимитный режим тяжёлых операций (unlimited_heavy_mode)")
         self.mp_unlimited.setChecked(bool(((self.cfg.get("brains") or {}).get("unlimited_heavy_mode", False))))
+        self._reg_i18n(self.mp_unlimited, "mind_pro.unlimited", "text")
         self.mp_unlimited.toggled.connect(lambda val: self.bus.send({
             "type": "mind_pro.action", "action": "unlimited_toggle", "unlimited": bool(val),
         }))
-        cv.addWidget(self.mp_unlimited)
+        top_flags.addWidget(self.mp_unlimited)
+        self.mp_review_use_llm = QCheckBox("LLM-глубина Code Review")
+        self._reg_i18n(self.mp_review_use_llm, "mind_pro.use_llm", "text")
+        top_flags.addWidget(self.mp_review_use_llm)
+        cv.addLayout(top_flags)
+        file_row = QHBoxLayout()
         self.mp_review_path = QLineEdit()
-        self.mp_review_path.setPlaceholderText("Путь к .py/.js файлу для двухфазного код-ревью…")
-        cv.addWidget(self.mp_review_path)
+        self.mp_review_path.setPlaceholderText("Путь к .py/.js файлу для код-ревью или скрипту train_unsloth.py…")
+        self._reg_i18n(self.mp_review_path, "mind_pro.file_ph", "placeholder")
+        b_mp_browse = QPushButton("📄 Обзор…")
+        b_mp_browse.setObjectName("ghost")
+        b_mp_browse.setCursor(Qt.PointingHandCursor)
+        self._reg_i18n(b_mp_browse, "btn.browse", "text")
+        b_mp_browse.clicked.connect(lambda: self._browse_into(
+            self.mp_review_path, mode="file", caption="Файл для Code Review / обучения",
+            filt="Code & Scripts (*.py *.js *.ts *.java *.json);;All Files (*)",
+        ))
+        file_row.addWidget(self.mp_review_path, 1)
+        file_row.addWidget(b_mp_browse)
+        cv.addLayout(file_row)
         r = FlowLayout(margin=0, spacing=8)
-        for lbl, act in (
-            ("↻ Статус мозгов и GPU", "status"),
-            ("🧹 Освободить VRAM", "release_vram"),
-            ("📦 Экспорт QLoRA + журнал", "finetune_prepare"),
-            ("🚀 Запустить QLoRA/Unsloth", "finetune_launch"),
-            ("🔬 Код-ревью файла", "code_review"),
-            ("🧠 Консолидировать память", "consolidate"),
-            ("🛡 Чекпоинты", "checkpoints"),
+        for lbl, key, act, dry in (
+            ("↻ Статус мозгов и GPU", "mind_pro.status", "status", False),
+            ("🧹 Освободить VRAM", "mind_pro.release_vram", "release_vram", False),
+            ("📦 Экспорт QLoRA + журнал", "mind_pro.ft_prepare", "finetune_prepare", False),
+            ("🧪 Пробный прогон QLoRA", "mind_pro.ft_dry", "finetune_launch", True),
+            ("🚀 Запустить QLoRA/Unsloth", "mind_pro.ft_launch", "finetune_launch", False),
+            ("🔬 Код-ревью файла", "mind_pro.code_review", "code_review", False),
+            ("🧠 Консолидировать память", "mind_pro.consolidate", "consolidate", False),
+            ("🛡 Чекпоинты", "mind_pro.checkpoints", "checkpoints", False),
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, a=act: self.bus.send({
+            self._reg_i18n(b, key, "text")
+            b.clicked.connect(lambda _=False, a=act, dr=dry: self.bus.send({
                 "type": "mind_pro.action",
                 "action": a,
                 "path": self.mp_review_path.text().strip(),
+                "script_path": (
+                    self.mp_review_path.text().strip()
+                    if self.mp_review_path.text().strip().endswith(".py")
+                    else str(getattr(self, "_mp_script_path", "") or "")
+                ),
+                "dry_run": dr,
+                "use_llm": self.mp_review_use_llm.isChecked() if hasattr(self, "mp_review_use_llm") else False,
                 "unlimited": self.mp_unlimited.isChecked(),
             }))
             r.addWidget(b)
         cv.addLayout(r)
         self.mind_pro_out = QPlainTextEdit()
         self.mind_pro_out.setReadOnly(True)
-        self.mind_pro_out.setMinimumHeight(230)
+        self.mind_pro_out.setMinimumHeight(220)
         cv.addWidget(self.mind_pro_out)
         v.addWidget(c)
         v.addStretch(1)
@@ -5983,8 +6298,8 @@ class Panel(QMainWindow):
 
         self.cb_model.currentTextChanged.connect(_local_model_hint_update)
         _local_model_hint_update(self.cb_model.currentText())
-        self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 512)))
-        self.ed_num_predict.setPlaceholderText("16384 — предел длины ответа. Больше — длинные ответы не обрываются")
+        self.ed_num_predict = QLineEdit(str(self.cfg["brains"]["local"].get("num_predict", 3072)))
+        self.ed_num_predict.setPlaceholderText("3072 (или до 16384) — предел длины ответа. Больше — длинные ответы не обрываются")
         fl.addRow("Контекст (num_ctx):", self.ed_num_ctx)
         fl.addRow("Максимум ответа (токены):", self.ed_num_predict)
         # Выбор слоёв GPU (brains.local.num_gpu) для Ollama и llama.cpp
@@ -9401,6 +9716,7 @@ class Panel(QMainWindow):
             if hasattr(self, "studio_out") and msg.get("note"):
                 self.studio_out.appendPlainText(str(msg.get("note")))
         elif mtype == "studio.result":
+            self._studio_set_busy(False)
             if hasattr(self, "studio_prog"):
                 self.studio_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "studio_out"):
@@ -9408,7 +9724,9 @@ class Panel(QMainWindow):
             if hasattr(self, "studio_gallery_list") and msg.get("gallery") is not None:
                 self.studio_gallery_list.clear()
                 for item in msg.get("gallery") or []:
-                    self.studio_gallery_list.addItem(f"[{item.get('kind')}] {item.get('name')} ({item.get('path')})")
+                    _li = QListWidgetItem(f"[{item.get('kind')}] {item.get('name')} ({item.get('path')})")
+                    _li.setData(Qt.UserRole, str(item.get("path") or ""))
+                    self.studio_gallery_list.addItem(_li)
         elif mtype == "appgen.progress":
             if hasattr(self, "appgen_prog"):
                 self.appgen_prog.setValue(int(msg.get("pct") or 0))
@@ -9419,21 +9737,49 @@ class Panel(QMainWindow):
                 self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
+            if hasattr(self, "appgen_apps_list") and msg.get("apps") is not None:
+                self.appgen_apps_list.clear()
+                for ap in msg.get("apps") or []:
+                    _s = str(ap.get("slug") or "")
+                    _k = str(ap.get("kind") or "web")
+                    _li = QListWidgetItem(f"{_s} [{_k}]")
+                    _li.setData(Qt.UserRole, _s)
+                    self.appgen_apps_list.addItem(_li)
+            if msg.get("url"):
+                self._appgen_last_url = str(msg.get("url") or "")
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(True)
         elif mtype == "archmap.result":
             if msg.get("html_path"):
                 self._archmap_html_path = str(msg.get("html_path"))
+            if msg.get("svg_path"):
+                self._archmap_svg_path = str(msg.get("svg_path"))
             if hasattr(self, "archmap_out"):
                 self.archmap_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "security.result":
             if hasattr(self, "security_out"):
                 self.security_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("leftover_paths") is not None:
+                self._sec_leftover_paths = [str(p) for p in (msg.get("leftover_paths") or []) if str(p)]
+                if hasattr(self, "btn_sec_clean_leftovers"):
+                    self.btn_sec_clean_leftovers.setEnabled(bool(self._sec_leftover_paths))
+            elif msg.get("action") == "leftovers_clean":
+                self._sec_leftover_paths = []
+                if hasattr(self, "btn_sec_clean_leftovers"):
+                    self.btn_sec_clean_leftovers.setEnabled(False)
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("office_url"):
+                self._auto_office_url = str(msg.get("office_url"))
+                if msg.get("action") == "office_url":
+                    QDesktopServices.openUrl(QUrl(self._auto_office_url))
         elif mtype == "search_agents.result":
             if hasattr(self, "search_agents_out"):
                 self.search_agents_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "mind_pro.result":
+            if msg.get("script_path"):
+                self._mp_script_path = str(msg.get("script_path"))
             if hasattr(self, "mind_pro_out"):
                 self.mind_pro_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "relay.status":
@@ -10000,7 +10346,7 @@ class Panel(QMainWindow):
             pass
         try:
             np_ = int(self.ed_num_predict.text())
-            cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 512
+            cfg["brains"]["local"]["num_predict"] = np_ if np_ > 0 else 3072
         except ValueError:
             pass
         if hasattr(self, "cmb_setup_profile"):
@@ -10525,6 +10871,39 @@ class Panel(QMainWindow):
         if hasattr(self, "cancel_btn") and self.cancel_btn is not None:
             try:
                 self.cancel_btn.setText("■ " + i18nmod.tr("btn.stop", code))
+            except Exception:
+                pass
+        if hasattr(self, "_side_ears") and self._side_ears is not None:
+            try:
+                self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
+            except Exception:
+                pass
+        if hasattr(self, "profile_btn") and self.profile_btn is not None:
+            try:
+                _ptip = i18nmod.tr("btn.profile_prefix", code, profile=self._profile_v)
+                self.profile_btn.setToolTip(_ptip)
+                if not getattr(self, "_sidebar_collapsed", False):
+                    self.profile_btn.setText(_ptip)
+            except Exception:
+                pass
+        if hasattr(self, "_side_collapse_btn") and self._side_collapse_btn is not None:
+            try:
+                _c = bool(getattr(self, "_sidebar_collapsed", False))
+                self._side_collapse_btn.setToolTip(
+                    i18nmod.tr("side.expand" if _c else "side.collapse", code))
+            except Exception:
+                pass
+        for wdg, key, kind in getattr(self, "_i18n_bindings", []) or []:
+            if wdg is None or not key:
+                continue
+            try:
+                val = i18nmod.tr(key, code)
+                if kind == "placeholder" and hasattr(wdg, "setPlaceholderText"):
+                    wdg.setPlaceholderText(val)
+                elif kind == "tooltip" and hasattr(wdg, "setToolTip"):
+                    wdg.setToolTip(val)
+                elif kind == "text" and hasattr(wdg, "setText"):
+                    wdg.setText(val)
             except Exception:
                 pass
         if hasattr(self, "_last_status_state"):

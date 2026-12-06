@@ -57,14 +57,37 @@ class LlamaCppProvider(OpenAICompatProvider):
         self.temperature = float(temperature if temperature is not None else 0.7)
         self.max_tokens = int(max_tokens) if max_tokens else None
         self.timeout_s = int(timeout_s) if timeout_s else (240 if role == "selfdev" else 120)
+        self._resolved_model: str | None = None
+
+    def _effective_model(self) -> str:
+        """Разрешить модель при 'auto'/пустом значении через /models или локальный GGUF."""
+        req = str(self.model or "").strip()
+        if req and req.lower() != "auto":
+            return req
+        if self._resolved_model:
+            return self._resolved_model
+        avail = self._get_available_models()
+        if avail:
+            self._resolved_model = avail[0]
+            return avail[0]
+        try:
+            from noah.modelstore import model_path_for_selected
+            mp = model_path_for_selected()
+            if mp is not None:
+                self._resolved_model = mp.stem
+                return self._resolved_model
+        except Exception:
+            pass
+        return req or "local-gguf"
 
     def label(self) -> str:
         """Короткое имя провайдера для логов и UI."""
         role = ROLE_LABELS.get(self.role)
+        mname = self._effective_model()
         return (
-            f"{role} · llama.cpp · {self.model}"
+            f"{role} · llama.cpp · {mname}"
             if role
-            else f"локально · llama.cpp · {self.model}"
+            else f"локально · llama.cpp · {mname}"
         )
 
     def _headers(self) -> dict:
@@ -77,14 +100,14 @@ class LlamaCppProvider(OpenAICompatProvider):
             requests.post(
                 url,
                 json={
-                    "model": self.model,
+                    "model": self._effective_model(),
                     "messages": [{"role": "user", "content": "пинг"}],
                     "max_tokens": 1,
                     "stream": False,
                 },
                 timeout=(5, 30),
             )
-            log.info("llama.cpp %s прогрет", self.model)
+            log.info("llama.cpp %s прогрет", self._effective_model())
         except Exception as e:
             log.debug("Прогрев llama.cpp не удался (не страшно): %s", e)
 
@@ -92,7 +115,7 @@ class LlamaCppProvider(OpenAICompatProvider):
         """Рекомендуемые параметры сэмплинга из каталога моделей (напр. Ternary-Bonsai)."""
         try:
             from noah.modelstore import spec_for_model
-            spec = spec_for_model(self.model)
+            spec = spec_for_model(self._effective_model())
             if spec is None:
                 return {}
             out: dict = {}
@@ -121,7 +144,16 @@ class LlamaCppProvider(OpenAICompatProvider):
         except requests.exceptions.RequestException as e:
             raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
         if r.status_code != 200:
-            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {(r.text or '')[:200]}")
+            err_txt = (r.text or "")[:300]
+            if r.status_code == 400 and payload.get("tools"):
+                log.warning(
+                    "llama.cpp HTTP 400 при стриме с tools (%s) — повторяю без tools",
+                    err_txt[:140],
+                )
+                no_tools = dict(payload)
+                no_tools.pop("tools", None)
+                return self._stream_chat(url, no_tools, on_delta, cancel_event=cancel_event)
+            raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {err_txt[:200]}")
         r.encoding = "utf-8"
 
         parts: list[str] = []
@@ -193,7 +225,7 @@ class LlamaCppProvider(OpenAICompatProvider):
 
         url = f"{self.base_url.rstrip('/')}/chat/completions"
         payload: dict = {
-            "model": self.model,
+            "model": self._effective_model(),
             "messages": self._convert_messages(messages),
             "temperature": self.temperature,
             "stream": False,
@@ -204,7 +236,7 @@ class LlamaCppProvider(OpenAICompatProvider):
         if tools:
             payload["tools"] = tools
 
-        if on_delta is not None and not tools:
+        if on_delta is not None:
             return self._stream_chat(url, payload, on_delta, cancel_event=cancel_event)
 
         try:

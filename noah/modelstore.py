@@ -747,7 +747,7 @@ def remove(model_id: str) -> str:
         local["enabled"] = False
     ss = cfg.setdefault("screensense", {})
     if ss.get("vision_model") in (spec.id, spec.filename):
-        ss["vision_model"] = "moondream"
+        ss["vision_model"] = "auto"
     _save_cfg(cfg)
     return (f"Модель {spec.name} удалена." if removed
             else f"Модель {spec.name} не была установлена — настройки сброшены.")

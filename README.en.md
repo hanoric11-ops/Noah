@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero_en.svg" alt="Noah v0.38.1 — Private Local AI Assistant" width="100%"/>
+<img src="assets/readme/hero_en.svg" alt="Noah v1.0 — Private Local AI Assistant" width="100%"/>
 
 <p align="center">
   <a href="README.md">🇷🇺 Русский</a> &nbsp;|&nbsp; <b>🇬🇧 English</b>
@@ -13,22 +13,22 @@ remembers your projects, and runs even without internet access — on **Windows*
 <br/>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe">
-    <img src="assets/readme/dl_windows_en.svg" alt="Download Noah-Setup-v0.38.1.exe Installer for Windows" width="275"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe">
+    <img src="assets/readme/dl_windows_en.svg" alt="Download Noah-Setup-v1.0.exe Installer for Windows" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip">
     <img src="assets/readme/dl_portable_en.svg" alt="Download Portable ZIP" width="275"/>
   </a>
   &nbsp;
-  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk">
+  <a href="https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk">
     <img src="assets/readme/dl_android_en.svg" alt="Download NoahMobile.apk for Android" width="275"/>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v0.38.1">
-    <img src="assets/readme/dl_releases_en.svg" alt="All v0.38.1 release files and SHA256SUMS.txt" width="390"/>
+  <a href="https://github.com/hanoric11-ops/Noah/releases/tag/v1.0">
+    <img src="assets/readme/dl_releases_en.svg" alt="All v1.0 release files and SHA256SUMS.txt" width="390"/>
   </a>
 </p>
 
@@ -46,12 +46,12 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 
 <br/>
 
-| Capability | Typical Cloud Chatbot | **Noah v0.38.1 on Your PC** |
+| Capability | Typical Cloud Chatbot | **Noah v1.0 on Your PC** |
 |---|---|---|
 | **Privacy & Data** | Chats and files go to remote servers | **Stored locally in your `data/` folder** + DLP filter |
-| **PC Control** | Manual copy-pasting of replies | **132 built-in actions:** files, office, screen, OS tweaks, games, CLI |
-| **Multilingual (i18n)** | Single interface without local speech stack | **7 languages (`RU/EN/DE/FR/ES/UK/KK`), `RU/EN` UI**, per-profile locale + `Speaches` |
-| **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D avatar** |
+| **PC Control** | Manual copy-pasting of replies | **133 built-in actions:** files, office, screen, OS tweaks, games, CLI |
+| **Multilingual (i18n)** | Single interface without local speech stack | **Full UI & speech in 7 languages (`RU/EN/DE/FR/ES/UK/KK`)**, per-profile locale + `Speaches` |
+| **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D/2D avatar** (`Connor RK900` / `Aria`) |
 | **Hardware Adaptation** | Locked to server plan | **`PrismML llama.cpp` (`CUDA / Vulkan / CPU`)**, `vram_cap_gb`, GGUF quantization |
 | **Multi-User PC** | Single shared account | **Isolated profiles** with trust tiers (`owner` / `verified` / `unverified`) |
 | **Phone & Remote** | Separate chat without PC access | **`NoahMobile.apk` + Web remote + OpenAI API + VPS relay + Telegram bridge** |
@@ -59,15 +59,15 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 
 ---
 
-## 🎯 Full Feature Overview (v0.38.1)
+## 🎯 Full Feature Overview (v1.0)
 
 Click any section below to inspect every real module and capability included in Noah:
 
 <details>
-<summary><b>🌍 Multilingual Support (`i18n`) & Per-Profile Language</b> — 7 languages, RU/EN UI & `Speaches` server</summary>
+<summary><b>🌍 Multilingual Support (`i18n`) & Per-Profile Language</b> — 7 UI/speech languages & `Speaches` server</summary>
 
 - **7 supported languages (`noah/i18n/`):** Russian (`ru`), English (`en`), German (`de`), French (`fr`), Spanish (`es`), Ukrainian (`uk`), and Kazakh (`kk`).
-- **Localized UI (`RU` / `EN`):** full Russian and English interface translation (with English fallback for other languages) and instant switching in Settings.
+- **Localized UI (7 languages):** instant switching of panels, navigation, controls, and statuses in Settings.
 - **Per-user language binding:** each user profile stores its own interface language, TTS voice, STT routing, and 3D avatar.
 - **Automatic STT routing + `Speaches`:** uses local `GigaAM-v3` for Russian, `faster-whisper` for other languages, and optionally connects to an OpenAI-compatible **`Speaches`** server (`/v1/audio/speech` and `/v1/audio/transcriptions`) for multilingual TTS/STT with automatic fallback to built-in engines.
 
@@ -162,7 +162,7 @@ Choose your platform to see setup instructions:
 <details open>
 <summary><b>🪟 Windows 10 / 11 (x64) — Installer, Noah.exe or Run from Source</b></summary>
 
-**Fastest way:** run the graphical installer [`Noah-Setup-v0.38.1.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-Setup-v0.38.1.exe) (lets you pick the app folder, AI models drive, and setup profile), or download standalone [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah.exe) / [`Noah-v0.38.1-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/Noah-v0.38.1-portable.zip).
+**Fastest way:** run the graphical installer [`Noah-Setup-v1.0.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe) (lets you pick the app folder, AI models drive, and setup profile), or download standalone [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah.exe) / [`Noah-v1.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip).
 
 **Run from source:**
 ```bat
@@ -213,7 +213,7 @@ cd Noah
 <details>
 <summary><b>📱 Android + Remote Access from Anywhere (VPS Relay)</b></summary>
 
-1. Install [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v0.38.1/NoahMobile.apk) on your phone (Android 7.0+).
+1. Install [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) on your phone (Android 7.0+).
 2. On your PC, open **Settings → Mobile Remote** (port `8800`) and scan the QR code or enter your PC address and access token in the app.
 3. To reach your home PC over cellular networks without a static IP, deploy `relay/noah_relay.py` on any minimal VPS following [`relay/README.md`](relay/README.md) (or use the built-in Telegram bridge).
 

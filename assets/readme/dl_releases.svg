@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="440" height="44" viewBox="0 0 440 44" role="img" aria-label="Все сборки релиза v0.38.1 и SHA256">
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="44" viewBox="0 0 440 44" role="img" aria-label="Все сборки релиза v1.0 и SHA256">
   <rect x="1.5" y="1.5" width="437" height="41" rx="20.5" fill="#131426" stroke="#8b5cf6" stroke-opacity="0.65" stroke-width="1.5"/>
-  <text x="220" y="27" text-anchor="middle" fill="#ddd6fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13" font-weight="700">Все файлы релиза v0.38.1 и SHA256SUMS.txt  →</text>
+  <text x="220" y="27" text-anchor="middle" fill="#ddd6fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="13" font-weight="700">Все файлы релиза v1.0 и SHA256SUMS.txt  →</text>
 </svg>

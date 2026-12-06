@@ -160,8 +160,8 @@ def _collect_journal_and_notes_pairs(data_dir: Path, profile: str = "default",
                                      limit: int = 200) -> list[tuple[str, str]]:
     """Собрать обучающие пары из заметок разума (mind/knowledge) и журнала."""
     pairs: list[tuple[str, str]] = []
-    # 1. Факты и уроки из KnowledgeStore (data/mind/knowledge.db или data/mind/*.db)
-    for db_cand in (data_dir / "mind" / "knowledge.db", data_dir / "mind" / "mind.db"):
+    # 1. Факты и уроки из KnowledgeStore (data/mind/memory.db и легаси-базы)
+    for db_cand in (data_dir / "mind" / "memory.db", data_dir / "mind" / "knowledge.db", data_dir / "mind" / "mind.db"):
         if not db_cand.exists():
             continue
         try:

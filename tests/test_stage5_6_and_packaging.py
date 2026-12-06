@@ -66,7 +66,9 @@ def test_build_exe_dry_run_and_vsversioninfo():
     ver_txt = be._render_vs_version_info(__version__)
     ast.parse(ver_txt)
     assert "ProductVersion" in ver_txt
-    parts = tuple(int(x) for x in __version__.split(".")[:3])
+    parts = [int(x) for x in __version__.split(".")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
     assert f"({parts[0]}, {parts[1]}, {parts[2]}, 0)" in ver_txt
 
     cmd, ver_file, cfg_default = be.prepare_build_inputs(console=False)

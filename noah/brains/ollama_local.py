@@ -90,23 +90,30 @@ def strip_think(text: str) -> str:
 # Стратегия: убираем начальные предложения, содержащие маркеры рассуждения,
 # пока не встретится предложение, которое выглядит как прямой ответ.
 
-_REASONING_MARKERS = (
-    "Хорошо,", "Хорошо.", "Нужно", "Сначала", "Посмотрю", "Посмотрим",
-    "Проверим", "Я должен", "Пользователь", "Итак", "Давайте",
-    "Учитывая", "Поскольку", "Так как", "Пользователь спрашивает",
-    "Нужно перечислить", "Посмотрим на", "Проверим",
+_REASONING_PREFIXES = (
+    "хорошо, пользователь",
+    "хорошо, мне нужно",
+    "хорошо, я должен",
+    "итак, пользователь",
+    "пользователь спрашивает",
+    "пользователь просит",
+    "пользователь хочет",
+    "я должен ответить",
+    "мне нужно ответить",
+    "thinking process:",
+    "размышления:",
+    "the user asks",
+    "the user wants",
+    "we need to answer",
+    "let's think",
 )
 
 
 def strip_reasoning(text: str) -> str:
-    """Удалить мета-рассуждения модели из ответа (v0.30.7).
+    """Удалить явные мета-рассуждения (CoT-утечки от 3-го лица) из начала ответа.
 
-    qwen3 с think:false иногда выдаёт рассуждения как обычный текст —
-    без ных тегов: «Хорошо, пользователь спрашивает…», «Нужно перечислить…».
-    Strip таких фраз, оставляя только реальный ответ.
-
-    Если ВСЕ предложения — рассуждения (результат пуст), оставляем
-    последнее предложение: иногда в нём есть заключение-ответ.
+    Не удаляет обычную разговорную речь вроде «Давайте разберёмся»,
+    «Сначала откройте…», «Нужно проверить…», «Хорошо, вот шаги:».
     """
     t = (text or "").strip()
     if not t:
@@ -119,10 +126,11 @@ def strip_reasoning(text: str) -> str:
     kept = []
     stripping = True
     for sent in sentences:
-        sent_lower = sent.lower()
-        if stripping and any(mk.lower() in sent_lower for mk in _REASONING_MARKERS):
+        sent_clean = sent.strip()
+        sent_lower = sent_clean.lower()
+        if stripping and any(sent_lower.startswith(mk) for mk in _REASONING_PREFIXES):
             continue
-        if stripping and len(sent.strip()) < 8:
+        if stripping and len(sent_clean) < 4:
             continue
         stripping = False
         kept.append(sent)
@@ -131,7 +139,6 @@ def strip_reasoning(text: str) -> str:
     if result:
         return result
 
-    # ВСЕ предложения — рассуждения. Оставляем последнее (может быть заключением).
     if sentences:
         return sentences[-1].strip()
     return t
@@ -648,7 +655,7 @@ class OllamaProvider:
         # саморазвитие) не обрываются на полуслове.
         if not tcs and done_reason == "length" and not _no_continue:
             content, _continued = self._continue_truncated(
-                content, payload, on_delta, cancelled)
+                content, payload, on_delta, cancelled, cancel_event=cancel_event)
             if not _continued:
                 raise FallbackNeeded(
                     "Контекст переполнен — автопродолжение не удалось. "
@@ -656,35 +663,35 @@ class OllamaProvider:
         return content, tcs
 
     def _continue_truncated(self, content: str, payload: dict,
-                            on_delta, cancelled: bool) -> tuple[str, bool]:
+                            on_delta, cancelled: bool,
+                            cancel_event=None) -> tuple[str, bool]:
         """Автопродолжение ответа, обрывшегося по лимиту токенов.
 
-        v0.32.0: когда модель достигает num_predict, Ollama отдаёт
-        done_reason=length и ответ обрывается. Здесь посылаем серию
-        продолжений: передаём моделью накопленный текст и просим
-        «продолжить ответ с того места, где оборвалось». Максимум
-        CONTINUE_MAX_ROUNDS попыток, чтобы не зациклиться.
-
-        Возвращает (content, continued) — continued=False, если
-        продолжение не удалось (контекст переполнен или модель
-        отказалась продолжать). Ядро показывает пользователю
-        причину и рекомендации.
+        Сохраняет исходные system и последние user-сообщения, чтобы модель
+        не теряла контекст запроса при автопродолжении.
         """
         max_rounds = getattr(self, "_continue_max", 4)
+        base_msgs = [
+            m for m in (payload.get("messages") or [])
+            if isinstance(m, dict) and m.get("role") in ("system", "user")
+        ][-4:]
         continued = False
         for _ in range(max_rounds):
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled("Остановлено пользователем")
             cont_payload = dict(payload)
             cont_payload["stream"] = True
             cont_payload.pop("tools", None)   # продолжение — без вызовов действий
             cont_payload.pop("think", None)
-            # передаём накопленный текст как assistant, просим продолжить
-            cont_payload["messages"] = [
+            cont_payload["messages"] = base_msgs + [
                 {"role": "assistant", "content": content},
-                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
+                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продолжи мысль."},
             ]
             try:
                 sub_content, sub_tcs = self._post_stream(
-                    cont_payload, on_delta, _no_continue=True)
+                    cont_payload, on_delta, _no_continue=True, cancel_event=cancel_event)
+            except GenerationCancelled:
+                raise
             except FallbackNeeded:
                 break
             if not sub_tcs and not sub_content:
@@ -692,11 +699,10 @@ class OllamaProvider:
             if not sub_tcs:
                 content = content + sub_content
                 continued = True
-                # если sub_content пустой или короткий — model закончила
                 if len(sub_content) < 10:
                     break
             else:
-                break  # model вызвала tool — не продолжаем
+                break
         return content, continued
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
@@ -705,9 +711,6 @@ class OllamaProvider:
             raise GenerationCancelled("Остановлено пользователем")
         use_tools = bool(tools) and self._tools_ok is not False
         if on_delta is not None:
-            # стриминг возможен и с tools — но если модель вызовет действие,
-            # дельты отменяются внутри _post_stream; если поток не пошёл
-            # (старая Ollama и т.п.) — честно падаем на обычный вызов
             try:
                 payload = self._build_payload(messages, tools, stream=True)
                 r0 = self._post_stream(payload, on_delta, cancel_event=cancel_event)
@@ -724,15 +727,12 @@ class OllamaProvider:
         r = self._post(payload)
         if r.status_code != 200:
             body = (r.text or "")[:300]
-            # старые версии Ollama не знают параметр think — повторяем без него
             if "think" in payload and "think" in body.lower():
                 payload.pop("think", None)
                 r = self._post(payload)
                 if r.status_code == 200:
                     msg = r.json().get("message", {})
                     return self._parse_msg(msg)
-            # модель не умеет tools (HTTP 400) — запоминаем и повторяем без них,
-            # чтобы диалог не ломался (быстрый путь всё равно выполняет действия)
             if use_tools and "tool" in body.lower():
                 self._tools_ok = False
                 log.warning("Модель %s не поддерживает tools — повтор без них", self.model())
@@ -752,14 +752,9 @@ class OllamaProvider:
         if not content and not tcs:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         self._check_garbage(content, tcs)
-        # v0.32.0: автопродолжение — обрыв по лимиту токенов (нестриминг)
         if not tcs and done_reason == "length":
-            payload["messages"] = [
-                {"role": "assistant", "content": content},
-                {"role": "user", "content": "Продолжи ответ с того места, где он оборвался. Не повторяй уже написанное, сразу продоль мысль."},
-            ]
             content, _continued = self._continue_truncated(
-                content, payload, None, False)
+                content, payload, None, False, cancel_event=cancel_event)
             if not _continued:
                 raise FallbackNeeded(
                     "Контекст переполнен — автопродолжение не удалось. "

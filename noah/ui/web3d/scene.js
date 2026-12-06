@@ -35,6 +35,7 @@ const state = {
   mouth: 0.0,
   blink: 0.0,
   nextBlinkAt: 2.2,
+  doubleBlinkPending: false,
   lookX: 0.0,
   lookY: 0.0,
   pointerX: 0.0,
@@ -502,24 +503,35 @@ function buildBuiltinAndroid(femalePreset = false) {
     femalePreset ? 'rgba(196, 181, 253, 0.16)' : 'rgba(56, 189, 248, 0.12)',
   );
 
-  // RK900 — светлый бело-серебристый кибер-пиджак с тёмным воротником; Ария — элегантный сиреневый индиго
+  // RK900 — светлый бело-платиновый кибер-пиджак с тёмным воротником; Ария — элегантный сиренево-фиолетовый жакет
   const jacketMat = new THREE.MeshPhysicalMaterial({
     map: jacketFabric,
-    color: femalePreset ? 0x524285 : 0xeef3f8,
-    roughness: femalePreset ? 0.46 : 0.36,
+    color: femalePreset ? 0x524285 : 0xf1f5f9,
+    roughness: femalePreset ? 0.44 : 0.34,
     metalness: femalePreset ? 0.16 : 0.14,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.45,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.42,
   });
   const lapelMat = new THREE.MeshStandardMaterial({
     color: femalePreset ? 0x6f5ca8 : 0x1e293b,
-    roughness: 0.36,
+    roughness: 0.34,
     metalness: 0.38,
   });
   const shirtMat = new THREE.MeshStandardMaterial({
-    color: femalePreset ? 0x1f1836 : 0x0f172a,
-    roughness: 0.55,
-    metalness: 0.15,
+    color: femalePreset ? 0x1e1633 : 0x0f172a,
+    roughness: 0.52,
+    metalness: 0.16,
+  });
+  const tieMat = new THREE.MeshPhysicalMaterial({
+    color: femalePreset ? 0x7c3aed : 0x1d4ed8,
+    roughness: 0.35,
+    metalness: 0.22,
+    clearcoat: 0.20,
+  });
+  const trimMetalMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.25,
+    metalness: 0.78,
   });
   const glowMat = new THREE.MeshStandardMaterial({
     color: STATE_HEX[state.aiState] || STATE_HEX.idle,
@@ -530,10 +542,10 @@ function buildBuiltinAndroid(femalePreset = false) {
   });
   const skinMat = new THREE.MeshPhysicalMaterial({
     map: skinMap,
-    roughness: femalePreset ? 0.46 : 0.44,
+    roughness: femalePreset ? 0.45 : 0.43,
     metalness: 0.02,
     clearcoat: 0.08,
-    clearcoatRoughness: 0.72,
+    clearcoatRoughness: 0.70,
   });
 
   // ── Торс / Плавный скульптурный бюст и костюм ───────────
@@ -553,7 +565,16 @@ function buildBuiltinAndroid(femalePreset = false) {
   collar.material.side = THREE.DoubleSide;
   chestGroup.add(collar);
 
-  // Чёткий V-вырез и центральный галстук/планка (без разрывов и Z-fighting)
+  // Светящаяся тонкая окантовка CyberLife по краю воротника
+  const collarGlow = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.067, 0.068, 0.004, 32, 1, true, 0.46, Math.PI * 2 - 0.92),
+    glowMat,
+  );
+  collarGlow.position.set(0, 1.184, 0.001);
+  collarGlow.material.side = THREE.DoubleSide;
+  chestGroup.add(collarGlow);
+
+  // Чёткий V-вырез, тёмная внутренняя манишка и центральный галстук (у RK900)
   const seamZ = femalePreset ? 0.098 : 0.094;
   const trimL = makeStrand([
     [-0.032, 1.142, seamZ - 0.034],
@@ -567,19 +588,53 @@ function buildBuiltinAndroid(femalePreset = false) {
   ], 0.0055, lapelMat, 8);
   chestGroup.add(trimL, trimR);
 
-  // Аккуратный центральный галстук (у RK900) или открытый вырез (у Арии)
+  // Внутренняя тёмная манишка / топ в глубине V-выреза
+  const vest = makeStrand([
+    [0.0, 1.142, seamZ - 0.036],
+    [0.0, 1.066, seamZ - 0.003],
+    [0.0, 0.985, seamZ - 0.004],
+  ], femalePreset ? 0.024 : 0.026, shirtMat, 10, true);
+  vest.scale.set(1.0, 1.0, 0.35);
+  chestGroup.add(vest);
+
   if (!femalePreset) {
+    // Фирменный синий галстук RK900 + металлический зажим
     const tie = makeStrand([
-      [0.0, 1.142, seamZ - 0.032],
-      [0.0, 1.072, seamZ + 0.001],
-      [0.0, 0.995, seamZ + 0.000],
-    ], 0.010, shirtMat, 8, true);
-    chestGroup.add(tie);
+      [0.0, 1.142, seamZ - 0.030],
+      [0.0, 1.072, seamZ + 0.003],
+      [0.0, 0.992, seamZ + 0.002],
+    ], 0.0105, tieMat, 8, true);
+    tie.scale.set(1.0, 1.0, 0.45);
+    const tieClip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.0032, 0.006), trimMetalMat);
+    tieClip.position.set(0.001, 1.052, seamZ + 0.006);
+    // Голубые кибер-линии на плечах куртки RK900
+    const shoulderPipeL = makeStrand([
+      [-0.072, 1.148, 0.015],
+      [-0.132, 1.116, 0.008],
+      [-0.168, 1.078, 0.002],
+    ], 0.0024, glowMat, 6);
+    const shoulderPipeR = makeStrand([
+      [0.072, 1.148, 0.015],
+      [0.132, 1.116, 0.008],
+      [0.168, 1.078, 0.002],
+    ], 0.0024, glowMat, 6);
+    chestGroup.add(tie, tieClip, shoulderPipeL, shoulderPipeR);
+  } else {
+    // Изящный тонкий кибер-чокер Арии
+    const choker = new THREE.Mesh(
+      new THREE.TorusGeometry(0.047, 0.0032, 8, 28),
+      lapelMat,
+    );
+    choker.position.set(0, 1.196, -0.002);
+    choker.rotation.x = Math.PI / 2 + 0.06;
+    const chokerGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.0068, 0), glowMat);
+    chokerGem.position.set(0, 1.193, 0.045);
+    chestGroup.add(choker, chokerGem);
   }
 
-  // Светящаяся нагрудная эмблема: равнобедренный треугольник CyberLife (у RK900) или ромб (у Арии)
+  // Светящаяся нагрудная эмблема: равнобедренный треугольник CyberLife (у RK900) или кристалл-ромб (у Арии)
   const badge = new THREE.Mesh(
-    femalePreset ? new THREE.RingGeometry(0.013, 0.020, 4) : new THREE.RingGeometry(0.013, 0.020, 3),
+    femalePreset ? new THREE.RingGeometry(0.012, 0.019, 4) : new THREE.RingGeometry(0.013, 0.020, 3),
     glowMat,
   );
   if (!femalePreset) {
@@ -587,6 +642,12 @@ function buildBuiltinAndroid(femalePreset = false) {
     badge.rotation.z = -Math.PI / 2;
     badge.rotation.y = 0.30;
     badge.rotation.x = -0.22;
+    // Микро-полоска индекса RK900 под треугольником на груди
+    const rkStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.0034, 0.003), glowMat);
+    rkStripe.position.set(0.082, 1.036, 0.098);
+    rkStripe.rotation.y = 0.30;
+    rkStripe.rotation.x = -0.18;
+    chestGroup.add(rkStripe);
   } else {
     badge.position.set(0, 1.055, 0.114);
     badge.rotation.z = Math.PI / 4;
@@ -643,11 +704,11 @@ function buildBuiltinAndroid(femalePreset = false) {
 
   // ── Объёмная причёска с хорошим зазором над черепом ──────
   const hairMat = new THREE.MeshPhysicalMaterial({
-    color: femalePreset ? 0x45317a : 0x2c384f,
-    roughness: femalePreset ? 0.36 : 0.42,
-    metalness: 0.10,
-    clearcoat: 0.25,
-    clearcoatRoughness: 0.48,
+    color: femalePreset ? 0x452d7c : 0x3b2a22,
+    roughness: femalePreset ? 0.34 : 0.40,
+    metalness: 0.08,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.44,
   });
 
   // Основа волос сидит НАД поверхностью черепа без Z-fighting
@@ -665,43 +726,55 @@ function buildBuiltinAndroid(femalePreset = false) {
   hairBack.position.set(0, femalePreset ? -0.025 : 0.006, -0.072);
   head.add(hairBack);
 
+  let earDropL = null;
+  let earDropR = null;
   if (femalePreset) {
-    // Ария: шелковистая укладка с мягкой V-образной чёлкой и боковыми локонами
+    // Ария: шелковистая укладка с мягкой V-образной чёлкой и спадающими на плечи локонами
     const sweepL = makeStrand([
       [-0.01, 0.152, 0.056],
       [-0.076, 0.118, 0.098],
       [-0.120, 0.050, 0.078],
       [-0.126, -0.055, 0.042],
-      [-0.110, -0.180, 0.014],
-    ], 0.025, hairMat, 10, true);
+      [-0.106, -0.195, 0.018],
+    ], 0.022, hairMat, 10, true);
     const sweepR = makeStrand([
       [0.01, 0.152, 0.056],
       [0.076, 0.118, 0.098],
       [0.120, 0.050, 0.078],
       [0.126, -0.055, 0.042],
-      [0.110, -0.180, 0.014],
-    ], 0.025, hairMat, 10, true);
+      [0.106, -0.195, 0.018],
+    ], 0.022, hairMat, 10, true);
+    const frontLockL = makeStrand([
+      [-0.088, 0.075, 0.078],
+      [-0.104, -0.040, 0.068],
+      [-0.092, -0.165, 0.048],
+    ], 0.013, hairMat, 8, true);
+    const frontLockR = makeStrand([
+      [0.088, 0.075, 0.078],
+      [0.104, -0.040, 0.068],
+      [0.092, -0.165, 0.048],
+    ], 0.013, hairMat, 8, true);
     const bangCenter = makeStrand([
       [-0.018, 0.146, 0.088],
       [0.022, 0.106, 0.122],
       [0.078, 0.068, 0.112],
-    ], 0.020, hairMat, 10, true);
+    ], 0.018, hairMat, 10, true);
     const bangLeft = makeStrand([
       [-0.010, 0.146, 0.088],
       [-0.056, 0.104, 0.116],
       [-0.098, 0.062, 0.102],
-    ], 0.018, hairMat, 10, true);
+    ], 0.016, hairMat, 10, true);
     const lockBackL = makeStrand([
       [-0.095, 0.085, -0.04],
       [-0.120, -0.05, -0.06],
-      [-0.100, -0.19, -0.050],
-    ], 0.032, hairMat, 10, true);
+      [-0.102, -0.215, -0.045],
+    ], 0.028, hairMat, 10, true);
     const lockBackR = makeStrand([
       [0.095, 0.085, -0.04],
       [0.120, -0.05, -0.06],
-      [0.100, -0.19, -0.050],
-    ], 0.032, hairMat, 10, true);
-    head.add(sweepL, sweepR, bangCenter, bangLeft, lockBackL, lockBackR);
+      [0.102, -0.215, -0.045],
+    ], 0.028, hairMat, 10, true);
+    head.add(sweepL, sweepR, frontLockL, frontLockR, bangCenter, bangLeft, lockBackL, lockBackR);
 
     const headband = new THREE.Mesh(
       new THREE.TorusGeometry(0.142, 0.005, 10, 32, Math.PI * 1.02),
@@ -710,14 +783,21 @@ function buildBuiltinAndroid(femalePreset = false) {
     headband.position.set(0, 0.045, -0.004);
     head.add(headband);
 
-    // Светящиеся кристаллы по краям кибер-ободка Арии
+    // Светящиеся кристаллы по краям кибер-ободка и изящные серьги-капли Арии
     for (const side of [-1, 1]) {
       const nodeGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 0), glowMat);
       nodeGem.position.set(side * 0.132, 0.045, 0.036);
       head.add(nodeGem);
     }
+    earDropL = new THREE.Mesh(new THREE.OctahedronGeometry(0.0068, 0), glowMat);
+    earDropL.scale.set(0.75, 1.55, 0.75);
+    earDropL.position.set(-0.120, -0.034, -0.006);
+    earDropR = new THREE.Mesh(new THREE.OctahedronGeometry(0.0068, 0), glowMat);
+    earDropR.scale.set(0.75, 1.55, 0.75);
+    earDropR.position.set(0.120, -0.034, -0.006);
+    head.add(earDropL, earDropR);
   } else {
-    // RK900 Андроид: естественная цельная укладка на боковой пробор без труб-сосисок
+    // Коннор RK900: каштановая укладка на боковой пробор + фирменная прядь на правый бок лба
     const crownCrest = new THREE.Mesh(new THREE.SphereGeometry(0.124, 28, 18), hairMat);
     crownCrest.scale.set(0.95, 0.56, 1.08);
     crownCrest.position.set(0.010, 0.116, 0.006);
@@ -737,7 +817,14 @@ function buildBuiltinAndroid(femalePreset = false) {
       [-0.116, 0.072, 0.060],
     ], 0.019, hairMat, 10, true);
     sideWaveL.scale.set(1.0, 0.72, 1.0);
-    head.add(sideWaveR, sideWaveL);
+    // Фирменная чуть спадающая прядь Коннора над правым глазом (налево для зрителя / направо на лице)
+    const connorStrand = makeStrand([
+      [0.014, 0.142, 0.086],
+      [0.036, 0.098, 0.118],
+      [0.056, 0.060, 0.122],
+    ], 0.010, hairMat, 8, true);
+    connorStrand.scale.set(1.0, 0.86, 0.78);
+    head.add(sideWaveR, sideWaveL, connorStrand);
 
     const templeHairL = makeStrand([
       [-0.116, 0.082, 0.044],
@@ -759,7 +846,7 @@ function buildBuiltinAndroid(femalePreset = false) {
   }
 
   // ── Живые миндалевидные глаза в глазницах + Веки + Брови ───
-  const irisHex = femalePreset ? 0x8b5cf6 : 0x0ea5e9;
+  const irisHex = femalePreset ? 0x8b5cf6 : 0x38bdf8;
   const irisMap = makeIrisTexture(irisHex);
   const eyeMat = new THREE.MeshPhysicalMaterial({
     map: irisMap,
@@ -770,8 +857,8 @@ function buildBuiltinAndroid(femalePreset = false) {
   });
   const lidMat = skinMat;
   const browMat = new THREE.MeshStandardMaterial({
-    color: femalePreset ? 0x33225c : 0x1d2638,
-    roughness: 0.65,
+    color: femalePreset ? 0x33225c : 0x261c17,
+    roughness: 0.62,
   });
   const lashMat = new THREE.MeshStandardMaterial({
     color: 0x0d101b,
@@ -891,6 +978,8 @@ function buildBuiltinAndroid(femalePreset = false) {
     eyeR,
     lipTop,
     lipBot,
+    earDropL,
+    earDropR,
     femalePreset,
   };
   updateTriangleCount();
@@ -1141,58 +1230,107 @@ function applyAccentColor() {
 }
 
 function stepLiveness(nowS, dt) {
+  // Естественное двухфазное моргание (изредка — живое двойное моргание)
   if (nowS >= state.nextBlinkAt) {
     const ph = nowS - state.nextBlinkAt;
-    if (ph < 0.14) {
-      state.blink = Math.sin((ph / 0.14) * Math.PI);
+    if (ph < 0.13) {
+      state.blink = Math.sin((ph / 0.13) * Math.PI);
+    } else if (state.doubleBlinkPending && ph >= 0.22 && ph < 0.34) {
+      state.blink = Math.sin(((ph - 0.22) / 0.12) * Math.PI);
+    } else if (!state.doubleBlinkPending || ph >= 0.34) {
+      state.blink = 0.0;
+      const roll = Math.abs(Math.sin(nowS * 3.17));
+      state.doubleBlinkPending = !state.doubleBlinkPending && roll > 0.72;
+      state.nextBlinkAt = nowS + 2.4 + roll * 2.1;
     } else {
       state.blink = 0.0;
-      state.nextBlinkAt = nowS + 2.8 + (Math.sin(nowS * 3.17) + 1.0) * 0.9;
     }
   } else {
-    state.blink = Math.max(0.0, state.blink - dt * 10);
+    state.blink = Math.max(0.0, state.blink - dt * 11);
   }
 
+  // Микросаккады и плавное слежение за курсором
   const pointerActive = nowS < state.pointerUntil;
   if (!pointerActive && nowS >= state.nextSaccadeAt) {
-    state.lookX = Math.sin(nowS * 2.13) * 0.35;
-    state.lookY = Math.cos(nowS * 1.71) * 0.18;
-    state.nextSaccadeAt = nowS + 1.2 + (Math.cos(nowS * 1.37) + 1.0) * 0.8;
+    if (state.aiState === 'thinking') {
+      state.lookX = 0.42 * (Math.sin(nowS * 0.91) >= 0 ? 1 : -1);
+      state.lookY = 0.24 + Math.cos(nowS * 1.1) * 0.08;
+    } else {
+      state.lookX = Math.sin(nowS * 2.13) * 0.30 + Math.cos(nowS * 3.47) * 0.10;
+      state.lookY = Math.cos(nowS * 1.71) * 0.14;
+    }
+    state.nextSaccadeAt = nowS + 0.95 + (Math.cos(nowS * 1.37) + 1.0) * 0.85;
   } else if (pointerActive) {
-    state.lookX += (state.pointerX - state.lookX) * Math.min(1.0, dt * 8.0);
-    state.lookY += (state.pointerY - state.lookY) * Math.min(1.0, dt * 8.0);
+    state.lookX += (state.pointerX - state.lookX) * Math.min(1.0, dt * 8.5);
+    state.lookY += (state.pointerY - state.lookY) * Math.min(1.0, dt * 8.5);
   }
 
   if (state.nodImpulse > 0.001) {
-    state.nodImpulse = Math.max(0.0, state.nodImpulse - dt * 3.0);
+    state.nodImpulse = Math.max(0.0, state.nodImpulse - dt * 2.8);
   }
-  const nodAngle = Math.sin(state.nodImpulse * Math.PI * 2.0) * state.nodImpulse * 0.14;
+  const nodAngle = Math.sin(state.nodImpulse * Math.PI * 2.0) * state.nodImpulse * 0.15;
 
+  // Многочастотный слоговый липсинк без монотонной синусоиды
+  const syllableEnv = Math.max(
+    0.08,
+    0.58 + 0.26 * Math.sin(nowS * 14.5) + 0.18 * Math.sin(nowS * 23.1) + 0.12 * Math.cos(nowS * 8.9),
+  );
   const targetMouth = state.speaking
-    ? Math.max(0.16, Math.min(1.0, state.speakLevel * (0.62 + 0.38 * Math.sin(nowS * 18.0))))
+    ? Math.max(0.10, Math.min(1.0, state.speakLevel * syllableEnv))
     : 0.0;
-  state.mouth += (targetMouth - state.mouth) * Math.min(1.0, dt * 18.0);
+  state.mouth += (targetMouth - state.mouth) * Math.min(1.0, dt * 20.0);
 
-  const breath = Math.sin(nowS * 1.9) * 0.0055;
-  const speakNod = state.speaking ? Math.sin(nowS * 5.8) * 0.025 * state.speakLevel : 0.0;
-  const swayY = Math.sin(nowS * 0.72) * 0.036 + state.lookX * (pointerActive ? 0.18 : 0.075);
-  const swayX = Math.sin(nowS * 1.15) * 0.015 + state.lookY * (pointerActive ? 0.12 : 0.04) + speakNod + nodAngle;
+  // Органическое многочастотное дыхание + мягкий перенос веса корпуса (без маятника)
+  const breathCycle = Math.sin(nowS * 1.65) * 0.72 + Math.sin(nowS * 0.67) * 0.28;
+  const breath = breathCycle * 0.0062;
+  const weightShiftX = Math.sin(nowS * 0.41) * 0.0085 + Math.cos(nowS * 0.23) * 0.0045;
+  const torsoTurnY = Math.sin(nowS * 0.47) * 0.026 + state.lookX * (pointerActive ? 0.045 : 0.015);
+  const torsoTiltZ = Math.sin(nowS * 0.37) * 0.016;
+
+  const speakNod = state.speaking
+    ? (Math.sin(nowS * 5.2) * 0.022 + Math.cos(nowS * 2.9) * 0.014) * state.speakLevel
+    : (state.aiState === 'listening' ? Math.sin(nowS * 2.4) * 0.007 : 0.0);
+  const swayY = (Math.sin(nowS * 0.63) * 0.030 + Math.cos(nowS * 1.07) * 0.012)
+    + state.lookX * (pointerActive ? 0.19 : 0.082);
+  const swayX = (Math.sin(nowS * 1.03) * 0.013 + Math.cos(nowS * 0.49) * 0.006)
+    + state.lookY * (pointerActive ? 0.13 : 0.048) + speakNod + nodAngle;
 
   if (builtinRig) {
     builtinRig.bodyGroup.position.y = breath;
-    builtinRig.chestGroup.scale.set(1.0 + Math.sin(nowS * 1.9) * 0.008, 1.0, 1.0 + Math.sin(nowS * 1.9) * 0.012);
-    builtinRig.armPivotL.rotation.z = Math.sin(nowS * 1.9) * 0.02;
-    builtinRig.armPivotR.rotation.z = -Math.sin(nowS * 1.9) * 0.02;
+    builtinRig.bodyGroup.position.x = weightShiftX;
+    builtinRig.chestGroup.rotation.y = torsoTurnY;
+    builtinRig.chestGroup.rotation.z = torsoTiltZ;
+    builtinRig.chestGroup.scale.set(
+      1.0 + breathCycle * 0.0085,
+      1.0 + breathCycle * 0.004,
+      1.0 + breathCycle * 0.014,
+    );
 
+    // Мягкая живая асимметричная реакция плеч при дыхании и речи
+    const gestureL = state.speaking ? Math.sin(nowS * 2.6) * 0.028 * state.speakLevel : 0.0;
+    const gestureR = state.speaking ? Math.cos(nowS * 2.1) * 0.024 * state.speakLevel : 0.0;
+    builtinRig.armPivotL.rotation.z = breathCycle * 0.018 + gestureL;
+    builtinRig.armPivotR.rotation.z = -breathCycle * 0.018 - gestureR;
+    builtinRig.armPivotL.rotation.x = state.speaking ? -Math.abs(Math.sin(nowS * 1.8)) * 0.032 : 0.0;
+    builtinRig.armPivotR.rotation.x = state.speaking ? -Math.abs(Math.cos(nowS * 1.6)) * 0.028 : 0.0;
+
+    builtinRig.head.position.x = weightShiftX * 0.4;
     builtinRig.head.rotation.y = swayY;
-    builtinRig.head.rotation.x = swayX + (state.aiState === 'thinking' ? -0.045 : (state.emotion === 'focused' ? 0.035 : 0.0));
+    builtinRig.head.rotation.x = swayX + (state.aiState === 'thinking' ? -0.052 : (state.emotion === 'focused' ? 0.032 : (state.aiState === 'listening' ? 0.024 : 0.0)));
     builtinRig.head.rotation.z = state.emotion === 'curious'
-      ? 0.085
-      : (state.aiState === 'thinking' ? -0.045 + Math.sin(nowS * 0.9) * 0.025 : Math.sin(nowS * 0.65) * 0.02);
+      ? 0.088 + Math.sin(nowS * 0.8) * 0.015
+      : (state.aiState === 'thinking'
+        ? -0.048 + Math.sin(nowS * 0.77) * 0.024
+        : (state.aiState === 'listening' ? 0.028 + Math.sin(nowS * 0.61) * 0.014 : Math.sin(nowS * 0.59) * 0.022));
+
+    if (builtinRig.earDropL && builtinRig.earDropR) {
+      builtinRig.earDropL.rotation.z = -builtinRig.head.rotation.z * 0.55;
+      builtinRig.earDropR.rotation.z = -builtinRig.head.rotation.z * 0.55;
+    }
 
     if (builtinRig.glowMat && typeof builtinRig.glowMat.emissiveIntensity === 'number') {
-      const glowFreq = state.aiState === 'thinking' ? 4.8 : (state.speaking ? 8.0 : 2.1);
-      builtinRig.glowMat.emissiveIntensity = 1.2 + 0.55 * (0.5 + 0.5 * Math.sin(nowS * glowFreq)) + state.mouth * 0.9;
+      const glowFreq = state.aiState === 'thinking' ? 5.2 : (state.speaking ? 8.2 : 2.1);
+      builtinRig.glowMat.emissiveIntensity = 1.2 + 0.58 * (0.5 + 0.5 * Math.sin(nowS * glowFreq)) + state.mouth * 0.95;
     }
     if (builtinRig.auraRing) {
       const orbitSpeed = state.aiState === 'thinking' ? 1.45 : (state.aiState === 'acting' ? 2.1 : 0.48);
@@ -1206,29 +1344,33 @@ function stepLiveness(nowS, dt) {
       builtinRig.auraOrb.position.y = 1.24 + Math.sin(nowS * 1.9) * 0.035;
     }
 
-    const lidRot = -0.52 + state.blink * 0.90;
+    // Прищур при улыбке / раздумьях + живой взгляд
+    const squint = state.emotion === 'happy' ? 0.10 : (state.aiState === 'thinking' ? 0.09 : 0.0);
+    const lidRot = -0.52 + squint + state.blink * (0.90 - squint);
     builtinRig.eyeL.topLid.rotation.x = lidRot;
     builtinRig.eyeR.topLid.rotation.x = lidRot;
-    builtinRig.eyeL.eyeball.rotation.y = -Math.PI / 2 - state.lookX * 0.18;
-    builtinRig.eyeR.eyeball.rotation.y = -Math.PI / 2 - state.lookX * 0.18;
-    builtinRig.eyeL.eyeball.rotation.x = state.lookY * 0.12;
-    builtinRig.eyeR.eyeball.rotation.x = state.lookY * 0.12;
+    builtinRig.eyeL.eyeball.rotation.y = -Math.PI / 2 - state.lookX * 0.19;
+    builtinRig.eyeR.eyeball.rotation.y = -Math.PI / 2 - state.lookX * 0.19;
+    builtinRig.eyeL.eyeball.rotation.x = state.lookY * 0.13;
+    builtinRig.eyeR.eyeball.rotation.x = state.lookY * 0.13;
 
-    const bL = state.emotion === 'curious' ? 0.004 : (state.emotion === 'happy' ? 0.005 : (state.emotion === 'alert' ? 0.007 : 0.0));
-    const bR = state.emotion === 'curious' ? 0.009 : bL;
+    const speakBrow = state.speaking ? Math.sin(nowS * 4.4) * 0.0022 * state.speakLevel : Math.sin(nowS * 0.9) * 0.0008;
+    const bL = (state.emotion === 'curious' ? 0.003 : (state.emotion === 'happy' ? 0.005 : (state.emotion === 'alert' ? 0.0075 : (state.aiState === 'thinking' ? -0.0025 : 0.0)))) + speakBrow;
+    const bR = (state.emotion === 'curious' ? 0.0095 : (state.aiState === 'thinking' ? 0.003 : bL)) + speakBrow * 0.8;
     builtinRig.eyeL.brow.position.y = bL;
     builtinRig.eyeR.brow.position.y = bR;
 
-    builtinRig.jawGroup.rotation.x = state.mouth * 0.24;
-    builtinRig.jawGroup.position.y = -0.046 - state.mouth * 0.007;
-    const smileY = state.emotion === 'happy' ? 0.0035 : 0.0;
+    builtinRig.jawGroup.rotation.x = state.mouth * 0.26;
+    builtinRig.jawGroup.position.y = -0.046 - state.mouth * 0.0075;
+    const smileY = state.emotion === 'happy' ? 0.0042 : (state.speaking ? 0.0012 : 0.0006);
     builtinRig.lipTop.position.y = smileY;
   } else if (currentVrm) {
     const em = currentVrm.expressionManager;
     if (em) {
       em.setValue('blink', state.blink);
       em.setValue('aa', state.mouth);
-      em.setValue('ou', state.mouth * 0.30);
+      em.setValue('ou', state.mouth * 0.34);
+      em.setValue('ih', state.speaking ? state.mouth * 0.22 : 0.0);
       const preset = EMOTION_MAP[state.emotion] || {};
       for (const k of ['happy', 'surprised', 'relaxed', 'angry', 'sad']) {
         em.setValue(k, preset[k] || 0.0);
@@ -1247,11 +1389,12 @@ function stepLiveness(nowS, dt) {
       if (headBone) {
         headBone.rotation.y = swayY;
         headBone.rotation.x = swayX;
-        headBone.rotation.z = state.emotion === 'curious' ? 0.08 : 0.0;
+        headBone.rotation.z = state.emotion === 'curious' ? 0.08 : torsoTiltZ;
       }
       const spineBone = hum.getNormalizedBoneNode('spine');
       if (spineBone) {
-        spineBone.rotation.x = Math.sin(nowS * 1.9) * 0.015;
+        spineBone.rotation.x = breathCycle * 0.015;
+        spineBone.rotation.y = torsoTurnY * 0.6;
       }
     }
     currentVrm.update(dt);
@@ -1262,31 +1405,32 @@ function stepLiveness(nowS, dt) {
       if (b.head) {
         b.head.node.rotation.y = b.head.baseRotY + swayY;
         b.head.node.rotation.x = b.head.baseRotX + swayX + (state.aiState === 'thinking' ? -0.05 : 0.0);
-        b.head.node.rotation.z = b.head.baseRotZ + (state.emotion === 'curious' ? 0.08 : Math.sin(nowS * 0.65) * 0.02);
+        b.head.node.rotation.z = b.head.baseRotZ + (state.emotion === 'curious' ? 0.08 : Math.sin(nowS * 0.59) * 0.022);
       }
       if (b.neck) {
         b.neck.node.rotation.y = b.neck.baseRotY + swayY * 0.35;
       }
       if (b.spine) {
-        b.spine.node.rotation.x = b.spine.baseRotX + Math.sin(nowS * 1.9) * 0.015;
+        b.spine.node.rotation.x = b.spine.baseRotX + breathCycle * 0.015;
+        b.spine.node.rotation.y = b.spine.baseRotY + torsoTurnY * 0.5;
       }
       if (b.chest) {
-        b.chest.node.rotation.x = b.chest.baseRotX + Math.sin(nowS * 1.9) * 0.012;
+        b.chest.node.rotation.x = b.chest.baseRotX + breathCycle * 0.012;
       }
       if (b.armL) {
-        b.armL.node.rotation.z = b.armL.baseRotZ + Math.sin(nowS * 1.9) * 0.018;
+        b.armL.node.rotation.z = b.armL.baseRotZ + breathCycle * 0.018;
       }
       if (b.armR) {
-        b.armR.node.rotation.z = b.armR.baseRotZ - Math.sin(nowS * 1.9) * 0.018;
+        b.armR.node.rotation.z = b.armR.baseRotZ - breathCycle * 0.018;
       }
       if (b.jaw) {
-        b.jaw.node.rotation.x = b.jaw.baseRotX + state.mouth * 0.20;
+        b.jaw.node.rotation.x = b.jaw.baseRotX + state.mouth * 0.22;
       }
     } else if (!mixer) {
       activeRoot.position.y = (glbRig ? glbRig.baseY : 0) + breath * 0.6;
     }
     if (glbRig && glbRig.morphTargets.length) {
-      const smileVal = state.emotion === 'happy' ? 0.75 : 0.0;
+      const smileVal = state.emotion === 'happy' ? 0.78 : 0.0;
       for (const mt of glbRig.morphTargets) {
         for (const i of mt.mouthIdx) mt.influences[i] = state.mouth;
         for (const i of mt.blinkIdx) mt.influences[i] = state.blink;

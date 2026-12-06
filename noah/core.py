@@ -4392,6 +4392,23 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
                 _sprog(100, "Готово")
                 gallery = studio_gallery_data(limit=24)
+            elif act == "movie":
+                from noah.actions.studio import studio_gallery_data, studio_movie
+                _sprog(15, "Собираю фильм по сценарию…")
+                out_msg = studio_movie(
+                    prompt=str(message.get("prompt", "") or ""),
+                    script=str(message.get("script", "") or ""),
+                )
+                _sprog(100, "Готово")
+                gallery = studio_gallery_data(limit=24)
+            elif act == "text":
+                from noah.actions.studio import studio_text
+                _sprog(20, "Генерирую текст…")
+                out_msg = studio_text(
+                    prompt=str(message.get("prompt", "") or ""),
+                    max_words=int(message.get("max_words", 600) or 600),
+                )
+                _sprog(100, "Готово")
             elif act == "book":
                 from noah.actions.studio import generate_book_structured, studio_gallery_data
                 res_b = generate_book_structured(
@@ -4413,6 +4430,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
                 _sprog(100, "Готово")
                 engines = discover_studio_engines()
+            elif act == "open":
+                from noah.actions.files import open_path
+                p = str(message.get("path", "") or "").strip()
+                out_msg = open_path(p) if p else "Путь файла не указан."
             bus.send({"type": "studio.result", "ok": True, "action": act,
                       "message": out_msg, "gallery": gallery, "engines": engines})
             return
@@ -4504,6 +4525,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "security.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             msg_out = ""
+            sec_extra: dict = {}
             if act == "status":
                 from noah.actions.sandbox import sandbox_status
                 from noah.supervisor import (
@@ -4544,10 +4566,23 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
-                msg_out = codebase_security_audit()
+                msg_out = codebase_security_audit(path=str(message.get("path", ".") or "."))
+            elif act == "audit_url":
+                from noah.actions.security_audit import check_url
+                u = str(message.get("url", "") or "").strip()
+                msg_out = check_url(u) if u else "Укажите URL или домен для проверки."
+            elif act == "audit_file":
+                from noah.actions.security_audit import reverse_audit
+                fp = str(message.get("path", "") or "").strip()
+                msg_out = reverse_audit(fp) if fp else "Укажите путь к файлу для анализа."
             elif act == "leftovers_scan":
-                from noah.actions.cleanup import cleanup_leftovers_scan
+                from noah.actions.cleanup import cleanup_leftovers_scan, find_leftover_tails
                 msg_out = cleanup_leftovers_scan()
+                tails = find_leftover_tails()
+                sec_extra["leftover_paths"] = [
+                    str(it.get("path")) for it in tails
+                    if it.get("kind") == "dir" and it.get("path")
+                ]
             elif act == "leftovers_clean":
                 from noah.actions.cleanup import cleanup_leftovers_clean
                 _paths = [str(x) for x in (message.get("paths") or []) if str(x).strip()]
@@ -4558,13 +4593,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             elif act == "game_saves":
                 from noah.actions.game_saves import game_saves
                 msg_out = game_saves(action=str(message.get("sub", "list") or "list"))
-            bus.send({"type": "security.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "security.result", "ok": True, "action": act, "message": msg_out, **sec_extra})
             return
 
         if msg_type == "automation.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             from noah.actions.n8n import n8n as _n8n_fn
             from noah.remote import DEFAULT_PORT, list_office_files
+            auto_extra: dict = {}
             if act in ("status", "setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
                     action=act,
@@ -4580,8 +4616,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
             else:
                 port = int(((core._config.get("remote") or {}).get("port")) or DEFAULT_PORT)
-                msg_out = f"Веб-офис Univer и локальные вебхуки: http://127.0.0.1:{port}/office"
-            bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out})
+                url = f"http://127.0.0.1:{port}/office"
+                auto_extra["office_url"] = url
+                msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+            bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
             return
 
         if msg_type == "search_agents.action":
@@ -4610,6 +4648,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             elif act == "browser_install":
                 from noah.actions.browser_use import browser_install
                 msg_out = browser_install()
+            elif act == "browser_search":
+                from noah.actions.browser_use import browser_search
+                q = str(message.get("query", "") or "").strip()
+                msg_out = browser_search(q) if q else "Укажите задачу для автономного браузера в поле запроса."
             elif act == "cli_discover":
                 from noah.cli_hands import CLIHands
                 rows = CLIHands().discover_installed_clis()
@@ -4632,12 +4674,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             from noah.actions.brain import (
                 brain_adaptive_status,
                 brain_finetune_check,
-                brain_finetune_prepare,
                 brain_finetune_run,
                 brain_release_vram,
             )
             from noah.actions.code_review import code_review_gate
             msg_out = ""
+            mp_extra: dict = {}
             if act == "status":
                 msg_out = brain_adaptive_status() + "\n\n" + brain_finetune_check()
             elif act == "release_vram":
@@ -4651,9 +4693,20 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 core.reload_runtime_config()
                 msg_out = f"Безлимитный режим тяжёлых операций: {'ВКЛ' if val else 'ВЫКЛ'}."
             elif act == "finetune_prepare":
-                msg_out = brain_finetune_prepare(
+                from noah.mind.finetune import export_sft_dataset
+                res_ft = export_sft_dataset(
                     include_journal=bool(message.get("include_journal", True)),
                     unlimited=bool(message.get("unlimited", False)),
+                )
+                mp_extra["script_path"] = str(res_ft.get("script_path") or "")
+                mp_extra["dataset_path"] = str(res_ft.get("dataset_path") or "")
+                msg_out = (
+                    f"Пакет дообучения подготовлен ({res_ft['format']}):\n"
+                    f"• Принято примеров: {res_ft['accepted']} из {res_ft['candidates']} "
+                    f"(отсечено DLP: {res_ft['dropped_dlp']}, коротких: {res_ft['dropped_short']})\n"
+                    f"• Датасет: {res_ft['dataset_path']}\n"
+                    f"• Скрипт: {res_ft['script_path']}\n"
+                    f"• Целевой GGUF: {res_ft['plan']['export_gguf']} (~{res_ft['plan']['est_peak_vram_gb']} ГБ VRAM)"
                 )
             elif act == "finetune_launch":
                 msg_out = brain_finetune_run(
@@ -4662,7 +4715,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
             elif act == "code_review":
                 p = str(message.get("path", "") or "").strip()
-                msg_out = code_review_gate(path=p, use_llm=False) if p else "Укажите путь к файлу для проверки."
+                use_llm = bool(message.get("use_llm", False))
+                msg_out = code_review_gate(path=p, use_llm=use_llm) if p else "Укажите путь к файлу для проверки."
             elif act == "consolidate":
                 if core._mind is None:
                     msg_out = "Разум недоступен."
@@ -4684,7 +4738,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                             f"last_recovered={rec.get('last_recovered_from') or 'нет'}"
                         )
                     msg_out = "\n".join(lines)
-            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out, **mp_extra})
             return
 
         if msg_type in (
