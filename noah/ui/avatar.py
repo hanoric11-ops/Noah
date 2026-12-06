@@ -209,6 +209,8 @@ class Avatar(QWidget):
 
         # Стиль аватара (android / aria-3d / Grab3D / свой .vrm/.glb)
         self._style = "android"
+        self._paused = False
+        self._fps_2d = max(5, int(fps or 20))
         self._sprites: dict[str, QPixmap] = {}
         self._portrait: QPixmap | None = None
         self._load_style()
@@ -218,7 +220,39 @@ class Avatar(QWidget):
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(max(16, int(1000 / max(5, int(fps or 20)))))
+        self._timer_ms = self._desired_timer_interval()
+        self._timer.start(self._timer_ms)
+
+    def _desired_timer_interval(self) -> int:
+        if self.renderer_mode() == "web3d":
+            # В Web3D рендерит сам Three.js loop; Qt-таймер нужен лишь для затухания эмоций/речи
+            return 200
+        return max(16, int(1000 / self._fps_2d))
+
+    def _sync_timer_rate(self) -> None:
+        if not hasattr(self, "_timer") or self._timer is None:
+            return
+        ms = self._desired_timer_interval()
+        if getattr(self, "_timer_ms", None) == ms:
+            return
+        self._timer_ms = ms
+        if hasattr(self._timer, "setInterval"):
+            self._timer.setInterval(ms)
+        else:
+            self._timer.start(ms)
+
+    def set_paused(self, paused: bool) -> None:
+        """Поставить на паузу анимацию и Web3D-рендер (для скрытых превью и экономии CPU/GPU)."""
+        p = bool(paused)
+        self._paused = p
+        if p:
+            self._timer.stop()
+        elif not hasattr(self, "isVisible") or self.isVisible():
+            self._timer_ms = self._desired_timer_interval()
+            self._timer.start(self._timer_ms)
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
+        )
 
     def _style_uses_web3d(self, style: str | None = None) -> bool:
         st = style if style is not None else self._style
@@ -410,6 +444,9 @@ class Avatar(QWidget):
             self._push_web3d_state()
             self._push_web3d_emotion()
             self._push_web3d_speaking()
+            self._sync_timer_rate()
+            if getattr(self, "_paused", False):
+                self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused(true);")
 
         self._run_js(
             "Boolean(window.NoahAvatarAPI && window.NoahAvatarAPI.hasWebGL())",
@@ -576,6 +613,8 @@ class Avatar(QWidget):
         self._tilt_deg += (target_tilt - self._tilt_deg) * 0.16
 
     def _tick(self) -> None:
+        if getattr(self, "_paused", False):
+            return
         speed = {
             "idle": 0.7, "listening": 1.6, "thinking": 2.6, "acting": 3.4,
             "waiting_confirm": 1.8, "error": 1.0,
@@ -584,7 +623,9 @@ class Avatar(QWidget):
             speed = max(speed, 2.2)
         self._rot = (self._rot + speed) % 360
         self._step_liveness()
-        self.update()
+        self._sync_timer_rate()
+        if self.renderer_mode() != "web3d":
+            self.update()
 
     # ------------------------------------------------------------ стиль
     def _load_style(self) -> None:
@@ -759,8 +800,11 @@ class Avatar(QWidget):
             pass
 
     def showEvent(self, event) -> None:  # noqa: N802
-        if not self._timer.isActive():
-            self._timer.start()
+        if not getattr(self, "_paused", False):
+            is_act = self._timer.isActive() if hasattr(self._timer, "isActive") else False
+            if not is_act:
+                self._timer_ms = self._desired_timer_interval()
+                self._timer.start(self._timer_ms)
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)

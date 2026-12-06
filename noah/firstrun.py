@@ -287,18 +287,34 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
         except Exception as exc:
             errors.append(f"llama-server: {exc}")
 
-    # 2. Основной чат-мозг под железо
+    # 2. Основной чат-мозг под железо (с запасными кандидатами при сбое источника)
     main_info = plan.get("main_model")
+    chosen_chat_id = (main_info or {}).get("id", "")
     if main_info and not main_info.get("installed"):
-        mid = main_info["id"]
-        _emit("main", f"Устанавливаю локальный мозг: {main_info['name']} (~{main_info['size_gb']:.1f} ГБ)…", 0.25)
-        try:
-            install(mid, progress=_sub_prog(0.25, 0.72))
-            eff_route = route_mode or str(brains.get("route_mode") or "local_first")
-            select(mid, route_mode=eff_route)
-            installed_any.append(mid)
-        except Exception as exc:
-            errors.append(f"{mid}: {exc}")
+        candidates = [main_info] + [
+            r for r in (plan.get("recommendations") or [])
+            if isinstance(r, dict) and r.get("id") and r.get("id") != main_info["id"]
+        ]
+        main_ok = False
+        main_errs: list[str] = []
+        for idx_c, cand in enumerate(candidates):
+            mid = str(cand["id"])
+            cname = str(cand.get("name") or mid)
+            cgb = float(cand.get("size_gb") or 0.0)
+            note_prefix = "" if idx_c == 0 else "Пробую запасную модель: "
+            _emit("main", f"{note_prefix}Устанавливаю локальный мозг: {cname} (~{cgb:.1f} ГБ)…", 0.25)
+            try:
+                install(mid, progress=_sub_prog(0.25, 0.72))
+                eff_route = route_mode or str(brains.get("route_mode") or "local_first")
+                select(mid, route_mode=eff_route)
+                installed_any.append(mid)
+                chosen_chat_id = mid
+                main_ok = True
+                break
+            except Exception as exc:
+                main_errs.append(f"{mid}: {exc}")
+        if not main_ok and main_errs:
+            errors.extend(main_errs[:2])
     elif main_info and main_info.get("installed"):
         # Убеждаемся, что модель выбрана вместо старых заглушек (вроде gemma3:4b-it-qat)
         cur_m = str(local.get("model") or "")
@@ -333,7 +349,7 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
     _emit("done", "Автоподбор и загрузка завершены." if not errors else "Завершено с предупреждениями.", 1.0)
     return {
         "ok": len(errors) == 0,
-        "chat_model": (main_info or {}).get("id", ""),
+        "chat_model": chosen_chat_id,
         "vision_model": (vis_info or {}).get("id", ""),
         "models_dir": plan.get("models_dir", ""),
         "plan": plan,

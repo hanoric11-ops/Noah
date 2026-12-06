@@ -527,25 +527,41 @@ def remove_custom(style: str) -> bool:
     return True
 
 
+def run_render_sprites(style: str, model_path: "str | Path | None" = None, size: int = 150) -> bool:
+    """Сгенерировать PNG-спрайты состояний безопасно и для исходников, и для frozen Noah.exe."""
+    import subprocess
+    import sys
+
+    if getattr(sys, "frozen", False):
+        try:
+            from noah.ui import render_sprites as _rs
+            mpath = Path(model_path) if model_path is not None else None
+            _rs.render(model_path=mpath, style=style, size=int(size or 150))
+            return sprites_ready(style)
+        except Exception:
+            return False
+
+    cmd = [sys.executable, "-m", "noah.ui.render_sprites", "--style", style]
+    if model_path is not None:
+        cmd.extend(["--model", str(model_path)])
+    if int(size or 150) != 150:
+        cmd.extend(["--size", str(int(size))])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        return r.returncode == 0 and sprites_ready(style)
+    except Exception:
+        return False
+
+
 def render_custom(style: str, size: int = 150) -> bool:
     """Сгенерировать спрайты для пользовательской модели (trimesh/Pillow).
 
-    Запускает render_sprites в subprocess (как для Самурай) — тяжёлый
-    процесс не блокирует интерфейс. Возвращает True, если спрайты готовы.
+    Безопасно работает и в исходниках (subprocess), и в собранном Noah.exe (in-process).
     """
     p = custom_path(style)
     if p is None:
         return False
-    import subprocess
-    import sys
-    try:
-        r = subprocess.run(
-            [sys.executable, "-m", "noah.ui.render_sprites",
-             "--model", str(p), "--style", style, "--size", str(size)],
-            capture_output=True, text=True, timeout=300)
-        return r.returncode == 0 and sprites_ready(style)
-    except Exception:
-        return False
+    return run_render_sprites(style=style, model_path=p, size=size)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

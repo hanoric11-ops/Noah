@@ -3129,18 +3129,27 @@ class VoiceService:
     # ------------------------------------------------------------ настройки
     @staticmethod
     def _sig(cfg: dict) -> tuple:
-        """Фирменный хэш настроек ушей — перезапуск только при изменениях."""
+        """Фирменный хэш настроек ушей — перезапуск только при реальных изменениях ушей."""
         v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
         ui = cfg.get("ui", {}) if isinstance(cfg.get("ui"), dict) else {}
         keys = ("wake_enabled", "wake_word", "silence_finish_s", "max_record_s",
                 "followup_s", "min_command_chars", "min_voice_rms",
                 "vad_noise_factor", "stt_model", "stt_device", "stt_gigaam",
-                "stt_fallback", "language", "tts_voice", "tts_device")
+                "stt_fallback", "language")
         sig = tuple((k, str(v.get(k))) for k in keys)
         sig += (str(ui.get("audio_input_device")),
                 str(ui.get("audio_input_device_name")),
                 str(ui.get("language")))
         return sig
+
+    @staticmethod
+    def _tts_sig(cfg: dict) -> tuple:
+        v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
+        return (
+            str(v.get("tts_voice")),
+            str(v.get("tts_device")),
+            str(v.get("voice_speed")),
+        )
 
     def _voice_cfg(self) -> dict:
         v = self._cfg.get("voice", {})
@@ -3278,8 +3287,7 @@ class VoiceService:
                         detail=f"{type(e).__name__}: {e}", level="e")
 
     def on_config_updated(self, cfg_override: dict | None = None) -> None:
-        """config.updated — перезапустить будилку, если изменились
-        её настройки или выбранный микрофон."""
+        """config.updated — перезапустить будилку ТОЛЬКО если изменились настройки ушей."""
         if isinstance(cfg_override, dict):
             new = cfg_override
         else:
@@ -3288,17 +3296,18 @@ class VoiceService:
                 new = cfgmod.load()
             except Exception:                                 # noqa: BLE001
                 return
-        if self._sig(new) == self._sig(self._cfg):
-            self._cfg = new
-            return
+        ears_changed = (self._sig(new) != self._sig(self._cfg))
+        tts_changed = (self._tts_sig(new) != self._tts_sig(self._cfg))
         self._cfg = new
-        if self._built:
+        if (ears_changed or tts_changed) and self._built:
             try:
                 from noah import voice_engine as ve
                 ve.ENGINE.reconfigure(new)
             except Exception as exc:                         # noqa: BLE001
                 journal_log("ядро", "voice_reconfigure_error",
                             detail=f"{type(exc).__name__}: {exc}", level="w")
+        if not ears_changed:
+            return
         with self._lock:
             running = self._wake is not None
         if not bool(self._voice_cfg().get("wake_enabled", True)):

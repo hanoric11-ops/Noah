@@ -135,15 +135,31 @@ def _parse_content_range_total(header_val: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _candidate_download_urls(url: str, fallback_urls: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    """Собрать список URL-кандидатов (основной, явные fallback_urls, авто-зеркало HF)."""
+    raw: list[str] = [str(url or "").strip()]
+    if fallback_urls:
+        raw.extend(str(u or "").strip() for u in fallback_urls)
+    if str(url or "").startswith("https://huggingface.co/"):
+        raw.append(str(url).replace("https://huggingface.co/", "https://hf-mirror.com/", 1))
+    out: list[str] = []
+    for u in raw:
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
 def download(key: str, url: str, dst: Path, *, min_size: int = 1,
              progress=None, on_done=None, force: bool = False,
-             note_done: str = "уже скачано", max_retries: int = 6) -> Path:
-    """Скачать url в dst (атомарно, с HTTP Range-докачкой и повторами); вернуть путь.
+             note_done: str = "уже скачано", max_retries: int = 6,
+             fallback_urls: list[str] | tuple[str, ...] | None = None) -> Path:
+    """Скачать url в dst (атомарно, с HTTP Range-докачкой, повторами и зеркалами); вернуть путь.
 
     Гарантии:
       • уже скачано (журнал done + файл живой) → мгновенный возврат;
       • файл есть, журнала нет → усыновляем (не перекачиваем);
       • при обрыве сохраняем .part и докачиваем с Range: bytes=<offset>-;
+      • при 404/сбое источника автоматически пробует fallback_urls (зеркала);
       • любая неисправимая ошибка → журнал error + RuntimeError по-русски.
     """
     dst = Path(dst)
@@ -183,100 +199,119 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                 pass
         attempts = max(1, int(max_retries or 1))
         wipe_part_on_fail = False
+        urls_to_try = _candidate_download_urls(url, fallback_urls)
+        active_url = url
         try:
-            if urlopen is _ORIG_URLOPEN:
-                try:
-                    from noah.supervisor import guard_outbound_url
-                    wl_ok, wl_msg = guard_outbound_url(url, service=dst.name)
-                    if not wl_ok:
-                        wipe_part_on_fail = True
-                        raise RuntimeError(wl_msg)
-                except ImportError:
-                    pass
             done = 0
             total = 0
             last_err: Exception | None = None
-            for attempt in range(attempts):
-                existing = part.stat().st_size if part.is_file() else 0
-                headers = {"User-Agent": UA}
-                if existing > 0:
-                    headers["Range"] = f"bytes={existing}-"
-                try:
-                    req = Request(url, headers=headers)
-                    with urlopen(req, timeout=120) as resp:
-                        status_code = int(getattr(resp, "status", 200) or 200)
-                        cr_total = _parse_content_range_total(
-                            resp.headers.get("Content-Range") if getattr(resp, "headers", None) else ""
-                        )
-                        cl_val = int((resp.headers.get("Content-Length") if getattr(resp, "headers", None) else 0) or 0)
-                        if status_code == 206 and existing > 0:
-                            mode = "ab"
-                            done = existing
-                            total = cr_total or (existing + cl_val if cl_val else 0)
-                        else:
-                            mode = "wb"
-                            done = 0
-                            total = cl_val or cr_total
-                        stamp = time.time()
-                        with open(part, mode) as f:
-                            while True:
-                                chunk = resp.read(1 << 20)
-                                if not chunk:
-                                    break
-                                f.write(chunk)
-                                done += len(chunk)
-                                now = time.time()
-                                if now - stamp >= 0.4:
-                                    stamp = now
-                                    if total:
-                                        note = (f"{dst.name}: {done >> 20}/"
-                                                f"{total >> 20} МБ")
-                                        if progress:
-                                            progress(min(0.999, done / total), note)
-                                        emit("progress", title=title, p=min(0.999, done / total),
-                                             note=note)
-                                    else:
-                                        emit("progress", title=title, p=-1,
-                                             note=f"{dst.name}: {done >> 20} МБ")
-                    if total and done < total:
-                        last_err = RuntimeError(f"скачано {done} из {total} байт — обрыв")
+            for idx_u, cand_url in enumerate(urls_to_try):
+                active_url = cand_url
+                if idx_u > 0:
+                    journal.log("загрузки", f"пробую зеркало {dst.name}", cand_url[:100])
+                    try:
+                        part.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                if urlopen is _ORIG_URLOPEN:
+                    try:
+                        from noah.supervisor import guard_outbound_url
+                        wl_ok, wl_msg = guard_outbound_url(cand_url, service=dst.name)
+                        if not wl_ok:
+                            last_err = RuntimeError(wl_msg)
+                            if idx_u + 1 < len(urls_to_try):
+                                continue
+                            wipe_part_on_fail = True
+                            raise last_err
+                    except ImportError:
+                        pass
+                cand_err: Exception | None = None
+                for attempt in range(attempts):
+                    existing = part.stat().st_size if part.is_file() else 0
+                    headers = {"User-Agent": UA}
+                    if existing > 0:
+                        headers["Range"] = f"bytes={existing}-"
+                    try:
+                        req = Request(cand_url, headers=headers)
+                        with urlopen(req, timeout=120) as resp:
+                            status_code = int(getattr(resp, "status", 200) or 200)
+                            cr_total = _parse_content_range_total(
+                                resp.headers.get("Content-Range") if getattr(resp, "headers", None) else ""
+                            )
+                            cl_val = int((resp.headers.get("Content-Length") if getattr(resp, "headers", None) else 0) or 0)
+                            if status_code == 206 and existing > 0:
+                                mode = "ab"
+                                done = existing
+                                total = cr_total or (existing + cl_val if cl_val else 0)
+                            else:
+                                mode = "wb"
+                                done = 0
+                                total = cl_val or cr_total
+                            stamp = time.time()
+                            with open(part, mode) as f:
+                                while True:
+                                    chunk = resp.read(1 << 20)
+                                    if not chunk:
+                                        break
+                                    f.write(chunk)
+                                    done += len(chunk)
+                                    now = time.time()
+                                    if now - stamp >= 0.4:
+                                        stamp = now
+                                        if total:
+                                            note = (f"{dst.name}: {done >> 20}/"
+                                                    f"{total >> 20} МБ")
+                                            if progress:
+                                                progress(min(0.999, done / total), note)
+                                            emit("progress", title=title, p=min(0.999, done / total),
+                                                 note=note)
+                                        else:
+                                            emit("progress", title=title, p=-1,
+                                                 note=f"{dst.name}: {done >> 20} МБ")
+                        if total and done < total:
+                            cand_err = RuntimeError(f"скачано {done} из {total} байт — обрыв")
+                            if attempt + 1 < attempts:
+                                time.sleep(min(8.0, 1.5 * (attempt + 1)))
+                                continue
+                            break
+                        if done < min_size:
+                            wipe_part_on_fail = True
+                            cand_err = RuntimeError(f"файл подозрительно мал ({done} байт)")
+                            break
+                        cand_err = None
+                        break
+                    except HTTPError as he:
+                        if he.code == 416 and existing > 0:
+                            cr_tot = _parse_content_range_total(he.headers.get("Content-Range") if he.headers else "")
+                            if cr_tot and existing >= cr_tot and existing >= min_size:
+                                done = existing
+                                total = cr_tot
+                                cand_err = None
+                                break
+                            try:
+                                part.unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                            if attempt + 1 < attempts:
+                                continue
+                        if he.code in (400, 401, 403, 404, 410):
+                            wipe_part_on_fail = True
+                            cand_err = he
+                            break
+                        cand_err = he
                         if attempt + 1 < attempts:
                             time.sleep(min(8.0, 1.5 * (attempt + 1)))
                             continue
-                        raise last_err
-                    if done < min_size:
-                        wipe_part_on_fail = True
-                        raise RuntimeError(f"файл подозрительно мал ({done} байт)")
-                    last_err = None
-                    break
-                except HTTPError as he:
-                    if he.code == 416 and existing > 0:
-                        cr_tot = _parse_content_range_total(he.headers.get("Content-Range") if he.headers else "")
-                        if cr_tot and existing >= cr_tot and existing >= min_size:
-                            done = existing
-                            total = cr_tot
-                            last_err = None
-                            break
-                        try:
-                            part.unlink(missing_ok=True)
-                        except Exception:
-                            pass
+                        break
+                    except (URLError, OSError, TimeoutError, EOFError, http.client.HTTPException) as ne:
+                        cand_err = ne
                         if attempt + 1 < attempts:
+                            time.sleep(min(8.0, 1.5 * (attempt + 1)))
                             continue
-                    if he.code in (400, 401, 403, 404, 410):
-                        wipe_part_on_fail = True
-                        raise
-                    last_err = he
-                    if attempt + 1 < attempts:
-                        time.sleep(min(8.0, 1.5 * (attempt + 1)))
-                        continue
-                    raise
-                except (URLError, OSError, TimeoutError, EOFError, http.client.HTTPException) as ne:
-                    last_err = ne
-                    if attempt + 1 < attempts:
-                        time.sleep(min(8.0, 1.5 * (attempt + 1)))
-                        continue
-                    raise
+                        break
+                last_err = cand_err
+                if last_err is None:
+                    break
             if last_err is not None:
                 raise last_err
             part.replace(dst)
@@ -286,7 +321,7 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                     part.unlink(missing_ok=True)
                 except Exception:
                     pass
-            _record(key, url=url, dst=str(dst), status="error",
+            _record(key, url=active_url, dst=str(dst), status="error",
                     note=f"{type(e).__name__}: {e}")
             # v0.9.17: причина ошибки загрузки — в чёрный ящик (для хозяина)
             journal.error("загрузки", f"не скачалось {dst.name}", exc=e)

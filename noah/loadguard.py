@@ -302,13 +302,14 @@ def release_vram_for_studio(cfg: dict | None = None) -> dict:
         except Exception:
             cfg = {}
 
-    # 1. Остановить управляемые llama-server процессы Ноя (main / role)
+    # 1. Остановить управляемые llama-server процессы Ноя (main / role / vision)
     try:
         from noah import llama_server as _ls
-        mgr = getattr(_ls, "_MANAGER", None)
-        if mgr is not None and hasattr(mgr, "stop_all"):
-            mgr.stop_all()
-            freed.append("llama-server")
+        had_procs = bool(getattr(_ls, "_procs", None) or getattr(_ls, "_proc", None))
+        if hasattr(_ls, "stop"):
+            _ls.stop()
+            if had_procs:
+                freed.append("llama-server")
         elif hasattr(_ls, "stop_server"):
             _ls.stop_server()
             freed.append("llama-server")

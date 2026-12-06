@@ -24,6 +24,7 @@ const state = {
   ready: false,
   webgl: false,
   error: '',
+  paused: false,
   mode: 'builtin',        // builtin | vrm | glb
   style: 'android',
   cameraMode: 'portrait', // portrait | bust | full
@@ -60,6 +61,7 @@ let rimLight = null;
 let keyLight = null;
 let fillLight = null;
 let vrmArmsRelaxed = false;
+let loadNonce = 0;
 const proceduralTextures = [];
 
 function buildStudioEnvMap(glRenderer) {
@@ -435,6 +437,11 @@ function makeStrand(points, radius, mat, radialSegments = 10, taperTip = false) 
 
 function disposeObject(obj) {
   if (!obj) return;
+  const texKeys = [
+    'map', 'normalMap', 'roughnessMap', 'metalnessMap',
+    'emissiveMap', 'aoMap', 'alphaMap', 'lightMap',
+    'bumpMap', 'displacementMap', 'specularMap',
+  ];
   obj.traverse((child) => {
     if (child.geometry) {
       child.geometry.dispose();
@@ -442,7 +449,14 @@ function disposeObject(obj) {
     if (child.material) {
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (m && typeof m.dispose === 'function') m.dispose();
+        if (!m) continue;
+        for (const tk of texKeys) {
+          const tex = m[tk];
+          if (tex && typeof tex.dispose === 'function') {
+            tex.dispose();
+          }
+        }
+        if (typeof m.dispose === 'function') m.dispose();
       }
     }
   });
@@ -1046,10 +1060,15 @@ function fitCameraToObject(obj) {
 
 async function loadExternalModel(url, kindHint = 'auto') {
   if (!state.webgl) return { ok: false, error: 'WebGL unavailable' };
+  const myNonce = ++loadNonce;
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
   try {
     const gltf = await loader.loadAsync(url);
+    if (myNonce !== loadNonce) {
+      disposeObject(gltf.scene);
+      return { ok: false, cancelled: true };
+    }
     clearModel();
     const vrm = gltf.userData && gltf.userData.vrm ? gltf.userData.vrm : null;
     if (vrm) {
@@ -1230,6 +1249,7 @@ function stepLiveness(nowS, dt) {
 
 let prevTime = performance.now();
 function animate(nowMs) {
+  if (state.paused) return;
   requestAnimationFrame(animate);
   if (!state.webgl || !renderer) return;
   const dt = Math.min(0.08, Math.max(0.001, (nowMs - prevTime) / 1000));
@@ -1258,6 +1278,15 @@ window.addEventListener('resize', () => {
 window.NoahAvatarAPI = {
   hasWebGL() {
     return Boolean(state.webgl);
+  },
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (state.paused === next) return;
+    state.paused = next;
+    if (!next) {
+      prevTime = performance.now();
+      requestAnimationFrame(animate);
+    }
   },
   setState(nextState) {
     if (nextState && STATE_HEX[nextState]) {
@@ -1299,6 +1328,7 @@ window.NoahAvatarAPI = {
     if (modelUrl) {
       return await loadExternalModel(modelUrl, style.endsWith('.vrm') || modelUrl.endsWith('.vrm') ? 'vrm' : 'glb');
     }
+    loadNonce += 1;
     buildBuiltinAndroid(state.style === 'aria-3d');
     applyAccentColor();
     return { ok: true, mode: 'builtin', style: state.style };

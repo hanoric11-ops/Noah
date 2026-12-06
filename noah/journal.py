@@ -355,10 +355,75 @@ def _do_hook(exc_type, exc_value, exc_tb) -> None:
         pass
 
 
+_FAULT_FH = None
+_FAULT_PATH: Path | None = None
+
+
+def _collect_previous_native_crash() -> None:
+    """Если прошлый запуск упал нативным крашем (segfault/0xC0000005), перенести дамп в crash_*.log."""
+    try:
+        cdir = crash_dir()
+        nf = cdir / "native_fatal.log"
+        if not nf.is_file():
+            return
+        raw = nf.read_text(encoding="utf-8", errors="replace").strip()
+        if raw:
+            stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            dst = cdir / f"crash_{stamp}_native.log"
+            dst.write_text(
+                f"=== АВТООТЧЁТ О НАТИВНОМ СБОЕ НОЯ (Qt/WebEngine/CUDA/C++) ===\n"
+                f"Время фиксации: {datetime.now().isoformat(timespec='seconds')}\n"
+                f"Стек потоков на момент падения:\n\n{raw}\n\n"
+                f"=== Хвост журнала ===\n" + "\n".join(tail(60)),
+                encoding="utf-8",
+            )
+            error("сбой", "зафиксирован нативный краш прошлого запуска", str(dst))
+        nf.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def close_native_faulthandler() -> None:
+    """Штатно закрыть faulthandler при чистом завершении (не оставляя ложного дампа)."""
+    global _FAULT_FH, _FAULT_PATH
+    try:
+        import faulthandler
+        faulthandler.disable()
+    except Exception:
+        pass
+    try:
+        if _FAULT_FH is not None:
+            _FAULT_FH.flush()
+            _FAULT_FH.close()
+    except Exception:
+        pass
+    _FAULT_FH = None
+    try:
+        if _FAULT_PATH is not None and _FAULT_PATH.is_file():
+            if not _FAULT_PATH.read_text(encoding="utf-8", errors="replace").strip():
+                _FAULT_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+    _FAULT_PATH = None
+
+
 def install_excepthook() -> None:
-    """Ловим ЛЮБОЕ необработанное исключение (главный поток и потоки):
+    """Ловим ЛЮБОЕ необработанное исключение (главный поток и потоки) + нативные краши:
     журнал → crash-отчёт → эхо. Окно с путём к отчёту показывает только
     фатальный обработчик запуска (run_noah), чтобы не заспамить хозяина."""
+    global _FAULT_FH, _FAULT_PATH
+
+    if not os.environ.get("PYTEST_CURRENT_TEST") and "pytest" not in sys.modules:
+        _collect_previous_native_crash()
+        try:
+            import faulthandler
+            nf = crash_dir() / "native_fatal.log"
+            _FAULT_FH = open(nf, "w", encoding="utf-8", buffering=1)
+            _FAULT_PATH = nf
+            faulthandler.enable(file=_FAULT_FH, all_threads=True)
+        except Exception:
+            pass
+
     def _sys_hook(t, v, tb):
         _do_hook(t, v, tb)
         # прежнее поведение Python (печать трейсбека в stderr) сохраняем

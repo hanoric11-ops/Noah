@@ -62,6 +62,7 @@ class ModelSpec:
     mmproj_filename: str = ""
     mmproj_url: str = ""
     mmproj_size_gb: float = 0.0
+    fallback_urls: tuple[str, ...] = ()
 
 
 CATALOG: tuple[ModelSpec, ...] = (
@@ -75,6 +76,12 @@ CATALOG: tuple[ModelSpec, ...] = (
         filename="Qwen3-4B-Q4_K_M.gguf",
         url="https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
             "Qwen3-4B-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/"
+            "Qwen_Qwen3-4B-Q4_K_M.gguf",
+            "https://hf-mirror.com/Qwen/Qwen3-4B-GGUF/resolve/main/"
+            "Qwen3-4B-Q4_K_M.gguf",
+        ),
         context=4096,
         runtime_flavor="stock",
         role_hint="main",
@@ -84,11 +91,19 @@ CATALOG: tuple[ModelSpec, ...] = (
         name="Qwen2.5 7B (баланс)",
         description="Баланс качества и скорости — разговор, действия, "
                     "навыки, длинный текст. Подойдёт на 16 ГБ ОЗУ.",
-        size_gb=4.4, min_ram_gb=16.0, min_vram_gb=4.0, disk_gb=10.0,
+        size_gb=4.7, min_ram_gb=16.0, min_vram_gb=4.0, disk_gb=10.0,
         profile="balanced",
         filename="Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        url="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
-            "qwen2.5-7b-instruct-q4_k_m.gguf",
+        url="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/unsloth/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            "https://huggingface.co/mradermacher/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct.Q4_K_M.gguf",
+            "https://hf-mirror.com/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        ),
         context=8192,
         runtime_flavor="stock",
         role_hint="main",
@@ -98,11 +113,17 @@ CATALOG: tuple[ModelSpec, ...] = (
         name="Qwen2.5 14B (сильная)",
         description="Сильная модель для сложных задач: длинный текст, код, "
                     "анализ. Подойдёт на 32 ГБ ОЗУ.",
-        size_gb=8.5, min_ram_gb=32.0, min_vram_gb=8.0, disk_gb=16.0,
+        size_gb=9.0, min_ram_gb=32.0, min_vram_gb=8.0, disk_gb=16.0,
         profile="strong",
         filename="Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-        url="https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
-            "qwen2.5-14b-instruct-q4_k_m.gguf",
+        url="https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        fallback_urls=(
+            "https://huggingface.co/unsloth/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            "https://hf-mirror.com/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/"
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        ),
         context=8192,
         runtime_flavor="stock",
         role_hint="all",
@@ -634,15 +655,21 @@ def install(model_id: str, *, progress=None, on_done=None,
         dst = target_dir / spec.filename
     model_only_gb = max(0.05, float(spec.size_gb) - float(spec.mmproj_size_gb or 0.0))
     with _lock:
+        import inspect as _insp
         from noah import dlman
-        path = dlman.download(
-            key=f"model:{spec.id}", url=spec.url, dst=dst,
-            min_size=int(model_only_gb * (1 << 30) * 0.75),
-            progress=progress,
-            on_done=(None if spec.mmproj_url else on_done),
-            force=force,
-            note_done=f"{spec.name} уже установлена",
-        )
+        dl_kw: dict = {
+            "min_size": int(model_only_gb * (1 << 30) * 0.75),
+            "progress": progress,
+            "on_done": (None if spec.mmproj_url else on_done),
+            "force": force,
+            "note_done": f"{spec.name} уже установлена",
+        }
+        try:
+            if "fallback_urls" in _insp.signature(dlman.download).parameters and spec.fallback_urls:
+                dl_kw["fallback_urls"] = spec.fallback_urls
+        except Exception:
+            pass
+        path = dlman.download(key=f"model:{spec.id}", url=spec.url, dst=dst, **dl_kw)
         if spec.mmproj_url and spec.mmproj_filename:
             mp_dst = _mmproj_path(spec)
             if mp_dst is None or not mp_dst.exists():

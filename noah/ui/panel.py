@@ -2747,6 +2747,9 @@ class Panel(QMainWindow):
         self.stack.setCurrentIndex(idx)
         for b in self.nav_buttons:
             b.setChecked(int(b.property("page") or 0) == idx)
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused"):
+            prev.set_paused(idx != self.PAGE_AVATAR)
         if idx == self.PAGE_HOME:
             self.bus.send({"type": "stats.get"})
             self._refresh_home()
@@ -4874,11 +4877,17 @@ class Panel(QMainWindow):
             self._avp_stage_lay.addWidget(prev, 0, Qt.AlignCenter)
             self._avp_preview = prev
             prev.show()
+            on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
+            if hasattr(prev, "set_paused"):
+                prev.set_paused(not on_page)
 
     def _sync_avatar_preview(self) -> None:
         prev = getattr(self, "_avp_preview", None)
         if prev is None:
             return
+        on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
+        if hasattr(prev, "set_paused"):
+            prev.set_paused(not on_page)
         cur = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
         if cur and (alib.is_builtin(cur) or alib.style_ready(cur)):
             prev.set_style(cur)
@@ -5217,18 +5226,14 @@ class Panel(QMainWindow):
         if mp is None:
             self._toast(APP_NAME, "Сначала скачайте или импортируйте 3D-модель.", 5000)
             return
+        disp_name = alib.MODELS.get(cur, {}).get("name", cur)
 
         def _work():
-            import subprocess, sys as _sys
-            r = subprocess.run(
-                [_sys.executable, "-m", "noah.ui.render_sprites", "--model", str(mp), "--style", cur],
-                capture_output=True, text=True, timeout=300,
-            )
-            ok = (r.returncode == 0 and alib.sprites_ready(cur))
-            self.avatar_install_done.emit((cur, cur, alib.portrait_ready(cur), True, ok, ""))
+            ok = alib.run_render_sprites(style=cur, model_path=mp)
+            self.avatar_install_done.emit((cur, disp_name, alib.portrait_ready(cur), True, ok, ""))
 
         threading.Thread(target=_work, daemon=True, name="avatar-render-sprites").start()
-        self._toast(APP_NAME, f"Генерирую спрайты для «{cur}» в фоне…", 5000)
+        self._toast(APP_NAME, f"Генерирую спрайты для «{disp_name}» в фоне…", 5000)
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
@@ -6313,7 +6318,7 @@ class Panel(QMainWindow):
         self.btn_avatar_install = QPushButton("Установить выбранный аватар")
         self.btn_avatar_install.setObjectName("ghost")
         self.btn_avatar_install.setCursor(Qt.PointingHandCursor)
-        self.btn_avatar_install.clicked.connect(self._avatar_install)
+        self.btn_avatar_install.clicked.connect(lambda _=False: self._avatar_install())
         _avatar_row.addWidget(self.btn_avatar_install, 1)
         self.btn_avatar_import_vrm = QPushButton("Импорт .vrm / .glb…")
         self.btn_avatar_import_vrm.setObjectName("ghost")
@@ -7139,15 +7144,39 @@ class Panel(QMainWindow):
         cv.addLayout(row)
         v.addWidget(card, 1)
 
-        # v0.32.4: системные навыки SKILL.md — читаем из реестра напрямую
-        # (read-only: тело не выполняется, только показываем).
+        # v0.32.4 / v0.38.1: системные навыки SKILL.md — каталогизированы по категориям,
+        # предназначениям, поиску и сортировке (read-only: тело не выполняется, только показываем).
         scard = self._card()
         scv = QVBoxLayout(scard)
         scv.setContentsMargins(16, 14, 16, 14)
         scv.setSpacing(8)
-        scv.addWidget(self._card_title("Системные навыки (SKILL.md)"))
+        scv.addWidget(self._card_title("Системные навыки (SKILL.md) — каталог"))
+
+        sfilt = FlowLayout(margin=0, spacing=8)
+        self.skills_sys_search = QLineEdit()
+        self.skills_sys_search.setPlaceholderText("Поиск по навыкам (название, тема, инструмент)…")
+        self.skills_sys_search.setMinimumWidth(220)
+        self.skills_sys_search.textChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_cat = QComboBox()
+        _no_wheel(self.skills_sys_cat)
+        self.skills_sys_cat.addItem("Все категории", "")
+        self.skills_sys_cat.currentIndexChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_purpose = QComboBox()
+        _no_wheel(self.skills_sys_purpose)
+        self.skills_sys_purpose.addItem("Все назначения", "")
+        self.skills_sys_purpose.currentIndexChanged.connect(self._apply_system_skills_filter)
+        self.skills_sys_sort = QComboBox()
+        _no_wheel(self.skills_sys_sort)
+        self.skills_sys_sort.addItem("Сортировка: по категориям", "category")
+        self.skills_sys_sort.addItem("Сортировка: по названию (А–Я)", "title")
+        self.skills_sys_sort.addItem("Сортировка: по назначению", "purpose")
+        self.skills_sys_sort.currentIndexChanged.connect(self._apply_system_skills_filter)
+        for _fw in (self.skills_sys_search, self.skills_sys_cat, self.skills_sys_purpose, self.skills_sys_sort):
+            sfilt.addWidget(_fw)
+        scv.addLayout(sfilt)
+
         self.system_skills_list = QListWidget()
-        self.system_skills_list.setMinimumHeight(180)
+        self.system_skills_list.setMinimumHeight(240)
         self.system_skills_list.setWordWrap(True)
         self.system_skills_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.system_skills_list.setUniformItemSizes(False)
@@ -7174,11 +7203,17 @@ class Panel(QMainWindow):
         self.system_skills_status.setObjectName("pageSub")
         self.system_skills_status.setWordWrap(True)
         scv.addWidget(self.system_skills_status)
+        self.system_skills_body_scroll = QScrollArea()
+        self.system_skills_body_scroll.setWidgetResizable(True)
+        self.system_skills_body_scroll.setMaximumHeight(240)
+        self.system_skills_body_scroll.setVisible(False)
         self.system_skills_body = QLabel("")
         self.system_skills_body.setObjectName("pageSub")
         self.system_skills_body.setWordWrap(True)
+        self.system_skills_body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.system_skills_body.setVisible(False)
-        scv.addWidget(self.system_skills_body)
+        self.system_skills_body_scroll.setWidget(self.system_skills_body)
+        scv.addWidget(self.system_skills_body_scroll)
         v.addWidget(scard)
 
         # Кликабельные плагины (hot-plug без перезапуска)
@@ -7388,12 +7423,14 @@ class Panel(QMainWindow):
         self.bus.send({"type": "skills.uninstall", "name": pl.get("name")})
 
     def _load_system_skills(self) -> None:
-        """Системные навыки SKILL.md — читаем реестр напрямую (read-only)."""
+        """Системные навыки SKILL.md — читаем реестр напрямую и раскладываем по категориям."""
         status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
         try:
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
             items = reg.list_skills()
+            cats = reg.categories_summary()
+            purps = reg.purposes_summary()
             try:
                 self._fill_plugins(reg.list_plugins(), total=len(items))
             except Exception:
@@ -7401,29 +7438,118 @@ class Panel(QMainWindow):
         except Exception as exc:
             self.system_skills_list.clear()
             self.system_skills_body.setVisible(False)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(False)
             status_lbl.setText(f"Системные навыки недоступны: {exc}")
             return
-        self.system_skills_list.clear()
+
         self._system_skills_cache = items
+        if hasattr(self, "skills_sys_cat"):
+            cur_cat = str(self.skills_sys_cat.currentData() or "")
+            self.skills_sys_cat.blockSignals(True)
+            self.skills_sys_cat.clear()
+            self.skills_sys_cat.addItem(f"Все категории ({len(items)})", "")
+            for c in cats:
+                if int(c.get("count") or 0) > 0:
+                    self.skills_sys_cat.addItem(
+                        f"{c.get('icon', '')} {c['label']} ({c['count']})".strip(),
+                        c["id"],
+                    )
+            idx_c = self.skills_sys_cat.findData(cur_cat)
+            self.skills_sys_cat.setCurrentIndex(idx_c if idx_c >= 0 else 0)
+            self.skills_sys_cat.blockSignals(False)
+
+        if hasattr(self, "skills_sys_purpose"):
+            cur_p = str(self.skills_sys_purpose.currentData() or "")
+            self.skills_sys_purpose.blockSignals(True)
+            self.skills_sys_purpose.clear()
+            self.skills_sys_purpose.addItem("Все назначения", "")
+            for p in purps:
+                if int(p.get("count") or 0) > 0:
+                    self.skills_sys_purpose.addItem(f"{p['label']} ({p['count']})", p["id"])
+            idx_p = self.skills_sys_purpose.findData(cur_p)
+            self.skills_sys_purpose.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+            self.skills_sys_purpose.blockSignals(False)
+
+        self._apply_system_skills_filter()
+
+    def _apply_system_skills_filter(self, *_args) -> None:
+        status_lbl = getattr(self, "system_skills_status", None) or self.skills_result
+        items = list(getattr(self, "_system_skills_cache", []) or [])
+        cat = str(self.skills_sys_cat.currentData() or "") if hasattr(self, "skills_sys_cat") else ""
+        purp = str(self.skills_sys_purpose.currentData() or "") if hasattr(self, "skills_sys_purpose") else ""
+        q = self.skills_sys_search.text().strip().lower() if hasattr(self, "skills_sys_search") else ""
+        sort_by = str(self.skills_sys_sort.currentData() or "category") if hasattr(self, "skills_sys_sort") else "category"
+
+        filtered = []
         for s in items:
+            if cat and s.get("category") != cat:
+                continue
+            if purp and s.get("purpose") != purp:
+                continue
+            if q:
+                hay = " ".join(
+                    str(s.get(k) or "") for k in ("name", "title", "description", "category_label", "purpose_label")
+                ).lower()
+                if q not in hay:
+                    continue
+            filtered.append(s)
+
+        if sort_by == "title":
+            filtered.sort(key=lambda s: str(s.get("title") or s.get("name") or "").lower())
+        elif sort_by == "purpose":
+            filtered.sort(key=lambda s: (str(s.get("purpose_label") or ""), str(s.get("title") or s.get("name") or "").lower()))
+        else:
+            try:
+                from noah.skills import SKILL_CATEGORIES
+                order = {row[0]: i for i, row in enumerate(SKILL_CATEGORIES)}
+            except Exception:
+                order = {}
+            filtered.sort(key=lambda s: (
+                order.get(str(s.get("category") or ""), 99),
+                str(s.get("title") or s.get("name") or "").lower(),
+            ))
+
+        self.system_skills_list.clear()
+        last_cat = None
+        grouped = (sort_by == "category" and not cat and len(filtered) > 0)
+        for s in filtered:
+            if grouped and s.get("category") != last_cat:
+                last_cat = s.get("category")
+                cat_cnt = sum(1 for x in filtered if x.get("category") == last_cat)
+                hdr = QListWidgetItem(
+                    f"── {s.get('category_icon', '📁')} {str(s.get('category_label') or last_cat).upper()} ({cat_cnt}) ──"
+                )
+                hdr.setFlags(Qt.NoItemFlags)
+                hdr.setData(Qt.UserRole, "")
+                self.system_skills_list.addItem(hdr)
             _title = str(s.get("title") or s.get("name", "?"))
             _desc = str(s.get("description", "") or "")
-            it = QListWidgetItem(f"📘  {_title}\n     {_desc}")
+            _cat_badge = f"{s.get('category_icon', '📘')} {s.get('category_label', '')}".strip()
+            _purp_badge = str(s.get("purpose_label") or "")
+            _meta = f"[{_cat_badge} · {_purp_badge}]" if (_cat_badge and _purp_badge) else ""
+            it = QListWidgetItem(f"{s.get('category_icon', '📘')}  {_title}   {_meta}\n     {_desc}")
             it.setData(Qt.UserRole, s.get("name"))
-            it.setToolTip(f"{s.get('name', '')}: {_desc}")
+            it.setToolTip(f"{s.get('name', '')} · {_cat_badge} · {_purp_badge}\n{_desc}")
             self.system_skills_list.addItem(it)
+
         if not items:
             status_lbl.setText("Системных навыков (SKILL.md) нет.")
+        elif not filtered:
+            status_lbl.setText("По выбранным фильтрам навыки не найдены. Сбросьте поиск или категорию.")
         else:
             status_lbl.setText(
-                f"Системных навыков (SKILL.md): {len(items)}. "
-                "Открыть подробную инструкцию — кнопка «Показать инструкции».")
+                f"Показано системных навыков (SKILL.md): {len(filtered)} из {len(items)}. "
+                "Кликните по навыку, чтобы открыть инструкции."
+            )
 
     def _show_system_skill(self) -> None:
         it = self.system_skills_list.currentItem()
         if it is None:
             return
-        name = it.data(Qt.UserRole)
+        name = str(it.data(Qt.UserRole) or "").strip()
+        if not name:
+            return
         try:
             from noah.skills import SkillRegistry
             reg = SkillRegistry()
@@ -7431,16 +7557,27 @@ class Panel(QMainWindow):
         except Exception as exc:
             self.system_skills_body.setText(f"Ошибка: {exc}")
             self.system_skills_body.setVisible(True)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(True)
             return
         if not sk:
             self.system_skills_body.setText(f"Навык «{name}» не найден.")
             self.system_skills_body.setVisible(True)
+            if hasattr(self, "system_skills_body_scroll"):
+                self.system_skills_body_scroll.setVisible(True)
             return
         _title = str(sk.get("title") or sk["name"])
+        _cat = str(sk.get("category_label") or "")
+        _purp = str(sk.get("purpose_label") or "")
         self.system_skills_body.setText(
-            f"{_title} ({sk['name']}):\n{sk['description']}\n\n"
-            f"Инструкции:\n{sk['body']}")
+            f"{_title} ({sk['name']})\n"
+            + (f"Категория: {_cat} · Назначение: {_purp}\n" if _cat or _purp else "")
+            + f"{sk['description']}\n\n"
+            + f"Инструкции:\n{sk['body']}"
+        )
         self.system_skills_body.setVisible(True)
+        if hasattr(self, "system_skills_body_scroll"):
+            self.system_skills_body_scroll.setVisible(True)
 
     # ================================================== v0.9.0 ПРОЕКТЫ
     def _projects_page(self) -> QWidget:
@@ -9030,40 +9167,51 @@ class Panel(QMainWindow):
 
     # ================================================================== НАСТРОЙКИ
     def _refresh_models(self) -> None:
-        self.cb_model.clear()
-        self.cb_model.addItem("auto")
-        seen = {"auto"}
-        # Локальные GGUF-модели из каталога / modelstore
+        cur_txt = self.cb_model.currentText().strip() if hasattr(self, "cb_model") else ""
+        self.cb_model.blockSignals(True)
         try:
-            from noah import modelstore
-            for spec in modelstore.installed_models():
-                if spec.id not in seen:
-                    seen.add(spec.id)
-                    self.cb_model.addItem(spec.id)
-            if "bonsai-2.5-27b-q2" not in seen:
-                seen.add("bonsai-2.5-27b-q2")
-                self.cb_model.addItem("bonsai-2.5-27b-q2")
-        except Exception:
-            pass
-        base = self.ed_base_url.text().rstrip("/")
-        try:
-            r = requests.get(f"{base}/api/tags", timeout=3)
-            for m in r.json().get("models", []):
-                name = str(m.get("name", "")).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    self.cb_model.addItem(name)
-        except Exception:
-            pass
-        try:
-            r2 = requests.get(f"{base}/v1/models", timeout=3)
-            for m in r2.json().get("data", []):
-                name = str(m.get("id", "")).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    self.cb_model.addItem(name)
-        except Exception:
-            pass
+            self.cb_model.clear()
+            self.cb_model.addItem("auto")
+            seen = {"auto"}
+            # Локальные GGUF-модели из каталога / modelstore
+            try:
+                from noah import modelstore
+                for spec in modelstore.installed_models():
+                    if spec.id not in seen:
+                        seen.add(spec.id)
+                        self.cb_model.addItem(spec.id)
+                if "bonsai-2.5-27b-q2" not in seen:
+                    seen.add("bonsai-2.5-27b-q2")
+                    self.cb_model.addItem("bonsai-2.5-27b-q2")
+            except Exception:
+                pass
+            base = self.ed_base_url.text().rstrip("/")
+            try:
+                r = requests.get(f"{base}/api/tags", timeout=3)
+                for m in r.json().get("models", []):
+                    name = str(m.get("name", "")).strip()
+                    if name and name not in seen:
+                        seen.add(name)
+                        self.cb_model.addItem(name)
+            except Exception:
+                pass
+            try:
+                r2 = requests.get(f"{base}/v1/models", timeout=3)
+                for m in r2.json().get("data", []):
+                    name = str(m.get("id", "")).strip()
+                    if name and name not in seen:
+                        seen.add(name)
+                        self.cb_model.addItem(name)
+            except Exception:
+                pass
+            if cur_txt:
+                idx = self.cb_model.findText(cur_txt)
+                if idx >= 0:
+                    self.cb_model.setCurrentIndex(idx)
+                else:
+                    self.cb_model.setEditText(cur_txt)
+        finally:
+            self.cb_model.blockSignals(False)
 
     # ---------------------------------------------------------------- ключ: проверка
     @staticmethod
@@ -9425,7 +9573,9 @@ class Panel(QMainWindow):
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия
         # self.cfg затирала флаг wizard_done и прочие записи ядра (тот же
         # класс ошибки, что и в _remember_geometry)
+        import copy as _copy
         cfg = cfgmod.load()
+        prev_cfg = _copy.deepcopy(cfg)
         self.cfg = cfg
         # Фаза 5: имя и город хранятся в данных АКТИВНОГО профиля
         _prof = cfg.setdefault("profiles", {})
@@ -9526,11 +9676,13 @@ class Panel(QMainWindow):
         _vt["api_key"] = self.ed_vt_key.text().strip()
         if hasattr(self, "cb_auto_adapt"):
             _aa_val = bool(self.cb_auto_adapt.isChecked())
+            _prev_aa = bool(_sec.get("auto_adapt_whitelist", True))
             _sec["auto_adapt_whitelist"] = _aa_val
-            try:
-                supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
-            except Exception:
-                pass
+            if _aa_val != _prev_aa:
+                try:
+                    supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
+                except Exception:
+                    pass
         try:
             supervisor_mod.adapt_whitelist_from_config(cfg, who="settings_save")
             self._refresh_hosts_ui()
@@ -9542,12 +9694,16 @@ class Panel(QMainWindow):
             interval = max(5, int(self.ed_ss_interval.text()))
         except ValueError:
             interval = 20
-        cfg["screensense"] = {
+        _ss = cfg.setdefault("screensense", {})
+        if not isinstance(_ss, dict):
+            _ss = {}
+            cfg["screensense"] = _ss
+        _ss.update({
             "enabled": self.cb_ss_on.isChecked(),
             "watch_interval_sec": interval,
             "vision_enabled": self.cb_vision_on.isChecked(),
             "vision_model": self.cb_vision_model.currentText().strip() or "auto",
-        }
+        })
         cfg["ui"]["show_avatar"] = self.cb_avatar.isChecked()
         cfg["ui"]["avatar_pin_pos"] = self.cb_avatar_pin.isChecked()
         _sel_avatar = str(self.cmb_avatar_style.currentData() or "android")
@@ -9698,8 +9854,12 @@ class Panel(QMainWindow):
             _rel["secret"] = self.ed_relay_secret.text().strip()
             _rel["client_key"] = self.ed_relay_client_key.text().strip()
             _rel["node_id"] = self.ed_relay_node.text().strip() or "default"
-        cfgmod.save(cfg)
-        self.bus.send({"type": "config.updated"})
+        cfg_changed = (cfg != prev_cfg)
+        if cfg_changed:
+            cfgmod.save(cfg)
+            self.bus.send({"type": "config.updated"})
+        elif silent:
+            return
         _pd = cfg.get("profiles", {}).get("data", {}).get(_active, {})
         _nm = str(_pd.get("user_name") or "")
         self.hero_title.setText(
@@ -9737,7 +9897,7 @@ class Panel(QMainWindow):
                     self.glow.hide()
                     if self._glow_timer2 is None:
                         self._glow_timer2 = QTimer(self)
-                        self._glow_timer2.setInterval(40)
+                        self._glow_timer2.setInterval(100)
                         self._glow_timer2.timeout.connect(self._glow_follow_cursor)
                     self._glow_timer2.start()
             elif not want_glow and self.glow is not None:
@@ -10081,13 +10241,7 @@ class Panel(QMainWindow):
                     model_ok = True
                 if model_ok:
                     try:
-                        import subprocess
-                        import sys
-                        r = subprocess.run(
-                            [sys.executable, "-m", "noah.ui.render_sprites",
-                             "--style", style],
-                            capture_output=True, text=True, timeout=300)
-                        sprites_ok = (r.returncode == 0 and alib.sprites_ready(style))
+                        sprites_ok = alib.run_render_sprites(style=style)
                     except Exception:
                         sprites_ok = False
             except Exception as e:                        # noqa: BLE001
@@ -10164,8 +10318,11 @@ class Panel(QMainWindow):
             free_txt = f"{cur['free_gb']:.1f} ГБ свободно" if cur else ""
             drv_txt = f" · найдено дисков: {len(cands)}" if len(cands) > 1 else ""
             inst = modelstore.installed_models()
-            chat_cnt = sum(1 for s in inst if s.role != "vision")
-            vis_cnt = sum(1 for s in inst if s.role == "vision")
+            vis_cnt = sum(
+                1 for s in inst
+                if (getattr(modelstore.model(s.model_id), "role_hint", "") == "vision")
+            )
+            chat_cnt = len(inst) - vis_cnt
             return (
                 f"Папка моделей: {mdir}"
                 + (f" ({free_txt}{drv_txt})" if free_txt else "")
@@ -10271,20 +10428,39 @@ class Panel(QMainWindow):
                 "noah",
                 f"✔ Автонастройка завершена ({summary}). Модели сохранены в: {mdir}.",
             )
-        # Синхронизируем виджеты настроек и ядро с новой конфигурацией
+        # Синхронизируем виджеты настроек и ядро с новой конфигурацией (без лишнего автосохранения)
         try:
             loc = (self.cfg.get("brains") or {}).get("local") or {}
             if hasattr(self, "cmb_local_provider") and loc.get("provider"):
-                self.cmb_local_provider.setCurrentText(str(loc.get("provider")))
+                self.cmb_local_provider.blockSignals(True)
+                try:
+                    self.cmb_local_provider.setCurrentText(str(loc.get("provider")))
+                finally:
+                    self.cmb_local_provider.blockSignals(False)
             _mval = str(loc.get("model") or loc.get("preferred_model") or "").strip()
             if hasattr(self, "cb_model") and _mval:
-                self.cb_model.setCurrentText(_mval)
+                self.cb_model.blockSignals(True)
+                try:
+                    idx = self.cb_model.findText(_mval)
+                    if idx >= 0:
+                        self.cb_model.setCurrentIndex(idx)
+                    else:
+                        self.cb_model.setCurrentText(_mval)
+                finally:
+                    self.cb_model.blockSignals(False)
             ss = self.cfg.get("screensense") or {}
             if hasattr(self, "cb_vision_model") and ss.get("vision_model"):
-                self.cb_vision_model.setCurrentText(str(ss.get("vision_model")))
+                self.cb_vision_model.blockSignals(True)
+                try:
+                    self.cb_vision_model.setCurrentText(str(ss.get("vision_model")))
+                finally:
+                    self.cb_vision_model.blockSignals(False)
+            if hasattr(self, "_settings_autosave") and self._settings_autosave.isActive():
+                self._settings_autosave.stop()
         except Exception:
             pass
-        self.bus.send({"type": "config.updated"})
+        if data.get("installed"):
+            self.bus.send({"type": "config.updated"})
 
     def _open_n8n_setup_dialog(self, detail: str = "") -> None:
         """Дружественное окно настройки n8n вместо красной ошибки при недоступном сервисе."""
@@ -10477,16 +10653,46 @@ class Panel(QMainWindow):
             self.avp_cb_show.setChecked(bool(show))
             self.avp_cb_show.blockSignals(False)
 
+    def _set_idle_timers_active(self, active: bool) -> None:
+        """При свёрнутом/скрытом окне останавливать высокочастотные таймеры экономии ради."""
+        for tname in ("_sensor_timer", "_glow_timer2"):
+            t = getattr(self, tname, None)
+            if t is None:
+                continue
+            try:
+                if active and not t.isActive():
+                    if tname == "_glow_timer2" and getattr(self, "glow", None) is None:
+                        continue
+                    t.start()
+                elif not active and t.isActive():
+                    t.stop()
+            except Exception:
+                pass
+
     def changeEvent(self, event) -> None:  # noqa: N802
         if event.type() == QEvent.WindowStateChange:
             if not self.isMinimized() and self.isVisible():
                 self._was_maximized = self.isMaximized()
+                self._set_idle_timers_active(True)
+            elif self.isMinimized():
+                self._set_idle_timers_active(False)
             self._sync_avatar_overlap()
         elif event.type() in (QEvent.WindowActivate, QEvent.WindowDeactivate):
             self._sync_avatar_overlap()
         super().changeEvent(event)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._set_idle_timers_active(not self.isMinimized())
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused") and getattr(self, "stack", None) is not None:
+            prev.set_paused(self.stack.currentIndex() != self.PAGE_AVATAR)
+        super().showEvent(event)
+
     def hideEvent(self, event) -> None:  # noqa: N802
+        self._set_idle_timers_active(False)
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "set_paused"):
+            prev.set_paused(True)
         self._sync_avatar_overlap()
         super().hideEvent(event)
 
@@ -10584,6 +10790,16 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         journal.log("панель", "интерфейс запускается…")
     except Exception:
         pass
+    # QtWebEngine требует AA_ShareOpenGLContexts до создания QApplication и
+    # мягких GPU-флагов, чтобы две WebGL-сцены не роняли драйвер на Windows.
+    try:
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+    except Exception:
+        pass
+    if not os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS"):
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+            "--disable-gpu-sandbox --ignore-gpu-blocklist --enable-webgl"
+        )
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
@@ -10619,5 +10835,10 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         journal.log("панель", "интерфейс готов")
     except Exception:
         pass
-    return app.exec()
+    rc = app.exec()
+    try:
+        journal.close_native_faulthandler()
+    except Exception:
+        pass
+    return rc
 

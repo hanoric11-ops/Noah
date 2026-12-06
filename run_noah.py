@@ -638,6 +638,11 @@ def main() -> None:
 
     # ─── v0.9.17: чёрный ящик включается ДО всего остального.
     journal.install_excepthook()
+    try:
+        import atexit as _atexit
+        _atexit.register(journal.close_native_faulthandler)
+    except Exception:
+        pass
     cfg = cfgmod.load()
     port = int(cfg.get("hub_port", 8765))
     journal.startup(_NOAH_VERSION, port)
