@@ -252,6 +252,7 @@ def main() -> int:
             except Exception as exc:
                 return f"Qt пропущен в headless-окружении ({type(exc).__name__})"
 
+            QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
             QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
             app = QApplication.instance() or QApplication(sys.argv)
             with live_hub_and_core() as (port, _hub, _core):

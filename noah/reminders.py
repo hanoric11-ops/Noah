@@ -366,6 +366,7 @@ class ReminderStore:
 
     def close(self) -> None:
         try:
-            self._conn.close()
+            with self._lock:
+                self._conn.close()
         except Exception:
             pass

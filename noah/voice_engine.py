@@ -1173,6 +1173,8 @@ _GIGAAM_WARM_STARTED = threading.Event()
 
 def _bg_start_gigaam_warm(ears: "LocalEars | None" = None) -> bool:
     """Докачать уши GigaAM в фоне (один раз за процесс). True — поток пошёл."""
+    if os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
     if _GIGAAM_WARM_STARTED.is_set():
         return False
     with _GIGAAM_WARM_LOCK:
@@ -1363,6 +1365,8 @@ class LocalEars:
         """
         if self.gigaam_present():
             return True
+        if os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD") or os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
         from noah import dlman
         d = self._gigaam_dir()
         d.mkdir(parents=True, exist_ok=True)

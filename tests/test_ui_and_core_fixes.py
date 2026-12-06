@@ -1638,9 +1638,56 @@ def test_gui_bat_and_fixpython_prefer_pyside6_with_qtwebengine():
     assert "PySide6-Addons" in hw_wf
     assert "PySide6-Essentials" not in hw_wf
 
-    for script in ("scripts/verify_hardware.py", "scripts/swarm_pass1_ui.py"):
+    for script in ("scripts/verify_hardware.py", "scripts/swarm_pass1_ui.py", "scripts/swarm_pass3_fuzz.py"):
         stxt = (ROOT / script).read_text(encoding="utf-8")
         assert "AA_ShareOpenGLContexts" in stxt, f"{script} должен выставлять AA_ShareOpenGLContexts"
+
+
+def test_core_stop_joins_serve_thread_and_skips_gigaam_dl(monkeypatch, tmp_path):
+    import queue as _q
+    import threading
+    import time as _time
+    import noah.voice_engine as ve
+    from noah.core import NoahCore
+    from noah.personal import PersonalStore
+
+    monkeypatch.setenv("NOAH_SKIP_AUTO_DOWNLOAD", "1")
+    ve._GIGAAM_WARM_STARTED.clear()
+    assert ve._bg_start_gigaam_warm(ve.LocalEars()) is False
+
+    store = PersonalStore(tmp_path / "personal.db")
+    core = object.__new__(NoahCore)
+    core._stopped = False
+    core._inbox = _q.Queue()
+    core._bus = None
+    core._bus_workers_lock = threading.Lock()
+    core._bus_workers = set()
+    core._personal = store
+    core._reminders = None
+    core._scoped_mem = None
+    core._mind = None
+    core._fileindex = None
+    core._screenwatcher = None
+    core._supervisor_proc = None
+    core._journal_file = None
+    core.cancel_chat = lambda: None
+
+    finished = threading.Event()
+
+    def _fake_serve():
+        while not getattr(core, "_stopped", False):
+            item = core._inbox.get(timeout=0.5)
+            if item is None or getattr(core, "_stopped", False):
+                break
+        store.projects_list()
+        finished.set()
+
+    core._serve_thread = threading.Thread(target=_fake_serve, daemon=True)
+    core._serve_thread.start()
+    _time.sleep(0.05)
+    core.stop()
+    assert finished.is_set(), "core.stop() должен дождаться завершения _serve_thread перед close()"
+
 
 
 
