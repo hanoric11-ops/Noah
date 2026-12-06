@@ -443,9 +443,6 @@ class BlueMouth:
     Синтез на ONNX Runtime — torch НЕ нужен.
     """
 
-    # Максимальная длина чанка для Speaker (одна интонационная фраза)
-    chunk_limit = 240
-
     # Blue TTS operating point (6 Euler steps — оптимально на CPU, CFG 4.0)
     _DEFAULT_STEPS = 6
     _DEFAULT_CFG = 4.0
@@ -1074,10 +1071,11 @@ class BlueMouth:
                     chunks_audio.append(_np.zeros(int(round(sr_final * seg_pause)), dtype=_np.float32))
 
             if not chunks_audio:
-                journal.error("bluetts", "некорректный аудиосигнал при синтезе (пустой/NaN результат)")
-                raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
-
-            audio = _np.concatenate(chunks_audio) if len(chunks_audio) > 1 else chunks_audio[0]
+                # Если весь текст состоял только из знаков/эмодзи без фонем,
+                # возвращаем короткую тишину вместо аварийного исключения.
+                audio = _np.zeros(max(1, int(round(sr_final * 0.05))), dtype=_np.float32)
+            else:
+                audio = _np.concatenate(chunks_audio) if len(chunks_audio) > 1 else chunks_audio[0]
             sr = sr_final
             if audio.size == 0 or not _np.isfinite(audio).all():
                 journal.error("bluetts", f"некорректный аудиосигнал при синтезе (len={audio.size}, finite={bool(_np.isfinite(audio).all())})")

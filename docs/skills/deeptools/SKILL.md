@@ -1,7 +1,7 @@
 ---
 name: deeptools
 title: Анализ NGS и bigWig (deepTools)
-description: NGS analysis toolkit. BAM to bigWig conversion, QC (correlation, PCA, fingerprints), heatmaps/profiles (TSS, peaks), for ChIP-seq, RNA-seq, ATAC-seq visualization.
+description: "Инструментарий анализа NGS-данных deepTools: конвертация BAM в bigWig, контроль качества (PCA, корреляции), тепловые карты и профили для ChIP-seq, RNA-seq и ATAC-seq."
 license: BSD license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.12+ and deepTools 4.0.0 (including pysam and pyBigWig); samtools for sorting/indexing workflows. Network needed only for installation or retrieving public input data.

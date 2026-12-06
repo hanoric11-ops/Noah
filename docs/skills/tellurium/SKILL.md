@@ -1,7 +1,7 @@
 ---
 name: tellurium
 title: Кинетическое моделирование систем (Tellurium)
-description: Simulates biochemical kinetic models from SBML or Antimony with Tellurium and libRoadRunner, checks model units, compares deterministic parameter perturbations, and exports and replays SBML plus SED-ML COMBINE archives. Use for reaction-network time courses, kinetic parameters, concentration dynamics and reproducible simulation experiments; steady-state constraint-based metabolic flux analysis belongs to cobrapy.
+description: "Моделирование кинетики биохимических сетей из SBML и Antimony в Tellurium и libRoadRunner: проверка размерностей, анализ возмущений и экспорт в архивы COMBINE."
 license: MIT
 compatibility: Requires Python 3.11 with Tellurium 2.2.13.1, libRoadRunner 2.10.0, Antimony 3.2.0, python-libsbml 5.21.2, python-libsedml 2.0.34 and python-libcombine 0.2.20. Network is needed for installation only. Native wheels were tested on macOS ARM64. No credentials or external services.
 metadata:

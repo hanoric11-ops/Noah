@@ -1,7 +1,7 @@
 ---
 name: opentrons-integration
 title: Роботы-дозаторы Opentrons
-description: Authors, reviews, migrates, simulates, and troubleshoots official Opentrons Python Protocol API v2 protocols for Flex and OT-2 robots. Use for robot-specific liquid handling, deck and labware setup, pipettes, modules, runtime parameters, liquid classes, and Opentrons App analysis. Use pylabrobot instead when one workflow must support multiple robot vendors.
+description: "Написание, симуляция и отладка протоколов для роботов-дозаторов Opentrons Flex и OT-2 на Python Protocol API v2: раскладка планшетов, пипетки и модули."
 license: MIT
 compatibility: Requires Python 3.10+ and uv for local simulation. Flex examples target opentrons 10.0.0 and API 2.29 (documented robot maximum 2.30); the separate OT-2 line targets API 2.28 and uses opentrons 9.0.0 as its local compatibility simulator. Physical execution requires compatible hardware, current robot software, and the appropriate Opentrons App.
 allowed-tools: Read Write Edit Bash

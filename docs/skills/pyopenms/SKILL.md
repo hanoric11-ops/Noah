@@ -1,7 +1,7 @@
 ---
 name: pyopenms
 title: Протеомика и масс-спектрометрия (pyOpenMS)
-description: Processes mass spectrometry data with pyOpenMS. Supports proteomics and metabolomics workflows—feature detection, peptide/protein identification, label-free quantification, adduct/accurate-mass annotation, and complex LC-MS/MS pipelines. Supports extensive file formats and algorithms. For simple spectral comparison and small-molecule library matching use matchms.
+description: "Обработка данных масс-спектрометрии в pyOpenMS для протеомики и метаболомики: детекция фич, идентификация пептидов и белков, безметочная квантификация."
 license: 3 clause BSD license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires CPython 3.11+ and pyOpenMS 3.6.0; pandas and NumPy for tables, Matplotlib for plots. Wheels support macOS 15+ arm64, Linux glibc 2.34+ x86-64/arm64, and Windows x86-64. Search-engine executables are separate.

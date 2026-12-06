@@ -1,7 +1,7 @@
 ---
 name: pacsomatic
 title: Медицинские PACS и DICOM-данные
-description: Prepares and launches nf-core/pacsomatic matched tumor-normal PacBio HiFi genomics workflows from unaligned BAM inputs. Supports samplesheet generation, pinned Nextflow launch artifacts, local checks, LSF/Slurm/PBS Pro/SGE launcher submission, and startup troubleshooting. Use for pacsomatic run preparation and execution, not general short-read somatic analysis or medical imaging PACS.
+description: "Подготовка и запуск геномных пайплайнов nf-core/pacsomatic для парных образцов опухоль-норма PacBio HiFi (BAM, генерация samplesheet, Slurm/Nextflow)."
 license: MIT
 compatibility: Requires Python 3.10+ for the standard-library helper. Execution requires Bash, Nextflow >=24.04.2, a compatible Java runtime (current Nextflow supports Java 17-26), the selected container runtime and optionally a scheduler. Network access is needed for uncached pipeline code, plugins, references and containers.
 metadata:

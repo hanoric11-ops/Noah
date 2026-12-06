@@ -1,7 +1,7 @@
 ---
 name: geniml
 title: Анализ геномных интервалов (Geniml)
-description: "Supports audited local Geniml genomic-interval workflows: validate BED and universe contracts, plan Region2Vec or scEmbed runs, inspect model/tokenizer compatibility, and assess consensus universes."
+description: "Локальные рабочие процессы анализа геномных интервалов с Geniml: валидация BED-файлов, обучение Region2Vec и scEmbed, проверка совместимости токенизаторов."
 license: MIT
 compatibility: Requires Python 3.12 and uv for the tested geniml 0.8.4 / gtars 0.10.0 stack; scEmbed needs AnnData 0.12.19 with Zarr 2.18.7 and the listed ML packages. Bundled planners and inspectors are dependency-free, local-only, and make no network requests.
 allowed-tools: Read Write Edit Bash Glob

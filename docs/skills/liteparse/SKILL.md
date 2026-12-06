@@ -1,7 +1,7 @@
 ---
 name: liteparse
 title: Пространственный парсинг PDF и документов
-description: Local document and PDF parsing that returns spatial text with bounding boxes. Use for extracting text from PDFs, DOCX, Office files, and images; running OCR on scans; producing layout-preserved JSON for RAG; batch-ingesting folders of papers; or rendering pages to PNG for multimodal agents. Distinguishing capabilities are spatial text boxes, Markdown, page raster output, and local parsing with optional custom HTTP OCR.
+description: "Локальный пространственный парсинг PDF, DOCX, офисных файлов и сканов с OCR: извлечение текста с координатами блоков и JSON со структурой макета для RAG."
 license: Apache-2.0
 allowed-tools: Read Write Edit Bash
 compatibility: Python 3.10+ with liteparse 2.15.0. LibreOffice required for Office formats; images convert natively. Tesseract is bundled but missing language data downloads on first use. Optional HTTP OCR requires network access and server-specific authentication.

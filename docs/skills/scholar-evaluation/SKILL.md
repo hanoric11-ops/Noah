@@ -1,7 +1,7 @@
 ---
 name: scholar-evaluation
 title: Экспертная оценка научных работ
-description: Provides qualitative-first, evidence-traceable developmental review of scholarly works and audit low-stakes research-assessment rubrics with optional local quality controls. Never use for ranking people or consequential decisions.
+description: "Качественная, доказательно обоснованная экспертная оценка научных трудов и методик рецензирования с акцентом на проверяемость и развитие работы."
 license: MIT
 compatibility: Requires Python 3.11+ for optional bundled standard-library CLIs. All tooling is local JSON/CSV processing with no network, credentials, external models, or subprocesses.
 allowed-tools: Read Write Bash Glob Python

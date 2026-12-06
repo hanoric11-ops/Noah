@@ -1,7 +1,7 @@
 ---
 name: paperzilla
 title: Мониторинг научных публикаций (Paperzilla)
-description: Reads projects, searches project feeds, and retrieves recommendations and canonical papers in Paperzilla through the pz CLI. Supports recent recommendations, paper details, markdown-based summaries, recommendation feedback, JSON export, and Atom feed URLs.
+description: "Мониторинг свежих научных публикаций и рекомендаций в проектах Paperzilla через pz CLI: чтение подборок, поиск и Markdown-сводки."
 license: MIT
 compatibility: Requires the pz CLI, network access, and a Paperzilla account with CLI access. Source builds require Go 1.23 or later.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: scientific-brainstorming
 title: Научный мозговой штурм и идеи
-description: Facilitates evidence-aware scientific ideation with independent generation, structured discussion, explicit assumptions, transparent evaluation, adversarial review, and decision logs. Use for early-stage research brainstorming or prioritizing candidate directions; hand off empirical validation, study design, ethics or regulatory review, and clinical questions to appropriate experts or skills.
+description: "Структурированный научный мозговой штурм: независимая генерация идей, проверка допущений, критическая дискуссия и журнал принятых решений."
 license: MIT
 compatibility: Core guidance works in any Agent Skills-compatible host. Optional bundled CLIs require Python 3.11+ and use only the standard library; they make no network or LLM calls and require no credentials.
 metadata:

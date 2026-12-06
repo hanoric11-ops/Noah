@@ -1,7 +1,7 @@
 ---
 name: autoskill
 title: Генератор и упаковка навыков (AutoSkill)
-description: Analyzes user-requested Screenpipe history windows to detect repeated research workflows, match existing scientific skills, and stage new skill drafts or composition recipes for review. Requires a reachable Screenpipe HTTP API, normally on localhost:3030. Detection and embedding inference run locally; the selected LLM receives redacted app/title cluster summaries and matched skill descriptions. Use only when the user explicitly asks to analyze their recent work and propose skills.
+description: "Анализ недавней истории рабочих процессов пользователя через Screenpipe API для выявления повторяющихся научных сценариев и генерации черновиков новых навыков."
 allowed-tools: Read Write Edit Bash
 license: MIT license
 compatibility: Requires Python 3.10+ with httpx, PyYAML, and sentence-transformers; Screenpipe and a local LM Studio server or an opt-in cloud LLM. Initial model installation needs network access.

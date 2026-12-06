@@ -1,7 +1,7 @@
 ---
 name: bulk-rnaseq
 title: Анализ экспрессии (Bulk RNA-seq)
-description: Prepares bulk RNA-seq FASTQ, Salmon, STAR or featureCounts output for gene-level differential expression. Covers nf-core/rnaseq and standalone quantification, biological replication, strandedness, reference provenance, validated count assembly and a PyDESeq2 handoff. Use for FASTQ-to-counts analysis, nf-core/rnaseq configuration, STAR/Salmon quantification, or building a counts matrix for DESeq2. For single-cell data use scanpy; for statistical fitting alone use pydeseq2.
+description: "Подготовка данных Bulk RNA-seq (FASTQ, Salmon, STAR, featureCounts, nf-core/rnaseq) к анализу дифференциальной экспрессии генов и передаче матрицы счётов в PyDESeq2."
 license: MIT
 compatibility: Requires Python 3.11+ with pandas and numpy; Salmon import also needs pytximport. Read processing needs Nextflow with containers or standalone bioinformatics tools. Network access is needed for installation and reference downloads.
 metadata:

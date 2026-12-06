@@ -1,7 +1,7 @@
 ---
 name: transformers
 title: Языковые и мультимодальные модели (Transformers)
-description: Hugging Face Transformers for loading Hub models, running pipeline inference, text generation, and Trainer fine-tuning on NLP, vision, audio, and multimodal tasks. Applies when working with AutoModel, pipelines, tokenizers, generation configs, or TrainingArguments within Transformers.
+description: "Работа с библиотекой Hugging Face Transformers: загрузка предобученных моделей, пайплайны инференса, генерация текста и дообучение Trainer для NLP, аудио и зрения."
 allowed-tools: Read Write Edit Bash
 license: Apache-2.0 license
 compatibility: Requires Python 3.10+, PyTorch 2.5+, and transformers 5.18.0; optional librosa 1.0 requires Python 3.12+. Network access for Hub downloads. Gated or private Hub models need an HF token (`hf auth login` or `HF_TOKEN`).

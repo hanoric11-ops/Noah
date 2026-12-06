@@ -1,7 +1,7 @@
 ---
 name: benchling-integration
 title: Интеграция с платформой Benchling
-description: Benchling Python SDK and REST API integration for registry entities, inventory, ELN entries, workflows, Benchling Apps, and Data Warehouse queries. Use when automating lab data with benchling-sdk or the v2 API.
+description: "Интеграция с лабораторной платформой Benchling через Python SDK и REST API v2: сущности реестра, инвентарь, записи ELN, рабочие процессы и SQL-запросы к хранилищу данных."
 license: MIT
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.9+, benchling-sdk 1.25.0, network access, a Benchling tenant with API access, and API key or OAuth app credentials.

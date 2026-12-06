@@ -1,7 +1,7 @@
 ---
 name: diffdock
 title: Молекулярный докинг (DiffDock)
-description: Predicts protein-small-molecule binding poses with DiffDock and DiffDock-L from PDB or sequence plus SMILES/SDF/MOL2. Covers batch docking, pose triage, confidence interpretation, and validation. Use for molecular docking and virtual-screening pose generation, not binding-affinity prediction.
+description: "Предсказание поз связывания белок-лиганд (молекулярный докинг) с DiffDock и DiffDock-L по структуре PDB и SMILES/SDF, пакетный докинг и оценка уверенности."
 allowed-tools: Read Write Edit Bash Glob Grep
 compatibility: Requires the upstream DiffDock v1.1.3 repository/environment (Python 3.9.18, PyTorch 1.13.1, fair-esm 2.0.0, RDKit/PyG) or its Docker image. Network and disk space for model weights; CUDA required by upstream sequence-folding path. Bundled CSV helper needs pandas and RDKit.
 license: MIT license

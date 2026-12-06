@@ -1,7 +1,7 @@
 ---
 name: cellxgene-census
 title: Данные транскриптомики CELLxGENE Census
-description: Queries the CZ CELLxGENE Census programmatically for versioned public single-cell and spatial transcriptomics data. Use when you need population-scale cell metadata, gene expression slices, Census summary counts, source H5AD URIs/downloads, embeddings, spatial Census data, or reference atlas comparisons across organisms, tissues, diseases, assays, and cell types. For analyzing your own local single-cell data use scanpy, anndata, or scvi-tools.
+description: "Программные запросы к публичному атласу одноклеточной и пространственной транскриптомики CZ CELLxGENE Census: метаданные клеток, срезы экспрессии и загрузка H5AD."
 allowed-tools: Read Write Edit Bash
 license: MIT
 compatibility: Requires Linux or macOS, Python 3.10+ and network access to public HTTPS manifests and S3. Tested with Python 3.12, cellxgene-census 1.18.0 and TileDB-SOMA 2.3.0. Spatial export needs the spatial extra; ML needs tiledbsoma-ml and PyTorch. No Census credentials required.

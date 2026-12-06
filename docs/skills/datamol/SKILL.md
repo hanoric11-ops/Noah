@@ -1,7 +1,7 @@
 ---
 name: datamol
 title: Хемоинформатика на Python (Datamol)
-description: Pythonic wrapper around RDKit with simplified interface and sensible defaults. Preferred for standard drug discovery including SMILES parsing, standardization, descriptors, fingerprints, clustering, 3D conformers, parallel processing. Returns native rdkit.Chem.Mol objects. For advanced control or custom parameters, use rdkit directly.
+description: "Удобная Python-обёртка над RDKit для хемоинформатики и поиска лекарств: парсинг SMILES, стандартизация молекул, дескрипторы, отпечатки и 3D-конформеры."
 license: Apache-2.0 license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.11+ and datamol 0.13.0 with RDKit 2024.09+. Installation needs network access; local molecular workflows need no credentials. Remote I/O needs the selected provider credentials.

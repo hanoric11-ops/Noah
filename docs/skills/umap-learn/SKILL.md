@@ -1,7 +1,7 @@
 ---
 name: umap-learn
 title: Снижение размерности и визуализация (UMAP)
-description: Applies UMAP-learn to nonlinear dimensionality reduction, 2D/3D embeddings, clustering preprocessing, supervised or semi-supervised UMAP, DensMAP, AlignedUMAP, and Parametric UMAP workflows.
+description: "Нелинейное снижение размерности и визуализация в UMAP-learn: 2D/3D эмбеддинги, предобработка для кластеризации, контролируемый, DensMAP, AlignedUMAP и Parametric UMAP."
 license: BSD-3-Clause license
 compatibility: Requires Python 3.9+ and umap-learn; optional HDBSCAN, Matplotlib, and TensorFlow with Keras 3. Network access is needed for installation, not local fitting.
 metadata:

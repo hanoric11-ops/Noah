@@ -1,7 +1,7 @@
 ---
 name: etetoolkit
 title: Филогенетические деревья (ETE 4)
-description: Analyzes, manipulates, compares, annotates, and visualizes phylogenetic or other hierarchical trees with ETE 4. Supports Newick/Nexus tree I/O, topology edits and pattern matching, Robinson-Foulds comparisons, gene-tree evolutionary events and reconciliation, NCBI/GTDB taxonomy, SmartView exploration, and publication rendering. Applies to existing trees after alignment and phylogenetic inference, rather than inferring trees from raw sequences.
+description: "Анализ, редактирование, сравнение и визуализация филогенетических деревьев в ETE 4: форматы Newick/Nexus, метрики Робинсона–Фоулдса и аннотация ветвей."
 license: GPL-3.0-or-later
 allowed-tools: Read Write Edit Bash Python
 compatibility: Bundled scripts require Python 3.10+ and ete4 4.4.0 (upstream metadata requires Python >=3.7). Public taxonomy acquisition needs internet access. SmartView uses a local browser/server; static PNG rendering needs ete4[render-sm] and Chrome/Chromium, and Qt PDF/SVG rendering needs ete4[treeview].

@@ -346,17 +346,19 @@ DEFAULTS: dict = {
         "reviews_keep": 20,          # сколько отчётов самоанализа хранить
         "modules_dir": "",           # своя папка модулей (пусто = data/mind/modules)
     },
-    # Стандартная почта по IMAP/SMTP (пресет для Яндекс.Почты и др., все ключи остаются).
+    # Стандартная почта по IMAP/SMTP (пресет для Яндекс.Почты, Mail.ru, Gmail и др., все ключи остаются).
     "email": {
         "enabled": True,
-        "preset": "yandex",          # yandex | mailru | custom
+        "preset": "yandex",          # yandex | mailru | gmail | custom
         "address": "",
-        "password": "",              # пароль приложения Яндекс ID (id.yandex.ru)
+        "password": "",              # пароль приложения Яндекс ID / Mail.ru / Google App Password
         "imap_host": "imap.yandex.ru",
         "imap_port": 993,
         "smtp_host": "smtp.yandex.ru",
         "smtp_port": 465,
         "use_ssl": True,
+        "active_account": "",        # email/id активного ящика из accounts (если задано несколько)
+        "accounts": [],              # список аккаунтов [{label, preset, address, password, imap_host, ...}]
     },
     # Интеграции обмена сообщениями и проверка хэшей VirusTotal (все ключи сохраняются).
     "telegram": {

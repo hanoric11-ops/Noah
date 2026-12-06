@@ -1,7 +1,7 @@
 ---
 name: scientific-writing
 title: Написание и проверка научных статей
-description: Drafts, revises, and audits scientific manuscripts or reports with explicit evidence provenance, reporting-guideline coverage, authorship accountability, confidentiality controls, and local consistency checks. Use for manuscript sections, references, declarations, tables, figures, or submission preparation when scientific accuracy and traceability matter.
+description: "Написание, редактирование и аудит научных статей и отчётов: прослеживаемость фактов, соответствие гайдлайнам публикаций и проверка согласованности текста."
 license: MIT
 compatibility: Requires Python 3.11+ only for optional dependency-free local CLIs; core guidance is platform-neutral. Bundled tools are offline and require no API keys.
 metadata:

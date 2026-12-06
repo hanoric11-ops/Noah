@@ -48,20 +48,23 @@ def _crash_dir() -> str:
     return d
 
 
-def _dir_size(path: str) -> tuple[int, int]:
-    """(кол-во файлов, размер в байтах) в папке (без рекурсии по подпапкам)."""
+def _dir_size(path: str, max_entries: int = 15000) -> tuple[int, int]:
+    """(кол-во файлов, размер в байтах) в папке (быстрый скан с порогом)."""
     count, total = 0, 0
     if not os.path.isdir(path):
         return 0, 0
     try:
-        for entry in os.listdir(path):
-            fp = os.path.join(path, entry)
-            if os.path.isfile(fp):
-                count += 1
+        with os.scandir(path) as it:
+            for entry in it:
                 try:
-                    total += os.path.getsize(fp)
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    count += 1
+                    total += entry.stat(follow_symlinks=False).st_size
                 except OSError:
                     pass
+                if count >= max_entries:
+                    break
     except OSError:
         pass
     return count, total
@@ -79,8 +82,9 @@ def cleanup_status() -> str:
     """Отчёт о здоровье системы (safe)."""
     lines = []
     try:
-        usage = shutil.disk_usage("/")
-        lines.append(f"Диск: всего {_fmt(usage.total)}, занято {_fmt(usage.used)}, "
+        disk_root = Path.home().anchor or "/"
+        usage = shutil.disk_usage(disk_root)
+        lines.append(f"Диск ({disk_root}): всего {_fmt(usage.total)}, занято {_fmt(usage.used)}, "
                      f"свободно {_fmt(usage.free)}.")
     except Exception as exc:
         lines.append(f"Диск: ошибка — {exc}")

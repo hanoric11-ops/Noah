@@ -1,7 +1,7 @@
 ---
 name: clinical-reports
 title: Шаблоны клинических отчётов
-description: Creates safety-bounded draft structures and runs local deterministic checks for clinical case, diagnostic, trial, safety, and aggregate research reports. Use only with synthetic, de-identified, or aggregate inputs and verified source-fact manifests; every output requires qualified review.
+description: "Формирование структурированных черновиков клинических, диагностических и исследовательских отчётов с проверкой полноты синтетических или деидентифицированных данных."
 license: MIT
 compatibility: Requires Python 3.11+ for optional dependency-free local scripts. No credentials or network needed for data processing; network access is needed only to review current public guidance.
 metadata:

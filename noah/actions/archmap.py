@@ -124,10 +124,93 @@ def _deps(mod: str, path: str, known: "dict[str, str]") -> "set[str]":
     return deps
 
 
+def _is_git_url(val: str) -> bool:
+    s = str(val or "").strip().lower()
+    return s.startswith(("https://", "http://", "git@", "ssh://"))
+
+
+def _fetch_remote_repo(url: str) -> tuple[str | None, str]:
+    """Склонировать или скачать zip GitHub/Git репозитория в локальный кэш для archmap."""
+    import io
+    import shutil
+    import subprocess
+    import zipfile
+    from urllib.parse import urlparse
+
+    raw_url = str(url or "").strip()
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower()
+    if host:
+        try:
+            from noah.supervisor import guard_outbound_url
+            wl_ok, wl_msg = guard_outbound_url(raw_url, service=f"archmap ({host})")
+            if not wl_ok:
+                return None, wl_msg
+        except Exception:
+            pass
+
+    slug = re.sub(r"[^a-zA-Z0-9_.-]+", "_", parsed.path.strip("/") or host or "repo").strip("_")[:80]
+    cache_root = os.path.join(_out_dir(), "repos")
+    os.makedirs(cache_root, exist_ok=True)
+    dest = os.path.join(cache_root, slug)
+
+    # Если уже кэширован и не пуст — обновляем/используем
+    if os.path.isdir(dest) and os.listdir(dest):
+        git_exe = shutil.which("git")
+        if git_exe and os.path.isdir(os.path.join(dest, ".git")):
+            try:
+                subprocess.run([git_exe, "-C", dest, "pull", "--ff-only"],
+                               capture_output=True, text=True, timeout=25)
+            except Exception:
+                pass
+        return dest, ""
+
+    git_exe = shutil.which("git")
+    if git_exe:
+        try:
+            res = subprocess.run(
+                [git_exe, "clone", "--depth", "1", raw_url, dest],
+                capture_output=True, text=True, timeout=45,
+            )
+            if res.returncode == 0 and os.path.isdir(dest):
+                return dest, ""
+        except Exception:
+            pass
+
+    # Fallback: загрузка ZIP-архива GitHub через codeload.github.com (без git CLI)
+    m = re.match(r"^https?://(?:www\.)?github\.com/([^/]+)/([^/#?]+)", raw_url, re.IGNORECASE)
+    if m:
+        owner, repo = m.group(1), m.group(2).removesuffix(".git")
+        try:
+            import requests as _req
+            for branch in ("main", "master"):
+                zip_url = f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}"
+                r = _req.get(zip_url, timeout=25)
+                if r.status_code == 200 and r.content:
+                    os.makedirs(dest, exist_ok=True)
+                    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                        zf.extractall(dest)
+                    subs = [os.path.join(dest, x) for x in os.listdir(dest)
+                            if os.path.isdir(os.path.join(dest, x))]
+                    return (subs[0] if len(subs) == 1 else dest), ""
+        except Exception as exc:
+            return None, f"Не удалось загрузить репозиторий {raw_url}: {exc}"
+    return None, f"Не удалось получить удалённый репозиторий «{raw_url}» (укажите локальную папку или публичный GitHub URL)."
+
+
 def _build_graph(repo_path: str = "") -> "tuple[dict[str,set[str]], dict[str,str]]":
     target_root = ""
-    if repo_path and os.path.isdir(os.path.abspath(repo_path)):
-        target_root = os.path.abspath(repo_path)
+    raw = str(repo_path or "").strip()
+    if raw:
+        if _is_git_url(raw):
+            fetched, err = _fetch_remote_repo(raw)
+            if not fetched:
+                raise RuntimeError(err or f"Репозиторий недоступен: {raw}")
+            target_root = fetched
+        elif os.path.isdir(os.path.abspath(raw)):
+            target_root = os.path.abspath(raw)
+        else:
+            raise FileNotFoundError(f"Путь репозитория не найден: {raw}")
     known = _modules(target_root or None)
     graph = {}
     for mod, path in known.items():
@@ -573,7 +656,10 @@ def archmap_generate(fmt: str = "svg", repo_path: str = "", description: str = "
             title = "Архитектурная схема по описанию"
         else:
             graph, layers = _build_graph(repo_path=repo_path)
-            title = f"Карта архитектуры ({os.path.basename(os.path.abspath(repo_path)) if repo_path else 'noah'})"
+            if _is_git_url(repo_path):
+                title = f"Карта архитектуры ({str(repo_path).rstrip('/').split('/')[-1].removesuffix('.git')})"
+            else:
+                title = f"Карта архитектуры ({os.path.basename(os.path.abspath(repo_path)) if repo_path else 'noah'})"
         svg = _render_svg(graph, layers)
         html_doc = _render_interactive_html(graph, layers, title=title)
         out = _out_dir()

@@ -1,7 +1,7 @@
 ---
 name: arboreto
 title: Сети регуляции генов (Arboreto)
-description: Infers candidate gene regulatory networks from bulk or single-cell expression data using AertsLab Arboreto GRNBoost2 and GENIE3. Use for transcription factor-target association ranking, compatible Dask execution, sparse expression inputs, and network stability checks.
+description: "Вывод кандидатныx сетей регуляции генов из данных экспрессии с помощью GRNBoost2 и GENIE3 (AertsLab Arboreto), ранжирование связей транскрипционных факторов и анализ стабильности."
 license: BSD-3-Clause license
 compatibility: Requires the isolated Python 3.11 compatibility stack below, including Arboreto, Dask/distributed, NumPy, pandas, scikit-learn and SciPy. Network access is needed for installation, not local inference. No credentials required.
 metadata:

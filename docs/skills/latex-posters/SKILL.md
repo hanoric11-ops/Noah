@@ -1,7 +1,7 @@
 ---
 name: latex-posters
 title: Научные постеры в LaTeX
-description: "Creates research posters in LaTeX using beamerposter, tikzposter, or baposter. Use for conference posters, academic presentations, multi-column scientific layouts, figure integration, typography, compilation, and PDF preflight."
+description: "Создание научных и конференционных постеров в LaTeX (beamerposter, tikzposter, baposter): многоколоночная вёрстка, интеграция графиков, типографика и проверка PDF."
 allowed-tools: Read Write Edit Bash
 compatibility: Requires a LaTeX distribution with the selected poster class and Poppler for PDF checks. Optional AI schematics require Python 3.10+, requests, network access, and OPENROUTER_API_KEY. baposter needs a separately supplied class file.
 metadata:

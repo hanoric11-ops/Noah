@@ -1,7 +1,7 @@
 ---
 name: exa-search
 title: Семантический научный веб-поиск (Exa)
-description: "Searches scientific and technical web content with Exa and extracts page or PDF text from URLs in batches. Supports scholarly discovery with the publication category and academic domain filters. Applies to requests to search the web, look up current research, fetch a page, or extract an article using Exa."
+description: "Семантический поиск научной и технической литературы через Exa с пакетным извлечением текстов веб-страниц и PDF, фильтрами публикаций и академических доменов."
 compatibility: Requires Python 3.11+, exa-py>=2.23.0,<3, an EXA_API_KEY, and internet access.
 license: MIT
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: peer-review
 title: Структурированное научное рецензирование
-description: Prepares evidence-bounded, constructive peer-review drafts and structured manuscript assessments. Supports authorized review of scientific manuscripts, protocols, preprints, or research proposals; reporting-guideline selection; claim–evidence checks; methods, statistics, reproducibility, ethics, figure/table, and citation critique; or revision-response planning.
+description: "Подготовка структурированных, доказательных и конструктивных научных рецензий на рукописи, препринты, протоколы и заявки на исследования по профильным стандартам."
 license: MIT
 compatibility: Python 3.11+ standard library. Bundled CLIs are deterministic and local-only; they accept bounded JSON, CSV, or Markdown and make no network, model, image, or external-service calls.
 metadata:

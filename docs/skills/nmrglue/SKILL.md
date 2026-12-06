@@ -1,7 +1,7 @@
 ---
 name: nmrglue
 title: ЯМР-спектроскопия на Python (nmrglue)
-description: Processes calibrated one-dimensional complex NMR free-induction decays with nmrglue into phased spectra, peak candidates, and signed integration regions. Use for raw 1D NMR processing, ppm-axis verification, apodization, Fourier transformation, manual phasing, baseline correction, or reproducible spectral integration.
+description: "Обработка одномерных комплексных спектров ЯМР (FID) с nmrglue: аподизация, преобразование Фурье, фазовая коррекция, калибровка оси ppm и интегрирование пиков."
 license: MIT
 compatibility: Requires Python 3.12+, nmrglue, NumPy 2+, and SciPy. Installation needs network access; processing is local and needs no credentials.
 metadata:

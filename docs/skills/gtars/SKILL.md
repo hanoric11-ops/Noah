@@ -1,7 +1,7 @@
 ---
 name: gtars
 title: Алгебра геномных интервалов (Gtars)
-description: Supports Gtars for local genomic interval models and set algebra, overlaps and counts, consensus and coverage, tokenization, fragment processing, and refget/BEDbase planning across Python, Rust, and the CLI.
+description: "Высокопроизводительная работа с геномными интервалами (Gtars, Rust/Python/CLI): алгебра множеств, пересечения, покрытие, токенизация и refget/BEDbase."
 license: MIT
 compatibility: Python bindings require Python 3.10+ and gtars 0.10.0. The Rust meta-crate and gtars-cli are 0.10.0 and require a Rust toolchain supporting Edition 2024; upstream declares no rust-version. Bundled audit CLIs use only Python 3.10+ standard library and are local/network-free. Remote constructors, pretrained tokenizers, refget, and BEDbase caching require explicit network and storage approval.
 allowed-tools: Read Write Edit Bash Glob

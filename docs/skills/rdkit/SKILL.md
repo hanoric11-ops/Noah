@@ -1,7 +1,7 @@
 ---
 name: rdkit
 title: Хемоинформатика и молекулы (RDKit)
-description: Cheminformatics toolkit for fine-grained molecular control. SMILES/SDF parsing, descriptors (MW, LogP, TPSA), fingerprints, substructure search, 2D/3D generation, similarity, reactions. For standard workflows with simpler interface, use datamol (wrapper around RDKit). Use rdkit for advanced control, custom sanitization, specialized algorithms.
+description: "Детальный хемоинформатический анализ в RDKit: парсинг SMILES/SDF, расчёт дескрипторов (MW, LogP, TPSA), поиск подструктур, 2D/3D конформации и реакции."
 license: BSD-3-Clause license
 allowed-tools: Read Write Edit Bash
 compatibility: Tested with RDKit 2026.03.6 on Python 3.13; bundled scripts require the rdkit package. No credentials or network are needed after installation. Use conda-forge for the broadest binary support or PyPI package `rdkit` for supported platform wheels; `rdkit-pypi` is the legacy PyPI name.

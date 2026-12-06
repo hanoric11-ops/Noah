@@ -1,7 +1,7 @@
 ---
 name: simpy
 title: Дискретно-событийное моделирование (SimPy)
-description: Builds, inspects, tests, and analyzes bounded process-based discrete-event simulations with SimPy. Use for event scheduling, resource queues, interrupts, monitoring, independent replications, warm-up, and reproducible output analysis.
+description: "Дискретно-событийное моделирование процессов, очередей ресурсов и прерываний в SimPy с мониторингом метрик, прогревом и воспроизводимым анализом репликаций."
 license: MIT
 compatibility: Upstream SimPy 4.1.2 supports Python 3.8+; bundled CLIs require Python 3.10+, uv, and SimPy 4.1.2. They use only SimPy and the standard library, operate on local bounded inputs, and make no network calls.
 allowed-tools: Read Write Edit Bash Glob

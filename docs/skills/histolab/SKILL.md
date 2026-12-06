@@ -1,7 +1,7 @@
 ---
 name: histolab
 title: Обработка слайдов гистологии (Histolab)
-description: Extracts and preprocesses whole-slide histology image tiles with Histolab. Use for WSI inspection, tissue masks, random/grid/score-based tile extraction, H&E stain normalization, and tile dataset preparation. For multiplexed imaging or deep learning inference pipelines, use pathml.
+description: "Извлечение и предобработка тайлов гистологических полнослайдовых изображений (WSI) с Histolab: маски тканей, нормализация окраски H&E и сбор датасетов."
 license: Apache-2.0 license
 compatibility: Requires Python 3.8–3.11 and histolab 0.7.0 on Linux or macOS, plus native OpenSlide. Python 3.10 avoids scikit-image 0.19 source builds on macOS ARM. Optional pooch downloads samples; matplotlib plots results; large-image plus a tile source enables MPP extraction.
 metadata:

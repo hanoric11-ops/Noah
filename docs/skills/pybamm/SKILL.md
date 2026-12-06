@@ -1,7 +1,7 @@
 ---
 name: pybamm
 title: Моделирование литий-ионных батарей (PyBaMM)
-description: Simulates lithium-ion battery charge, discharge and rest experiments with PyBaMM, records parameter-set provenance, checks mesh and solver sensitivity, and compares predicted voltage curves with measured cycling data. Use for SPM or DFN electrochemical battery modeling, C-rate protocols, voltage cutoffs, parameter studies and numerical validation of battery simulations.
+description: "Моделирование заряда, разряда и деградации литий-ионных аккумуляторов в PyBaMM: проверка чувствительности сетки и решателя, сравнение с кривыми напряжения."
 license: MIT
 compatibility: Requires Python 3.12 with PyBaMM 26.9.0.0 and pybammsolvers 0.10.0 (IDAKLU). NumPy and CasADi are supplied by PyBaMM. Network is needed for installation and optional upstream dataset retrieval; bundled simulations and CSV comparisons run locally without credentials.
 metadata:

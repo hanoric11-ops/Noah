@@ -1,7 +1,7 @@
 ---
 name: dhdna-profiler
 title: Профилирование паттернов текста (DHDNA)
-description: Applies the DHDNA framework as an exploratory rubric for reasoning and writing patterns in supplied text. Used for explicit requests for DHDNA, cognitive-style reflection, a thinking-pattern profile, or comparisons of textual reasoning. Scores describe evidence in the sample, not validated psychological traits or personal identity.
+description: "Профилирование когнитивного стиля и паттернов рассуждения в тексте по методике DHDNA для исследовательского анализа авторских текстов."
 allowed-tools: Read Write
 license: MIT license
 metadata:

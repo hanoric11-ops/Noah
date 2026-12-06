@@ -1,7 +1,7 @@
 ---
 name: dnanexus-integration
 title: Геномные задачи в облаке DNAnexus
-description: Builds and operates reproducible genomics workloads on DNAnexus with the dx CLI, dxpy, apps/applets, native workflows, dxCompiler, and Nextflow. Supports DNAnexus data transfers, dxapp.json development, execution monitoring, workflow import, and project automation.
+description: "Разработка и запуск воспроизводимых геномных рабочих процессов в облаке DNAnexus с помощью dx CLI, dxpy, dxCompiler и Nextflow."
 license: MIT
 compatibility: Requires a DNAnexus account, network access, Python 3.11+, and dx-toolkit/dxpy; some workflow and infrastructure features require organization licenses or policies.
 metadata:

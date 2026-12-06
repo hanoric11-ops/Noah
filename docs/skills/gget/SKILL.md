@@ -1,7 +1,7 @@
 ---
 name: gget
 title: Быстрые запросы в базы генов (gget)
-description: "Queries 20+ bioinformatics resources through CLI/Python. Supports quick lookups of gene info, BLAST/BLAT, viral sequence downloads, PDB/mmCIF structures, G2P residue annotations, enrichment analysis, OpenTargets, COSMIC, CELLxGENE, and 8cube mouse specificity/expression data. Best for interactive exploration and simple queries. For batch processing or advanced BLAST use biopython; for multi-database Python workflows use bioservices."
+description: "Быстрые запросы более чем к 20 базам биоинформатики через CLI и Python (gget): информация о генах, BLAST/BLAT, структуры PDB/mmCIF, OpenTargets и COSMIC."
 license: BSD-2-Clause license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python >=3.12, gget 0.30.8, and network access for remote queries. Use a separate Python 3.12/3.13 environment for optional Census dependencies. Local MUSCLE/DIAMOND need compatible binaries and OpenMP libraries; COSMIC downloads require an account.

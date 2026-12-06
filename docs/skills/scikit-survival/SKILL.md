@@ -1,7 +1,7 @@
 ---
 name: scikit-survival
 title: Анализ выживаемости (scikit-survival)
-description: Builds, evaluates, and audits right-censored or competing-risk survival workflows with scikit-survival, including leakage-safe preprocessing, model selection, probability prediction, and censoring-aware metrics.
+description: "Построение и аудит моделей анализа выживаемости с цензурированными данными и конкурирующими рисками в scikit-survival с корректной предобработкой и метриками."
 license: MIT
 compatibility: Requires Python 3.11+, uv, and the pinned scikit-survival 0.28.0 stack for executable examples. Bundled CLIs are local and network-free by default.
 allowed-tools: Read Write Edit Bash

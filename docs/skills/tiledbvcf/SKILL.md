@@ -1,7 +1,7 @@
 ---
 name: tiledbvcf
 title: База геномных вариантов (TileDB-VCF)
-description: Stores and retrieves genomic variant calls with TileDB-VCF. Use for indexed single-sample VCF/BCF ingestion, incremental cohorts, region and sample queries, streaming results, allele statistics, QC, and VCF/BCF export locally or through TileDB Cloud.
+description: "Масштабируемое хранение и запросы геномных вариантов (VCF/BCF) в TileDB-VCF: индексирование когорт, выборки по регионам и образцам, контроль качества и экспорт."
 license: MIT license
 compatibility: Requires a native TileDB-VCF installation and Python 3.9-3.12 for the reviewed Conda builds. bcftools compresses/indexes input fixtures. Installation and remote storage need network access; TileDB Cloud needs its Python client, account token, and storage permissions.
 metadata:

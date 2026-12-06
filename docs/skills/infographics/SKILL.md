@@ -1,7 +1,7 @@
 ---
 name: infographics
 title: Научная инфографика и схемы
-description: "Creates and reviews infographics with Nano Banana 2 via OpenRouter. Use for statistical summaries, timelines, comparisons, processes, and visual explanations with supplied data or optional Sonar research. Supports ten layouts, eight style presets, reference images, and accessible palette starting points."
+description: "Создание и проверка научной инфографики, диаграмм процессов, таймлайнов и сравнительных схем на основе данных исследования с Nano Banana 2."
 compatibility: Requires Python 3.10+ with requests installed, network access, and OPENROUTER_API_KEY for generation, review, or research.
 allowed-tools: Read Write Edit Bash
 metadata:

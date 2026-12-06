@@ -1,7 +1,7 @@
 ---
 name: pymc
 title: Байесовское моделирование и MCMC (PyMC)
-description: Builds and checks Bayesian models with PyMC, including hierarchical models, NUTS MCMC, variational inference, mutable-data predictions, posterior predictive checks, diagnostics, and PSIS-LOO model comparison. Use for probabilistic modeling and uncertainty inference in PyMC.
+description: "Байесовское статистическое моделирование в PyMC: иерархические модели, сэмплирование NUTS MCMC, вариационный вывод, апостериорные проверки и сравнение PSIS-LOO."
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.12+ with PyMC 6.3.2, PyTensor 3.3.2 and ArviZ 1.3-compatible dependencies; NumPy, pandas, Matplotlib, h5netcdf and h5py for bundled helpers/artifacts. Network access for installation only. Optional nutpie, NumPyro and BlackJAX samplers need separate dependencies.
 license: Apache License, Version 2.0

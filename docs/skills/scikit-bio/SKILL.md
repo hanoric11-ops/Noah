@@ -1,7 +1,7 @@
 ---
 name: scikit-bio
 title: Биологические последовательности и разнообразие (scikit-bio)
-description: Biological data toolkit. Sequence analysis, alignments, phylogenetic trees, diversity metrics (alpha/beta, UniFrac), ordination (PCoA), PERMANOVA, FASTA/Newick I/O, for microbiome analysis.
+description: "Анализ биологических последовательностей и микробиома в scikit-bio: выравнивания, метрики альфа/бета-разнообразия (UniFrac), ординация PCoA и PERMANOVA."
 license: BSD-3-Clause license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.10+ and scikit-bio 0.7.4 (uv pip install scikit-bio==0.7.4). NumPy 2.0+ is required. Optional matplotlib/seaborn/plotly for plotting; biom-format for BIOM tables; polars/anndata for table interoperability.

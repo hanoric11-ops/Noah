@@ -1,7 +1,7 @@
 ---
 name: relion
 title: Криоэлектронная микроскопия (RELION)
-description: Validates and executes RELION single-particle cryo-EM refinement and half-map postprocessing. Supports STAR optics/acquisition checks, particle-stack consistency, gold-standard half sets, soft-mask validation, diagnostic Fourier shell correlation, and restart guidance.
+description: "Валидация и запуск одночастичной криоэлектронной микроскопии (cryo-EM) в RELION: проверка STAR-файлов оптики, золотые полунаборы, маски и FSC-кривые."
 license: MIT
 compatibility: Python 3.12+ with numpy, mrcfile and starfile for bundled validation; RELION 5.0.1 CPU/MPI executables for refinement and postprocessing. Native workflows require MPI, OpenMP and an FFT library (FFTW or MKL). GPU builds require their supported accelerator stack. Network is needed for installation only.
 metadata:

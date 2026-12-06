@@ -1,7 +1,7 @@
 ---
 name: pytdc
 title: Датасеты разработки лекарств (PyTDC)
-description: Provides Therapeutics Data Commons workflows through PyTDC for registry discovery, dataset access, task-aware splits, evaluator metrics, benchmark groups, and bounded molecular-oracle scoring. Use when working with TDC therapeutic ML datasets or benchmarks.
+description: "Доступ к бенчмаркам и датасетам разработки лекарств Therapeutics Data Commons (PyTDC): разбиение по скаффолдам, метрики оценки и оракулы молекулярной генерации."
 license: MIT
 allowed-tools: Read Write Edit Bash
 compatibility: Requires uv, CPython 3.11, PyTDC 1.1.15, and setuptools 80.9.0 for its legacy pkg_resources runtime import. Network access and disk space are needed for dataset, benchmark, and checkpoint downloads; optional oracles require their service or docking dependencies.

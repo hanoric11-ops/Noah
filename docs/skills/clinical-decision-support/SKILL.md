@@ -1,7 +1,7 @@
 ---
 name: clinical-decision-support
 title: Оценка клинических систем поддержки решений
-description: Prepares and validates research-only clinical decision-support evaluation, evidence-profile, cohort, survival, biomarker/model, privacy, and governance artifacts. Supports aggregate or synthetic research documentation and traceability, excluding patient care and live clinical operation.
+description: "Подготовка и валидация исследовательских артефактов для систем поддержки клинических решений: оценка когорт, анализ выживаемости, биомаркеры и аудит приватности (только для исследований)."
 license: MIT
 compatibility: Python 3.11+; local files only; bundled scripts use the standard library and require no network, credentials, API keys, LLMs, or image services.
 metadata:

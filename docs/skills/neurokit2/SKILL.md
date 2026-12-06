@@ -1,7 +1,7 @@
 ---
 name: neurokit2
 title: Биосигналы ЭКГ, ЭЭГ и ЭМГ (NeuroKit2)
-description: Builds and audits reproducible NeuroKit2 research workflows for physiological time-series preprocessing, event/interval analysis, multimodal alignment, variability, and complexity. Use when code imports neurokit2 or needs its current APIs, schemas, and method-aware validation—not for diagnosis or device validation.
+description: "Воспроизводимый анализ физиологических биосигналов (ЭКГ, ЭЭГ, ЭМГ, дыхание, КГР) в NeuroKit2: предобработка, поиск событий, вариабельность и мультимодальное выравнивание."
 license: MIT
 compatibility: Python 3.10+ and uv; pinned workflows use NeuroKit2 0.2.13. Core processing needs NumPy, SciPy, pandas<3, scikit-learn, matplotlib, PyWavelets, requests, and setuptools; selected EEG, cvxEDA, plotting, file-format, and RQA features need separately locked optional packages.
 allowed-tools: Read Write Edit Bash Glob

@@ -1,7 +1,7 @@
 ---
 name: esm
 title: Модели белков ESM3 и ESMFold2
-description: Uses the Biohub esm Python SDK for ESM3 protein generation, ESMC embeddings, and ESMFold2 all-atom folding. Applies to local model inference and Biohub hosted clients, including former Forge workflows; distinguishes the separate legacy fair-esm distribution.
+description: "Использование Python SDK моделей белков ESM3, ESMC и ESMFold2 (Biohub): генерация последовательностей белков, расчёт эмбеддингов и полноатомный фолдинг."
 license: MIT license
 compatibility: Requires Python 3.12+ and esm 3.4.1.post1. Local pretrained inference needs model weights and sufficient RAM or GPU memory; hosted inference needs network access and ESM_API_KEY. Use an isolated environment, separate from fair-esm.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: shap
 title: Интерпретация моделей ML (SHAP)
-description: Explain and audit machine-learning predictions with SHAP. Use for selecting SHAP explainers and maskers, computing and validating feature attributions, handling multi-output explanations, and producing local or global SHAP visualizations.
+description: "Интерпретация предсказаний моделей машинного обучения с SHAP: выбор объяснителей, расчёт вклада признаков, мультиклассовые объяснения и глобальные графики."
 license: MIT
 compatibility: Requires Python 3.12+ and uv for SHAP 0.52.0; model-specific libraries are optional.
 allowed-tools: "Read Bash"

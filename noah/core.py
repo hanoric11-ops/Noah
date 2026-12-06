@@ -3634,7 +3634,25 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         for _k in ("sender_id", "user_id", "profile", "tier"):
             if _k in message and message.get(_k) is not None:
                 _chat_req[_k] = message.get(_k)
-        result = core.handle_message(_chat_req)
+        try:
+            result = core.handle_message(_chat_req)
+        except Exception as _cexc:
+            try:
+                from noah import journal
+                journal.log("ядро", f"ошибка ответа: {type(_cexc).__name__}: {_cexc}")
+            except Exception:
+                pass
+            bus.send({"type": "chat.status", "state": "idle",
+                      "detail": "ошибка обработки запроса"})
+            bus.send({
+                "type": "chat.assistant",
+                "text": f"Не удалось сформировать ответ: {type(_cexc).__name__}: {_cexc}",
+                "brain": "система",
+                "ts": time.time(),
+                "channel": message.get("channel"),
+                "rid": message.get("rid"),
+            })
+            return
         if core._chat_seq != my_seq or (isinstance(result, dict) and result.get("cancelled")):
             bus.send({"type": "chat.status", "state": "idle",
                       "detail": "генерация остановлена"})
@@ -3658,6 +3676,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 journal.log("ядро", f"пустой ответ на «{text[:60]}» channel={message.get('channel')}")
         except Exception:
             pass
+        bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
                   "ts": time.time(),
                   "channel": message.get("channel"),
@@ -3702,13 +3721,17 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         core._chat_cancel_event.clear()
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": "генерирую альтернативный вариант ответа…"})
-        res = core.handle_message({
-            "type": "chat",
-            "content": text,
-            "channel": message.get("channel") or "text",
-            "agent_mode": bool(message.get("agent_mode", False)),
-        })
-        ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+        try:
+            res = core.handle_message({
+                "type": "chat",
+                "content": text,
+                "channel": message.get("channel") or "text",
+                "agent_mode": bool(message.get("agent_mode", False)),
+            })
+            ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+        except Exception as _rexc:
+            ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
+        bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         bus.send({
             "type": "chat.assistant",
             "text": str(ans),
@@ -4306,42 +4329,52 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             out_msg = ""
             gallery = None
             engines = None
+            def _sprog(pct: int, note: str = "") -> None:
+                bus.send({"type": "studio.progress", "pct": int(pct), "note": str(note or "")})
             if act == "status":
                 from noah.actions.studio import discover_studio_engines, studio_gallery_data, studio_status
                 out_msg = studio_status()
                 engines = discover_studio_engines()
                 gallery = studio_gallery_data(limit=24)
             elif act == "image":
-                from noah.actions.studio import studio_generate_image, studio_gallery_data
+                from noah.actions.studio import studio_gallery_data, studio_generate_image
+                _sprog(15, "Отправляю задание на генерацию изображения…")
                 out_msg = studio_generate_image(
                     prompt=str(message.get("prompt", "") or ""),
                     width=int(message.get("width", 512) or 512),
                     height=int(message.get("height", 512) or 512),
                 )
+                _sprog(100, "Готово")
                 gallery = studio_gallery_data(limit=24)
             elif act == "video":
-                from noah.actions.studio import studio_video, studio_gallery_data
+                from noah.actions.studio import studio_gallery_data, studio_video
+                _sprog(15, "Запускаю генерацию видео…")
                 out_msg = studio_video(
                     prompt=str(message.get("prompt", "") or ""),
                     frames=int(message.get("frames", 16) or 16),
                 )
+                _sprog(100, "Готово")
                 gallery = studio_gallery_data(limit=24)
             elif act == "book":
-                from noah.actions.studio import studio_book, studio_gallery_data
-                out_msg = studio_book(
+                from noah.actions.studio import generate_book_structured, studio_gallery_data
+                res_b = generate_book_structured(
                     title=str(message.get("title", "") or "Книга Ноя"),
                     topic=str(message.get("prompt", "") or message.get("topic", "") or ""),
                     chapters=int(message.get("chapters", 3) or 3),
                     fmt=str(message.get("fmt", "md") or "md"),
+                    progress_cb=_sprog,
                 )
+                out_msg = str(res_b.get("message") or res_b)
                 gallery = studio_gallery_data(limit=24)
             elif act == "engine":
                 from noah.actions.studio import discover_studio_engines, studio_engine
+                _sprog(20, "Проверяю и запускаю движок Студии…")
                 out_msg = studio_engine(
                     command=str(message.get("sub", "status") or "status"),
                     engine=str(message.get("engine", "comfyui") or "comfyui"),
                     target_dir=str(message.get("path", "") or ""),
                 )
+                _sprog(100, "Готово")
                 engines = discover_studio_engines()
             bus.send({"type": "studio.result", "ok": True, "action": act,
                       "message": out_msg, "gallery": gallery, "engines": engines})
@@ -4620,6 +4653,36 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
                     level="e")
+        _err_map = {
+            "studio.action": "studio.result",
+            "appgen.action": "appgen.result",
+            "archmap.action": "archmap.result",
+            "security.action": "security.result",
+            "automation.action": "automation.result",
+            "search_agents.action": "search_agents.result",
+            "mind_pro.action": "mind_pro.result",
+            "quick.run": "action.executed",
+        }
+        if msg_type in _err_map:
+            err_msg = f"Ошибка: {type(_exc).__name__}: {_exc}"
+            payload = {
+                "type": _err_map[msg_type],
+                "ok": False,
+                "action": str(message.get("action") or message.get("name") or ""),
+                "message": err_msg,
+            }
+            if msg_type == "quick.run":
+                payload["result"] = err_msg
+                payload["quick"] = True
+            bus.send(payload)
+            return
+        if msg_type in ("files.status", "files.search", "files.smart_search", "files.rescan"):
+            bus.send({
+                "type": "files.status" if msg_type == "files.status" else "files.results",
+                "items": [],
+                "status": {"error": f"{type(_exc).__name__}: {_exc}"},
+            })
+            return
 
     # mind / tool / vision / file / clipboard — прежняя обработка ядра
     result = core.handle_message(message)
@@ -4629,26 +4692,31 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
 
 def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
-    """Диспетчер цикла шины: тяжёлые запросы (чат, обзор разума, пул агентов)
-    выполняются в фоновых потоках, чтобы цикл продолжал принимать chat.cancel
-    и опрашивать напоминания без задержек."""
+    """Диспетчер цикла шины: тяжёлые и IO-запросы выполняются в фоновых потоках,
+    чтобы цикл продолжал принимать chat.cancel и опрашивать напоминания без задержек."""
     mtype = str((message or {}).get("type", ""))
-    is_slow_mind = (
-        mtype == "mind.action"
-        and str((message or {}).get("action", "")).lower() in ("review_now", "run_module")
-    )
-    if mtype in (
-        "chat.user", "chat", "chat.regen", "agents.run", "files.rescan",
+    _ASYNC_TYPES = (
+        "chat.user", "chat", "chat.regen", "agents.run",
+        "files.rescan", "files.status", "files.search", "files.smart_search", "files.open",
+        "quick.run", "stats.get",
+        "mind.status", "mind.list", "mind.action",
+        "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "automation.action", "search_agents.action", "mind_pro.action",
-    ) or is_slow_mind:
+    )
+    if mtype in _ASYNC_TYPES:
         def _run() -> None:
             try:
                 _process_bus_message(core, bus, message)
-            except Exception:
+            except Exception as _dexc:
                 journal_log("ядро", "serve_message_error",
-                            detail=f"ошибка фоновой обработки {mtype}",
+                            detail=f"ошибка фоновой обработки {mtype}: {_dexc}",
                             level="e")
+                if mtype in ("chat.user", "chat", "chat.regen"):
+                    try:
+                        bus.send({"type": "chat.status", "state": "idle", "detail": "ошибка обработки"})
+                    except Exception:
+                        pass
         threading.Thread(target=_run, daemon=True,
                          name=f"noah-bus-{mtype[:16]}").start()
         return

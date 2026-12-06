@@ -1,7 +1,7 @@
 ---
 name: lamindb
 title: Каталогизация биоданных (LaminDB)
-description: Manages biological datasets and models with LaminDB, including artifact registration, lineage tracking, schema validation, Bionty ontology annotation, query/search, collections, branches, storage, and workflow integrations. Use for reproducible biological data curation or a LaminDB lakehouse.
+description: "Каталогизация и отслеживание происхождения биологических датасетов и моделей в LaminDB: схемы валидации, онтологии Bionty, запросы и версионирование коллекций."
 license: Apache-2.0 license
 compatibility: Requires Python 3.10-3.14 and lamindb; examples tested on Python 3.12 with lamindb 2.10.0, bionty 2.5.0, and IPython. Local SQLite needs no login; public ontologies and remote storage require network access, and private instances require credentials.
 metadata:

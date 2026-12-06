@@ -1,7 +1,7 @@
 ---
 name: pytorch-lightning
 title: Обучение нейросетей (PyTorch Lightning)
-description: Deep learning framework (PyTorch Lightning / lightning package). Organize PyTorch code into LightningModules, configure Trainers for multi-GPU/TPU, implement data pipelines, callbacks, logging (W&B, TensorBoard, MLflow), distributed training (DDP, FSDP, DeepSpeed), for scalable neural network training.
+description: "Структурирование нейросетей в PyTorch Lightning: модули LightningModule, конфигурация Trainer для мульти-GPU, колбэки и логирование экспериментов (W&B, TensorBoard)."
 allowed-tools: Read Write Edit Bash
 license: Apache-2.0 license
 compatibility: Requires Python 3.10+ with lightning 2.6.6 and compatible PyTorch. CPU examples need no network after installation. CUDA/DDP/FSDP/DeepSpeed need suitable hardware; optional loggers require separate packages and online services need credentials/network.

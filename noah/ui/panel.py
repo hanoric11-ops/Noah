@@ -1796,9 +1796,8 @@ class Panel(QMainWindow):
     def _speak_clicked(self) -> None:
         """Кнопка «Говорить» — режим рации: нажал → сказал → само отправилось.
 
-        Повторное нажатие останавливает слушание. Если голосовой ввод ещё
-        не включён — подсказываем галочку в Настройках (модель ~45 МБ,
-        скачивается ОДИН раз, дальше полностью офлайн).
+        Если голосовой ввод был выключен — автоматически включаем его в 1 клик,
+        сохраняем настройку и сразу готовим локальные уши (GigaAM-v3 / faster-whisper).
         """
         if self._listener is not None and self._listener.listening:
             self._listener.stop()
@@ -1808,11 +1807,22 @@ class Panel(QMainWindow):
             self._toast(APP_NAME, "Секунду — ещё готовлю голос…", 2500)
             return
         if not bool(self.cfg.get("ui", {}).get("voice_input", False)):
-            self._toast(APP_NAME, "Голосовой ввод выключен. Включите галочку "
-                                  "«Голосовой ввод» в Настройках — распознавание "
-                                  "работает локально через GigaAM-v3 и faster-whisper.", 7000)
-            self._switch_page(self.PAGE_SETTINGS)
-            return
+            try:
+                self.cfg.setdefault("ui", {})["voice_input"] = True
+                if hasattr(self, "cb_voice_in"):
+                    self.cb_voice_in.blockSignals(True)
+                    self.cb_voice_in.setChecked(True)
+                    self.cb_voice_in.blockSignals(False)
+                fresh = cfgmod.load()
+                fresh.setdefault("ui", {})["voice_input"] = True
+                cfgmod.save(fresh)
+                self._toast(
+                    APP_NAME,
+                    i18nmod.tr("voice.enabled_auto", getattr(self, "_ui_lang", "ru")),
+                    5000,
+                )
+            except Exception:
+                pass
         self._voice_setup_busy = True
         self._side_speak.setText("…")
         threading.Thread(target=self._voice_setup, daemon=True,
@@ -1873,6 +1883,7 @@ class Panel(QMainWindow):
             self._dl_emit("error", note=f"Голосовой ввод не запустился: {e}")
             log.warning("Голосовой ввод не запустился: %s", e)
             self.voice_error.emit(str(e))
+            QTimer.singleShot(0, lambda: self._speak_state(False))
         finally:
             self._voice_setup_busy = False
 
@@ -2425,20 +2436,21 @@ class Panel(QMainWindow):
 
     def _speak_state(self, listening: bool) -> None:
         btn = getattr(self, "_side_speak", None)
+        code = getattr(self, "_ui_lang", "ru")
         if btn is not None:
             if listening:
-                btn.setText("⏹ Стоп")
+                btn.setText("⏹ " + i18nmod.tr("btn.stop", code))
                 btn.setToolTip("Слушаю… скажите фразу — она уйдёт в диалог. "
                                "Повторное нажатие — стоп.")
             else:
-                btn.setText(" Говорить")
+                btn.setText(" " + i18nmod.tr("btn.speak", code))
                 btn.setToolTip("Нажмите и скажите фразу — уйдёт в диалог. "
                                "«Закрой это напоминание» тоже работает.")
         if listening:
             self._switch_page(self.PAGE_CHAT)
             self.input.setFocus()
         else:
-            self.input.setPlaceholderText("")
+            self.input.setPlaceholderText(i18nmod.tr("chat.placeholder", code))
 
     # ================================================== ПРОФИЛИ (Фаза 5)
     def _profile_menu(self) -> None:
@@ -3170,6 +3182,11 @@ class Panel(QMainWindow):
             b.clicked.connect(cb)
             qgrid.addWidget(b, i // 2, i % 2)
         qav.addLayout(qgrid)
+        self.home_quick_out = QLabel("")
+        self.home_quick_out.setObjectName("miniLog")
+        self.home_quick_out.setWordWrap(True)
+        self.home_quick_out.hide()
+        qav.addWidget(self.home_quick_out)
         rv.addWidget(qa_card)
 
         rec_card = self._card()
@@ -3482,8 +3499,8 @@ class Panel(QMainWindow):
         self.attach_btn = QPushButton("📎")
         self.attach_btn.setObjectName("ghost")
         self.attach_btn.setCursor(Qt.PointingHandCursor)
-        self.attach_btn.setFixedWidth(42)
-        self.attach_btn.setFixedHeight(42)
+        self.attach_btn.setFixedSize(44, 42)
+        self.attach_btn.setStyleSheet("padding: 0px; font-size: 16px;")
         self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
         self.attach_btn.clicked.connect(self._attach_files_clicked)
         self.input = QLineEdit()
@@ -3502,13 +3519,16 @@ class Panel(QMainWindow):
         self.input.setCompleter(_slash_comp)
         self.send_btn = QPushButton("➤")
         self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setFixedWidth(46)
+        self.send_btn.setMinimumWidth(96)
         self.send_btn.setFixedHeight(42)
+        self.send_btn.setStyleSheet("padding: 8px 14px;")
         self.send_btn.clicked.connect(self._send)
         self.cancel_btn = QPushButton("■ Стоп")
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn.setMinimumWidth(86)
         self.cancel_btn.setFixedHeight(42)
+        self.cancel_btn.setStyleSheet("padding: 8px 12px;")
         self.cancel_btn.setToolTip("Остановить текущую генерацию ответа и речь")
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
@@ -4217,7 +4237,7 @@ class Panel(QMainWindow):
         r1.addWidget(self.studio_book_title, 2)
         r1.addWidget(self.studio_book_fmt)
         cv1.addLayout(r1)
-        r2 = QHBoxLayout()
+        r2 = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("🎨 Картинка", "image"),
             ("🎬 Видео", "video"),
@@ -4236,8 +4256,13 @@ class Panel(QMainWindow):
             "type": "studio.action", "action": "engine", "sub": "start", "engine": "comfyui",
         }))
         r2.addWidget(b_comfy)
-        r2.addStretch(1)
         cv1.addLayout(r2)
+        self.studio_prog = QProgressBar()
+        self.studio_prog.setRange(0, 100)
+        self.studio_prog.setValue(0)
+        self.studio_prog.setTextVisible(False)
+        self.studio_prog.hide()
+        cv1.addWidget(self.studio_prog)
         self.studio_out = QPlainTextEdit()
         self.studio_out.setReadOnly(True)
         self.studio_out.setMinimumHeight(140)
@@ -4250,6 +4275,14 @@ class Panel(QMainWindow):
         return w
 
     def _studio_send(self, action: str) -> None:
+        if hasattr(self, "studio_prog"):
+            if action in ("image", "video", "book", "engine"):
+                self.studio_prog.setValue(8)
+                self.studio_prog.show()
+            else:
+                self.studio_prog.hide()
+        if hasattr(self, "studio_out") and action != "status":
+            self.studio_out.setPlainText("Выполняю запрос в Студии…")
         self.bus.send({
             "type": "studio.action",
             "action": action,
@@ -4286,8 +4319,9 @@ class Panel(QMainWindow):
         self.appgen_prog = QProgressBar()
         self.appgen_prog.setRange(0, 100)
         self.appgen_prog.setValue(0)
+        self.appgen_prog.setTextVisible(False)
         cv.addWidget(self.appgen_prog)
-        rb = QHBoxLayout()
+        rb = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("⚡ Создать", "generate"),
             ("▶ Запустить", "start"),
@@ -4313,6 +4347,10 @@ class Panel(QMainWindow):
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
+        if hasattr(self, "appgen_prog") and action == "generate":
+            self.appgen_prog.setValue(5)
+        if hasattr(self, "appgen_out") and action not in ("list", "logs"):
+            self.appgen_out.setPlainText("Выполняю операцию…")
         msg = {
             "type": "appgen.action",
             "action": action,
@@ -4338,29 +4376,22 @@ class Panel(QMainWindow):
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         self.archmap_repo = QLineEdit()
-        self.archmap_repo.setPlaceholderText("Путь к репозиторию (пусто — пакет Ноя)")
+        self.archmap_repo.setPlaceholderText("Путь к локальной папке или GitHub URL (пусто — пакет Ноя)")
         self.archmap_desc = QLineEdit()
         self.archmap_desc.setPlaceholderText("Или описание: Gateway -> Auth -> Postgres; Worker -> Redis")
         cv.addWidget(self.archmap_repo)
         cv.addWidget(self.archmap_desc)
-        r = QHBoxLayout()
+        r = FlowLayout(margin=0, spacing=8)
         b_gen = QPushButton("🗺 Построить (SVG + HTML)")
         b_gen.setObjectName("ghost")
         b_gen.setCursor(Qt.PointingHandCursor)
-        b_gen.clicked.connect(lambda: self.bus.send({
-            "type": "archmap.action",
-            "action": "generate",
-            "fmt": "svg",
-            "repo_path": self.archmap_repo.text().strip(),
-            "description": self.archmap_desc.text().strip(),
-        }))
+        b_gen.clicked.connect(self._archmap_build_clicked)
         b_open = QPushButton("🌐 Открыть HTML-карту")
         b_open.setObjectName("ghost")
         b_open.setCursor(Qt.PointingHandCursor)
         b_open.clicked.connect(self._open_archmap_html)
         r.addWidget(b_gen)
         r.addWidget(b_open)
-        r.addStretch(1)
         cv.addLayout(r)
         self._archmap_html_path = ""
         self.archmap_out = QPlainTextEdit()
@@ -4370,6 +4401,17 @@ class Panel(QMainWindow):
         v.addWidget(c)
         v.addStretch(1)
         return w
+
+    def _archmap_build_clicked(self) -> None:
+        if hasattr(self, "archmap_out"):
+            self.archmap_out.setPlainText("Строю карту архитектуры…")
+        self.bus.send({
+            "type": "archmap.action",
+            "action": "generate",
+            "fmt": "svg",
+            "repo_path": self.archmap_repo.text().strip(),
+            "description": self.archmap_desc.text().strip(),
+        })
 
     def _open_archmap_html(self) -> None:
         p = str(getattr(self, "_archmap_html_path", "") or "")
@@ -4395,14 +4437,14 @@ class Panel(QMainWindow):
         self.lbl_sec_guard_status.setWordWrap(True)
         gv.addWidget(self.lbl_sec_guard_status)
 
-        g_top = QHBoxLayout()
+        g_top = FlowLayout(margin=0, spacing=8)
         self.cb_sec_auto_adapt = QCheckBox("Автоадаптация белых списков (безопасные сервисы из настроек)")
         try:
             self.cb_sec_auto_adapt.setChecked(supervisor_mod.is_auto_adapt_enabled())
         except Exception:
             self.cb_sec_auto_adapt.setChecked(True)
         self.cb_sec_auto_adapt.toggled.connect(self._sec_auto_adapt_toggled)
-        g_top.addWidget(self.cb_sec_auto_adapt, 1)
+        g_top.addWidget(self.cb_sec_auto_adapt)
         btn_adapt_now = QPushButton("⚡ Адаптировать сейчас")
         btn_adapt_now.setObjectName("ghost")
         btn_adapt_now.setCursor(Qt.PointingHandCursor)
@@ -4435,7 +4477,7 @@ class Panel(QMainWindow):
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
-        r = QHBoxLayout()
+        r = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("🛡 Статус защиты", "status"),
             ("⚡ Отчёт адаптации", "adapt_whitelist"),
@@ -4481,7 +4523,7 @@ class Panel(QMainWindow):
         r_rule.addWidget(self.auto_rule_name, 1)
         r_rule.addWidget(self.auto_rule_act, 1)
         cv.addLayout(r_rule)
-        r = QHBoxLayout()
+        r = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("↻ Статус n8n", "status"),
             ("▶ Запустить n8n", "setup"),
@@ -4522,7 +4564,7 @@ class Panel(QMainWindow):
         self.sa_query = QLineEdit()
         self.sa_query.setPlaceholderText("Запрос для FTS5-поиска или путь к документу для DeepDoc RAG…")
         cv.addWidget(self.sa_query)
-        r = QHBoxLayout()
+        r = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("🔎 FTS5 поиск", "fts_search"),
             ("📑 В RAG (DeepDoc)", "ingest_doc"),
@@ -4570,7 +4612,7 @@ class Panel(QMainWindow):
         self.mp_review_path = QLineEdit()
         self.mp_review_path.setPlaceholderText("Путь к .py/.js файлу для двухфазного код-ревью…")
         cv.addWidget(self.mp_review_path)
-        r = QHBoxLayout()
+        r = FlowLayout(margin=0, spacing=8)
         for lbl, act in (
             ("↻ Статус мозгов и GPU", "status"),
             ("🧹 Освободить VRAM", "release_vram"),
@@ -5257,38 +5299,161 @@ class Panel(QMainWindow):
         iv.addWidget(gb_selfdev)
         self._settings_extra.append(gb_selfdev)
 
-        # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru) и VirusTotal API
+        # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru, Gmail, несколько ящиков) и VirusTotal API
         _ecfg = self.cfg.get("email", {})
         _sec_vt = (self.cfg.get("security", {}) or {}).get("virustotal", {}) or {}
-        gb_integ = QGroupBox("Почта (IMAP / SMTP — Яндекс, Mail.ru) и безопасность (VirusTotal)")
+        gb_integ = QGroupBox("Почта (IMAP / SMTP — Яндекс, Mail.ru, Gmail, несколько ящиков) и безопасность")
         flin = QFormLayout(gb_integ)
         self.cb_email_on = QCheckBox("Включить почту (стандартный IMAP/SMTP для чтения и отправки писем)")
         self.cb_email_on.setChecked(bool(_ecfg.get("enabled", True)))
         flin.addRow(self.cb_email_on)
+
+        self._email_accounts_data: list[dict] = [
+            dict(a) for a in (_ecfg.get("accounts") or []) if isinstance(a, dict)
+        ]
+        if not self._email_accounts_data and (_ecfg.get("address") or _ecfg.get("password")):
+            self._email_accounts_data.append({
+                "id": str(_ecfg.get("address") or _ecfg.get("preset") or "yandex"),
+                "preset": str(_ecfg.get("preset") or "yandex"),
+                "address": str(_ecfg.get("address") or ""),
+                "password": str(_ecfg.get("password") or ""),
+                "imap_host": str(_ecfg.get("imap_host") or "imap.yandex.ru"),
+                "imap_port": int(_ecfg.get("imap_port") or 993),
+                "smtp_host": str(_ecfg.get("smtp_host") or "smtp.yandex.ru"),
+                "smtp_port": int(_ecfg.get("smtp_port") or 465),
+                "use_ssl": bool(_ecfg.get("use_ssl", True)),
+            })
+
+        _acc_row = QHBoxLayout()
+        self.cmb_email_accounts = QComboBox()
+        _no_wheel(self.cmb_email_accounts)
+        _btn_acc_add = QPushButton("＋ Добавить ящик")
+        _btn_acc_add.setObjectName("miniGhost")
+        _btn_acc_add.setCursor(Qt.PointingHandCursor)
+        _btn_acc_del = QPushButton("🗑")
+        _btn_acc_del.setObjectName("miniGhost")
+        _btn_acc_del.setCursor(Qt.PointingHandCursor)
+        _btn_acc_del.setToolTip("Удалить выбранный почтовый ящик")
+        _acc_row.addWidget(self.cmb_email_accounts, 1)
+        _acc_row.addWidget(_btn_acc_add)
+        _acc_row.addWidget(_btn_acc_del)
+        flin.addRow("Почтовые ящики:", _acc_row)
+
         self.cmb_email_preset = QComboBox()
-        self.cmb_email_preset.addItems(["yandex", "mailru", "custom"])
+        self.cmb_email_preset.addItems(["yandex", "mailru", "gmail", "custom"])
         self.cmb_email_preset.setCurrentText(str(_ecfg.get("preset", "yandex")))
         _no_wheel(self.cmb_email_preset)
         flin.addRow("Почтовый сервис:", self.cmb_email_preset)
         self.ed_email_addr = QLineEdit(str(_ecfg.get("address", "")))
-        self.ed_email_addr.setPlaceholderText("user@yandex.ru")
+        self.ed_email_addr.setPlaceholderText("user@yandex.ru / user@gmail.com")
         flin.addRow("Email (логин):", self.ed_email_addr)
         self.ed_email_pass = QLineEdit(str(_ecfg.get("password", "")))
         self.ed_email_pass.setEchoMode(QLineEdit.Password)
-        self.ed_email_pass.setPlaceholderText("Пароль приложения (id.yandex.ru → Безопасность → Пароли приложений)")
+        self.ed_email_pass.setPlaceholderText("Пароль приложения (Яндекс ID / Google App Password)")
         flin.addRow("Пароль приложения:", self.ed_email_pass)
         self.ed_email_imap = QLineEdit(str(_ecfg.get("imap_host", "imap.yandex.ru")))
         self.ed_email_smtp = QLineEdit(str(_ecfg.get("smtp_host", "smtp.yandex.ru")))
         flin.addRow("IMAP-сервер:", self.ed_email_imap)
         flin.addRow("SMTP-сервер:", self.ed_email_smtp)
 
+        def _refresh_mail_accounts_combo(select_idx: int = 0) -> None:
+            self.cmb_email_accounts.blockSignals(True)
+            self.cmb_email_accounts.clear()
+            if not self._email_accounts_data:
+                self.cmb_email_accounts.addItem("(основной ящик)", -1)
+            else:
+                for i, acc in enumerate(self._email_accounts_data):
+                    addr = str(acc.get("address") or "(новый ящик)")
+                    pr = str(acc.get("preset") or "custom")
+                    self.cmb_email_accounts.addItem(f"[{pr}] {addr}", i)
+                if 0 <= select_idx < len(self._email_accounts_data):
+                    self.cmb_email_accounts.setCurrentIndex(select_idx)
+            self.cmb_email_accounts.blockSignals(False)
+
+        def _load_mail_account_fields(idx: int) -> None:
+            if not (0 <= idx < len(self._email_accounts_data)):
+                return
+            acc = self._email_accounts_data[idx]
+            self.cmb_email_preset.blockSignals(True)
+            self.cmb_email_preset.setCurrentText(str(acc.get("preset") or "yandex"))
+            self.cmb_email_preset.blockSignals(False)
+            self.ed_email_addr.setText(str(acc.get("address") or ""))
+            self.ed_email_pass.setText(str(acc.get("password") or ""))
+            self.ed_email_imap.setText(str(acc.get("imap_host") or "imap.yandex.ru"))
+            self.ed_email_smtp.setText(str(acc.get("smtp_host") or "smtp.yandex.ru"))
+
+        def _on_mail_account_selected(combo_idx: int) -> None:
+            data_idx = self.cmb_email_accounts.itemData(combo_idx)
+            if isinstance(data_idx, int) and data_idx >= 0:
+                _load_mail_account_fields(data_idx)
+
+        def _add_mail_account() -> None:
+            cur_addr = self.ed_email_addr.text().strip()
+            cur_pass = self.ed_email_pass.text()
+            cur_preset = self.cmb_email_preset.currentText().strip() or "yandex"
+            if cur_addr or cur_pass:
+                entry = {
+                    "id": cur_addr or f"acc-{len(self._email_accounts_data) + 1}",
+                    "preset": cur_preset,
+                    "address": cur_addr,
+                    "password": cur_pass,
+                    "imap_host": self.ed_email_imap.text().strip() or "imap.yandex.ru",
+                    "imap_port": 993,
+                    "smtp_host": self.ed_email_smtp.text().strip() or "smtp.yandex.ru",
+                    "smtp_port": 465,
+                    "use_ssl": True,
+                }
+                existing = next((i for i, a in enumerate(self._email_accounts_data)
+                                 if str(a.get("address") or "").lower() == cur_addr.lower() and cur_addr), None)
+                if existing is not None:
+                    self._email_accounts_data[existing] = entry
+                else:
+                    self._email_accounts_data.append(entry)
+            new_idx = len(self._email_accounts_data)
+            self._email_accounts_data.append({
+                "id": f"gmail-{new_idx + 1}",
+                "preset": "gmail",
+                "address": "",
+                "password": "",
+                "imap_host": "imap.gmail.com",
+                "imap_port": 993,
+                "smtp_host": "smtp.gmail.com",
+                "smtp_port": 465,
+                "use_ssl": True,
+            })
+            _refresh_mail_accounts_combo(new_idx)
+            _load_mail_account_fields(new_idx)
+
+        def _del_mail_account() -> None:
+            idx = self.cmb_email_accounts.currentData()
+            if isinstance(idx, int) and 0 <= idx < len(self._email_accounts_data):
+                self._email_accounts_data.pop(idx)
+                _refresh_mail_accounts_combo(max(0, idx - 1))
+                if self._email_accounts_data:
+                    _load_mail_account_fields(max(0, idx - 1))
+                else:
+                    self.ed_email_addr.clear()
+                    self.ed_email_pass.clear()
+                self._save_settings(silent=True)
+
+        _refresh_mail_accounts_combo(0)
+        self.cmb_email_accounts.currentIndexChanged.connect(_on_mail_account_selected)
+        _btn_acc_add.clicked.connect(_add_mail_account)
+        _btn_acc_del.clicked.connect(_del_mail_account)
+
         def _apply_mail_preset(pr: str) -> None:
             if pr == "yandex":
                 self.ed_email_imap.setText("imap.yandex.ru")
                 self.ed_email_smtp.setText("smtp.yandex.ru")
+                self.ed_email_addr.setPlaceholderText("user@yandex.ru")
             elif pr == "mailru":
                 self.ed_email_imap.setText("imap.mail.ru")
                 self.ed_email_smtp.setText("smtp.mail.ru")
+                self.ed_email_addr.setPlaceholderText("user@mail.ru")
+            elif pr == "gmail":
+                self.ed_email_imap.setText("imap.gmail.com")
+                self.ed_email_smtp.setText("smtp.gmail.com")
+                self.ed_email_addr.setPlaceholderText("user@gmail.com")
 
         self.cmb_email_preset.currentTextChanged.connect(_apply_mail_preset)
         self.ed_vt_key = QLineEdit(str(_sec_vt.get("api_key", "")))
@@ -7734,6 +7899,9 @@ class Panel(QMainWindow):
             elif msg.get("quick") or not msg.get("ok"):
                 self._toast(APP_NAME, f"{ok} {act_name}: {res_txt[:150]}", 5000)
                 self._show_banner("Быстрое действие", f"{ok} {res_txt[:180]}", 6000)
+            if msg.get("quick") and hasattr(self, "home_quick_out"):
+                self.home_quick_out.setText(f"{badge} {act_name}: {res_txt[:360]}")
+                self.home_quick_out.show()
         elif mtype == "memory.sessions":
             self._fill_sessions(msg.get("items") or [], msg.get("current") or "")
             self._boot_tick("sessions")
@@ -8124,7 +8292,15 @@ class Panel(QMainWindow):
                         lines.append(f"  ✖ {it.get('host')} — {it.get('reason')}")
                     self.security_out.setPlainText("\n".join(lines))
                 self._toast(APP_NAME, note, 4000)
+        elif mtype == "studio.progress":
+            if hasattr(self, "studio_prog"):
+                self.studio_prog.setValue(int(msg.get("pct") or 0))
+                self.studio_prog.show()
+            if hasattr(self, "studio_out") and msg.get("note"):
+                self.studio_out.appendPlainText(str(msg.get("note")))
         elif mtype == "studio.result":
+            if hasattr(self, "studio_prog"):
+                self.studio_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "studio_out"):
                 self.studio_out.setPlainText(str(msg.get("message") or ""))
             if hasattr(self, "studio_gallery_list") and msg.get("gallery") is not None:
@@ -8138,7 +8314,7 @@ class Panel(QMainWindow):
                 self.appgen_out.appendPlainText(str(msg.get("note")))
         elif mtype == "appgen.result":
             if hasattr(self, "appgen_prog") and msg.get("action") == "generate":
-                self.appgen_prog.setValue(100)
+                self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "archmap.result":
@@ -8208,7 +8384,19 @@ class Panel(QMainWindow):
         self._update_know_chips()
 
     def _set_status(self, state: str, detail: str = "") -> None:
-        label = STATE_LABELS.get(state, state)
+        code = getattr(self, "_ui_lang", "ru")
+        _st_keys = {
+            "idle": "status.ready",
+            "thinking": "status.thinking",
+            "listening": "status.listening",
+            "speaking": "status.speaking",
+            "offline": "status.offline",
+        }
+        if state in _st_keys:
+            label = i18nmod.tr(_st_keys[state], code)
+        else:
+            label = STATE_LABELS.get(state, state)
+        self._last_status_state = state
         self.status_label.setText(label)
         busy = state in ("thinking", "acting", "streaming")
         if hasattr(self, "cancel_btn"):
@@ -8707,6 +8895,35 @@ class Panel(QMainWindow):
         _em["password"] = self.ed_email_pass.text()
         _em["imap_host"] = self.ed_email_imap.text().strip() or "imap.yandex.ru"
         _em["smtp_host"] = self.ed_email_smtp.text().strip() or "smtp.yandex.ru"
+        if hasattr(self, "_email_accounts_data"):
+            cur_idx = (
+                self.cmb_email_accounts.currentData()
+                if hasattr(self, "cmb_email_accounts") else None
+            )
+            cur_entry = {
+                "id": _em["address"] or _em["preset"],
+                "preset": _em["preset"],
+                "address": _em["address"],
+                "password": _em["password"],
+                "imap_host": _em["imap_host"],
+                "imap_port": 993,
+                "smtp_host": _em["smtp_host"],
+                "smtp_port": 465,
+                "use_ssl": True,
+            }
+            if isinstance(cur_idx, int) and 0 <= cur_idx < len(self._email_accounts_data):
+                self._email_accounts_data[cur_idx] = cur_entry
+            elif _em["address"] or _em["password"]:
+                matched = next((i for i, a in enumerate(self._email_accounts_data)
+                                if str(a.get("address") or "").lower() == _em["address"].lower()), None)
+                if matched is not None:
+                    self._email_accounts_data[matched] = cur_entry
+                else:
+                    self._email_accounts_data.append(cur_entry)
+            _em["accounts"] = [dict(a) for a in self._email_accounts_data if a.get("address") or a.get("password")]
+            _em["active_account"] = _em["address"]
+            if hasattr(self, "cmb_email_accounts") and isinstance(cur_idx, int) and 0 <= cur_idx < len(self._email_accounts_data):
+                self.cmb_email_accounts.setItemText(cur_idx, f"[{_em['preset']}] {_em['address'] or '(новый ящик)'}")
         _sec = cfg.setdefault("security", {})
         _vt = _sec.setdefault("virustotal", {})
         _vt["api_key"] = self.ed_vt_key.text().strip()
@@ -9047,47 +9264,40 @@ class Panel(QMainWindow):
             self._toast(APP_NAME, f"Импорт модели не удался: {exc}", 7000)
 
     def _apply_ui_language(self, lang: str) -> None:
-        """Применить локализацию интерфейса (ru / en / fallback en) на лету."""
+        """Применить локализацию интерфейса (все 7 языков из STRINGS) на лету."""
         code = i18nmod.normalize_lang(lang, default="ru")
         self._ui_lang = code
         try:
             self.setWindowTitle(i18nmod.tr("app.title", code))
         except Exception:
             pass
-        nav_keys = {
+        page_i18n_keys = {
+            0: "nav.home",
             1: "nav.chat",
+            2: "nav.remind",
+            3: "nav.memory",
             4: "nav.tools",
             5: "nav.settings",
             6: "nav.journal",
+            7: "nav.profiles",
+            8: "nav.contacts",
+            9: "nav.skills",
+            10: "nav.projects",
+            11: "nav.files",
             12: "nav.mind",
+            13: "nav.studio",
+            14: "nav.appgen",
+            15: "nav.archmap",
+            16: "nav.security",
+            17: "nav.automation",
+            18: "nav.search_agents",
+            19: "nav.mind_pro",
         }
-        en_pages = {
-            0: "Command Center",
-            1: i18nmod.tr("nav.chat", code),
-            2: "Reminders",
-            3: "Memory",
-            4: "Actions",
-            5: i18nmod.tr("nav.settings", code),
-            6: i18nmod.tr("nav.journal", code),
-            7: "Profiles",
-            8: "Contacts",
-            9: "Skills",
-            10: "Projects",
-            11: "Explorer",
-            12: i18nmod.tr("nav.mind", code),
-            13: "Studio",
-            14: "Apps",
-            15: "Architecture",
-            16: i18nmod.tr("nav.security", code),
-            17: "Auto & Office",
-            18: "Search & Agents",
-            19: "Mind PRO",
-        }
-        ru_pages = dict(self.PAGE_LABELS)
         for b in getattr(self, "nav_buttons", []) or []:
             try:
                 pidx = int(b.property("page") or 0)
-                lbl = ru_pages.get(pidx, "") if code == "ru" else en_pages.get(pidx, nav_keys.get(pidx, ""))
+                key = page_i18n_keys.get(pidx, "")
+                lbl = i18nmod.tr(key, code) if key else ""
                 if lbl:
                     b.setProperty("label", lbl)
                     b.setToolTip(lbl)
@@ -9095,6 +9305,18 @@ class Panel(QMainWindow):
                         b.setText(lbl)
             except Exception:
                 pass
+        if hasattr(self, "stack") and self.stack is not None:
+            for pidx, key in page_i18n_keys.items():
+                if pidx == 0:
+                    continue
+                try:
+                    pg = self.stack.widget(pidx)
+                    if pg is not None:
+                        cap = pg.findChild(QLabel, "page")
+                        if cap is not None:
+                            cap.setText(i18nmod.tr(key, code))
+                except Exception:
+                    pass
         _group_keys = ("nav.group.noah", "nav.group.personal", "nav.group.tools",
                        "nav.group.pro", "nav.group.system")
         for g_lbl, g_key in zip(getattr(self, "_nav_group_labels", []) or [], _group_keys):
@@ -9128,6 +9350,17 @@ class Panel(QMainWindow):
         if hasattr(self, "send_btn") and self.send_btn is not None:
             try:
                 self.send_btn.setText(i18nmod.tr("btn.send", code))
+                self.send_btn.adjustSize()
+            except Exception:
+                pass
+        if hasattr(self, "cancel_btn") and self.cancel_btn is not None:
+            try:
+                self.cancel_btn.setText("■ " + i18nmod.tr("btn.stop", code))
+            except Exception:
+                pass
+        if hasattr(self, "_last_status_state"):
+            try:
+                self._set_status(self._last_status_state)
             except Exception:
                 pass
 
@@ -9372,6 +9605,7 @@ class Panel(QMainWindow):
                 if hasattr(self, "btn_autoprovision"):
                     self.btn_autoprovision.setEnabled(True)
                     self.btn_autoprovision.setText("Подобрать и скачать всё")
+                self._dl_emit("done", note="Автоподбор локальных моделей уже выполнен или идёт в ядре.")
         except Exception as exc:
             self.autoprovision_done.emit({"ok": False, "error": str(exc)})
 
@@ -9382,6 +9616,7 @@ class Panel(QMainWindow):
             self.btn_autoprovision.setText("Подобрать и скачать всё")
         data = res if isinstance(res, dict) else {}
         if data.get("skipped"):
+            self._dl_emit("done", note="Локальные модели уже подбираются / готовы.")
             return
         try:
             self.cfg = cfgmod.load()

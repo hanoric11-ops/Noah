@@ -1,7 +1,7 @@
 ---
 name: bgpt-paper-search
 title: Поиск научных статей и тезисов (BGPT)
-description: Searches BGPT scientific papers by topic or DOI and retrieves claim-level evidence extracted from full text, including experiments, reported statistics, scope, limitations, and provenance. Use for literature reviews, evidence synthesis, and finding experimental details beyond abstracts.
+description: "Поиск научных статей BGPT по теме или DOI с извлечением фактических утверждений из полного текста, статистики экспериментов, ограничений и первоисточников."
 license: MIT
 compatibility: Requires a configured remote BGPT MCP connection and internet access to bgpt.pro. A stdio bridge additionally needs Node.js/npm. Paid access requires a BGPT API key configured as an Authorization header.
 metadata:

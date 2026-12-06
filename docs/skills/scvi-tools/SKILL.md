@@ -1,7 +1,7 @@
 ---
 name: scvi-tools
 title: Вероятностные модели одноклеточных данных (scvi-tools)
-description: Fits probabilistic models for single-cell omics, including scVI batch integration, scANVI annotation, totalVI CITE-seq, MultiVI RNA/ATAC integration, and posterior differential expression. Use for generative modeling, reference mapping, multimodal analysis, or model-based uncertainty; use scanpy for standard preprocessing and exploratory analysis.
+description: "Вероятностное моделирование одноклеточных данных (scVI, scANVI, totalVI, MultiVI): интеграция батчей, перенос аннотаций, CITE-seq и дифференциальная экспрессия."
 license: BSD-3-Clause license
 compatibility: Requires Python 3.12+ and scvi-tools with model-specific dependencies. CPU supported; accelerator requirements depend on PyTorch and hardware. Network access is needed for installation or optional dataset/genome downloads, not local model fitting.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: cobrapy
 title: Моделирование метаболизма (COBRApy)
-description: Performs constraint-based metabolic modeling with COBRApy, including FBA, pFBA, FVA, gene knockouts, flux sampling, growth media, production envelopes, gap filling, and SBML model validation for systems biology and metabolic engineering.
+description: "Ограничительное моделирование метаболизма в COBRApy: анализ баланса потоков (FBA, pFBA, FVA), нокауты генов, выборка потоков и валидация моделей SBML."
 license: GPL-2.0 license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.9+ and cobra; examples tested with Python 3.12 and cobra 0.32.1. GLPK installs via swiglpk; commercial solvers need separate installation/licensing. Remote model downloads need network access; bundled textbook examples run offline.

@@ -1,7 +1,7 @@
 ---
 name: pydicom
 title: Работа с медицинскими DICOM-снимками (pydicom)
-description: Reads, inspects, writes, transforms, and preflights local DICOM datasets and pixel data. Applies to DICOM metadata, transfer syntaxes, compression plugins, frames, private elements, JSON, and bounded de-identification review.
+description: "Чтение, инспекция, трансформация и проверка локальных медицинских снимков DICOM в pydicom: метаданные, синтаксисы передачи, сжатие и деидентификация."
 license: MIT
 compatibility: Python 3.12+ for the tested pixel stack; pydicom 3.0.2 alone needs Python 3.10+; optional pinned NumPy, Pillow, and pixel plugins. Helper CLIs are local-only and require authorized data.
 metadata:

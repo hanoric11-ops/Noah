@@ -1,7 +1,7 @@
 ---
 name: consciousness-council
 title: Совет множественных перспектив
-description: Structures a multi-perspective council exercise for decisions, research trade-offs, and creative challenges. Simulates thinking archetypes, separates evidence from assumptions and values, and synthesizes a conditional recommendation. Use when the user requests a council, panel, devil's advocate analysis, "mind council", or deliberate comparison of perspectives on a difficult choice.
+description: "Структурированный многоперспективный анализ сложных решений, исследовательских компромиссов и творческих задач с разделением фактов, допущений и ценностей."
 license: MIT license
 metadata:
   version: "1.2"

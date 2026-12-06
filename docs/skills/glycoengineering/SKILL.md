@@ -1,7 +1,7 @@
 ---
 name: glycoengineering
 title: Гликоинженерия и анализ гликозилирования
-description: Analyzes and engineers protein glycosylation by scanning canonical N-glycosylation sequons, describing S/T-rich regions, checking curated glycan evidence, and preparing NetNGlyc, NetOGlyc and GlycoSHIELD workflows. Use for glycoprotein engineering, antibody Fc glycosylation, glycan shielding, and site-specific glycoproteomics interpretation.
+description: "Анализ и инженерия гликозилирования белков: поиск канонических секвенов N-гликозилирования, S/T-богатых участков и подготовка пайплайнов NetNGlyc/GlycoSHIELD."
 license: Unknown
 compatibility: Local sequence helpers require Python 3.10+. Public GlyTouCan lookup requires requests and network access. DTU predictors use a browser; optional GlycoSHIELD needs a separate source installation, glycan libraries, and GROMACS for SASA analysis.
 metadata:

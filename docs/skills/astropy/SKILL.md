@@ -1,7 +1,7 @@
 ---
 name: astropy
 title: Астрономия и астрофизика (Astropy)
-description: Core Python library for astronomy and astrophysics workflows that need Astropy APIs, including units/quantities, coordinates, FITS I/O, tables, time systems, WCS, and cosmology. Use when implementing or debugging astronomical data analysis code with Astropy.
+description: "Базовая библиотека Python для астрономии и астрофизики: физические единицы, системы координат, чтение и запись FITS, астрономическое время, WCS и космологические расчёты."
 license: BSD-3-Clause license
 compatibility: Requires Python 3.11+, Astropy 8.0.1 and NumPy 2+; SciPy for cosmology, matching and fitting (uv for installation). Some features (object name resolution, site lookups, remote FITS reads, IERS updates) need network access.
 metadata:

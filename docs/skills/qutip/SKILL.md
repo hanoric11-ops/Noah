@@ -1,7 +1,7 @@
 ---
 name: qutip
 title: Открытые квантовые системы (QuTiP 5)
-description: Simulate and audit closed and open quantum-system models with QuTiP 5, including deterministic, trajectory, steady-state, spectral, and phase-space workflows. Use for local quantum-dynamics work where physical assumptions, dimensions, and numerical convergence must be explicit.
+description: "Моделирование и аудит замкнутых и открытых квантовых систем в QuTiP 5: уравнения Шрёдингера и Линдблада, квантовые траектории, стационарные состояния и спектры."
 license: MIT
 compatibility: Requires Python 3.11+, uv, and qutip==5.3.1 for executable simulations. Bundled planners and all script help run with the Python standard library; plotting requires the graphics extra. No network service or credentials are used.
 metadata:

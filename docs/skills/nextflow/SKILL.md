@@ -1,7 +1,7 @@
 ---
 name: nextflow
 title: Воспроизводимые пайплайны (Nextflow)
-description: Builds, runs, and debugs Nextflow DSL2 pipelines and nf-core workflows. Use for Nextflow, nf-core, .nf files, nextflow.config, processes/channels/operators, samplesheets, nf-test, modules/subworkflows, container and executor configuration, HPC/SLURM or cloud deployment, and failed or resumed pipeline runs.
+description: "Разработка, запуск и отладка воспроизводимых пайплайнов Nextflow DSL2 и модулей nf-core: файлы .nf, nextflow.config, samplesheets и тестирование nf-test."
 license: Apache-2.0
 compatibility: Requires Bash 3.2+, Java 17-26 and Nextflow. nf-core tools requires Python 3.10+. Containers, scheduler access and network or service credentials depend on the selected workflow.
 metadata:

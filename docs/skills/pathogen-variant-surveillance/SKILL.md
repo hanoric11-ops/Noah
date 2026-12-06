@@ -1,7 +1,7 @@
 ---
 name: pathogen-variant-surveillance
 title: Эпиднадзор за штаммами патогенов (LAPIS)
-description: Queries public GenSpectrum LAPIS data for pathogen genomic surveillance, current lineage nomenclature, weekly sequence proportions, reporting delays, and descriptive mutation frequencies. Use for variant surveillance, Pango lineage validation, dominant submitted lineages, Nextclade assignment provenance, SARS-CoV-2, influenza/H5N1 clades, RSV, mpox, measles, dengue, or LAPIS queries. Distinguishes sequence prevalence from infection prevalence, clades from genotypes, missing calls from reference matches, and sampling changes from biological growth advantage.
+description: "Запросы к открытым данным геномного эпиднадзора GenSpectrum LAPIS: циркулирующие штаммы патогенов, недельные доли вариантов и частота мутаций."
 license: MIT
 compatibility: Requires Python 3.11+. Scripts use only the standard library. Needs network access to public LAPIS deployments on lapis.cov-spectrum.org, lapis.genspectrum.org, lapis.pathoplexus.org and raw.githubusercontent.com for pango-designation. No credentials for these public queries.
 allowed-tools: Read Write Edit Bash

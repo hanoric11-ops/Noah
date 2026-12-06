@@ -1,7 +1,7 @@
 ---
 name: hugging-science
 title: Научные модели и датасеты Hugging Science
-description: Discovers and evaluates scientific datasets, models, methodology posts, and Spaces through the Hugging Science catalog. Used when selecting scientific ML resources in biology, chemistry, genomics, materials, climate, physics, astronomy, medicine, mathematics, protein design, single-cell analysis, or PDE modeling, and when checking their actual datasets, Transformers, native-runtime, Inference Providers, or Gradio interfaces.
+description: "Поиск и оценка открытых научных моделей, датасетов, методик и Spaces в каталоге Hugging Science для биологии, химии, физики и климатологии."
 compatibility: Requires Python 3.10+ and network access for the standard-library catalog fetcher. Resource use needs the matching scientific runtime; optional HF_TOKEN for gated access.
 metadata:
   version: "1.5"

@@ -1,7 +1,7 @@
 ---
 name: matlab
 title: Численные расчёты MATLAB и GNU Octave
-description: Builds, reviews, migrates, and plans MATLAB or GNU Octave numerical workflows. Use for arrays, tabular/time data, tests, projects, graphics, MAT files, and explicit Python interoperability.
+description: "Разработка, проверка и перенос численных расчётов MATLAB и GNU Octave: матричные операции, временные ряды, MAT-файлы, графики и взаимодействие с Python."
 license: MIT
 compatibility: >-
   Documentation is pinned where noted to proprietary MATLAB R2026a and free
