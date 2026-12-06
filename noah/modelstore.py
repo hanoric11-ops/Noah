@@ -208,7 +208,7 @@ def _is_isolated_data_env() -> bool:
         return True
     try:
         from noah import paths as _paths
-        if getattr(_paths, "_data_override", None) is not None:
+        if getattr(_paths, "_config_override", None) is not None:
             return True
     except Exception:
         pass
@@ -308,19 +308,13 @@ def select_optimal_models_dir(
 ) -> tuple[Path, dict]:
     """Выбрать оптимальную папку хранения моделей с учётом свободного места на всех дисках."""
     default_dir = app_data_dir() / "models"
-    if _is_isolated_data_env() and candidates is None:
-        default_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            du = shutil.disk_usage(default_dir)
-            free_gb = round(du.free / (1 << 30), 2)
-        except Exception:
-            free_gb = 0.0
-        return default_dir, {"path": str(default_dir), "free_gb": free_gb, "reason": "изолированный каталог"}
-
     if candidates is None:
-        from noah.config import load as _load_cfg
-        cfg = _load_cfg()
-        saved = str((cfg.get("brains") or {}).get("models_dir") or "").strip()
+        try:
+            from noah.config import load as _load_cfg
+            cfg = _load_cfg()
+            saved = str((cfg.get("brains") or {}).get("models_dir") or "").strip()
+        except Exception:
+            saved = ""
         if saved:
             sp = Path(saved)
             try:
@@ -332,6 +326,14 @@ def select_optimal_models_dir(
                         return sp, {"path": str(sp), "free_gb": s_free, "reason": "выбранная папка моделей"}
             except Exception:
                 pass
+        if _is_isolated_data_env():
+            default_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                du = shutil.disk_usage(default_dir)
+                free_gb = round(du.free / (1 << 30), 2)
+            except Exception:
+                free_gb = 0.0
+            return default_dir, {"path": str(default_dir), "free_gb": free_gb, "reason": "изолированный каталог"}
         cands = discover_storage_candidates()
     else:
         cands = list(candidates)
@@ -376,17 +378,16 @@ def select_optimal_models_dir(
 
 
 def models_dir() -> Path:
-    """Папка локальных моделей (либо оптимальный диск из config, либо data/models)."""
-    if not _is_isolated_data_env():
-        try:
-            from noah.config import load as _load_cfg
-            saved = str(((_load_cfg().get("brains") or {}).get("models_dir")) or "").strip()
-            if saved:
-                sp = Path(saved)
-                if _dir_writable(sp):
-                    return sp
-        except Exception:
-            pass
+    """Папка локальных моделей (либо явно выбранный путь из config, либо data/models)."""
+    try:
+        from noah.config import load as _load_cfg
+        saved = str(((_load_cfg().get("brains") or {}).get("models_dir")) or "").strip()
+        if saved:
+            sp = Path(saved)
+            if _dir_writable(sp):
+                return sp
+    except Exception:
+        pass
     p = app_data_dir() / "models"
     p.mkdir(parents=True, exist_ok=True)
     return p

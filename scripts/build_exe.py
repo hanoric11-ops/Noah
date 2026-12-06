@@ -429,11 +429,11 @@ LicenseFile=LICENSE_DISCLAIMER_RU.txt
 __ICON_LINE__UninstallDisplayIcon={app}\Noah.exe
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
 OutputDir=..\dist
 OutputBaseFilename=Noah-Setup-v__VERSION__
-Compression=lzma2/ultra64
+Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 WizardResizable=yes
@@ -547,6 +547,17 @@ begin
   end;
 end;
 
+function SelectedProfileLabel(): String;
+begin
+  case ProfilePage.SelectedValueIndex of
+    1: Result := CustomMessage('ProfLite');
+    2: Result := CustomMessage('ProfPerf');
+    3: Result := CustomMessage('ProfManual');
+  else
+    Result := CustomMessage('ProfRec');
+  end;
+end;
+
 procedure InitializeWizard();
 begin
   WizardForm.WelcomeLabel1.Caption := CustomMessage('WelcomeHeadline');
@@ -618,7 +629,7 @@ begin
   if MemoDirInfo <> '' then
     S := S + MemoDirInfo + NewLine + NewLine;
   S := S + CustomMessage('ModelsDirLabel') + NewLine + Space + ModelsDirPage.Values[0] + NewLine + NewLine;
-  S := S + CustomMessage('ProfileTitle') + ':' + NewLine + Space + ProfilePage.CheckListBox.Items[ProfilePage.SelectedValueIndex] + NewLine + NewLine;
+  S := S + CustomMessage('ProfileTitle') + ':' + NewLine + Space + SelectedProfileLabel() + NewLine + NewLine;
   if MemoGroupInfo <> '' then
     S := S + MemoGroupInfo + NewLine + NewLine;
   if MemoTasksInfo <> '' then
@@ -862,8 +873,8 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
         timeout=1800,
     )
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        return False, "Ошибка компиляции Inno Setup:\n" + "\n".join(tail[-10:]), None
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+        return False, "Ошибка компиляции Inno Setup:\n" + "\n".join(combined[-40:]), None
 
     setup_exe = ROOT / "dist" / f"Noah-Setup-v{_v}.exe"
     if not setup_exe.is_file() or setup_exe.stat().st_size < 1_000_000:
@@ -906,8 +917,8 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
         timeout=3600,
     )
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        return False, ("Сборка завершилась с ошибкой:\n" + "\n".join(tail[-8:]))
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+        return False, ("Сборка завершилась с ошибкой:\n" + "\n".join(combined[-40:]))
 
     exe = ROOT / "dist" / ("Noah.exe" if os.name == "nt" else "Noah")
     runtime_note = ""

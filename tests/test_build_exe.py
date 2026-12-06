@@ -122,7 +122,10 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
         be._clean_artifacts()
 
     # 2. Втягивание installer_prefs.json в config.py и профили firstrun
+    from noah import paths as paths_mod
+    from noah import modelstore as ms_mod
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("NOAH_DATA_DIR", raising=False)
     app_dir = tmp_path / "app"
     data_dir = tmp_path / "appdata"
     app_dir.mkdir(parents=True, exist_ok=True)
@@ -141,11 +144,15 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
         }, ensure_ascii=False),
         encoding="utf-8",
     )
+    monkeypatch.setattr(paths_mod, "_config_override", None)
+    monkeypatch.setattr(paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(paths_mod, "_app_data_done", False)
     monkeypatch.setattr(cfgmod, "BASE_DIR", app_dir)
     monkeypatch.setattr(cfgmod, "RESOURCE_DIR", app_dir)
     monkeypatch.setattr(cfgmod, "CONFIG_PATH", data_dir / "config.json")
     monkeypatch.setattr(cfgmod, "_DEFAULT_CONFIG_PATH", data_dir / "config.json")
     monkeypatch.setattr(cfgmod, "app_data_dir", lambda: data_dir)
+    monkeypatch.setattr(ms_mod, "app_data_dir", lambda: data_dir)
 
     loaded = cfgmod.load()
     assert loaded["legal"]["disclaimer_accepted"] is True

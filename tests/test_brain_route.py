@@ -97,8 +97,10 @@ class _FakeRouter:
 
 def test_core_chat_applies_adaptive_routing(tmp_path, monkeypatch):
     """В чате ядра route_task применяется перед вызовом мозга."""
-    from noah.paths import set_data_dir_override
-    set_data_dir_override(str(tmp_path))
+    from noah import paths as _paths_mod
+    monkeypatch.setattr(_paths_mod, "_config_override", str(tmp_path))
+    monkeypatch.setattr(_paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(_paths_mod, "_app_data_done", False)
     from noah.core import NoahCore
     core = NoahCore()
     router = _FakeRouter(routes={"code": "llama3"})
@@ -112,8 +114,10 @@ def test_core_chat_applies_adaptive_routing(tmp_path, monkeypatch):
 
 def test_core_chat_no_routes_no_switch(tmp_path, monkeypatch):
     """Без routes роутинг не вызывается (но мозг вызывается)."""
-    from noah.paths import set_data_dir_override
-    set_data_dir_override(str(tmp_path))
+    from noah import paths as _paths_mod
+    monkeypatch.setattr(_paths_mod, "_config_override", str(tmp_path))
+    monkeypatch.setattr(_paths_mod, "_app_data_cache", None)
+    monkeypatch.setattr(_paths_mod, "_app_data_done", False)
     from noah.core import NoahCore
     core = NoahCore()
     router = _FakeRouter(routes={})

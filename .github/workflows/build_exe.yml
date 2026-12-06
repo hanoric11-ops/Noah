@@ -57,7 +57,9 @@ jobs:
 
       - name: Сборка exe и графического установщика (scripts/build_exe.py)
         shell: bash
-        run: python scripts/build_exe.py --require-installer
+        run: |
+          python scripts/build_exe.py --require-installer 2>&1 | tee build_exe_out.txt
+          exit ${PIPESTATUS[0]}
 
       - name: Smoke-check собранного Noah.exe
         shell: bash
@@ -70,6 +72,37 @@ jobs:
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
         run: python scripts/prepare_release.py --pack
+
+      - name: Артефакты при ошибке сборки
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noah-build-failure-logs
+          path: |
+            build_exe_out.txt
+            build/Noah_Setup.iss
+          if-no-files-found: ignore
+
+      - name: Публикация деталей ошибки сборки в коммит
+        uses: actions/github-script@v7
+        if: failure()
+        with:
+          script: |
+            const fs = require('fs');
+            const parts = [
+              `### Build Noah.exe (\`windows-latest\` · **failure**)`,
+              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+            ];
+            if (fs.existsSync('build_exe_out.txt')) {
+              const lines = fs.readFileSync('build_exe_out.txt', 'utf8').split(/\r?\n/);
+              parts.push('```\n' + lines.slice(-120).join('\n').slice(-20000) + '\n```');
+            }
+            await github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body: parts.join('\n\n').slice(0, 60000),
+            });
 
       - name: Артефакты установщика, Noah.exe и Portable ZIP
         uses: actions/upload-artifact@v4
