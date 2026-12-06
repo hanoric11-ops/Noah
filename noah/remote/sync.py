@@ -437,10 +437,10 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
     p = dict(params or {})
     txt = str(prompt or p.get("prompt") or p.get("topic") or p.get("query") or "").strip()
 
-    def _call(name: str, **kw) -> str:
-        act = REGISTRY.get(name)
+    def _call(_action_name: str, /, **kw) -> str:
+        act = REGISTRY.get(_action_name)
         if act is None:
-            return f"Действие «{name}» не зарегистрировано."
+            return f"Действие «{_action_name}» не зарегистрировано."
         return str(act.func(**kw))
 
     if k == "studio":
@@ -453,6 +453,7 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
                 chapters=max(1, min(12, int(p.get("chapters") or 2))),
                 words_per_chapter=max(80, min(1500, int(p.get("words_per_chapter") or 250))),
                 fmt=str(p.get("fmt") or "md"),
+                use_llm=bool(p.get("use_llm", True)),
             )
         if mode == "image":
             return _call("studio_generate_image", prompt=txt or "minimalist studio illustration")
@@ -470,7 +471,9 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
         mode = str(p.get("mode") or "generate").strip().lower()
         if mode == "list":
             return _call("appgen_list")
-        name = str(p.get("name") or txt[:32] or "MobileApp").strip()
+        from noah.actions.appgen import appgen_suggest_name
+        raw_name = str(p.get("name") or "").strip()
+        name = raw_name or appgen_suggest_name(description=txt or "MobileApp")
         return _call(
             "appgen_generate",
             name=name,

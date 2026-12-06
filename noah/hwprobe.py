@@ -109,6 +109,30 @@ def _ram_gb() -> float:
         return round(psutil.virtual_memory().total / (1 << 30), 1)
     except Exception:
         pass
+    if sys.platform == "win32":
+        try:
+            import ctypes  # noqa: PLC0415
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                if stat.ullTotalPhys > 0:
+                    return round(stat.ullTotalPhys / (1 << 30), 1)
+        except Exception:
+            pass
     try:
         with open("/proc/meminfo", encoding="ascii") as f:
             for ln in f:

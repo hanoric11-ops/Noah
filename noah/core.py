@@ -1266,7 +1266,8 @@ class NoahCore:
             return None
 
     def _do_chat(self, messages: list[dict], scope_profile: str | None = None,
-                 scope_tier: str | None = None, has_attachments: bool = False) -> str | dict:
+                 scope_tier: str | None = None, has_attachments: bool = False,
+                 bypass_cache: bool = False, temperature: float | None = None) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
         v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
@@ -1298,14 +1299,14 @@ class NoahCore:
             _persona_slug = _personas_mod.active_slug() or ""
         except Exception:
             _persona_slug = ""
-        if last_user and len(last_user) < 40 and not _persona_slug and not has_attachments:
+        if not bypass_cache and last_user and len(last_user) < 40 and not _persona_slug and not has_attachments:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
         # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю и личности)
         prof_prefix = f"{scope_profile}::" if scope_profile else ""
         pers_prefix = f"persona={_persona_slug}::" if _persona_slug else ""
-        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if (last_user and not has_attachments) else ""
+        cache_key = (prof_prefix + pers_prefix + last_user[:200]) if (last_user and not has_attachments and not bypass_cache) else ""
         if cache_key:
             cached = self._answer_cache_get(cache_key)
             if cached is not None:
@@ -1368,6 +1369,8 @@ class NoahCore:
                 _chat_kw["unlimited"] = bool(
                     ((self._config.get("brains") or {}).get("unlimited_heavy_mode", False))
                 )
+            if temperature is not None and "temperature" in _sig_params:
+                _chat_kw["temperature"] = float(temperature)
             response = self._router.chat(
                 messages=messages,
                 tools=tools,
@@ -3667,6 +3670,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "content": text,
             "channel": message.get("channel"),
             "attachments": attachments,
+            "agent_mode": bool(message.get("agent_mode", False)),
         }
         for _k in ("sender_id", "user_id", "profile", "tier"):
             if _k in message and message.get(_k) is not None:
@@ -3751,29 +3755,119 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         return
 
     if msg_type == "chat.regen":
-        # Перегенерация / ветка ответа по тексту последнего вопроса пользователя
+        # Перегенерация / ветка альтернативного ответа (в обход кэша, с повышенной температурой и запретом повтора)
         text = str(message.get("text", "") or "").strip()
         if not text:
             return
         core._chat_cancel_event.clear()
+        my_seq = getattr(core, "_chat_seq", 0)
+        prev_answers = [
+            str(x or "").strip()
+            for x in (message.get("previous_answers") or [])
+            if str(x or "").strip()
+        ]
+        variant = int(message.get("variant") or (len(prev_answers) + 1) or 2)
+        if variant < 2:
+            variant = 2
         bus.send({"type": "chat.status", "state": "thinking",
-                  "detail": "генерирую альтернативный вариант ответа…"})
+                  "detail": f"генерирую альтернативный вариант №{variant}…"})
+        ans = ""
         try:
-            res = core.handle_message({
-                "type": "chat",
-                "content": text,
-                "channel": message.get("channel") or "text",
-                "agent_mode": bool(message.get("agent_mode", False)),
-            })
-            ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+            mem = getattr(core, "_memory", None)
+            do_chat = getattr(core, "_do_chat", None)
+            if callable(do_chat) and mem is not None and hasattr(core, "_config"):
+                cm = int((core._config.get("memory") or {}).get("context_messages", 14) or 14)
+                raw_msgs = list(mem.context(limit=max(4, cm + 4)) or [])
+                # Вытащим прошлый ответ для того же вопроса, если UI его не прислал,
+                # и уберём хвостовой дубль вопроса/ответа из истории, чтобы LLM не копировала себя.
+                while raw_msgs:
+                    tail = raw_msgs[-1]
+                    if tail.get("role") == "assistant":
+                        if not prev_answers and str(tail.get("content") or "").strip():
+                            prev_answers.append(str(tail.get("content") or "").strip())
+                        raw_msgs.pop()
+                        continue
+                    if tail.get("role") == "user" and str(tail.get("content") or "").strip() == text:
+                        raw_msgs.pop()
+                        continue
+                    break
+                history = [{"role": m["role"], "content": m["content"]} for m in raw_msgs[-cm:]]
+                try:
+                    from noah.prompts import build_system_prompt
+                    _fast_sys = bool(((core._config.get("brains") or {}).get("local") or {}).get("fast", True))
+                    _sys = build_system_prompt(
+                        user_name=core._profile_user_name() if hasattr(core, "_profile_user_name") else "",
+                        fast=_fast_sys,
+                        language=core._active_language() if hasattr(core, "_active_language") else "ru",
+                    )
+                except Exception:
+                    _sys = "Ты Ной — живой интеллектуальный ассистент."
+                alt_rules = [
+                    f"Пользователь запросил АЛЬТЕРНАТИВНЫЙ вариант ответа (ветка №{variant}) на тот же запрос.",
+                    "Предложи заметно другой вариант: иную структуру, другие акценты, примеры, угол зрения или формулировку.",
+                    "Запрещено повторять уже показанные варианты слово в слово или близким пересказом.",
+                ]
+                if prev_answers:
+                    snippets = "\n---\n".join(p[:500] for p in prev_answers[-3:])
+                    alt_rules.append(f"Предыдущие варианты, которые НЕЛЬЗЯ повторять:\n{snippets}")
+                regen_msgs = (
+                    [{"role": "system", "content": _sys + "\n\n" + "\n".join(alt_rules)}]
+                    + history
+                    + [{"role": "user", "content": text}]
+                )
+                temp_val = min(1.15, 0.90 + 0.08 * max(0, variant - 2))
+                res = do_chat(regen_msgs, bypass_cache=True, temperature=temp_val)
+                ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+                # Контрольный повтор, если малая модель всё же выдала почти идентичную строку
+                norm_ans = " ".join(ans.lower().split())
+                if ans and any(" ".join(p.lower().split()) == norm_ans for p in prev_answers):
+                    regen_msgs[0]["content"] += (
+                        "\nВАЖНО: Твоя предыдущая попытка совпала с уже показанным ответом! "
+                        "Начни с совершенно другого вступления и измени порядок пунктов/примеров."
+                    )
+                    res2 = do_chat(regen_msgs, bypass_cache=True, temperature=1.08)
+                    ans2 = res2.get("content", "") if isinstance(res2, dict) else str(res2 or "")
+                    if ans2 and " ".join(ans2.lower().split()) != norm_ans:
+                        ans = ans2
+                if getattr(core, "_chat_seq", my_seq) != my_seq or (isinstance(res, dict) and res.get("cancelled")):
+                    bus.send({"type": "chat.status", "state": "idle", "detail": "генерация остановлена"})
+                    bus.send({
+                        "type": "chat.assistant",
+                        "text": "Генерация остановлена пользователем.",
+                        "brain": "система",
+                        "cancelled": True,
+                        "ts": time.time(),
+                        "channel": message.get("channel") or "text",
+                        "rid": message.get("rid"),
+                    })
+                    return
+                if ans:
+                    # Не дублируем user-вопрос в памяти, если последний user-ход уже этот же вопрос
+                    tail_after = mem.context(limit=4) or []
+                    has_same_user = any(
+                        m.get("role") == "user" and str(m.get("content") or "").strip() == text
+                        for m in tail_after[-3:]
+                    )
+                    if not has_same_user:
+                        mem.add("user", text)
+                    mem.add("assistant", ans, brain=f"вариант №{variant}")
+            else:
+                res = core.handle_message({
+                    "type": "chat",
+                    "content": text,
+                    "channel": message.get("channel") or "text",
+                    "agent_mode": bool(message.get("agent_mode", False)),
+                })
+                ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
         except Exception as _rexc:
             ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         bus.send({
             "type": "chat.assistant",
             "text": str(ans),
-            "brain": "main",
+            "brain": f"вариант №{variant}",
             "branch": True,
+            "variant": variant,
             "ts": time.time(),
             "channel": message.get("channel") or "text",
             "rid": message.get("rid"),
@@ -4364,6 +4458,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "studio.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             out_msg = ""
+            out_ok = True
             gallery = None
             engines = None
             def _sprog(pct: int, note: str = "") -> None:
@@ -4421,20 +4516,29 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 out_msg = str(res_b.get("message") or res_b)
                 gallery = studio_gallery_data(limit=24)
             elif act == "engine":
-                from noah.actions.studio import discover_studio_engines, studio_engine
-                _sprog(20, "Проверяю и запускаю движок Студии…")
-                out_msg = studio_engine(
-                    command=str(message.get("sub", "status") or "status"),
-                    engine=str(message.get("engine", "comfyui") or "comfyui"),
-                    target_dir=str(message.get("path", "") or ""),
+                from noah.actions.studio import (
+                    discover_studio_engines,
+                    studio_engine_control,
+                    studio_engine_install,
                 )
-                _sprog(100, "Готово")
+                sub = str(message.get("sub", "status") or "status").strip().lower()
+                eng = str(message.get("engine", "comfyui") or "comfyui").strip().lower()
+                if sub == "install":
+                    _sprog(20, f"Устанавливаю движок {eng} (git clone + зависимости)…")
+                    res = studio_engine_install(engine=eng, target_dir=str(message.get("path", "") or ""))
+                else:
+                    _sprog(25, f"Проверяю и запускаю движок {eng}…")
+                    res = studio_engine_control(engine=eng, command=sub)
+                out_ok = bool(res.get("ok", True)) if isinstance(res, dict) else True
+                out_msg = str((res.get("message") if isinstance(res, dict) else res) or "")
+                if out_ok:
+                    _sprog(100, "Готово")
                 engines = discover_studio_engines()
             elif act == "open":
                 from noah.actions.files import open_path
                 p = str(message.get("path", "") or "").strip()
                 out_msg = open_path(p) if p else "Путь файла не указан."
-            bus.send({"type": "studio.result", "ok": True, "action": act,
+            bus.send({"type": "studio.result", "ok": out_ok, "action": act,
                       "message": out_msg, "gallery": gallery, "engines": engines})
             return
 
@@ -4443,6 +4547,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             from noah.actions.appgen import (
                 _app_kind,
                 _apps_dir,
+                _path as _appgen_path,
+                _slug as _appgen_slug,
                 appgen_autofix,
                 appgen_branch,
                 appgen_files,
@@ -4451,36 +4557,57 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 appgen_start,
                 appgen_stop,
                 appgen_style,
+                appgen_suggest_name,
             )
             slug = str(message.get("slug", "") or "").strip()
             msg_out = ""
+            res_ok = True
             extra: dict = {}
-            if act == "list":
+
+            def _collect_apps() -> list[dict]:
                 ad = _apps_dir()
-                apps = []
+                out: list[dict] = []
                 if os.path.isdir(ad):
                     for s in sorted(os.listdir(ad)):
                         full = os.path.join(ad, s)
                         if os.path.isdir(full):
-                            apps.append({"slug": s, "kind": _app_kind(full)})
+                            out.append({"slug": s, "kind": _app_kind(full)})
+                return out
+
+            if act == "list":
+                apps = _collect_apps()
                 extra["apps"] = apps
                 msg_out = f"Приложений: {len(apps)}"
             elif act == "generate":
                 def _prog(pct, note):
                     bus.send({"type": "appgen.progress", "pct": pct, "note": note})
+                raw_name = str(message.get("name", "") or "").strip()
+                desc = str(message.get("description", "") or "").strip()
+                chosen_name = raw_name or appgen_suggest_name(description=desc)
+                chosen_slug = _appgen_slug(chosen_name)
                 msg_out = appgen_generate(
-                    name=str(message.get("name", "") or "my-app"),
-                    description=str(message.get("description", "") or ""),
+                    name=chosen_name,
+                    description=desc,
                     kind=str(message.get("kind", "web") or "web"),
                     template=str(message.get("template", "default") or "default"),
                     progress_cb=_prog,
                 )
+                res_ok = not ("уже существует" in msg_out.lower() or "ошибка" in msg_out.lower() or "не удалось" in msg_out.lower())
+                extra["slug"] = chosen_slug
+                app_dir = _appgen_path(chosen_slug)
+                extra["app_dir"] = app_dir
+                idx_file = os.path.join(app_dir, "index.html")
+                if os.path.isfile(idx_file):
+                    extra["entry_file"] = idx_file
+                extra["apps"] = _collect_apps()
             elif act == "files":
                 msg_out = appgen_files(slug)
             elif act == "start":
                 res = appgen_start(slug)
+                res_ok = bool(res.get("ok", True))
                 msg_out = str(res.get("message") or "")
                 extra["url"] = res.get("url", "")
+                extra["slug"] = res.get("slug", slug)
             elif act == "stop":
                 msg_out = appgen_stop(slug)
             elif act == "logs":
@@ -4496,7 +4623,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 )
             elif act == "style":
                 msg_out = appgen_style(slug, theme=str(message.get("theme", "ocean") or "ocean"))
-            bus.send({"type": "appgen.result", "ok": True, "action": act, "message": msg_out, **extra})
+            bus.send({"type": "appgen.result", "ok": res_ok, "action": act, "message": msg_out, **extra})
             return
 
         if msg_type == "archmap.action":
@@ -4598,10 +4725,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type == "automation.action":
             act = str(message.get("action", "status") or "status").strip().lower()
-            from noah.actions.n8n import n8n as _n8n_fn
+            from noah.actions.n8n import format_n8n_status, n8n as _n8n_fn
             from noah.remote import DEFAULT_PORT, list_office_files
             auto_extra: dict = {}
-            if act in ("status", "setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
+            if act == "status":
+                msg_out = format_n8n_status()
+            elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
                     action=act,
                     name_or_id=str(message.get("name", "") or ""),

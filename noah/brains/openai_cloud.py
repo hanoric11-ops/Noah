@@ -475,7 +475,8 @@ class OpenAICompatProvider:
         return content, tcs
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
-             on_delta=None, cancel_event=None):
+             on_delta=None, cancel_event=None,
+             temperature: float | None = None):
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
         # Подклассы, работающие без ключа (например локальный llama.cpp),
@@ -487,6 +488,7 @@ class OpenAICompatProvider:
         tried: set[tuple[str, str]] = set()   # v0.30.8: связку пробуем один раз
         retried_without_tools = False
         cur_tools = tools
+        temp_val = float(0.7 if temperature is None else temperature)
         for round_no in range(6):
             if cancel_event is not None and cancel_event.is_set():
                 raise GenerationCancelled("Остановлено пользователем")
@@ -498,7 +500,7 @@ class OpenAICompatProvider:
             payload = {
                 "model": self.model,
                 "messages": self._convert_messages(messages),
-                "temperature": 0.7,
+                "temperature": temp_val,
                 # v0.30.8: явно просим цельный JSON-ответ — часть серверов
                 # по умолчанию шлёт SSE-поток, и парсер ловил «неожиданный ответ»
                 "stream": False,

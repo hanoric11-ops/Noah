@@ -81,6 +81,22 @@ def _path(slug: str) -> str:
     return os.path.join(_apps_dir(), slug)
 
 
+def appgen_suggest_name(description: str = "", base_name: str = "") -> str:
+    """Подобрать осмысленный свободный slug для нового приложения, если имя не задано."""
+    seed = str(base_name or "").strip()
+    if not seed and str(description or "").strip():
+        words = [w for w in re.split(r"[\s,.;:!?/\\()\"']+", str(description).strip()) if w][:3]
+        seed = "-".join(words)
+    cand = _slug(seed or "my-app")
+    if not os.path.isdir(_path(cand)):
+        return cand
+    for idx in range(2, 1000):
+        nxt = f"{cand[:34]}-{idx}"
+        if not os.path.isdir(_path(nxt)):
+            return nxt
+    return f"app-{int(time.time()) % 100000}"
+
+
 def _sanitize_text(text: str) -> str:
     """Убрать уязвимые фрагменты из произвольного текста (XSS-защищённый
     вывод в шаблоне: экранируем HTML-специальные символы)."""
@@ -1156,7 +1172,6 @@ def _try_llm_generate(slug: str, name: str, description: str, kind: str,
                       template: str) -> dict[str, str] | None:
     """Попробовать сгенерировать кастомные файлы приложения через Router (task_profile='appgen')."""
     try:
-        from noah.brains import Router
         from noah.config import load as _load_cfg
         cfg = _load_cfg() or {}
         brains = cfg.get("brains") or {}
@@ -1171,12 +1186,14 @@ def _try_llm_generate(slug: str, name: str, description: str, kind: str,
                 import socket as _sock
                 from urllib.parse import urlparse as _up
                 _u = _up(str((brains.get("local") or {}).get("base_url") or "http://127.0.0.1:8080/v1"))
-                with _sock.create_connection((_u.hostname or "127.0.0.1", _u.port or 8080), timeout=0.4):
+                _host = "127.0.0.1" if (_u.hostname or "").lower() == "localhost" else (_u.hostname or "127.0.0.1")
+                with _sock.create_connection((_host, _u.port or 8080), timeout=0.25):
                     local_ready = True
             except Exception:
                 local_ready = False
         if not local_ready and not cloud_on:
             return None
+        from noah.brains import Router
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
         want_files = (
             "index.html, style.css, app.js, server.py (stdlib http.server + sqlite3 или JSON-хранение)"

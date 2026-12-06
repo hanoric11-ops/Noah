@@ -681,7 +681,10 @@ class BlueMouth:
             except Exception as e:                        # noqa: BLE001
                 self._failed = str(e)[:200]
                 journal.log("bluetts", f"не готов (не критично): {self._failed}")
-            if all_voices:
+            if all_voices and not (
+                os.environ.get("PYTEST_CURRENT_TEST")
+                or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")
+            ):
                 from noah import dlman as _dl
                 for v in BLUE_VOICES:
                     if v == self._voice:
@@ -1784,8 +1787,9 @@ class Engine:
                     speed=float(v.get("voice_speed", 0.94)),
                     device=str(v.get("tts_device", "auto")),
                     language=_lang)
-            # докачка голоса в фоне — первая фраза не ждёт загрузки
-            self.mouth.ensure_async()
+            # докачка голоса в фоне — первая фраза не ждёт загрузки (в тестах и NOAH_SKIP_AUTO_DOWNLOAD=1 пропускается)
+            if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
+                self.mouth.ensure_async()
 
     def reconfigure(self, cfg: dict) -> dict:
         """Применить изменённые настройки речи (устройства GPU/CPU, голос, скорость) на лету."""

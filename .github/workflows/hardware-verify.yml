@@ -67,61 +67,113 @@ jobs:
             [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$k=$v`n", $utf8NoBom)
           }
 
-          $dataDir = ($env:RUNNER_TEMP + "\noah-ci-data")
-          $ciCache = ($env:RUNNER_TOOL_CACHE + "\_noah_ci_cache")
+          $toolCache = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } elseif ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $env:GITHUB_WORKSPACE ".ci_cache" }
+          $runnerTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $env:GITHUB_WORKSPACE ".ci_temp" }
+          $dataDir = ($runnerTemp + "\noah-ci-data")
+          $tmpDir = ($runnerTemp + "\noah-ci-tmp")
+          $ciCache = ($toolCache + "\_noah_ci_cache")
           $artDir = ($env:GITHUB_WORKSPACE + "\ci_artifacts")
+          New-Item -ItemType Directory -Force -Path $artDir, $tmpDir | Out-Null
           Set-GhEnv "NOAH_DATA_DIR" $dataDir
           Set-GhEnv "NOAH_CI_CACHE" $ciCache
           Set-GhEnv "VERIFY_ARTIFACTS_DIR" $artDir
+          # When runner executes as NetworkService, Windows TEMP defaults to C:\Windows\ServiceProfiles\... which is rightly protected
+          Set-GhEnv "TMP" $tmpDir
+          Set-GhEnv "TEMP" $tmpDir
 
-          $cacheRoot = Join-Path $env:RUNNER_TOOL_CACHE "_noah_ci_env"
-          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
-          $venvDir = Join-Path $cacheRoot "venv"
-          $siteDir = Join-Path $cacheRoot "site"
-          $stampFile = Join-Path $cacheRoot ".deps_v3"
+          try {
+            $cacheRoot = Join-Path $toolCache "_noah_ci_env"
+            New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+            $venvDir = Join-Path $cacheRoot "venv"
+            $siteDir = Join-Path $cacheRoot "site"
+            $stampFile = Join-Path $cacheRoot ".deps_v3"
 
-          $sysPy = $null
-          foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
-            $exe = $cand[0]
-            $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
-            if (-not $cmdInfo) { continue }
-            $extraArgs = @()
-            if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
-            $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
-            $ver = & $exe @extraArgs 2>$null
-            if ($LASTEXITCODE -eq 0 -and $ver) {
-              $sysPy = ($ver | Select-Object -First 1).Trim()
-              break
+            $sysPy = $null
+            foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
+              $exe = $cand[0]
+              $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
+              if (-not $cmdInfo) { continue }
+              $extraArgs = @()
+              if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
+              $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+              $global:LASTEXITCODE = 0
+              $ver = & $exe @extraArgs 2>$null
+              if ($LASTEXITCODE -eq 0 -and $ver) {
+                $candPy = ($ver | Select-Object -First 1).ToString().Trim()
+                if ($candPy -and (Test-Path $candPy)) {
+                  $sysPy = $candPy
+                  break
+                }
+              }
             }
-          }
+            $global:LASTEXITCODE = 0
 
-          if ($sysPy) {
-            Write-Host "Selected system Python: $sysPy"
-            $pyExe = Join-Path $venvDir "Scripts\python.exe"
-            if (-not (Test-Path $pyExe)) {
-              Write-Host "Creating CI venv in $venvDir"
-              & $sysPy -m venv $venvDir
-              if ($LASTEXITCODE -ne 0) { throw "venv creation failed" }
+            $pkgs = @("PySide6-Essentials", "pytest", "pyflakes", "psutil", "requests", "Pillow", "mss", "websockets", "send2trash", "numpy", "sounddevice", "pycaw", "comtypes", "python-docx", "openpyxl", "python-pptx", "pypdf", "fpdf2")
+
+            if ($sysPy) {
+              Write-Host "Selected system Python: $sysPy"
+              $pyExe = Join-Path $venvDir "Scripts\python.exe"
+              if (-not (Test-Path $pyExe)) {
+                Write-Host "Creating CI venv in $venvDir"
+                & $sysPy -m venv $venvDir
+                if ($LASTEXITCODE -ne 0) { throw "venv creation failed (exit $LASTEXITCODE)" }
+              }
+              Set-GhEnv "NOAH_PY" $pyExe
+              $needInstall = -not (Test-Path $stampFile)
+              if (-not $needInstall) {
+                $global:LASTEXITCODE = 0
+                & $pyExe -c "import PySide6, pytest, pyflakes, requests, psutil" 2>$null
+                if ($LASTEXITCODE -ne 0) { $needInstall = $true }
+                $global:LASTEXITCODE = 0
+              }
+              if ($needInstall) {
+                & $pyExe -m pip install --upgrade pip
+                & $pyExe -m pip install @pkgs
+                if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed (exit $LASTEXITCODE)" }
+                [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
+              }
+              & $pyExe -c "import PySide6, pytest, pyflakes, requests, psutil; print('ENV_OK', PySide6.__file__)"
+              if ($LASTEXITCODE -ne 0) { throw "Final venv import check failed (exit $LASTEXITCODE)" }
+            } else {
+              $rtPy = Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe"
+              if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner ($rtPy missing)" }
+              Write-Host "Selected bundled runtime Python: $rtPy"
+              New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
+              # runtime\python312._pth disables PYTHONPATH in embeddable Python, so register $siteDir + workspace via .pth
+              $rtSite = Join-Path $env:GITHUB_WORKSPACE "runtime\Lib\site-packages"
+              New-Item -ItemType Directory -Force -Path $rtSite | Out-Null
+              $ciPth = Join-Path $rtSite "_noah_ci_site.pth"
+              [System.IO.File]::WriteAllText($ciPth, "$siteDir`r`n$($env:GITHUB_WORKSPACE)`r`n", $utf8NoBom)
+              Set-GhEnv "NOAH_PY" $rtPy
+              Set-GhEnv "PYTHONPATH" "$siteDir;$env:GITHUB_WORKSPACE"
+              $needInstall = -not (Test-Path $stampFile)
+              if (-not $needInstall) {
+                $global:LASTEXITCODE = 0
+                & $rtPy -c "import PySide6, pytest, pyflakes, requests, psutil" 2>$null
+                if ($LASTEXITCODE -ne 0) { $needInstall = $true }
+                $global:LASTEXITCODE = 0
+              }
+              if ($needInstall) {
+                & $rtPy -m pip install --upgrade --target $siteDir @pkgs
+                if ($LASTEXITCODE -ne 0) { throw "pip install --target failed (exit $LASTEXITCODE)" }
+                [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
+              }
+              & $rtPy -c "import PySide6, pytest, pyflakes, requests, psutil; print('ENV_OK', PySide6.__file__)"
+              if ($LASTEXITCODE -ne 0) { throw "Final runtime import check failed (exit $LASTEXITCODE)" }
             }
-            Set-GhEnv "NOAH_PY" $pyExe
-            if (-not (Test-Path $stampFile)) {
-              & $pyExe -m pip install --upgrade pip
-              & $pyExe -m pip install PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf fpdf2
-              if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed" }
-              [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
-            }
-          } else {
-            $rtPy = Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe"
-            if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner" }
-            Write-Host "Selected bundled runtime Python: $rtPy"
-            New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
-            Set-GhEnv "NOAH_PY" $rtPy
-            Set-GhEnv "PYTHONPATH" "$siteDir;$env:GITHUB_WORKSPACE"
-            if (-not (Test-Path $stampFile)) {
-              & $rtPy -m pip install --upgrade --target $siteDir PySide6-Essentials pytest pyflakes psutil requests Pillow mss websockets send2trash numpy sounddevice pycaw comtypes python-docx openpyxl python-pptx pypdf fpdf2
-              if ($LASTEXITCODE -ne 0) { throw "pip install --target failed" }
-              [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
-            }
+            $global:LASTEXITCODE = 0
+          } catch {
+            $diag = @(
+              "Error: $($_.Exception.Message)",
+              "ScriptStackTrace: $($_.ScriptStackTrace)",
+              "RUNNER_TOOL_CACHE=$($env:RUNNER_TOOL_CACHE)",
+              "RUNNER_TEMP=$($env:RUNNER_TEMP)",
+              "GITHUB_WORKSPACE=$($env:GITHUB_WORKSPACE)",
+              "LASTEXITCODE=$LASTEXITCODE"
+            ) -join "`n"
+            [System.IO.File]::WriteAllText((Join-Path $artDir "prepare_error.txt"), $diag, $utf8NoBom)
+            Write-Host $diag
+            exit 1
           }
 
       - name: Prepare Python & dependencies (Linux bash)
@@ -195,6 +247,10 @@ jobs:
               `### Итог проверки на железе (\`${process.env.RUNNER_OS}\` · статус job: **${process.env.JOB_STATUS}**)`,
               `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
             ];
+            const prepErr = path.join(art, 'prepare_error.txt');
+            if (fs.existsSync(prepErr)) {
+              parts.push('#### Ошибка подготовки окружения:\n```\n' + fs.readFileSync(prepErr, 'utf8').slice(0, 4000) + '\n```');
+            }
             const repFile = path.join(art, 'verify_report.md');
             const outFile = path.join(art, 'verify_stdout.txt');
             for (const swName of ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']) {

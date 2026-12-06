@@ -302,6 +302,44 @@ def detect_n8n() -> dict:
     }
 
 
+def format_n8n_status(st: dict | None = None) -> str:
+    """Человекочитаемая сводка состояния n8n и локального движка правил (без сырого JSON)."""
+    info = st if isinstance(st, dict) else detect_n8n()
+    alive = bool(info.get("alive"))
+    base = str(info.get("base_url") or DEFAULT_BASE)
+    has_cli = bool(info.get("has_n8n_cli"))
+    has_npx = bool(info.get("has_npx"))
+    has_node = bool(info.get("has_node"))
+    has_docker = bool(info.get("has_docker"))
+    managed = bool(info.get("managed_running"))
+    rules_cnt = int(info.get("local_rules_count") or 0)
+
+    lines = [
+        f"Сервер n8n ({base}): {'● ПОДКЛЮЧЁН И РАБОТАЕТ' if alive else '○ не запущен / не подключён'}",
+        f"Инструменты на ПК: n8n CLI={'есть' if has_cli else 'нет'} · "
+        f"Node.js={'есть' if has_node else 'нет'} · "
+        f"npx={'есть' if has_npx else 'нет'} · "
+        f"Docker={'есть' if has_docker else 'нет'}",
+        f"Локальный движок правил «Триггер → Действие»: правил {rules_cnt} (работает офлайн без Node.js и n8n).",
+    ]
+    if managed and not alive:
+        lines.append("⏳ Локальный процесс n8n запускается — подождите 10–20 секунд и нажмите «↻ Статус n8n».")
+    elif not alive:
+        if has_cli or has_npx:
+            lines.append("▶ Нажмите «▶ Запустить n8n» — Node.js уже есть, сервер поднимется автоматически.")
+        elif has_docker:
+            lines.append("💡 В системе найден Docker: можно запустить n8n контейнером "
+                         "`docker run -p 5678:5678 n8nio/n8n` и нажать «⚙ Настроить n8n».")
+        else:
+            lines.append(
+                "💡 Чтобы использовать внешний или локальный n8n:\n"
+                "  1) Если n8n работает на другом ПК/сервере — нажмите «⚙ Настроить n8n» и укажите URL + API-ключ.\n"
+                "  2) Для локального запуска n8n установите Node.js (nodejs.org) или Docker.\n"
+                "  3) Либо сразу создавайте правила ниже (кнопка «➕ Добавить правило») — они выполняются встроенным движком Ноя."
+            )
+    return "\n".join(lines)
+
+
 def setup_n8n(mode: str = "start") -> str:
     """Мастер установки и запуска локального n8n (confirm)."""
     import subprocess

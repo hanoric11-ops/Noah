@@ -167,13 +167,19 @@ def test_core_studio_image_and_page_error_emission(monkeypatch):
     assert any(m.get("type") == "chat.assistant" for m in sent)
 
 
-def test_appgen_llm_fast_skip_and_archmap_git_url_detection():
+def test_appgen_llm_fast_skip_and_archmap_git_url_detection(monkeypatch):
     from noah.actions import appgen, archmap
+    from noah import config as cfgmod
 
+    # Гарантируем, что на живом ПК с запущенной моделью/облаком тест проверяет быстрый пропуск
+    monkeypatch.setattr(
+        cfgmod,
+        "load",
+        lambda: {"brains": {"local": {"enabled": False}, "cloud": {"enabled": False}}},
+    )
     t0 = time.monotonic()
-    # Когда на 127.0.0.1:8080 ничего не слушает и облако выключено — не зависает
     res = appgen._try_llm_generate("demo", "Demo", "desc", "web", "default")
-    assert res is None or isinstance(res, dict)
+    assert res is None
     assert (time.monotonic() - t0) < 3.0
 
     assert archmap._is_git_url("https://github.com/hanoric11-ops/Noah") is True

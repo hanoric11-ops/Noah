@@ -225,9 +225,52 @@ def _sanitized_sandbox_env(tmp_dir: str, *, allow_network: bool = False, extra_p
             env.pop(k, None)
     env["NOAH_SANDBOX"] = "1"
     env["NOAH_SANDBOX_NET"] = "whitelist" if allow_network else "deny"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     pp_parts = [tmp_dir] + list(extra_pythonpath or [])
     env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    env["NOAH_SANDBOX_EXTRA_PYTHONPATH"] = os.pathsep.join(list(extra_pythonpath or []))
     return env
+
+
+def _write_sandbox_boot(
+    tmp_dir: str,
+    *,
+    target_script: str = "",
+    target_module: str = "",
+) -> str:
+    """Создать обёртку запуска, которая загружает sitecustomize даже при Windows ._pth."""
+    boot_path = os.path.join(tmp_dir, "_noah_sb_boot.py")
+    code = (
+        "import importlib.util, os, runpy, sys\n"
+        "for _s in (sys.stdout, sys.stderr):\n"
+        "    try:\n"
+        "        _s.reconfigure(encoding='utf-8', errors='replace')\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "_sb_dir = os.path.dirname(os.path.abspath(__file__))\n"
+        "_extra = [p for p in os.environ.get('NOAH_SANDBOX_EXTRA_PYTHONPATH', '').split(os.pathsep) if p]\n"
+        "for _p in reversed([_sb_dir] + _extra):\n"
+        "    if _p not in sys.path:\n"
+        "        sys.path.insert(0, _p)\n"
+        "_sc_path = os.path.join(_sb_dir, 'sitecustomize.py')\n"
+        "if os.path.isfile(_sc_path):\n"
+        "    _spec = importlib.util.spec_from_file_location('sitecustomize', _sc_path)\n"
+        "    if _spec is not None and _spec.loader is not None:\n"
+        "        _mod = importlib.util.module_from_spec(_spec)\n"
+        "        sys.modules.setdefault('sitecustomize', _mod)\n"
+        "        _spec.loader.exec_module(_mod)\n"
+        f"_script = {target_script!r}\n"
+        f"_mod_name = {target_module!r}\n"
+        "if _script:\n"
+        "    sys.argv = [_script]\n"
+        "    runpy.run_path(_script, run_name='__main__')\n"
+        "elif _mod_name:\n"
+        "    sys.argv = [_mod_name]\n"
+        "    runpy.run_module(_mod_name, run_name='__main__', alter_sys=True)\n"
+    )
+    Path(boot_path).write_text(code, encoding="utf-8")
+    return boot_path
 
 
 def _write_network_guard_sitecustomize(tmp_dir: str) -> None:
@@ -429,7 +472,8 @@ def sandbox_python(code: str, timeout: int = 0, allow_network: bool = False) -> 
         return f"Песочница: не удалось записать код — {exc}"
     repo_root = str(Path(__file__).resolve().parent.parent.parent)
     env = _sanitized_sandbox_env(tmp, allow_network=bool(allow_network), extra_pythonpath=[repo_root])
-    argv = [sys.executable, py_file]
+    boot_file = _write_sandbox_boot(tmp, target_script=py_file)
+    argv = [sys.executable, boot_file]
     started = time.time()
     try:
         rc, out = _run_isolated_subprocess(argv, tmp, timeout=to, env=env)
@@ -497,8 +541,9 @@ def test_patch_in_sandbox(
 
         _write_network_guard_sitecustomize(str(staging))
         env = _sanitized_sandbox_env(str(staging), allow_network=False, extra_pythonpath=[str(repo_root)])
+        boot_file = _write_sandbox_boot(str(staging), target_module="noah.mind.selftest")
         rc, out = _run_isolated_subprocess(
-            [sys.executable, "-m", "noah.mind.selftest"],
+            [sys.executable, boot_file],
             str(staging),
             timeout=max(5, min(int(timeout or 30), 120)),
             env=env,

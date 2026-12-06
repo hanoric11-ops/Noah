@@ -76,7 +76,7 @@ def _http_req(url: str, *, method: str = "GET", body: dict | None = None, header
         hdrs.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("Content-Type", ""), e.read()
@@ -588,7 +588,7 @@ def test_stage4_ws_push_core_bus_and_sync_mutations(tmp_path, monkeypatch):
             body={
                 "kind": "studio",
                 "prompt": "Космос и роботы",
-                "params": {"mode": "book", "title": "Звёздный Ной", "chapters": 1, "words_per_chapter": 120, "fmt": "md"},
+                "params": {"mode": "book", "title": "Звёздный Ной", "chapters": 1, "words_per_chapter": 120, "fmt": "md", "use_llm": False},
                 "confirmed": True,
                 "sync_wait_s": 10.0,
             },

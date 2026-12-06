@@ -417,7 +417,8 @@ class Router:
     def chat(self, messages: list[dict], tools: list[dict] | None,
              role: str = "main", on_delta=None,
              cancel_event=None, task_profile: str = "",
-             unlimited: bool | None = None) -> tuple[str, list[dict], str]:
+             unlimited: bool | None = None,
+             temperature: float | None = None) -> tuple[str, list[dict], str]:
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
@@ -452,12 +453,16 @@ class Router:
                 # стримим токены только с локальным мозгом (облако — цельным ответом)
                 # и только если провайдер поддерживает on_delta
                 import inspect as _insp
-                _accepts_cancel = False
+                _sig_p = {}
                 try:
-                    _accepts_cancel = "cancel_event" in _insp.signature(provider.chat).parameters
+                    _sig_p = _insp.signature(provider.chat).parameters
                 except Exception:
                     pass
-                _kw = {"cancel_event": cancel_event} if _accepts_cancel else {}
+                _kw = {}
+                if "cancel_event" in _sig_p:
+                    _kw["cancel_event"] = cancel_event
+                if temperature is not None and "temperature" in _sig_p:
+                    _kw["temperature"] = temperature
                 if on_delta is not None:
                     supports_streaming = getattr(provider, 'supports_streaming', False)
                     if supports_streaming:
