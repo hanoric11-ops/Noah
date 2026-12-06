@@ -527,12 +527,17 @@ class NoahCore:
         last_announce = _time.time()
         last_rem_poll = 0.0
         try:
-            while True:
+            while not getattr(self, "_stopped", False):
+                inbox = getattr(self, "_inbox", None)
+                if inbox is None:
+                    break
                 message = None
                 try:
-                    message = self._inbox.get(timeout=1.0)
+                    message = inbox.get(timeout=0.4)
                 except _queue.Empty:
                     pass
+                if getattr(self, "_stopped", False):
+                    break
                 if message is not None:
                     try:
                         _dispatch_bus_message(self, bus, message)
@@ -540,6 +545,8 @@ class NoahCore:
                         journal_log("ядро", "serve_message_error",
                                     detail="ошибка обработки сообщения ядра",
                                     level="e")
+                if getattr(self, "_stopped", False):
+                    break
                 now = _time.time()
                 if now - last_rem_poll >= 1.0:
                     last_rem_poll = now
@@ -589,15 +596,27 @@ class NoahCore:
             self.cancel_chat()
         except Exception:
             pass
-        # v0.33.3: сначала останавливаем шину, затем ждём фоновые потоки обработчиков,
-        # и только потом закрываем SQLite-хранилища (иначе гонка write after close).
+        # v0.33.3: сначала останавливаем шину и будим _serve_loop, ждём потоки,
+        # и только потом закрываем SQLite-хранилища (иначе гонка write/execute vs close).
+        inbox = getattr(self, "_inbox", None)
+        if inbox is not None:
+            try:
+                inbox.put_nowait(None)
+            except Exception:
+                pass
         if getattr(self, "_bus", None) is not None:
             try:
                 self._bus.stop()
             except Exception:
                 pass
             self._bus = None
-            self._inbox = None
+        serve_th = getattr(self, "_serve_thread", None)
+        if serve_th is not None and serve_th is not threading.current_thread():
+            try:
+                serve_th.join(timeout=3.0)
+            except Exception:
+                pass
+        self._inbox = None
         workers_lock = getattr(self, "_bus_workers_lock", None)
         workers_set = getattr(self, "_bus_workers", None)
         if workers_lock is not None and workers_set is not None:

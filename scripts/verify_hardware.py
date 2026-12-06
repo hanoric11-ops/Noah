@@ -142,7 +142,10 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     try:
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication, QScrollArea
+        if QApplication.instance() is None and hasattr(Qt, "AA_ShareOpenGLContexts"):
+            QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
         import noah.config as cfgmod
         import noah.ui.avatar as avmod
         import noah.ui.icons as uicons
@@ -757,20 +760,32 @@ def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> 
 
     if has_we:
         try:
+            from PySide6.QtCore import Qt
             from PySide6.QtWidgets import QApplication
+            if QApplication.instance() is None and hasattr(Qt, "AA_ShareOpenGLContexts"):
+                QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
             app = QApplication.instance() or QApplication(["verify_hardware.py"])
             av3 = avmod.Avatar(size=180, fps=20, renderer="auto")
             av3.set_style("aria-3d")
             av3.show()
-            deadline = time.time() + 4.0
+            deadline = time.time() + 6.0
             while time.time() < deadline:
                 app.processEvents()
                 if av3._web_ready or av3._web_failed:
                     break
                 time.sleep(0.05)
+            # Дать WebEngine прогнать _probe_webgl_and_sync и первый кадр сферы
+            settle_until = time.time() + 0.7
+            while time.time() < settle_until:
+                app.processEvents()
+                if av3._web_failed:
+                    break
+                time.sleep(0.04)
             av3.set_emotion("happy", duration_s=2.0)
             av3.set_speaking(True, 0.8)
-            app.processEvents()
+            for _ in range(8):
+                app.processEvents()
+                time.sleep(0.03)
             av3.grab().save(str(art_dir / "avatar_web3d.png"))
             lines.append(f"- Live `Avatar(aria-3d)` на GPU: mode=`{av3.renderer_mode()}`, web_ready=`{av3._web_ready}`, web_failed=`{av3._web_failed}`")
             av3.shutdown_web3d()

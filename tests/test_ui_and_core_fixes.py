@@ -1612,6 +1612,85 @@ def test_airi_avatar_liveness_and_panel_v037_hooks():
         assert marker in panel_src, f"Отсутствует в panel.py: {marker}"
 
 
+def test_gui_bat_and_fixpython_prefer_pyside6_with_qtwebengine():
+    gui_raw = (ROOT / "Noah_GUI.bat").read_bytes()
+    assert gui_raw.count(b"\n") == gui_raw.count(b"\r\n"), "Noah_GUI.bat должен быть CRLF"
+    assert all(b < 128 for b in gui_raw), "Noah_GUI.bat должен быть pure ASCII"
+    gui_src = gui_raw.decode("ascii")
+    pick_section = gui_src[gui_src.rindex(":pick_tk"):]
+    assert "PySide6.QtWebEngineWidgets" in pick_section
+    assert "PySide6" in pick_section
+    assert pick_section.index("PySide6.QtWebEngineWidgets") < pick_section.index("import PySide6\"")
+    assert pick_section.index("import PySide6\"") < pick_section.index("import tkinter\"")
+
+    fix_raw = (ROOT / "Noah_FixPython.bat").read_bytes()
+    assert fix_raw.count(b"\n") == fix_raw.count(b"\r\n"), "Noah_FixPython.bat должен быть CRLF"
+    assert all(b < 128 for b in fix_raw), "Noah_FixPython.bat должен быть pure ASCII"
+    fix_src = fix_raw.decode("ascii")
+    assert "PySide6-Addons>=6.6" in fix_src
+    assert "PySide6.QtWebEngineWidgets" in fix_src
+    assert "requirements.txt" in fix_src
+
+    req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert "PySide6>=6.6" in req and "PySide6-Addons>=6.6" in req
+
+    hw_wf = (ROOT / ".github" / "workflows" / "hardware-verify.yml").read_text(encoding="utf-8")
+    assert "PySide6-Addons" in hw_wf
+    assert "PySide6-Essentials" not in hw_wf
+
+    for script in ("scripts/verify_hardware.py", "scripts/swarm_pass1_ui.py", "scripts/swarm_pass3_fuzz.py"):
+        stxt = (ROOT / script).read_text(encoding="utf-8")
+        assert "AA_ShareOpenGLContexts" in stxt, f"{script} должен выставлять AA_ShareOpenGLContexts"
+
+
+def test_core_stop_joins_serve_thread_and_skips_gigaam_dl(monkeypatch, tmp_path):
+    import queue as _q
+    import threading
+    import time as _time
+    import noah.voice_engine as ve
+    from noah.core import NoahCore
+    from noah.personal import PersonalStore
+
+    monkeypatch.setenv("NOAH_SKIP_AUTO_DOWNLOAD", "1")
+    ve._GIGAAM_WARM_STARTED.clear()
+    assert ve._bg_start_gigaam_warm(ve.LocalEars()) is False
+
+    store = PersonalStore(tmp_path / "personal.db")
+    core = object.__new__(NoahCore)
+    core._stopped = False
+    core._inbox = _q.Queue()
+    core._bus = None
+    core._bus_workers_lock = threading.Lock()
+    core._bus_workers = set()
+    core._personal = store
+    core._reminders = None
+    core._scoped_mem = None
+    core._mind = None
+    core._fileindex = None
+    core._screenwatcher = None
+    core._supervisor_proc = None
+    core._journal_file = None
+    core.cancel_chat = lambda: None
+
+    finished = threading.Event()
+
+    def _fake_serve():
+        while not getattr(core, "_stopped", False):
+            item = core._inbox.get(timeout=0.5)
+            if item is None or getattr(core, "_stopped", False):
+                break
+        store.projects_list()
+        finished.set()
+
+    core._serve_thread = threading.Thread(target=_fake_serve, daemon=True)
+    core._serve_thread.start()
+    _time.sleep(0.05)
+    core.stop()
+    assert finished.is_set(), "core.stop() должен дождаться завершения _serve_thread перед close()"
+
+
+
+
 
 
 

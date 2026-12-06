@@ -11793,6 +11793,11 @@ class Panel(QMainWindow):
             except Exception:
                 pass
             self.bus.stop()
+            if getattr(self, "_avp_preview", None) is not None:
+                try:
+                    self._avp_preview.shutdown_web3d()
+                except Exception:
+                    pass
             if self.avatar:
                 try:
                     self.avatar.shutdown_web3d()

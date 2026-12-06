@@ -1,15 +1,14 @@
-"""Действия Ной: управление аватарам (v0.36.3 — свои модели).
+"""Действия Ной: управление аватарами (сферы Ноя + Grab3D + свои 3D-модели).
 
-v0.36.3: возможность использовать СВОИ модели аватаров:
-  • avatar_add_file    — загрузить локальный файл модели (glb/gltf/obj/fbx);
+  • avatar_add_file    — загрузить локальный файл модели (vrm/glb/gltf/obj/fbx);
   • avatar_add_folder  — найти модели в папке и добавить все;
-  • avatar_list        — библиотека + свои модели со статусом;
+  • avatar_list        — библиотека + свои модели со статусом (3D/скелет/спрайты);
   • avatar_select      — активировать модель (библиотека или свою);
   • avatar_remove      — удалить свою модель;
-  • avatar_render      — сгенерировать спрайты для модели.
+  • avatar_render      — сгенерировать 2D-спрайты для модели.
 
-Свои модели — в дополнение к библиотеке (android встроенный, самурай
-с Grab3D, CC0): пользователь может поставить любой 3D-файл локально.
+Встроенные стили — «android» (Сфера Ноя Core) и «aria-3d» (Сфера Ария Astral);
+плюс 39 моделей Grab3D (CC0) с авто-ригом/скелетом и свои локальные 3D-файлы.
 """
 from noah.actions import Action, register
 
@@ -20,13 +19,29 @@ def avatar_list() -> str:
     lines = ["Библиотека аватаров:"]
     for m in alib.list_models():
         style = m["style"]
-        ready = "✓ готов" if alib.sprites_ready(style) else "требует установки"
+        if alib.is_builtin(style):
+            ready = "✓ готов (встроенная 3D/2D сфера)"
+        elif alib.model_ready(style):
+            rig = "скелет" if alib.model_has_skeleton(style) else "авто-риг 3D"
+            ready = f"✓ готов (3D · {rig})"
+        elif alib.style_ready(style):
+            ready = "✓ готов (спрайты/портрет)"
+        else:
+            ready = "требует установки"
         lines.append(f"  · {m['name']} ({style}) — {ready}")
     custom = alib.list_custom()
     if custom:
         lines.append("Свои модели:")
         for style, info in sorted(custom.items()):
-            tag = "✓ готов" if info.get("ready") else "спрайты не готовы"
+            fmt = str(info.get("format") or "").lower()
+            if fmt == "vrm":
+                tag = "✓ готов (Web3D VRM)"
+            elif info.get("ready"):
+                tag = "✓ готов"
+            elif fmt in ("glb", "gltf"):
+                tag = "готов для Web3D (для 2D-режима можно avatar_render)"
+            else:
+                tag = "спрайты не готовы"
             lines.append(f"  · {style} ({info['format']}, "
                          f"{info['size'] // 1024} КБ) — {tag}")
     else:
@@ -41,9 +56,13 @@ def avatar_add_file(path: str) -> str:
         entry = alib.register_custom(path)
     except RuntimeError as e:
         return f"Не удалось добавить модель: {e}"
+    fmt = str(entry.get("format") or "").lower()
+    if fmt == "vrm":
+        hint = "Модель готова для Web3D — активируйте через avatar_select."
+    else:
+        hint = "Сгенерируйте спрайты (avatar_render) и активируйте (avatar_select)."
     return (f"Модель {entry['style']} ({entry['format']}, "
-            f"{entry['size'] // 1024} КБ) добавлена. "
-            f"Сгенерируйте спрайты (avatar_render) и активируйте (avatar_select).")
+            f"{entry['size'] // 1024} КБ) добавлена. {hint}")
 
 
 def avatar_add_folder(folder: str) -> str:

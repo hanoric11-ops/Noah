@@ -51,7 +51,7 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 | **Privacy & Data** | Chats and files go to remote servers | **Stored locally in your `data/` folder** + DLP filter |
 | **PC Control** | Manual copy-pasting of replies | **133 built-in actions:** files, office, screen, OS tweaks, games, CLI |
 | **Multilingual (i18n)** | Single interface without local speech stack | **Full UI & speech in 7 languages (`RU/EN/DE/FR/ES/UK/KK`)**, per-profile locale + `Speaches` |
-| **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D/2D avatar** (`Connor RK900` / `Aria`) |
+| **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D/2D avatar** (`Noah Core Sphere` / `Astral` + 39 3D models) |
 | **Hardware Adaptation** | Locked to server plan | **`PrismML llama.cpp` (`CUDA / Vulkan / CPU`)**, `vram_cap_gb`, GGUF quantization |
 | **Multi-User PC** | Single shared account | **Isolated profiles** with trust tiers (`owner` / `verified` / `unverified`) |
 | **Phone & Remote** | Separate chat without PC access | **`NoahMobile.apk` + Web remote + OpenAI API + VPS relay + Telegram bridge** |
@@ -128,7 +128,7 @@ Click any section below to inspect every real module and capability included in 
 <summary><b>🎭 Desktop Panel (20 Sections) & Live 3D Avatar</b> — Web3D VRM, 39 models & character cards</summary>
 
 - **PySide6 Control Panel (20 sections):** *Command Center, Chat, Reminders, Memory, Actions (with live search & quick tiles), Settings, Logs, Users, Contacts, Skills, Projects, Explorer, Mind, Studio, Apps, Architecture, Security, Auto & Office, Search & Agents, Mind PRO* + 41 crisp vector SVG icons.
-- **`Web3D` stage (`Three.js` + `@pixiv/three-vrm`):** natural blinking, eye saccades, head motion, 5-band audio lip/equalizer sync, and micro-expressions; built-in `android` and `samurai` looks, **39** ready-to-use 3D models with previews, and custom `.vrm`, `.glb`, `.gltf`, `.obj`, `.fbx` model loading.
+- **`Web3D` stage (`Three.js` + `@pixiv/three-vrm`):** built-in J.A.R.V.I.S.-inspired holographic spheres (`android` — **Noah Sphere Core**, `aria-3d` — **Aria Sphere Astral**) with plasma core, 48-band voice equalizer and 420 particles; **39** ready-to-use Grab3D models with automatic 19-bone humanoid rigging, T-pose arm relaxation, gestures and floor anchoring, 360° Studio orbit inspection, and custom `.vrm`, `.glb`, `.gltf`, `.obj`, `.fbx` model loading.
 - **Personas (`personas` — 5 actions):** import, export, switch, and edit `JSON` (V1/V2/V3) and `PNG chara_card` character cards.
 
 </details>

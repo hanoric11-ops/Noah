@@ -501,6 +501,40 @@ def test_render_sprites_concatenates_meshes_and_uses_y_rotation():
     assert "apply_rotation([0, 0" not in src
 
 
+def test_web3d_orbit_and_avatar_actions_and_docs(tmp_path, monkeypatch):
+    scene_src = (ROOT / "noah" / "ui" / "web3d" / "scene.js").read_text(encoding="utf-8")
+    assert "setOrbit(" in scene_src
+    assert "resetOrbit(" in scene_src
+
+    avatar_src = (ROOT / "noah" / "ui" / "avatar.py").read_text(encoding="utf-8")
+    assert "def reset_orbit(" in avatar_src
+    assert "_push_web3d_orbit" in avatar_src
+
+    from noah.actions import avatar as av_act
+    from noah.ui import avatar_lib as alib
+
+    monkeypatch.setattr(alib, "AVATARS_DIR", tmp_path / "avatars")
+    monkeypatch.setattr(alib, "MANIFEST_FILE", tmp_path / "avatars" / "manifest.json")
+
+    sam = tmp_path / "avatars" / "samurai.glb"
+    sam.parent.mkdir(parents=True, exist_ok=True)
+    sam.write_bytes(b"glTF" + b"\x00" * 16_000)
+    txt = av_act.avatar_list()
+    assert "android) — ✓ готов" in txt
+    assert "aria-3d) — ✓ готов" in txt
+    assert "samurai) — ✓ готов (3D" in txt
+
+    vrm = tmp_path / "hero.vrm"
+    vrm.write_bytes(b"glTF" + b"\x00" * 16_000)
+    add_msg = av_act.avatar_add_file(str(vrm))
+    assert "Web3D" in add_msg and "avatar_select" in add_msg
+
+    for doc in ("README.md", "README.en.md", "docs/AVATARS.md"):
+        dtxt = (ROOT / doc).read_text(encoding="utf-8")
+        assert "aria-3d" in dtxt or "Astral" in dtxt
+        assert "Connor RK900" not in dtxt
+
+
 def test_panel_avatar_studio_page_and_config_crlf():
     from noah import config as cfgmod
     from noah import i18n as i18nmod
