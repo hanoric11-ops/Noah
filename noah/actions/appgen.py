@@ -81,6 +81,22 @@ def _path(slug: str) -> str:
     return os.path.join(_apps_dir(), slug)
 
 
+def appgen_suggest_name(description: str = "", base_name: str = "") -> str:
+    """Подобрать осмысленный свободный slug для нового приложения, если имя не задано."""
+    seed = str(base_name or "").strip()
+    if not seed and str(description or "").strip():
+        words = [w for w in re.split(r"[\s,.;:!?/\\()\"']+", str(description).strip()) if w][:3]
+        seed = "-".join(words)
+    cand = _slug(seed or "my-app")
+    if not os.path.isdir(_path(cand)):
+        return cand
+    for idx in range(2, 1000):
+        nxt = f"{cand[:34]}-{idx}"
+        if not os.path.isdir(_path(nxt)):
+            return nxt
+    return f"app-{int(time.time()) % 100000}"
+
+
 def _sanitize_text(text: str) -> str:
     """Убрать уязвимые фрагменты из произвольного текста (XSS-защищённый
     вывод в шаблоне: экранируем HTML-специальные символы)."""

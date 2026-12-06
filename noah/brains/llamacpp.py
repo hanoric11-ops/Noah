@@ -219,18 +219,22 @@ class LlamaCppProvider(OpenAICompatProvider):
         return content, tcs
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
-             on_delta=None, cancel_event=None) -> tuple[str, list[dict]]:
+             on_delta=None, cancel_event=None,
+             temperature: float | None = None) -> tuple[str, list[dict]]:
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
 
         url = f"{self.base_url.rstrip('/')}/chat/completions"
+        temp_val = float(self.temperature if temperature is None else temperature)
         payload: dict = {
             "model": self._effective_model(),
             "messages": self._convert_messages(messages),
-            "temperature": self.temperature,
+            "temperature": temp_val,
             "stream": False,
         }
         payload.update(self._sampling_overrides())
+        if temperature is not None:
+            payload["temperature"] = temp_val
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens
         if tools:
@@ -260,6 +264,7 @@ class LlamaCppProvider(OpenAICompatProvider):
                     tools=None,
                     on_delta=on_delta,
                     cancel_event=cancel_event,
+                    temperature=temperature,
                 )
             raise FallbackNeeded(f"llama.cpp HTTP {r.status_code}: {err_txt[:200]}")
         try:

@@ -414,7 +414,7 @@ class OllamaProvider:
             raise FallbackNeeded("Ollama отвечает слишком долго")
 
     def _build_payload(self, messages: list[dict], tools: list[dict] | None,
-                       stream: bool) -> dict:
+                       stream: bool, temperature: float | None = None) -> dict:
         if self._resolved_model is None:
             self.resolve_model()
         # v0.30.7: контекст — ровно то, что пользователь поставил в настройках.
@@ -424,7 +424,8 @@ class OllamaProvider:
         num_ctx = self.num_ctx
         if self.fast and self.num_predict > num_ctx:
             num_ctx = self.num_predict + 4096
-        options = {"temperature": self.temperature, "num_ctx": max(512, num_ctx)}
+        temp_val = float(self.temperature if temperature is None else temperature)
+        options = {"temperature": temp_val, "num_ctx": max(512, num_ctx)}
         if self.num_gpu is not None and self.num_gpu >= 0:
             options["num_gpu"] = self.num_gpu
         if self.num_predict > 0:
@@ -706,13 +707,14 @@ class OllamaProvider:
         return content, continued
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
-             on_delta=None, cancel_event=None) -> tuple[str, list[dict]]:
+             on_delta=None, cancel_event=None,
+             temperature: float | None = None) -> tuple[str, list[dict]]:
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
         use_tools = bool(tools) and self._tools_ok is not False
         if on_delta is not None:
             try:
-                payload = self._build_payload(messages, tools, stream=True)
+                payload = self._build_payload(messages, tools, stream=True, temperature=temperature)
                 r0 = self._post_stream(payload, on_delta, cancel_event=cancel_event)
                 if use_tools:
                     self._tools_ok = True
@@ -723,7 +725,7 @@ class OllamaProvider:
                 if "HTTP" in str(e) or "Пустой" in str(e) or "бессвязн" in str(e):
                     raise
                 log.warning("Стриминг не удался (%s) — повторяю без потока", e)
-        payload = self._build_payload(messages, tools, stream=False)
+        payload = self._build_payload(messages, tools, stream=False, temperature=temperature)
         r = self._post(payload)
         if r.status_code != 200:
             body = (r.text or "")[:300]

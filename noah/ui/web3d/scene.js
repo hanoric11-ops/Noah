@@ -1004,17 +1004,20 @@ function bindGlbSkeleton(root) {
   const bones = {};
   const morphTargets = [];
 
+  const isLeft = (n) => /(^|[._:\-\s])(l|left)([._:\-\s]|$)/.test(n) || n.includes('left') || n.endsWith('_l') || n.endsWith('.l');
+  const isRight = (n) => /(^|[._:\-\s])(r|right)([._:\-\s]|$)/.test(n) || n.includes('right') || n.endsWith('_r') || n.endsWith('.r');
+
   const matchBone = (name) => {
-    const n = String(name || '').toLowerCase().replace(/^mixamorig[:_]?/, '');
-    if (/^(head|headtop)$/.test(n) || (n.includes('head') && !n.includes('end'))) return 'head';
+    const n = String(name || '').toLowerCase().replace(/^mixamorig[:_]?/, '').replace(/^bip01[\s_]?/, '');
+    if (/^(head|headtop|head_joint)$/.test(n) || (n.includes('head') && !n.includes('end') && !n.includes('top'))) return 'head';
     if (n.includes('neck')) return 'neck';
-    if (/^spine2|upperchest|chest/.test(n)) return 'chest';
-    if (/^spine1|^spine$/.test(n)) return 'spine';
+    if (/^(spine2|upperchest|chest|torso|ribcage)/.test(n) || n.includes('upperchest') || n.includes('chest')) return 'chest';
+    if (/^(spine1|spine01|spine)$/.test(n) || (n.includes('spine') && !n.includes('2'))) return 'spine';
     if (n.includes('jaw')) return 'jaw';
-    if ((n.includes('left') || n.endsWith('_l') || n.endsWith('.l')) && (n.includes('upperarm') || n === 'leftarm' || n.includes('arm_l'))) return 'armL';
-    if ((n.includes('right') || n.endsWith('_r') || n.endsWith('.r')) && (n.includes('upperarm') || n === 'rightarm' || n.includes('arm_r'))) return 'armR';
-    if ((n.includes('left') || n.endsWith('_l') || n.endsWith('.l')) && n.includes('forearm')) return 'foreL';
-    if ((n.includes('right') || n.endsWith('_r') || n.endsWith('.r')) && n.includes('forearm')) return 'foreR';
+    if (isLeft(n) && (n.includes('forearm') || n.includes('lowerarm') || n.includes('lower_arm'))) return 'foreL';
+    if (isRight(n) && (n.includes('forearm') || n.includes('lowerarm') || n.includes('lower_arm'))) return 'foreR';
+    if (isLeft(n) && (n.includes('upperarm') || n.includes('upper_arm') || n === 'leftarm' || /(^|[._:\-\s])(arm_l|arm\.l|l_arm)$/.test(n))) return 'armL';
+    if (isRight(n) && (n.includes('upperarm') || n.includes('upper_arm') || n === 'rightarm' || /(^|[._:\-\s])(arm_r|arm\.r|r_arm)$/.test(n))) return 'armR';
     return null;
   };
 
@@ -1051,20 +1054,37 @@ function bindGlbSkeleton(root) {
   });
 
   if (!mixer) {
-    if (bones.armL && Math.abs(bones.armL.baseRotZ) < 0.25) {
-      bones.armL.baseRotZ += 1.05;
-      bones.armL.node.rotation.z = bones.armL.baseRotZ;
-    }
-    if (bones.armR && Math.abs(bones.armR.baseRotZ) < 0.25) {
-      bones.armR.baseRotZ -= 1.05;
-      bones.armR.node.rotation.z = bones.armR.baseRotZ;
-    }
+    // Мягко опускаем руки из Т/А-позы вниз, проверяя реальное смещение дочерней кисти/предплечья по Y
+    const relaxArm = (armBone, signFallback) => {
+      if (!armBone || !armBone.node) return;
+      const node = armBone.node;
+      if (Math.abs(armBone.baseRotZ) >= 0.35) return;
+      const child = node.children && node.children[0];
+      if (child) {
+        const curZ = node.rotation.z;
+        const pPlus = new THREE.Vector3();
+        const pMinus = new THREE.Vector3();
+        node.rotation.z = curZ + 0.95;
+        root.updateMatrixWorld(true);
+        child.getWorldPosition(pPlus);
+        node.rotation.z = curZ - 0.95;
+        root.updateMatrixWorld(true);
+        child.getWorldPosition(pMinus);
+        armBone.baseRotZ = pPlus.y <= pMinus.y ? (curZ + 0.95) : (curZ - 0.95);
+        node.rotation.z = armBone.baseRotZ;
+      } else {
+        armBone.baseRotZ += signFallback * 0.95;
+        node.rotation.z = armBone.baseRotZ;
+      }
+    };
+    relaxArm(bones.armL, 1);
+    relaxArm(bones.armR, -1);
     if (bones.foreL) {
-      bones.foreL.baseRotZ += 0.14;
+      bones.foreL.baseRotZ += 0.12;
       bones.foreL.node.rotation.z = bones.foreL.baseRotZ;
     }
     if (bones.foreR) {
-      bones.foreR.baseRotZ -= 0.14;
+      bones.foreR.baseRotZ -= 0.12;
       bones.foreR.node.rotation.z = bones.foreR.baseRotZ;
     }
   }
@@ -1073,8 +1093,36 @@ function bindGlbSkeleton(root) {
     bones,
     morphTargets,
     hasBones: Object.keys(bones).length > 0,
+    baseX: root.position.x,
     baseY: root.position.y,
+    baseZ: root.position.z,
+    baseRotY: root.rotation.y,
   };
+}
+
+function normalizeExternalRoot(obj) {
+  if (!obj) return;
+  obj.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty()) return;
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const rawH = Math.max(0.01, size.y);
+  const targetH = 1.65;
+  const scaleFactor = targetH / rawH;
+  if (Math.abs(scaleFactor - 1.0) > 0.02) {
+    obj.scale.multiplyScalar(scaleFactor);
+  }
+  obj.updateMatrixWorld(true);
+  box.setFromObject(obj);
+  box.getCenter(center);
+  obj.position.x -= center.x;
+  obj.position.z -= center.z;
+  obj.position.y -= box.min.y;
+  obj.updateMatrixWorld(true);
 }
 
 function updateTriangleCount() {
@@ -1132,16 +1180,6 @@ function fitCameraToObject(obj) {
   box.getSize(size);
   box.getCenter(center);
 
-  const h = Math.max(0.01, size.y);
-  if (h > 4.0 || h < 0.25) {
-    const normScale = 1.65 / h;
-    obj.scale.multiplyScalar(normScale);
-    obj.updateMatrixWorld(true);
-    box.setFromObject(obj);
-    box.getSize(size);
-    box.getCenter(center);
-  }
-
   const height = Math.max(0.2, size.y);
   const { headPos, chestPos } = findExternalFocusPoint(obj);
 
@@ -1151,25 +1189,25 @@ function fitCameraToObject(obj) {
 
   if (state.cameraMode === 'full') {
     targetY = center.y;
-    radius = Math.max(size.x, height) * 0.56;
+    radius = Math.max(size.x * 0.65, height * 0.55);
   } else if (state.cameraMode === 'bust') {
-    targetY = chestPos ? chestPos.y + height * 0.06 : (box.min.y + height * 0.68);
-    radius = height * 0.34;
+    targetY = chestPos ? chestPos.y + height * 0.05 : (box.min.y + height * 0.68);
+    radius = height * 0.29;
     if (headPos) targetX = headPos.x;
   } else {
     if (headPos) {
       targetX = headPos.x;
-      targetY = headPos.y + height * 0.018;
-      radius = Math.max(0.22, height * 0.22);
-    } else if (height > 0.9) {
-      targetY = box.min.y + height * 0.80;
-      radius = height * 0.25;
+      targetY = headPos.y + height * 0.025;
+      radius = Math.max(0.20, height * 0.165);
+    } else {
+      targetY = box.min.y + height * 0.84;
+      radius = height * 0.175;
     }
   }
 
   const halfFov = THREE.MathUtils.degToRad(camera.fov * 0.5);
-  const dist = Math.max(0.55, (radius / Math.tan(halfFov)) * 1.22);
-  camera.position.set(targetX + dist * 0.05, targetY + 0.02, center.z + dist);
+  const dist = Math.max(0.45, (radius / Math.tan(halfFov)) * 1.18);
+  camera.position.set(targetX, targetY + height * 0.012, center.z + dist);
   camera.lookAt(targetX, targetY, center.z);
 }
 
@@ -1197,15 +1235,21 @@ async function loadExternalModel(url, kindHint = 'auto') {
       currentVrm = vrm;
       activeRoot = vrm.scene;
       state.mode = 'vrm';
+      normalizeExternalRoot(activeRoot);
     } else {
       activeRoot = gltf.scene;
-      state.mode = kindHint === 'vrm' ? 'glb' : 'glb';
+      state.mode = 'glb';
       if (gltf.animations && gltf.animations.length > 0) {
         mixer = new THREE.AnimationMixer(activeRoot);
         const clip = gltf.animations[0];
         mixer.clipAction(clip).play();
       }
       glbRig = bindGlbSkeleton(activeRoot);
+      normalizeExternalRoot(activeRoot);
+      glbRig.baseX = activeRoot.position.x;
+      glbRig.baseY = activeRoot.position.y;
+      glbRig.baseZ = activeRoot.position.z;
+      glbRig.baseRotY = activeRoot.rotation.y;
     }
     scene.add(activeRoot);
     fitCameraToObject(activeRoot);
@@ -1427,7 +1471,14 @@ function stepLiveness(nowS, dt) {
         b.jaw.node.rotation.x = b.jaw.baseRotX + state.mouth * 0.22;
       }
     } else if (!mixer) {
-      activeRoot.position.y = (glbRig ? glbRig.baseY : 0) + breath * 0.6;
+      const bx = glbRig ? (glbRig.baseX || 0) : 0;
+      const by = glbRig ? (glbRig.baseY || 0) : 0;
+      const brotY = glbRig ? (glbRig.baseRotY || 0) : 0;
+      activeRoot.position.x = bx + weightShiftX * 0.8;
+      activeRoot.position.y = by + breath * 1.1 + (state.speaking ? Math.abs(Math.sin(nowS * 6.0)) * 0.008 * state.speakLevel : 0);
+      activeRoot.rotation.y = brotY + swayY * 0.72 + torsoTurnY * 0.65;
+      activeRoot.rotation.x = swayX * 0.42 + (state.aiState === 'thinking' ? -0.04 : 0);
+      activeRoot.rotation.z = torsoTiltZ * 0.85;
     }
     if (glbRig && glbRig.morphTargets.length) {
       const smileVal = state.emotion === 'happy' ? 0.78 : 0.0;
@@ -1549,6 +1600,10 @@ if (initThree()) {
   const initStyle = params.get('style') || 'android';
   const initModel = params.get('model') || '';
   const initCam = params.get('cam') || 'portrait';
+  const initBg = params.get('bg') || '';
+  if (initBg === 'stage' && document.body) {
+    document.body.classList.add('stage-bg');
+  }
   if (initCam === 'full' || initCam === 'bust' || initCam === 'portrait') {
     state.cameraMode = initCam;
   }

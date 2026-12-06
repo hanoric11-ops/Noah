@@ -344,10 +344,14 @@ class Avatar(QWidget):
                 port = srv.start()
                 view = _RawWebEngineView(self)
                 view.setGeometry(0, 0, self.width(), self.height())
-                _set_transparent_attrs(view)
-                view.setStyleSheet("background: transparent;")
                 page = view.page()
-                page.setBackgroundColor(QColor(0, 0, 0, 0))
+                if self._embedded:
+                    view.setStyleSheet("background: #131129; border-radius: 14px;")
+                    page.setBackgroundColor(QColor("#131129"))
+                else:
+                    _set_transparent_attrs(view)
+                    view.setStyleSheet("background: transparent;")
+                    page.setBackgroundColor(QColor(0, 0, 0, 0))
                 if _RawWebEngineSettings is not None:
                     try:
                         st = view.settings()
@@ -380,9 +384,10 @@ class Avatar(QWidget):
                 self._web_server = srv
                 self._web_view = view
                 self._web_overlay = overlay
+                bg_mode = "stage" if self._embedded else "transparent"
                 qurl = (
                     f"http://127.0.0.1:{port}/?style={quote(self._style)}"
-                    f"&cam={quote(self._camera_mode)}"
+                    f"&cam={quote(self._camera_mode)}&bg={bg_mode}"
                 )
                 mp = alib.resolve_3d_model_path(self._style)
                 if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
@@ -919,6 +924,53 @@ class Avatar(QWidget):
             pm = self._sprites.get(self._state) or self._sprites.get("idle")
             if pm is not None:
                 p = QPainter(self)
+                try:
+                    p.setCompositionMode(QPainter.CompositionMode_Source)
+                    p.fillRect(self.rect(), Qt.transparent)
+                    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                    p.setRenderHint(QPainter.Antialiasing, True)
+                    w, h = self.width(), self.height()
+                    t = now - self._t0
+                    breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
+                    bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+                    pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
+                    sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
+                    sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+                    dx = self._gaze_x * (w * 0.018)
+                    dy = self._gaze_y * (h * 0.012)
+                    target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
+                    p.save()
+                    p.translate(w / 2 + dx, h / 2 + bob + dy)
+                    p.rotate(self._tilt_deg * 0.85)
+                    p.scale(sx, sy)
+                    p.translate(-w / 2, -h / 2)
+                    p.drawPixmap(target, pm, QRectF(pm.rect()))
+                    if speak_lvl > 0.03:
+                        color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                        mouth_y = h - pad * 0.72
+                        bar_w = max(2.0, w * 0.018)
+                        gap = w * 0.032
+                        p.setPen(Qt.NoPen)
+                        for bi in (-2, -1, 0, 1, 2):
+                            weight = 1.0 - abs(bi) * 0.22
+                            bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
+                            bx = w / 2 + bi * gap - bar_w / 2
+                            mc = QColor("white" if abs(bi) <= 1 else color)
+                            mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
+                            p.setBrush(mc)
+                            p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
+                                              int(bar_w / 2), int(bar_w / 2))
+                    p.restore()
+                finally:
+                    if not hasattr(p, "isActive") or p.isActive():
+                        p.end()
+                return
+
+        # Библиотека Grab3D без спрайтов — соразмерный живой портрет без голубого ореола и рамки
+        if not alib.is_builtin(self._style) and self._style != "android" and self._portrait is not None:
+            p = QPainter(self)
+            try:
                 p.setCompositionMode(QPainter.CompositionMode_Source)
                 p.fillRect(self.rect(), Qt.transparent)
                 p.setCompositionMode(QPainter.CompositionMode_SourceOver)
@@ -928,21 +980,29 @@ class Avatar(QWidget):
                 t = now - self._t0
                 breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
                 bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
-                pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
+                pad = max(14.0, w * (0.17 - speak_lvl * 0.012))
                 sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
                 sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
                 dx = self._gaze_x * (w * 0.018)
                 dy = self._gaze_y * (h * 0.012)
                 target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
+                path = QPainterPath()
+                path.addEllipse(target)
                 p.save()
                 p.translate(w / 2 + dx, h / 2 + bob + dy)
                 p.rotate(self._tilt_deg * 0.85)
                 p.scale(sx, sy)
                 p.translate(-w / 2, -h / 2)
-                p.drawPixmap(target, pm, QRectF(pm.rect()))
+                p.setClipPath(path)
+                p.drawPixmap(target, self._portrait,
+                             QRectF(self._portrait.rect()))
+                if blink > 0.12:
+                    lid = QColor(14, 12, 26, int(min(170, blink * 155)))
+                    p.fillRect(QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.32 * blink), lid)
+                p.setClipping(False)
                 if speak_lvl > 0.03:
                     color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-                    mouth_y = h - pad * 0.72
+                    mouth_y = h - pad * 0.70
                     bar_w = max(2.0, w * 0.018)
                     gap = w * 0.032
                     p.setPen(Qt.NoPen)
@@ -956,58 +1016,9 @@ class Avatar(QWidget):
                         p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
                                           int(bar_w / 2), int(bar_w / 2))
                 p.restore()
-                p.end()
-                return
-
-        # Библиотека Grab3D без спрайтов — соразмерный живой портрет без голубого ореола и рамки
-        if not alib.is_builtin(self._style) and self._style != "android" and self._portrait is not None:
-            p = QPainter(self)
-            p.setCompositionMode(QPainter.CompositionMode_Source)
-            p.fillRect(self.rect(), Qt.transparent)
-            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            w, h = self.width(), self.height()
-            t = now - self._t0
-            breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
-            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
-            pad = max(14.0, w * (0.17 - speak_lvl * 0.012))
-            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
-            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
-            dx = self._gaze_x * (w * 0.018)
-            dy = self._gaze_y * (h * 0.012)
-            target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
-            path = QPainterPath()
-            path.addEllipse(target)
-            p.save()
-            p.translate(w / 2 + dx, h / 2 + bob + dy)
-            p.rotate(self._tilt_deg * 0.85)
-            p.scale(sx, sy)
-            p.translate(-w / 2, -h / 2)
-            p.setClipPath(path)
-            p.drawPixmap(target, self._portrait,
-                         QRectF(self._portrait.rect()))
-            if blink > 0.12:
-                lid = QColor(14, 12, 26, int(min(170, blink * 155)))
-                p.fillRect(QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.32 * blink), lid)
-            p.setClipping(False)
-            if speak_lvl > 0.03:
-                color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-                mouth_y = h - pad * 0.70
-                bar_w = max(2.0, w * 0.018)
-                gap = w * 0.032
-                p.setPen(Qt.NoPen)
-                for bi in (-2, -1, 0, 1, 2):
-                    weight = 1.0 - abs(bi) * 0.22
-                    bh = max(2.0, h * 0.075 * speak_lvl * weight * (0.65 + 0.35 * abs(math.sin(t * 14.0 + bi * 1.1))))
-                    bx = w / 2 + bi * gap - bar_w / 2
-                    mc = QColor("white" if abs(bi) <= 1 else color)
-                    mc.setAlphaF(min(0.95, 0.45 + speak_lvl * 0.5))
-                    p.setBrush(mc)
-                    p.drawRoundedRect(int(bx), int(mouth_y - bh / 2), int(bar_w), int(bh),
-                                      int(bar_w / 2), int(bar_w / 2))
-            p.restore()
-            p.end()
+            finally:
+                if not hasattr(p, "isActive") or p.isActive():
+                    p.end()
             return
 
         self._draw_android(now, blink, speak_lvl)
@@ -1015,6 +1026,13 @@ class Avatar(QWidget):
     def _draw_android(self, now: float, blink: float, speak_lvl: float) -> None:
         """Портрет кибер-андроида (RK900 CyberLife) на QPainter — светлый пиджак, живые глаза, LED на виске."""
         p = QPainter(self)
+        try:
+            self._draw_android_impl(p, now, blink, speak_lvl)
+        finally:
+            if not hasattr(p, "isActive") or p.isActive():
+                p.end()
+
+    def _draw_android_impl(self, p: QPainter, now: float, blink: float, speak_lvl: float) -> None:
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(self.rect(), Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
@@ -1257,11 +1275,17 @@ class Avatar(QWidget):
         p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
                   int((-self._rot + 165) * 16), int(45 * 16))
         p.restore()
-        p.end()
 
     def _paint_aria_2d(self, now: float, blink: float, speak_lvl: float) -> None:
         """Женственный стилизованный 2D-портрет «Ария» (без мужского шлема)."""
         p = QPainter(self)
+        try:
+            self._paint_aria_2d_impl(p, now, blink, speak_lvl)
+        finally:
+            if not hasattr(p, "isActive") or p.isActive():
+                p.end()
+
+    def _paint_aria_2d_impl(self, p: QPainter, now: float, blink: float, speak_lvl: float) -> None:
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(self.rect(), Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
@@ -1297,7 +1321,7 @@ class Avatar(QWidget):
         hair_bg.moveTo(cx - hx * 1.24, h * 0.72)
         hair_bg.cubicTo(cx - hx * 1.38, head_cy, cx - hx * 1.15, head_cy - hy * 1.22, cx, head_cy - hy * 1.22)
         hair_bg.cubicTo(cx + hx * 1.15, head_cy - hy * 1.22, cx + hx * 1.38, head_cy, cx + hx * 1.24, h * 0.72)
-        hair_bg.quadraticCurveTo(cx, h * 0.78, cx - hx * 1.24, h * 0.72)
+        hair_bg.quadTo(cx, h * 0.78, cx - hx * 1.24, h * 0.72)
         p.drawPath(hair_bg)
 
         # Плечи и жакет Арии
@@ -1468,4 +1492,3 @@ class Avatar(QWidget):
             p.drawPath(top_m)
 
         p.restore()
-        p.end()

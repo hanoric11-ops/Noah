@@ -266,7 +266,8 @@ QComboBox QLineEdit {
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-    selection-background-color: rgba(139, 92, 246, 0.35); }
+    selection-background-color: rgba(139, 92, 246, 0.35); padding: 4px; outline: none; }
+QComboBox QAbstractItemView::item { padding: 6px 12px; min-height: 22px; }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
 QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
 
@@ -943,6 +944,29 @@ class _WheelGuard(QObject):
         return super().eventFilter(obj, event)
 
 
+def _fit_combo_popup(combo, min_width: int = 0) -> None:
+    """Настраивает ширину выпадающего списка QComboBox так, чтобы пункты не обрезались слева/справа."""
+    try:
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        view = combo.view()
+        if view is not None:
+            view.setTextElideMode(Qt.ElideNone)
+            try:
+                fm = combo.fontMetrics()
+                max_w = max(
+                    (fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+                    default=120,
+                )
+            except Exception:
+                max_w = 180
+            target_w = max(int(min_width or 0), min(max_w + 52, 460))
+            view.setMinimumWidth(target_w)
+        if min_width > 0:
+            combo.setMinimumWidth(int(min_width))
+    except Exception:
+        pass
+
+
 def _no_wheel(combo) -> None:
     """Подключает глушитель колеса к комбобоксу и его выпадающему списку."""
     guard = _WheelGuard(combo)
@@ -951,6 +975,7 @@ def _no_wheel(combo) -> None:
         combo.view().installEventFilter(guard)
     except Exception:
         pass
+    _fit_combo_popup(combo)
 
 
 class _KeyTestWorker(QObject):
@@ -1171,6 +1196,11 @@ class Panel(QMainWindow):
         self._sec_leftover_paths: list[str] = []
         self._archmap_svg_path = ""
         self._appgen_last_url = ""
+        self._appgen_last_entry = ""
+        self._appgen_last_dir = ""
+        self._regen_answers: list[str] = []
+        self._regen_variant_num = 1
+        self._seen_chat_rids: list[str] = []
         self._mp_script_path = ""
         self._auto_office_url = ""
         # Фаза 5 «Профили»: кто сейчас за компьютером
@@ -4361,14 +4391,26 @@ class Panel(QMainWindow):
         b_comfy = QPushButton("▶ ComfyUI")
         b_comfy.setObjectName("ghost")
         b_comfy.setCursor(Qt.PointingHandCursor)
-        b_comfy.clicked.connect(lambda: self._studio_send_engine("comfyui"))
+        b_comfy.clicked.connect(lambda: self._studio_send_engine("comfyui", "start"))
         r2.addWidget(b_comfy)
+        b_comfy_inst = QPushButton("⬇ Установить ComfyUI")
+        b_comfy_inst.setObjectName("ghost")
+        b_comfy_inst.setCursor(Qt.PointingHandCursor)
+        b_comfy_inst.setToolTip("Установить ComfyUI в папку движков Студии (git clone + pip)")
+        b_comfy_inst.clicked.connect(lambda: self._studio_send_engine("comfyui", "install"))
+        r2.addWidget(b_comfy_inst)
         b_mp = QPushButton("▶ MoneyPrinter")
         b_mp.setObjectName("ghost")
         b_mp.setCursor(Qt.PointingHandCursor)
-        b_mp.clicked.connect(lambda: self._studio_send_engine("moneyprinter"))
+        b_mp.clicked.connect(lambda: self._studio_send_engine("moneyprinter", "start"))
         r2.addWidget(b_mp)
-        self._studio_action_btns.extend([b_comfy, b_mp])
+        b_mp_inst = QPushButton("⬇ Установить MoneyPrinter")
+        b_mp_inst.setObjectName("ghost")
+        b_mp_inst.setCursor(Qt.PointingHandCursor)
+        b_mp_inst.setToolTip("Установить MoneyPrinterTurbo в папку движков Студии (git clone + pip)")
+        b_mp_inst.clicked.connect(lambda: self._studio_send_engine("moneyprinter", "install"))
+        r2.addWidget(b_mp_inst)
+        self._studio_action_btns.extend([b_comfy, b_comfy_inst, b_mp, b_mp_inst])
         cv1.addLayout(r2)
         self.studio_prog = QProgressBar()
         self.studio_prog.setRange(0, 100)
@@ -4407,17 +4449,18 @@ class Panel(QMainWindow):
             except Exception:
                 pass
 
-    def _studio_send_engine(self, engine: str) -> None:
+    def _studio_send_engine(self, engine: str, sub: str = "start") -> None:
         self._studio_set_busy(True)
         if hasattr(self, "studio_prog"):
             self.studio_prog.setValue(10)
             self.studio_prog.show()
         if hasattr(self, "studio_out"):
-            self.studio_out.setPlainText(f"Запускаю движок {engine}…")
+            verb = "Устанавливаю" if sub == "install" else "Запускаю"
+            self.studio_out.setPlainText(f"{verb} движок {engine}…")
         self.bus.send({
             "type": "studio.action",
             "action": "engine",
-            "sub": "start",
+            "sub": sub,
             "engine": engine,
         })
 
@@ -4473,17 +4516,21 @@ class Panel(QMainWindow):
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Проект и управление"))
-        r_in = QHBoxLayout()
+        r_in = FlowLayout(margin=0, spacing=8)
         self.appgen_name = QLineEdit()
-        self.appgen_name.setPlaceholderText("Имя приложения (или slug из списка)")
+        self.appgen_name.setPlaceholderText("Имя приложения (пусто — придумаю сам из описания)")
+        self.appgen_name.setMinimumWidth(240)
         self._reg_i18n(self.appgen_name, "appgen.name_ph", "placeholder")
         self.appgen_kind = QComboBox()
         self.appgen_kind.addItems(["web", "fullstack", "python"])
+        _no_wheel(self.appgen_kind)
         self.appgen_tpl = QComboBox()
         self.appgen_tpl.addItems(["default", "landing", "dashboard", "portfolio", "tool", "store"])
+        _no_wheel(self.appgen_tpl)
         self.appgen_theme = QComboBox()
         self.appgen_theme.addItems(["ocean", "emerald", "sunset", "dark", "light"])
-        r_in.addWidget(self.appgen_name, 2)
+        _no_wheel(self.appgen_theme)
+        r_in.addWidget(self.appgen_name)
         r_in.addWidget(self.appgen_kind)
         r_in.addWidget(self.appgen_tpl)
         r_in.addWidget(self.appgen_theme)
@@ -4521,17 +4568,25 @@ class Panel(QMainWindow):
         self.appgen_open_url_btn.setEnabled(False)
         self.appgen_open_url_btn.clicked.connect(self._appgen_open_url)
         rb.addWidget(self.appgen_open_url_btn)
+        b_app_dir = QPushButton("📂 Папка")
+        b_app_dir.setObjectName("ghost")
+        b_app_dir.setCursor(Qt.PointingHandCursor)
+        b_app_dir.setToolTip("Открыть папку с созданными приложениями")
+        b_app_dir.clicked.connect(self._appgen_open_folder)
+        rb.addWidget(b_app_dir)
         cv.addLayout(rb)
+        apps_hdr = QLabel("Созданные приложения (клик — выбрать, двойной клик — запустить):")
+        apps_hdr.setObjectName("pageSub")
+        cv.addWidget(apps_hdr)
         self.appgen_apps_list = QListWidget()
-        self.appgen_apps_list.setMaximumHeight(110)
-        self.appgen_apps_list.itemClicked.connect(
-            lambda it: self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0]))
+        self.appgen_apps_list.setMinimumHeight(92)
+        self.appgen_apps_list.setMaximumHeight(130)
+        self.appgen_apps_list.setStyleSheet(
+            f"QListWidget {{ background: {BG2}; border: 1px solid {BORDER}; border-radius: 10px; padding: 4px; }}"
         )
+        self.appgen_apps_list.itemClicked.connect(self._appgen_select_item)
         self.appgen_apps_list.itemDoubleClicked.connect(
-            lambda it: (
-                self.appgen_name.setText(str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0])),
-                self._appgen_send("start"),
-            )
+            lambda it: (self._appgen_select_item(it), self._appgen_send("start"))
         )
         cv.addWidget(self.appgen_apps_list)
         self.appgen_out = QPlainTextEdit()
@@ -4542,12 +4597,52 @@ class Panel(QMainWindow):
         v.addStretch(1)
         return w
 
+    def _appgen_select_item(self, it) -> None:
+        if it is None:
+            return
+        slug = str(it.data(Qt.UserRole) or it.text().split(" ", 1)[0]).strip()
+        self.appgen_name.setText(slug)
+        try:
+            from noah.actions.appgen import _path
+            app_dir = _path(slug)
+            self._appgen_last_dir = app_dir
+            idx = os.path.join(app_dir, "index.html")
+            if os.path.isfile(idx):
+                self._appgen_last_entry = idx
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(True)
+        except Exception:
+            pass
+
     def _appgen_open_url(self) -> None:
         url = str(getattr(self, "_appgen_last_url", "") or "").strip()
         if url:
             QDesktopServices.openUrl(QUrl(url))
-        else:
-            self._toast(APP_NAME, "Сначала запустите приложение.", 3000)
+            return
+        entry = str(getattr(self, "_appgen_last_entry", "") or "").strip()
+        if entry and Path(entry).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(entry))
+            return
+        slug = self.appgen_name.text().strip()
+        if slug:
+            try:
+                from noah.actions.appgen import _path
+                idx = os.path.join(_path(slug), "index.html")
+                if os.path.isfile(idx):
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(idx))
+                    return
+            except Exception:
+                pass
+        self._toast(APP_NAME, "Сначала создайте или запустите приложение.", 3000)
+
+    def _appgen_open_folder(self) -> None:
+        try:
+            from noah.actions.appgen import _apps_dir, _path
+            slug = self.appgen_name.text().strip()
+            target = _path(slug) if (slug and os.path.isdir(_path(slug))) else _apps_dir()
+            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось открыть папку: {exc}", 3000)
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
@@ -4857,6 +4952,12 @@ class Panel(QMainWindow):
                 "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
             }))
             r.addWidget(b)
+        b_n8n_cfg = QPushButton("⚙ Настроить n8n")
+        b_n8n_cfg.setObjectName("ghost")
+        b_n8n_cfg.setCursor(Qt.PointingHandCursor)
+        b_n8n_cfg.setToolTip("Указать URL внешнего/локального сервера n8n и API-ключ")
+        b_n8n_cfg.clicked.connect(lambda: self._open_n8n_setup_dialog())
+        r.addWidget(b_n8n_cfg)
         cv.addLayout(r)
         self.automation_out = QPlainTextEdit()
         self.automation_out.setReadOnly(True)
@@ -8142,6 +8243,7 @@ class Panel(QMainWindow):
             idx_c = self.skills_sys_cat.findData(cur_cat)
             self.skills_sys_cat.setCurrentIndex(idx_c if idx_c >= 0 else 0)
             self.skills_sys_cat.blockSignals(False)
+            _fit_combo_popup(self.skills_sys_cat, min_width=190)
 
         if hasattr(self, "skills_sys_purpose"):
             cur_p = str(self.skills_sys_purpose.currentData() or "")
@@ -8154,6 +8256,10 @@ class Panel(QMainWindow):
             idx_p = self.skills_sys_purpose.findData(cur_p)
             self.skills_sys_purpose.setCurrentIndex(idx_p if idx_p >= 0 else 0)
             self.skills_sys_purpose.blockSignals(False)
+            _fit_combo_popup(self.skills_sys_purpose, min_width=240)
+
+        if hasattr(self, "skills_sys_sort"):
+            _fit_combo_popup(self.skills_sys_sort, min_width=210)
 
         self._apply_system_skills_filter()
 
@@ -8902,6 +9008,8 @@ class Panel(QMainWindow):
         self.input.clear()
         self._clear_attachments()
         self._last_user_prompt = text or ""
+        self._regen_answers = []
+        self._regen_variant_num = 1
         att_note = f"📎 {', '.join(a.get('name', 'файл') for a in atts)}" if atts else ""
         bubble_text = f"{text}\n[{att_note}]".strip() if (text and att_note) else (text or f"[{att_note}]")
         self._append_bubble("user", bubble_text, ts=time.time())
@@ -8912,7 +9020,11 @@ class Panel(QMainWindow):
         self._set_status("thinking", "отправлен запрос…")
         # v0.30.0: канал «voice» — ядро проставляет его в ответе, и панель
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
-        msg: dict = {"type": "chat.user", "text": text or "Проанализируй прикреплённые файлы."}
+        msg: dict = {
+            "type": "chat.user",
+            "text": text or "Проанализируй прикреплённые файлы.",
+            "rid": f"ui-{time.time_ns()}",
+        }
         if hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked():
             msg["agent_mode"] = True
         if atts:
@@ -8939,11 +9051,18 @@ class Panel(QMainWindow):
         if not q:
             self._toast(APP_NAME, "Сначала отправьте вопрос в чат.", 3000)
             return
+        prev = list(getattr(self, "_regen_answers", []) or [])
+        variant = max(2, len(prev) + 1)
+        self._regen_variant_num = variant
         self._await_stream = True
-        self._set_status("thinking", "генерирую другой вариант ответа…")
+        self._stream_text = None
+        self._set_status("thinking", f"генерирую альтернативный вариант №{variant}…")
         self.bus.send({
             "type": "chat.regen",
             "text": q,
+            "previous_answers": prev[-4:],
+            "variant": variant,
+            "rid": f"regen-{time.time_ns()}",
             "agent_mode": bool(hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked()),
         })
 
@@ -9003,9 +9122,12 @@ class Panel(QMainWindow):
 
     def _ask_from_search(self, text: str) -> None:
         """Глобальный поиск не нашёл совпадений — спросим Ной этим текстом."""
+        self._last_user_prompt = text
+        self._regen_answers = []
+        self._regen_variant_num = 1
         self._append_bubble("user", text, ts=time.time())
         self._await_stream = True
-        self.bus.send({"type": "chat.user", "text": text})
+        self.bus.send({"type": "chat.user", "text": text, "rid": f"ui-{time.time_ns()}"})
         self._switch_page(self.PAGE_CHAT)
 
     def _open_session_by_id(self, sid: str) -> None:
@@ -9082,12 +9204,21 @@ class Panel(QMainWindow):
 
     def _render_history(self, items: list[dict]) -> None:
         self._clear_chat()
+        self._last_user_prompt = ""
+        self._regen_answers = []
+        self._regen_variant_num = 1
         if not items:
             self._append_bubble("noah", "(в этом диалоге пока нет сообщений)", brain="система")
             return
         for m in items:
-            self._append_bubble(m.get("role", "assistant"), m.get("content", ""),
-                                m.get("brain") or "", m.get("ts"))
+            role = m.get("role", "assistant")
+            txt = str(m.get("content", "") or "")
+            if role == "user" and txt.strip():
+                self._last_user_prompt = txt.strip()
+                self._regen_answers = []
+            elif role == "assistant" and txt.strip() and self._last_user_prompt:
+                self._regen_answers.append(txt.strip())
+            self._append_bubble(role, txt, m.get("brain") or "", m.get("ts"))
 
     def _fill_sessions(self, items: list[dict], current: str) -> None:
         self._current_session = current or self._current_session
@@ -9137,6 +9268,15 @@ class Panel(QMainWindow):
     def _on_bus(self, msg: dict) -> None:
         mtype = msg.get("type")
         if mtype == "chat.assistant":
+            rid = str(msg.get("rid") or "").strip()
+            if rid:
+                seen = getattr(self, "_seen_chat_rids", [])
+                if rid in seen:
+                    return
+                seen.append(rid)
+                if len(seen) > 80:
+                    del seen[:-40]
+                self._seen_chat_rids = seen
             final_text = str(msg.get("text", "") or "")
             prev_stream = self._stream_text or ""
             streamed_pos = int(getattr(self, "_voice_stream_pos", 0) or 0)
@@ -9148,7 +9288,16 @@ class Panel(QMainWindow):
             self._voice_stream_pos = 0
             self._voice_stream_spoken = False
             self._flush_pending = False
-            self._append_bubble("noah", final_text, msg.get("brain", ""),
+            if msg.get("branch"):
+                if not hasattr(self, "_regen_answers"):
+                    self._regen_answers = []
+                if final_text.strip():
+                    self._regen_answers.append(final_text.strip())
+                brain_lbl = str(msg.get("brain") or f"вариант №{msg.get('variant') or len(self._regen_answers) + 1}")
+            else:
+                self._regen_answers = [final_text.strip()] if final_text.strip() else []
+                brain_lbl = str(msg.get("brain", "") or "")
+            self._append_bubble("noah", final_text, brain_lbl,
                                ts=msg.get("ts"))
             self._update_artifact_from_text(final_text)
             self._set_status("idle")
@@ -9717,15 +9866,26 @@ class Panel(QMainWindow):
                 self.studio_out.appendPlainText(str(msg.get("note")))
         elif mtype == "studio.result":
             self._studio_set_busy(False)
+            res_txt = str(msg.get("message") or "")
+            ok_flag = bool(msg.get("ok", True)) and (
+                "не найден" not in res_txt.lower() and "ошибка" not in res_txt.lower()[:40]
+            )
             if hasattr(self, "studio_prog"):
-                self.studio_prog.setValue(100 if msg.get("ok", True) else 0)
+                if ok_flag and msg.get("action") != "status":
+                    self.studio_prog.setValue(100)
+                    QTimer.singleShot(1800, lambda: self.studio_prog.hide() if hasattr(self, "studio_prog") else None)
+                else:
+                    self.studio_prog.setValue(0)
+                    self.studio_prog.hide()
             if hasattr(self, "studio_out"):
-                self.studio_out.setPlainText(str(msg.get("message") or ""))
+                self.studio_out.setPlainText(res_txt)
             if hasattr(self, "studio_gallery_list") and msg.get("gallery") is not None:
                 self.studio_gallery_list.clear()
                 for item in msg.get("gallery") or []:
-                    _li = QListWidgetItem(f"[{item.get('kind')}] {item.get('name')} ({item.get('path')})")
-                    _li.setData(Qt.UserRole, str(item.get("path") or ""))
+                    _name = str(item.get("name") or item.get("prompt") or item.get("file") or "?")
+                    _path = str(item.get("path") or item.get("local_path") or "")
+                    _li = QListWidgetItem(f"[{item.get('kind')}] {_name} ({_path})")
+                    _li.setData(Qt.UserRole, _path)
                     self.studio_gallery_list.addItem(_li)
         elif mtype == "appgen.progress":
             if hasattr(self, "appgen_prog"):
@@ -9737,6 +9897,14 @@ class Panel(QMainWindow):
                 self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("slug") and hasattr(self, "appgen_name") and msg.get("action") == "generate":
+                self.appgen_name.setText(str(msg.get("slug") or ""))
+            if msg.get("app_dir"):
+                self._appgen_last_dir = str(msg.get("app_dir") or "")
+            if msg.get("entry_file"):
+                self._appgen_last_entry = str(msg.get("entry_file") or "")
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(True)
             if hasattr(self, "appgen_apps_list") and msg.get("apps") is not None:
                 self.appgen_apps_list.clear()
                 for ap in msg.get("apps") or []:
@@ -9749,6 +9917,8 @@ class Panel(QMainWindow):
                 self._appgen_last_url = str(msg.get("url") or "")
                 if hasattr(self, "appgen_open_url_btn"):
                     self.appgen_open_url_btn.setEnabled(True)
+                if msg.get("action") == "start":
+                    QDesktopServices.openUrl(QUrl(self._appgen_last_url))
         elif mtype == "archmap.result":
             if msg.get("html_path"):
                 self._archmap_html_path = str(msg.get("html_path"))
