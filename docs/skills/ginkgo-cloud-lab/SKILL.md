@@ -1,7 +1,7 @@
 ---
 name: ginkgo-cloud-lab
 title: Облачная биолаборатория Ginkgo
-description: Guides protocol selection, input preparation, pricing checks, and browser ordering on Ginkgo Bioworks Cloud Lab (cloud.ginkgo.bio). Applies to cell-free, E. coli, and Pichia protein expression; HiBiT, A280, and LabChip readouts; IVT mRNA/circRNA synthesis; thermal shift assays; Echo-MS methods; SPR target onboarding; plate-reader assay onboarding; and fluorescent pixel art.
+description: "Руководство по выбору протоколов, подготовке входных данных и проверке стоимости экспрессии белков на облачной биоплатформе Ginkgo Bioworks Cloud Lab."
 license: MIT license
 compatibility: Requires network access and a browser for Ginkgo Cloud Lab; account access may be needed for ordering and results.
 metadata:

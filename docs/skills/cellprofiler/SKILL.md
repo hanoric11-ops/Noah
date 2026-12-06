@@ -1,7 +1,7 @@
 ---
 name: cellprofiler
 title: Анализ микроскопии клеток (CellProfiler)
-description: Runs reproducible CellProfiler microscopy pipelines for nuclear segmentation, cell counts, and per-object fluorescence measurements. Supports image/channel manifests, headless batch execution, segmentation overlays, and measurement QC for 2D fluorescence assays.
+description: "Воспроизводимые пайплайны микроскопии клеток в CellProfiler: сегментация ядер, подсчёт клеток, измерение флуоресценции объектов и контроль качества 2D-анализов."
 license: MIT
 compatibility: Python 3.12+ with numpy and tifffile for current helper-only dependencies; a separate CellProfiler 4.2.8 application/container for segmentation. Full CellProfiler has older native dependencies. Network access is needed for installation only. No credentials required.
 metadata:

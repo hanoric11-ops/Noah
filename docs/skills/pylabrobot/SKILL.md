@@ -1,7 +1,7 @@
 ---
 name: pylabrobot
 title: Автоматизация жидкого дозирования (PyLabRobot)
-description: Develops and reviews PyLabRobot lab-automation resources, liquid-handling plans, offline simulations, and supported-device integrations. Supports PyLabRobot protocols and API questions; keep physical execution behind an explicit operator safety gate.
+description: "Разработка и проверка протоколов автоматического дозирования жидкостей в PyLabRobot, офлайн-симуляция запусков и интеграция поддерживаемого оборудования."
 license: MIT
 compatibility: Verified against PyLabRobot 0.2.2 on Python 3.9+. Bundled planning CLIs require only Python 3.11+ and make no serial, USB, or network connections. Physical devices need model-specific extras, configuration, calibration, and trained operator approval.
 allowed-tools: Read Write Edit Bash

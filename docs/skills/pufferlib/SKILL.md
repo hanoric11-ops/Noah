@@ -1,7 +1,7 @@
 ---
 name: pufferlib
 title: Высокоскоростное обучение с подкреплением (PufferLib)
-description: Version-aware guidance for PufferLib reinforcement-learning environments, vectorization, policies, PuffeRL training, evaluation, and safe checkpoint review. Covers the native 5.0 build and environment API, published 3.0.0 Gymnasium/PettingZoo adaptation, and a pinned historical 4.0 profile.
+description: "Работа с высокоскоростными средами обучения с подкреплением в PufferLib: векторизация сред, обучение PuffeRL, политики и совместимость версий 3.0 и 5.0."
 license: MIT
 compatibility: Bundled CLIs require Python 3.10+ (standard library only). PufferLib 5.0 requires a native C/CUDA toolchain; CPU builds support evaluation, not training. PyPI 3.0.0 declares Python >=3.9 and needs a native source build with NumPy <2 and Gymnasium <=0.29.1. Native dependencies and network access are needed for installation; bundled checks require neither.
 allowed-tools: Read Bash Grep Python

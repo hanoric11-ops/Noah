@@ -724,13 +724,30 @@ def _engines_dir() -> str:
 
 
 def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tuple[bool, str]:
-    """Вызвать мозг (studio профиль) с честным фолбэком."""
+    """Вызвать мозг (studio профиль) с быстрым фолбэком, если локальная/облачная LLM недоступны."""
     try:
+        import socket as _sock
+        from urllib.parse import urlparse as _up
         from noah.brains import Router
         from noah.config import load as _load_cfg
         cfg = _load_cfg() or {}
         brains = cfg.get("brains") or {}
         if not brains:
+            return False, ""
+        local = brains.get("local") or {}
+        cloud = brains.get("cloud") or {}
+        cloud_ready = bool(cloud.get("enabled", False) and str(cloud.get("api_key") or "").strip())
+        local_ready = False
+        if local.get("enabled", True):
+            try:
+                u = _up(str(local.get("base_url") or "http://127.0.0.1:8080/v1"))
+                host = u.hostname or "127.0.0.1"
+                port = u.port or (443 if u.scheme == "https" else 80)
+                with _sock.create_connection((host, port), timeout=0.4):
+                    local_ready = True
+            except Exception:
+                local_ready = False
+        if not local_ready and not cloud_ready:
             return False, ""
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
         msgs = []
@@ -921,14 +938,19 @@ def generate_book_structured(
             with open(out_path, "w", encoding="utf-8") as fh:
                 fh.write(md_text)
     elif fmt_clean == "pdf":
+        pdf_note = ""
         try:
             from noah.actions.office import office_pdf_create
-            office_pdf_create(path=out_path, title=book_title, content=md_text)
-        except Exception:
+            pdf_res = office_pdf_create(path=out_path, title=book_title, content=md_text)
+            if not os.path.isfile(out_path):
+                pdf_note = pdf_res
+        except Exception as _pe:
+            pdf_note = str(_pe)
+        if not os.path.isfile(out_path):
             actual_fmt = "md"
             out_path = f"{out_base}.md"
             with open(out_path, "w", encoding="utf-8") as fh:
-                fh.write(md_text)
+                fh.write(md_text + (f"\n\n<!-- PDF fallback: {pdf_note} -->\n" if pdf_note else ""))
 
     if not os.path.isfile(out_path):
         actual_fmt = "md"
@@ -963,6 +985,7 @@ def studio_book(
     fmt: str = "md",
     style: str = "",
     author: str = "Ной",
+    progress_cb=None,
 ) -> str:
     """Сгенерировать книгу по главам с удержанием сюжета в памяти (confirm)."""
     res = generate_book_structured(
@@ -974,6 +997,7 @@ def studio_book(
         fmt=fmt,
         style=style,
         author=author,
+        progress_cb=progress_cb,
     )
     return str(res.get("message") or res)
 

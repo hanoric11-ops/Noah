@@ -41,21 +41,29 @@ MAIL_PRESETS: dict[str, dict] = {
         "smtp_port": 465,
         "use_ssl": True,
     },
+    "gmail": {
+        "title": "Gmail",
+        "imap_host": "imap.gmail.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 465,
+        "use_ssl": True,
+    },
 }
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _cfg() -> dict:
-    from noah.config import load as _load_cfg
-    raw = _load_cfg() or {}
-    sec = raw.get("email") or raw.get("yandex_mail") or {}
+def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
     preset_name = str(sec.get("preset") or "yandex").strip().lower()
     preset = MAIL_PRESETS.get(preset_name, MAIL_PRESETS["yandex"])
+    addr = str(sec.get("address") or sec.get("user") or "").strip()
     return {
-        "enabled": bool(sec.get("enabled", True)),
+        "id": str(sec.get("id") or addr or preset_name).strip(),
+        "label": str(sec.get("label") or addr or preset["title"]).strip(),
+        "enabled": bool(sec.get("enabled", fallback_enabled)),
         "preset": preset_name,
-        "address": str(sec.get("address") or sec.get("user") or "").strip(),
+        "address": addr,
         "password": str(sec.get("password") or sec.get("app_password") or "").strip(),
         "imap_host": str(sec.get("imap_host") or preset["imap_host"]).strip(),
         "imap_port": int(sec.get("imap_port") or preset["imap_port"]),
@@ -64,6 +72,55 @@ def _cfg() -> dict:
         "use_ssl": bool(sec.get("use_ssl", preset["use_ssl"])),
         "timeout": max(5, min(60, int(sec.get("timeout") or 15))),
     }
+
+
+def list_accounts() -> list[dict]:
+    """Вернуть все настроенные почтовые аккаунты (включая legacy single email)."""
+    from noah.config import load as _load_cfg
+    raw = _load_cfg() or {}
+    sec = raw.get("email") or raw.get("yandex_mail") or {}
+    accounts_raw = sec.get("accounts")
+    global_enabled = bool(sec.get("enabled", True))
+    out: list[dict] = []
+    if isinstance(accounts_raw, list) and accounts_raw:
+        for item in accounts_raw:
+            if isinstance(item, dict):
+                out.append(_normalize_account(item, fallback_enabled=global_enabled))
+    primary = _normalize_account(sec, fallback_enabled=global_enabled)
+    if not out and (primary["address"] or primary["password"] or primary["preset"]):
+        out.append(primary)
+    return out
+
+
+def _cfg(account: str = "") -> dict:
+    from noah.config import load as _load_cfg
+    raw = _load_cfg() or {}
+    sec = raw.get("email") or raw.get("yandex_mail") or {}
+    global_enabled = bool(sec.get("enabled", True))
+    accounts = list_accounts()
+    wanted = str(account or sec.get("active_account") or "").strip().lower()
+    if accounts:
+        if wanted:
+            for acc in accounts:
+                if wanted in (
+                    str(acc.get("id") or "").lower(),
+                    str(acc.get("address") or "").lower(),
+                    str(acc.get("label") or "").lower(),
+                    str(acc.get("preset") or "").lower(),
+                ):
+                    if not global_enabled:
+                        acc["enabled"] = False
+                    return acc
+        # если аккаунт явно не указан — предпочтём основной legacy-конфиг,
+        # если он заполнен и accounts[0] пуст или совпадает
+        primary = _normalize_account(sec, fallback_enabled=global_enabled)
+        if primary["address"] and primary["password"] and not wanted:
+            return primary
+        acc0 = dict(accounts[0])
+        if not global_enabled:
+            acc0["enabled"] = False
+        return acc0
+    return _normalize_account(sec, fallback_enabled=global_enabled)
 
 
 def _dlp_guard_text(text: str) -> str | None:
@@ -130,11 +187,22 @@ def _extract_body(msg: email.message.Message, max_chars: int = 4000) -> str:
 
 
 def _not_configured_msg(cfg: dict) -> str:
+    preset = str(cfg.get("preset") or "").lower()
+    if preset == "gmail":
+        hint = (
+            "Для Gmail создайте Пароль приложения (App Password) в аккаунте Google "
+            "(myaccount.google.com/apppasswords) при включённой 2FA и включите IMAP."
+        )
+    elif preset == "mailru":
+        hint = "Для Mail.ru создайте пароль для внешнего приложения в Безопасности аккаунта."
+    else:
+        hint = (
+            "Для Яндекс.Почты создайте пароль приложения в Яндекс ID "
+            "(https://id.yandex.ru/security/app-passwords) и включите IMAP в настройках ящика."
+        )
     return (
         f"Почта ({cfg['imap_host']}): не заданы email.address и пароль приложения "
-        "email.password в config.json. Для Яндекс.Почты создайте пароль приложения "
-        "в Яндекс ID (https://id.yandex.ru/security/app-passwords) и включите IMAP "
-        "в настройках почтового ящика."
+        f"email.password в config.json. {hint}"
     )
 
 
@@ -151,9 +219,24 @@ def _imap_connect(cfg: dict) -> imaplib.IMAP4:
     return conn
 
 
-def mail_status() -> str:
+def mail_accounts() -> str:
+    """Показать список подключённых почтовых ящиков (safe)."""
+    accounts = list_accounts()
+    if not accounts:
+        return "Почта: ни одного аккаунта пока не настроено."
+    lines = [f"Почтовые аккаунты ({len(accounts)}):"]
+    for idx, acc in enumerate(accounts, 1):
+        st = "вкл" if acc.get("enabled", True) else "выкл"
+        lines.append(
+            f"  {idx}. [{acc.get('preset', 'custom')}] {acc.get('address') or '(без адреса)'} "
+            f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st})"
+        )
+    return "\n".join(lines)
+
+
+def mail_status(account: str = "") -> str:
     """Проверить настройки и подключение к почтовому ящику по IMAP (safe)."""
-    cfg = _cfg()
+    cfg = _cfg(account)
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
@@ -177,9 +260,10 @@ def mail_status() -> str:
                 pass
 
 
-def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False) -> str:
+def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
+              account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
-    cfg = _cfg()
+    cfg = _cfg(account)
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
@@ -221,9 +305,9 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
                 pass
 
 
-def mail_read(msg_id: str, folder: str = "INBOX") -> str:
+def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     """Прочитать текст конкретного письма по id (safe)."""
-    cfg = _cfg()
+    cfg = _cfg(account)
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в настройках (включите в разделе Почта)."
     if not (cfg["address"] and cfg["password"]):
@@ -257,9 +341,9 @@ def mail_read(msg_id: str, folder: str = "INBOX") -> str:
                 pass
 
 
-def mail_send(to: str, subject: str, text: str) -> str:
+def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     """Отправить письмо по SMTP (confirm — внешняя коммуникация, DLP-контроль)."""
-    cfg = _cfg()
+    cfg = _cfg(account)
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     to_addr = parseaddr(str(to or "").strip())[1] or str(to or "").strip()
@@ -295,7 +379,7 @@ def mail_send(to: str, subject: str, text: str) -> str:
                 srv.starttls()
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)
-        return f"Почта ({cfg['preset']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
+        return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
     except Exception as exc:
         blk = find_whitelist_block_in_exception(exc)
         if blk is not None:
@@ -305,21 +389,24 @@ def mail_send(to: str, subject: str, text: str) -> str:
 
 def mail(action: str = "status", to: str = "", subject: str = "", text: str = "",
          msg_id: str = "", folder: str = "INBOX", max_results: int = 10,
-         unread_only: bool = False) -> str:
-    """Единый фасад стандартной почты (IMAP/SMTP, Яндекс.Почта и др.).
+         unread_only: bool = False, account: str = "") -> str:
+    """Единый фасад стандартной почты (IMAP/SMTP: Яндекс.Почта, Mail.ru, Gmail и др.).
 
-    Под-действия: status, list, read, send.
+    Под-действия: status, accounts, list, read, send.
     """
     a = str(action or "status").strip().lower()
+    if a == "accounts":
+        return mail_accounts()
     if a == "status":
-        return mail_status()
+        return mail_status(account=account)
     if a == "list":
-        return mail_list(max_results=max_results or 10, folder=folder, unread_only=bool(unread_only))
+        return mail_list(max_results=max_results or 10, folder=folder,
+                         unread_only=bool(unread_only), account=account)
     if a == "read":
-        return mail_read(msg_id=msg_id, folder=folder)
+        return mail_read(msg_id=msg_id, folder=folder, account=account)
     if a == "send":
-        return mail_send(to=to, subject=subject, text=text)
-    return f"mail: неизвестное под-действие «{a}». Доступны: status, list, read, send."
+        return mail_send(to=to, subject=subject, text=text, account=account)
+    return f"mail: неизвестное под-действие «{a}». Доступны: status, accounts, list, read, send."
 
 
 def _mail_risk(args: dict) -> str:
@@ -328,12 +415,14 @@ def _mail_risk(args: dict) -> str:
 
 register(Action(
     name="mail",
-    description="Стандартная почта по IMAP/SMTP (пресет Яндекс.Почта, Mail.ru, любой IMAP/SMTP): "
-                "статус, чтение и отправка писем. Под-действия: status, list, read, send.",
+    description="Почта по IMAP/SMTP (пресеты Яндекс.Почта, Mail.ru, Gmail, любой IMAP/SMTP, "
+                "несколько аккаунтов): статус, список ящиков, чтение и отправка писем. "
+                "Под-действия: status, accounts, list, read, send.",
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "description": "status / list / read / send.", "default": "status"},
+            "action": {"type": "string", "description": "status / accounts / list / read / send.", "default": "status"},
+            "account": {"type": "string", "description": "Email, метка или id нужного почтового ящика (если их несколько)."},
             "to": {"type": "string", "description": "Адрес получателя (для send)."},
             "subject": {"type": "string", "description": "Тема письма (для send)."},
             "text": {"type": "string", "description": "Текст письма (для send)."},
@@ -348,6 +437,7 @@ register(Action(
     func=mail,
     details_fn=lambda a: [
         f"Под-действие: {a.get('action', 'status')}",
+        f"Аккаунт: {a.get('account', '(активный)')}",
         f"Кому: {a.get('to', '')}",
         f"Тема: {a.get('subject', '')}",
     ],

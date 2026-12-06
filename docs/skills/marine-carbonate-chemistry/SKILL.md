@@ -1,7 +1,7 @@
 ---
 name: marine-carbonate-chemistry
 title: Карбонатная химия океана (PyCO2SYS)
-description: Solves seawater carbonate chemistry with PyCO2SYS for chemical oceanography, ocean acidification, and marine carbon-cycle research. Use for paired total alkalinity, dissolved inorganic carbon, pH, or seawater pCO2/fCO2 measurements; carbonate speciation; aragonite and calcite saturation; Revelle factors; lab-to-in-situ temperature and pressure corrections; and measurement uncertainty propagation. Applies to carbonate-system calculations, not general aqueous speciation or air-sea gas-flux estimation.
+description: "Расчёт параметров карбонатной системы морской воды в PyCO2SYS для океанографии, изучения закисления океана и цикла углерода (TA, DIC, pH, pCO2)."
 license: MIT
 compatibility: Requires Python 3.13 with PyCO2SYS 1.8.3.4 and NumPy. Network access is needed only to install packages or obtain external data; bundled calculations run locally without credentials.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: what-if-oracle
 title: Сценарный анализ «что если» для исследований
-description: Supports structured what-if scenario analysis for research planning, experimental contingencies, and scientific project decisions. Explores favorable, reference, adverse, wild-card, contrarian, and second-order scenarios with explicit assumptions, evidence, and decision triggers. Use to stress-test a research plan under uncertainty; scenario narratives do not estimate causal effects or calibrated forecast probabilities.
+description: "Структурированный сценарный анализ «что если» для планирования исследований и проектов: оптимистичный, базовый, неблагоприятный и альтернативный сценарии с триггерами."
 license: CC BY-NC-SA 4.0
 metadata:
   version: "1.3"

@@ -1,7 +1,7 @@
 ---
 name: pymoo
 title: Многокритериальная оптимизация (pymoo)
-description: Solves and validates single-, multi-, and many-objective optimization with pymoo, including NSGA-II, NSGA-III, MOEA/D, constraints, Pareto approximations, reference directions, and ZDT/DTLZ benchmarks for engineering and research problems.
+description: "Решение задач одно- и многокритериальной оптимизации в pymoo (NSGA-II, NSGA-III, MOEA/D): ограничения, фронты Парето, эталонные направления и бенчмарки."
 license: Apache-2.0 license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.10+ and pymoo 0.6.2 with its NumPy, SciPy, matplotlib and autograd dependencies. Optional joblib for parallel runners, optuna for its algorithm wrapper, and dill for checkpoints. Network needed for installation only.

@@ -1,7 +1,7 @@
 ---
 name: depmap
 title: Карта зависимостей рака (DepMap)
-description: Retrieves and analyzes Cancer Dependency Map (DepMap) release data, including CRISPR Chronos gene effects, cancer model annotations, omics biomarkers, and PRISM drug sensitivity. Supports cancer-selective dependency, co-essentiality, and candidate synthetic-lethality analyses with release-aware identifiers and statistical checks.
+description: "Загрузка и анализ данных Cancer Dependency Map (DepMap): эффекты CRISPR Chronos, аннотации клеточных линий, биомаркеры и чувствительность к препаратам (PRISM)."
 license: CC-BY-4.0
 compatibility: Requires Python 3.10+ with numpy, pandas, and scipy>=1.11 for the bundled helpers. Network access is needed for release discovery; downloading current data may require browser verification through the DepMap portal.
 metadata:

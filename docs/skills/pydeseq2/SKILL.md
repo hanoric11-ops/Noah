@@ -1,7 +1,7 @@
 ---
 name: pydeseq2
 title: Дифференциальная экспрессия генов (PyDESeq2)
-description: Performs bulk RNA-seq differential expression analysis with PyDESeq2, including count validation, formula designs, explicit contrasts, Wald tests, FDR correction, coefficient-matched LFC shrinkage, and result visualization. Use for PyDESeq2 or Python DESeq2 workflows with biological replicates.
+description: "Анализ дифференциальной экспрессии генов по данным Bulk RNA-seq в PyDESeq2: валидация счётов, формулы дизайна, тесты Вальда, поправка FDR и визуализация."
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python >=3.11 and PyDESeq2 0.5.4. Tested current stack uses Python 3.13 and AnnData 0.13.4 (which requires Python >=3.12). Local analyses need no credentials or network; installation and upstream example-data downloads need network access.
 license: MIT license

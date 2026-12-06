@@ -1,7 +1,7 @@
 ---
 name: geomaster
 title: Геопространственный анализ и ГИС (GeoMaster)
-description: Supports geospatial research workflows for remote sensing, vector and raster GIS, spatial statistics, terrain and network analysis, and machine learning for Earth observation. Use when processing satellite imagery, aligning coordinate systems and raster grids, accessing STAC catalogs, analyzing geospatial time series, or implementing scientific GIS workflows in Python, R, Julia, JavaScript, C++, Java, Go, or Rust.
+description: "Геопространственный анализ и дистанционное зондирование Земли (GeoMaster): векторные и растровые ГИС, спутниковые снимки, пространственная статистика и ML."
 license: MIT License
 compatibility: Core examples require Python 3.12+ and GeoPandas, Rasterio, NumPy and PyProj. Optional workflows require their named packages, native GIS applications, GPU runtimes, or service credentials and network access.
 metadata:

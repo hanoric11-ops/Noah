@@ -1,7 +1,7 @@
 ---
 name: bids
 title: Стандарт нейровизуализации BIDS
-description: Organizes, queries, validates, and converts Brain Imaging Data Structure (BIDS) datasets. Supports organizing neuroscience and biomedical data (MRI, EEG, MEG, iEEG, PET, microscopy, NIRS, motion capture, EMG, MR spectroscopy, behavioral), querying BIDS layouts, validating compliance, converting DICOM to BIDS, writing metadata sidecars, or creating BIDS derivatives.
+description: "Организация, валидация, запросы и конвертация датасетов нейровизуализации в стандарт BIDS (МРТ, ЭЭГ, МЭГ, ПЭТ, DICOM-to-BIDS, метаданные и производные данные)."
 license: https://creativecommons.org/licenses/by/4.0/
 compatibility: Requires Python 3.10+ for PyBIDS and the validator wrapper; dcm2niix for DICOM conversion. Network access for installation and schema updates; no API credentials required.
 metadata:

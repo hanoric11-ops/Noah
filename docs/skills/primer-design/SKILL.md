@@ -1,7 +1,7 @@
 ---
 name: primer-design
 title: Дизайн праймеров ПЦР (Primer3)
-description: Designs and audits PCR and RT-qPCR primers with Primer3, explicit thermodynamic conditions, reference-based off-target amplification searches, and traceable sequence coordinates. Use for designing primer pairs, checking existing primers, exon-junction or isoform-specific assays, variant masking, cloning tails, multiplex compatibility, and interpreting Primer-BLAST results. Includes bounded local in-silico PCR and BLAST screening; distinguishes computational candidates from experimentally validated assays.
+description: "Дизайн и аудит праймеров для ПЦР и ОТ-ПЦР в реальном времени с Primer3: проверка термодинамики, специфичности, димеров и точных геномных координат."
 license: MIT
 compatibility: Requires Python 3.11+ and primer3-py 2.3.1 for design and thermodynamics. Local exhaustive screening uses the standard library; BLAST screening additionally needs blastn and makeblastdb on PATH. Network access is needed only for installation, reference retrieval, or external Primer-BLAST.
 metadata:

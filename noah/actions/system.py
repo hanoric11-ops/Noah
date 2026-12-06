@@ -395,8 +395,11 @@ def start_program(program: str, arguments: str = "") -> str:
                             "<title>Новая вкладка</title></head><body></body></html>",
                             encoding="utf-8",
                         )
-                    webbrowser.open(nt.as_uri())
-                    return "Открыл браузер по умолчанию."
+                    if _is_windows() and hasattr(os, "startfile"):
+                        os.startfile(str(nt))
+                        return "Открыл браузер по умолчанию."
+                    if webbrowser.open(nt.as_uri()):
+                        return "Открыл браузер по умолчанию."
                 except Exception:
                     pass
     if exe is None:
@@ -423,6 +426,17 @@ def start_program(program: str, arguments: str = "") -> str:
         except ValueError:
             argv += args.split()
     try:
+        if name in _BROWSER_NAMES and not args:
+            from noah.paths import app_data_dir
+            nt = Path(app_data_dir()) / "newtab.html"
+            if not nt.exists():
+                nt.parent.mkdir(parents=True, exist_ok=True)
+                nt.write_text(
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    "<title>Новая вкладка</title></head><body></body></html>",
+                    encoding="utf-8",
+                )
+            argv = [str(exe), str(nt.as_uri())]
         proc = subprocess.Popen(argv, cwd=str(exe.parent))
         return f"Программа запущена: {exe.name} (PID {proc.pid})."
     except Exception as e:

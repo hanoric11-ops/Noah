@@ -1,7 +1,7 @@
 ---
 name: pennylane
 title: Квантовое машинное обучение (PennyLane)
-description: Builds and differentiates PennyLane quantum circuits, hybrid PyTorch or JAX models, molecular VQE and QAOA workflows. Use for variational quantum algorithms, quantum machine learning, simulator validation, and moving validated circuits to provider plugins. For hardware-specific compilation use qiskit or cirq; for open-system dynamics use qutip.
+description: "Построение и автоматическое дифференцирование квантовых схем в PennyLane: гибридные модели PyTorch/JAX, вариационные алгоритмы VQE/QAOA и квантовое ML."
 license: Apache-2.0 license
 compatibility: Requires Python 3.11+ and PennyLane 0.45.1 with NumPy 2+. Optional PyTorch, JAX or provider plugins need separate compatible environments. Local simulation needs no credentials; hardware requires provider credentials and network access.
 allowed-tools: Read Bash Python

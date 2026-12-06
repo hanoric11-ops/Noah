@@ -1,7 +1,7 @@
 ---
 name: molfeat
 title: Молекулярные дескрипторы и признаки (molfeat)
-description: Featurizes small molecules with Molfeat for QSAR/QSPR, chemical similarity, virtual screening, and molecular ML. Covers ECFP/MACCS fingerprints, RDKit descriptors, pharmacophores, pretrained embeddings, configuration persistence, and molecule-to-label alignment.
+description: "Генерация молекулярных дескрипторов и признаков в Molfeat для QSAR/QSPR и ML: отпечатки ECFP/MACCS, дескрипторы RDKit, фармакофоры и предобученные эмбеддинги."
 license: Apache-2.0 license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.11+ and molfeat 1.0.0 (RDKit, datamol, PyTorch). macOS Intel needs Python 3.11–3.12 and upstream platform-specific dependency pins. Optional extras and network access are needed for pretrained models; core fingerprints run offline.

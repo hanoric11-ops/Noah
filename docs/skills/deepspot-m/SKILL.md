@@ -1,7 +1,7 @@
 ---
 name: deepspot-m
 title: Виртуальная пространственная транскриптомика (DeepSpot-M)
-description: Generates transcriptome-wide virtual spatial transcriptomics from H&E histology with DeepSpot-M. Used for predicted log1p-CPM expression from 224x224 tiles at about 20x, querying the released protein-coding gene panel by symbol, and whole-slide prediction after resolution-aware tiling with histolab.
+description: "Виртуальная пространственная транскриптомика по гистологическим слайдам H&E с моделью DeepSpot-M: предсказание экспрессии белок-кодирующих генов по тайлам 224x224."
 license: PolyForm-Noncommercial-1.0.0
 compatibility: Requires deepspotm 1.0.0, Python >=3.10 and PyTorch; network and approved Hugging Face access for initial gated weight download. CPU supported; CUDA optional. Optional histolab 0.7.0 tiling requires a separate Python 3.10/3.11 environment and OpenSlide. AnnData is needed for H5AD export.
 allowed-tools: Read Write Edit Bash

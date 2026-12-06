@@ -1,7 +1,7 @@
 ---
 name: market-research-reports
 title: Исследование рынков и прогнозы
-description: Builds evidence-traceable market research reports and assumption-driven market sizing or forecast scenarios. Use for market definition, industry and customer evidence, competitive landscapes, TAM/SAM/SOM reconciliation, forecast sensitivity, and auditable report scaffolds.
+description: "Подготовка обоснованных отчётов по исследованию рынков и прогнозированию: сегментация, конкурентный анализ, расчёт TAM/SAM/SOM и сценарный анализ."
 license: MIT
 compatibility: Python 3.11+ standard library for optional offline CLIs. The optional LaTeX template uses XeLaTeX or LuaLaTeX. Online research requires user-approved network access and source-specific terms; bundled scripts make no network, LLM, or image calls.
 metadata:

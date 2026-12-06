@@ -1,7 +1,7 @@
 ---
 name: primekg
 title: Граф знаний прецизионной медицины (PrimeKG)
-description: Queries a pinned Precision Medicine Knowledge Graph (PrimeKG) CSV for typed gene, drug, disease, and phenotype nodes, direct associations, disease context, and one- or two-hop paths. Use for PrimeKG reproducibility, biological association lookup, and hypothesis generation with relation and data provenance preserved.
+description: "Запросы к графу знаний прецизионной медицины PrimeKG (гены, лекарства, болезни, фенотипы): поиск прямых ассоциаций и путей длиной 1–2 шага."
 license: Unknown
 compatibility: Requires Python 3.11+ and pandas. Network access is needed only to obtain public metadata/data; local queries need a downloaded PrimeKG CSV and several GB of available RAM.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: modal
 title: Бессерверные GPU-вычисления (Modal)
-description: Modal is a serverless cloud platform for running Python on demand, including on-demand GPUs. Use when deploying or serving AI/ML models, running GPU-accelerated workloads (training, fine-tuning, inference), serving web endpoints, scheduling batch jobs, or scaling Python code to cloud containers with the Modal SDK.
+description: "Развёртывание Python-задач и AI/ML моделей на бессерверных облачных GPU платформы Modal: обучение, инференс, веб-эндпоинты и масштабируемые пакетные расчёты."
 license: Apache-2.0
 compatibility: Requires Python 3.10-3.14 and modal 1.6.0. Cloud execution needs a Modal account, authentication and network access; GPU use needs a payment method. Workload dependencies belong in their container Images.
 metadata:

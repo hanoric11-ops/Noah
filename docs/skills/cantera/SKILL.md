@@ -1,7 +1,7 @@
 ---
 name: cantera
 title: Химическая кинетика и реакторы (Cantera)
-description: Runs Cantera homogeneous chemical reactors and evaluates ignition delay with mechanism provenance, conservation checks, and numerical refinement. Use for combustion kinetics, closed adiabatic ideal-gas constant-volume or constant-pressure ignition, temperature histories, or mechanism-specific ignition-delay comparisons.
+description: "Моделирование химической кинетики и гомогенных реакторов в Cantera: расчёт задержки воспламенения, температурных профилей, проверка законов сохранения и сходимости."
 license: MIT
 compatibility: Requires Python 3.12-3.14, Cantera 3.2.0, and NumPy. Installation needs network access; simulations run locally without credentials. Custom mechanisms must be available as Cantera YAML files.
 metadata:

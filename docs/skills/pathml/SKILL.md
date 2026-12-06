@@ -1,7 +1,7 @@
 ---
 name: pathml
 title: Вычислительная патология слайдов (PathML)
-description: "Supports local computational pathology research with PathML: slide loading and tiling, preprocessing and QC, h5path storage, multiplex quantification, spatial graphs, and bounded model inference. Use for whole-slide H&E, CODEX, Vectra, Mesmer, HoVer-Net, and HACTNet workflows."
+description: "Исследовательский анализ цифровой гистопатологии в PathML: загрузка слайдов, нарезка на тайлы, контроль качества, хранение h5path и пространственные графы клеток."
 license: MIT
 compatibility: Requires Python 3.10-3.12 for the PathML 3.0.8 dependency stack, native OpenSlide, a JDK/compiler for python-javabridge, and Bio-Formats. Network needed for installation and optional model/dataset downloads. Bundled Python 3.10+ planners and validators need only the standard library; optional metadata/image inspection needs its reader package.
 allowed-tools: Read Write Edit Bash Glob

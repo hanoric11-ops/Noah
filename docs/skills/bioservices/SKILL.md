@@ -1,7 +1,7 @@
 ---
 name: bioservices
 title: Веб-сервисы биоинформатики (BioServices)
-description: Provides a Python interface to bioinformatics services including UniProt, KEGG, ChEMBL, Reactome, QuickGO, and UniChem. Used for cross-database protein annotation, pathway retrieval, chemical identifier mapping, and integrated biological data workflows with BioServices.
+description: "Единый Python-интерфейс к веб-сервисам биоинформатики: UniProt, KEGG, ChEMBL, Reactome, QuickGO и UniChem для аннотации белков, путей метаболизма и химических ID."
 license: GPLv3 license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python >=3.9,<4 with bioservices==1.16.0 and internet access. EMBL-EBI BLAST submission requires a real contact email; the bundled script reads NCBI_EMAIL or an explicit parameter.

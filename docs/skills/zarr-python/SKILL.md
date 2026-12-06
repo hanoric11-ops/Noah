@@ -1,7 +1,7 @@
 ---
 name: zarr-python
 title: Многомерные массивы (Zarr-Python 3)
-description: Stores and queries chunked N-D scientific arrays with Zarr-Python 3, including codecs, sharding, S3/GCS storage, and NumPy/Dask/Xarray integration. Use for array layout, bounded I/O, format migration, or scientific metadata preservation.
+description: "Хранение и потоковые запросы многомерных фрагментированных массивов в Zarr-Python 3: выбор кодеков, шарддинг, интеграция с NumPy/Dask/Xarray и облачные хранилища."
 allowed-tools: Read Write Edit Bash
 license: MIT license
 compatibility: Requires Python 3.12+ and zarr 3.4.0 with NumPy 2+. Remote I/O needs network access, zarr[remote] and the protocol backend; private stores need provider credentials. CLI migration needs zarr[cli].

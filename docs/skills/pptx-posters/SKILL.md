@@ -1,7 +1,7 @@
 ---
 name: pptx-posters
 title: Научные постеры в PowerPoint (.pptx)
-description: Creates and audits editable scientific posters in macro-free PowerPoint (.pptx) from author-approved local content and assets. Used when the requested deliverable is a PowerPoint research/conference poster and exact physical, printer, accessibility, provenance, and package-security checks are required.
+description: "Создание и проверка редактируемых научных и конференционных постеров в PowerPoint (.pptx) без макросов с точным размещением блоков, шрифтов и иллюстраций."
 license: MIT
 compatibility: Requires Python 3.10+, uv, and exact generation pins python-pptx 1.0.2, Pillow 12.3.0, and lxml 6.1.3. Validation and PPTX ZIP/XML inspection are local and network-free; final PowerPoint, accessibility, PDF, printer, and author review are manual.
 allowed-tools: Read Write Bash Glob Grep Python

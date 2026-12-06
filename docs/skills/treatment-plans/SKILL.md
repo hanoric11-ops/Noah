@@ -1,7 +1,7 @@
 ---
 name: treatment-plans
 title: Структурирование документации планов лечения
-description: Formats and structurally validates local treatment-plan documentation after clinical decisions have already been supplied and verified by authorized licensed professionals. Use for source traceability, clinician-authored intervention records, goals and checkpoints, shared-decision records, reconciliation handoffs, and release gates—not for clinical decision-making.
+description: "Форматирование и структурная валидация документации планов лечения на основе утверждённых клинических решений (только для документирования, без назначения терапии)."
 license: MIT
 compatibility: Python 3.11+ standard library; local JSON files only. Bundled CLIs require no network, external services, models, images, credentials, environment variables, or third-party packages.
 metadata:

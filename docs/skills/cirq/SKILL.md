@@ -1,7 +1,7 @@
 ---
 name: cirq
 title: Квантовые схемы Google Cirq
-description: Google quantum computing framework. Use when targeting Google Quantum AI hardware, designing noise-aware circuits, or running quantum characterization experiments. Best for Google hardware, noise modeling, and low-level circuit design. For IBM hardware use qiskit; for quantum ML with autodiff use pennylane; for physics simulations use qutip.
+description: "Фреймворк квантовых вычислений Google Cirq: проектирование квантовых схем с учётом шума, моделирование оборудования Google Quantum AI и характеризация кубитов."
 license: Apache-2.0 license
 compatibility: Requires Python 3.11+ and Cirq 1.7.0 for local examples. Cloud execution requires provider credentials, network access, and assigned targets. Azure uses a separate Cirq 1.6.1 environment.
 allowed-tools: Read Write Edit Bash

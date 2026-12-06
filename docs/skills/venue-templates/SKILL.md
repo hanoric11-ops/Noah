@@ -1,7 +1,7 @@
 ---
 name: venue-templates
 title: Шаблоны научных журналов и конференций
-description: Prepares journal manuscripts, conference papers, research posters, and grant documents using venue-specific formatting guidance and bundled LaTeX scaffolds. Supports selecting an official template, checking current page or anonymity rules, adapting academic writing to a venue, or inspecting a submission PDF.
+description: "Подготовка научных рукописей, докладов, постеров и грантов по официальным шаблонам журналов и конференций (LaTeX-заготовки, проверка объёма и анонимности)."
 license: MIT license
 compatibility: Requires Python 3.11+ for helper scripts; LaTeX and Poppler command-line tools are optional for compilation and PDF inspection. Needs network access to verify current venue instructions.
 metadata:

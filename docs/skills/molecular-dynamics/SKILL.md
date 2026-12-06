@@ -1,7 +1,7 @@
 ---
 name: molecular-dynamics
 title: Молекулярная динамика (OpenMM и MDAnalysis)
-description: Runs and analyzes molecular dynamics simulations with OpenMM and MDAnalysis. Sets up protein/small molecule systems, defines force fields, runs energy minimization and production MD, and analyzes trajectories (RMSD, RMSF, contact maps, free energy surfaces). For structural biology, drug binding, and biophysics.
+description: "Постановка и анализ симуляций молекулярной динамики в OpenMM и MDAnalysis: силовые поля, минимизация энергии, расчёт траекторий (RMSD, RMSF, водородные связи)."
 license: MIT
 compatibility: Requires Python 3.11+ with OpenMM and MDAnalysis; matplotlib for plots. Optional PDBFixer and OpenFF need separate installation. Network access for installation; local simulation and analysis run offline.
 metadata:

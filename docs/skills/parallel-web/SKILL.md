@@ -1,7 +1,7 @@
 ---
 name: parallel-web
 title: Параллельный веб-поиск и извлечение (Parallel)
-description: "Uses Parallel CLI for web search, URL extraction, deep research, structured data enrichment, entity discovery, and recurring web monitoring. Best for requests that explicitly need current web evidence, academic-source discovery, repeated entity lookups, exhaustive reports, or ongoing change tracking."
+description: "Параллельный веб-поиск, извлечение данных со страниц и глубокий мониторинг веб-источников через Parallel CLI для задач с подтверждением актуальными фактами."
 license: MIT
 compatibility: Requires parallel-cli 0.9.3, internet access, and a Parallel API key or CLI login. Python package installation requires Python 3.10+.
 metadata:

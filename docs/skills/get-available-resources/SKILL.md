@@ -1,7 +1,7 @@
 ---
 name: get-available-resources
 title: Оценка доступных ресурсов системы
-description: Detects host inventory and effective CPU, memory, disk, scheduler, container, and accelerator limits when a user asks for resource-aware planning or before a clearly resource-sensitive local workload. Produces a redacted JSON snapshot and conservative planning helpers without stress tests or assuming visible host hardware is usable.
+description: "Аудит доступных ресурсов системы (CPU, ОЗУ, диск, GPU-ускорители, планировщики контейнеров) перед запуском ресурсоёмких научных вычислений."
 license: MIT
 compatibility: Python 3.11+ on Linux, macOS, or Windows; standard library by default, optional psutil 7.2.2; accelerator management CLIs are optional read-only probes.
 metadata:

@@ -830,32 +830,18 @@ class Avatar(QWidget):
         # лёгкое «дыхание» персонажа по вертикали
         bob = math.sin(t * (2.6 if self._state == "thinking" else 1.4)) * (h * 0.012)
 
-        # 1) мягкое свечение позади (пульс + всплеск при речи)
-        pulse = 0.28 + 0.16 * math.sin(t * 2.2) + speak_lvl * 0.22
-        glow = QRadialGradient(cx, h * 0.52, w * 0.62)
-        gc = QColor(color); gc.setAlphaF(min(0.9, pulse))
+        # 1) мягкое свечение позади (пульс + всплеск при речи, без орбит/нимба)
+        pulse = 0.24 + 0.14 * math.sin(t * 2.2) + speak_lvl * 0.22
+        glow = QRadialGradient(cx, h * 0.54, w * 0.58)
+        gc = QColor(color); gc.setAlphaF(min(0.85, pulse))
         gc2 = QColor(color); gc2.setAlphaF(0.0)
-        glow.setColorAt(0.45, gc)
+        glow.setColorAt(0.42, gc)
         glow.setColorAt(1.0, gc2)
         p.setBrush(QBrush(glow))
         p.setPen(Qt.NoPen)
         p.drawEllipse(self.rect())
 
-        # 2) вращающиеся орбиты позади персонажа
-        for k, (rr, alpha, dash_rot) in enumerate((
-                (0.46, 90, 1.0), (0.40, 55, -1.6))):
-            pen = QPen(QColor(color.red(), color.green(), color.blue(), alpha), max(1.0, w * 0.008))
-            pen.setStyle(Qt.DashLine)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.save()
-            p.translate(cx, h * 0.5)
-            p.rotate(self._rot * dash_rot + k * 40)
-            r = w * rr
-            p.drawEllipse(int(-r), int(-r), int(r * 2), int(r * 2))
-            p.restore()
-
-        # 3) плечи/грудь
+        # 2) плечи/грудь
         p.setPen(Qt.NoPen)
         body_top = h * 0.70 + bob
         body = QLinearGradient(cx, body_top, cx, h)
@@ -972,14 +958,4 @@ class Avatar(QWidget):
         p.drawArc(int(led_cx - led_r), int(led_cy - led_r), int(led_r * 2), int(led_r * 2),
                   int((-self._rot + 150) * 16), int(40 * 16))
         p.restore()
-
-        # 8) бегущая искра по внешней орбите
-        orb_r = w * 0.46
-        sa = math.radians(self._rot * 1.6)
-        sx = cx + math.cos(sa) * orb_r
-        sy = h * 0.5 + math.sin(sa) * orb_r
-        p.setPen(Qt.NoPen)
-        spark = QColor("white"); spark.setAlphaF(0.85)
-        p.setBrush(spark)
-        p.drawEllipse(QPoint(int(sx), int(sy)), int(max(1.5, w * 0.012)), int(max(1.5, w * 0.012)))
         p.end()

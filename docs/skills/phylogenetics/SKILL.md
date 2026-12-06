@@ -1,7 +1,7 @@
 ---
 name: phylogenetics
 title: Филогенетика (MAFFT и IQ-TREE)
-description: Builds and analyzes phylogenetic trees using MAFFT multiple sequence alignment, IQ-TREE maximum likelihood with ModelFinder and branch support, and FastTree approximate inference. Uses ETE3 for tree summaries and visualization. Applies to homologous nucleotide or protein sequences, microbial gene trees, protein families, and cautiously interpreted dated phylogenies.
+description: "Построение филогенетических деревьев: множественное выравнивание в MAFFT, метод максимального правдоподобия в IQ-TREE (ModelFinder, бутстреп), FastTree и ETE3."
 license: Unknown
 compatibility: Requires MAFFT and IQ-TREE 3 or FastTree executables. Optional tree summaries use Python 3.12 and ete3 3.1.3; rendering also needs PyQt5. Optional trimming needs trimAl. Network access is required for installation, not local inference.
 metadata:

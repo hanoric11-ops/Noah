@@ -1,7 +1,7 @@
 ---
 name: timesfm-forecasting
 title: Прогноз временных рядов (TimesFM)
-description: Performs zero-shot time-series forecasting with Google's TimesFM, including regular-grid CSV preparation, quantile forecasts, XReg covariates, and held-out evaluation. Uses the Apache-licensed TimesFM 2.5 checkpoint by default and documents the distinct TimesFM 3.0 multivariate API and weight-license requirements.
+description: "Прогнозирование временных рядов без дообучения (zero-shot) с моделью Google TimesFM 2.5/3.0: подготовка регулярных сеток CSV, квантильные прогнозы и ковариаты."
 allowed-tools: Read Write Edit Bash
 license: Apache-2.0 license
 compatibility: Requires Python 3.10+ and timesfm 3.0.2 with PyTorch; CSV tooling also needs NumPy and pandas. Network access and cache space are needed for initial Hugging Face checkpoint download. Optional XReg needs JAX and scikit-learn; current JAX requires Python 3.12+.

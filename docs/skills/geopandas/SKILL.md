@@ -1,7 +1,7 @@
 ---
 name: geopandas
 title: Геопространственные таблицы (GeoPandas)
-description: Guidance and local audit tools for Python workflows that directly use GeoPandas GeoSeries, GeoDataFrame, spatial operations, or vector-data I/O.
+description: "Анализ и аудит геопространственных таблиц Python с GeoPandas: операции с GeoSeries и GeoDataFrame, проекции, пространственные соединения и векторные форматы."
 license: MIT
 compatibility: Requires Python 3.12+ and uv for the tested stack. Bundled CLIs are local-only; runtime analysis requires the pinned GeoPandas stack below.
 allowed-tools: Read Write Bash Glob Grep

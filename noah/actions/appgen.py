@@ -1144,7 +1144,17 @@ def _try_llm_generate(slug: str, name: str, description: str, kind: str,
         local_on = bool((brains.get("local") or {}).get("enabled", True))
         cloud_on = bool((brains.get("cloud") or {}).get("enabled", False)
                         and str((brains.get("cloud") or {}).get("api_key") or "").strip())
-        if not local_on and not cloud_on:
+        local_ready = False
+        if local_on:
+            try:
+                import socket as _sock
+                from urllib.parse import urlparse as _up
+                _u = _up(str((brains.get("local") or {}).get("base_url") or "http://127.0.0.1:8080/v1"))
+                with _sock.create_connection((_u.hostname or "127.0.0.1", _u.port or 8080), timeout=0.4):
+                    local_ready = True
+            except Exception:
+                local_ready = False
+        if not local_ready and not cloud_on:
             return None
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
         want_files = (

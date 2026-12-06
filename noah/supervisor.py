@@ -237,6 +237,8 @@ _TRUSTED_FAMILY_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("wikimedia.org", "медиа-сервисы Викимедиа"),
     ("huggingface.co", "репозиторий и CDN моделей HuggingFace"),
     ("hf.co", "короткий домен HuggingFace"),
+    ("xethub.hf.co", "Xet/LFS CDN моделей HuggingFace"),
+    ("hf-mirror.com", "зеркало моделей HuggingFace"),
     ("github.com", "репозитории и релизы GitHub"),
     ("githubusercontent.com", "файлы и ассеты GitHub"),
     ("pypi.org", "реестр Python-пакетов PyPI"),
@@ -287,6 +289,8 @@ _LAST_BLOCK_TL = threading.local()
 _LIVE_IP_CACHE: set[str] = set()
 _LIVE_IP_CACHE_TS: float = 0.0
 _LIVE_IP_CACHE_LOCK = threading.Lock()
+_RESOLVED_IP_TO_HOST: dict[str, tuple[str, float]] = {}
+_RESOLVED_HOST_LOCK = threading.Lock()
 
 
 class WhitelistBlockedError(OSError):
@@ -1114,6 +1118,48 @@ def _ip_in_allowed(ip: str, allowed: set[str]) -> bool:
     return ip in allowed
 
 
+def _remember_resolved_ips(host: str, infos: list) -> None:
+    clean_host = _extract_hostname(host)
+    if not clean_host or _is_ip_literal(clean_host):
+        return
+    now = time.time()
+    allowed_now = is_host_allowed(clean_host)
+    new_ips: list[str] = []
+    with _RESOLVED_HOST_LOCK:
+        if len(_RESOLVED_IP_TO_HOST) > 2048:
+            cutoff = now - 600.0
+            for k in [kk for kk, (_, ts) in _RESOLVED_IP_TO_HOST.items() if ts < cutoff]:
+                _RESOLVED_IP_TO_HOST.pop(k, None)
+        for info in infos or ():
+            try:
+                ip_str = str(info[4][0] or "").split("%")[0]
+            except Exception:
+                continue
+            if not ip_str:
+                continue
+            _RESOLVED_IP_TO_HOST[ip_str] = (clean_host, now)
+            if allowed_now:
+                new_ips.append(ip_str)
+    if new_ips:
+        with _LIVE_IP_CACHE_LOCK:
+            _LIVE_IP_CACHE.update(new_ips)
+
+
+def _lookup_resolved_host(ip: str) -> str:
+    clean_ip = str(ip or "").split("%")[0]
+    if not clean_ip:
+        return ""
+    now = time.time()
+    with _RESOLVED_HOST_LOCK:
+        item = _RESOLVED_IP_TO_HOST.get(clean_ip)
+        if not item:
+            return ""
+        host, ts = item
+        if (now - ts) > 600.0:
+            return ""
+        return host
+
+
 def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
     """Установить guard блокировки исходящих соединений (socket-level).
 
@@ -1143,23 +1189,43 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                 pass
         raise WhitelistBlockedError(host=host or ip, ip=ip, port=port, service=svc, reason=reason)
 
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _guarded_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        res = orig_getaddrinfo(host, port, family, type, proto, flags)
+        if isinstance(host, (str, bytes)):
+            h_str = host.decode("utf-8", "ignore") if isinstance(host, bytes) else host
+            if h_str and not _is_ip_literal(h_str):
+                try:
+                    _remember_resolved_ips(h_str, res)
+                except Exception:
+                    pass
+        return res
+
     def _guarded_connect(self, address):
         # address: (host, port). Проверяем IP и имя домена.
+        sock_fam = getattr(self, "family", socket.AF_INET)
+        if sock_fam not in (socket.AF_INET, getattr(socket, "AF_INET6", socket.AF_INET)):
+            return _SOCKET_GUARD_ORIG["connect"](self, address)
         if isinstance(address, tuple) and address:
             try:
-                orig_host = str(address[0] or "").strip()
-                port = address[1]
-                # Быстрый путь для loopback без обращения к DNS
-                if orig_host in ("127.0.0.1", "localhost", "::1") or orig_host.startswith("127."):
+                orig_host = str(address[0] or "").strip().split("%")[0]
+                port = address[1] if len(address) > 1 else 0
+                # Быстрый путь для bind/loopback без обращения к DNS
+                if orig_host in ("", "0.0.0.0", "::", "127.0.0.1", "localhost", "::1") or orig_host.startswith("127."):
                     return _SOCKET_GUARD_ORIG["connect"](self, address)
 
                 ip = orig_host
+                mapped_host = ""
                 if not _is_ip_literal(orig_host):
                     try:
-                        infos = socket.getaddrinfo(orig_host, port)
-                        ip = infos[0][4][0]
+                        infos = orig_getaddrinfo(orig_host, port)
+                        _remember_resolved_ips(orig_host, infos)
+                        ip = str(infos[0][4][0]).split("%")[0]
                     except Exception:
                         ip = orig_host
+                else:
+                    mapped_host = _lookup_resolved_host(ip)
 
                 if _ip_in_allowed(ip, set()):
                     return _SOCKET_GUARD_ORIG["connect"](self, address)
@@ -1169,13 +1235,14 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                              else None)
                 allowed = set(rules_ips) if rules_ips else _get_cached_allowed_ips()
                 if not _ip_in_allowed(ip, allowed):
+                    effective_host = mapped_host or ("" if _is_ip_literal(orig_host) else orig_host)
                     deny_reason = ""
-                    if not _is_ip_literal(orig_host):
-                        if is_host_allowed(orig_host):
+                    if effective_host:
+                        if is_host_allowed(effective_host):
                             with _LIVE_IP_CACHE_LOCK:
                                 _LIVE_IP_CACHE.add(ip)
                             return _SOCKET_GUARD_ORIG["connect"](self, address)
-                        adapt_res = evaluate_and_adapt_host(orig_host, service=orig_host, source="socket_guard")
+                        adapt_res = evaluate_and_adapt_host(effective_host, service=effective_host, source="socket_guard")
                         if adapt_res.get("ok"):
                             with _LIVE_IP_CACHE_LOCK:
                                 _LIVE_IP_CACHE.add(ip)
@@ -1183,7 +1250,7 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                         deny_reason = str(adapt_res.get("reason") or "")
                     else:
                         deny_reason = "прямой IP-адрес вне белого списка"
-                    _deny(ip, port, host=orig_host, reason=deny_reason)
+                    _deny(ip, port, host=effective_host or orig_host, reason=deny_reason)
             except OSError:
                 raise  # уже наш блок или системная ошибка
         return _SOCKET_GUARD_ORIG["connect"](self, address)
@@ -1197,6 +1264,8 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
 
     _SOCKET_GUARD_ORIG["connect"] = socket.socket.connect
     _SOCKET_GUARD_ORIG["connect_ex"] = socket.socket.connect_ex
+    _SOCKET_GUARD_ORIG["getaddrinfo"] = orig_getaddrinfo
+    socket.getaddrinfo = _guarded_getaddrinfo
     socket.socket.connect = _guarded_connect
     socket.socket.connect_ex = _guarded_connect_ex
     _SOCKET_GUARD_INSTALLED = True
@@ -1212,14 +1281,16 @@ def uninstall_socket_guard() -> None:
         socket.socket.connect = _SOCKET_GUARD_ORIG["connect"]
     if "connect_ex" in _SOCKET_GUARD_ORIG:
         socket.socket.connect_ex = _SOCKET_GUARD_ORIG["connect_ex"]
+    if "getaddrinfo" in _SOCKET_GUARD_ORIG:
+        socket.getaddrinfo = _SOCKET_GUARD_ORIG["getaddrinfo"]
     _SOCKET_GUARD_INSTALLED = False
 
 
 def _is_ip_literal(host: str) -> bool:
     """Проверка, является ли host IP-литералом."""
     import re as _re
-    return bool(_re.match(r"^(\d{1,3}\.){3}\d{1,3}$", host or "")) or (
-        "/" in (host or "") or ":" in (host or "") and not host.startswith("["))
+    h = str(host or "").strip().strip("[]").split("%")[0]
+    return bool(_re.match(r"^(\d{1,3}\.){3}\d{1,3}$", h)) or (":" in h)
 
 
 def inspect_outgoing_text(text: str) -> tuple[bool, str]:

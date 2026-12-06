@@ -1,7 +1,7 @@
 ---
 name: labarchive-integration
 title: Электронный лабораторный журнал LabArchives
-description: Integrates with the official LabArchives ELN REST-like API and Inventory API v1. Supports regional endpoint selection, signed-request construction, user authorization and UID flows, local LA container validation, and verified LabArchives integration workflows.
+description: "Интеграция с электронным лабораторным журналом LabArchives через REST API и Inventory API v1: подписанные запросы, авторизация и валидация контейнеров."
 license: MIT
 compatibility: >-
   Requires Python 3.11+ and uv for bundled local tools, plus network access for

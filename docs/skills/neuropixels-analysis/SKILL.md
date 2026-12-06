@@ -1,7 +1,7 @@
 ---
 name: neuropixels-analysis
 title: Анализ нейронных спайков (Neuropixels)
-description: Analyzes Neuropixels extracellular recordings end-to-end with SpikeInterface. Covers loading SpikeGLX/Open Ephys/NWB data, preprocessing, drift/motion correction, Kilosort4 (and CPU) spike sorting, quality metrics, and unit curation (threshold-based, model-based UnitRefine, and AI-assisted visual review). Use when working with Neuropixels 1.0/2.0 recordings, spike sorting, or extracellular electrophysiology analysis.
+description: "Сквозной анализ внеклеточных записей нейронов Neuropixels в SpikeInterface: загрузка SpikeGLX/NWB, коррекция дрейфа, сортировка спайков Kilosort4 и метрики качества."
 license: MIT license
 compatibility: Requires Python 3.10+ with SpikeInterface, ProbeInterface, Neo, NumPy, SciPy, pandas, matplotlib, numba and scikit-learn. Optional sorters and models need separate dependencies and network access.
 metadata:

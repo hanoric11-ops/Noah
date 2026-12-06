@@ -1,7 +1,7 @@
 ---
 name: open-notebook
 title: Локальная научная база знаний (Open Notebook)
-description: Organizes research with the self-hosted Open Notebook alternative to NotebookLM. Supports source ingestion (PDFs, web pages, audio, video, and Office documents), cited document chat, text and vector search, notes, custom transformations, and multi-speaker podcasts. Use when automating Open Notebook through its REST API or configuring its local or cloud AI providers, including OpenAI, Anthropic, Google, Ollama, Groq, and Mistral.
+description: "Организация локальной исследовательской базы знаний в Open Notebook (альтернатива NotebookLM): загрузка PDF, веб-страниц, аудио/видео, поиск и чат с цитированием."
 license: MIT
 compatibility: Requires a running Open Notebook backend and worker; Python 3.11+ with requests for bundled helpers. Docker Compose is the documented deployment option. Network access to the instance and any configured providers is required.
 metadata:

@@ -1,7 +1,7 @@
 ---
 name: torchdrug
 title: Графы молекул для фармацевтики (TorchDrug)
-description: Builds and troubleshoots TorchDrug 0.2.1 workflows for molecular graphs, property prediction, self-supervised pretraining, molecule generation, retrosynthesis, protein representation learning, and knowledge graph reasoning. Use when code imports torchdrug or needs its datasets, models, tasks, or Engine.
+description: "Построение пайплайнов TorchDrug для молекулярных графов: предсказание свойств, генерация молекул, ретросинтез, представление белков и графы знаний."
 license: Apache-2.0 license
 compatibility: Requires Python 3.7-3.10, PyTorch 1.8-2.0, compatible torch-scatter/torch-cluster, RDKit, and fair-esm. Apple Silicon is CPU-only and requires native builds; MPS is unsupported. Network access is needed for uncached datasets and weights.
 allowed-tools: Read Write Edit Bash

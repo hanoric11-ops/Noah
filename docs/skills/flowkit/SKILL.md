@@ -1,7 +1,7 @@
 ---
 name: flowkit
 title: Анализ проточной цитометрии (FlowKit)
-description: Analyzes flow cytometry data with FlowKit, including spillover compensation, logicle and biexponential transforms, hierarchical gating, GatingML strategies, and supported FlowJo 10 workspaces. Use for reproducible gate counts, population percentages, gated fluorescence summaries, or reproducing a FlowJo analysis in Python. For FCS metadata inspection or file-format repair alone, use FlowIO.
+description: "Анализ данных проточной цитометрии в FlowKit: компенсация перекрытия спектров, биэкспоненциальные преобразования, иерархический гейтинг и рабочие пространства FlowJo."
 license: MIT
 compatibility: Requires Python 3.13 with flowkit==1.3.2 for the tested environment. Dependencies include FlowIO, FlowUtils, NumPy, pandas, SciPy, lxml, and Bokeh. Installation needs network access; analysis uses local FCS/XML/WSP files without credentials. FlowUtils needs a C compiler if a compatible wheel is unavailable.
 metadata:

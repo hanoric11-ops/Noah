@@ -1,7 +1,7 @@
 ---
 name: research-grants
 title: Подготовка и проверка научных грантов
-description: Supports research proposal preparation and review for NSF, NIH, DOE, DARPA, and Taiwan NSTC, including opportunity-specific requirements, aims, review criteria, budgets, broader impacts, forms, and resubmissions. Use for investigator-authored grant development, compliance matrices, and proposal critiques.
+description: "Подготовка и аудит заявок на научные гранты (NSF, NIH, DOE, DARPA, NSTC): формулировка целей, критерии оценки, бюджеты и планы реализации."
 allowed-tools: Read Write Edit Bash
 license: MIT license
 compatibility: Requires network access to verify current opportunities and agency instructions, or supplied dated official documents for a bounded review. Optional figures via scientific-schematics require OPENROUTER_API_KEY and outbound API access.

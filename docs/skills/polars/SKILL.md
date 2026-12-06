@@ -1,7 +1,7 @@
 ---
 name: polars
 title: Быстрые таблицы DataFrame (Polars)
-description: High-performance DataFrame library for Python ETL, analytics, and pandas migration. It supports expression-based data manipulation with lazy query optimization, parallel execution, streaming out-of-core processing, Arrow interoperability, and optional GPU execution.
+description: "Высокопроизводительная обработка табличных данных в Polars: ленивая оптимизация запросов, многопоточные выражения, потоковая обработка вне ОЗУ и миграция с pandas."
 license: https://github.com/pola-rs/polars/blob/main/LICENSE
 allowed-tools: Read
 compatibility: Requires Python 3.10+ for Polars 1.44.2. Install with uv pip install; optional extras enable Excel, database, cloud, pandas/NumPy, and GPU integrations.

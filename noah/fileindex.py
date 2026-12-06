@@ -235,8 +235,9 @@ class FileIndex:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.cfg = cfg or {}
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=5.0)
         try:
+            self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
         except Exception:
@@ -346,8 +347,16 @@ class FileIndex:
         self.rescan(rebuild=True)
 
     def status(self) -> dict:
-        with self._lock:
-            n = self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        n = int(getattr(self, "_count", 0) or 0)
+        acquired = self._lock.acquire(timeout=0.05)
+        if acquired:
+            try:
+                n = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+                self._count = n
+            except Exception:
+                pass
+            finally:
+                self._lock.release()
         idle = getattr(self, "_idle", None)
         return {
             "files": int(n),
@@ -601,6 +610,13 @@ class FileIndex:
     def _flush_batch(self, batch: list[tuple], existing_mtimes: dict[str, float]) -> None:
         if not batch:
             return
+        rows_snapshot = list(batch)
+        batch.clear()
+        fts_rows = []
+        if self._has_fts5:
+            for path, name, _nl, ext, _dir, _dl, size, _mt in rows_snapshot:
+                body = self._read_snippet_for_fts(path, ext, int(size or 0))
+                fts_rows.append((path, name, body))
         with self._lock:
             self._conn.executemany(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
@@ -609,13 +625,9 @@ class FileIndex:
                 "name_low = excluded.name_low, ext = excluded.ext, "
                 "dir = excluded.dir, dir_low = excluded.dir_low, "
                 "size = excluded.size, mtime = excluded.mtime",
-                batch,
+                rows_snapshot,
             )
-            if self._has_fts5:
-                fts_rows = []
-                for path, name, _nl, ext, _dir, _dl, size, _mt in batch:
-                    body = self._read_snippet_for_fts(path, ext, int(size or 0))
-                    fts_rows.append((path, name, body))
+            if self._has_fts5 and fts_rows:
                 paths = [(r[0],) for r in fts_rows]
                 self._conn.executemany("DELETE FROM files_fts WHERE path = ?", paths)
                 self._conn.executemany(
@@ -623,12 +635,11 @@ class FileIndex:
                     fts_rows,
                 )
             self._conn.commit()
-        for row in batch:
+        for row in rows_snapshot:
             p = row[0]
             if p not in existing_mtimes:
                 self._count += 1
             existing_mtimes[p] = float(row[7])
-        batch.clear()
 
     def _scan_all(self, prune: bool = False) -> None:
         self._roots_cache = self.roots()

@@ -1,7 +1,7 @@
 ---
 name: protocolsio-integration
 title: Лабораторные протоколы protocols.io
-description: Reads, validates, and safely exports protocols.io data with current official REST/MCP contracts, or creates non-executing mutation plans. The bundled client makes bounded official-host GET requests only with explicit --execute. Use only for tasks explicitly targeting protocols.io or an exact protocols.io protocol version.
+description: "Чтение, валидация и безопасный экспорт лабораторных протоколов из protocols.io по актуальному REST/MCP контракту без непредвиденных изменений."
 license: MIT
 allowed-tools: Read Write Python
 compatibility: >-

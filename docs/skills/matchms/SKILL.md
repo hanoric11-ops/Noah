@@ -1,7 +1,7 @@
 ---
 name: matchms
 title: Анализ масс-спектров MS/MS (matchms)
-description: Processes, cleans, compares, and searches tandem mass spectra with matchms. Use for MS/MS file I/O, metadata harmonization, peak filtering, spectral similarity, library matching, score matrices, and molecular-similarity networks. Use pyopenms instead for LC-MS feature detection or proteomics pipelines.
+description: "Обработка, очистка и сопоставление тандемных масс-спектров MS/MS с matchms: фильтрация пиков, гармонизация метаданных и поиск по библиотекам спектров."
 allowed-tools: Read Write Edit Bash
 license: Apache-2.0
 compatibility: Requires Python >=3.10,<3.15, uv, and matchms 0.33.1. Local file workflows need no credentials; metabolomics-USI loading requires network access.

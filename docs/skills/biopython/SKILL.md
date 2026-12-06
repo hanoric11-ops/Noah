@@ -1,7 +1,7 @@
 ---
 name: biopython
 title: Молекулярная биология (Biopython)
-description: Provides Biopython workflows for sequence manipulation, file parsing (FASTA/GenBank/PDB), phylogenetics, and programmatic NCBI/PubMed access (Bio.Entrez). Supports batch processing, custom molecular-biology pipelines, BLAST automation, structure analysis, and motif analysis.
+description: "Инструментарий молекулярной биологии Biopython: работа с последовательностями, парсинг FASTA/GenBank/PDB, филогенетика, автоматизация BLAST и программный доступ к NCBI/PubMed."
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.10+, NumPy, and Biopython 1.88. Optional plotting requires Matplotlib or ReportLab. Entrez and web BLAST require network access and a contact email; local BLAST, MUSCLE 5, Clustal Omega, and DSSP require separate executables.
 license: Biopython License Agreement

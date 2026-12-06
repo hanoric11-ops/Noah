@@ -1,7 +1,7 @@
 ---
 name: imaging-data-commons
 title: Онкологические снимки NCI IDC
-description: Queries and downloads public cancer imaging data from NCI Imaging Data Commons. Supports IDC collection discovery, DICOM access, radiology (CT, MR, PET) and pathology AI datasets, metadata SQL, visualization, licensing, and citations. Uses public metadata and download routes without authentication; optional BigQuery and Google Healthcare routes require Google credentials.
+description: "Поиск и загрузка открытых онкологических снимков (КТ, МРТ, ПЭТ, цифровая патология, DICOM) из хранилища NCI Imaging Data Commons через SQL-метаданные."
 compatibility: Requires network access for hosted APIs, index fetching, citations, and downloads. Local Python workflows target idc-index 0.12.5; BigQuery and Google Healthcare require Google credentials.
 license: This skill is provided under the MIT License. IDC data itself has individual licensing (mostly CC-BY, some CC-NC) that must be respected when using the data.
 metadata:

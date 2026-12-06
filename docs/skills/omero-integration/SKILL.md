@@ -1,7 +1,7 @@
 ---
 name: omero-integration
 title: Сервер микроскопии OMERO
-description: Inspects and automates microscopy data workflows against OMERO.server with omero-py, BlitzGateway, OMERO CLI, tables, annotations, ROIs, rendering, and documented OMERO.web APIs. Use this skill for scoped OMERO inventory, metadata export, import/export planning, or reviewed write workflows.
+description: "Автоматизация рабочих процессов с изображениями микроскопии на сервере OMERO через omero-py, BlitzGateway, CLI и OMERO.web API (ROI, таблицы, аннотации)."
 license: MIT
 compatibility: >-
   Requires network access to a user-selected OMERO.server for remote operations.

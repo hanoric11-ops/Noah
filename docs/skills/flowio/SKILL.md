@@ -1,7 +1,7 @@
 ---
 name: flowio
 title: Чтение и запись файлов FCS (FlowIO)
-description: Reads, inspects, and writes Flow Cytometry Standard (FCS) 2.0, 3.0, and 3.1 files with FlowIO. Use for low-level FCS metadata and channel inspection, NumPy event extraction, multi-dataset files, table export, and FCS 3.1 creation; use FlowKit for compensation, cytometry transforms, gating, or FlowJo workspaces.
+description: "Низкоуровневое чтение, проверка и запись файлов проточной цитометрии стандарта FCS 2.0, 3.0 и 3.1 с помощью FlowIO и экспортом событий в NumPy."
 allowed-tools: Read Write Bash
 license: BSD-3-Clause license
 compatibility: Requires Python 3.9-3.13, uv, and FlowIO 1.4.0. NumPy is installed with FlowIO; pandas is optional for DataFrame workflows. Runtime parsing is local and needs no credentials or network access.

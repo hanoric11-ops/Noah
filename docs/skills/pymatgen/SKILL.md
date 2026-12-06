@@ -1,7 +1,7 @@
 ---
 name: pymatgen
 title: Кристаллы и материаловедение (pymatgen)
-description: Analyzes, validates, converts, and transforms materials structures and computed materials data with pymatgen. Use for local phase diagrams, symmetry sensitivity, electronic-structure I/O, and bounded Materials Project queries.
+description: "Анализ, преобразование и проверка кристаллических структур и материалов в pymatgen: фазовые диаграммы, анализ симметрии, файлы расчётов и Materials Project."
 license: MIT
 compatibility: Python 3.11+ with uv. The verified snapshot uses pymatgen 2026.9.24, pymatgen-core 2026.9.23, and mp-api 0.46.5. Bundled help and planning CLIs use only the standard library; local scientific execution lazily requires the pinned pymatgen packages. Materials Project access additionally requires explicit network approval and the single named secret MP_API_KEY.
 allowed-tools: Read Write Bash Glob Python

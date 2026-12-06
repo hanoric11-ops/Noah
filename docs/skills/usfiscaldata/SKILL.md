@@ -1,7 +1,7 @@
 ---
 name: usfiscaldata
 title: Открытые фискальные данные Минфина США
-description: Queries the U.S. Treasury Fiscal Data REST API for federal financial data. No API key required. Use for national debt (Debt to the Penny), Daily Treasury Statements, Monthly Treasury Statements, Treasury securities auctions, interest rates, foreign exchange rates, savings bonds, or U.S. government revenue and spending statistics.
+description: "Запросы к открытому REST API Министерства финансов США (Fiscal Data): госдолг, ежедневные и ежемесячные казначейские отчёты, аукционы облигаций и курсы валют."
 license: MIT
 compatibility: Requires Python 3.10+ with requests and pandas for Python examples; R with httr and jsonlite for R examples. Requires network access; no credentials.
 allowed-tools: Read Write Edit Bash

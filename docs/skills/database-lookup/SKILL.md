@@ -1,7 +1,7 @@
 ---
 name: database-lookup
 title: Запросы к публичным научным базам API
-description: Queries documented public database APIs with explicit endpoints, filters, pagination, and provenance. Used when a scientific, regulatory, financial, or other database-backed fact must be retrieved reproducibly from a named source rather than inferred from general knowledge.
+description: "Воспроизводимые запросы к документированным публичным API научных, регуляторных и финансовых баз данных с явными фильтрами, пагинацией и указанием источника."
 allowed-tools: Read Bash
 license: MIT
 metadata:

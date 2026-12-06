@@ -1,7 +1,7 @@
 ---
 name: aeon
 title: Временные ряды и ML (aeon)
-description: This skill should be used for time series machine learning tasks including classification, regression, clustering, forecasting, anomaly detection, segmentation, and similarity search. Use when working with temporal data, sequential patterns, or time-indexed observations requiring specialized algorithms beyond standard ML approaches. Particularly suited for univariate and multivariate time series analysis with scikit-learn compatible APIs.
+description: "Машинное обучение на временных рядах с библиотекой aeon: классификация, регрессия, кластеризация, прогнозирование, поиск аномалий и сегментация для одномерных и многомерных рядов."
 license: BSD-3-Clause license
 allowed-tools: Read Write Edit Bash
 compatibility: Requires Python 3.11-3.14 and aeon 1.6.0. Optional stumpy for matrix profiles, TensorFlow for deep learning. Network needed only for installation and remote datasets/results.

@@ -1,7 +1,7 @@
 ---
 name: hypothesis-generation
 title: Формулировка научных гипотез
-description: Formulates evidence-bounded scientific questions, candidate hypotheses, rival explanations, causal or associational claims, discriminating predictions, measurements, and preregistration-ready analysis plans. Used when turning observations or preliminary findings into transparent, testable research plans without treating hypotheses as facts.
+description: "Формулировка научно обоснованных исследовательских вопросов, конкурирующих гипотез, проверяемых предсказаний, критериев и планов пререгистрации."
 license: MIT
 compatibility: Python 3.11+ standard library. Bundled CLIs are deterministic and local-only; they accept bounded JSON, CSV, or Markdown and require no network, credentials, models, image services, or external packages.
 metadata:

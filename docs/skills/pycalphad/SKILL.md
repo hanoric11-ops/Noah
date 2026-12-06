@@ -1,7 +1,7 @@
 ---
 name: pycalphad
 title: Фазовые диаграммы и термодинамика (pycalphad)
-description: Computes finite-temperature CALPHAD equilibria, phase fractions, and phase compositions from thermodynamic TDB databases using pycalphad. Use for alloy phase stability, equilibrium temperature sweeps, tie lines, lever-rule checks, or reproducible phase-fraction calculations with explicit components and mole-fraction conditions.
+description: "Термодинамические расчёты равновесия фаз (CALPHAD) по базам TDB в pycalphad: фазовые диаграммы сплавов, доли фаз, температурные развёртки и коноды."
 license: MIT
 compatibility: Requires Python 3.12+, pycalphad 0.11.2, and NumPy. Installation needs network access; calculations run locally without credentials. Real-material predictions require a suitable licensed thermodynamic database.
 metadata:

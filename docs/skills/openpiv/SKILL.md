@@ -1,7 +1,7 @@
 ---
 name: openpiv
 title: Измерение полей скоростей потоков (OpenPIV)
-description: Performs Particle Image Velocimetry (PIV) analysis with OpenPIV. Use when extracting velocity fields from PIV image pairs, analyzing fluid dynamics or flow visualization experiments, cross-correlating interrogation windows, validating and replacing spurious PIV vectors, or computing vorticity, strain rate, and turbulence statistics from measured velocity fields.
+description: "Анализ полей скоростей потоков методом цифровой трассерной визуализации (PIV) в OpenPIV: кросс-корреляция пар изображений и визуализация гидродинамики."
 license: BSD-3-Clause
 compatibility: Requires Python 3.10+ with openpiv installed (uv pip install openpiv). numpy, scipy, scikit-image, and matplotlib arrive as dependencies. No network access needed after install.
 allowed-tools: Read Write Edit Bash

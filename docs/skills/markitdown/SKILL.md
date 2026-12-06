@@ -1,7 +1,7 @@
 ---
 name: markitdown
 title: Конвертация документов в Markdown (MarkItDown)
-description: Converts heterogeneous documents and selected URIs to Markdown with Microsoft MarkItDown for text analysis, search, and LLM/RAG ingestion. Covers safe local conversion, streams, Office/PDF/data formats, batch workflows, plugins, vision OCR, Azure extraction, and the official MCP server.
+description: "Локальная конвертация документов PDF, Office, таблиц и выбранных ресурсов в чистый Markdown с Microsoft MarkItDown для поиска и загрузки в LLM/RAG."
 license: MIT
 compatibility: Python >=3.10,<3.15 and uv. Examples target MarkItDown 0.1.8. Core local conversion can run offline; URL, YouTube, audio transcription, LLM, Azure, and MCP workflows may use network or external services.
 metadata:

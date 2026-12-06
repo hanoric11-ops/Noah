@@ -1,7 +1,7 @@
 ---
 name: arbor
 title: Уточнение гипотез по дереву (Arbor)
-description: Applies Arbor Hypothesis Tree Refinement to research artifacts with repeatable evaluators, including model training, agent harnesses, data synthesis and benchmark optimization. Uses persistent hypotheses, isolated experiments, evidence propagation and held-out candidate comparison for multi-experiment research runs. Includes a standard-library state manager and guidance for the RUC-NLPIR Arbor CLI.
+description: "Уточнение исследовательских гипотез по дереву (Arbor Hypothesis Tree Refinement) для повторяемых экспериментов, обучения моделей, оптимизации бенчмарков и сравнения кандидатов."
 allowed-tools: Read Write Edit Bash Agent
 license: MIT license
 compatibility: Requires Python 3.10+ for the bundled state manager and Git for experiment worktrees. The optional arbor-agent CLI needs a separate installation; autonomous model calls need provider credentials and network access.

@@ -257,17 +257,32 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
             except Exception:
                 pass
 
-    _emit("plan", f"Хранилище: {plan['models_dir']} ({plan['models_dir_reason']})", 0.02)
+    _emit("plan", f"Хранилище: {plan['models_dir']} ({plan['models_dir_reason']})", 0.04)
 
     installed_any: list[str] = []
     errors: list[str] = []
 
+    def _sub_prog(lo: float, hi: float):
+        def _cb(frac, note=""):
+            if progress is None:
+                return
+            try:
+                f = float(frac)
+            except (TypeError, ValueError):
+                f = -1.0
+            scaled = (lo + max(0.0, min(1.0, f)) * (hi - lo)) if f >= 0 else -1.0
+            try:
+                progress(scaled, str(note or ""))
+            except Exception:
+                pass
+        return _cb
+
     # 1. Бинарник llama-server (если ещё не установлен)
     if plan.get("needs_server_binary"):
-        _emit("engine", "Скачиваю встроенный движок llama-server…")
+        _emit("engine", "Скачиваю встроенный движок llama-server…", 0.06)
         try:
             from noah.llama_server import download_prismml_server
-            download_prismml_server(progress=progress)
+            download_prismml_server(progress=_sub_prog(0.06, 0.24))
             installed_any.append("llama-server")
         except Exception as exc:
             errors.append(f"llama-server: {exc}")
@@ -276,9 +291,9 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
     main_info = plan.get("main_model")
     if main_info and not main_info.get("installed"):
         mid = main_info["id"]
-        _emit("main", f"Устанавливаю локальный мозг: {main_info['name']} (~{main_info['size_gb']:.1f} ГБ)…")
+        _emit("main", f"Устанавливаю локальный мозг: {main_info['name']} (~{main_info['size_gb']:.1f} ГБ)…", 0.25)
         try:
-            install(mid, progress=progress)
+            install(mid, progress=_sub_prog(0.25, 0.72))
             eff_route = route_mode or str(brains.get("route_mode") or "local_first")
             select(mid, route_mode=eff_route)
             installed_any.append(mid)
@@ -295,9 +310,9 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
     vis_info = plan.get("vision_model")
     if vis_info and not vis_info.get("installed"):
         vid = vis_info["id"]
-        _emit("vision", f"Устанавливаю модель зрения: {vis_info['name']} (~{vis_info['size_gb']:.2f} ГБ)…")
+        _emit("vision", f"Устанавливаю модель зрения: {vis_info['name']} (~{vis_info['size_gb']:.2f} ГБ)…", 0.74)
         try:
-            install(vid, progress=progress)
+            install(vid, progress=_sub_prog(0.74, 0.96))
             select(vid)
             installed_any.append(vid)
         except Exception as exc:
