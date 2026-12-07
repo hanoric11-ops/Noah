@@ -248,6 +248,18 @@ def browser_install() -> str:
     if already is None:
         return "browser-use и Playwright уже установлены. Проверьте browser_status."
 
+    try:
+        from noah.supervisor import guard_outbound_url
+        for check_u, svc_name in (
+            ("https://pypi.org", "PyPI (browser-use)"),
+            ("https://playwright.azureedge.net", "Playwright Chromium"),
+        ):
+            wl_ok, wl_msg = guard_outbound_url(check_u, service=svc_name)
+            if not wl_ok:
+                return wl_msg
+    except ImportError:
+        pass
+
     cmds = [
         [sys.executable, "-m", "pip", "install", "--quiet", "browser-use", "playwright"],
         [sys.executable, "-m", "playwright", "install", "chromium"],

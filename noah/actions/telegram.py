@@ -87,9 +87,23 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
         return False, {"error": "Нет токена бота. Задайте telegram.bot_token в config.json."}
     url = cfg["base"] + path
     try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url(cfg["base"], service="Telegram Bot API")
+        if not wl_ok:
+            return False, {"error": wl_msg}
+    except ImportError:
+        pass
+    try:
         r = requests.request(method, url, params=kw.get("params") or None,
                              json=kw.get("json"), timeout=cfg["timeout"])
     except Exception as exc:
+        try:
+            from noah.supervisor import find_whitelist_block_in_exception
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return False, {"error": str(blk)}
+        except Exception:
+            pass
         return False, {"error": f"Сетевой сбой: {type(exc).__name__}: {exc}"}
     try:
         data = r.json()

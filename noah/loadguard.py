@@ -337,6 +337,34 @@ def release_vram_for_studio(cfg: dict | None = None) -> dict:
     except Exception as exc:
         notes.append(f"ollama: {exc}")
 
+    # 3. Освободить кэш нейросетевого TTS (Qwen3-TTS) и GPU ONNX-сессии речи
+    try:
+        from noah.voice_director import Qwen3TTSStudio
+        unloaded_qwen = Qwen3TTSStudio.unload_models()
+        for qm in unloaded_qwen:
+            freed.append(f"qwen3-tts:{qm}")
+    except Exception as exc:
+        notes.append(f"qwen3-tts: {exc}")
+
+    try:
+        from noah import voice_engine as _ve
+        eng = getattr(_ve, "ENGINE", None)
+        mouth = getattr(eng, "mouth", None) if eng is not None else None
+        if mouth is not None and getattr(mouth, "_tts", None) is not None:
+            m_prov = str(getattr(mouth, "_active_provider", "") or "")
+            if m_prov in ("CUDAExecutionProvider", "DmlExecutionProvider"):
+                if mouth.unload():
+                    freed.append("bluetts-gpu")
+        ears = getattr(eng, "ears", None) if eng is not None else None
+        gigaam = getattr(ears, "_gigaam", None) if ears is not None else None
+        if gigaam is not None and getattr(gigaam, "_sess", None) is not None:
+            g_prov = str(getattr(gigaam, "_provider", "") or "")
+            if g_prov in ("CUDAExecutionProvider", "DmlExecutionProvider"):
+                gigaam.unload()
+                freed.append("gigaam-gpu")
+    except Exception as exc:
+        notes.append(f"voice-gpu: {exc}")
+
     before_after = vram_budget_status()
     msg = (
         f"Освобождена VRAM: выгружено {', '.join(freed)}."

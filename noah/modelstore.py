@@ -488,10 +488,22 @@ class ModelState:
     path: Path | None = None
     size_gb: float = 0.0
     selected: bool = False           # выбрана как основная локальная модель
+    name: str = ""
+    role_hint: str = "main"
+    custom: bool = False
 
 
-def installed_models() -> list[ModelState]:
-    """Что уже лежит в папке моделей."""
+def _infer_custom_role(filename: str) -> str:
+    low = str(filename or "").lower()
+    if any(tok in low for tok in ("-vl", "vl-", "vision", "smolvlm", "moondream", "llava")):
+        return "vision"
+    if "selfdev" in low or "bonsai" in low or "coder" in low:
+        return "selfdev"
+    return "main"
+
+
+def installed_models(include_custom: bool = True) -> list[ModelState]:
+    """Что уже лежит в папке моделей (каталог + кастомные/квантованные GGUF)."""
     from noah.config import load as _load_cfg
     cfg = _load_cfg()
     selected = ""
@@ -500,27 +512,78 @@ def installed_models() -> list[ModelState]:
     except Exception:
         pass
     out: list[ModelState] = []
+    known_files: set[str] = set()
     for spec in CATALOG:
+        known_files.add(spec.filename.lower())
+        if spec.mmproj_filename:
+            known_files.add(spec.mmproj_filename.lower())
         p = _model_path(spec)
         if p.exists():
             sz = p.stat().st_size
             mp = _mmproj_path(spec) if spec.mmproj_filename else None
             if mp is not None and mp.exists():
                 sz += mp.stat().st_size
-            out.append(ModelState(model_id=spec.id, installed=True, path=p,
-                                  size_gb=round(sz / (1 << 30), 2),
-                                  selected=(selected == spec.filename)))
+            out.append(ModelState(
+                model_id=spec.id, installed=True, path=p,
+                size_gb=round(sz / (1 << 30), 2),
+                selected=(selected == spec.filename),
+                name=spec.name,
+                role_hint=spec.role_hint,
+                custom=False,
+            ))
+    if include_custom:
+        seen_paths: set[str] = set()
+        for d in _search_model_dirs():
+            if not d.is_dir():
+                continue
+            try:
+                files = sorted(d.glob("*.gguf"))
+            except OSError:
+                continue
+            for f in files:
+                if not f.is_file():
+                    continue
+                low = f.name.lower()
+                if low.startswith("mmproj") or low in known_files:
+                    continue
+                if "qwen3-tts" in low:
+                    continue
+                try:
+                    rk = str(f.resolve()).lower()
+                except OSError:
+                    rk = str(f).lower()
+                if rk in seen_paths:
+                    continue
+                seen_paths.add(rk)
+                known_files.add(low)
+                try:
+                    sz_gb = round(f.stat().st_size / (1 << 30), 2)
+                except OSError:
+                    sz_gb = 0.0
+                out.append(ModelState(
+                    model_id=f.name,
+                    installed=True,
+                    path=f,
+                    size_gb=sz_gb,
+                    selected=(selected in (f.name, f.stem)),
+                    name=f.stem,
+                    role_hint=_infer_custom_role(f.name),
+                    custom=True,
+                ))
     return out
 
 
 def is_installed(model_id: str) -> bool:
     spec = model(model_id)
-    if not spec or not _model_path(spec).exists():
-        return False
-    if spec.mmproj_filename:
-        mp = _mmproj_path(spec)
-        return bool(mp is not None and mp.exists())
-    return True
+    if spec is not None:
+        if not _model_path(spec).exists():
+            return False
+        if spec.mmproj_filename:
+            mp = _mmproj_path(spec)
+            return bool(mp is not None and mp.exists())
+        return True
+    p = resolve_model_path(model_id)
+    return bool(p is not None and p.is_file() and not p.name.lower().startswith("mmproj"))
 
 
 def vision_models() -> list[ModelSpec]:
@@ -533,16 +596,25 @@ def selected_model_id() -> str:
     from noah.config import load as _load_cfg
     cfg = _load_cfg()
     filename = str(cfg.get("brains", {}).get("local", {}).get("model") or "")
+    if not filename:
+        return ""
     for spec in CATALOG:
         if spec.filename == filename:
             return spec.id
+    p = resolve_model_path(filename)
+    if p is not None and p.is_file():
+        return p.name
     return ""
 
 
 def model_path_for_selected() -> Path | None:
     mid = selected_model_id()
-    spec = model(mid) if mid else None
-    return _model_path(spec) if spec else None
+    if not mid:
+        return None
+    spec = model(mid)
+    if spec is not None:
+        return _model_path(spec)
+    return resolve_model_path(mid)
 
 
 # ------------------------------------------------------------- рекомендация
@@ -637,15 +709,114 @@ def hardware_line(prof: dict | None = None) -> str:
 _lock = threading.Lock()
 
 
+_CUSTOM_ALLOWED_HOSTS = ("huggingface.co", "hf-mirror.com")
+
+
+def _parse_custom_source(source: str) -> tuple[str, str, tuple[str, ...]] | None:
+    """Разобрать источник сторонней GGUF-модели: hf:<owner>/<repo>/<file.gguf> или HTTPS URL."""
+    from urllib.parse import urlparse, unquote
+    raw = str(source or "").strip()
+    if not raw or ".." in raw:
+        return None
+    if raw.lower().startswith("hf:"):
+        body = raw[3:].strip().lstrip("/")
+        if ":" in body:
+            repo_part, file_part = body.split(":", 1)
+            parts = [p for p in repo_part.strip("/").split("/") if p]
+            fpath = file_part.strip().lstrip("/")
+        else:
+            parts = [p for p in body.split("/") if p]
+            if len(parts) < 3:
+                return None
+            repo_part = "/".join(parts[:2])
+            fpath = "/".join(parts[2:])
+            parts = parts[:2]
+        if len(parts) != 2 or not fpath.lower().endswith(".gguf"):
+            return None
+        fname = Path(fpath).name
+        if not fname or fname.startswith("."):
+            return None
+        url = f"https://huggingface.co/{repo_part}/resolve/main/{fpath}"
+        mirror = f"https://hf-mirror.com/{repo_part}/resolve/main/{fpath}"
+        return fname, url, (mirror,)
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in _CUSTOM_ALLOWED_HOSTS:
+        return None
+    fname = Path(unquote(parsed.path)).name
+    if not fname or not fname.lower().endswith(".gguf") or fname.startswith("."):
+        return None
+    mirrors: tuple[str, ...] = ()
+    if host == "huggingface.co":
+        mirrors = (raw.replace("://huggingface.co/", "://hf-mirror.com/", 1),)
+    return fname, raw, mirrors
+
+
+def is_custom_source(source: str) -> bool:
+    """True, если строка указывает на допустимый HF/URL источник сторонней .gguf модели."""
+    return _parse_custom_source(source) is not None
+
+
+def install_custom(
+    source: str,
+    *,
+    filename: str = "",
+    progress=None,
+    on_done=None,
+    force: bool = False,
+) -> Path:
+    """Скачать произвольную GGUF-модель (hf:owner/repo/file.gguf или https://huggingface.co/...)."""
+    parsed = _parse_custom_source(source)
+    if parsed is None:
+        raise ValueError(
+            "Поддерживаются только ссылки https://huggingface.co/.../*.gguf, "
+            "https://hf-mirror.com/.../*.gguf или hf:owner/repo/file.gguf"
+        )
+    fname, url, mirrors = parsed
+    if str(filename or "").strip():
+        cand_name = Path(str(filename).strip()).name
+        if ".." in str(filename) or not cand_name.lower().endswith(".gguf"):
+            raise ValueError(f"Некорректное имя файла модели: {filename}")
+        fname = cand_name
+    if not _is_isolated_data_env():
+        target_dir, _ = select_optimal_models_dir(required_gb=4.0, persist=True)
+    else:
+        target_dir = models_dir()
+    dst = target_dir / fname
+    with _lock:
+        import inspect as _insp
+        from noah import dlman
+        dl_kw: dict = {
+            "min_size": 1024 * 1024,
+            "progress": progress,
+            "on_done": on_done,
+            "force": force,
+            "note_done": f"Модель {fname} уже установлена",
+        }
+        try:
+            if "fallback_urls" in _insp.signature(dlman.download).parameters and mirrors:
+                dl_kw["fallback_urls"] = mirrors
+        except Exception:
+            pass
+        path = dlman.download(key=f"model:custom:{fname}", url=url, dst=dst, **dl_kw)
+    sync_models_to_knowledge(event="install_custom", extra=fname)
+    return path
+
+
 def install(model_id: str, *, progress=None, on_done=None,
             force: bool = False) -> Path:
     """Скачать и поставить модель в выбранный оптимальный каталог моделей.
 
     Для VLM-моделей (с mmproj) автоматически скачивает также mmproj-файл.
+    Также поддерживает hf:<owner>/<repo>/<file.gguf> и прямой HuggingFace URL.
     Использует dlman (прогресс в панели, журнал, atomic-докачка).
     """
     spec = model(model_id)
     if spec is None:
+        if is_custom_source(model_id):
+            return install_custom(model_id, progress=progress, on_done=on_done, force=force)
         raise ValueError(f"нет такой модели в каталоге: {model_id}")
     if not _is_isolated_data_env():
         target_dir, _ = select_optimal_models_dir(required_gb=spec.disk_gb, persist=True)
@@ -683,74 +854,190 @@ def install(model_id: str, *, progress=None, on_done=None,
                 force=force,
                 note_done=f"Проектор зрения для {spec.name} готов",
             )
+    sync_models_to_knowledge(event="install", extra=spec.id)
     return path
 
 
 def select(model_id: str, route_mode: str = "local_first") -> str:
-    """Выбрать модель как основную локальную (или vision-модель зрения) и настроить конфиг."""
+    """Выбрать модель (из каталога или кастомную .gguf) как локальную или vision-модель."""
     from noah.config import load as _load_cfg, save as _save_cfg
     spec = model(model_id)
+    custom_path: Path | None = None
     if spec is None:
-        raise ValueError(f"нет такой модели в каталоге: {model_id}")
-    if not is_installed(model_id):
+        custom_path = resolve_model_path(model_id)
+        if custom_path is None or not custom_path.is_file() or custom_path.name.lower().startswith("mmproj"):
+            raise ValueError(f"нет такой модели в каталоге: {model_id}")
+    elif not is_installed(model_id):
         raise ValueError(f"модель {spec.name} ещё не установлена — сначала скачайте")
+
     cfg = _load_cfg()
-    if spec.role_hint == "vision":
+    if spec is not None and spec.role_hint == "vision":
         ss = cfg.setdefault("screensense", {})
         ss["enabled"] = True
         ss["vision_enabled"] = True
         ss["vision_model"] = spec.id
         _save_cfg(cfg)
+        sync_models_to_knowledge(event="select_vision", extra=spec.id)
         log.info("выбрана модель зрения %s (%s)", spec.name, spec.filename)
         return f"Модель зрения {spec.name} выбрана и включена."
+
+    fname = spec.filename if spec is not None else custom_path.name
+    ctx = spec.context if spec is not None else 4096
+    display = spec.name if spec is not None else custom_path.stem
+    chosen_id = spec.id if spec is not None else custom_path.name
+
     brains = cfg.setdefault("brains", {})
     local = brains.setdefault("local", {})
     local.update({
         "enabled": True,
         "provider": "llamacpp",       # собственная llama.cpp — без Ollama
-        "model": spec.filename,
-        "preferred_model": spec.filename,
-        "num_ctx": spec.context,
+        "model": fname,
+        "preferred_model": fname,
+        "num_ctx": ctx,
         "keep_alive": "10m",
         "fast": True,
     })
     brains["route_mode"] = route_mode
     cfg.setdefault("firstrun", {}).update({
         "done": True,
-        "chosen_model": model_id,
+        "chosen_model": chosen_id,
     })
     _save_cfg(cfg)
+    sync_models_to_knowledge(event="select_chat", extra=chosen_id)
     log.info("выбрана локальная модель %s (%s), route_mode=%s",
-             spec.name, spec.filename, route_mode)
-    return f"Модель {spec.name} выбрана — Ной будет работать с ней локально."
+             display, fname, route_mode)
+    return f"Модель {display} выбрана — Ной будет работать с ней локально."
 
 
 def remove(model_id: str) -> str:
     """Удалить модель (и mmproj если есть) с диска. Если выбрана — сбросить настройки."""
     from noah.config import load as _load_cfg, save as _save_cfg
     spec = model(model_id)
-    if spec is None:
-        raise ValueError(f"нет такой модели в каталоге: {model_id}")
-    p = _model_path(spec)
     removed = False
-    if p.exists():
+    if spec is not None:
+        p = _model_path(spec)
+        if p.exists():
+            p.unlink()
+            removed = True
+        mp = _mmproj_path(spec) if spec.mmproj_filename else None
+        if mp is not None and mp.exists():
+            mp.unlink()
+        display = spec.name
+        match_names = (spec.filename, spec.id)
+    else:
+        p = resolve_model_path(model_id)
+        if p is None or not p.is_file():
+            raise ValueError(f"нет такой модели в каталоге: {model_id}")
+        allowed_roots = [d.resolve() for d in _search_model_dirs()]
+        rp = p.resolve()
+        if not any(rp.parent == root or root in rp.parents for root in allowed_roots):
+            raise ValueError(f"модель вне каталога моделей: {model_id}")
         p.unlink()
         removed = True
-    mp = _mmproj_path(spec) if spec.mmproj_filename else None
-    if mp is not None and mp.exists():
-        mp.unlink()
+        display = p.stem
+        match_names = (p.name, p.stem, model_id)
+
     cfg = _load_cfg()
     brains = cfg.setdefault("brains", {})
     local = brains.setdefault("local", {})
-    if local.get("model") == spec.filename:
+    if local.get("model") in match_names:
         local["model"] = ""
         local["enabled"] = False
     ss = cfg.setdefault("screensense", {})
-    if ss.get("vision_model") in (spec.id, spec.filename):
+    if ss.get("vision_model") in match_names:
         ss["vision_model"] = "auto"
     _save_cfg(cfg)
-    return (f"Модель {spec.name} удалена." if removed
-            else f"Модель {spec.name} не была установлена — настройки сброшены.")
+    sync_models_to_knowledge(event="remove", extra=str(model_id))
+    return (f"Модель {display} удалена." if removed
+            else f"Модель {display} не была установлена — настройки сброшены.")
+
+
+def sync_models_to_knowledge(event: str = "", extra: str = "") -> bool:
+    """Синхронизировать установленные/выбранные модели в долговременную память KnowledgeStore."""
+    try:
+        from noah.config import load as _load_cfg
+        from noah.mind.memory import KnowledgeStore
+        cfg = _load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        local = brains.get("local") or {}
+        ss = cfg.get("screensense") or {}
+        route_mode = str(brains.get("route_mode") or "local_first")
+        active_chat = str(local.get("model") or "не выбрана")
+        active_vis = str(ss.get("vision_model") or "auto")
+        mdir = str(models_dir())
+        inst = installed_models()
+        inst_labels = []
+        for m in inst:
+            sp = model(m.model_id)
+            lbl = sp.id if sp is not None else m.model_id
+            tag = " [выбрана]" if m.selected else ""
+            inst_labels.append(f"{lbl} ({m.size_gb:.1f} ГБ){tag}")
+
+        voice_parts: list[str] = []
+        try:
+            from noah.paths import speech_root
+            sr = speech_root()
+            if (sr / "bluev3" / "onnx" / "vector_estimator.onnx").is_file():
+                voice_parts.append("Blue TTS v3")
+            if (sr / "gigaam" / "v3_e2e_ctc.int8.onnx").is_file():
+                voice_parts.append("GigaAM-v3")
+            for wd in sr.glob("faster-whisper-*"):
+                if (wd / "model.bin").is_file():
+                    voice_parts.append(wd.name)
+        except Exception:
+            pass
+        try:
+            vc_file = app_data_dir() / "voice_clones.json"
+            if vc_file.is_file():
+                import json as _json
+                vc = _json.loads(vc_file.read_text(encoding="utf-8"))
+                if isinstance(vc, dict) and vc:
+                    voice_parts.append(f"Qwen3-TTS клоны: {', '.join(sorted(vc.keys())[:8])}")
+        except Exception:
+            pass
+
+        summary = (
+            f"Локальные модели Ноя: папка={mdir}; "
+            f"чат={active_chat} (маршрут={route_mode}); "
+            f"зрение={active_vis}; "
+            f"установлены GGUF: {', '.join(inst_labels) if inst_labels else 'нет'}"
+            + (f"; речь: {', '.join(voice_parts)}" if voice_parts else "")
+            + (f"; событие={event}:{extra}" if event else "")
+        )
+
+        db_path = app_data_dir() / "mind" / "memory.db"
+        ks = KnowledgeStore(db_path)
+        try:
+            existing = next(
+                (n for n in ks.notes(kind="факт", limit=200) if n.get("source") == "modelstore"),
+                None,
+            )
+            if existing is not None:
+                if existing.get("content") != summary:
+                    ks.edit(int(existing["id"]), summary)
+            else:
+                ks.remember(
+                    summary,
+                    topic="модели",
+                    kind="факт",
+                    importance=2,
+                    source="modelstore",
+                )
+            if active_chat and active_chat != "не выбрана":
+                node = ks.graph_node("Ной")
+                already = False
+                if node:
+                    already = any(
+                        l.get("relation") == "использует_модель" and l.get("to") == active_chat
+                        for l in (node.get("links") or [])
+                    )
+                if not already:
+                    ks.graph_link("Ной", active_chat, "использует_модель")
+        finally:
+            ks.close()
+        return True
+    except Exception:
+        return False
 
 
 # ------------------------------------------------------------- первый запуск
@@ -760,7 +1047,7 @@ def needs_wizard() -> bool:
 
     Визард показывается, если:
       • flag firstrun.done ещё не включён;
-      • и на диске нет ни одной модели из каталога.
+      • и на диске нет ни одной модели для чата.
     (Если модель уже установлена вручную или ранее — не трогаем.)
     """
     from noah.config import load as _load_cfg
@@ -772,7 +1059,7 @@ def needs_wizard() -> bool:
     if done:
         return False
     return not any(
-        m.installed and (model(m.model_id) is None or model(m.model_id).role_hint != "vision")
+        m.installed and (getattr(model(m.model_id), "role_hint", m.role_hint) != "vision")
         for m in installed_models()
     )
 
@@ -801,7 +1088,8 @@ def status_line() -> str:
         parts = []
         for m in st:
             spec = model(m.model_id)
+            label = spec.name if spec is not None else (m.name or m.model_id)
             tag = " (выбрана)" if m.selected else ""
-            parts.append(f"{spec.name}{tag} — {m.size_gb:.1f} ГБ")
+            parts.append(f"{label}{tag} — {m.size_gb:.1f} ГБ")
         return "Локальные модели: " + "; ".join(parts)
     return "Локальные модели: не установлены (первый запуск — визард подскажет)"

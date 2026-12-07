@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      run_gpu_inference:
+        description: "Запускать живую загрузку .gguf в llama-server на GPU (отключите на время обучения модели)"
+        required: false
+        type: boolean
+        default: true
       swarm_pass:
         description: "Прогон роя на живом ПК (none | pass1 | pass2 | pass3 | pass4 | pass5 | all)"
         required: false
@@ -49,7 +54,6 @@ jobs:
     timeout-minutes: 35
     env:
       PYTHONIOENCODING: "utf-8"
-      VERIFY_RUN_SERVER_TEST: "1"
 
     steps:
       - name: Checkout repository
@@ -205,6 +209,7 @@ jobs:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
           VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
+          VERIFY_RUN_SERVER_TEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_gpu_inference) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
           SWARM_PASS: "${{ (github.event_name == 'workflow_dispatch' && inputs.swarm_pass) || 'none' }}"
           VERIFY_RUN_HARDWARE: "${{ (github.event_name != 'workflow_dispatch' || !inputs.swarm_pass || inputs.swarm_pass == 'none' || inputs.swarm_pass == 'pass5' || inputs.swarm_pass == 'all') && '1' || '0' }}"
@@ -219,6 +224,7 @@ jobs:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
           VERIFY_DOWNLOAD_BONSAI: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_bonsai_27b) && '1' || '0' }}"
           VERIFY_DOWNLOAD_TEST_MODEL: "${{ (github.event_name == 'workflow_dispatch' && inputs.download_test_model) && '1' || '0' }}"
+          VERIFY_RUN_SERVER_TEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_gpu_inference) && '1' || '0' }}"
           VERIFY_RUN_PYTEST: "${{ (github.event_name != 'workflow_dispatch' || inputs.run_full_pytest) && '1' || '0' }}"
           SWARM_PASS: "${{ (github.event_name == 'workflow_dispatch' && inputs.swarm_pass) || 'none' }}"
           VERIFY_RUN_HARDWARE: "${{ (github.event_name != 'workflow_dispatch' || !inputs.swarm_pass || inputs.swarm_pass == 'none' || inputs.swarm_pass == 'pass5' || inputs.swarm_pass == 'all') && '1' || '0' }}"

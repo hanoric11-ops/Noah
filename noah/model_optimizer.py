@@ -176,4 +176,9 @@ def quantize_gguf(
         tail = (proc.stderr or proc.stdout or "").strip()[-400:]
         return False, f"llama-quantize ошибка ({proc.returncode}): {tail}"
     sz_gb = dst.stat().st_size / (1024 ** 3)
+    try:
+        from noah.modelstore import sync_models_to_knowledge
+        sync_models_to_knowledge(event="quantize", extra=dst.name)
+    except Exception:
+        pass
     return True, f"Квантование {q} готово: {dst} ({sz_gb:.2f} ГБ)."

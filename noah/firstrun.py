@@ -385,6 +385,12 @@ def auto_provision_stack(*, progress=None, on_step=None, route_mode: str | None 
     except Exception:
         pass
 
+    try:
+        from noah.modelstore import sync_models_to_knowledge
+        sync_models_to_knowledge(event="autoprovision", extra=chosen_chat_id or "ok")
+    except Exception:
+        pass
+
     _emit("done", "Автоподбор и загрузка завершены." if not errors else "Завершено с предупреждениями.", 1.0)
     return {
         "ok": len(errors) == 0,

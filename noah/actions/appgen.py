@@ -118,7 +118,7 @@ def appgen_status() -> str:
 
 def appgen_generate(name: str, description: str = "", kind: str = "web",
                     template: str = "default", use_llm: bool = True,
-                    progress_cb=None) -> str:
+                    design_query: str = "", progress_cb=None) -> str:
     """Создать приложение по описанию (confirm).
 
     kind: 'web' (статичный HTML/CSS/JS прототип), 'fullstack' (веб-приложение
@@ -197,11 +197,35 @@ def appgen_generate(name: str, description: str = "", kind: str = "web",
                 f.write(content)
         except Exception as exc:
             return f"Генератор: ошибка записи {fname} — {exc}"
+    design_note = ""
+    dq = str(design_query or "").strip()
+    if dq and kind in ("web", "fullstack") and "style.css" in files:
+        try:
+            from noah.ui_ux import extract_appgen_theme_vars
+            tvars = extract_appgen_theme_vars(dq, project_name=name)
+            css_p = os.path.join(target, "style.css")
+            css_src = open(css_p, encoding="utf-8").read()
+            cur_vars = _extract_css_vars(css_src)
+            for k in ("bg", "fg", "acc", "btn-fg", "card"):
+                if tvars.get(k):
+                    cur_vars[f"--{k}"] = tvars[k]
+            if cur_vars:
+                root_block = ":root{" + ";".join(f"{k}:{v}" for k, v in cur_vars.items()) + "}"
+                if re.search(r":root\s*\{[^}]*\}", css_src, re.DOTALL):
+                    css_new = re.sub(r":root\s*\{[^}]*\}", root_block, css_src, count=1, flags=re.DOTALL)
+                else:
+                    css_new = root_block + "\n" + css_src
+                with open(css_p, "w", encoding="utf-8") as f:
+                    f.write(css_new)
+                sname = tvars.get("style_name") or dq
+                design_note = f", UI/UX Pro Max: {sname}"
+        except Exception:
+            pass
     if progress_cb:
         progress_cb(100, f"Проект «{slug}» собран ({len(files)} файлов).")
     mode_tag = "LLM + ревью" if used_llm else f"шаблон: {tpl}"
     return (f"Генератор: приложение '{slug}' готово в {target} "
-            f"({kind}, {mode_tag}, файлы: {', '.join(sorted(files))}). "
+            f"({kind}, {mode_tag}{design_note}, файлы: {', '.join(sorted(files))}). "
             f"Доработка: appgen_iterate / appgen_style / appgen_autofix; запуск: appgen_open.")
 
 
@@ -842,8 +866,8 @@ _CSS_VAL_BAD = re.compile(r"[;{}<>\"']")
 
 def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
                  fg: str = "", card: str = "", radius: str = "",
-                 selector: str = "", text: str = "") -> str:
-    """Визуальная доводка (confirm): тема/CSS-токены и текст элемента."""
+                 selector: str = "", text: str = "", design_query: str = "") -> str:
+    """Визуальная доводка (confirm): тема/CSS-токены, UI/UX Pro Max палитра и текст элемента."""
     slug = _slug(slug)
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
@@ -852,6 +876,17 @@ def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
     html_p = os.path.join(app_dir, "index.html")
 
     updates: dict[str, str] = {}
+    dq = str(design_query or "").strip()
+    if dq:
+        try:
+            from noah.ui_ux import extract_appgen_theme_vars
+            tvars = extract_appgen_theme_vars(dq, project_name=slug)
+            for k in ("bg", "fg", "acc", "btn-fg", "card"):
+                v = str(tvars.get(k) or "").strip()
+                if v and not _CSS_VAL_BAD.search(v):
+                    updates[f"--{k}"] = v
+        except Exception:
+            pass
     tname = str(theme or "").strip().lower()
     if tname:
         if tname not in _THEMES:
@@ -868,7 +903,7 @@ def appgen_style(slug: str, theme: str = "", accent: str = "", bg: str = "",
     sel = str(selector or "").strip()
     has_text = bool(sel and text != "")
     if not updates and not has_text:
-        return "Генератор: задайте тему/CSS-параметр (theme/accent/bg/fg/card/radius) или selector + text."
+        return "Генератор: задайте тему/CSS-параметр (theme/accent/bg/fg/card/radius/design_query) или selector + text."
 
     snap_v = _snapshot(app_dir, note="visual style edit")
     changed: list[str] = []
@@ -998,6 +1033,7 @@ register(Action(
             "description": {"type": "string", "description": "Описание приложения."},
             "kind": {"type": "string", "description": "Тип: web, fullstack или python.", "default": "web"},
             "template": {"type": "string", "description": "Шаблон для web: default, landing, dashboard, portfolio, tool, store.", "default": "default"},
+            "design_query": {"type": "string", "description": "Запрос в UI/UX Pro Max для автоматического подбора палитры.", "default": ""},
         },
         "required": ["name"],
     },
@@ -1079,7 +1115,7 @@ register(Action(
 
 register(Action(
     name="appgen_style",
-    description="Визуально изменить тему/CSS-токены или текст элемента index.html (со снапшотом).",
+    description="Визуально изменить тему/CSS-токены, палитру UI/UX Pro Max или текст элемента index.html (со снапшотом).",
     parameters={
         "type": "object",
         "properties": {
@@ -1092,6 +1128,7 @@ register(Action(
             "radius": {"type": "string", "description": "Скругление (--radius, напр. 16px)."},
             "selector": {"type": "string", "description": "Селектор элемента (напр. #btn, .desc, h1)."},
             "text": {"type": "string", "description": "Новый безопасный текст для выбранного элемента."},
+            "design_query": {"type": "string", "description": "Запрос в UI/UX Pro Max для автоподбора палитры."},
         },
         "required": ["slug"],
     },
@@ -1554,5 +1591,71 @@ register(Action(
     },
     risk=lambda args: "safe" if str((args or {}).get("action") or "list").lower() == "list" else "confirm",
     func=appgen_branch,
+))
+
+
+def ui_ux_design(
+    action: str = "design_system",
+    query: str = "modern dark SaaS dashboard",
+    project_name: str = "NoahApp",
+    domain: str = "",
+    stack: str = "",
+    tokens: str = "css",
+    max_results: int = 3,
+) -> str:
+    """Дизайн-интеллект UI/UX Pro Max: подбор дизайн-системы, палитры, шрифтов, UX-правил и CSS/DTCG-токенов (safe)."""
+    from noah import ui_ux
+
+    act = str(action or "design_system").strip().lower()
+    if act == "status":
+        return json.dumps(ui_ux.status(), ensure_ascii=False, indent=2)
+    if act == "search":
+        res = ui_ux.search_guidelines(query, domain=domain, stack=stack, max_results=max_results)
+        return json.dumps(res, ensure_ascii=False, indent=2)
+    res = ui_ux.build_design_system(
+        query,
+        project_name=project_name,
+        stack=stack,
+        tokens=tokens,
+        output_format="markdown",
+    )
+    if not res.get("ok"):
+        return json.dumps(res, ensure_ascii=False, indent=2)
+    ds = res.get("design_system") or {}
+    payload = {
+        "ok": True,
+        "project_name": res.get("project_name"),
+        "style": (ds.get("style") or {}).get("name"),
+        "colors": ds.get("colors"),
+        "typography": ds.get("typography"),
+        "layout": ds.get("layout"),
+        "tokens_css": res.get("tokens_css"),
+        "tokens": res.get("tokens"),
+        "stack_tips": res.get("stack_tips"),
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+register(Action(
+    name="ui_ux_design",
+    description=(
+        "UI/UX Pro Max (nextlevelbuilder/ui-ux-pro-max-skill): подбор дизайн-системы, "
+        "палитры, шрифтов, UX-гайдлайнов и CSS/DTCG токенов для веб-приложений и PySide6."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["design_system", "search", "status"], "default": "design_system"},
+            "query": {"type": "string", "default": "modern dark SaaS dashboard"},
+            "project_name": {"type": "string", "default": "NoahApp"},
+            "domain": {"type": "string", "default": "", "description": "style, color, ux, typography, chart, landing, icons, motion, product, google-fonts"},
+            "stack": {"type": "string", "default": "", "description": "html-tailwind, react, nextjs, vue, pyside6-qss, threejs и др."},
+            "tokens": {"type": "string", "default": "css", "description": "css или dtcg"},
+            "max_results": {"type": "integer", "default": 3},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=ui_ux_design,
 ))
 

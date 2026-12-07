@@ -86,6 +86,13 @@ def _refresh_access(cfg: dict) -> str | None:
     if requests is None or not (cfg["refresh_token"] and cfg["client_id"] and cfg["client_secret"]):
         return None
     try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, _wl_msg = guard_outbound_url("https://oauth2.googleapis.com/token", service="Gmail OAuth")
+        if not wl_ok:
+            return None
+    except ImportError:
+        pass
+    try:
         r = requests.post(
             "https://oauth2.googleapis.com/token",
             data={
@@ -109,6 +116,13 @@ def _refresh_access(cfg: dict) -> str | None:
 def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     if requests is None:
         return False, {"error": "requests не установлен — интеграция недоступна."}
+    try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url(cfg["base"], service="Gmail API")
+        if not wl_ok:
+            return False, {"error": wl_msg}
+    except ImportError:
+        pass
     access = cfg["access_token"]
     if not access:
         access = _refresh_access(cfg)
@@ -120,6 +134,13 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
                              json=kw.get("json"), params=kw.get("params"),
                              timeout=cfg["timeout"])
     except Exception as exc:
+        try:
+            from noah.supervisor import find_whitelist_block_in_exception
+            blk = find_whitelist_block_in_exception(exc)
+            if blk is not None:
+                return False, {"error": str(blk)}
+        except Exception:
+            pass
         return False, {"error": f"Сетевой сбой: {type(exc).__name__}: {exc}"}
     try:
         data = r.json()

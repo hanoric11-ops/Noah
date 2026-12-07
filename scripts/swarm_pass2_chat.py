@@ -36,10 +36,12 @@ def _restore_cached_prismml() -> bool:
 
 
 def main() -> int:
+    import os
     rep = SwarmReporter("Роль 5: E2E диалог, живой GPU llama-server, стриминг и память", 2)
     cdir = cache_dir()
     ggufs = sorted((cdir / "models").glob("*.gguf"))
     restored_prism = _restore_cached_prismml()
+    run_gpu = os.environ.get("VERIFY_RUN_SERVER_TEST", "1").strip().lower() not in ("0", "false", "no")
 
     import noah.llama_server as ls
     import requests
@@ -50,7 +52,7 @@ def main() -> int:
     from noah.core import _process_bus_message
 
     llm_port = None
-    if ggufs:
+    if ggufs and run_gpu:
         gguf = ggufs[0]
         llm_port = free_port()
         ls.start(gguf, port=llm_port, ctx=8192, n_gpu_layers="auto", flash_attn=True)
@@ -62,6 +64,8 @@ def main() -> int:
             except Exception:
                 pass
             time.sleep(1.0)
+    elif not run_gpu:
+        rep.add_note("VERIFY_RUN_SERVER_TEST=0 — загрузка модели на GPU пропущена для защиты обучения; используется fallback-проверка.")
     else:
         rep.add_note("Локальных .gguf моделей в кэше не найдено; живой LLM-этап перейдёт на fallback-проверку.")
 

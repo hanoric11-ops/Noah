@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Прогон #5 — Роль 8: Контрактный и нагрузочный аудитор (104 действия, 220 навыков, SQLite WAL, шина)."""
+"""Прогон #5 — Роль 8: Контрактный и нагрузочный аудитор (REGISTRY, SKILL.md, SQLite WAL, шина)."""
 from __future__ import annotations
 
 import ast
@@ -31,7 +31,7 @@ def main() -> int:
     from noah.skills import SkillRegistry, _RU_KEYWORDS
 
     with isolated_env("noah_pass5_load_") as tmp:
-        # 1. Паритет 104+ действий REGISTRY
+        # 1. Паритет действий REGISTRY
         def _test_registry_parity():
             mismatches = []
             for name, act in A.REGISTRY.items():
@@ -52,7 +52,7 @@ def main() -> int:
             assert not mismatches, f"Несоответствия REGISTRY: {mismatches[:8]}"
             return f"все {len(A.REGISTRY)} действий REGISTRY совпадают со схемами и сигнатурами Python"
 
-        rep.check("Паритет схем и сигнатур всех 104+ действий REGISTRY", _test_registry_parity)
+        rep.check("Паритет схем и сигнатур всех действий REGISTRY", _test_registry_parity)
 
         # 2. Целостность всех SKILL.md + _RU_KEYWORDS + hot-plug lifecycle
         def _test_skills_and_hotplug():
@@ -82,7 +82,7 @@ def main() -> int:
             assert ok_u and reg.get_skill("load-skill") is None
             return f"{len(skills)} системных SKILL.md, {len(_RU_KEYWORDS)} RU-ключей, hot-plug цикл OK"
 
-        rep.check("Целостность 220+ SKILL.md, _RU_KEYWORDS и цикл hot-plug", _test_skills_and_hotplug)
+        rep.check("Целостность всех SKILL.md, _RU_KEYWORDS и цикл hot-plug", _test_skills_and_hotplug)
 
         # 3. Контракт panel.py <-> core.py <-> hub.py и CRLF
         def _test_panel_core_contract():
@@ -110,14 +110,14 @@ def main() -> int:
             assert len(names) >= 40
             try:
                 from PySide6.QtWidgets import QApplication
-                _app = QApplication.instance() or QApplication(["swarm_pass5"])
+                _ = QApplication.instance() or QApplication(["swarm_pass5"])
                 bad = [n for n in names if icons.qicon(n).isNull()]
                 assert not bad, f"битые SVG: {bad}"
                 return f"все {len(names)} SVG отрендерены в QIcon без ошибок"
             except Exception:
                 return f"список SVG ({len(names)} шт.) цел (QApplication пропущен в headless-среде)"
 
-        rep.check("Целостность и рендер 41 SVG-иконки (noah.ui.icons)", _test_svg_icons)
+        rep.check("Целостность и рендер всех SVG-иконок (noah.ui.icons)", _test_svg_icons)
 
         # 5. Многопоточный стресс-тест SQLite WAL (8 потоков x 25 записей)
         def _test_sqlite_wal_stress():

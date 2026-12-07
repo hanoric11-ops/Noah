@@ -1041,11 +1041,11 @@ class _ModelPickWorker(QObject):
                 from noah import modelstore
                 inst = modelstore.installed_models()
                 if inst:
-                    m = inst[0].id
+                    m = inst[0].model_id
                     self.done.emit(self.tag, f"ok|{m}|установлена локальная GGUF-модель ({len(inst)} шт.)")
                     return
                 rec = modelstore.recommend()
-                m = rec.id if rec else "bonsai-2.5-27b-q2"
+                m = rec[0][0].id if rec else "bonsai-2.5-27b-q2"
                 self.done.emit(self.tag, f"ok|{m}|рекомендованная GGUF-модель (до 8 ГБ VRAM / RAM offload)")
             except Exception as exc:
                 self.done.emit(self.tag, f"warn|bonsai-2.5-27b-q2|локальный подбор ({exc})")
@@ -4546,6 +4546,11 @@ class Panel(QMainWindow):
         self.appgen_desc.setPlaceholderText("ТЗ / описание: что должно делать приложение…")
         self._reg_i18n(self.appgen_desc, "appgen.prompt_ph", "placeholder")
         cv.addWidget(self.appgen_desc)
+        self.appgen_design_query = QLineEdit()
+        self.appgen_design_query.setPlaceholderText(
+            "UI/UX Pro Max запрос (напр. fintech dark glassmorphism dashboard, необязательно)…"
+        )
+        cv.addWidget(self.appgen_design_query)
         self.appgen_prog = QProgressBar()
         self.appgen_prog.setRange(0, 100)
         self.appgen_prog.setValue(0)
@@ -4557,6 +4562,7 @@ class Panel(QMainWindow):
             ("▶ Запустить", "appgen.start", "start"),
             ("■ Стоп", "appgen.stop", "stop"),
             ("🎨 Применить тему", "", "style"),
+            ("✨ UI/UX Дизайн", "", "ui_ux_design"),
             ("📜 Логи", "", "logs"),
             ("🛠 Исправить ошибку", "", "autofix"),
             ("🌿 Сохранить ветку", "", "branch"),
@@ -4666,6 +4672,10 @@ class Panel(QMainWindow):
             "name": slug,
             "slug": slug,
             "description": self.appgen_desc.text().strip(),
+            "design_query": (
+                self.appgen_design_query.text().strip()
+                if hasattr(self, "appgen_design_query") else ""
+            ),
             "kind": self.appgen_kind.currentText(),
             "template": self.appgen_tpl.currentText(),
             "theme": self.appgen_theme.currentText() if hasattr(self, "appgen_theme") else "ocean",
@@ -4882,6 +4892,22 @@ class Panel(QMainWindow):
         self._reg_i18n(self.btn_sec_clean_leftovers, "security.leftovers_clean", "text")
         self.btn_sec_clean_leftovers.clicked.connect(self._sec_clean_leftovers_clicked)
         r.addWidget(self.btn_sec_clean_leftovers)
+        for lbl, comp, act in (
+            ("🔬 Инспекция System Informer", "system_informer", "inspect"),
+            ("🚀 Запустить System Informer", "system_informer", "start"),
+            ("⚙ Winhance советы", "winhance", "advise"),
+            ("🛠 Запустить Winhance", "winhance", "start"),
+        ):
+            bc = QPushButton(lbl)
+            bc.setObjectName("ghost")
+            bc.setCursor(Qt.PointingHandCursor)
+            bc.clicked.connect(lambda _=False, cp=comp, a=act: self.bus.send({
+                "type": "companion.action",
+                "companion": cp,
+                "action": a,
+                "target": "security",
+            }))
+            r.addWidget(bc)
         cv.addLayout(r)
         self.security_out = QPlainTextEdit()
         self.security_out.setReadOnly(True)
@@ -5031,6 +5057,24 @@ class Panel(QMainWindow):
                 "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
             }))
             r.addWidget(b)
+        for lbl, comp, act in (
+            ("🎭 SillyTavern мост", "sillytavern", "bridge_config"),
+            ("🔄 Карточки ST⇄Ной", "sillytavern", "sync_cards"),
+            ("🐍 Ouroboros статус", "ouroboros", "status"),
+            ("📦 Песочница Ouroboros", "ouroboros", "prepare_workspace"),
+        ):
+            bc = QPushButton(lbl)
+            bc.setObjectName("ghost")
+            bc.setCursor(Qt.PointingHandCursor)
+            bc.clicked.connect(lambda _=False, cp=comp, a=act: self.bus.send({
+                "type": "companion.action",
+                "companion": cp,
+                "action": a,
+                "target": "search_agents",
+                "prompt": self.sa_query.text().strip(),
+                "workspace": self.sa_doc_path.text().strip(),
+            }))
+            r.addWidget(bc)
         cv.addLayout(r)
         self.search_agents_out = QPlainTextEdit()
         self.search_agents_out.setReadOnly(True)
@@ -7067,6 +7111,13 @@ class Panel(QMainWindow):
         self.btn_qwen3_check.clicked.connect(
             lambda: self.bus.send({"type": "voice.qwen3_status"})
         )
+        self.btn_qwen3_install = QPushButton("⬇ Qwen3-TTS")
+        self.btn_qwen3_install.setObjectName("ghost")
+        self.btn_qwen3_install.setCursor(Qt.PointingHandCursor)
+        self.btn_qwen3_install.setToolTip("Установить опциональный Python-бэкенд qwen-tts для клонирования и VoiceDesign.")
+        self.btn_qwen3_install.clicked.connect(
+            lambda: self.bus.send({"type": "voice.qwen3_install"})
+        )
         self.btn_voice_latency = QPushButton("⏱ Замер задержки речи")
         self.btn_voice_latency.setObjectName("ghost")
         self.btn_voice_latency.setCursor(Qt.PointingHandCursor)
@@ -7077,6 +7128,7 @@ class Panel(QMainWindow):
             lambda: self.bus.send({"type": "voice.latency_report"})
         )
         _vdiag_row.addWidget(self.btn_qwen3_check, 1)
+        _vdiag_row.addWidget(self.btn_qwen3_install, 1)
         _vdiag_row.addWidget(self.btn_voice_latency, 1)
         flv.addRow("Студия и задержки:", _vdiag_row)
         iv.addWidget(gb_voice)
@@ -9411,7 +9463,15 @@ class Panel(QMainWindow):
             if profs:
                 txt += f" Профилей клона: {len(profs)}."
             self._toast(APP_NAME, txt, 8000)
-            self._show_banner("Qwen3-TTS 0.6B", txt, 8000)
+            self._show_banner("Qwen3-TTS", txt, 8000)
+        elif mtype == "voice.qwen3_install":
+            setup = msg.get("setup") or {}
+            if msg.get("ok"):
+                txt = str(msg.get("note") or setup.get("summary") or "Установка Qwen3-TTS завершена.")
+            else:
+                txt = str(msg.get("error") or msg.get("output") or "Не удалось установить qwen-tts.")
+            self._toast(APP_NAME, txt, 9000)
+            self._show_banner("Установка Qwen3-TTS", txt, 9000)
         elif mtype == "voice.stop":
             self._voice_stream_active = False
             self._voice_stream_pos = 0
@@ -9994,6 +10054,15 @@ class Panel(QMainWindow):
         elif mtype == "search_agents.result":
             if hasattr(self, "search_agents_out"):
                 self.search_agents_out.setPlainText(str(msg.get("message") or ""))
+        elif mtype == "companion.result":
+            txt = str(msg.get("message") or "")
+            tgt = str(msg.get("target") or "")
+            if tgt == "security" and hasattr(self, "security_out"):
+                self.security_out.setPlainText(txt)
+            elif tgt == "search_agents" and hasattr(self, "search_agents_out"):
+                self.search_agents_out.setPlainText(txt)
+            else:
+                self._toast(APP_NAME, txt[:220] or "Статус компаньонов обновлён.", 6000)
         elif mtype == "mind_pro.result":
             if msg.get("script_path"):
                 self._mp_script_path = str(msg.get("script_path"))
@@ -10145,10 +10214,10 @@ class Panel(QMainWindow):
             # Локальные GGUF-модели из каталога / modelstore
             try:
                 from noah import modelstore
-                for spec in modelstore.installed_models():
-                    if spec.id not in seen:
-                        seen.add(spec.id)
-                        self.cb_model.addItem(spec.id)
+                for st in modelstore.installed_models():
+                    if st.model_id not in seen:
+                        seen.add(st.model_id)
+                        self.cb_model.addItem(st.model_id)
                 if "bonsai-2.5-27b-q2" not in seen:
                     seen.add("bonsai-2.5-27b-q2")
                     self.cb_model.addItem("bonsai-2.5-27b-q2")
@@ -11344,7 +11413,7 @@ class Panel(QMainWindow):
             inst = modelstore.installed_models()
             vis_cnt = sum(
                 1 for s in inst
-                if (getattr(modelstore.model(s.model_id), "role_hint", "") == "vision")
+                if getattr(modelstore.model(s.model_id), "role_hint", getattr(s, "role_hint", "main")) == "vision"
             )
             chat_cnt = len(inst) - vis_cnt
             return (

@@ -89,12 +89,16 @@ def _is_ip_host(host: str) -> bool:
 
 def _is_whitelisted_host(host: str) -> bool:
     try:
-        from noah.supervisor import ALLOWED_HOSTS
-        allowed = [h.lower() for h, _ in ALLOWED_HOSTS]
-        hl = host.lower().rstrip(".")
-        return any(hl == a or hl.endswith("." + a) for a in allowed)
+        from noah.supervisor import is_host_allowed
+        return bool(is_host_allowed(host))
     except Exception:
-        return False
+        try:
+            from noah.supervisor import ALLOWED_HOSTS
+            allowed = [h.lower() for h, _ in ALLOWED_HOSTS]
+            hl = host.lower().rstrip(".")
+            return any(hl == a or hl.endswith("." + a) for a in allowed)
+        except Exception:
+            return False
 
 
 def _urlscan_domain_lookup(host: str) -> dict:

@@ -451,7 +451,8 @@ class BlueMouth:
 
     def __init__(self, voice: str = "maya", length_scale: float = 1.0,
                  sentence_silence: float = 0.12, speed: float = 1.0,
-                 device: str = "auto", language: str = "ru"):
+                 device: str = "auto", language: str = "ru",
+                 idle_unload_min: float = 0.0):
         self._voice = str(voice or "maya").strip().lower()
         if self._voice not in BLUE_VOICES:
             self._voice = "maya"
@@ -468,6 +469,9 @@ class BlueMouth:
         self._language = (str(language or "ru").strip().lower()[:2] or "ru")
         self._active_provider = "CPUExecutionProvider"
         self._lock = threading.Lock()
+        self._timer_lock = threading.Lock()
+        self._idle_unload_min = max(0.0, float(idle_unload_min or 0.0))
+        self._idle_timer: threading.Timer | None = None
         self._failed: str | None = None
         self._warmed = False
         self._tts = None            # TextToSpeech (лениво)
@@ -475,6 +479,62 @@ class BlueMouth:
         self._loaded_voice: str | None = None
         self._g2p = None            # RuG2P / polyg2p (лениво)
         self._g2p_is_poly = False
+
+    def _cancel_idle_timer(self) -> None:
+        with self._timer_lock:
+            t = self._idle_timer
+            self._idle_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_idle_unload(self) -> None:
+        self._cancel_idle_timer()
+        mins = float(getattr(self, "_idle_unload_min", 0.0) or 0.0)
+        if mins <= 0.0:
+            return
+        delay = max(1.0, mins * 60.0)
+        t = threading.Timer(delay, self.unload)
+        t.daemon = True
+        with self._timer_lock:
+            self._idle_timer = t
+        t.start()
+
+    def set_idle_unload_min(self, minutes: float) -> None:
+        """Обновить таймаут автовыгрузки Blue TTS по простою (0 = всегда тёплый)."""
+        self._idle_unload_min = max(0.0, float(minutes or 0.0))
+        if self._idle_unload_min <= 0.0:
+            self._cancel_idle_timer()
+        elif self._tts is not None:
+            self._schedule_idle_unload()
+
+    def unload(self) -> bool:
+        """Выгрузить ONNX-сессии Blue TTS и освободить ОЗУ/VRAM."""
+        self._cancel_idle_timer()
+        with self._lock:
+            was_loaded = any(x is not None for x in (self._tts, self._style, self._g2p))
+            self._tts = None
+            self._style = None
+            self._loaded_voice = None
+            self._g2p = None
+            self._g2p_is_poly = False
+        if not was_loaded:
+            return False
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+        try:
+            import torch  # type: ignore
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        journal.log("bluetts", "сессии Blue TTS выгружены из памяти")
+        return True
 
     # ------------------------------------------------------------- статус
     @property
@@ -642,6 +702,11 @@ class BlueMouth:
         if not (self._onnx_dir() / "vector_estimator.onnx").is_file():
             self._failed = "Blue TTS-модель не скачалась — подробности в журнале"
             raise EngineError(self._failed)
+        try:
+            from noah.modelstore import sync_models_to_knowledge
+            sync_models_to_knowledge(event="voice_tts", extra=v)
+        except Exception:
+            pass
 
     def ensure_async(self, all_voices: bool = True) -> None:
         """Фоновая докачка при старте — первая фраза не ждёт загрузки.
@@ -1000,129 +1065,133 @@ class BlueMouth:
         v = str(voice_name or "").strip().lower()
         if v not in BLUE_VOICES:
             v = self._voice
-        with self._lock:
-            try:
-                self.ensure(v)
-            except EngineError:
-                dv = "maya"
-                if (dv != v and self._voice_path(dv).is_file()):
-                    v = dv
-                    self._voice = dv
-                    journal.log("bluetts", "перехожу на голос «maya»")
-                else:
+        self._cancel_idle_timer()
+        try:
+            with self._lock:
+                try:
+                    self.ensure(v)
+                except EngineError:
+                    dv = "maya"
+                    if (dv != v and self._voice_path(dv).is_file()):
+                        v = dv
+                        self._voice = dv
+                        journal.log("bluetts", "перехожу на голос «maya»")
+                    else:
+                        raise
+                try:
+                    self._load_g2p()
+                    self._load_tts()
+                    self._load_style(v)
+                except EngineError:
                     raise
-            try:
-                self._load_g2p()
-                self._load_tts()
-                self._load_style(v)
-            except EngineError:
-                raise
 
-            # Blue TTS synthesize с text_is_phonemes=True
-            try:
-                _smul = max(0.75, min(1.35, float(speed_mul or 1.0)))
-            except (TypeError, ValueError):
-                _smul = 1.0
-            _tts_cfgs = getattr(self._tts, "cfgs", None)
-            _rel = (_tts_cfgs.get("blue_release") or {}) if isinstance(_tts_cfgs, dict) else {}
-            _inf = (_rel.get("inference") or {}) if isinstance(_tts_cfgs, dict) else {}
-            _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
-            if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
-                _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
-            speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _smul)))
-            _env_steps = int(os.environ.get("NOAH_BLUE_STEPS") or 0)
-            _cfg_steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
-            _steps = _env_steps if _env_steps > 0 else min(self._DEFAULT_STEPS, max(1, _cfg_steps))
-            _default_cfg = float(_inf.get("cfg_scale", self._DEFAULT_CFG)) if isinstance(_inf, dict) else self._DEFAULT_CFG
-            _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
-            _sil = base_sil if len(prepared_segments) == 1 else 0.0
-            t0 = time.time()
-            _req_lang = getattr(self, "_language", "ru") or "ru"
-            _lang_arg = _req_lang if (_has_ru and _req_lang in ("ru", "en", "es", "de", "fr", "pt")) else ("ru" if _has_ru else "en")
-            _voice_seed = 20260404 + sum(ord(ch) for ch in v) * 97
+                # Blue TTS synthesize с text_is_phonemes=True
+                try:
+                    _smul = max(0.75, min(1.35, float(speed_mul or 1.0)))
+                except (TypeError, ValueError):
+                    _smul = 1.0
+                _tts_cfgs = getattr(self._tts, "cfgs", None)
+                _rel = (_tts_cfgs.get("blue_release") or {}) if isinstance(_tts_cfgs, dict) else {}
+                _inf = (_rel.get("inference") or {}) if isinstance(_tts_cfgs, dict) else {}
+                _has_ru = bool(_rel) or (isinstance(_tts_cfgs, dict) and bool(_tts_cfgs.get("lang_tags")))
+                if not _has_ru and hasattr(self._style, "speed_scale") and isinstance(self._style.speed_scale, list):
+                    _has_ru = any(isinstance(s, dict) and "ru" in s for s in self._style.speed_scale)
+                speed = float(max(0.5, min(2.0, (self._speed / self._ls) * _smul)))
+                _env_steps = int(os.environ.get("NOAH_BLUE_STEPS") or 0)
+                _cfg_steps = int(_inf.get("steps", self._DEFAULT_STEPS)) if isinstance(_inf, dict) else self._DEFAULT_STEPS
+                _steps = _env_steps if _env_steps > 0 else min(self._DEFAULT_STEPS, max(1, _cfg_steps))
+                _default_cfg = float(_inf.get("cfg_scale", self._DEFAULT_CFG)) if isinstance(_inf, dict) else self._DEFAULT_CFG
+                _cfg = _default_cfg if cfg_scale is None else max(2.0, min(6.0, float(cfg_scale)))
+                _sil = base_sil if len(prepared_segments) == 1 else 0.0
+                t0 = time.time()
+                _req_lang = getattr(self, "_language", "ru") or "ru"
+                _lang_arg = _req_lang if (_has_ru and _req_lang in ("ru", "en", "es", "de", "fr", "pt")) else ("ru" if _has_ru else "en")
+                _voice_seed = 20260404 + sum(ord(ch) for ch in v) * 97
 
-            import numpy as _np
-            chunks_audio: list = []
-            sr_final = int(getattr(self._tts, "sample_rate", 44100))
-            for idx, (seg_txt, seg_pause) in enumerate(prepared_segments):
-                has_cyr = bool(re.search(r"[А-Яа-яЁё]", seg_txt))
-                if _lang_arg in ("ru", "uk", "kk") or has_cyr:
-                    ipa, oov = self._g2p(seg_txt)
-                    if oov:
-                        journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
-                    if not ipa:
+                import numpy as _np
+                chunks_audio: list = []
+                sr_final = int(getattr(self._tts, "sample_rate", 44100))
+                for idx, (seg_txt, seg_pause) in enumerate(prepared_segments):
+                    has_cyr = bool(re.search(r"[А-Яа-яЁё]", seg_txt))
+                    if _lang_arg in ("ru", "uk", "kk") or has_cyr:
+                        ipa, oov = self._g2p(seg_txt)
+                        if oov:
+                            journal.log("bluetts", f"неизвестные символы в тексте: {sorted(oov)[:20]}")
+                        if not ipa:
+                            continue
+                        tts_input = ipa
+                        use_phonemes = True
+                    else:
+                        tts_input = seg_txt
+                        use_phonemes = False
+                    try:
+                        seg_wav, sr = self._tts(
+                            tts_input, lang=_lang_arg, style=self._style,
+                            total_step=max(1, _steps),
+                            speed=speed, cfg_scale=_cfg,
+                            silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
+                            text_is_phonemes=use_phonemes,
+                            seed=_voice_seed)
+                    except TypeError:
+                        seg_wav, sr = self._tts(
+                            tts_input, lang=_lang_arg, style=self._style,
+                            total_step=max(1, _steps),
+                            speed=speed, cfg_scale=_cfg,
+                            silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
+                            text_is_phonemes=use_phonemes)
+                    seg_arr = _np.asarray(seg_wav, dtype=_np.float32)
+                    if seg_arr.ndim == 2:
+                        seg_arr = seg_arr[0]
+                    seg_arr = seg_arr.reshape(-1)
+                    if seg_arr.size == 0 or not _np.isfinite(seg_arr).all():
                         continue
-                    tts_input = ipa
-                    use_phonemes = True
-                else:
-                    tts_input = seg_txt
-                    use_phonemes = False
-                try:
-                    seg_wav, sr = self._tts(
-                        tts_input, lang=_lang_arg, style=self._style,
-                        total_step=max(1, _steps),
-                        speed=speed, cfg_scale=_cfg,
-                        silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
-                        text_is_phonemes=use_phonemes,
-                        seed=_voice_seed)
-                except TypeError:
-                    seg_wav, sr = self._tts(
-                        tts_input, lang=_lang_arg, style=self._style,
-                        total_step=max(1, _steps),
-                        speed=speed, cfg_scale=_cfg,
-                        silence_duration=_sil if len(prepared_segments) == 1 else 0.0,
-                        text_is_phonemes=use_phonemes)
-                seg_arr = _np.asarray(seg_wav, dtype=_np.float32)
-                if seg_arr.ndim == 2:
-                    seg_arr = seg_arr[0]
-                seg_arr = seg_arr.reshape(-1)
-                if seg_arr.size == 0 or not _np.isfinite(seg_arr).all():
-                    continue
-                try:
-                    _sr_ok = isinstance(sr, (int, float)) and _np.ndim(sr) == 0 and int(sr) >= 8000
-                except Exception:
-                    _sr_ok = False
-                if _sr_ok:
-                    sr_final = int(sr)
-                seg_arr = self._trim_edge_silence(seg_arr, sr_final)
-                # Плавный 4 мс fade-in / fade-out на стыках, чтобы паузы звучали чисто без щелчков
-                if len(prepared_segments) > 1 and seg_arr.size > 0:
-                    fade_n = min(int(sr_final * 0.004), seg_arr.size // 4)
-                    if fade_n > 1:
-                        ramp = _np.linspace(0.0, 1.0, fade_n, dtype=_np.float32)
-                        seg_arr = seg_arr.copy()
-                        seg_arr[:fade_n] *= ramp
-                        seg_arr[-fade_n:] *= ramp[::-1]
-                chunks_audio.append(seg_arr)
-                if seg_pause > 0.0 and idx < len(prepared_segments) - 1:
-                    chunks_audio.append(_np.zeros(int(round(sr_final * seg_pause)), dtype=_np.float32))
+                    try:
+                        _sr_ok = isinstance(sr, (int, float)) and _np.ndim(sr) == 0 and int(sr) >= 8000
+                    except Exception:
+                        _sr_ok = False
+                    if _sr_ok:
+                        sr_final = int(sr)
+                    seg_arr = self._trim_edge_silence(seg_arr, sr_final)
+                    # Плавный 4 мс fade-in / fade-out на стыках, чтобы паузы звучали чисто без щелчков
+                    if len(prepared_segments) > 1 and seg_arr.size > 0:
+                        fade_n = min(int(sr_final * 0.004), seg_arr.size // 4)
+                        if fade_n > 1:
+                            ramp = _np.linspace(0.0, 1.0, fade_n, dtype=_np.float32)
+                            seg_arr = seg_arr.copy()
+                            seg_arr[:fade_n] *= ramp
+                            seg_arr[-fade_n:] *= ramp[::-1]
+                    chunks_audio.append(seg_arr)
+                    if seg_pause > 0.0 and idx < len(prepared_segments) - 1:
+                        chunks_audio.append(_np.zeros(int(round(sr_final * seg_pause)), dtype=_np.float32))
 
-            if not chunks_audio:
-                # Если весь текст состоял только из знаков/эмодзи без фонем,
-                # возвращаем короткую тишину вместо аварийного исключения.
-                audio = _np.zeros(max(1, int(round(sr_final * 0.05))), dtype=_np.float32)
-            else:
-                audio = _np.concatenate(chunks_audio) if len(chunks_audio) > 1 else chunks_audio[0]
-            sr = sr_final
-            if audio.size == 0 or not _np.isfinite(audio).all():
-                journal.error("bluetts", f"некорректный аудиосигнал при синтезе (len={audio.size}, finite={bool(_np.isfinite(audio).all())})")
-                raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
-            # peak limit до 0.95 (как в addon engine.py)
-            peak = float(_np.max(_np.abs(audio)))
-            if peak > 0.95:
-                audio = (audio * (0.95 / peak)).astype(_np.float32)
-            out = (self._root() / f"noah_bluetts_{uuid.uuid4().hex[:10]}.wav")
-            import wave as _wave
-            with _wave.open(str(out), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(int(sr))
-                w.writeframes(_np.clip(audio * 32767.0, -32768.0, 32767.0).astype(_np.int16).tobytes())
-            dt = time.time() - t0
-            secs = len(audio) / float(sr)
-            log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f, сегм=%d)",
-                     secs, dt, v, speed, len(prepared_segments))
-            return out
+                if not chunks_audio:
+                    # Если весь текст состоял только из знаков/эмодзи без фонем,
+                    # возвращаем короткую тишину вместо аварийного исключения.
+                    audio = _np.zeros(max(1, int(round(sr_final * 0.05))), dtype=_np.float32)
+                else:
+                    audio = _np.concatenate(chunks_audio) if len(chunks_audio) > 1 else chunks_audio[0]
+                sr = sr_final
+                if audio.size == 0 or not _np.isfinite(audio).all():
+                    journal.error("bluetts", f"некорректный аудиосигнал при синтезе (len={audio.size}, finite={bool(_np.isfinite(audio).all())})")
+                    raise EngineError("Синтез Blue TTS вернул некорректный сигнал (NaN/Inf)")
+                # peak limit до 0.95 (как в addon engine.py)
+                peak = float(_np.max(_np.abs(audio)))
+                if peak > 0.95:
+                    audio = (audio * (0.95 / peak)).astype(_np.float32)
+                out = (self._root() / f"noah_bluetts_{uuid.uuid4().hex[:10]}.wav")
+                import wave as _wave
+                with _wave.open(str(out), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(int(sr))
+                    w.writeframes(_np.clip(audio * 32767.0, -32768.0, 32767.0).astype(_np.int16).tobytes())
+                dt = time.time() - t0
+                secs = len(audio) / float(sr)
+                log.info("bluetts: %.1f с аудио за %.1f с (голос %s, скорость %.2f, сегм=%d)",
+                         secs, dt, v, speed, len(prepared_segments))
+                return out
+        finally:
+            self._schedule_idle_unload()
 
 
 # ---------------------------------------------------------------------- уши
@@ -1386,6 +1455,11 @@ class LocalEars:
                 if self.gigaam_present():
                     journal.log("уши", "уши GigaAM-v3 готовы: распознавание "
                                        "0.07–0.16 с на процессоре")
+                    try:
+                        from noah.modelstore import sync_models_to_knowledge
+                        sync_models_to_knowledge(event="voice_stt", extra="gigaam-v3")
+                    except Exception:
+                        pass
                     return True
             except Exception as e:                        # noqa: BLE001
                 last_err = f"{type(e).__name__}: {e}"
@@ -1442,6 +1516,11 @@ class LocalEars:
                                    base + repo + "/resolve/main/" + fname,
                                    dst, min_size=min_size,
                                    progress=self._log_progress("уши"))
+                try:
+                    from noah.modelstore import sync_models_to_knowledge
+                    sync_models_to_knowledge(event="voice_stt", extra=f"whisper-{model}")
+                except Exception:
+                    pass
                 return d
             except Exception as e:                        # noqa: BLE001
                 if base == STT_HF_MIRROR:
@@ -1790,7 +1869,8 @@ class Engine:
                     sentence_silence=float(v.get("voice_sentence_silence", 0.36)),
                     speed=float(v.get("voice_speed", 0.94)),
                     device=str(v.get("tts_device", "auto")),
-                    language=_lang)
+                    language=_lang,
+                    idle_unload_min=float(v.get("tts_idle_unload_min", 0) or 0))
             # докачка голоса в фоне — первая фраза не ждёт загрузки (в тестах и NOAH_SKIP_AUTO_DOWNLOAD=1 пропускается)
             if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
                 self.mouth.ensure_async()
@@ -1821,6 +1901,10 @@ class Engine:
 
         mouth.set_voice(str(v.get("tts_voice", DEFAULT_BLUE_VOICE)))
         mouth.set_language(lang)
+        try:
+            mouth.set_idle_unload_min(float(v.get("tts_idle_unload_min", 0) or 0))
+        except (TypeError, ValueError):
+            pass
         try:
             mouth.set_speed(float(v.get("voice_speed", 0.94)))
         except (TypeError, ValueError):
