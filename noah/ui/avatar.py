@@ -154,7 +154,7 @@ class Avatar(QWidget):
 
     def __init__(self, size: int = 160, fps: int = 20, parent=None,
                  renderer: str | None = None, embedded: bool = False,
-                 camera_mode: str = "portrait"):
+                 camera_mode: str = "portrait", roaming: bool | None = None):
         super().__init__(parent)
         self._embedded = bool(embedded)
         size = max(80, min(360, int(size or 160)))
@@ -207,13 +207,14 @@ class Avatar(QWidget):
         self._action_until = 0.0
 
         # Свободное перемещение по экрану (roaming) для живого оверлея
-        try:
-            from noah import config as cfgmod
-            _ui_cfg = cfgmod.load().get("ui", {})
-            _roam_cfg = bool(_ui_cfg.get("avatar_roaming", True))
-        except Exception:
-            _roam_cfg = True
-        self._roaming_enabled = (not self._embedded) and _roam_cfg
+        if roaming is None:
+            try:
+                from noah import config as cfgmod
+                _ui_cfg = cfgmod.load().get("ui", {})
+                roaming = bool(_ui_cfg.get("avatar_roaming", True))
+            except Exception:
+                roaming = True
+        self._roaming_enabled = (not self._embedded) and bool(roaming)
         self._roam_active = False
         self._roam_start_xy = (0, 0)
         self._roam_target_xy = (0, 0)

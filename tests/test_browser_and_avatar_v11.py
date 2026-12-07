@@ -258,3 +258,15 @@ def test_avatar_roaming_actions_and_2d_paint():
         "_run_search_agent_action",
     ):
         assert sym in p_src
+
+    # Гарантируем совместимость вызова Avatar(..., roaming=...) из panel.py
+    import ast as _ast
+    tree = _ast.parse(av_src)
+    init_args: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.ClassDef) and node.name == "Avatar":
+            for item in node.body:
+                if isinstance(item, _ast.FunctionDef) and item.name == "__init__":
+                    init_args = [a.arg for a in item.args.args]
+    assert "roaming" in init_args
+    assert "camera_mode" in init_args
