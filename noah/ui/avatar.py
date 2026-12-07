@@ -333,18 +333,30 @@ class Avatar(QWidget):
         """Изменить размер окна аватара на лету."""
         sz = max(80, min(360, int(size or 160)))
         self.setFixedSize(sz, sz)
+        self._sync_web3d_geometry(sz, sz)
+        self._apply_click_through()
+        self.update()
+
+    def _sync_web3d_geometry(self, w: int | None = None, h: int | None = None) -> None:
+        vw = int(w if w is not None else self.width())
+        vh = int(h if h is not None else self.height())
         if self._web_view is not None:
             try:
-                self._web_view.setGeometry(0, 0, sz, sz)
+                self._web_view.setGeometry(0, 0, vw, vh)
             except Exception:
                 pass
         if self._web_overlay is not None:
             try:
-                self._web_overlay.setGeometry(0, 0, sz, sz)
+                self._web_overlay.setGeometry(0, 0, vw, vh)
             except Exception:
                 pass
-        self._apply_click_through()
-        self.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        self._sync_web3d_geometry()
+        try:
+            super().resizeEvent(event)
+        except Exception:
+            pass
 
     def set_camera_mode(self, mode: str) -> None:
         """Выбрать ракурс камеры ('portrait' | 'bust' | 'full')."""
@@ -426,6 +438,86 @@ class Avatar(QWidget):
         self._pointer_until = t + 2.8
         self._push_web3d_pointer(nx, ny)
 
+    @staticmethod
+    def _visible_panel_rects(self_widget) -> list:
+        """Прямоугольники видимых окон панели (чтобы прогулка не закрывала кнопки и галерею)."""
+        rects = []
+        if not hasattr(QApplication, "topLevelWidgets"):
+            return rects
+        try:
+            for wdg in QApplication.topLevelWidgets():
+                if wdg is self_widget:
+                    continue
+                if hasattr(wdg, "isVisible") and not wdg.isVisible():
+                    continue
+                if hasattr(wdg, "isMinimized") and wdg.isMinimized():
+                    continue
+                if not hasattr(wdg, "geometry"):
+                    continue
+                g = wdg.geometry()
+                if g.width() >= 420 and g.height() >= 320:
+                    rects.append(g)
+        except Exception:
+            pass
+        return rects
+
+    def _pick_roam_target(self, avail, w: int, h: int, cur_pos):
+        """Подобрать точку прогулки по краю экрана, избегая перекрытия открытой панели."""
+        margin = 20
+        min_x = avail.left() + margin
+        max_x = max(min_x, avail.right() - w - margin)
+        min_y = avail.top() + margin
+        max_y = max(min_y, avail.bottom() - h - margin)
+
+        panel_rects = self._visible_panel_rects(self)
+        cands: list[tuple[int, int]] = []
+        for _ in range(18):
+            roll = random.random()
+            if roll < 0.50:
+                tx = random.randint(min_x, max_x)
+                ty = max(min_y, max_y - random.randint(0, 46))
+            elif roll < 0.78:
+                tx = max(min_x, max_x - random.randint(0, 36))
+                ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
+            else:
+                tx = min_x + random.randint(0, 36)
+                ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
+            cands.append((tx, ty))
+        # Крайние углы экрана всегда в запасе
+        cands.extend([
+            (max_x, max_y),
+            (min_x, max_y),
+            (max_x, min_y + int((max_y - min_y) * 0.6)),
+            (min_x, min_y + int((max_y - min_y) * 0.6)),
+        ])
+
+        def _overlap_area(px: int, py: int) -> int:
+            area = 0
+            for pr in panel_rects:
+                # Безопаснее держать оверлей вне центральной зоны панели, у края допускаем малый нахлёст
+                ix1 = max(px, pr.left())
+                iy1 = max(py, pr.top())
+                ix2 = min(px + w, pr.right())
+                iy2 = min(py + h, pr.bottom())
+                if ix2 > ix1 and iy2 > iy1:
+                    area += (ix2 - ix1) * (iy2 - iy1)
+                    # Штраф за наезд ближе к центру панели
+                    pcx, pcy = (pr.left() + pr.right()) / 2.0, (pr.top() + pr.bottom()) / 2.0
+                    dist_c = math.hypot((px + w / 2.0) - pcx, (py + h / 2.0) - pcy)
+                    if dist_c < min(pr.width(), pr.height()) * 0.36:
+                        area += w * h * 3
+            return area
+
+        best_free = [pt for pt in cands if _overlap_area(pt[0], pt[1]) == 0 and math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y()) >= 90]
+        if best_free:
+            return random.choice(best_free[:6])
+        # Если панель на весь экран — выбираем точку с минимальным перекрытием центра (нижние углы)
+        scored = sorted(
+            cands,
+            key=lambda pt: (_overlap_area(pt[0], pt[1]), -math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y())),
+        )
+        return scored[0]
+
     def _step_roaming(self, now: float) -> None:
         """Плавное безопасное перемещение оверлей-аватара вдоль краёв экрана."""
         if self._embedded or not getattr(self, "_roaming_enabled", False):
@@ -471,26 +563,7 @@ class Avatar(QWidget):
                     return
                 avail = scr.availableGeometry()
                 w, h = self.width(), self.height()
-                margin = 24
-                min_x = avail.left() + margin
-                max_x = max(min_x, avail.right() - w - margin)
-                min_y = avail.top() + margin
-                max_y = max(min_y, avail.bottom() - h - margin)
-
-                # Выбираем комфортные точки на периферии экрана (снизу или сбоку), не лезем в центр
-                edge_roll = random.random()
-                if edge_roll < 0.55:
-                    # Нижняя панель рабочего стола
-                    tx = random.randint(min_x, max_x)
-                    ty = max(min_y, max_y - random.randint(0, 65))
-                elif edge_roll < 0.78:
-                    # Правая кромка
-                    tx = max(min_x, max_x - random.randint(0, 48))
-                    ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
-                else:
-                    # Левая кромка
-                    tx = min_x + random.randint(0, 48)
-                    ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
+                tx, ty = self._pick_roam_target(avail, w, h, cur_pos)
 
                 dist = math.hypot(tx - cur_pos.x(), ty - cur_pos.y())
                 if dist < 90:
@@ -1344,9 +1417,15 @@ class Avatar(QWidget):
                 p.setClipPath(path)
                 p.drawPixmap(target, self._portrait,
                              QRectF(self._portrait.rect()))
-                if blink > 0.12:
-                    lid = QColor(14, 12, 26, int(min(170, blink * 155)))
-                    p.fillRect(QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.32 * blink), lid)
+                if blink > 0.14:
+                    p.setPen(Qt.NoPen)
+                    lid = QColor(18, 16, 34)
+                    lid.setAlphaF(min(0.42, blink * 0.38))
+                    p.setBrush(lid)
+                    lid_path = QPainterPath()
+                    lid_path.addEllipse(QPointF(w / 2.0, pad + (h - 2 * pad) * 0.12),
+                                        (w - 2 * pad) * 0.48, (h - 2 * pad) * 0.16 * blink)
+                    p.drawPath(lid_path)
                 p.setClipping(False)
                 if speak_lvl > 0.03:
                     color = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))

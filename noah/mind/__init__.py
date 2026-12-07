@@ -161,16 +161,22 @@ class Mind:
             return None
 
         # 1) «запомни(, что) …» / «помни, что …»
-        m = re.match(r"^(?:ну\s+)?(?:пожалуйста\s+)?"
-                     r"(?:запомни(?:,?\s*что)?|помни(?:,?\s*что)?)[,:]\s*(.+)$",
-                     low)
+        m = re.match(r"^(?:ной[,!\s]+)?(?:ну\s+)?(?:пожалуйста\s+)?"
+                     r"(?:запомни(?:,?\s*что)?|помни(?:,?\s*что)?|запиши(?:\s+в\s+память)?(?:,?\s*что)?)[,:\s]+(.+)$",
+                     t, flags=re.IGNORECASE)
         if m:
-            content = m.group(1).strip()
-            nid = self.knowledge.remember(content, source="пользователь")
-            if nid:
-                return (f"Запомнил в постоянную память: «{content[:160]}». "
-                        "Переживёт любой перезапуск.")
-            return "С этим уже знаком — вторую копию в память не кладу."
+            content = m.group(1).strip().rstrip(" .")
+            if content:
+                nid = self.knowledge.remember(content, source="пользователь", importance=2)
+                if nid:
+                    try:
+                        self.semantic.index_note(nid, content, source="пользователь")
+                        self.semantic.cognify(content, source="пользователь", store_note=False, note_id=nid)
+                    except Exception:
+                        pass
+                    return (f"Запомнил в постоянную память: «{content[:160]}». "
+                            "Переживёт любой перезапуск.")
+                return "С этим уже знаком — вторую копию в память не кладу."
 
         # 2) саморазвитие вкл/выкл/статус
         if re.search(r"(?:включи|запусти|включить)\s+(?:режим\s+)?саморазвит", low):
@@ -256,9 +262,12 @@ class Mind:
                 self._pending_confirm = mod["name"]
             return res.get("message", "Запускаю модуль.")
 
-        # 7) «что ты помнишь»
-        if re.search(r"что\s+(?:ты\s+)?(?:помнишь|знаешь)(?:\s+(?:про|обо?|о)\s*мне|\s+обо\s*мне)?", low) \
-                or low in ("моя память", "твоя память", "что помнишь"):
+        # 7) «что ты помнишь» — ТОЛЬКО общие запросы о всей памяти, не предметные вопросы
+        if re.fullmatch(
+            r"(?:ной[,!\s]+)?(?:что\s+(?:ты\s+)?(?:помнишь|знаешь)(?:\s+(?:про\s+меня|обо\s+мне))?|"
+            r"моя\s+память|твоя\s+память|покажи\s+память|что\s+помнишь)",
+            low,
+        ):
             return self.knowledge.digest()
 
         # 8) «найди в диалогах …» / «что мы обсуждали про …»
@@ -292,11 +301,13 @@ class Mind:
         try:
             k = int(top_k or 6)
             sem = self.semantic.context_block(user_text, top_k=k)
+            graph = self.knowledge.graph_context(user_text)
             if sem:
                 parts = [sem]
+                if graph and graph not in sem:
+                    parts.append(graph)
             else:
                 parts = [self.knowledge.context_block(user_text, top_k=k)]
-                graph = self.knowledge.graph_context(user_text)
                 if graph:
                     parts.append(graph)
             # v0.37.0: активная карточка-личность — в тот же блок контекста;

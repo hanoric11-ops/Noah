@@ -88,34 +88,61 @@ def prefs_category_guess(what: str) -> str:
 
 
 _AUTO_PREF_PATTERNS: tuple[tuple[re.Pattern, str | None], ...] = (
-    (re.compile(r"(?:^|[.!?;]\s*)(?:моя\s+)?привычка\s*(?:—|-|:|это)?\s*([^.!?\n]{3,80})", re.I), "привычки"),
-    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:обычно|всегда)\s+((?:пью|ем|встаю|ложусь|работаю|гуляю|читаю|слушаю|смотрю|бегаю)[^.!?\n]{2,70})", re.I), "привычки"),
-    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:по\s+утрам|по\s+вечерам|каждый\s+день|перед\s+сном)\s+([^.!?\n]{4,70})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:моя\s+|у\s+меня\s+(?:есть\s+)?)?привычка\s*(?:—|-|:|это)?\s*([^.!?\n]{3,90})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?привык(?:ла|ну|а)?\s+([^.!?\n]{3,90})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:обычно|всегда|каждый\s+(?:день|вечер)|каждое\s+утро|регулярно|по\s+утрам|по\s+вечерам|перед\s+сном|на\s+выходных)\s+([^.!?\n]{3,90})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:утром|вечером|днём|ночью)\s+я\s+(?:обычно\s+|всегда\s+)?([^.!?\n]{3,85})", re.I), "привычки"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:I\s+(?:usually|always|often)|my\s+habit\s+is(?:\s+to)?)\s+([^.!?\n]{3,90})", re.I), "привычки"),
     (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:фильм|сериал)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "кино"),
     (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:игра)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "игры"),
     (re.compile(r"(?:^|[.!?;]\s*)мо[йяе]\s+любим(?:ый|ая|ое|ые)\s+(?:музыка|песня|группа)\s*(?:—|-|:|это)?\s*([^.!?\n]{2,60})", re.I), "музыка"),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:моя\s+цель|я\s+планирую|хочу\s+научиться)\s*(?:—|-|:|это)?\s*([^.!?\n]{3,80})", re.I), "цели"),
     (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?(?:очень\s+)?(?:люблю|обожаю|предпочитаю)\s+([^.!?\n]{3,70})", re.I), None),
+    (re.compile(r"(?:^|[.!?;]\s*)(?:я\s+)?не\s+(?:люблю|пью|ем)\s+([^.!?\n]{3,70})", re.I), "привычки"),
+)
+
+_QUESTION_START_RE = re.compile(
+    r"^\s*(?:а\s+|ну\s+)?(?:ты\s+)?(?:знаешь|помнишь|скажи|подскажи|что|кто|где|когда|почему|зачем|как|какие|ли)\b",
+    re.I,
 )
 
 
 def extract_prefs_from_text(text: str) -> list[tuple[str, str]]:
     """Выделить предпочтения и привычки из естественной реплики пользователя."""
     raw = str(text or "").strip()
-    if not raw or "?" in raw or len(raw) > 320:
+    if not raw or len(raw) > 800:
         return []
+    clauses = re.split(r"(?<=[.!?\n])\s+|\n+", raw)
     found: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for rx, forced_cat in _AUTO_PREF_PATTERNS:
-        for m in rx.finditer(raw):
-            val = re.sub(r"\s+", " ", (m.group(1) or "").strip(" ,.;:—-\"'"))
-            if len(val) < 3 or val.lower().startswith(("когда ", "чтобы ", "если ", "как ")):
-                continue
-            cat = forced_cat or prefs_category_guess(m.group(0))
-            key = (cat, val.lower())
-            if key not in seen:
-                seen.add(key)
-                found.append((cat, val[:80]))
-    return found[:4]
+    for clause in clauses:
+        cl = clause.strip()
+        if not cl or "?" in cl or _QUESTION_START_RE.match(cl):
+            continue
+        # Снимаем ведущее «запомни(, что) …» чтобы достать реальную привычку/вкус
+        cl_norm = re.sub(
+            r"^(?:ну\s+)?(?:пожалуйста\s+)?(?:запомни|помни|учти)(?:,?\s*что)?[,:\s]+",
+            "",
+            cl,
+            flags=re.I,
+        ).strip()
+        for candidate in ((cl_norm,) if cl_norm != cl else ()) + (cl,):
+            for rx, forced_cat in _AUTO_PREF_PATTERNS:
+                for m in rx.finditer(candidate):
+                    val = re.sub(r"\s+", " ", (m.group(1) or "").strip(" ,.;:—-\"'"))
+                    if len(val) < 3 or val.lower().startswith(("когда ", "чтобы ", "если ", "как ", "почему ", "ли ")):
+                        continue
+                    full_match = m.group(0).strip(" ,.;:—-\"'")
+                    if forced_cat == "привычки" and not re.search(r"^(?:привычка|обычно|всегда|часто)", val, re.I):
+                        # Сохраняем контекст вроде «не пью кофе» или «по утрам бегаю»
+                        if re.search(r"\b(?:не\s+(?:люблю|пью|ем)|по\s+утрам|по\s+вечерам|перед\s+сном|каждый\s+день|каждое\s+утро|на\s+выходных|утром|вечером)\b", full_match, re.I):
+                            val = re.sub(r"^(?:я\s+)+", "", full_match, flags=re.I).strip(" ,.;:—-\"'")
+                    cat = forced_cat or prefs_category_guess(m.group(0))
+                    key = (cat, val.lower())
+                    if key not in seen:
+                        seen.add(key)
+                        found.append((cat, val[:90]))
+    return found[:6]
 
 
 def _now() -> float:
@@ -223,6 +250,40 @@ class PersonalStore:
                 (prof, str(category)))
             self._conn.commit()
         return cur.rowcount or 0
+
+    def prefs_context_block(self, profile: str | None = None, limit: int = 24) -> str:
+        """Компактная сводка привычек и предпочтений пользователя для системного промпта."""
+        items = self.prefs_list(profile=profile)
+        if not items:
+            return ""
+        # Сначала приоритетно берём привычки и работу/цели, затем остальные вкусы
+        grouped: dict[str, list[str]] = {}
+        for it in items:
+            cat = str(it.get("category") or "прочее").strip()
+            val = str(it.get("value") or "").strip()
+            if not val:
+                continue
+            vals = grouped.setdefault(cat, [])
+            if val not in vals:
+                vals.append(val)
+        ordered = ["привычки", "работа", "цели"]
+        for cat in grouped:
+            if cat not in ordered:
+                ordered.append(cat)
+        lines: list[str] = ["Проверенные привычки, факты и предпочтения пользователя:"]
+        used = 0
+        for cat in ordered:
+            vals = grouped.get(cat)
+            if not vals:
+                continue
+            take = vals[: max(1, min(6, limit - used))]
+            if not take:
+                break
+            lines.append(f"- {cat}: {'; '.join(take)}")
+            used += len(take)
+            if used >= limit:
+                break
+        return "\n".join(lines) if len(lines) > 1 else ""
 
     # ------------------------------------------------------------------ контакты
     def contacts_list(self, profile: str | None = None) -> list[dict]:
