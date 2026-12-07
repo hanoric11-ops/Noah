@@ -69,6 +69,26 @@ jobs:
           ./dist/Noah.exe --version
           ./dist/Noah.exe --smoke-check
 
+      - name: Smoke-check графического установщика (Noah-Setup-*.exe)
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          SETUP_EXE="$(ls -1 dist/Noah-Setup-v*.exe | head -n 1)"
+          INST_DIR_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke")"
+          LOG_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke.log")"
+          "$SETUP_EXE" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS="" "/DIR=$INST_DIR_WIN" "/LOG=$LOG_WIN"
+          if [ ! -f "$RUNNER_TEMP/noah_setup_smoke/Noah.exe" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json" ]; then
+            cat "$RUNNER_TEMP/noah_setup_smoke.log" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json"
+          if [ -f "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" ]; then
+            "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || true
+            sleep 3
+          fi
+          rm -rf "$RUNNER_TEMP/noah_setup_smoke" "$RUNNER_TEMP/noah_setup_smoke.log" || true
+
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
         run: python scripts/prepare_release.py --pack

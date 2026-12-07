@@ -574,8 +574,8 @@ begin
     ''
   );
   ModelsDirPage.Add(CustomMessage('ModelsDirLabel'));
-  LastDefaultModelsDir := ExpandConstant('{app}\models');
-  ModelsDirPage.Values[0] := LastDefaultModelsDir;
+  LastDefaultModelsDir := '';
+  ModelsDirPage.Values[0] := '';
 
   ProfilePage := CreateInputOptionPage(
     ModelsDirPage.ID,
@@ -613,8 +613,8 @@ var
 begin
   if CurPageID = ModelsDirPage.ID then
   begin
-    CurDef := ExpandConstant('{app}\models');
-    if (ModelsDirPage.Values[0] = '') or (ModelsDirPage.Values[0] = LastDefaultModelsDir) then
+    CurDef := AddBackslash(WizardDirValue) + 'models';
+    if (Trim(ModelsDirPage.Values[0]) = '') or (ModelsDirPage.Values[0] = LastDefaultModelsDir) then
       ModelsDirPage.Values[0] := CurDef;
     LastDefaultModelsDir := CurDef;
   end;
@@ -623,12 +623,15 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
-  S: String;
+  S, ModelsDisp: String;
 begin
   S := '';
   if MemoDirInfo <> '' then
     S := S + MemoDirInfo + NewLine + NewLine;
-  S := S + CustomMessage('ModelsDirLabel') + NewLine + Space + ModelsDirPage.Values[0] + NewLine + NewLine;
+  ModelsDisp := Trim(ModelsDirPage.Values[0]);
+  if ModelsDisp = '' then
+    ModelsDisp := AddBackslash(WizardDirValue) + 'models';
+  S := S + CustomMessage('ModelsDirLabel') + NewLine + Space + ModelsDisp + NewLine + NewLine;
   S := S + CustomMessage('ProfileTitle') + ':' + NewLine + Space + SelectedProfileLabel() + NewLine + NewLine;
   if MemoGroupInfo <> '' then
     S := S + MemoGroupInfo + NewLine + NewLine;
