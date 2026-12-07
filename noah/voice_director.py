@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import wave
 from dataclasses import asdict, dataclass, field
@@ -312,6 +313,7 @@ class Qwen3TTSStudio:
     )
     ESTIMATED_VRAM_GB = 2.0
     _MODEL_CACHE: dict[str, Any] = {}
+    _MODEL_CACHE_LOCK = threading.RLock()
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
         if data_dir is None:
@@ -473,6 +475,11 @@ class Qwen3TTSStudio:
         )
         data[slug] = prof.to_dict()
         self._save(data)
+        try:
+            from noah.modelstore import sync_models_to_knowledge
+            sync_models_to_knowledge(event="voice_clone", extra=slug)
+        except Exception:
+            pass
         return True, f"Голосовой профиль «{slug}» сохранён ({wav_path.name})."
 
     @staticmethod
@@ -496,10 +503,32 @@ class Qwen3TTSStudio:
             wf.setframerate(int(sr or 24000))
             wf.writeframes(pcm.tobytes())
 
+    @classmethod
+    def unload_models(cls) -> list[str]:
+        """Выгрузить закэшированные модели Qwen3-TTS из ОЗУ и VRAM."""
+        with cls._MODEL_CACHE_LOCK:
+            if not cls._MODEL_CACHE:
+                return []
+            unloaded = list(cls._MODEL_CACHE.keys())
+            cls._MODEL_CACHE.clear()
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+        try:
+            import torch  # type: ignore
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        return unloaded
+
     def _get_python_model(self, model_cls: Any, model_id: str) -> Any:
-        cached = self._MODEL_CACHE.get(model_id)
-        if cached is not None:
-            return cached
+        with self._MODEL_CACHE_LOCK:
+            cached = self._MODEL_CACHE.get(model_id)
+            if cached is not None:
+                return cached
         kwargs: dict[str, Any] = {}
         try:
             import torch  # type: ignore
@@ -512,7 +541,8 @@ class Qwen3TTSStudio:
         except Exception:
             pass
         tts = model_cls.from_pretrained(model_id, **kwargs) if kwargs else model_cls.from_pretrained(model_id)
-        self._MODEL_CACHE[model_id] = tts
+        with self._MODEL_CACHE_LOCK:
+            self._MODEL_CACHE[model_id] = tts
         return tts
 
     def install_backend(self, dry_run: bool = False) -> dict[str, Any]:
@@ -539,6 +569,12 @@ class Qwen3TTSStudio:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, shell=False)
             ok_i = proc.returncode == 0
             tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:]
+            if ok_i:
+                try:
+                    from noah.modelstore import sync_models_to_knowledge
+                    sync_models_to_knowledge(event="voice_backend", extra="qwen-tts")
+                except Exception:
+                    pass
             return {
                 "ok": ok_i,
                 "command": cmd,

@@ -5191,9 +5191,12 @@ def serve_forever(port: int) -> int:
             and str(_loc_boot.get("provider") or "").lower() == "ollama"
             and not _fr_boot._ollama_reachable(0.25)
         ):
-            _chat_inst = [s for s in _ms_boot.installed_models() if s.role_hint != "vision"]
+            _chat_inst = [
+                s for s in _ms_boot.installed_models()
+                if getattr(_ms_boot.model(s.model_id), "role_hint", getattr(s, "role_hint", "main")) != "vision"
+            ]
             if _chat_inst:
-                _ms_boot.select(_chat_inst[0].id)
+                _ms_boot.select(_chat_inst[0].model_id)
                 core.reload_runtime_config()
     except Exception:
         pass

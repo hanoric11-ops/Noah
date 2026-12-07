@@ -26,7 +26,8 @@ def models_status() -> str:
     lines = [status_line()]
     for m in installed_models():
         spec = model(m.model_id)
-        lines.append(f"  · {spec.name}: {m.size_gb:.1f} ГБ "
+        label = spec.name if spec is not None else (m.name or m.model_id)
+        lines.append(f"  · {label}: {m.size_gb:.1f} ГБ "
                      f"{'(выбрана)' if m.selected else '(не выбрана)'}")
     if selected_model_id():
         h = health()
@@ -65,12 +66,13 @@ def models_recommend() -> str:
 
 def models_install(model_id: str) -> str:
     """Скачать модель в корень программы (confirm)."""
-    from noah.modelstore import install, model
+    from noah.modelstore import install, is_custom_source, model
     spec = model(model_id)
-    if spec is None:
+    if spec is None and not is_custom_source(model_id):
         return f"Нет такой модели в каталоге: {model_id}"
     path = install(model_id)
-    return (f"Модель {spec.name} скачана в корень программы: "
+    label = spec.name if spec is not None else path.name
+    return (f"Модель {label} скачана в папку моделей: "
             f"{path} ({path.stat().st_size / (1 << 30):.1f} ГБ)")
 
 
@@ -79,17 +81,18 @@ def models_select(model_id: str, route_mode: str = "local_first") -> str:
     from noah.modelstore import is_installed, model, select
     spec = model(model_id)
     if spec is None:
-        return f"Нет такой модели в каталоге: {model_id}"
-    if not is_installed(model_id):
+        if not is_installed(model_id):
+            return f"Нет такой модели в каталоге: {model_id}"
+    elif not is_installed(model_id):
         return f"Модель {spec.name} ещё не установлена — сначала скачайте"
     return select(model_id, route_mode=route_mode)
 
 
 def models_remove(model_id: str) -> str:
     """Удалить модель с диска (confirm)."""
-    from noah.modelstore import model, remove
+    from noah.modelstore import is_installed, model, remove
     spec = model(model_id)
-    if spec is None:
+    if spec is None and not is_installed(model_id):
         return f"Нет такой модели в каталоге: {model_id}"
     return remove(model_id)
 

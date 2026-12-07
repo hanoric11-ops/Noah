@@ -1041,11 +1041,11 @@ class _ModelPickWorker(QObject):
                 from noah import modelstore
                 inst = modelstore.installed_models()
                 if inst:
-                    m = inst[0].id
+                    m = inst[0].model_id
                     self.done.emit(self.tag, f"ok|{m}|установлена локальная GGUF-модель ({len(inst)} шт.)")
                     return
                 rec = modelstore.recommend()
-                m = rec.id if rec else "bonsai-2.5-27b-q2"
+                m = rec[0][0].id if rec else "bonsai-2.5-27b-q2"
                 self.done.emit(self.tag, f"ok|{m}|рекомендованная GGUF-модель (до 8 ГБ VRAM / RAM offload)")
             except Exception as exc:
                 self.done.emit(self.tag, f"warn|bonsai-2.5-27b-q2|локальный подбор ({exc})")
@@ -10214,10 +10214,10 @@ class Panel(QMainWindow):
             # Локальные GGUF-модели из каталога / modelstore
             try:
                 from noah import modelstore
-                for spec in modelstore.installed_models():
-                    if spec.id not in seen:
-                        seen.add(spec.id)
-                        self.cb_model.addItem(spec.id)
+                for st in modelstore.installed_models():
+                    if st.model_id not in seen:
+                        seen.add(st.model_id)
+                        self.cb_model.addItem(st.model_id)
                 if "bonsai-2.5-27b-q2" not in seen:
                     seen.add("bonsai-2.5-27b-q2")
                     self.cb_model.addItem("bonsai-2.5-27b-q2")
@@ -11413,7 +11413,7 @@ class Panel(QMainWindow):
             inst = modelstore.installed_models()
             vis_cnt = sum(
                 1 for s in inst
-                if (getattr(modelstore.model(s.model_id), "role_hint", "") == "vision")
+                if getattr(modelstore.model(s.model_id), "role_hint", getattr(s, "role_hint", "main")) == "vision"
             )
             chat_cnt = len(inst) - vis_cnt
             return (
