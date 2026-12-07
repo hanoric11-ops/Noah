@@ -5050,12 +5050,7 @@ class Panel(QMainWindow):
             b.setObjectName("ghost")
             b.setCursor(Qt.PointingHandCursor)
             self._reg_i18n(b, key, "text")
-            b.clicked.connect(lambda _=False, a=act: self.bus.send({
-                "type": "search_agents.action",
-                "action": a,
-                "query": self.sa_query.text().strip(),
-                "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
-            }))
+            b.clicked.connect(lambda _=False, a=act: self._run_search_agent_action(a))
             r.addWidget(b)
         for lbl, comp, act in (
             ("🎭 SillyTavern мост", "sillytavern", "bridge_config"),
@@ -5083,6 +5078,26 @@ class Panel(QMainWindow):
         v.addWidget(c)
         v.addStretch(1)
         return w
+
+    def _run_search_agent_action(self, act: str) -> None:
+        if hasattr(self, "search_agents_out"):
+            if act == "browser_install":
+                self.search_agents_out.setPlainText(
+                    "⏳ Устанавливаю browser-use и Chromium-движок в отдельную среду\n"
+                    "(при первом запуске это может занять 1–2 минуты — пожалуйста, подождите)..."
+                )
+            elif act == "browser_search":
+                self.search_agents_out.setPlainText(
+                    "⏳ Запускаю автономный браузер (browser-use) и выполняю задачу..."
+                )
+            elif act == "browser_status":
+                self.search_agents_out.setPlainText("⏳ Проверяю статус browser-use...")
+        self.bus.send({
+            "type": "search_agents.action",
+            "action": act,
+            "query": self.sa_query.text().strip(),
+            "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
+        })
 
     def _mind_pro_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
@@ -5193,7 +5208,7 @@ class Panel(QMainWindow):
         self._avp_preview = None
         pv.addWidget(self._avp_stage_box, 0, Qt.AlignHCenter)
 
-        self.avp_status_lbl = QLabel("Активен: Сфера Ноя (Core)")
+        self.avp_status_lbl = QLabel("Активен: Ной (Кибер-Андроид Core)")
         self.avp_status_lbl.setObjectName("pageSub")
         self.avp_status_lbl.setWordWrap(True)
         self.avp_status_lbl.setAlignment(Qt.AlignCenter)
@@ -5253,16 +5268,20 @@ class Panel(QMainWindow):
         self.avp_rend_cmb.currentIndexChanged.connect(self._on_avatar_page_renderer_changed)
         form.addRow("Движок рендера:", self.avp_rend_cmb)
 
-        # Поверх окон + сброс позиции
+        # Поверх окон + прогулка по экрану + сброс позиции
         vis_row = QHBoxLayout()
         self.avp_cb_show = QCheckBox("Показывать поверх всех окон")
         self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
         self.avp_cb_show.toggled.connect(self._on_avatar_page_show_toggled)
+        self.avp_cb_roam = QCheckBox("Гулять по экрану")
+        self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
+        self.avp_cb_roam.toggled.connect(self._on_avatar_roaming_toggled)
         btn_reset_pos = QPushButton("⌖ Сбросить место")
         btn_reset_pos.setObjectName("miniGhost")
         btn_reset_pos.setCursor(Qt.PointingHandCursor)
         btn_reset_pos.clicked.connect(self._avatar_reset_position)
         vis_row.addWidget(self.avp_cb_show, 1)
+        vis_row.addWidget(self.avp_cb_roam)
         vis_row.addWidget(btn_reset_pos)
         form.addRow("Оверлей:", vis_row)
         cv.addLayout(form)
@@ -5308,6 +5327,16 @@ class Panel(QMainWindow):
         b_nod.setCursor(Qt.PointingHandCursor)
         b_nod.clicked.connect(self._avatar_test_nod)
         emo_flow.addWidget(b_nod)
+        for albl, aname in (
+            ("🖐 Помахать", "wave"),
+            ("🎉 Радость!", "celebrate"),
+            ("🧘 Потянуться", "stretch"),
+        ):
+            ab = QPushButton(albl)
+            ab.setObjectName("miniGhost")
+            ab.setCursor(Qt.PointingHandCursor)
+            ab.clicked.connect(lambda _=False, act=aname: self._avatar_test_action(act))
+            emo_flow.addWidget(ab)
         cv.addLayout(emo_flow)
 
         # Кнопки импорта своих моделей
@@ -5439,6 +5468,10 @@ class Panel(QMainWindow):
             self.avp_cb_show.blockSignals(True)
             self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
             self.avp_cb_show.blockSignals(False)
+        if hasattr(self, "avp_cb_roam"):
+            self.avp_cb_roam.blockSignals(True)
+            self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
+            self.avp_cb_roam.blockSignals(False)
         self._rebuild_avatar_gallery()
 
     def _set_avatar_gallery_cat(self, cat_id: str) -> None:
@@ -5698,6 +5731,22 @@ class Panel(QMainWindow):
         else:
             self._show_avatar(bool(checked))
 
+    def _on_avatar_roaming_toggled(self, checked: bool) -> None:
+        val = bool(checked)
+        self.cfg.setdefault("ui", {})["avatar_roaming"] = val
+        if self.avatar is not None and hasattr(self.avatar, "set_roaming"):
+            self.avatar.set_roaming(val)
+        if hasattr(self, "avp_cb_roam"):
+            self.avp_cb_roam.blockSignals(True)
+            self.avp_cb_roam.setChecked(val)
+            self.avp_cb_roam.blockSignals(False)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_roaming"] = val
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
     def _avatar_reset_position(self) -> None:
         try:
             from noah.ui.avatar import POS_FILE
@@ -5722,7 +5771,9 @@ class Panel(QMainWindow):
     def _avatar_test_speech(self) -> None:
         for w in (self.avatar, getattr(self, "_avp_preview", None)):
             if w is not None:
-                w.set_speaking(True, 0.80)
+                w.set_speaking(True, 0.85)
+                if hasattr(w, "set_emotion"):
+                    w.set_emotion("happy", duration_s=3.0)
         QTimer.singleShot(2800, lambda: [
             w.set_speaking(False)
             for w in (self.avatar, getattr(self, "_avp_preview", None))
@@ -5733,6 +5784,11 @@ class Panel(QMainWindow):
         for w in (self.avatar, getattr(self, "_avp_preview", None)):
             if w is not None and hasattr(w, "trigger_nod"):
                 w.trigger_nod()
+
+    def _avatar_test_action(self, name: str) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None and hasattr(w, "trigger_action"):
+                w.trigger_action(name)
 
     def _avatar_scan_folder(self) -> None:
         try:
@@ -11711,7 +11767,8 @@ class Panel(QMainWindow):
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
             rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
             cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
-            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam)
+            roam = bool(self.cfg.get("ui", {}).get("avatar_roaming", True))
+            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam, roaming=roam)
             # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
             _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
@@ -11730,6 +11787,7 @@ class Panel(QMainWindow):
             self.avatar.openGalleryRequested.connect(lambda: (self._raise_panel(), self._switch_page(self.PAGE_AVATAR)))
             self.avatar.sizeChanged.connect(self._on_avatar_size_changed)
             self.avatar.cameraModeChanged.connect(self._on_avatar_camera_changed)
+            self.avatar.roamingChanged.connect(self._on_avatar_roaming_toggled)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()

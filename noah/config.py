@@ -240,6 +240,7 @@ DEFAULTS: dict = {
         "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)
         "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
         "avatar_camera": "portrait", # ракурс 3D-камеры: portrait | bust | full
+        "avatar_roaming": True,      # живое перемещение аватара по экрану (можно отключить)
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "avatar_size": 150,

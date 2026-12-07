@@ -269,7 +269,7 @@ console.log(JSON.stringify(out));
     assert res["autoOk"] is True
     assert res["skinnedCount"] == 6
     assert res["badWeightVerts"] == 0
-    assert res["bonesCount"] == 19
+    assert res["bonesCount"] == 22
     assert res["relaxedLY"] < -0.75
     assert res["speakHandZ"] > 0.15 and res["speakHandY"] > 0.90
     assert res["thinkHandRY"] > 1.15 and res["thinkHandRZ"] > 0.15
@@ -317,7 +317,7 @@ def test_avatar_lib_glb_skeleton_detection_and_rigged_upgrade(monkeypatch, tmp_p
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     assert '("rigged", "light", "glb")' in panel_src
     assert "glb_has_skeleton" in panel_src or "model_has_skeleton" in panel_src
-    assert "Сфера Ноя" in panel_src
+    assert "Кибер-Андроид" in panel_src
 
 
 def test_avatar_widget_transparency_size_camera_and_aria_2d():
