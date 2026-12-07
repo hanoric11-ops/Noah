@@ -33,6 +33,10 @@
   Copyright (c) 2026 Beifang Niu  
   Текст лицензии: `docs/skills/pacsomatic/LICENSE`
 
+- **UI/UX Pro Max Skill** (`docs/skills/ui-ux-pro-max/`) — MIT License  
+  Copyright (c) 2024 Next Level Builder (`nextlevelbuilder/ui-ux-pro-max-skill`)  
+  Текст лицензии: `docs/skills/ui-ux-pro-max/LICENSE`
+
 ---
 
 ## 3. Среда выполнения и системные зависимости (`runtime/`, `requirements.txt`, `Noah.exe`)

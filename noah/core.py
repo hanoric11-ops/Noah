@@ -3528,7 +3528,9 @@ _KNOWN_TYPES = frozenset((
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
-    "voice.latency_report", "voice.qwen3_status",
+    "voice.latency_report", "voice.qwen3_status", "voice.qwen3_install",
+    # внешние компаньоны (System Informer, SillyTavern, Ouroboros, Winhance)
+    "companion.action",
     # поддержка ПО: диагностика и письма разработчику
     "support.status", "support.preview", "support.send",
     "support.flush", "support.clear", "support.save_settings",
@@ -3624,6 +3626,16 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "type": "voice.qwen3_status",
             "setup": st.check_qwen3_setup(),
             "profiles": st.list_profiles(),
+        })
+        return
+    if msg_type == "voice.qwen3_install":
+        from noah.voice_director import Qwen3TTSStudio
+        st = Qwen3TTSStudio(data_dir=app_data_dir())
+        res = st.install_backend(dry_run=bool(message.get("dry_run", False)))
+        bus.send({
+            "type": "voice.qwen3_install",
+            **res,
+            "setup": st.check_qwen3_setup(),
         })
         return
     if msg_type == "config.updated":
@@ -4577,6 +4589,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 appgen_stop,
                 appgen_style,
                 appgen_suggest_name,
+                ui_ux_design,
             )
             slug = str(message.get("slug", "") or "").strip()
             msg_out = ""
@@ -4609,6 +4622,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     description=desc,
                     kind=str(message.get("kind", "web") or "web"),
                     template=str(message.get("template", "default") or "default"),
+                    design_query=str(message.get("design_query", "") or ""),
                     progress_cb=_prog,
                 )
                 res_ok = not ("уже существует" in msg_out.lower() or "ошибка" in msg_out.lower() or "не удалось" in msg_out.lower())
@@ -4641,8 +4655,74 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     theme=str(message.get("theme", "") or ""),
                 )
             elif act == "style":
-                msg_out = appgen_style(slug, theme=str(message.get("theme", "ocean") or "ocean"))
+                msg_out = appgen_style(
+                    slug,
+                    theme=str(message.get("theme", "ocean") or "ocean"),
+                    design_query=str(message.get("design_query", "") or ""),
+                )
+            elif act == "ui_ux_design":
+                msg_out = ui_ux_design(
+                    action=str(message.get("sub", "design_system") or "design_system"),
+                    query=str(message.get("design_query", "") or message.get("description", "") or "modern dark SaaS dashboard"),
+                    project_name=str(message.get("name", "") or "NoahApp"),
+                    domain=str(message.get("domain", "") or ""),
+                    stack=str(message.get("stack", "") or ""),
+                )
             bus.send({"type": "appgen.result", "ok": res_ok, "action": act, "message": msg_out, **extra})
+            return
+
+        if msg_type == "companion.action":
+            comp = str(message.get("companion", "all") or "all").strip().lower()
+            act = str(message.get("action", "status") or "status").strip().lower()
+            target = str(message.get("target", "") or "").strip().lower()
+            from noah import companions as cmp_mod
+            from noah.actions.companions import (
+                ouroboros as cmp_ouroboros,
+                sillytavern as cmp_sillytavern,
+                system_informer as cmp_sysinf,
+                winhance as cmp_winhance,
+            )
+            if comp == "system_informer":
+                out_txt = cmp_sysinf(
+                    action=act,
+                    limit=int(message.get("limit", 12) or 12),
+                    include_network=bool(message.get("include_network", True)),
+                    dry_run=bool(message.get("dry_run", False)),
+                )
+            elif comp == "sillytavern":
+                out_txt = cmp_sillytavern(
+                    action=act,
+                    port=int(message.get("port", 8000) or 8000),
+                    target_dir=str(message.get("target_dir", "") or ""),
+                    direction=str(message.get("direction", "both") or "both"),
+                    dry_run=bool(message.get("dry_run", False)),
+                )
+            elif comp == "ouroboros":
+                out_txt = cmp_ouroboros(
+                    action=act,
+                    prompt=str(message.get("prompt", "") or message.get("query", "") or ""),
+                    workspace=str(message.get("workspace", "") or message.get("path", "") or ""),
+                    name=str(message.get("name", "") or ""),
+                    port=int(message.get("port", cmp_mod.OUROBOROS_DEFAULT_PORT) or cmp_mod.OUROBOROS_DEFAULT_PORT),
+                    dry_run=bool(message.get("dry_run", False)),
+                )
+            elif comp == "winhance":
+                out_txt = cmp_winhance(
+                    action=act,
+                    profile=str(message.get("profile", "balanced") or "balanced"),
+                    auto_backup=bool(message.get("auto_backup", True)),
+                    dry_run=bool(message.get("dry_run", False)),
+                )
+            else:
+                out_txt = json.dumps(cmp_mod.list_all_companions_status(), ensure_ascii=False, indent=2)
+            bus.send({
+                "type": "companion.result",
+                "ok": True,
+                "companion": comp,
+                "action": act,
+                "target": target,
+                "message": out_txt,
+            })
             return
 
         if msg_type == "archmap.action":
@@ -4970,6 +5050,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "automation.action": "automation.result",
             "search_agents.action": "search_agents.result",
             "mind_pro.action": "mind_pro.result",
+            "companion.action": "companion.result",
             "support.send": "support.sent",
             "support.flush": "support.flush_result",
             "quick.run": "action.executed",
@@ -5016,6 +5097,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+        "companion.action", "voice.qwen3_install",
         "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:

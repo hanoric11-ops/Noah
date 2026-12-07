@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Комплексная проверка Ноя на реальном ПК (GPU CUDA, PySide6 20 разделов, Avatar,
-PrismML llama-server, аудио-тракт, 132 действия, 394 навыка, RemoteServer, selfdev, mail).
+"""Комплексная проверка Ноя на реальном ПК (GPU CUDA, PySide6 панель, Web3D Avatar,
+PrismML llama-server, аудио-тракт, действия REGISTRY, навыки SKILL.md, RemoteServer, selfdev, mail).
 
 Скрипт предназначен как для локального запуска на ПК, так и для GitHub Actions
 self-hosted runner. Все настройки/БД пишутся в изолированную папку NOAH_DATA_DIR
@@ -589,7 +589,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
     if rc_st != 0:
         ok = False
 
-    # 5b. Паритет 104 умений REGISTRY (схема параметров <-> сигнатура Python)
+    # 5b. Паритет умений REGISTRY (схема параметров <-> сигнатура Python)
     mismatches = []
     for name, act in A.REGISTRY.items():
         sig = inspect.signature(act.func)
@@ -636,7 +636,7 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
     )
     _ = (p_set, p_off, top_out, dup_out)
 
-    # 5d. Навыки (394+) + hot-plug плагина без перезапуска
+    # 5d. Навыки SKILL.md + hot-plug плагина без перезапуска
     reg = sk_reg()
     base_cnt = len(reg.list_skills())
     plug_dir = data_dir / "hw-plug"
@@ -734,6 +734,37 @@ def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
     return ok
 
 
+def _wait_web3d_api_ready(view, app, timeout_s: float = 8.0) -> str:
+    """Дождаться инициализации window.NoahAvatarAPI + WebGL внутри QtWebEngine."""
+    if view is None:
+        return "no_view"
+    page = view.page()
+    deadline = time.time() + max(1.0, float(timeout_s))
+    last_state = "pending"
+    while time.time() < deadline:
+        done = [False]
+        val_box = [""]
+
+        def _on_check(val, _done=done, _box=val_box):
+            _box[0] = str(val or "")
+            _done[0] = True
+
+        page.runJavaScript(
+            "(() => { try { return window.NoahAvatarAPI ? (window.NoahAvatarAPI.hasWebGL() ? 'ready' : 'nogl') : 'pending'; } catch (e) { return 'err:' + String(e); } })()",
+            _on_check,
+        )
+        t_cb = time.time() + 0.6
+        while not done[0] and time.time() < t_cb:
+            app.processEvents()
+            time.sleep(0.02)
+        if done[0] and val_box[0]:
+            last_state = val_box[0]
+            if last_state in ("ready", "nogl") or last_state.startswith("err:"):
+                return last_state
+        time.sleep(0.08)
+    return last_state
+
+
 def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> bool:
     lines.append("## 6. Web3D VRM, VoiceDirector + Qwen3-TTS, Консолидация и UpdateRecovery")
     from noah.memory import Memory
@@ -776,20 +807,21 @@ def check_stage5_subsystems(lines: list[str], data_dir: Path, art_dir: Path) -> 
                 if av3._web_ready or av3._web_failed:
                     break
                 time.sleep(0.05)
+            api_st = _wait_web3d_api_ready(av3._web_view, app, timeout_s=6.0) if not av3._web_failed else "failed"
             # Дать WebEngine прогнать _probe_webgl_and_sync и первый кадр сферы
-            settle_until = time.time() + 0.7
+            settle_until = time.time() + 0.45
             while time.time() < settle_until:
                 app.processEvents()
                 if av3._web_failed:
                     break
-                time.sleep(0.04)
+                time.sleep(0.03)
             av3.set_emotion("happy", duration_s=2.0)
             av3.set_speaking(True, 0.8)
             for _ in range(8):
                 app.processEvents()
                 time.sleep(0.03)
             av3.grab().save(str(art_dir / "avatar_web3d.png"))
-            lines.append(f"- Live `Avatar(aria-3d)` на GPU: mode=`{av3.renderer_mode()}`, web_ready=`{av3._web_ready}`, web_failed=`{av3._web_failed}`")
+            lines.append(f"- Live `Avatar(aria-3d)` на GPU: mode=`{av3.renderer_mode()}`, web_ready=`{av3._web_ready}`, api=`{api_st}`, web_failed=`{av3._web_failed}`")
             av3.shutdown_web3d()
             av3.close()
         except Exception as exc:
@@ -1077,16 +1109,17 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
             av_ext.set_style("android")
             av_ext.show()
 
-            deadline = time.time() + 7.0
+            deadline = time.time() + 8.0
             while time.time() < deadline:
                 app.processEvents()
                 if av_ext._web_ready or av_ext._web_failed:
                     break
                 time.sleep(0.05)
 
-            for _ in range(12):
+            api_st = _wait_web3d_api_ready(av_ext._web_view, app, timeout_s=8.0) if not av_ext._web_failed else "failed"
+            for _ in range(8):
                 app.processEvents()
-                time.sleep(0.04)
+                time.sleep(0.03)
 
             av_ext.set_style("aria-3d")
             av_ext._push_web3d_orbit(42.0, -14.0)
@@ -1098,52 +1131,73 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
 
             # Загрузка процедурного .glb + проверка autoRigStaticHumanoid через NoahAvatarAPI
             stats_box: dict = {}
-            if av_ext._web_view is not None and av_ext._web_server is not None and not av_ext._web_failed:
+            if av_ext._web_view is not None and av_ext._web_server is not None and not av_ext._web_failed and api_st == "ready":
                 murl = av_ext._web_server.model_url_for_path(glb_path)
                 js_code = (
-                    "window.__noahProbeGlb = null;"
+                    "window.__noahProbeGlbJson = '';"
                     "(async () => {"
                     "try {"
+                    "if (!window.NoahAvatarAPI || !window.NoahAvatarAPI.setStyle) {"
+                    "window.__noahProbeGlbJson = JSON.stringify({done: true, loadOk: false, error: 'NoahAvatarAPI missing'});"
+                    "return;"
+                    "}"
                     f"const r = await window.NoahAvatarAPI.setStyle('probe-humanoid', {json.dumps(murl)});"
                     "const st = window.NoahAvatarAPI.getStats();"
-                    "window.__noahProbeGlb = {"
+                    "window.__noahProbeGlbJson = JSON.stringify({"
                     "done: true, loadOk: Boolean(r && r.ok), mode: st.mode, webgl: st.webgl, "
                     "hasBones: st.hasBones, autoRigged: st.autoRigged, triangles: st.triangles, "
                     "error: (r && r.error) ? String(r.error) : ''"
-                    "};"
+                    "});"
                     "} catch (e) {"
-                    "window.__noahProbeGlb = {done: true, loadOk: false, error: String(e)};"
+                    "window.__noahProbeGlbJson = JSON.stringify({done: true, loadOk: false, error: String(e)});"
                     "}"
                     "})();"
                 )
                 av_ext._web_view.page().runJavaScript(js_code)
-                t_js = time.time() + 6.0
+                t_js = time.time() + 10.0
                 while time.time() < t_js:
                     cur_done = [False]
+                    raw_box = [""]
 
-                    def _on_probe(val):
-                        if isinstance(val, dict) and val.get("done"):
-                            stats_box.update(val)
-                        cur_done[0] = True
+                    def _on_probe(val, _done=cur_done, _raw=raw_box):
+                        _raw[0] = str(val or "")
+                        _done[0] = True
 
-                    av_ext._web_view.page().runJavaScript("window.__noahProbeGlb", _on_probe)
-                    t_cb = time.time() + 0.5
+                    av_ext._web_view.page().runJavaScript("window.__noahProbeGlbJson || ''", _on_probe)
+                    t_cb = time.time() + 0.6
                     while not cur_done[0] and time.time() < t_cb:
                         app.processEvents()
                         time.sleep(0.02)
-                    if stats_box.get("done"):
-                        break
+                    if raw_box[0]:
+                        try:
+                            parsed = json.loads(raw_box[0])
+                        except Exception:
+                            parsed = {}
+                        if isinstance(parsed, dict) and parsed.get("done"):
+                            stats_box.update(parsed)
+                            break
                     time.sleep(0.05)
                 for _ in range(6):
                     app.processEvents()
                     time.sleep(0.03)
                 av_ext.grab().save(str(art_dir / "avatar_web3d_glb.png"))
 
-            lines.append(
-                f"- Web3D орбита и GLB+AutoRig: web_ready=`{av_ext._web_ready}`, "
-                f"stats=`{json.dumps({k: stats_box.get(k) for k in ('mode', 'webgl', 'hasBones', 'autoRigged', 'triangles')}, ensure_ascii=False)}`"
+            probe_ok = (
+                not av_ext._web_failed
+                and api_st == "ready"
+                and bool(stats_box)
+                and bool(stats_box.get("loadOk"))
+                and bool(stats_box.get("webgl"))
+                and stats_box.get("mode") == "glb"
+                and bool(stats_box.get("hasBones"))
+                and bool(stats_box.get("autoRigged"))
+                and int(stats_box.get("triangles") or 0) > 0
             )
-            if av_ext._web_failed or (stats_box and not stats_box.get("webgl")):
+            lines.append(
+                f"- Web3D орбита и GLB+AutoRig: web_ready=`{av_ext._web_ready}`, api=`{api_st}`, "
+                f"stats=`{json.dumps({k: stats_box.get(k) for k in ('loadOk', 'mode', 'webgl', 'hasBones', 'autoRigged', 'triangles', 'error')}, ensure_ascii=False)}`"
+            )
+            if not probe_ok:
                 ok = False
         except Exception as exc:
             ok = False

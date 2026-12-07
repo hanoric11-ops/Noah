@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **394** (включая 177 научных навыков K-Dense Inc., MIT — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **395** (включая 177 научных навыков K-Dense Inc. и UI/UX Pro Max Skill, MIT — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -384,6 +384,7 @@
 - **trip-planning** — Планирование путешествий: Полная подготовка поездки: маршрут по дням, жильё, транспорт, бюджет и список вещей.
 - **typography** — Типографика и шрифты: Подбор шрифтовых пар, размеров, интерлиньяжа и текстовой иерархии для дизайна и документов.
 - **ui-ux-pro** — UI/UX дизайн и аудит интерфейсов: Проектирование и разбор интерфейсов: визуальная иерархия, отступы, контраст, удобство клавиатуры и эргономика.
+- **ui-ux-pro-max** — UI/UX Pro Max — дизайн-система, палитры, шрифты и UX-правила: UI/UX design intelligence (`nextlevelbuilder/ui-ux-pro-max-skill`, MIT): 80 стилей, 194 палитры и UI-профиля, 74 шрифтовые пары, 141 UX-гайдлайн, 105 иконок, 25 диаграмм и 23 технологических стека (`html-tailwind`, `react`, `pyside6-qss`, `threejs`).
 - **umap-learn** — Applies UMAP-learn to nonlinear dimensionality reduction, 2D/3D embeddings, clustering preprocessing, supervised or semi-supervised UMAP, DensMAP, AlignedUMAP, and Parametric UMAP workflows.
 - **uncertainty-and-units** — Tracks physical units and propagates measurement uncertainty in scientific calculations using pint and uncertainties. Use for unit conversion and dimensional checking, GUM uncertainty budgets, Type A and Type B evaluation, coverage factors and expanded uncertainty, Monte Carlo propagation, significant-figure and plus-minus reporting, error propagation through curve fits, CODATA constants, auditing Python code for stripped units or broken uncertainty propagation, and order-of-magnitude plausibility checks using dimensionless groups (Reynolds, Peclet, Damkohler, Knudsen, Biot, Womersley), characteristic scales such as diffusion time or Debye length, and observed magnitude ranges. Trigger on "is this number physically reasonable", "sanity check these units", "what regime is this flow in", or a result that looks off by orders of magnitude.
 - **urlscan-check** — Проверка безопасности ссылок и доменов: Анализ подозрительных URL на признаки фишинга, подмену символов, опасные редиректы и соответствие белым спискам.

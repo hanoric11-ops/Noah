@@ -154,6 +154,14 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("pay.cloudtips.ru", "поддержка проекта через CloudTips"),
     # Node.js для n8n и локальной сборки веб-проектов
     ("nodejs.org", "официальный сайт Node.js (для n8n/npm)"),
+    ("registry.npmjs.org", "реестр пакетов npm (n8n / SillyTavern)"),
+    # Одобренные домены внешних компаньонов (System Informer, SillyTavern, Ouroboros, Winhance)
+    ("systeminformer.com", "портал монитора процессов System Informer"),
+    ("windows-internals.com", "документация System Informer"),
+    ("sillytavern.app", "портал SillyTavern"),
+    ("docs.sillytavern.app", "документация SillyTavern"),
+    ("ouroboros-agent.ai", "портал и документация Ouroboros"),
+    ("winhance.net", "портал утилиты настройки Windows Winhance"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.

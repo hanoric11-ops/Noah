@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import wave
 from dataclasses import asdict, dataclass, field
@@ -270,6 +271,7 @@ class VoiceCloneProfile:
     ref_wav: str
     ref_text: str
     language: str = "Russian"
+    x_vector_only: bool = False
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -277,17 +279,39 @@ class VoiceCloneProfile:
 
 
 class Qwen3TTSStudio:
-    """Адаптер студийного клонирования голоса (Qwen3-TTS 0.6B / qwentts.cpp).
+    """Адаптер студийного синтеза, дизайна и клонирования голоса (QwenLM/Qwen3-TTS + qwentts.cpp).
 
-    Не заменяет Blue TTS v3, а дополняет его опциональным 3-секундным
-    клонированием голоса при установленной библиотеке ``qwen_tts`` ИЛИ
-    нативном офлайн-бинарнике ``qwentts.cpp`` (``qwentts-cli``) и достаточном
-    бюджете памяти (VRAM <= 5–6 ГБ). При отсутствии весов/бинарника работает
-    честно через метаданные и предлагает фолбэк на Blue TTS v3.
+    Не заменяет Blue TTS v3, а дополняет его опциональными режимами Qwen3-TTS:
+      - CustomVoice (9 официальных тембров + управление эмоцией через ``instruct``);
+      - VoiceDesign (синтез нового голоса по текстовому описанию ``instruct``);
+      - Base 3s Voice Clone (клонирование по WAV >= 1.5 с + ``x_vector_only_mode``).
     """
 
     MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    MODEL_IDS: dict[str, str] = {
+        "base_0.6b": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        "custom_0.6b": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+        "base_1.7b": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        "custom_1.7b": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "voice_design_1.7b": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    }
+    CUSTOM_SPEAKERS: tuple[dict[str, str], ...] = (
+        {"id": "Vivian", "language": "Chinese", "description": "Яркий, выразительный молодой женский голос"},
+        {"id": "Serena", "language": "Chinese", "description": "Тёплый, мягкий женский голос"},
+        {"id": "Uncle_Fu", "language": "Chinese", "description": "Спокойный зрелый мужской тембр"},
+        {"id": "Dylan", "language": "Chinese", "description": "Молодой естественный мужской голос"},
+        {"id": "Eric", "language": "Chinese", "description": "Живой мужской голос с лёгкой хрипотцой"},
+        {"id": "Ryan", "language": "English", "description": "Динамичный мужской голос с чётким ритмом"},
+        {"id": "Aiden", "language": "English", "description": "Светлый американский мужский голос"},
+        {"id": "Ono_Anna", "language": "Japanese", "description": "Лёгкий игривый японский женский голос"},
+        {"id": "Sohee", "language": "Korean", "description": "Тёплый эмоциональный корейский женский голос"},
+    )
+    SUPPORTED_LANGUAGES: tuple[str, ...] = (
+        "Russian", "English", "Chinese", "Japanese", "Korean",
+        "German", "French", "Portuguese", "Spanish", "Italian", "Auto",
+    )
     ESTIMATED_VRAM_GB = 2.0
+    _MODEL_CACHE: dict[str, Any] = {}
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
         if data_dir is None:
@@ -354,12 +378,13 @@ class Qwen3TTSStudio:
         self._store_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def status(self) -> dict[str, Any]:
-        backend_installed = False
-        try:
-            import importlib.util
-            backend_installed = importlib.util.find_spec("qwen_tts") is not None
-        except Exception:
-            backend_installed = False
+        backend_installed = "qwen_tts" in sys.modules
+        if not backend_installed:
+            try:
+                import importlib.util
+                backend_installed = importlib.util.find_spec("qwen_tts") is not None
+            except Exception:
+                backend_installed = False
 
         cpp_bin = self._find_qwentts_bin()
         gguf_model = self._find_gguf_model()
@@ -377,8 +402,11 @@ class Qwen3TTSStudio:
 
         return {
             "primary_engine": "Blue TTS v3 (ONNX)",
-            "studio_backend": "Qwen3-TTS 0.6B (Python + qwentts.cpp)",
+            "studio_backend": "Qwen3-TTS (Python qwen_tts + qwentts.cpp)",
             "model_id": self.MODEL_ID,
+            "models": dict(self.MODEL_IDS),
+            "custom_speakers": [s["id"] for s in self.CUSTOM_SPEAKERS],
+            "languages": list(self.SUPPORTED_LANGUAGES),
             "backend_installed": backend_installed,
             "cpp_binary": cpp_bin or "",
             "cpp_model": gguf_model or "",
@@ -401,12 +429,13 @@ class Qwen3TTSStudio:
             },
             {
                 "id": "qwen3_tts",
-                "name": "Qwen3-TTS 0.6B (qwentts.cpp)",
+                "name": "Qwen3-TTS (Clone / CustomVoice / VoiceDesign)",
                 "role": "studio_clone",
                 "ready": bool((st["backend_installed"] or st["cpp_ready"]) and st["vram_budget_ok"]),
                 "note": (
-                    "Готов к клонированию голоса." if (st["backend_installed"] or st["cpp_ready"])
-                    else "Опционально: нужен пакет qwen_tts или бинарник qwentts-cli + .gguf."
+                    "Готов к клонированию голоса, CustomVoice (9 дикторов) и VoiceDesign."
+                    if (st["backend_installed"] or st["cpp_ready"])
+                    else "Опционально: установите пакет qwen-tts (pip install qwen-tts) или бинарник qwentts-cli + .gguf."
                 ),
             },
         ]
@@ -414,8 +443,8 @@ class Qwen3TTSStudio:
     def list_profiles(self) -> list[dict[str, Any]]:
         return list(self._load().values())
 
-    def register_profile(self, name: str, ref_wav: str, ref_text: str,
-                         language: str = "Russian") -> tuple[bool, str]:
+    def register_profile(self, name: str, ref_wav: str, ref_text: str = "",
+                         language: str = "Russian", x_vector_only: bool = False) -> tuple[bool, str]:
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")
         if not slug or len(slug) > 40:
             return False, "Некорректное имя профиля голоса (латиница/цифры/дефис, 1..40)."
@@ -431,8 +460,8 @@ class Qwen3TTSStudio:
             return False, f"Не удалось прочитать WAV: {exc}"
 
         transcript = str(ref_text or "").strip()
-        if len(transcript) < 3:
-            return False, "Укажите текст-расшифровку референсного аудио (ref_text)."
+        if not x_vector_only and len(transcript) < 3:
+            return False, "Укажите текст-расшифровку референсного аудио (ref_text) или включите x_vector_only."
 
         data = self._load()
         prof = VoiceCloneProfile(
@@ -440,10 +469,84 @@ class Qwen3TTSStudio:
             ref_wav=str(wav_path.resolve()),
             ref_text=transcript,
             language=str(language or "Russian"),
+            x_vector_only=bool(x_vector_only or not transcript),
         )
         data[slug] = prof.to_dict()
         self._save(data)
         return True, f"Голосовой профиль «{slug}» сохранён ({wav_path.name})."
+
+    @staticmethod
+    def _write_wav_output(target: Path, wav_out: Any, sr: int) -> None:
+        arr = wav_out[0] if isinstance(wav_out, (list, tuple)) else wav_out
+        if hasattr(arr, "detach"):
+            arr = arr.detach().cpu().numpy()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import soundfile as sf  # type: ignore
+            sf.write(str(target), arr, int(sr))
+            return
+        except Exception:
+            pass
+        import array
+        samples = [float(x) for x in (arr.tolist() if hasattr(arr, "tolist") else arr)]
+        pcm = array.array("h", [max(-32768, min(32767, int(v * 32767.0))) for v in samples])
+        with wave.open(str(target), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sr or 24000))
+            wf.writeframes(pcm.tobytes())
+
+    def _get_python_model(self, model_cls: Any, model_id: str) -> Any:
+        cached = self._MODEL_CACHE.get(model_id)
+        if cached is not None:
+            return cached
+        kwargs: dict[str, Any] = {}
+        try:
+            import torch  # type: ignore
+            if torch.cuda.is_available():
+                kwargs["device_map"] = "cuda:0"
+                kwargs["dtype"] = torch.bfloat16 if getattr(torch.cuda, "is_bf16_supported", lambda: False)() else torch.float16
+            else:
+                kwargs["device_map"] = "cpu"
+                kwargs["dtype"] = torch.float32
+        except Exception:
+            pass
+        tts = model_cls.from_pretrained(model_id, **kwargs) if kwargs else model_cls.from_pretrained(model_id)
+        self._MODEL_CACHE[model_id] = tts
+        return tts
+
+    def install_backend(self, dry_run: bool = False) -> dict[str, Any]:
+        """Подготовить или установить Python-пакет qwen-tts (QwenLM/Qwen3-TTS)."""
+        if getattr(sys, "frozen", False):
+            py_exe = shutil.which("python") or shutil.which("py") or shutil.which("python3")
+            if not py_exe:
+                return {
+                    "ok": False,
+                    "error": "В frozen-сборке Noah.exe нет системного Python для pip install qwen-tts; используйте qwentts-cli в data/bin/.",
+                }
+        else:
+            py_exe = sys.executable
+
+        cmd = [py_exe, "-m", "pip", "install", "qwen-tts", "soundfile"]
+        if dry_run or str(os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD", "")).strip() == "1":
+            return {
+                "ok": True,
+                "dry_run": True,
+                "command": cmd,
+                "note": "Предпросмотр установки qwen-tts + soundfile (без скачивания).",
+            }
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, shell=False)
+            ok_i = proc.returncode == 0
+            tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:]
+            return {
+                "ok": ok_i,
+                "command": cmd,
+                "output": "\n".join(tail),
+                "backend_installed": bool(ok_i),
+            }
+        except Exception as exc:
+            return {"ok": False, "command": cmd, "error": f"{type(exc).__name__}: {exc}"}
 
     def synthesize_or_fallback(
         self,
@@ -452,8 +555,13 @@ class Qwen3TTSStudio:
         profile_name: str = "",
         out_path: str | Path | None = None,
         fallback_voice: str = "maya",
+        mode: str = "auto",
+        speaker: str = "",
+        instruct: str = "",
+        language: str = "Russian",
+        model_variant: str = "0.6b",
     ) -> dict[str, Any]:
-        """Синтезировать речь через Qwen3-TTS (если установлен) или вернуть fallback-маршрут на Blue TTS."""
+        """Синтезировать речь через Qwen3-TTS (clone / custom_voice / voice_design) или вернуть Blue TTS fallback."""
         clean = strip_voice_markers(text)
         if not clean:
             return {"ok": False, "error": "Пустой текст для синтеза."}
@@ -461,9 +569,11 @@ class Qwen3TTSStudio:
         st = self.status()
         profiles = self._load()
         prof = profiles.get(str(profile_name or "").strip().lower()) if profile_name else None
+        req_mode = str(mode or "auto").strip().lower()
+        var = "1.7b" if str(model_variant or "").strip().lower().startswith("1.7") else "0.6b"
 
         # 1) Нативный офлайн-бэкенд qwentts.cpp (без PyTorch, лёгкий по VRAM)
-        if st.get("cpp_ready") and st.get("vram_budget_ok"):
+        if req_mode in ("auto", "clone") and st.get("cpp_ready") and st.get("vram_budget_ok"):
             try:
                 target = Path(out_path) if out_path else (
                     self._data_dir / f"qwen3_{prof['name'] if prof else 'base'}.wav"
@@ -477,7 +587,7 @@ class Qwen3TTSStudio:
                 ]
                 if prof is not None:
                     argv.extend(["--ref-audio", str(prof["ref_wav"]),
-                                 "--ref-text", str(prof["ref_text"])])
+                                 "--ref-text", str(prof.get("ref_text") or "")])
                 proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, shell=False)
                 if proc.returncode == 0 and target.is_file():
                     return {
@@ -489,25 +599,58 @@ class Qwen3TTSStudio:
             except Exception:
                 pass
 
-        # 2) Python-пакет qwen_tts (если установлен)
-        if st["backend_installed"] and prof is not None and st.get("vram_budget_ok"):
+        # 2) Python-пакет qwen_tts (VoiceDesign / CustomVoice / Base VoiceClone)
+        want_voice_design = req_mode == "voice_design" or (req_mode == "auto" and bool(instruct) and not speaker and prof is None)
+        want_custom = req_mode == "custom_voice" or (req_mode == "auto" and bool(speaker))
+        want_clone = prof is not None and req_mode in ("auto", "clone")
+
+        if st["backend_installed"] and st.get("vram_budget_ok") and (want_voice_design or want_custom or want_clone):
             try:
                 import qwen_tts  # type: ignore  # pragma: no cover
                 model_cls = getattr(qwen_tts, "Qwen3TTSModel", None)
                 if model_cls is not None:
-                    # Попытка локального синтеза через qwen_tts при наличии весов
-                    tts = model_cls.from_pretrained(self.MODEL_ID)
-                    wav_arr, sr = tts.generate_voice_clone(
-                        text=clean,
-                        language=prof.get("language", "Russian"),
-                        ref_audio=prof["ref_wav"],
-                        ref_text=prof["ref_text"],
-                    )
-                    target = Path(out_path) if out_path else (self._data_dir / f"qwen3_{prof['name']}.wav")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    import soundfile as sf  # type: ignore
-                    sf.write(str(target), wav_arr, int(sr))
-                    return {"ok": True, "engine": "qwen3-tts", "wav_path": str(target), "profile": prof["name"]}
+                    lang = str(language or (prof.get("language") if prof else "Russian") or "Russian")
+                    if want_voice_design:
+                        mid = self.MODEL_IDS["voice_design_1.7b"]
+                        tts = self._get_python_model(model_cls, mid)
+                        wavs, sr = tts.generate_voice_design(
+                            text=clean,
+                            language=lang,
+                            instruct=str(instruct or "Clear, warm, natural studio narrator voice."),
+                        )
+                        target = Path(out_path) if out_path else (self._data_dir / "qwen3_voice_design.wav")
+                        self._write_wav_output(target, wavs, int(sr))
+                        return {"ok": True, "engine": "qwen3-tts", "mode": "voice_design", "model_id": mid, "wav_path": str(target)}
+
+                    if want_custom:
+                        valid_names = {s["id"].lower(): s["id"] for s in self.CUSTOM_SPEAKERS}
+                        sp_name = valid_names.get(str(speaker or "Vivian").strip().lower(), str(speaker or "Vivian"))
+                        mid = self.MODEL_IDS[f"custom_{var}"]
+                        tts = self._get_python_model(model_cls, mid)
+                        wavs, sr = tts.generate_custom_voice(
+                            text=clean,
+                            language=lang,
+                            speaker=sp_name,
+                            instruct=str(instruct or ""),
+                        )
+                        target = Path(out_path) if out_path else (self._data_dir / f"qwen3_{sp_name.lower()}.wav")
+                        self._write_wav_output(target, wavs, int(sr))
+                        return {"ok": True, "engine": "qwen3-tts", "mode": "custom_voice", "speaker": sp_name, "model_id": mid, "wav_path": str(target)}
+
+                    if want_clone and prof is not None:
+                        mid = self.MODEL_IDS[f"base_{var}"]
+                        tts = self._get_python_model(model_cls, mid)
+                        xvec = bool(prof.get("x_vector_only")) or not bool(prof.get("ref_text"))
+                        wavs, sr = tts.generate_voice_clone(
+                            text=clean,
+                            language=lang,
+                            ref_audio=prof["ref_wav"],
+                            ref_text=prof.get("ref_text") or "",
+                            x_vector_only_mode=xvec,
+                        )
+                        target = Path(out_path) if out_path else (self._data_dir / f"qwen3_{prof['name']}.wav")
+                        self._write_wav_output(target, wavs, int(sr))
+                        return {"ok": True, "engine": "qwen3-tts", "mode": "clone", "model_id": mid, "wav_path": str(target), "profile": prof["name"]}
             except Exception as exc:
                 return {
                     "ok": True,
@@ -523,7 +666,7 @@ class Qwen3TTSStudio:
             "fallback_voice": fallback_voice if fallback_voice in BLUE_VOICES else "maya",
             "text": clean,
             "note": (
-                "Пакет qwen_tts не установлен или профиль не задан; "
+                "Пакет qwen_tts не установлен или не задан профиль/диктор; "
                 "используется основной движок Blue TTS v3 с эмоциональными сегментами."
             ),
         }
