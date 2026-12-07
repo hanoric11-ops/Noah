@@ -8,7 +8,7 @@ __pycache__/
 *.pyo
 *.bak
 *.bak_*
-data/
+/data/
 noah_report.txt
 panel_patch_report.txt
 voice_report.txt
@@ -21,7 +21,7 @@ runtime/manifest.json
 crash/
 logs/
 google_drive/
-data/speech/
+/data/speech/
 # Сборка exe / релизов (scripts/build_exe.py, prepare_release.py): временные артефакты
 build/
 dist/
