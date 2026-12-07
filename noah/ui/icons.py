@@ -83,6 +83,7 @@ _ICONS = {
     "star": ('<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8L3.5 9.7l5.9-.9L12 3.5Z"/>'),
     "play": ('<path d="M8 5.5v13l11-6.5-11-6.5Z"/>'),
     "arrow-right": ('<path d="M5 12h14M13 6l6 6-6 6"/>'),
+    "chevron-down": ('<path d="m6 9 6 6 6-6"/>'),
 }
 
 
@@ -181,3 +182,38 @@ def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
 def qpixmap(name: str, size: int = 22, color: str = "#cfd2ff"):
     """QPixmap из встроенной SVG (None без PySide6)."""
     return _render(name, size, color)
+
+
+def qss_icon_paths() -> tuple[str, str]:
+    """Сохранить SVG для QSS-контролов (галочка QCheckBox и стрелка QComboBox).
+
+    Возвращает POSIX-пути ``(check_svg, chevron_down_svg)`` для ``url(...)``
+    в Qt Style Sheet. При любой ошибке ФС возвращает пустые строки.
+    """
+    try:
+        import tempfile
+        from pathlib import Path
+        d = Path(tempfile.gettempdir()) / "noah_qss_icons_v1"
+        d.mkdir(parents=True, exist_ok=True)
+        chk = d / "check.svg"
+        chv = d / "chevron-down.svg"
+        chk_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" '
+            'viewBox="0 0 24 24" fill="none">'
+            '<path d="m5 12.5 4.5 4.5L19 7" stroke="#ffffff" stroke-width="2.8" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        )
+        chv_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
+            'viewBox="0 0 24 24" fill="none">'
+            '<path d="m6 9 6 6 6-6" stroke="#c4b5fd" stroke-width="2.2" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        )
+        if not chk.exists() or chk.read_text(encoding="utf-8", errors="ignore") != chk_svg:
+            chk.write_text(chk_svg, encoding="utf-8")
+        if not chv.exists() or chv.read_text(encoding="utf-8", errors="ignore") != chv_svg:
+            chv.write_text(chv_svg, encoding="utf-8")
+        return chk.as_posix(), chv.as_posix()
+    except Exception:
+        return "", ""
+

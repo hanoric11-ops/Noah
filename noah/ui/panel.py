@@ -33,7 +33,7 @@ from PySide6.QtGui import (
     QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen,
 )
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
     QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
     QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
@@ -259,6 +259,15 @@ QLineEdit, QComboBox {
     background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
     padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
 }
+QComboBox {
+    padding: 6px 30px 6px 12px; min-height: 20px;
+}
+QComboBox::drop-down {
+    subcontrol-origin: padding; subcontrol-position: top right; width: 26px;
+    border-left: 1px solid @BORDER@; border-top-right-radius: 10px;
+    border-bottom-right-radius: 10px; background: rgba(139, 92, 246, 0.10);
+}
+QComboBox::down-arrow { width: 12px; height: 12px; @CHEVRON_ARROW@ }
 QComboBox QLineEdit {
     border: none; background: transparent; padding: 0px; border-radius: 0px;
 }
@@ -266,8 +275,9 @@ QComboBox QLineEdit {
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border: 1px solid @ACCENT@; background: #16162a; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-    selection-background-color: rgba(139, 92, 246, 0.35); padding: 6px 8px; outline: none; }
-QComboBox QAbstractItemView::item { padding: 6px 14px; min-height: 24px; }
+    border-radius: 10px; selection-background-color: rgba(139, 92, 246, 0.35);
+    padding: 6px 6px; outline: none; }
+QComboBox QAbstractItemView::item { padding: 7px 12px; min-height: 24px; border-radius: 6px; }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
 QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
 
@@ -290,13 +300,13 @@ QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 16px; paddin
                    font-weight: 600; }
 QCheckBox { color: @TEXT1@; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
-                       border: 1px solid rgba(139, 92, 246, 0.40); background: @BG2@;
+                       border: 1px solid rgba(139, 92, 246, 0.45); background: @BG2@;
 
                        }
 
 QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
 QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
-                                image: none; }
+                                @CHECK_IMG@ }
 
 /* ---------- служебные ---------- */
 QMenu { background: @BG2@; border: 1px solid @BORDER_STRONG@; border-radius: 10px;
@@ -333,7 +343,12 @@ def make_qss(scale: int = 100) -> str:
     v0.9.0: «подгонять экран под себя» — масштаб интерфейса 90–130 %.
     """
     k = max(0.8, min(1.4, (scale or 100) / 100.0))
+    chk_path, chv_path = _icons.qss_icon_paths()
+    chk_rule = f"image: url({chk_path});" if chk_path else "image: none;"
+    chv_rule = f"image: url({chv_path});" if chv_path else "image: none;"
     qss = (_QSS_TEMPLATE
+           .replace("@CHECK_IMG@", chk_rule)
+           .replace("@CHEVRON_ARROW@", chv_rule)
            .replace("@BG0_@", BG0[1:])          # для альфы шапки #f2 + BG0
            .replace("@BG0@", BG0).replace("@BG1@", BG1).replace("@BG2@", BG2)
            .replace("@BG3@", BG3).replace("@ACCENT@", ACCENT).replace("@ACCENT_2@", ACCENT_2)
@@ -475,21 +490,24 @@ class FlowLayout(QLayout):
     # --- геометрия -------------------------------------------------------
     def _do_layout(self, rect, apply: bool):
         m = self.contentsMargins()
-        x = rect.x() + m.left()
+        left = rect.x() + m.left()
+        x = left
         y = rect.y() + m.top()
         line_h = 0
         right = rect.right() - m.right()
+        avail = max(40, right - left + 1)
         for it in self._items:
-            w = it.sizeHint().width()
-            h = it.sizeHint().height()
+            sh = it.sizeHint()
+            w = min(sh.width(), avail)
+            h = it.heightForWidth(w) if it.hasHeightForWidth() else sh.height()
             nx = x + w
-            if nx > right and line_h > 0:          # не влез — новая строка
-                x = rect.x() + m.left()
+            if nx - 1 > right and x > left:        # не влез — новая строка
+                x = left
                 y += line_h + self._spacing
                 line_h = 0
                 nx = x + w
             if apply:
-                it.setGeometry(QRect(QPoint(x, y), it.sizeHint()))
+                it.setGeometry(QRect(QPoint(x, y), QSize(w, h)))
             x = nx + self._spacing
             line_h = max(line_h, h)
         return y + line_h + m.bottom() - rect.y()
@@ -511,7 +529,7 @@ class FlowLayout(QLayout):
             s = it.minimumSize()
             if s.width() <= 0 or s.height() <= 0:
                 s = it.sizeHint()
-            w = max(w, s.width())
+            w = max(w, min(s.width(), 220))
             h = max(h, s.height())
         return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
 
@@ -521,6 +539,39 @@ class FlowLayout(QLayout):
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
+
+
+class _AdaptiveScrollArea(QScrollArea):
+    """QScrollArea, прижимающий ширину контента к ширине viewport без обрезки справа."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def _fit_content_width(self) -> None:
+        try:
+            w = self.widget()
+            vp = self.viewport()
+            if w is None or vp is None:
+                return
+            vw = vp.width()
+            if vw > 40:
+                w.setMaximumWidth(vw)
+                lay = w.layout()
+                if lay is not None:
+                    lay.activate()
+        except RuntimeError:
+            pass
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_content_width()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._fit_content_width)
 
 
 class Backdrop(QWidget):
@@ -808,12 +859,14 @@ class TitleBar(QFrame):
         self.search = QLineEdit()
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Глобальный поиск      Ctrl+K")
-        self.search.setFixedWidth(360)
+        self.search.setMinimumWidth(140)
+        self.search.setMaximumWidth(360)
+        self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(self._on_search_go)
         self.search.installEventFilter(self)
-        h.addWidget(self.search)
+        h.addWidget(self.search, 1)
 
         try:
             _n_hosts = len(supervisor_mod.get_allowed_hosts())
@@ -860,6 +913,11 @@ class TitleBar(QFrame):
 
     def mouseDoubleClickEvent(self, ev) -> None:  # noqa: N802
         self.panel._toggle_maximize()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        if getattr(self, "sub", None) is not None:
+            self.sub.setVisible(self.width() >= 900)
 
     # ---- поиск
     def _matches(self, query: str) -> list[tuple[str, str, object]]:
@@ -1503,17 +1561,52 @@ class Panel(QMainWindow):
         # v0.9.3: перестроение по свободному месту для ВСЕХ сеток Главной —
         # карточки статистики, «память+система» и нижняя сетка плавно
         # меняют раскладку вместо того, чтобы обрезаться.
+        if getattr(self, "_home_outer_box", None) is not None:
+            self._reflow_home_outer()
         if getattr(self, "_stat_grid", None) is not None:
             self._reflow_home_grids()
+        if getattr(self, "_avp_grid", None) is not None:
+            self._relayout_avatar_page()
+            self._relayout_avatar_gallery()
+        if getattr(self, "_mem_stat_grid", None) is not None:
+            self._reflow_memory_grids()
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
             self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
+
+    def _reflow_home_outer(self) -> None:
+        box = getattr(self, "_home_outer_box", None)
+        right = getattr(self, "_home_right", None)
+        left = getattr(self, "_home_left", None)
+        if box is None or right is None:
+            return
+        side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
+        avail = max(0, self.width() - side - 36)
+        stacked = avail < 680
+        want_dir = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
+        if box.direction() != want_dir:
+            box.setDirection(want_dir)
+            if stacked:
+                right.setMinimumWidth(0)
+                right.setMaximumWidth(16777215)
+                right.setMaximumHeight(360)
+                if left is not None:
+                    left.setMinimumWidth(0)
+            else:
+                right.setMinimumWidth(240)
+                right.setMaximumWidth(300)
+                right.setMaximumHeight(16777215)
+                if left is not None:
+                    left.setMinimumWidth(300)
 
     def _home_est_viewport(self) -> int:
         """Сколько ширины реально доступно центральной колонке Главной."""
         side = self._sidebar_widget.width() \
             if getattr(self, "_sidebar_widget", None) is not None else 0
-        right = self._home_right.width() \
-            if getattr(self, "_home_right", None) is not None else 0
+        box = getattr(self, "_home_outer_box", None)
+        stacked = (box is not None and box.direction() == QBoxLayout.TopToBottom)
+        right = 0 if stacked else (
+            self._home_right.width() if getattr(self, "_home_right", None) is not None else 0
+        )
         return max(0, self.width() - side - right - 64)
 
     def _grid_set_cols(self, grid: QGridLayout, widgets: list, cols: int,
@@ -1529,8 +1622,8 @@ class Panel(QMainWindow):
         nrows = (len(widgets) + cols - 1) // cols
         for r in range(nrows):
             grid.setRowStretch(r, 1 if stretch_rows else 0)
-        for c in range(cols):
-            grid.setColumnStretch(c, 1)
+        for c in range(max(4, cols)):
+            grid.setColumnStretch(c, 1 if c < cols else 0)
 
     def _reflow_home_grids(self) -> None:
         """Главная подстраивает раскладку под свободное место окна:
@@ -2838,6 +2931,8 @@ class Panel(QMainWindow):
         if idx == self.PAGE_HOME:
             self.bus.send({"type": "stats.get"})
             self._refresh_home()
+            self._reflow_home_outer()
+            self._reflow_home_grids()
         elif idx == self.PAGE_REMIND:
             self.bus.send({"type": "reminders.list"})
             self.bus.send({"type": "notifications.list"})
@@ -2857,6 +2952,7 @@ class Panel(QMainWindow):
             self.bus.send({"type": "personal.list", "kind": "projects"})
         elif idx == self.PAGE_MEMORY:
             self.bus.send({"type": "personal.list", "kind": "prefs"})
+            self._reflow_memory_grids()
         elif idx == self.PAGE_FILES:
             self.bus.send({"type": "files.status"})
             if self.files_search.text().strip():
@@ -2939,14 +3035,13 @@ class Panel(QMainWindow):
 
     def _home_page(self) -> QWidget:
         w = QWidget()
-        outer = QHBoxLayout(w)
+        outer = QBoxLayout(QBoxLayout.LeftToRight, w)
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(14)
+        self._home_outer_box = outer
 
         # ---------------- центральная колонка (прокручиваемая)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
+        scroll = _AdaptiveScrollArea()
         content = QWidget()
         cv = QVBoxLayout(content)
         cv.setContentsMargins(2, 0, 8, 2)
@@ -3219,15 +3314,13 @@ class Panel(QMainWindow):
         scroll.setWidget(content)
         # v0.9.3: пол ширины центральной колонки — иначе на узком окне layout
         # отдавал почти всё правой колонке (у неё max 300) и контент обрезался
-        scroll.setMinimumWidth(320)
+        scroll.setMinimumWidth(300)
+        self._home_left = scroll
         outer.addWidget(scroll, 1)
 
         # ---------------- правая колонка (в прокрутке: на низком окне
         # кнопки «Быстрые действия» не сжимаются и не обрезаются)
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QFrame.NoFrame)
-        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll = _AdaptiveScrollArea()
         right_scroll.setMinimumWidth(240)
         right_scroll.setMaximumWidth(300)
         right = QWidget()
@@ -3507,10 +3600,9 @@ class Panel(QMainWindow):
         cv.setSpacing(10)
 
         # Open-WebUI UX: верхняя панель выбора модели, безлимита, режима агента, ветки и артефакта
-        top_bar = QHBoxLayout()
-        top_bar.setSpacing(8)
+        top_bar = FlowLayout(margin=0, spacing=8)
         self.chat_model_cb = QComboBox()
-        self.chat_model_cb.setMinimumWidth(160)
+        self.chat_model_cb.setMinimumWidth(130)
         self.chat_model_cb.setToolTip("Быстрое переключение активной модели прямо в диалоге")
         self.chat_model_cb.addItem("auto")
         _no_wheel(self.chat_model_cb)
@@ -3527,7 +3619,6 @@ class Panel(QMainWindow):
         self.agent_mode_cb = QCheckBox("Агент-планировщик")
         self.agent_mode_cb.setToolTip("Запускать Planner + AgentPool для многошаговых задач")
         top_bar.addWidget(self.agent_mode_cb)
-        top_bar.addStretch(1)
 
         self.regen_btn = QPushButton("↻ Вариант")
         self.regen_btn.setObjectName("ghost")
@@ -3807,9 +3898,7 @@ class Panel(QMainWindow):
         outer.setContentsMargins(22, 20, 22, 20)
         outer.setSpacing(12)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
+        scroll = _AdaptiveScrollArea()
         content = QWidget()
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, 8, 2)
@@ -3817,6 +3906,7 @@ class Panel(QMainWindow):
 
         cap = QLabel("Память")
         cap.setObjectName("page")
+        cap.setWordWrap(True)
         v.addWidget(cap)
         sub = QLabel("Ной помнит диалоги и предпочтения в локальных базах SQLite — они "
                      "никогда не покидают ваш компьютер. Здесь видно, сколько накопилось, "
@@ -3827,9 +3917,11 @@ class Panel(QMainWindow):
 
         grid = QGridLayout()
         grid.setSpacing(12)
+        self._mem_stat_grid = grid
         self.card_mem_d, self.val_mem_d = self._stat_card("chat", "диалогов")
         self.card_mem_m, self.val_mem_m = self._stat_card("inbox", "сообщений")
         self.card_screen, self.val_screen = self._stat_card("eye", "заметил смен экрана")
+        self._mem_stat_cards = [self.card_mem_d, self.card_mem_m, self.card_screen]
         grid.addWidget(self.card_mem_d, 0, 0)
         grid.addWidget(self.card_mem_m, 0, 1)
         grid.addWidget(self.card_screen, 0, 2)
@@ -3840,9 +3932,8 @@ class Panel(QMainWindow):
         pv = QVBoxLayout(prefs_card)
         pv.setContentsMargins(16, 14, 16, 14)
         pv.setSpacing(8)
-        phead = QHBoxLayout()
+        phead = FlowLayout(margin=0, spacing=8)
         phead.addWidget(self._card_title("Что я о тебе знаю — по категориям"))
-        phead.addStretch(1)
         b_wiz = QPushButton("Пройти анкету заново")
         b_wiz.setObjectName("ghost")
         b_wiz.setCursor(Qt.PointingHandCursor)
@@ -3851,13 +3942,14 @@ class Panel(QMainWindow):
         pv.addLayout(phead)
         self.prefs_grid = QGridLayout()
         self.prefs_grid.setSpacing(8)
+        self._pref_cells: list[QWidget] = []
         pv.addLayout(self.prefs_grid)
-        prow = QHBoxLayout()
+        prow = FlowLayout(margin=0, spacing=8)
         self.prefs_result = QLabel("Заполняется из анкеты и живых фраз: «я люблю пиццу», "
                                    "«мой любимый фильм — …».")
         self.prefs_result.setObjectName("pageSub")
         self.prefs_result.setWordWrap(True)
-        prow.addWidget(self.prefs_result, 1)
+        prow.addWidget(self.prefs_result)
         b_pref_add = QPushButton("＋ Добавить")
         b_pref_add.setObjectName("ghost")
         b_pref_add.setCursor(Qt.PointingHandCursor)
@@ -3892,9 +3984,23 @@ class Panel(QMainWindow):
         outer.addWidget(scroll)
         return w
 
+    def _reflow_memory_grids(self) -> None:
+        side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
+        avail = max(240, self.width() - side - 64)
+        if getattr(self, "_mem_stat_grid", None) is not None and getattr(self, "_mem_stat_cards", None):
+            cols = 3 if avail >= 620 else (2 if avail >= 400 else 1)
+            self._grid_set_cols(self._mem_stat_grid, self._mem_stat_cards, cols, stretch_rows=False)
+        if getattr(self, "prefs_grid", None) is not None and getattr(self, "_pref_cells", None):
+            pcols = 3 if avail >= 720 else (2 if avail >= 450 else 1)
+            self._grid_set_cols(self.prefs_grid, self._pref_cells, pcols, stretch_rows=False)
+        if getattr(self, "clear_btn", None) is not None:
+            self.clear_btn.setMinimumWidth(min(320, max(160, avail - 40)))
+
     def _fill_prefs(self, items: list[dict]) -> None:
         """Категории предпочтений: кино, игры, музыка, еда, работа, интересы…"""
         self._prefs_cache = items
+        self._pref_cells = []
+        self.prefs_grid.setProperty("cols", None)
         # чистим сетку
         while self.prefs_grid.count():
             it = self.prefs_grid.takeAt(0)
@@ -3908,7 +4014,6 @@ class Panel(QMainWindow):
                 "Пока пусто. Пройдите анкету («Пройти анкету заново») или просто "
                 "говорите в чате: «я люблю пиццу», «мой любимый фильм — Матрица».")
             return
-        row, col = 0, 0
         ordered_cats = list(PREF_CATEGORIES)
         known_cats = {c[0] for c in PREF_CATEGORIES}
         for extra_cat in groups:
@@ -3924,6 +4029,7 @@ class Panel(QMainWindow):
             cv.setContentsMargins(10, 8, 10, 8)
             cv.setSpacing(3)
             cap2 = QLabel(f"{icon}  {title}")
+            cap2.setWordWrap(True)
             cap2.setStyleSheet(f"color:{ACCENT_TEXT}; font-weight:700; font-size:12px;"
                                "background: transparent;")
             cv.addWidget(cap2)
@@ -3936,11 +4042,8 @@ class Panel(QMainWindow):
                 more = QLabel(f"…и ещё {len(vals) - 5}")
                 more.setStyleSheet(f"color:{TEXT2}; font-size:11px; background: transparent;")
                 cv.addWidget(more)
-            self.prefs_grid.addWidget(cell, row, col)
-            col += 1
-            if col >= 3:
-                col = 0
-                row += 1
+            self._pref_cells.append(cell)
+        self._reflow_memory_grids()
         self.prefs_result.setText(
             f"Предпочтений: {len(items)} в {len(groups)} категориях. Это приватные данные "
             f"профиля «{self._profile_v}» — хранятся только на этом компьютере.")
@@ -4320,15 +4423,14 @@ class Panel(QMainWindow):
         outer = QVBoxLayout(w)
         outer.setContentsMargins(22, 20, 22, 20)
         outer.setSpacing(12)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
+        scroll = _AdaptiveScrollArea()
         content = QWidget()
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, 8, 2)
         v.setSpacing(12)
         cap = QLabel(title)
         cap.setObjectName("page")
+        cap.setWordWrap(True)
         if title_key:
             self._reg_i18n(cap, title_key, "text")
         v.addWidget(cap)
@@ -5183,26 +5285,29 @@ class Panel(QMainWindow):
             "галерея 40+ CC0-моделей Grab3D и импорт своих .vrm / .glb файлов.",
         )
         # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
-        top_row = QHBoxLayout()
+        top_row = QBoxLayout(QBoxLayout.LeftToRight)
         top_row.setSpacing(14)
+        self._avp_top_box = top_row
 
         # Левая карточка: живая сцена предпросмотра
         prev_card = self._card()
-        prev_card.setFixedWidth(290)
+        prev_card.setMinimumWidth(256)
+        prev_card.setMaximumWidth(296)
+        self._avp_prev_card = prev_card
         pv = QVBoxLayout(prev_card)
         pv.setContentsMargins(16, 14, 16, 14)
         pv.setSpacing(10)
         pv.addWidget(self._card_title("Живой предпросмотр"))
 
         self._avp_stage_box = QFrame()
-        self._avp_stage_box.setFixedSize(256, 256)
+        self._avp_stage_box.setFixedSize(252, 252)
         self._avp_stage_box.setStyleSheet(
             "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.62, "
             "stop:0 #231e4f, stop:0.65 #131129, stop:1 #0b0a17); "
             "border: 1px solid rgba(167, 139, 250, 0.35); border-radius: 16px; }"
         )
         stage_lay = QVBoxLayout(self._avp_stage_box)
-        stage_lay.setContentsMargins(18, 18, 18, 18)
+        stage_lay.setContentsMargins(14, 14, 14, 14)
         stage_lay.setAlignment(Qt.AlignCenter)
         self._avp_stage_lay = stage_lay
         self._avp_preview = None
@@ -5217,6 +5322,8 @@ class Panel(QMainWindow):
 
         # Правая карточка: Параметры + Тест мимики + Импорт
         ctrl_card = self._card()
+        ctrl_card.setMinimumWidth(0)
+        ctrl_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(ctrl_card)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(10)
@@ -5224,11 +5331,15 @@ class Panel(QMainWindow):
 
         form = QFormLayout()
         form.setSpacing(8)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
 
         # Размер на экране (90..280 px)
         sz_row = QHBoxLayout()
+        sz_row.setSpacing(8)
         cur_sz = int(self.cfg.get("ui", {}).get("avatar_size", 150) or 150)
         self.avp_size_slider = QSlider(Qt.Horizontal)
+        self.avp_size_slider.setMinimumWidth(80)
         self.avp_size_slider.setRange(90, 280)
         self.avp_size_slider.setValue(max(90, min(280, cur_sz)))
         self.avp_size_val = QLabel(f"{self.avp_size_slider.value()} px")
@@ -5240,11 +5351,13 @@ class Panel(QMainWindow):
 
         # Ракурс камеры 3D
         self.avp_cam_cmb = QComboBox()
-        _no_wheel(self.avp_cam_cmb)
+        self.avp_cam_cmb.setMinimumWidth(0)
+        self.avp_cam_cmb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         for clbl, cmode in (("Портрет (крупно)", "portrait"),
                             ("По пояс", "bust"),
                             ("В полный рост", "full")):
             self.avp_cam_cmb.addItem(clbl, cmode)
+        _no_wheel(self.avp_cam_cmb)
         cur_cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait").lower()
         cidx = self.avp_cam_cmb.findData(cur_cam)
         self.avp_cam_cmb.setCurrentIndex(cidx if cidx >= 0 else 0)
@@ -5255,21 +5368,23 @@ class Panel(QMainWindow):
 
         # Режим рендера (синхронизируется с Настройками)
         self.avp_rend_cmb = QComboBox()
-        _no_wheel(self.avp_rend_cmb)
+        self.avp_rend_cmb.setMinimumWidth(0)
+        self.avp_rend_cmb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         for rlbl, rval in (
             ("Авто (3D WebEngine + 2D откат)", "auto"),
             ("Живой 3D (WebEngine + Three.js / VRM)", "web3d"),
             ("Лёгкий 2D (QPainter)", "qpainter"),
         ):
             self.avp_rend_cmb.addItem(rlbl, rval)
+        _no_wheel(self.avp_rend_cmb)
         cur_r = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto").lower()
         ridx = self.avp_rend_cmb.findData(cur_r)
         self.avp_rend_cmb.setCurrentIndex(ridx if ridx >= 0 else 0)
         self.avp_rend_cmb.currentIndexChanged.connect(self._on_avatar_page_renderer_changed)
         form.addRow("Движок рендера:", self.avp_rend_cmb)
 
-        # Поверх окон + прогулка по экрану + сброс позиции
-        vis_row = QHBoxLayout()
+        # Поверх окон + прогулка по экрану + сброс позиции (переносится на узких окнах)
+        vis_row = FlowLayout(margin=0, spacing=8)
         self.avp_cb_show = QCheckBox("Показывать поверх всех окон")
         self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
         self.avp_cb_show.toggled.connect(self._on_avatar_page_show_toggled)
@@ -5280,14 +5395,16 @@ class Panel(QMainWindow):
         btn_reset_pos.setObjectName("miniGhost")
         btn_reset_pos.setCursor(Qt.PointingHandCursor)
         btn_reset_pos.clicked.connect(self._avatar_reset_position)
-        vis_row.addWidget(self.avp_cb_show, 1)
+        vis_row.addWidget(self.avp_cb_show)
         vis_row.addWidget(self.avp_cb_roam)
         vis_row.addWidget(btn_reset_pos)
         form.addRow("Оверлей:", vis_row)
         cv.addLayout(form)
 
         # Тест состояний и эмоций
-        cv.addWidget(QLabel("Проверка состояний и мимики:"))
+        _tst_lbl = QLabel("Проверка состояний и мимики:")
+        _tst_lbl.setWordWrap(True)
+        cv.addWidget(_tst_lbl)
         state_flow = FlowLayout(margin=0, spacing=6)
         for slbl, sval in (
             ("Покой", "idle"),
@@ -5366,16 +5483,18 @@ class Panel(QMainWindow):
         gv = QVBoxLayout(gal_card)
         gv.setContentsMargins(16, 14, 16, 14)
         gv.setSpacing(10)
-        gv.addWidget(self._card_title("Галерея персонажей (встроенные, Grab3D CC0 и свои файлы)"))
+        _gal_cap = self._card_title("Галерея персонажей (встроенные, Grab3D CC0 и свои файлы)")
+        _gal_cap.setWordWrap(True)
+        gv.addWidget(_gal_cap)
 
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(8)
+        filter_row = FlowLayout(margin=0, spacing=8)
         self.avp_search = QLineEdit()
+        self.avp_search.setMinimumWidth(200)
         self.avp_search.setPlaceholderText("Поиск персонажа по имени или описанию…")
         self.avp_search.textChanged.connect(lambda _t: self._rebuild_avatar_gallery())
         self.avp_cb_ready_only = QCheckBox("Только готовые")
         self.avp_cb_ready_only.toggled.connect(lambda _b: self._rebuild_avatar_gallery())
-        filter_row.addWidget(self.avp_search, 1)
+        filter_row.addWidget(self.avp_search)
         filter_row.addWidget(self.avp_cb_ready_only)
         gv.addLayout(filter_row)
 
@@ -5397,6 +5516,7 @@ class Panel(QMainWindow):
         self._avp_grid = QGridLayout(self._avp_grid_host)
         self._avp_grid.setContentsMargins(0, 4, 0, 0)
         self._avp_grid.setSpacing(10)
+        self._avp_cards: list[QWidget] = []
         gv.addWidget(self._avp_grid_host)
         v.addWidget(gal_card)
         v.addStretch(1)
@@ -5472,7 +5592,47 @@ class Panel(QMainWindow):
             self.avp_cb_roam.blockSignals(True)
             self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
             self.avp_cb_roam.blockSignals(False)
+        self._relayout_avatar_page()
         self._rebuild_avatar_gallery()
+
+    def _avatar_avail_width(self) -> int:
+        side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
+        return max(320, self.width() - side - 72)
+
+    def _relayout_avatar_page(self) -> None:
+        box = getattr(self, "_avp_top_box", None)
+        prev_card = getattr(self, "_avp_prev_card", None)
+        if box is None or prev_card is None:
+            return
+        avail = self._avatar_avail_width()
+        stacked = avail < 760
+        want_dir = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
+        if box.direction() != want_dir:
+            box.setDirection(want_dir)
+            if stacked:
+                prev_card.setMinimumWidth(0)
+                prev_card.setMaximumWidth(16777215)
+            else:
+                prev_card.setMinimumWidth(256)
+                prev_card.setMaximumWidth(296)
+
+    def _relayout_avatar_gallery(self, force: bool = False) -> None:
+        grid = getattr(self, "_avp_grid", None)
+        cards = getattr(self, "_avp_cards", None)
+        if grid is None or not cards:
+            return
+        host = getattr(self, "_avp_grid_host", None)
+        avail = host.width() if (host is not None and host.width() > 80) else (self._avatar_avail_width() - 40)
+        cols = 4 if avail >= 1060 else (3 if avail >= 740 else (2 if avail >= 470 else 1))
+        if not force and grid.property("cols") == cols:
+            return
+        grid.setProperty("cols", cols)
+        while grid.count():
+            grid.takeAt(0)
+        for idx, card in enumerate(cards):
+            grid.addWidget(card, idx // cols, idx % cols)
+        for c in range(4):
+            grid.setColumnStretch(c, 1 if c < cols else 0)
 
     def _set_avatar_gallery_cat(self, cat_id: str) -> None:
         self._avp_cat = cat_id
@@ -5483,6 +5643,8 @@ class Panel(QMainWindow):
     def _rebuild_avatar_gallery(self) -> None:
         if not hasattr(self, "_avp_grid"):
             return
+        self._avp_cards = []
+        self._avp_grid.setProperty("cols", None)
         while self._avp_grid.count():
             item = self._avp_grid.takeAt(0)
             wdg = item.widget()
@@ -5512,8 +5674,6 @@ class Panel(QMainWindow):
             empty.setObjectName("pageSub")
             self._avp_grid.addWidget(empty, 0, 0)
             return
-
-        cols = 3
         for idx, m in enumerate(rows):
             st = str(m["style"])
             is_act = (st == active_st)
@@ -5592,7 +5752,7 @@ class Panel(QMainWindow):
             desc_lbl = QLabel(str(m.get("desc", "")))
             desc_lbl.setObjectName("pageSub")
             desc_lbl.setWordWrap(True)
-            desc_lbl.setMaximumHeight(40)
+            desc_lbl.setMinimumHeight(32)
             cl.addWidget(desc_lbl)
 
             act_row = QHBoxLayout()
@@ -5636,7 +5796,8 @@ class Panel(QMainWindow):
                 act_row.addWidget(b_del)
 
             cl.addLayout(act_row)
-            self._avp_grid.addWidget(card, idx // cols, idx % cols)
+            self._avp_cards.append(card)
+        self._relayout_avatar_gallery(force=True)
 
     def _select_avatar_style(self, style: str) -> None:
         alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
@@ -6389,9 +6550,7 @@ class Panel(QMainWindow):
         v = QVBoxLayout(w)
         v.setContentsMargins(22, 20, 22, 20)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
+        scroll = _AdaptiveScrollArea()
         inner = QWidget()
         iv = QVBoxLayout(inner)
         iv.setContentsMargins(0, 0, 10, 0)
@@ -7244,12 +7403,12 @@ class Panel(QMainWindow):
         self.lbl_avatar_lib = QLabel("")
         self.lbl_avatar_lib.setWordWrap(True)
         flu.addRow(self.lbl_avatar_lib)
-        _avatar_row = QHBoxLayout()
+        _avatar_row = FlowLayout(margin=0, spacing=8)
         self.btn_avatar_install = QPushButton("Установить выбранный аватар")
         self.btn_avatar_install.setObjectName("ghost")
         self.btn_avatar_install.setCursor(Qt.PointingHandCursor)
         self.btn_avatar_install.clicked.connect(lambda _=False: self._avatar_install())
-        _avatar_row.addWidget(self.btn_avatar_install, 1)
+        _avatar_row.addWidget(self.btn_avatar_install)
         self.btn_avatar_import_vrm = QPushButton("Импорт .vrm / .glb…")
         self.btn_avatar_import_vrm.setObjectName("ghost")
         self.btn_avatar_import_vrm.setCursor(Qt.PointingHandCursor)
@@ -7260,6 +7419,8 @@ class Panel(QMainWindow):
         _avatar_row.addWidget(self.btn_avatar_import_vrm)
         flu.addRow("Библиотека:", _avatar_row)
         self.cmb_avatar_renderer = QComboBox()
+        self.cmb_avatar_renderer.setMinimumWidth(0)
+        self.cmb_avatar_renderer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         _no_wheel(self.cmb_avatar_renderer)
         for _rlbl, _rval in (
             ("Авто (3D WebEngine + QPainter откат)", "auto"),
@@ -7596,6 +7757,12 @@ class Panel(QMainWindow):
         self.lbl_settings_saved.setWordWrap(True)
         iv.addWidget(self.lbl_settings_saved)
         iv.addStretch(1)
+        for _fl_w in inner.findChildren(QFormLayout):
+            _fl_w.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+            _fl_w.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for _cmb_w in inner.findChildren(QComboBox):
+            _cmb_w.setMinimumWidth(0)
+            _cmb_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         scroll.setWidget(inner)
         v.addWidget(scroll)
 
@@ -7792,10 +7959,8 @@ class Panel(QMainWindow):
         """Обернуть страницу в прозрачную прокрутку: вместо сжатия/обрезания
         содержимого на невысоком окне появляется вертикальная прокрутка
         (v0.9.3 — «разделы не должны прятаться»)."""
-        sa = QScrollArea()
+        sa = _AdaptiveScrollArea()
         sa.setObjectName("pageScroll")
-        sa.setWidgetResizable(True)
-        sa.setFrameShape(QFrame.NoFrame)
         sa.setWidget(inner)
         return sa
 
@@ -11345,7 +11510,7 @@ class Panel(QMainWindow):
             self._toast(APP_NAME, "Встроенная голографическая сфера уже готова — файлы не нужны.",
                         5000)
             return
-        if style not in alib.GRAB3D_MODELS:
+        if not alib.is_grab3d_style(style):
             self._toast(APP_NAME, f"Модели «{style}» нет в каталоге Grab3D.", 6000)
             return
         name = alib.MODELS[style]["name"]

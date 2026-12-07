@@ -1652,6 +1652,37 @@ class NoahCore:
         except Exception:
             return None
 
+    def _sync_pref_to_mind(self, category: str, value: str) -> None:
+        """Синхронизировать предпочтение/привычку из PersonalStore в долговременную память Mind."""
+        if getattr(self, "_mind", None) is None:
+            return
+        cat = str(category or "").strip()
+        val = str(value or "").strip()
+        if not val:
+            return
+        try:
+            note_txt = f"{cat}: {val}" if cat else val
+            nid = self._mind.knowledge.remember(
+                note_txt,
+                topic=cat or None,
+                kind="привычка" if cat == "привычки" else "предпочтение",
+                importance=2,
+                source="личные_данные",
+            )
+            if nid:
+                try:
+                    self._mind.semantic.index_note(
+                        nid, note_txt, source="личные_данные", topic=cat or None,
+                    )
+                    self._mind.semantic.cognify(
+                        val, source="личные_данные", topic=cat or None,
+                        store_note=False, note_id=nid,
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     def _skills_context(self, text: str) -> str | None:
         """Блок системных навыков SKILL.md для контекста мозга.
 
@@ -1911,6 +1942,7 @@ class NoahCore:
                             for _cat, _val in _auto_prefs:
                                 if self._personal.prefs_add(_cat, _val, profile=self._profile):
                                     _added_any = True
+                                    self._sync_pref_to_mind(_cat, _val)
                             if _added_any and getattr(self, "_bus", None) is not None:
                                 self._bus.send({
                                     "type": "personal.list",
@@ -2024,6 +2056,15 @@ class NoahCore:
                             "длинных списков и голых ссылок URL; если нужно "
                             "дать большой вывод или код — кратко перескажи суть."})
 
+                    # Привычки и предпочтения пользователя из PersonalStore
+                    _prefs_ctx = ""
+                    if (is_default_owner or (scope is not None and scope.can_read_long_term)) and self._personal is not None:
+                        try:
+                            _pref_prof = self._profile if is_default_owner else scope.profile
+                            _prefs_ctx = self._personal.prefs_context_block(profile=_pref_prof)
+                        except Exception:
+                            _prefs_ctx = ""
+
                     # Главный системный промпт Ноя (язык профиля/UI, правила инструментов, дата, личность)
                     try:
                         from noah.prompts import build_system_prompt
@@ -2047,10 +2088,14 @@ class NoahCore:
                                     _sys_prompt += f"\nDefault user city: {_ucity}."
                         except Exception:
                             pass
+                        if _prefs_ctx:
+                            _sys_prompt += f"\n\n{_prefs_ctx}"
                         if _pb:
                             _sys_prompt += f"\n\n{_pb}"
                         chat_msgs.insert(0, {"role": "system", "content": _sys_prompt})
                     except Exception:
+                        if _prefs_ctx:
+                            chat_msgs.insert(0, {"role": "system", "content": _prefs_ctx})
                         if _pb:
                             chat_msgs.insert(0, {"role": "system", "content": _pb})
 
@@ -2506,6 +2551,7 @@ class NoahCore:
                         try:
                             self._personal.prefs_add(str(cat), str(v),
                                                      profile=self._profile)
+                            self._sync_pref_to_mind(str(cat), str(v))
                             n += 1
                         except Exception:
                             pass
@@ -2544,9 +2590,11 @@ class NoahCore:
                     "message": "личная база не доступна"}
         try:
             if action == "prefs.add":
-                self._personal.prefs_add(str(message.get("category", "")),
-                                         str(message.get("value", "")),
+                _pcat = str(message.get("category", ""))
+                _pval = str(message.get("value", ""))
+                self._personal.prefs_add(_pcat, _pval,
                                          profile=self._profile)
+                self._sync_pref_to_mind(_pcat, _pval)
                 return {"ok": True, "kind": "prefs",
                         "message": "Предпочтение добавлено."}
             if action == "prefs.delete":

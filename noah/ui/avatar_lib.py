@@ -162,6 +162,7 @@ _STYLE_GROUP_MAP = {
     "alien-grey": "scifi",
     "steampunk-inventor": "scifi",
     "android": "scifi",
+    "grab3d-android": "scifi",
     "samurai": "fantasy",
     "ninja": "fantasy",
     "elf": "fantasy",
@@ -191,13 +192,14 @@ _STYLE_GROUP_MAP = {
 }
 
 
-def _model_entry(slug: str) -> dict:
+def _model_entry(slug: str, style_id: str | None = None) -> dict:
     """Полная запись модели для панели/статуса (имя, размеры, адреса)."""
     m = GRAB3D_MODELS[slug]
-    ui_group = _STYLE_GROUP_MAP.get(slug, "casual")
+    ui_group = _STYLE_GROUP_MAP.get(style_id or slug, "casual")
     return {
         "name": str(m["name"]),
-        "style": slug,
+        "style": style_id or slug,
+        "grab_slug": slug,
         "builtin": False,
         "source": "Grab3D.com",
         "license": GRAB3D_LICENSE,
@@ -212,6 +214,24 @@ def _model_entry(slug: str) -> dict:
         "urls": glb_urls(slug),
         "url": GRAB3D,
     }
+
+
+def _resolve_grab3d_slug(style: str) -> str:
+    """Вернуть slug на Grab3D для стиля (учитывает алиас grab3d-android)."""
+    s = str(style or "").strip()
+    if s in GRAB3D_MODELS:
+        return s
+    entry = MODELS.get(s)
+    if isinstance(entry, dict):
+        gs = str(entry.get("grab_slug") or "").strip()
+        if gs in GRAB3D_MODELS:
+            return gs
+    return ""
+
+
+def is_grab3d_style(style: str) -> bool:
+    """Является ли стиль моделью каталога Grab3D."""
+    return bool(_resolve_grab3d_slug(style))
 
 
 MODELS: dict[str, dict] = {
@@ -237,6 +257,10 @@ MODELS: dict[str, dict] = {
 for _slug in GRAB3D_MODELS:
     if _slug not in MODELS:
         MODELS[_slug] = _model_entry(_slug)
+    else:
+        _alias = f"grab3d-{_slug}"
+        if _alias not in MODELS:
+            MODELS[_alias] = _model_entry(_slug, style_id=_alias)
 
 
 def is_builtin(style: str) -> bool:
@@ -925,7 +949,8 @@ def download_model(slug: str, variant: str = "glb", progress=None,
     или "auto" (rigged -> light -> full).
     """
     from noah.dlman import download
-    if slug not in GRAB3D_MODELS:
+    remote_slug = _resolve_grab3d_slug(slug)
+    if not remote_slug:
         raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
     v = str(variant or "glb").strip().lower()
     if only_variant:
@@ -940,8 +965,9 @@ def download_model(slug: str, variant: str = "glb", progress=None,
     else:
         order = ["full", "light", "rigged"]
 
-    urls = glb_urls(slug)
+    urls = glb_urls(remote_slug)
     dst = model_file(slug, "glb")
+    model_name = str((MODELS.get(slug) or GRAB3D_MODELS.get(remote_slug) or {}).get("name", slug))
     dl_kw = {"force": True} if force else {}
     last_err: Exception | None = None
     for cand in order:
@@ -952,7 +978,7 @@ def download_model(slug: str, variant: str = "glb", progress=None,
             return download(
                 f"avatar.{slug}.{cand}", url, dst, min_size=10_000,
                 progress=progress, on_done=on_done,
-                note_done=f"модель «{MODELS[slug]['name']}» уже скачана",
+                note_done=f"модель «{model_name}» уже скачана",
                 **dl_kw,
             )
         except Exception as e:
@@ -970,11 +996,13 @@ def download_portrait(slug: str, progress=None, on_done=None) -> Path:
     недоступно — честная ошибка dlman, аватар остаётся прежним.
     """
     from noah.dlman import download
-    if slug not in GRAB3D_MODELS:
+    remote_slug = _resolve_grab3d_slug(slug)
+    if not remote_slug:
         raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
     dst = portrait_file(slug)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    model_name = str((MODELS.get(slug) or GRAB3D_MODELS.get(remote_slug) or {}).get("name", slug))
     return download(f"avatar.{slug}.portrait",
-                    GRAB3D_PREVIEW.format(slug=slug), dst, min_size=500,
+                    GRAB3D_PREVIEW.format(slug=remote_slug), dst, min_size=500,
                     progress=progress, on_done=on_done,
-                    note_done=f"портрет «{MODELS[slug]['name']}» уже скачан")
+                    note_done=f"портрет «{model_name}» уже скачан")

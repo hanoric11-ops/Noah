@@ -616,6 +616,7 @@ function createExpressiveFaceAssembly({
   browColor = 0x38bdf8,
   mouthColor = 0x22d3ee,
   cheekColor = 0xf472b6,
+  lidColor = 0x16203a,
   eyeSep = 0.052,
   eyeScaleX = 1.0,
   eyeScaleY = 1.0,
@@ -625,63 +626,80 @@ function createExpressiveFaceAssembly({
   const faceGroup = new THREE.Group();
 
   const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xe2f8ff,
+    color: 0xeefbff,
     emissive: eyeColor,
-    emissiveIntensity: 0.95,
-    roughness: 0.15,
-    metalness: 0.1,
+    emissiveIntensity: 0.72,
+    roughness: 0.12,
+    metalness: 0.08,
   });
   const irisMat = new THREE.MeshStandardMaterial({
     color: eyeColor,
     emissive: eyeColor,
-    emissiveIntensity: 1.55,
-    roughness: 0.12,
+    emissiveIntensity: 1.50,
+    roughness: 0.10,
   });
-  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x050816 });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x050918 });
   const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const lidMat = new THREE.MeshStandardMaterial({
-    color: 0x0b1224,
-    roughness: 0.35,
-    metalness: 0.7,
+    color: lidColor,
+    emissive: browColor,
+    emissiveIntensity: 0.35,
+    roughness: 0.28,
+    metalness: 0.35,
+  });
+  const botLidMat = new THREE.MeshStandardMaterial({
+    color: lidColor,
+    emissive: eyeColor,
+    emissiveIntensity: 0.22,
+    roughness: 0.32,
+    transparent: true,
+    opacity: 0.55,
   });
 
   const makeEye = (side) => {
     const g = new THREE.Group();
     g.position.set(side * eyeSep, 0.018, 0.0);
     if (almond) {
-      g.rotation.z = side * -0.14;
+      g.rotation.z = side * -0.11;
     }
 
     const sclera = new THREE.Mesh(
-      new THREE.SphereGeometry(0.022, 20, 16),
+      new THREE.SphereGeometry(0.0215, 24, 18),
       scleraMat,
     );
-    sclera.scale.set(1.05 * eyeScaleX, 0.95 * eyeScaleY, 0.42);
+    sclera.scale.set(1.06 * eyeScaleX, 0.94 * eyeScaleY, 0.38);
     g.add(sclera);
 
     const pupilGroup = new THREE.Group();
-    pupilGroup.position.set(0, 0, 0.0085);
-    const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0125, 20), irisMat);
-    iris.scale.set(eyeScaleX * 0.95, eyeScaleY * 0.95, 1);
-    const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.0072, 16), pupilMat);
+    pupilGroup.position.set(0, 0, 0.0082);
+    const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0124, 24), irisMat);
+    iris.scale.set(eyeScaleX * 0.96, eyeScaleY * 0.96, 1);
+    const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.0068, 18), pupilMat);
     pupil.position.z = 0.0012;
-    const glint = new THREE.Mesh(new THREE.CircleGeometry(0.0032, 12), glintMat);
-    glint.position.set(0.0045, 0.0048, 0.0024);
-    pupilGroup.add(iris, pupil, glint);
+    const glint = new THREE.Mesh(new THREE.CircleGeometry(0.0033, 12), glintMat);
+    glint.position.set(0.0044, 0.0048, 0.0024);
+    const glintSmall = new THREE.Mesh(new THREE.CircleGeometry(0.0016, 10), glintMat);
+    glintSmall.position.set(-0.0032, -0.0035, 0.0024);
+    pupilGroup.add(iris, pupil, glint, glintSmall);
     g.add(pupilGroup);
 
+    // Изящная изогнутая дуга-веко вместо чёрного прямоугольника
     const topLid = new THREE.Mesh(
-      new THREE.BoxGeometry(0.052 * eyeScaleX, 0.026 * eyeScaleY, 0.012),
+      new THREE.TorusGeometry(0.0225 * eyeScaleX, 0.0020, 8, 22, Math.PI * 0.92),
       lidMat,
     );
-    topLid.position.set(0, 0.024 * eyeScaleY, 0.008);
+    topLid.rotation.z = Math.PI * 0.04;
+    topLid.scale.set(1.0, 0.78 * eyeScaleY, 0.65);
+    topLid.position.set(0, 0.003 * eyeScaleY, 0.0088);
     g.add(topLid);
 
     const botLid = new THREE.Mesh(
-      new THREE.BoxGeometry(0.050 * eyeScaleX, 0.020 * eyeScaleY, 0.012),
-      lidMat,
+      new THREE.TorusGeometry(0.0215 * eyeScaleX, 0.0014, 8, 20, Math.PI * 0.86),
+      botLidMat,
     );
-    botLid.position.set(0, -0.024 * eyeScaleY, 0.008);
+    botLid.rotation.z = Math.PI * 1.07;
+    botLid.scale.set(1.0, 0.72 * eyeScaleY, 0.65);
+    botLid.position.set(0, -0.003 * eyeScaleY, 0.0086);
     g.add(botLid);
 
     faceGroup.add(g);
@@ -699,9 +717,9 @@ function createExpressiveFaceAssembly({
     roughness: 0.2,
   });
   const makeBrow = (side) => {
-    const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.0036, 0.036, 4, 10), browMat);
+    const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.0032, 0.036, 4, 12), browMat);
     b.rotation.z = Math.PI / 2;
-    b.position.set(side * eyeSep, 0.054, 0.010);
+    b.position.set(side * eyeSep, 0.052, 0.010);
     faceGroup.add(b);
     return b;
   };
@@ -721,31 +739,32 @@ function createExpressiveFaceAssembly({
   cheekR.position.set(-eyeSep * 1.15, -0.012, 0.006);
   faceGroup.add(cheekL, cheekR);
 
-  // Рот: светящаяся полость + 5 сегментов верхней губы + 5 сегментов нижней губы
+  // Рот: светящаяся полость (видна только при открытии!) + плавные сегменты верхней и нижней губ
   const mouthGroup = new THREE.Group();
-  mouthGroup.position.set(0, -0.044, 0.011);
+  mouthGroup.position.set(0, -0.043, 0.011);
   faceGroup.add(mouthGroup);
 
   const cavityMat = new THREE.MeshBasicMaterial({
-    color: 0x040712,
+    color: 0x0d0a1f,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.0,
   });
-  const cavity = new THREE.Mesh(new THREE.CircleGeometry(0.022, 20), cavityMat);
-  cavity.scale.set(1.2, 0.05, 1.0);
-  cavity.position.z = -0.0015;
+  const cavity = new THREE.Mesh(new THREE.CircleGeometry(0.019, 22), cavityMat);
+  cavity.scale.set(1.0, 0.05, 1.0);
+  cavity.position.z = -0.0012;
+  cavity.visible = false;
   mouthGroup.add(cavity);
 
   const lipMat = new THREE.MeshStandardMaterial({
     color: mouthColor,
     emissive: mouthColor,
-    emissiveIntensity: 1.6,
-    roughness: 0.2,
+    emissiveIntensity: 1.45,
+    roughness: 0.18,
   });
   const topSegs = [];
   const botSegs = [];
   const segCount = 5;
-  const segGeo = new THREE.SphereGeometry(0.0062, 12, 10);
+  const segGeo = new THREE.SphereGeometry(0.0030, 12, 10);
   for (let i = 0; i < segCount; i += 1) {
     const tMesh = new THREE.Mesh(segGeo, lipMat);
     const bMesh = new THREE.Mesh(segGeo, lipMat);
@@ -763,6 +782,7 @@ function createExpressiveFaceAssembly({
     cheekMat,
     mouthGroup,
     cavity,
+    cavityMat,
     lipMat,
     topSegs,
     botSegs,
@@ -781,36 +801,47 @@ function updateExpressiveFace(face, nowS, lookX, lookY, blinkVal, mouthOpen, mou
   const wAlert = weights.alert || 0;
 
   // 1) Движение зрачков по всему экрану (lookX: + вправо зрителя; lookY: + вверх)
-  const px = THREE.MathUtils.clamp(lookX, -1, 1) * 0.0095;
-  const py = THREE.MathUtils.clamp(lookY, -1, 1) * 0.0075;
+  const px = THREE.MathUtils.clamp(lookX, -1, 1) * 0.0092;
+  const py = THREE.MathUtils.clamp(lookY, -1, 1) * 0.0072;
   face.eyeL.pupilGroup.position.x = px;
   face.eyeL.pupilGroup.position.y = py;
   face.eyeR.pupilGroup.position.x = px;
   face.eyeR.pupilGroup.position.y = py;
 
-  // Размер зрачка/глаза на эмоции
-  const eyeZoom = 1.0 + wAlert * 0.24 + wCurious * 0.12 - wFocused * 0.14;
-  face.eyeL.sclera.scale.y = 0.95 * face.eyeScaleY * eyeZoom;
-  face.eyeR.sclera.scale.y = 0.95 * face.eyeScaleY * eyeZoom;
-  face.eyeL.pupil.scale.setScalar(1.0 + wCurious * 0.18 - wAlert * 0.18);
-  face.eyeR.pupil.scale.setScalar(1.0 + wCurious * 0.18 - wAlert * 0.18);
+  // Размер и раскрытие глаза при моргании + эмоциях
+  const eyeZoom = 1.0 + wAlert * 0.20 + wCurious * 0.10 - wFocused * 0.14;
+  const blinkSquash = Math.max(0.07, 1.0 - blinkVal * 0.92);
+  const openScaleY = 0.94 * face.eyeScaleY * eyeZoom * blinkSquash * (1.0 - wHappy * 0.14);
+  face.eyeL.sclera.scale.y = openScaleY;
+  face.eyeR.sclera.scale.y = openScaleY;
 
-  // Веки: моргание + счастливый прищур + фокус
-  const focusSquint = wFocused * 0.30;
-  const alertLift = wAlert * 0.22;
-  const happyCheekLift = wHappy * 0.44;
-  const topOpenOffset = (0.025 * face.eyeScaleY) * (1.0 - Math.max(blinkVal * 0.95, focusSquint) + alertLift);
-  const botOpenOffset = -(0.025 * face.eyeScaleY) * (1.0 - Math.max(blinkVal * 0.72, happyCheekLift) + alertLift * 0.6);
+  const pupilVisible = blinkVal < 0.72;
+  face.eyeL.pupilGroup.visible = pupilVisible;
+  face.eyeR.pupilGroup.visible = pupilVisible;
+  face.eyeL.pupilGroup.scale.set(1.0, Math.max(0.15, blinkSquash), 1.0);
+  face.eyeR.pupilGroup.scale.set(1.0, Math.max(0.15, blinkSquash), 1.0);
+  face.eyeL.pupil.scale.setScalar(1.0 + wCurious * 0.16 - wAlert * 0.16);
+  face.eyeR.pupil.scale.setScalar(1.0 + wCurious * 0.16 - wAlert * 0.16);
 
-  face.eyeL.topLid.position.y = topOpenOffset;
-  face.eyeR.topLid.position.y = topOpenOffset;
-  face.eyeL.botLid.position.y = botOpenOffset;
-  face.eyeR.botLid.position.y = botOpenOffset;
+  // Плавный изгиб ресничных век-дуг (при открытых глазах изящно облегают контур глаза)
+  const lidScaleY = (0.78 - blinkVal * 0.68 - wFocused * 0.16 + wAlert * 0.14) * face.eyeScaleY * eyeZoom;
+  const lidCenterY = (0.003 - blinkVal * 0.005) * face.eyeScaleY;
+  face.eyeL.topLid.scale.y = Math.max(0.08, lidScaleY);
+  face.eyeR.topLid.scale.y = Math.max(0.08, lidScaleY);
+  face.eyeL.topLid.position.y = lidCenterY;
+  face.eyeR.topLid.position.y = lidCenterY;
+
+  const botLidY = (-0.003 + wHappy * 0.004 + blinkVal * 0.004) * face.eyeScaleY;
+  const botLidScale = (0.72 - wHappy * 0.25 - blinkVal * 0.55) * face.eyeScaleY;
+  face.eyeL.botLid.position.y = botLidY;
+  face.eyeR.botLid.position.y = botLidY;
+  face.eyeL.botLid.scale.y = Math.max(0.08, botLidScale);
+  face.eyeR.botLid.scale.y = Math.max(0.08, botLidScale);
 
   // 2) Брови (независимо левая/правая)
-  const baseBrowY = 0.053;
-  const browYL = baseBrowY + wHappy * 0.006 + wCurious * 0.013 - wFocused * 0.009 + wAlert * 0.015;
-  const browYR = baseBrowY + wHappy * 0.006 - wCurious * 0.005 - wFocused * 0.009 + wAlert * 0.015;
+  const baseBrowY = 0.050;
+  const browYL = baseBrowY + wHappy * 0.006 + wCurious * 0.012 - wFocused * 0.009 + wAlert * 0.014;
+  const browYR = baseBrowY + wHappy * 0.006 - wCurious * 0.005 - wFocused * 0.009 + wAlert * 0.014;
   face.browL.position.y = browYL;
   face.browR.position.y = browYR;
 
@@ -822,14 +853,19 @@ function updateExpressiveFace(face, nowS, lookX, lookY, blinkVal, mouthOpen, mou
   // Румянец при радости
   face.cheekMat.opacity = wHappy * 0.42;
 
-  // 3) 8+ сегментов живого 3D-рта (липсинк + улыбка/удивление/фокус)
-  const openAmt = THREE.MathUtils.clamp(mouthOpen + wAlert * 0.46 + wCurious * 0.08, 0.0, 1.15);
-  const spread = face.mouthWidth * (0.86 + mouthWidthMod * 0.26 + wHappy * 0.28 - wAlert * 0.28 - wFocused * 0.16);
-  const cornerSmile = wHappy * 0.021 + wCurious * 0.006 - wFocused * 0.004 - wAlert * 0.006;
+  // 3) Плавный непрерывный контур губ + скрытая в покое полость рта
+  const openAmt = THREE.MathUtils.clamp(mouthOpen + wAlert * 0.42 + wCurious * 0.06, 0.0, 1.15);
+  const spread = face.mouthWidth * (0.86 + mouthWidthMod * 0.22 + wHappy * 0.24 - wAlert * 0.26 - wFocused * 0.14);
+  const cornerSmile = wHappy * 0.020 + wCurious * 0.006 - wFocused * 0.003 - wAlert * 0.005;
 
+  const cavShow = openAmt > 0.055;
+  face.cavity.visible = cavShow;
+  if (face.cavityMat) {
+    face.cavityMat.opacity = cavShow ? THREE.MathUtils.clamp((openAmt - 0.05) * 1.45, 0.0, 0.82) : 0.0;
+  }
   face.cavity.scale.set(
-    THREE.MathUtils.clamp((spread / 0.068) * 1.25, 0.60, 1.6),
-    THREE.MathUtils.clamp(0.06 + openAmt * 1.45, 0.05, 1.55),
+    THREE.MathUtils.clamp((spread / 0.068) * 0.92, 0.42, 1.15),
+    THREE.MathUtils.clamp(openAmt * 0.95, 0.04, 1.10),
     1.0,
   );
 
@@ -837,24 +873,28 @@ function updateExpressiveFace(face, nowS, lookX, lookY, blinkVal, mouthOpen, mou
   for (let i = 0; i < nSeg; i += 1) {
     const u = (i / (nSeg - 1)) * 2.0 - 1.0; // -1 .. +1
     const arch = 1.0 - u * u;               // центр=1, края=0
-    const x = u * spread * 0.52;
-    const smileLift = (1.0 - arch) * cornerSmile;
-    const speakArchTop = arch * openAmt * 0.016;
-    const speakDropBot = arch * openAmt * 0.028;
+    const x = u * spread * 0.50;
+    const smileLift = (1.0 - arch) * cornerSmile + wHappy * 0.002;
+    const speakArchTop = arch * openAmt * 0.015;
+    const speakDropBot = arch * openAmt * 0.026;
 
-    const topY = smileLift + speakArchTop + arch * 0.002;
-    const botY = smileLift - speakDropBot - arch * 0.002;
+    const restGap = openAmt > 0.05 ? 0.0018 : 0.0005;
+    const topY = smileLift + speakArchTop + arch * restGap;
+    const botY = smileLift - speakDropBot - arch * restGap;
 
     const ts = face.topSegs[i];
     const bs = face.botSegs[i];
     ts.position.set(x, topY, 0.002);
     bs.position.set(x, botY, 0.002);
 
-    const sx = (spread / nSeg) * 2.35;
-    ts.scale.set(sx, 0.62 + openAmt * 0.25, 0.72);
-    bs.scale.set(sx, 0.66 + openAmt * 0.35, 0.72);
+    const taper = 0.72 + 0.36 * arch;
+    const sx = (spread / nSeg) * 2.25;
+    ts.scale.set(sx, (0.58 + openAmt * 0.20) * taper, 0.55);
+    bs.scale.set(sx, (0.62 + openAmt * 0.28) * taper, 0.55);
+    ts.rotation.z = -u * (cornerSmile * 16.0 + openAmt * 0.42);
+    bs.rotation.z = -u * (cornerSmile * 16.0 - openAmt * 0.55);
   }
-  face.lipMat.emissiveIntensity = 1.45 + openAmt * 0.9 + wHappy * 0.45;
+  face.lipMat.emissiveIntensity = 1.35 + openAmt * 0.85 + wHappy * 0.40;
 }
 
 /**
@@ -1177,7 +1217,8 @@ function buildBuiltinAria() {
   coreGroup.position.set(0, 1.18, 0);
   root.add(coreGroup);
 
-  const coreAsm = createPlasmaCoreAssembly(colPrimary, colSecondary, colAccent, 0.96, 0.285);
+  const coreAsm = createPlasmaCoreAssembly(colPrimary, colSecondary, colAccent, 0.88, 0.275);
+  coreAsm.eqRingGroup.position.set(0, 0, -0.055);
   coreGroup.add(coreAsm.group);
 
   // Внешняя жемчужно-хрустальная оболочка под лицо Арии
@@ -1191,7 +1232,7 @@ function buildBuiltinAria() {
     transparent: true,
     opacity: 0.34,
   });
-  const glassOrb = new THREE.Mesh(new THREE.SphereGeometry(0.215, 32, 24), shellMat);
+  const glassOrb = new THREE.Mesh(new THREE.SphereGeometry(0.198, 32, 24), shellMat);
   coreGroup.add(glassOrb);
 
   // Ажурная диадема-корона над сферой
@@ -1224,37 +1265,58 @@ function buildBuiltinAria() {
   });
 
   const crown = new THREE.Group();
-  crown.position.set(0, 0.23, 0);
+  crown.position.set(0, 0.202, 0);
   coreGroup.add(crown);
+  const tiaraArch = new THREE.Mesh(
+    new THREE.TorusGeometry(0.112, 0.0045, 8, 28, Math.PI * 0.92),
+    hudAccentMat,
+  );
+  tiaraArch.rotation.z = Math.PI * 0.04;
+  tiaraArch.position.set(0, -0.015, 0.03);
+  crown.add(tiaraArch);
   for (let i = -2; i <= 2; i += 1) {
     const spike = new THREE.Mesh(
-      new THREE.OctahedronGeometry(i === 0 ? 0.026 : 0.017, 0),
+      new THREE.OctahedronGeometry(i === 0 ? 0.021 : 0.014, 0),
       i === 0 ? hudAccentMat : hudSecondaryMat,
     );
-    spike.scale.set(0.65, 2.1 - Math.abs(i) * 0.35, 0.65);
-    spike.position.set(i * 0.036, 0.025 - Math.abs(i) * 0.008, -Math.abs(i) * 0.012);
+    spike.scale.set(0.62, 1.75 - Math.abs(i) * 0.28, 0.62);
+    spike.position.set(i * 0.032, 0.018 - Math.abs(i) * 0.006, -Math.abs(i) * 0.010);
     spike.rotation.z = -i * 0.18;
     crown.add(spike);
   }
 
-  // 4 сочленённых хрустальных крыла-лепестка (левые и правые, с двойным суставом)
+  // Боковые кристаллы-серёжки на ободе
+  for (const side of [1, -1]) {
+    const earGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.018, 0), hudAccentMat);
+    earGem.scale.set(0.55, 1.5, 0.65);
+    earGem.position.set(side * 0.198, 0.005, 0.01);
+    coreGroup.add(earGem);
+  }
+
+  // 4 сочленённых веерообразных крыла-лепестка (левые и правые, отведены назад за силуэт)
   const makeWing = (side, upper) => {
     const rootPivot = new THREE.Group();
-    rootPivot.position.set(side * 0.20, upper ? 0.06 : -0.05, -0.04);
+    rootPivot.position.set(side * 0.185, upper ? 0.055 : -0.052, -0.078);
     coreGroup.add(rootPivot);
 
-    const bladeGeo = new THREE.OctahedronGeometry(0.11, 1);
+    const bladeGeo = new THREE.OctahedronGeometry(0.095, 1);
     const blade = new THREE.Mesh(bladeGeo, upper ? hudPrimaryMat : hudSecondaryMat);
-    blade.scale.set(1.45, 0.32, 0.16);
-    blade.position.set(side * 0.13, 0, 0);
+    blade.scale.set(1.38, 0.34, 0.12);
+    blade.position.set(side * 0.115, 0, 0);
     rootPivot.add(blade);
 
+    const subFeather = new THREE.Mesh(new THREE.OctahedronGeometry(0.072, 1), hudSecondaryMat);
+    subFeather.scale.set(1.20, 0.24, 0.10);
+    subFeather.position.set(side * 0.095, upper ? 0.028 : -0.028, -0.010);
+    subFeather.rotation.z = side * (upper ? 0.22 : -0.22);
+    rootPivot.add(subFeather);
+
     const tipPivot = new THREE.Group();
-    tipPivot.position.set(side * 0.24, 0, 0);
+    tipPivot.position.set(side * 0.215, 0, 0);
     rootPivot.add(tipPivot);
-    const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), hudAccentMat);
-    tip.scale.set(1.5, 0.24, 0.12);
-    tip.position.set(side * 0.11, 0, 0);
+    const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.074, 0), hudAccentMat);
+    tip.scale.set(1.42, 0.22, 0.10);
+    tip.position.set(side * 0.098, 0, 0);
     tipPivot.add(tip);
 
     return { rootPivot, tipPivot, side, upper };
@@ -1266,20 +1328,23 @@ function buildBuiltinAria() {
     makeWing(-1, false),
   ];
 
-  // Грациозный астральный шлейф снизу (для режима 'bust' и 'full')
+  // Грациозный астральный шлейф снизу (кристальный воротник + плавная светящаяся мантия)
   const tailPivot1 = new THREE.Group();
-  tailPivot1.position.set(0, -0.22, -0.01);
+  tailPivot1.position.set(0, -0.20, -0.01);
   coreGroup.add(tailPivot1);
-  const dressRing1 = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.16, 0.26, 20, 1, true), shellMat);
-  dressRing1.position.y = -0.13;
+  const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.008, 10, 26), hudAccentMat);
+  collarRing.rotation.x = Math.PI / 2 - 0.12;
+  tailPivot1.add(collarRing);
+  const dressRing1 = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.128, 0.22, 24, 1, true), shellMat);
+  dressRing1.position.y = -0.11;
   tailPivot1.add(dressRing1);
 
   const tailPivot2 = new THREE.Group();
-  tailPivot2.position.set(0, -0.26, 0);
+  tailPivot2.position.set(0, -0.22, 0);
   tailPivot1.add(tailPivot2);
-  const dressRing2 = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.34, 20, 1, true), shellMat);
+  const dressRing2 = new THREE.Mesh(new THREE.ConeGeometry(0.135, 0.26, 24, 1, true), shellMat);
   dressRing2.rotation.x = Math.PI;
-  dressRing2.position.y = -0.18;
+  dressRing2.position.y = -0.14;
   tailPivot2.add(dressRing2);
 
   // Живое голографическое 3D-лицо Арии
@@ -1288,29 +1353,34 @@ function buildBuiltinAria() {
     browColor: 0xf472b6,
     mouthColor: 0xfbcfe8,
     cheekColor: 0xf472b6,
-    eyeSep: 0.068,
-    eyeScaleX: 1.25,
-    eyeScaleY: 1.18,
-    mouthWidth: 0.080,
+    lidColor: 0x2a1454,
+    eyeSep: 0.064,
+    eyeScaleX: 1.22,
+    eyeScaleY: 1.15,
+    mouthWidth: 0.074,
     almond: true,
   });
-  face.faceGroup.position.set(0, 0.012, 0.212);
+  face.faceGroup.position.set(0, 0.008, 0.196);
   coreGroup.add(face.faceGroup);
 
-  // Астральные HUD-кольца
-  const ringA = makeOrbitArcGroup(0.325, 0.0036, [[12, 138], [192, 138]], hudPrimaryMat, 24, hudAccentMat);
+  // Астральные HUD-кольца (аккуратно обрамляют портрет, не перекрывают лицо)
+  const ringA = makeOrbitArcGroup(0.305, 0.0034, [[12, 138], [192, 138]], hudPrimaryMat, 24, hudAccentMat);
+  ringA.position.z = -0.04;
   ringA.rotation.set(0.45, 0.22, 0.0);
   coreGroup.add(ringA);
 
-  const ringB = makeOrbitArcGroup(0.365, 0.0032, [[0, 95], [120, 95], [240, 95]], hudSecondaryMat, 12, hudPrimaryMat);
+  const ringB = makeOrbitArcGroup(0.342, 0.0030, [[0, 95], [120, 95], [240, 95]], hudSecondaryMat, 12, hudPrimaryMat);
+  ringB.position.z = -0.05;
   ringB.rotation.set(-0.68, 0.55, 0.32);
   coreGroup.add(ringB);
 
-  const ringC = makeOrbitArcGroup(0.402, 0.0025, [[25, 62], [115, 62], [205, 62], [295, 62]], hudAccentMat, 0, null);
+  const ringC = makeOrbitArcGroup(0.376, 0.0024, [[25, 62], [115, 62], [205, 62], [295, 62]], hudAccentMat, 0, null);
+  ringC.position.z = -0.06;
   ringC.rotation.set(0.82, -0.45, 0.15);
   coreGroup.add(ringC);
 
-  const reticleRing = makeOrbitArcGroup(0.432, 0.0022, [[18, 54], [108, 54], [198, 54], [288, 54]], hudPrimaryMat, 8, hudAccentMat);
+  const reticleRing = makeOrbitArcGroup(0.404, 0.0020, [[18, 54], [108, 54], [198, 54], [288, 54]], hudPrimaryMat, 8, hudAccentMat);
+  reticleRing.position.z = -0.07;
   coreGroup.add(reticleRing);
 
   activeRoot = root;
@@ -1363,11 +1433,11 @@ function applyBuiltinCamera() {
       camera.position.set(0, 0.90, 4.15);
       camera.lookAt(0, 0.88, 0);
     } else if (state.cameraMode === 'bust') {
-      camera.position.set(0, 1.32, 2.48);
+      camera.position.set(0, 1.32, 2.52);
       camera.lookAt(0, 1.28, 0);
     } else {
-      camera.position.set(0, 1.53, 2.08);
-      camera.lookAt(0, 1.51, 0);
+      camera.position.set(0, 1.54, 2.22);
+      camera.lookAt(0, 1.52, 0);
     }
     return;
   }
@@ -1376,11 +1446,11 @@ function applyBuiltinCamera() {
     camera.position.set(0, 1.04, 3.25);
     camera.lookAt(0, 1.00, 0);
   } else if (state.cameraMode === 'bust') {
-    camera.position.set(0, 1.16, 2.74);
+    camera.position.set(0, 1.16, 2.82);
     camera.lookAt(0, 1.13, 0);
   } else {
-    camera.position.set(0, 1.18, 2.38);
-    camera.lookAt(0, 1.18, 0);
+    camera.position.set(0, 1.19, 2.55);
+    camera.lookAt(0, 1.17, 0);
   }
 }
 
@@ -1439,10 +1509,12 @@ function orientBoneSegmentWorld(bone, childTargetNode, targetWorldDir, root) {
   const qWorldDelta = new THREE.Quaternion().setFromUnitVectors(curDir, tDir);
   const parentWorldQ = new THREE.Quaternion();
   const boneWorldQ = new THREE.Quaternion();
+  bone.parent.updateMatrixWorld(true);
   bone.parent.getWorldQuaternion(parentWorldQ);
   bone.getWorldQuaternion(boneWorldQ);
   const newWorldQ = qWorldDelta.multiply(boneWorldQ);
   bone.quaternion.copy(parentWorldQ.invert().multiply(newWorldQ)).normalize();
+  bone.updateMatrixWorld(true);
 }
 
 function relaxHumanoidArms(bones, root) {
@@ -1469,7 +1541,7 @@ function relaxHumanoidArms(bones, root) {
       ? Math.sign(pArm.x - torsoCenterX)
       : fallbackSide;
 
-    if (Math.abs(dir.x) > 0.24 || dir.y > -0.82) {
+    if (Math.abs(dir.x) > 0.22 || dir.y > -0.78) {
       const targetUpper = new THREE.Vector3(side * 0.16, -0.96, 0.11).normalize();
       orientBoneSegmentWorld(armNode, child, targetUpper, root);
     }
@@ -1487,7 +1559,7 @@ function relaxHumanoidArms(bones, root) {
         if (fDir.lengthSq() > 1e-6) {
           fDir.normalize();
           const targetFore = new THREE.Vector3(side * 0.04, -0.88, 0.44).normalize();
-          if (fDir.dot(targetFore) < 0.96) {
+          if (fDir.dot(targetFore) < 0.95) {
             orientBoneSegmentWorld(foreNode, fChild, targetFore, root);
           }
         }
@@ -1515,15 +1587,15 @@ function matchBoneRole(name) {
     || n.startsWith('r_') || n.endsWith('_r') || n.endsWith('.r') || n.includes('right');
 
   if (n.includes('finger') || n.includes('thumb') || n.includes('index') || n.includes('middle')
-      || n.includes('ring') || n.includes('pinky')) {
+      || n.includes('ring') || n.includes('pinky') || n.includes('twist') || n.includes('helper')) {
     return null;
   }
 
-  if (/^(head|headtop|head_joint)$/.test(n) || (n.includes('head') && !n.includes('end') && !n.includes('top'))) return 'head';
+  if (/^(head|headtop|head_joint|head_01)$/.test(n) || (n.includes('head') && !n.includes('end') && !n.includes('top'))) return 'head';
   if (n.includes('neck')) return 'neck';
   if (n.includes('jaw') || n.includes('chin')) return 'jaw';
-  if (/^(spine2|spine02|upperchest|chest|torso|ribcage)/.test(n) || n.includes('upperchest') || n.includes('chest')) return 'chest';
-  if (/^(spine1|spine01|spine)$/.test(n) || (n.includes('spine') && !n.includes('2'))) return 'spine';
+  if (/^(spine2|spine02|spine_02|spine_03|upperchest|chest|torso|ribcage)/.test(n) || n.includes('upperchest') || n.includes('chest')) return 'chest';
+  if (/^(spine1|spine01|spine_01|spine)$/.test(n) || (n.includes('spine') && !n.includes('2') && !n.includes('3'))) return 'spine';
   if ((n === 'hips' || n === 'pelvis' || n === 'root_hips' || n.includes('pelvis')) && !isL && !isR) return 'hips';
 
   if (isL && (n.includes('clavicle') || (n.includes('shoulder') && !n.includes('upper')))) return 'shoulderL';
@@ -1535,8 +1607,8 @@ function matchBoneRole(name) {
   if (isL && (n.includes('hand') || n.includes('wrist'))) return 'handL';
   if (isR && (n.includes('hand') || n.includes('wrist'))) return 'handR';
 
-  if (isL && (n.includes('upperarm') || n.includes('upper_arm') || n.includes('bicep') || n === 'leftarm' || n === 'l_arm' || /(^|[._:\-\s])(arm_l|arm\.l|left_arm)$/.test(n))) return 'armL';
-  if (isR && (n.includes('upperarm') || n.includes('upper_arm') || n.includes('bicep') || n === 'rightarm' || n === 'r_arm' || /(^|[._:\-\s])(arm_r|arm\.r|right_arm)$/.test(n))) return 'armR';
+  if (isL && (n.includes('upperarm') || n.includes('upper_arm') || n.includes('bicep') || n === 'leftarm' || n === 'l_arm' || /(^|[._:\-\s])(arm_l|arm\.l|left_arm|arm_01_l)$/.test(n))) return 'armL';
+  if (isR && (n.includes('upperarm') || n.includes('upper_arm') || n.includes('bicep') || n === 'rightarm' || n === 'r_arm' || /(^|[._:\-\s])(arm_r|arm\.r|right_arm|arm_01_r)$/.test(n))) return 'armR';
 
   if (isL && (n.includes('upleg') || n.includes('up_leg') || n.includes('thigh') || n.includes('upperleg') || n.includes('upper_leg'))) return 'thighL';
   if (isR && (n.includes('upleg') || n.includes('up_leg') || n.includes('thigh') || n.includes('upperleg') || n.includes('upper_leg'))) return 'thighR';
@@ -1588,11 +1660,20 @@ function bindGlbSkeleton(root, relaxPose = true) {
     }
   });
 
+  if (!rawBones.armL && rawBones.shoulderL) {
+    rawBones.armL = rawBones.shoulderL;
+    delete rawBones.shoulderL;
+  }
+  if (!rawBones.armR && rawBones.shoulderR) {
+    rawBones.armR = rawBones.shoulderR;
+    delete rawBones.shoulderR;
+  }
+
   const tempMap = {};
   for (const [role, node] of Object.entries(rawBones)) {
     tempMap[role] = { node };
   }
-  if (relaxPose && !mixer && Object.keys(rawBones).length > 0) {
+  if (relaxPose && Object.keys(rawBones).length > 0) {
     relaxHumanoidArms(tempMap, root);
   }
 
@@ -1657,7 +1738,7 @@ function autoRigStaticHumanoid(root) {
   box.getCenter(center);
 
   const H = size.y;
-  if (H < 0.4 || H < Math.max(size.x, size.z) * 0.85) {
+  if (H < 0.35 || H < size.x * 0.35 || H < size.z * 0.40) {
     return false;
   }
 
@@ -1684,15 +1765,22 @@ function autoRigStaticHumanoid(root) {
   }
 
   const minY = box.min.y;
-  let minArmX = 0;
-  let maxArmX = 0;
+  const torsoXsNeg = [];
+  const torsoXsPos = [];
   for (const [x, y] of samplePts) {
     const yn = (y - minY) / H;
     if (yn >= 0.36 && yn <= 0.86) {
-      if (x < minArmX) minArmX = x;
-      if (x > maxArmX) maxArmX = x;
+      if (x < 0) torsoXsNeg.push(Math.abs(x));
+      if (x > 0) torsoXsPos.push(x);
     }
   }
+  const pct97 = (arr) => {
+    if (!arr.length) return 0;
+    const s = arr.slice().sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(s.length * 0.97))];
+  };
+  const minArmX = -Math.min(pct97(torsoXsNeg), 0.56 * H);
+  const maxArmX = Math.min(pct97(torsoXsPos), 0.56 * H);
 
   const armReach = Math.max(Math.abs(minArmX), Math.abs(maxArmX));
   const shX = armReach > 0.19 * H
@@ -2193,27 +2281,36 @@ function fitCameraToObject(obj) {
   let targetX = center.x;
   let targetY = center.y;
   let radius = Math.max(size.x, size.y, size.z) * 0.56;
+  let radiusX = size.x * 0.52;
 
   if (state.cameraMode === 'full') {
     targetY = box.min.y + height * 0.50;
-    radius = Math.max(size.x * 0.62, height * 0.54);
+    radius = Math.max(size.x * 0.58, height * 0.54);
+    radiusX = size.x * 0.56;
   } else if (state.cameraMode === 'bust') {
-    targetY = chestPos ? chestPos.y - height * 0.02 : (box.min.y + height * 0.66);
-    radius = height * 0.30;
+    targetY = chestPos ? chestPos.y - height * 0.01 : (box.min.y + height * 0.66);
+    radius = height * 0.31;
+    radiusX = Math.min(size.x * 0.45, height * 0.34);
     if (headPos) targetX = headPos.x;
   } else {
     if (headPos) {
       targetX = headPos.x;
-      targetY = headPos.y + height * 0.028;
-      radius = Math.max(0.20, height * 0.17);
+      targetY = headPos.y + height * 0.022;
+      radius = Math.max(0.22, height * 0.20);
+      radiusX = radius * 0.96;
     } else {
-      targetY = box.min.y + height * 0.84;
-      radius = height * 0.18;
+      targetY = box.min.y + height * 0.82;
+      radius = height * 0.21;
+      radiusX = radius * 0.96;
     }
   }
 
-  const halfFov = THREE.MathUtils.degToRad(camera.fov * 0.5);
-  const dist = Math.max(0.45, (radius / Math.tan(halfFov)) * 1.18);
+  const aspect = Math.max(0.45, Number(camera.aspect) || 1.0);
+  const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+  const tanHalfH = Math.max(0.05, tanHalfV * aspect);
+  const distV = radius / tanHalfV;
+  const distH = radiusX / tanHalfH;
+  const dist = Math.max(0.48, Math.max(distV, distH) * 1.22);
   camera.position.set(targetX, targetY + height * 0.012, center.z + dist);
   camera.lookAt(targetX, targetY, center.z);
 }
@@ -2228,6 +2325,50 @@ function pickEmbeddedIdleClip(animations) {
     }
   }
   return null;
+}
+
+function clipHasRealMotion(clip) {
+  if (!clip || !Array.isArray(clip.tracks) || clip.tracks.length === 0) return false;
+  for (const tr of clip.tracks) {
+    if (!tr || !tr.values || !tr.values.length) continue;
+    const vs = tr.getValueSize ? tr.getValueSize() : 3;
+    const count = Math.floor(tr.values.length / Math.max(1, vs));
+    if (count < 2) continue;
+    let maxDelta = 0;
+    for (let c = 0; c < vs; c += 1) {
+      let minV = tr.values[c];
+      let maxV = minV;
+      for (let k = 1; k < count; k += 1) {
+        const v = tr.values[k * vs + c];
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      if (maxV - minV > maxDelta) maxDelta = maxV - minV;
+    }
+    if (maxDelta > 0.028) return true;
+  }
+  return false;
+}
+
+function armsLookStuckInTPose(rig, root) {
+  if (!rig || !rig.bones || !root) return false;
+  root.updateMatrixWorld(true);
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  for (const [armK, childK] of [['armL', 'foreL'], ['armR', 'foreR']]) {
+    const arm = rig.bones[armK]?.node;
+    const child = rig.bones[childK]?.node || arm?.children?.[0];
+    if (!arm || !child) continue;
+    arm.getWorldPosition(pA);
+    child.getWorldPosition(pB);
+    const d = pB.sub(pA);
+    if (d.lengthSq() < 1e-6) continue;
+    d.normalize();
+    if (Math.abs(d.x) > 0.42 || d.y > -0.58) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function loadExternalModel(url, _kindHint = 'auto') {
@@ -2261,11 +2402,19 @@ async function loadExternalModel(url, _kindHint = 'auto') {
       state.mode = 'glb';
       normalizeExternalRoot(activeRoot);
       const idleClip = pickEmbeddedIdleClip(gltf.animations);
-      if (idleClip) {
+      const useMixer = Boolean(idleClip && clipHasRealMotion(idleClip));
+      if (useMixer) {
         mixer = new THREE.AnimationMixer(activeRoot);
-        mixer.clipAction(idleClip).play();
+        const action = mixer.clipAction(idleClip);
+        action.play();
+        mixer.update(0.016);
       }
-      glbRig = bindGlbSkeleton(activeRoot, true);
+      glbRig = bindGlbSkeleton(activeRoot, !useMixer);
+      if (mixer && (!glbRig.hasBones || armsLookStuckInTPose(glbRig, activeRoot))) {
+        mixer.stopAllAction();
+        mixer = null;
+        glbRig = bindGlbSkeleton(activeRoot, true);
+      }
       if (!glbRig.hasBones) {
         const riggedOk = autoRigStaticHumanoid(activeRoot);
         if (riggedOk) {
@@ -2458,7 +2607,7 @@ function stepBuiltinAriaRig(nowS, pointerActive, swayX, swayY, actInfo) {
 
   // Корона и шлейф
   rig.crown.rotation.y = Math.sin(nowS * 0.9) * 0.12;
-  rig.crown.position.y = 0.23 + wAlert * 0.02 + Math.sin(nowS * 2.2) * 0.005;
+  rig.crown.position.y = 0.202 + wAlert * 0.018 + Math.sin(nowS * 2.2) * 0.005;
   rig.tailPivot1.rotation.x = 0.08 + Math.sin(nowS * 1.4) * 0.06 + moveTilt * 1.5;
   rig.tailPivot1.rotation.z = Math.cos(nowS * 0.9) * 0.06 - state.moveVx * 0.12;
   rig.tailPivot2.rotation.x = 0.10 + Math.sin(nowS * 1.4 - 0.8) * 0.09;
@@ -2857,24 +3006,32 @@ function stepLiveness(nowS, dt) {
   } else if (activeRoot) {
     if (mixer) {
       mixer.update(dt);
-      if (glbRig && glbRig.bones && glbRig.bones.head) {
-        applyWorldPoseDelta(glbRig.bones.head, swayX * 0.55, swayY * 0.72, 0);
+      if (glbRig && glbRig.bones) {
+        if (glbRig.bones.neck) {
+          applyWorldPoseDelta(glbRig.bones.neck, swayX * 0.25, swayY * 0.28, 0);
+        }
+        if (glbRig.bones.head) {
+          applyWorldPoseDelta(glbRig.bones.head, swayX * 0.55, swayY * 0.72, 0);
+        }
+        if (glbRig.bones.jaw) {
+          applyWorldPoseDelta(glbRig.bones.jaw, state.mouth * 0.30, 0, 0);
+        }
       }
       activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw;
-      activeRoot.rotation.x = state.orbitPitch * 0.45;
+      activeRoot.rotation.x = THREE.MathUtils.clamp(state.orbitPitch * 0.35, -0.14, 0.14);
     } else if (glbRig && glbRig.hasBones) {
       stepHumanoidBones(glbRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo);
       const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
       activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
-      activeRoot.rotation.x = state.orbitPitch * 0.45;
+      activeRoot.rotation.x = THREE.MathUtils.clamp(state.orbitPitch * 0.38, -0.16, 0.16);
     } else {
       const bx = glbRig ? (glbRig.baseX || 0) : 0;
       const by = glbRig ? (glbRig.baseY || 0) : 0;
       const brotY = glbRig ? (glbRig.baseRotY || 0) : 0;
       activeRoot.position.x = bx + Math.sin(nowS * 0.41) * 0.008;
-      activeRoot.position.y = by;
+      activeRoot.position.y = by + Math.sin(nowS * 1.45) * 0.004;
       activeRoot.rotation.y = brotY + swayY * 0.72 + torsoTurnY * 0.55 + state.orbitYaw;
-      activeRoot.rotation.x = swayX * 0.52 + state.orbitPitch * 0.45;
+      activeRoot.rotation.x = THREE.MathUtils.clamp(swayX * 0.32 + state.orbitPitch * 0.32, -0.14, 0.14);
       activeRoot.rotation.z = torsoTiltZ * 0.65;
     }
 
@@ -2921,6 +3078,9 @@ window.addEventListener('resize', () => {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h, false);
+  if (state.mode !== 'builtin' && activeRoot) {
+    fitCameraToObject(activeRoot);
+  }
 });
 
 window.NoahAvatarAPI = {
