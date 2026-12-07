@@ -117,9 +117,13 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
             "installer_prefs.json",
             "wizard_banner.bmp",
             "wizard_small.bmp",
+            "AddBackslash(WizardDirValue)",
         ):
             assert token in iss_body, f"В ISS не найден {token}"
         assert "UxOptionsPage.Checked" not in iss_body
+        # {app} нельзя разворачивать в InitializeWizard() до выбора каталога (Runtime error)
+        init_wiz = iss_body.split("procedure InitializeWizard();", 1)[1].split("procedure CurPageChanged(", 1)[0]
+        assert "{app}" not in init_wiz, "ExpandConstant('{app}') внутри InitializeWizard вызовет Runtime error"
     finally:
         be._clean_artifacts()
 
