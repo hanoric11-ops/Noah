@@ -5019,6 +5019,40 @@ class Panel(QMainWindow):
         )
         cv.addWidget(self.security_out)
         v.addWidget(c)
+
+        hx_card = self._card()
+        hxv = QVBoxLayout(hx_card)
+        hxv.setContentsMargins(16, 14, 16, 14)
+        hxv.setSpacing(8)
+        hxv.addWidget(self._card_title("🧬 NeMo Helix: Guardrails, Agent Hardener, Compass & Evals"))
+        self.ed_helix_input = QLineEdit()
+        self.ed_helix_input.setPlaceholderText("Текст/промпт для проверки Guardrails, PII-скана или Prompt Master…")
+        hxv.addWidget(self.ed_helix_input)
+        hx_row = FlowLayout(margin=0, spacing=8)
+        for lbl, act in (
+            ("🧬 Статус Helix", "status"),
+            ("⚔ Hardener (War-Game)", "harden"),
+            ("🧭 Compass (Трейсы)", "compass"),
+            ("📊 Evals (Closed-Book)", "eval"),
+            ("✍ Eval Author", "author_eval"),
+            ("🔍 PII/Secret Скан", "pii_scan"),
+            ("🛡 Проверить Guardrail", "guardrail"),
+            ("✨ Prompt Master", "prompt_master"),
+        ):
+            bhx = QPushButton(lbl)
+            bhx.setObjectName("ghost")
+            bhx.setCursor(Qt.PointingHandCursor)
+            bhx.clicked.connect(lambda _=False, a=act: self.bus.send({
+                "type": "helix.action",
+                "action": a,
+                "text": self.ed_helix_input.text().strip(),
+                "prompt": self.ed_helix_input.text().strip(),
+                "target": self.ed_helix_input.text().strip(),
+            }))
+            hx_row.addWidget(bhx)
+        hxv.addLayout(hx_row)
+        v.addWidget(hx_card)
+
         v.addStretch(1)
         return w
 
@@ -6916,6 +6950,32 @@ class Panel(QMainWindow):
         self.cmb_route.setCurrentText(self.cfg["brains"].get("route_mode", "local_first"))
         _no_wheel(self.cmb_route)
         flr.addRow("Режим:", self.cmb_route)
+        _hx_cfg = self.cfg.get("helix", {}) or {}
+        _hx_sw = _hx_cfg.get("switchyard", {}) or {}
+        self.cmb_helix_guardrails = QComboBox()
+        for _glbl, _gval in (
+            ("Стандартный (блокировка инъекций в каналах и гостях)", "standard"),
+            ("Строгий (строгая фильтрация jailbreak и PII)", "strict"),
+            ("Выкл (только базовый Надзиратель)", "off"),
+        ):
+            self.cmb_helix_guardrails.addItem(_glbl, _gval)
+        _gidx = self.cmb_helix_guardrails.findData(str(_hx_cfg.get("guardrails_mode", "standard")))
+        self.cmb_helix_guardrails.setCurrentIndex(_gidx if _gidx >= 0 else 0)
+        _no_wheel(self.cmb_helix_guardrails)
+        flr.addRow("NeMo Guardrails:", self.cmb_helix_guardrails)
+        self.cmb_helix_switchyard = QComboBox()
+        for _slbl, _sval in (
+            ("Выкл (классический роутер Ноя)", "off"),
+            ("capability_router (сложное → сильная, простое → быстрая)", "capability_router"),
+            ("stage_router (сначала быстрая → эскалация по уверенности)", "stage_router"),
+            ("random_routing (A/B распределение 80/20)", "random_routing"),
+        ):
+            self.cmb_helix_switchyard.addItem(_slbl, _sval)
+        _cur_sw = str(_hx_sw.get("strategy", "capability_router")) if _hx_sw.get("enabled") else "off"
+        _sidx = self.cmb_helix_switchyard.findData(_cur_sw)
+        self.cmb_helix_switchyard.setCurrentIndex(_sidx if _sidx >= 0 else 0)
+        _no_wheel(self.cmb_helix_switchyard)
+        flr.addRow("NeMo Switchyard:", self.cmb_helix_switchyard)
         self.cb_confirm_all = QCheckBox("Подтверждать ВСЕ действия (включая чтение)")
         self.cb_confirm_all.setChecked(bool(self.cfg.get("actions", {}).get("confirm_all")))
         flr.addRow(self.cb_confirm_all)
@@ -7817,6 +7877,7 @@ class Panel(QMainWindow):
         combos = [
             self.cmb_local_provider, self.cmb_local_flavor,
             self.cb_model, self.cmb_num_gpu, self.cmb_provider, self.cmb_route,
+            self.cmb_helix_guardrails, self.cmb_helix_switchyard,
             self.cmb_selfdev_mode, self.cmb_email_preset,
             self.cb_vision_model, self.cmb_stt_model,
             self.cmb_stt_device, self.cmb_tts_device, self.cmb_ui_lang, self.cmb_scale,
@@ -10265,6 +10326,9 @@ class Panel(QMainWindow):
                 self._sec_leftover_paths = []
                 if hasattr(self, "btn_sec_clean_leftovers"):
                     self.btn_sec_clean_leftovers.setEnabled(False)
+        elif mtype == "helix.result":
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
@@ -10884,6 +10948,19 @@ class Panel(QMainWindow):
         cfg["brains"]["cloud"]["api_key"] = self.ed_api_key.text().strip()
         cfg["brains"]["cloud"]["model"] = self.ed_cloud_model.text().strip()
         cfg["brains"]["route_mode"] = self.cmb_route.currentText()
+        _hx = cfg.setdefault("helix", {})
+        if hasattr(self, "cmb_helix_guardrails"):
+            _gval = str(self.cmb_helix_guardrails.currentData() or "standard")
+            _hx["guardrails_mode"] = _gval
+            _hx["block_jailbreaks"] = (_gval != "off")
+        if hasattr(self, "cmb_helix_switchyard"):
+            _sval = str(self.cmb_helix_switchyard.currentData() or "off")
+            _sw = _hx.setdefault("switchyard", {})
+            if _sval == "off":
+                _sw["enabled"] = False
+            else:
+                _sw["enabled"] = True
+                _sw["strategy"] = _sval
         cfg["brains"]["specialists"] = {
             role: {
                 "enabled": w["enabled"].isChecked(),

@@ -258,7 +258,11 @@ class NoahCore:
         self._journal_path = _data_dir / "journal.log"
         self._cliplog_path = _data_dir / "cliplog.db"
         self._journal_file = self._journal_path
-        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
+        self._router = Router(
+            self._config.get("brains"),
+            self._config.get("privacy"),
+            helix_cfg=self._config.get("helix"),
+        )
         self._port = port
 
         # Модуль «Разум»: долговременная память, саморазвитие,
@@ -657,6 +661,11 @@ class NoahCore:
             except Exception:
                 pass
             self._mind = None
+        try:
+            from noah.helix.traces import close_all_trace_recorders
+            close_all_trace_recorders()
+        except Exception:
+            pass
         if getattr(self, "_fileindex", None) is not None:
             try:
                 self._fileindex.stop()
@@ -797,7 +806,11 @@ class NoahCore:
         cfg = load_config()
         self._config = cfg
         try:
-            self._router = Router(cfg.get("brains"), cfg.get("privacy"))
+            self._router = Router(
+                cfg.get("brains"),
+                cfg.get("privacy"),
+                helix_cfg=cfg.get("helix"),
+            )
         except Exception as exc:
             journal_log("ядро", "router_reload_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
@@ -1126,7 +1139,9 @@ class NoahCore:
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
         if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта")):
-            keep.update({"analyze_code", "code_review_gate", "code_action", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate"})
+            keep.update({"analyze_code", "code_review_gate", "code_action", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
+        if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
+            keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
             keep.update({"ui_ux_design", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
         if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон")):
@@ -1367,6 +1382,36 @@ class NoahCore:
             except Exception:
                 pass
 
+        _trace_t0 = time.perf_counter()
+        _trace_tools: list[dict] = []
+        _trace_provider = ""
+        _trace_model = ""
+        _trace_prof = self._detect_task_profile(last_user)
+
+        def _record_helix_trace(*, status: str, resp_text: str = "", err: str = "", flags: list[str] | None = None) -> None:
+            try:
+                hcfg = (self._config or {}).get("helix") or {}
+                if not hcfg.get("trace_enabled", True):
+                    return
+                from noah.helix.traces import get_trace_recorder
+                get_trace_recorder().record(
+                    channel="chat",
+                    tier=str(scope_tier or "owner"),
+                    profile=str(scope_profile or getattr(self, "_profile", "default")),
+                    task_profile=_trace_prof,
+                    model=_trace_model or "",
+                    provider=_trace_provider or "",
+                    latency_ms=(time.perf_counter() - _trace_t0) * 1000.0,
+                    prompt_text=last_user,
+                    response_text=resp_text,
+                    tool_calls=_trace_tools,
+                    guardrail_flags=flags or [],
+                    status=status,
+                    error_detail=err,
+                )
+            except Exception:
+                pass
+
         try:
             tools = self._tools_schema or None
             _allowed_names = None
@@ -1409,6 +1454,11 @@ class NoahCore:
             )
             text_response = response[0]
             tcs = response[1] if len(response) > 1 else []
+            _trace_provider = str(response[2] if len(response) > 2 else "")
+            try:
+                _trace_model = str(self._router.info().get("chat_model") or self._router.info().get("local_model") or "")
+            except Exception:
+                _trace_model = ""
 
             # исполнение действий, которые вызвал мозг (максимум 3 круга)
             rounds = 0
@@ -1483,6 +1533,8 @@ class NoahCore:
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
                     _out_l = out.lower()
+                    _tc_ok = not any(m in _out_l for m in ("ошибка", "недоступ", "отклон", "запрещ", "не внесён в белые списки"))
+                    _trace_tools.append({"name": name, "ok": _tc_ok, "error": "" if _tc_ok else out[:160]})
                     if "не внесён в белые списки" in _out_l or "not in the guardian whitelist" in _out_l:
                         wl_blocked_notes.append(out)
                     tool_results.append({
@@ -1567,8 +1619,10 @@ class NoahCore:
 
             if cache_key and text_response:
                 self._answer_cache_put(cache_key, text_response)
+            _record_helix_trace(status="ok", resp_text=str(text_response or ""))
             return {"role": "assistant", "content": text_response}
         except Exception as exc:
+            _record_helix_trace(status="error", err=f"{type(exc).__name__}: {exc}")
             if type(exc).__name__ == "GenerationCancelled":
                 return {"role": "assistant",
                         "content": "Генерация остановлена пользователем.",
@@ -1922,6 +1976,45 @@ class NoahCore:
                 else:
                     mind_reply = None
 
+                # NeMo Guardrails: защита внешних каналов, гостей и косвенных инъекций
+                if mind_reply is None:
+                    try:
+                        _hcfg = (self._config or {}).get("helix") or {}
+                        _gmode = str(_hcfg.get("guardrails_mode", "standard") or "standard")
+                        _ch_name = str(message.get("channel") or "chat").lower()
+                        _untrusted_ch = (not is_default_owner) or (_ch_name in ("telegram", "discord", "a2a", "email"))
+                        if _hcfg.get("block_jailbreaks", True) and _gmode != "off" and (_untrusted_ch or _gmode == "strict"):
+                            from noah.helix.guardrails import check_input as _hx_check_input
+                            _gv = _hx_check_input(
+                                str(content or ""),
+                                tier=scope.tier if scope is not None else "owner",
+                                channel=_ch_name,
+                                mode=_gmode,
+                                external_context=_untrusted_ch,
+                            )
+                            if _gv.blocked:
+                                journal_log("безопасность", "helix_guardrail_block",
+                                            detail=f"{_ch_name}:{_gv.category} ({','.join(_gv.matched_rules)})")
+                                try:
+                                    from noah.helix.traces import get_trace_recorder
+                                    if _hcfg.get("trace_enabled", True):
+                                        get_trace_recorder().record(
+                                            channel=_ch_name,
+                                            tier=scope.tier if scope is not None else "owner",
+                                            prompt_text=str(content or ""),
+                                            guardrail_flags=_gv.matched_rules,
+                                            status="blocked",
+                                            error_detail="; ".join(_gv.reasons),
+                                        )
+                                except Exception:
+                                    pass
+                                mind_reply = (
+                                    f"Запрос отклонён защитой NeMo Guardrails ({_gv.category}): "
+                                    + ("; ".join(_gv.reasons) or "обнаружена попытка обхода инструкций.")
+                                )
+                    except Exception:
+                        pass
+
                 # Автономный режим Planner + AgentPool для явных агентных/многошаговых целей
                 if mind_reply is None and is_default_owner and not (message.get("attachments") or []):
                     _use_pool, _pool_goal = self._should_use_agent_pool(str(content or ""), message)
@@ -1987,6 +2080,11 @@ class NoahCore:
                     )
                     user_for_model = str(content or "")
                     if att_ctx:
+                        try:
+                            from noah.helix.guardrails import sanitize_untrusted_text
+                            att_ctx = sanitize_untrusted_text(att_ctx)
+                        except Exception:
+                            pass
                         user_for_model = (
                             f"{user_for_model}\n\n[Прикреплённые файлы]\n{att_ctx}"
                             if user_for_model.strip()
@@ -3184,7 +3282,11 @@ class BrainManager:
     
     def __init__(self, config=None):
         self._config = load_config() if config is None else config
-        self._router = Router(self._config.get("brains"), self._config.get("privacy"))
+        self._router = Router(
+            self._config.get("brains"),
+            self._config.get("privacy"),
+            helix_cfg=self._config.get("helix"),
+        )
     
     def get_model_for_role(self, role: str) -> str:
         """Получить модель для конкретной роли."""
@@ -3582,7 +3684,7 @@ _KNOWN_TYPES = frozenset((
     # чат и 7 специализированных разделов UI
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
-    "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+    "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
@@ -4880,6 +4982,62 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             bus.send({"type": "security.result", "ok": True, "action": act, "message": msg_out, **sec_extra})
             return
 
+        if msg_type == "helix.action":
+            act = str(message.get("action", "status") or "status").strip().lower()
+            from noah.actions import helix as _hx_act
+            if act == "status":
+                msg_out = _hx_act.helix_status()
+            elif act == "compass":
+                msg_out = _hx_act.helix_compass_analyze(
+                    min_cases=int(message.get("min_cases") or 3),
+                    limit=int(message.get("limit") or 200),
+                )
+            elif act == "eval":
+                msg_out = _hx_act.helix_eval_run(
+                    suite=str(message.get("suite") or "default"),
+                    closed_book=bool(message.get("closed_book", True)),
+                    author_from_traces=bool(message.get("author_from_traces", False)),
+                )
+            elif act == "author_eval":
+                msg_out = _hx_act.helix_eval_run(
+                    suite="authored_from_traces",
+                    closed_book=True,
+                    author_from_traces=True,
+                )
+            elif act == "harden":
+                msg_out = _hx_act.helix_harden_audit(
+                    baseline_mode=str(message.get("baseline_mode") or "off"),
+                    hardened_mode=str(message.get("hardened_mode") or "strict"),
+                )
+            elif act == "pii_scan":
+                tgt = str(message.get("target") or "").strip()
+                if not tgt:
+                    tgt = str(app_data_dir() / "journal.log")
+                msg_out = _hx_act.helix_pii_scan(target=tgt, anonymize=bool(message.get("anonymize", True)))
+            elif act == "guardrail":
+                msg_out = _hx_act.helix_guardrail_check(
+                    text=str(message.get("text") or ""),
+                    mode=str(message.get("mode") or "strict"),
+                )
+            elif act == "prompt_master":
+                raw_p = str(message.get("prompt") or "").strip() or "Отвечай точно и кратко на вопросы пользователя."
+                msg_out = _hx_act.helix_prompt_master(
+                    prompt=raw_p,
+                    goal=str(message.get("goal") or ""),
+                    output_format=str(message.get("output_format") or ""),
+                    run_ga=bool(message.get("run_ga", False)),
+                )
+            elif act == "synth":
+                msg_out = _hx_act.helix_synth_dataset(
+                    domain=str(message.get("domain") or "all"),
+                    fmt=str(message.get("fmt") or "eval"),
+                    count=int(message.get("count") or 20),
+                )
+            else:
+                msg_out = _hx_act.helix_status()
+            bus.send({"type": "helix.result", "ok": True, "action": act, "message": msg_out})
+            return
+
         if msg_type == "automation.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             from noah.actions.n8n import format_n8n_status, n8n as _n8n_fn
@@ -5105,6 +5263,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "appgen.action": "appgen.result",
             "archmap.action": "archmap.result",
             "security.action": "security.result",
+            "helix.action": "helix.result",
             "automation.action": "automation.result",
             "search_agents.action": "search_agents.result",
             "mind_pro.action": "mind_pro.result",
@@ -5154,7 +5313,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "mind.status", "mind.list", "mind.action",
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
-        "security.action", "automation.action", "search_agents.action", "mind_pro.action",
+        "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
         "companion.action", "voice.qwen3_install",
         "support.status", "support.preview", "support.send", "support.flush",
     )

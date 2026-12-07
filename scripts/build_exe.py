@@ -784,6 +784,8 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         "noah.actions.code_review",
         "noah.actions.brain",
         "noah.actions.game_saves",
+        "noah.actions.helix",
+        "noah.helix",
         "noah.ui.avatar",
         "noah.ui.avatar_lib",
         "faster_whisper",

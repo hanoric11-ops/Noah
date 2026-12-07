@@ -35,10 +35,14 @@ class BrainError(Exception):
 
 
 class Router:
-    def __init__(self, brains_cfg: dict | None = None, privacy_cfg: dict | None = None):
+    def __init__(self, brains_cfg: dict | None = None, privacy_cfg: dict | None = None,
+                 helix_cfg: dict | None = None):
         self.route_mode = (brains_cfg or {}).get("route_mode", "local_first")
         self.privacy_block_cards = bool((privacy_cfg or {}).get("block_cloud_on_card_numbers", True))
         self.unlimited_heavy_mode = bool((brains_cfg or {}).get("unlimited_heavy_mode", False))
+        self.switchyard_cfg: dict = dict((helix_cfg or {}).get("switchyard") or {})
+        if not self.switchyard_cfg and isinstance((brains_cfg or {}).get("switchyard"), dict):
+            self.switchyard_cfg = dict((brains_cfg or {}).get("switchyard") or {})
 
         local_cfg = (brains_cfg or {}).get("local", {})
         cloud_cfg = (brains_cfg or {}).get("cloud", {})
@@ -259,7 +263,25 @@ class Router:
             "cloud_model": self.cloud.model if self.cloud else None,
             "specialists": {role: (p.model if p else None)
                             for role, p in self.specialists.items()},
+            "switchyard": dict(getattr(self, "switchyard_cfg", None) or {}),
         }
+
+    def switchyard_decide(self, query: str, task_profile: str = "chat"):
+        """Выбрать модель по стратегиям NeMo Switchyard (random_routing / stage_router / capability_router)."""
+        from noah.helix.switchyard import choose_route
+
+        sw = getattr(self, "switchyard_cfg", None) or {}
+        cap_m = str(sw.get("capable_model") or (self.cloud.model if self.cloud else "") or self._model_of(self.local) or "")
+        eff_m = str(sw.get("efficient_model") or self._model_of(self.local) or cap_m)
+        return choose_route(
+            query,
+            capable_model=cap_m,
+            efficient_model=eff_m,
+            strategy=str(sw.get("strategy") or "capability_router"),
+            strong_probability=float(sw.get("strong_probability", 0.8) or 0.8),
+            confidence_threshold=float(sw.get("confidence_threshold", 0.65) or 0.65),
+            task_profile=task_profile,
+        )
 
     def _local_for_role(self, role: str, task_profile: str = "",
                         unlimited: bool = False) -> OllamaProvider | LlamaCppProvider | None:
@@ -438,7 +460,19 @@ class Router:
         order: list = []
         if spec is not None and (spec_is_local or (not force_local and self.route_mode != "local_only")):
             order.append(spec)
-        order += self._order(force_local, local, task_profile=prof)
+        base_order = self._order(force_local, local, task_profile=prof)
+        sw_cfg = getattr(self, "switchyard_cfg", None) or {}
+        sw_decision = None
+        if bool(sw_cfg.get("enabled")) and role == "main" and len(base_order) >= 1:
+            try:
+                sw_decision = self.switchyard_decide(user_text, task_profile=prof or "chat")
+                if sw_decision.tier == "capable" and not force_local and self.route_mode != "local_only" and self.cloud is not None:
+                    base_order = [self.cloud] + [p for p in base_order if p is not self.cloud]
+                elif sw_decision.tier == "efficient" and local is not None:
+                    base_order = [local] + [p for p in base_order if p is not local]
+            except Exception:
+                sw_decision = None
+        order += base_order
 
         if not order:
             raise BrainError(
@@ -488,6 +522,30 @@ class Router:
                 except Exception:
                     pass
                 log.info("Ответ от %s", provider.label())
+                # Каскадная эскалация NeMo Switchyard stage_router: при низкой уверенности ответа эскалируем к capable
+                if (
+                    sw_decision is not None
+                    and sw_decision.escalate_if_low_confidence
+                    and sw_decision.tier == "efficient"
+                    and not tcs
+                    and not force_local
+                    and self.route_mode != "local_only"
+                    and self.cloud is not None
+                    and provider is not self.cloud
+                ):
+                    try:
+                        from noah.helix.switchyard import should_escalate_stage
+                        esc, _conf = should_escalate_stage(
+                            user_text,
+                            content,
+                            confidence_threshold=float(sw_cfg.get("confidence_threshold", 0.65) or 0.65),
+                        )
+                        if esc:
+                            cap_content, cap_tcs = self.cloud.chat(messages, tools)
+                            if str(cap_content or "").strip() or cap_tcs:
+                                return cap_content, cap_tcs, f"{self.cloud.label()} (switchyard:escalated)"
+                    except Exception:
+                        pass
                 return content, tcs, provider.label()
             except GenerationCancelled:
                 raise

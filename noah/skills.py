@@ -258,7 +258,7 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "картин": ["art-style", "image-prompt"],
     "зарисовк": ["sketch-practice"],
     "эскиз": ["sketch-practice"],
-    "промпт": ["image-prompt"],
+    "промпт": ["image-prompt", "nemo-helix-prompt-master"],
     "образован": ["image-prompt"],
     "раскраск": ["coloring-guide"],
     "иллюстрац": ["coloring-guide"],
@@ -582,6 +582,21 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "граф": ["networkx", "archify-diagrams"],
     "постер": ["latex-posters"],
     "реценз": ["peer-review", "scholar-evaluation"],
+    # ===== NeMo Helix (оценка, безопасность, оптимизация) =====
+    "хеликс": ["nemo-helix-compass", "nemo-helix-evals", "nemo-helix-guardrails", "nemo-helix-hardener"],
+    "гардрейл": ["nemo-helix-guardrails"],
+    "джейлбрейк": ["nemo-helix-guardrails", "nemo-helix-hardener"],
+    "jailbreak": ["nemo-helix-guardrails", "nemo-helix-hardener"],
+    "pii": ["nemo-helix-guardrails", "nemo-helix-safe-synth"],
+    "компас": ["nemo-helix-compass"],
+    "трейс": ["nemo-helix-compass"],
+    "evals": ["nemo-helix-evals"],
+    "оценка агента": ["nemo-helix-evals"],
+    "hardener": ["nemo-helix-hardener"],
+    "редтим": ["nemo-helix-hardener"],
+    "switchyard": ["nemo-helix-switchyard"],
+    "оптимизация промпта": ["nemo-helix-prompt-master"],
+    "синтетический датасет": ["nemo-helix-safe-synth"],
 }
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:

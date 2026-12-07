@@ -49,7 +49,7 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 | Capability | Typical Cloud Chatbot | **Noah v1.0 on Your PC** |
 |---|---|---|
 | **Privacy & Data** | Chats and files go to remote servers | **Stored locally in your `data/` folder** + DLP filter |
-| **PC Control** | Manual copy-pasting of replies | **138 built-in actions:** files, office, screen, OS tweaks, games, CLI, companions |
+| **PC Control** | Manual copy-pasting of replies | **146 built-in actions:** files, office, screen, OS tweaks, games, CLI, companions, NeMo Helix |
 | **Multilingual (i18n)** | Single interface without local speech stack | **Full UI & speech in 7 languages (`RU/EN/DE/FR/ES/UK/KK`)**, per-profile locale + `Speaches` |
 | **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D/2D avatar** (`Noah Core Sphere` / `Astral` + 39 3D models) |
 | **Hardware Adaptation** | Locked to server plan | **`PrismML llama.cpp` (`CUDA / Vulkan / CPU`)**, `vram_cap_gb`, GGUF quantization |
@@ -104,12 +104,12 @@ Click any section below to inspect every real module and capability included in 
 </details>
 
 <details>
-<summary><b>🖥️ PC Control, Screen Vision, Science, Browser, Companions & Games</b> — cleanup, Winhance, System Informer, 18 sci packages & 395 skills</summary>
+<summary><b>🖥️ PC Control, Screen Vision, Science, Browser, Companions & Games</b> — cleanup, Winhance, System Informer, 18 sci packages & 402 skills</summary>
 
 - **Screen vision (`screensense` + `vision`):** lightweight background screen observer (<1% CPU, compact local deltas with zero data leakage) and on-demand local OCR / VLM ("read the error on screen", `screen_events`).
 - **Disk hygiene & OS customization:** fast file indexer (`fileindex`), duplicate finder and largest-folder analyzer, leftover uninstaller cleanup and temp cleaner (`cleanup` — 8 actions), safe Windows/Linux personalization (theme, wallpaper, accent color, taskbar) with auto registry/settings backup and 1-click rollback (`os_personalize`, `os_backup`), **`Winhance`** optimization presets & safe launcher (with automatic pre-launch `os_backup`), live process/network inspection & **`System Informer`** companion, clipboard history (`cliplog`), resumable download manager (`dlman`), and Windows service / autostart installer (`install_service`).
 - **PC automation, agents & companions:** isolated headless browser (`browser_use`), **`n8n`** workflow triggers, sandboxed coding contractor **`Ouroboros`** (strictly isolated in `sandbox/ouroboros_workspaces` on port `18765`), **`SillyTavern`** OpenAI `/v1` bridge & bidirectional PNG/JSON card sync, safe CLI wrapper without shell injection (`cli_hands`), and screen **`GUI` agent** with confirmation prompts.
-- **Science, skills & hot-plug plugins:** lazy installer for **18 scientific libraries** (`sci_packages` — bioinformatics, chemistry, physics/math, data science, neuroscience), **395 built-in `SKILL.md` skills** (including `ui-ux-pro-max`, business, engineering, science, IT, design, finance, daily life), and hot-reloadable third-party `plugin.json` packages.
+- **Science, skills & hot-plug plugins:** lazy installer for **18 scientific libraries** (`sci_packages` — bioinformatics, chemistry, physics/math, data science, neuroscience), **402 built-in `SKILL.md` skills** (including `ui-ux-pro-max`, `nemo-helix-*`, business, engineering, science, IT, design, finance, daily life), and hot-reloadable third-party `plugin.json` packages.
 - **Games & saves (`game_saves` + `game_bridge`):** automatic game-save discovery, deduplication, and ZIP backup, plus a bridge for supported games.
 
 </details>
@@ -150,6 +150,12 @@ Click any section below to inspect every real module and capability included in 
 - **Strict domain allowlist:** **86** vetted hosts in `ALLOWED_HOSTS` (editable only manually via the desktop panel with audit logging) plus disk self-replication scan.
 - **DLP filter & OS protection:** intercepts passwords, tokens, API keys, and card numbers before leaving via network, email, webhooks, backups, or training exports; blocks writes to critical system paths; verifies tokens with `hmac.compare_digest`; prevents duplicate instances via `noah.lock`.
 - **Sandbox & deep security audit (`sandbox` + `security_audit` + `code_review`):** isolated Python/command execution (AST filter + Win32 Job Object / memory limits), script inspection (`AST` + `VirusTotal`), 5-phase static codebase security audit, URL & IDN phishing check (`check_url` + `urlscan.io`), and static PE/ELF/script reverse audit without execution (`reverse_audit`).
+- **NVIDIA NeMo Helix integration (`noah/helix/`, 8 actions):**
+  - **Guardrails & Jailbreak Detection:** protects inbound messages, external channels, and attachments against `prompt_injection`, `jailbreak`, Base64/zero-width obfuscation, plus `closed-book` eval filtering.
+  - **PII & Secret Shield + Anonymizer:** context-guarded scanner (Luhn cards, `nvapi-`, `sk-`, `ghp_`, `AKIA`, `AIza`, `JWT`, private keys) and dataset/log redaction.
+  - **Compass & Evals / Eval Author:** local `TraceRecorder` (`traces.db`), recurring failure/anomaly insights, automated trace-to-eval test authoring, and `ExactMatch`, `F1`, `BLEU`, `NumberCheck`, `ToolAcc`, `LLM-Judge` metrics.
+  - **Agent Hardener (War-Game):** automated *Attack → Defend → Validate* red-teaming across 6 threat categories.
+  - **Switchyard Routing & Prompt Master (+ GA):** `capability_router` / `stage_router` / `random_routing` model selection, 9-dimension prompt optimization, and `GA Prompt Optimizer` with adaptive `Oracle Feedback` + `Safe Synthesizer`.
 
 </details>
 
@@ -224,8 +230,8 @@ cd Noah
 
 - **Configuration & API keys:** [`docs/API_KEYS.md`](docs/API_KEYS.md) — local/cloud models, `Speaches`, messengers, mail, `VirusTotal`, and `Platega` (user data lives in `data/` or `NOAH_DATA_DIR`).
 - **3D Avatars:** [`docs/AVATARS.md`](docs/AVATARS.md) — loading and configuring custom VRM/GLB/FBX models.
-- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — directory of all 395 `SKILL.md` skills.
-- **Code Layout:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `brains/`, `actions/` — 38 modules / 138 actions, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
+- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — directory of all 402 `SKILL.md` skills.
+- **Code Layout:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — 39 modules / 146 actions, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
 
 </details>
 

@@ -156,4 +156,5 @@ from noah.actions import game_bridge as _game_bridge  # noqa: E402,F401  (игр
 from noah.actions import gateway as _gateway  # noqa: E402,F401  (мессенджер-шлюз и A2A)
 from noah.actions import sync_companion as _sync_companion  # noqa: E402,F401  (синхронизация и обмен файлами)
 from noah.actions import companions as _companions  # noqa: E402,F401  (System Informer, SillyTavern, Ouroboros, Winhance)
+from noah.actions import helix as _helix  # noqa: E402,F401  (NeMo Helix: Guardrails, Compass, Evals, Hardener, Prompt Master)
 from noah import personas as _personas  # noqa: E402,F401  (карточки персонажей)

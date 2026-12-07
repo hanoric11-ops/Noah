@@ -467,6 +467,24 @@ DEFAULTS: dict = {
         "include_hardware": True,
         "sender_contact": "",
     },
+    # Интеграция NVIDIA NeMo Helix: Guardrails, Switchyard, Compass, Evals, Hardener
+    "helix": {
+        "enabled": True,
+        "guardrails_mode": "standard",     # off | standard | strict
+        "block_jailbreaks": True,
+        "sanitize_pii_in_logs": True,
+        "trace_enabled": True,
+        "compass_min_cases": 3,
+        "closed_book_eval": True,
+        "switchyard": {
+            "enabled": False,
+            "strategy": "capability_router",  # capability_router | stage_router | random_routing
+            "strong_probability": 0.8,
+            "confidence_threshold": 0.65,
+            "capable_model": "",
+            "efficient_model": "",
+        },
+    },
 }
 
 _LOCK = threading.Lock()
@@ -558,6 +576,10 @@ def load() -> dict:
     # по умолчанию (файл config.json не перезаписывается молча).
     try:
         cfg.setdefault("mind", deep_merge(DEFAULTS["mind"], {}))
+    except Exception:
+        pass
+    try:
+        cfg["helix"] = deep_merge(DEFAULTS["helix"], cfg.get("helix") if isinstance(cfg.get("helix"), dict) else {})
     except Exception:
         pass
     # v0.36.4 «Кокоро полностью убери»: при старом конфиге здесь оставались

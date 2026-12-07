@@ -11,7 +11,7 @@ def _router():
     from noah.brains import Router
     from noah.config import load
     cfg = load() or {}
-    return Router(cfg.get("brains"), cfg.get("privacy"))
+    return Router(cfg.get("brains"), cfg.get("privacy"), helix_cfg=cfg.get("helix"))
 
 
 def brain_route(task: str, apply: bool = False) -> str:

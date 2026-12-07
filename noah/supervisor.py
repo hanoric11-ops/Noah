@@ -1344,6 +1344,12 @@ def inspect_outgoing_text(text: str) -> tuple[bool, str]:
         return False, "похоже на номер паспорта — наружу не отправляю"
     if _SECRET_RE.search(t):
         return False, "похоже на секретный API-ключ — наружу не отправляю"
+    try:
+        from noah.helix.pii_shield import scan_text as _helix_scan
+        if _helix_scan(t, source="<outgoing>").has_secrets():
+            return False, "похоже на секретный токен/ключ (NeMo PII Shield) — наружу не отправляю"
+    except Exception:
+        pass
     if _find_high_entropy_secrets(t):
         return False, "похоже на высокоэнтропийный секрет/токен — наружу не отправляю"
     if _CODE_MARK_RE.search(t) or len(_CODE_LINES_RE.findall(t)) >= 3:

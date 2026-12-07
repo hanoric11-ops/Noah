@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **395** (включая 177 научных навыков K-Dense Inc. и UI/UX Pro Max Skill, MIT — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **402** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -205,6 +205,13 @@
 - **music-practice** — Занятия музыкой: Составление графика музыкальных репетиций и упражнений на инструменте или вокале.
 - **music-theory** — Теория музыки: Объяснение нотной грамоты, гамм, аккордов, гармонии и музыкальных размеров.
 - **ncats-arax** — Queries the NCATS Translator ARAX production API for bounded, typed, provenance-rich one-hop and endpoint-pinned two-hop biomedical knowledge-graph relationships. Use for Biolink-constrained RTX-KG2 lookup, explicit selected-provider ARAX federation, separate entity normalization, qualifier-aware graph traversal, and inspection of TRAPI edge bindings, publications, and knowledge-source provenance. Do not use for inference, ranking, open-ended pathfinding, clinical guidance, or sensitive queries.
+- **nemo-helix-compass** — NeMo Compass — анализ трейсов диалогов и вызовов инструментов Ноя, выявление повторяющихся сбоев, аномалий задержек, нарушений политик и формирование устойчивых Insights и eval-кейсов. Trigger: compass, трейсы, инсайты, анализ сбоев, trace analysis.
+- **nemo-helix-evals** — NeMo Evals & Eval Author — оценка качества, точности и безопасности агента по метрикам ExactMatch, Token F1, BLEU, NumberCheck, ToolCallAccuracy и LLM-Judge в режиме closed-book или open-book. Trigger: evals, оценка агента, метрики, bleu, f1, closed book, eval author.
+- **nemo-helix-guardrails** — NeMo Guardrails & PII Shield — защита от jailbreak, prompt-injection, Base64/zero-width обфускации, а также контекстный сканер и анонимайзер PII и API-ключей (карты Луна, AWS, OpenAI, Anthropic, GitHub, NVIDIA, JWT). Trigger: guardrails, jailbreak, pii, утечка секретов, инъекция промпта.
+- **nemo-helix-hardener** — NeMo Agent Hardener — автоматический red-teaming War-Game (Attack, Defend, Validate) против инъекций промпта, джейлбрейков, утечек секретов, PII и обхода белого списка. Trigger: hardener, red team, war-game, стресс-тест безопасности, аудит атак.
+- **nemo-helix-prompt-master** — NeMo Prompt Master & GA Optimizer — санитизация секретов, 9-мерная диагностика, структурная пересборка промптов и генетическая эволюционная оптимизация с Oracle Feedback. Trigger: prompt master, оптимизация промпта, улучшить промпт, ga optimizer.
+- **nemo-helix-safe-synth** — NeMo Safe Synthesizer & Data Designer — генерация синтетических eval и ShareGPT SFT-датасетов из сценариев и трейсов Ноя с обязательной очисткой PII и секретных ключей. Trigger: safe synthesizer, data designer, синтетический датасет, очистка jsonl.
+- **nemo-helix-switchyard** — NeMo Switchyard — интеллектуальная маршрутизация запросов между быстрой (efficient) и мощной (capable) моделями по стратегиям capability_router, stage_router (эскалация по уверенности) и random_routing. Trigger: switchyard, маршрутизация моделей, stage router, эскалация модели.
 - **network-setup** — Настройка компьютерных сетей: Помощь в настройке Wi-Fi, роутеров, локальной сети, портов и VPN-подключений.
 - **networking** — Деловые связи и нетворкинг: Советы по выстраиванию профессиональных знакомств, первому контакту и поддержке связей.
 - **networkx** — Creates, analyzes, and visualizes complex networks and graphs in Python with NetworkX. Use when working with network/graph data structures, computing graph algorithms (shortest paths, centrality, clustering), detecting communities, generating synthetic networks (random, scale-free, small-world), reading/writing graph file formats, or drawing network topologies. Common applications include social, biological, transportation, and citation networks.
