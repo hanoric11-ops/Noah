@@ -63,9 +63,12 @@ def _skip_auto_dl() -> bool:
 def _guard_url(url: str) -> tuple[bool, str]:
     try:
         from noah.supervisor import guard_outbound_url
-        return guard_outbound_url(url, who="companions")
-    except Exception:
+    except ImportError:
         return True, ""
+    try:
+        return guard_outbound_url(url, service="companions")
+    except Exception as exc:
+        return False, f"Ошибка проверки Надзирателя: {exc}"
 
 
 def _http_alive(url: str, timeout: float = 0.8) -> bool:
@@ -384,9 +387,10 @@ def sillytavern_bridge_config(remote_port: int = 8800, llama_port: int = 8080) -
 
 def install_sillytavern(target_dir: str = "", dry_run: bool = False) -> dict[str, Any]:
     repo_url = "https://github.com/SillyTavern/SillyTavern.git"
-    url_ok, url_reason = _guard_url(repo_url)
-    if not url_ok:
-        return {"ok": False, "error": f"Заблокировано Надзирателем: {url_reason}"}
+    for check_u in (repo_url, "https://registry.npmjs.org"):
+        url_ok, url_reason = _guard_url(check_u)
+        if not url_ok:
+            return {"ok": False, "error": f"Заблокировано Надзирателем: {url_reason}"}
 
     dst = Path(target_dir).expanduser().resolve() if str(target_dir or "").strip() else (_companions_dir() / "SillyTavern")
     git_bin = shutil.which("git")
@@ -583,9 +587,10 @@ def prepare_ouroboros_workspace(source_dir: str = "", name: str = "") -> dict[st
 
 def install_ouroboros(dry_run: bool = False) -> dict[str, Any]:
     repo_url = "https://github.com/razzant/ouroboros.git"
-    url_ok, url_reason = _guard_url(repo_url)
-    if not url_ok:
-        return {"ok": False, "error": f"Заблокировано Надзирателем: {url_reason}"}
+    for check_u in (repo_url, "https://pypi.org"):
+        url_ok, url_reason = _guard_url(check_u)
+        if not url_ok:
+            return {"ok": False, "error": f"Заблокировано Надзирателем: {url_reason}"}
 
     dst = _companions_dir() / "ouroboros"
     git_bin = shutil.which("git")

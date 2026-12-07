@@ -566,6 +566,13 @@ class Qwen3TTSStudio:
                 "note": "Предпросмотр установки qwen-tts + soundfile (без скачивания).",
             }
         try:
+            from noah.supervisor import guard_outbound_url
+            wl_ok, wl_msg = guard_outbound_url("https://pypi.org", service="PyPI (Qwen3-TTS)")
+            if not wl_ok:
+                return {"ok": False, "command": cmd, "error": wl_msg}
+        except ImportError:
+            pass
+        try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, shell=False)
             ok_i = proc.returncode == 0
             tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:]

@@ -1086,6 +1086,15 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
         return {"ok": True, "dry_run": True, "path": str(dest), "commands": [s for s in steps_plan if s],
                 "message": f"План установки {folder_name} в {dest} готов."}
 
+    try:
+        from noah.supervisor import guard_outbound_url
+        for check_u, svc_name in ((repo_url, f"{folder_name} (GitHub)"), ("https://pypi.org", f"{folder_name} (PyPI)")):
+            wl_ok, wl_msg = guard_outbound_url(check_u, service=svc_name)
+            if not wl_ok:
+                return {"ok": False, "message": wl_msg}
+    except ImportError:
+        pass
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         if not dest.exists():

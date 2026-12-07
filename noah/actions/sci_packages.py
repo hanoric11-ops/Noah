@@ -116,6 +116,14 @@ def sci_packages_install(packages: str = "", category: str = "") -> str:
         return f"Все указанные пакеты уже установлены: {', '.join(raw_pkgs)}."
 
     try:
+        from noah.supervisor import guard_outbound_url
+        wl_ok, wl_msg = guard_outbound_url("https://pypi.org", service="PyPI (sci_packages)")
+        if not wl_ok:
+            return wl_msg
+    except ImportError:
+        pass
+
+    try:
         from noah.loadguard import heavy_profile_scope
     except Exception:  # pragma: no cover
         from contextlib import nullcontext

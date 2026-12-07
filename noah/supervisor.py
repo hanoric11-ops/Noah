@@ -91,6 +91,11 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("models.silero.ai", "модели голоса Silero"),
     ("pypi.org", "реестр Python-пакетов PyPI (sci_packages)"),
     ("files.pythonhosted.org", "файлы Python-пакетов PyPI (sci_packages)"),
+    # Загрузка headless Chromium для browser-use (Playwright)
+    ("playwright.azureedge.net", "загрузка браузера Chromium для Playwright (browser_install)"),
+    ("cdn.playwright.dev", "CDN релизов Playwright (browser_install)"),
+    ("playwright-akamai.azureedge.net", "зеркало загрузки Playwright (browser_install)"),
+    ("playwright-verizon.azureedge.net", "зеркало загрузки Playwright (browser_install)"),
     # дополнительные облачные AI API (помимо Groq / OpenRouter / Z.ai / OpenAI / DeepSeek)
     ("api.anthropic.com", "облачный API Anthropic (Claude)"),
     ("generativelanguage.googleapis.com", "облачный API Google Gemini"),
@@ -667,6 +672,27 @@ def _configured_hosts_from_config(cfg: dict | None = None) -> dict[str, str]:
     email_sec = cfg.get("email") or {}
     _put(str(email_sec.get("imap_host") or ""), "почтовый сервер IMAP")
     _put(str(email_sec.get("smtp_host") or ""), "почтовый сервер SMTP")
+    accounts = email_sec.get("accounts")
+    if isinstance(accounts, list):
+        for idx, acc in enumerate(accounts, 1):
+            if isinstance(acc, dict):
+                acc_lbl = str(acc.get("address") or acc.get("id") or f"#{idx}").strip()
+                _put(str(acc.get("imap_host") or ""), f"почтовый сервер IMAP ({acc_lbl})")
+                _put(str(acc.get("smtp_host") or ""), f"почтовый сервер SMTP ({acc_lbl})")
+    _put(str(((cfg.get("telegram") or {}).get("base_url") or "")), "пользовательский Telegram Bot API")
+    _put(str(((cfg.get("discord") or {}).get("base_url") or "")), "пользовательский Discord Bot API")
+    _put(str(((cfg.get("gmail") or {}).get("base_url") or "")), "пользовательский Gmail API")
+    mcp_sec = cfg.get("mcp") or {}
+    mcp_servers = mcp_sec.get("servers")
+    if isinstance(mcp_servers, list):
+        for idx, srv in enumerate(mcp_servers, 1):
+            if isinstance(srv, dict):
+                sname = str(srv.get("name") or f"#{idx}").strip()
+                _put(str(srv.get("url") or srv.get("endpoint") or ""), f"MCP-сервер {sname}")
+    elif isinstance(mcp_servers, dict):
+        for sname, srv in mcp_servers.items():
+            if isinstance(srv, dict):
+                _put(str(srv.get("url") or srv.get("endpoint") or ""), f"MCP-сервер {sname}")
     _put(str((((cfg.get("remote") or {}).get("relay") or {}).get("url") or "")), "VPS-релей удалённого доступа")
     _put(str(((cfg.get("n8n") or {}).get("base_url") or "")), "сервер автоматизации n8n")
     studio = cfg.get("studio") or {}
