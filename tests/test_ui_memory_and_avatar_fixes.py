@@ -142,7 +142,7 @@ def test_avatar_roam_target_avoids_visible_panel_center(monkeypatch):
             def x(self): return self._x
             def y(self): return self._y
 
-        dummy = object.__new__(avmod.Avatar)
+        dummy = types.SimpleNamespace(_visible_panel_rects=avmod.Avatar._visible_panel_rects)
         monkeypatch.setattr(avmod.QApplication, "topLevelWidgets", lambda: [_FakePanel(), dummy], raising=False)
 
         avail = _Rect(0, 0, 1920, 1040)
