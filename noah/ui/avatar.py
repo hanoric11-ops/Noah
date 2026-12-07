@@ -2,10 +2,10 @@
 
 Особенности:
   • всегда поверх окон (в режиме оверлея), без рамки, прозрачный фон;
-  • встроенные 3D/2D аватары в стиле J.A.R.V.I.S.: «android» (Сфера Ноя Core) и «aria-3d» (Сфера Ария Astral);
+  • встроенные живые 3D/2D персонажи: «android» (Ной — Кибер-Андроид Core) и «aria-3d» (Ария — Астральный Оракул);
   • поддержка 39 моделей каталога Grab3D (CC0) и своих .vrm / .glb файлов с костями/авто-ригом;
-  • живое поведение: дыхание, моргание, саккады и слежение взглядом за курсором,
-    липсинк при речи, микроэмоции и кивок по клику;
+  • живое поведение: дыхание, моргание, полноэкранное слежение взглядом за курсором,
+    липсинк при речи, микроэмоции, жесты/действия и свободная прогулка вдоль края экрана;
   • перетаскивание мышью с запоминанием позиции (data/avatar_pos.json),
     регулируемый размер и ракурс («Портрет / По пояс / Полный рост»).
 """
@@ -23,11 +23,14 @@ from PySide6.QtGui import (
     QRadialGradient,
     QPen,
     QBrush,
-    QLinearGradient,
     QPainterPath,
     QRegion,
     QPixmap,
 )
+try:
+    from PySide6.QtGui import QCursor as _RawQCursor
+except Exception:
+    _RawQCursor = None
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
@@ -147,10 +150,11 @@ class Avatar(QWidget):
     quitRequested = _sig()
     sizeChanged = _sig(int)
     cameraModeChanged = _sig(str)
+    roamingChanged = _sig(bool)
 
     def __init__(self, size: int = 160, fps: int = 20, parent=None,
                  renderer: str | None = None, embedded: bool = False,
-                 camera_mode: str = "portrait"):
+                 camera_mode: str = "portrait", roaming: bool | None = None):
         super().__init__(parent)
         self._embedded = bool(embedded)
         size = max(80, min(360, int(size or 160)))
@@ -175,7 +179,7 @@ class Avatar(QWidget):
         self._orbit_last = None
         self._orbit_moved = False
 
-        # Живость аватара: моргание, саккады взгляда, речь, наведение и микроэмоции
+        # Живость аватара: моргание, саккады взгляда, речь, наведение, микроэмоции и прогулка
         self._speaking = False
         self._speech_level = 0.0
         self._speech_target = 0.0
@@ -192,6 +196,32 @@ class Avatar(QWidget):
         self._gaze_next_t = self._t0 + 1.5
         self._pointer_until = 0.0
         self._tilt_deg = 0.0
+        self._last_cursor_xy: tuple[int, int] | None = None
+        self._last_ptr_push_ts = 0.0
+        self._last_ptr_nx = 0.0
+        self._last_ptr_ny = 0.0
+        self._last_orbit_push_ts = 0.0
+        self._orbit_accum_dx = 0.0
+        self._orbit_accum_dy = 0.0
+        self._action_name = ""
+        self._action_until = 0.0
+
+        # Свободное перемещение по экрану (roaming) для живого оверлея
+        if roaming is None:
+            try:
+                from noah import config as cfgmod
+                _ui_cfg = cfgmod.load().get("ui", {})
+                roaming = bool(_ui_cfg.get("avatar_roaming", True))
+            except Exception:
+                roaming = True
+        self._roaming_enabled = (not self._embedded) and bool(roaming)
+        self._roam_active = False
+        self._roam_start_xy = (0, 0)
+        self._roam_target_xy = (0, 0)
+        self._roam_t0 = 0.0
+        self._roam_dur = 3.2
+        self._roam_next_t = self._t0 + random.uniform(9.0, 15.0)
+        self._roam_last_move_push = 0.0
 
         cam_norm = str(camera_mode or "portrait").strip().lower()
         self._camera_mode = cam_norm if cam_norm in VALID_CAMERA_MODES else "portrait"
@@ -230,6 +260,11 @@ class Avatar(QWidget):
         self._timer_ms = self._desired_timer_interval()
         self._timer.start(self._timer_ms)
 
+        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~28 Гц)
+        self._cursor_timer = QTimer(self)
+        self._cursor_timer.timeout.connect(self._tick_cursor_and_roam)
+        self._cursor_timer.start(35)
+
     def _desired_timer_interval(self) -> int:
         if self.renderer_mode() == "web3d":
             # В Web3D рендерит сам Three.js loop; Qt-таймер нужен лишь для затухания эмоций/речи
@@ -254,9 +289,13 @@ class Avatar(QWidget):
         self._paused = p
         if p:
             self._timer.stop()
+            if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
+                self._cursor_timer.stop()
         elif not hasattr(self, "isVisible") or self.isVisible():
             self._timer_ms = self._desired_timer_interval()
             self._timer.start(self._timer_ms)
+            if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
+                self._cursor_timer.start(35)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
         )
@@ -316,11 +355,183 @@ class Avatar(QWidget):
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setCameraMode({json.dumps(m)});"
         )
-        self.update()
+        if self.renderer_mode() != "web3d":
+            self.update()
 
     def trigger_nod(self) -> None:
         """Дружелюбный кивок при взаимодействии."""
         self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerNod();")
+
+    def trigger_action(self, action: str, duration: float = 2.0) -> None:
+        """Выполнить разовую живую анимацию ('wave' | 'celebrate' | 'stretch' | 'think' | 'nod')."""
+        act = str(action or "wave").strip().lower()
+        dur = max(0.6, min(6.0, float(duration or 2.0)))
+        self._action_name = act
+        self._action_until = time.time() + dur
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.triggerAction({json.dumps(act)}, {dur:.2f});"
+        )
+
+    def set_roaming(self, enabled: bool) -> None:
+        """Включить или выключить свободное перемещение живого аватара по экрану."""
+        flag = bool(enabled) and (not self._embedded)
+        self._roaming_enabled = flag
+        if not flag and self._roam_active:
+            self._roam_active = False
+            self._push_web3d_moving(0.0, 0.0)
+        self._roam_next_t = time.time() + 4.0
+
+    def _tick_cursor_and_roam(self) -> None:
+        if getattr(self, "_paused", False):
+            return
+        now = time.time()
+        self._poll_global_cursor(now)
+        self._step_roaming(now)
+
+    def _poll_global_cursor(self, now: float | None = None) -> None:
+        """Полноэкранное слежение взглядом и головой за курсором во всех мониторах."""
+        if _RawQCursor is None or not hasattr(self, "mapToGlobal"):
+            return
+        try:
+            if hasattr(self, "isVisible") and not self.isVisible():
+                return
+            gpos = _RawQCursor.pos()
+            gx, gy = int(gpos.x()), int(gpos.y())
+        except Exception:
+            return
+        t = time.time() if now is None else float(now)
+        last = getattr(self, "_last_cursor_xy", None)
+        if last is not None and abs(gx - last[0]) < 2 and abs(gy - last[1]) < 2:
+            return
+        self._last_cursor_xy = (gx, gy)
+        try:
+            center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+            scr = None
+            if hasattr(QApplication, "screenAt"):
+                scr = QApplication.screenAt(center)
+            if scr is None and hasattr(QApplication, "primaryScreen"):
+                scr = QApplication.primaryScreen()
+            avail = scr.availableGeometry() if scr is not None else None
+            scr_w = float(avail.width()) if avail is not None else 1920.0
+            scr_h = float(avail.height()) if avail is not None else 1080.0
+            dx = float(gx - center.x())
+            dy = float(gy - center.y())
+        except Exception:
+            return
+        nx = math.tanh(dx / max(220.0, scr_w * 0.28))
+        # Qt: Y сверху вниз, в 3D: +1 = ВВЕРХ, -1 = ВНИЗ
+        ny = -math.tanh(dy / max(180.0, scr_h * 0.28))
+        self._gaze_tx = nx * 0.72
+        self._gaze_ty = -ny * 0.55
+        self._pointer_until = t + 2.8
+        self._push_web3d_pointer(nx, ny)
+
+    def _step_roaming(self, now: float) -> None:
+        """Плавное безопасное перемещение оверлей-аватара вдоль краёв экрана."""
+        if self._embedded or not getattr(self, "_roaming_enabled", False):
+            return
+        if self._dragging or self._orbit_dragging:
+            if self._roam_active:
+                self._roam_active = False
+                self._push_web3d_moving(0.0, 0.0)
+            return
+        if not hasattr(QApplication, "primaryScreen") or not hasattr(self, "pos"):
+            return
+        try:
+            if hasattr(self, "isVisible") and not self.isVisible():
+                return
+            # Если пользователь навёл курсор прямо на аватара — замираем пообщаться
+            if _RawQCursor is not None and hasattr(self, "rect") and hasattr(self, "mapFromGlobal"):
+                local_pt = self.mapFromGlobal(_RawQCursor.pos())
+                if self.rect().adjusted(-18, -18, 18, 18).contains(local_pt):
+                    if self._roam_active:
+                        self._roam_active = False
+                        self._push_web3d_moving(0.0, 0.0)
+                    self._roam_next_t = max(self._roam_next_t, now + 6.0)
+                    return
+        except Exception:
+            pass
+
+        if self._state in ("listening", "waiting_confirm", "acting") or self._speaking:
+            if self._roam_active:
+                self._roam_active = False
+                self._push_web3d_moving(0.0, 0.0)
+            self._roam_next_t = max(self._roam_next_t, now + 5.0)
+            return
+
+        if not self._roam_active:
+            if now < self._roam_next_t:
+                return
+            try:
+                cur_pos = self.pos()
+                scr = QApplication.screenAt(cur_pos) if hasattr(QApplication, "screenAt") else None
+                if scr is None:
+                    scr = QApplication.primaryScreen()
+                if scr is None:
+                    return
+                avail = scr.availableGeometry()
+                w, h = self.width(), self.height()
+                margin = 24
+                min_x = avail.left() + margin
+                max_x = max(min_x, avail.right() - w - margin)
+                min_y = avail.top() + margin
+                max_y = max(min_y, avail.bottom() - h - margin)
+
+                # Выбираем комфортные точки на периферии экрана (снизу или сбоку), не лезем в центр
+                edge_roll = random.random()
+                if edge_roll < 0.55:
+                    # Нижняя панель рабочего стола
+                    tx = random.randint(min_x, max_x)
+                    ty = max(min_y, max_y - random.randint(0, 65))
+                elif edge_roll < 0.78:
+                    # Правая кромка
+                    tx = max(min_x, max_x - random.randint(0, 48))
+                    ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
+                else:
+                    # Левая кромка
+                    tx = min_x + random.randint(0, 48)
+                    ty = random.randint(min_y + int((max_y - min_y) * 0.25), max_y)
+
+                dist = math.hypot(tx - cur_pos.x(), ty - cur_pos.y())
+                if dist < 90:
+                    self._roam_next_t = now + 4.0
+                    return
+                self._roam_start_xy = (cur_pos.x(), cur_pos.y())
+                self._roam_target_xy = (tx, ty)
+                self._roam_t0 = now
+                self._roam_dur = max(2.2, min(5.2, dist / 210.0))
+                self._roam_active = True
+            except Exception:
+                self._roam_next_t = now + 12.0
+            return
+
+        # Анимация шага/перелёта (Ease-In-Out)
+        u = (now - self._roam_t0) / max(0.2, self._roam_dur)
+        if u >= 1.0:
+            tx, ty = self._roam_target_xy
+            try:
+                self.move(int(tx), int(ty))
+            except Exception:
+                pass
+            self._roam_active = False
+            self._push_web3d_moving(0.0, 0.0)
+            self._roam_next_t = now + random.uniform(11.0, 20.0)
+            return
+        s = u * u * (3.0 - 2.0 * u)
+        sx, sy = self._roam_start_xy
+        tx, ty = self._roam_target_xy
+        nx_pos = int(round(sx + (tx - sx) * s))
+        ny_pos = int(round(sy + (ty - sy) * s))
+        try:
+            self.move(nx_pos, ny_pos)
+        except Exception:
+            pass
+        if now - getattr(self, "_roam_last_move_push", 0.0) >= 0.08:
+            self._roam_last_move_push = now
+            dx_total = tx - sx
+            dy_total = ty - sy
+            mag = max(1.0, math.hypot(dx_total, dy_total))
+            self._push_web3d_moving(dx_total / mag, -dy_total / mag)
 
     def _sync_web3d_backend(self) -> None:
         """Поднять или скрыть QtWebEngine 3D-виджет в зависимости от настроек и стиля."""
@@ -535,13 +746,36 @@ class Avatar(QWidget):
         )
 
     def _push_web3d_pointer(self, nx: float, ny: float) -> None:
+        now = time.time()
+        last_t = getattr(self, "_last_ptr_push_ts", 0.0)
+        lnx = getattr(self, "_last_ptr_nx", 0.0)
+        lny = getattr(self, "_last_ptr_ny", 0.0)
+        if (now - last_t) < 0.028 and abs(nx - lnx) < 0.025 and abs(ny - lny) < 0.025:
+            return
+        self._last_ptr_push_ts = now
+        self._last_ptr_nx = float(nx)
+        self._last_ptr_ny = float(ny)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPointer({float(nx):.3f}, {float(ny):.3f});"
         )
 
-    def _push_web3d_orbit(self, dyaw: float, dpitch: float) -> None:
+    def _push_web3d_moving(self, vx: float, vy: float) -> None:
         self._run_js(
-            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setOrbit({float(dyaw):.4f}, {float(dpitch):.4f});"
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setMoving({float(vx):.3f}, {float(vy):.3f});"
+        )
+
+    def _push_web3d_orbit(self, dyaw: float, dpitch: float) -> None:
+        now = time.time()
+        self._orbit_accum_dx = getattr(self, "_orbit_accum_dx", 0.0) + float(dyaw)
+        self._orbit_accum_dy = getattr(self, "_orbit_accum_dy", 0.0) + float(dpitch)
+        if (now - getattr(self, "_last_orbit_push_ts", 0.0)) < 0.028:
+            return
+        self._last_orbit_push_ts = now
+        dx_out, dy_out = self._orbit_accum_dx, self._orbit_accum_dy
+        self._orbit_accum_dx = 0.0
+        self._orbit_accum_dy = 0.0
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setOrbit({dx_out:.4f}, {dy_out:.4f});"
         )
 
     def reset_orbit(self) -> None:
@@ -795,7 +1029,8 @@ class Avatar(QWidget):
                 self._emotion = _STATE_DEFAULT_EMOTION.get(state, "neutral")
             self._push_web3d_state()
             self._push_web3d_emotion()
-            self.update()
+            if self.renderer_mode() != "web3d":
+                self.update()
 
     def set_speaking(self, speaking: bool, level: float | None = None) -> None:
         """Включить/выключить реакцию аватара на речь (губы, волна, наклон)."""
@@ -810,7 +1045,8 @@ class Avatar(QWidget):
         else:
             self._speech_target = 0.72
         self._push_web3d_speaking()
-        self.update()
+        if self.renderer_mode() != "web3d":
+            self.update()
 
     def set_emotion(self, emotion: str, duration_s: float = 4.0) -> None:
         """Задать микроэмоцию аватара (neutral/happy/curious/focused/alert)."""
@@ -820,7 +1056,8 @@ class Avatar(QWidget):
         self._emotion = em
         self._emotion_until = (time.time() + max(0.5, float(duration_s))) if em != "neutral" else 0.0
         self._push_web3d_emotion()
-        self.update()
+        if self.renderer_mode() != "web3d":
+            self.update()
 
     @property
     def state(self) -> str:
@@ -878,20 +1115,29 @@ class Avatar(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         if not getattr(self, "_paused", False):
-            is_act = self._timer.isActive() if hasattr(self._timer, "isActive") else False
-            if not is_act:
+            is_act = self._timer.isActive() if hasattr(self, "_timer") and hasattr(self._timer, "isActive") else False
+            if not is_act and hasattr(self, "_timer"):
                 self._timer_ms = self._desired_timer_interval()
                 self._timer.start(self._timer_ms)
+            if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
+                c_act = self._cursor_timer.isActive() if hasattr(self._cursor_timer, "isActive") else False
+                if not c_act:
+                    self._cursor_timer.start(35)
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
+        if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
+            self._cursor_timer.stop()
         super().hideEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
+            if self._roam_active:
+                self._roam_active = False
+                self._push_web3d_moving(0.0, 0.0)
             if self._embedded:
                 self._orbit_dragging = True
                 self._orbit_moved = False
@@ -919,13 +1165,14 @@ class Avatar(QWidget):
             ny = max(-1.0, min(1.0, (pt.y() / max(1.0, self.height())) * 2.0 - 1.0))
             self._gaze_tx = nx * 0.65
             self._gaze_ty = ny * 0.45
-            self._pointer_until = time.time() + 1.8
+            self._pointer_until = time.time() + 2.5
             self._push_web3d_pointer(nx, -ny)
         except Exception:
             pass
         if self._dragging and not self._embedded:
             self.move(event.globalPosition().toPoint() - self._drag_off)
             self._moved = True
+            self._roam_next_t = time.time() + 22.0
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._embedded:
@@ -937,6 +1184,7 @@ class Avatar(QWidget):
             return
         if self._dragging and self._moved:
             self._save_pos()
+            self._roam_next_t = time.time() + 22.0
         self._dragging = False
         self._moved = False
 
@@ -960,6 +1208,23 @@ class Avatar(QWidget):
         )
         menu.addAction("Открыть панель Ноя", self.openPanelRequested.emit)
         menu.addAction("Галерея персонажей…", self.openGalleryRequested.emit)
+        menu.addSeparator()
+        act_roam = menu.addAction("Гулять по экрану")
+        act_roam.setCheckable(True)
+        act_roam.setChecked(bool(self._roaming_enabled))
+        act_roam.triggered.connect(lambda checked=False: (
+            self.set_roaming(bool(checked)),
+            self.roamingChanged.emit(bool(checked)),
+        ))
+        act_menu = menu.addMenu("Анимация / действие")
+        for lbl, act_id in (
+            ("Помахать рукой", "wave"),
+            ("Радостный жест", "celebrate"),
+            ("Потянуться", "stretch"),
+            ("Задуматься", "think"),
+            ("Кивнуть", "nod"),
+        ):
+            act_menu.addAction(lbl, lambda _=False, a=act_id: self.trigger_action(a))
         menu.addSeparator()
         cam_menu = menu.addMenu("Ракурс 3D")
         for lbl, mode in (("Портрет (крупно)", "portrait"),
@@ -1107,22 +1372,105 @@ class Avatar(QWidget):
         self._draw_android(now, blink, speak_lvl)
 
     def _draw_android(self, now: float, blink: float, speak_lvl: float) -> None:
-        """2D-откат встроенного аватара «Сфера Ноя (Core)» в стиле J.A.R.V.I.S."""
+        """2D-откат встроенного аватара «Ной (Кибер-Андроид Core)»."""
         self._draw_sphere_2d(now, blink, speak_lvl, astral=False)
 
     def _paint_aria_2d(self, now: float, blink: float, speak_lvl: float) -> None:
-        """2D-откат встроенного аватара «Сфера Ария (Astral)» в стиле J.A.R.V.I.S."""
+        """2D-откат встроенного аватара «Ария (Астральный Оракул)»."""
         self._draw_sphere_2d(now, blink, speak_lvl, astral=True)
 
     def _draw_sphere_2d(self, now: float, blink: float, speak_lvl: float,
                         astral: bool = False) -> None:
-        """Голографическая сфера в стиле J.A.R.V.I.S. под Ноя (Core / Astral) на QPainter."""
+        """Выразительный 2D-рендер Ноя (Кибер-Андроид) и Арии (Астральный Оракул)."""
         p = QPainter(self)
         try:
             self._draw_sphere_2d_impl(p, now, blink, speak_lvl, astral=astral)
         finally:
             if not hasattr(p, "isActive") or p.isActive():
                 p.end()
+
+    def _draw_2d_face(self, p: QPainter, cx: float, cy: float, dim: float,
+                      t: float, blink: float, speak_lvl: float,
+                      c_prim: QColor, c_acc: QColor, astral: bool) -> None:
+        """Глаза со зрачками, веки, брови и рот-липсинк для 2D Ноя и Арии."""
+        gx = self._gaze_x * (dim * 0.028)
+        gy = self._gaze_y * (dim * 0.022)
+        em = self._emotion
+
+        eye_sep = dim * (0.115 if astral else 0.102)
+        eye_y = cy - dim * 0.020
+        eye_w = dim * (0.068 if astral else 0.056)
+        eye_h = dim * (0.062 if astral else 0.048) * max(0.08, 1.0 - blink * 0.92)
+        if em == "focused":
+            eye_h *= 0.72
+        elif em == "alert":
+            eye_h *= 1.18
+
+        c_white = QColor("#f0fdff")
+        c_dark = QColor("#040814")
+        c_iris = QColor(c_acc)
+
+        # Глаза + зрачки + блики
+        for side in (-1, 1):
+            ex = cx + side * eye_sep
+            p.setPen(QPen(c_prim, max(1.1, dim * 0.008)))
+            p.setBrush(c_white)
+            p.drawEllipse(QPointF(ex, eye_y), eye_w * 0.5, eye_h * 0.5)
+
+            if blink < 0.72:
+                pr = min(eye_w, eye_h) * 0.30
+                px = ex + gx * 0.85
+                py = eye_y + gy * 0.85
+                p.setPen(Qt.NoPen)
+                p.setBrush(c_iris)
+                p.drawEllipse(QPointF(px, py), pr * 1.25, pr * 1.25)
+                p.setBrush(c_dark)
+                p.drawEllipse(QPointF(px, py), pr * 0.68, pr * 0.68)
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(px + pr * 0.35, py - pr * 0.35), pr * 0.28, pr * 0.28)
+
+            # Брови (реагируют на эмоции независимо)
+            brow_y = eye_y - dim * 0.056
+            dy_l = 0.0
+            dy_r = 0.0
+            if em == "happy":
+                brow_y -= dim * 0.014
+                dy_l = dim * 0.008 * side
+                dy_r = -dim * 0.008 * side
+            elif em == "curious":
+                brow_y -= dim * (0.022 if side > 0 else -0.006)
+                dy_l = -dim * 0.008
+                dy_r = dim * 0.008
+            elif em == "focused":
+                brow_y += dim * 0.010
+                dy_l = -dim * 0.012 * side
+                dy_r = dim * 0.012 * side
+            elif em == "alert":
+                brow_y -= dim * 0.024
+
+            bw = eye_w * 0.62
+            p.setPen(QPen(c_acc if astral else c_prim, max(1.8, dim * 0.016), Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(Qt.NoBrush)
+            p.drawLine(QPointF(ex - bw, brow_y + dy_l), QPointF(ex + bw, brow_y + dy_r))
+
+        # Живой рот: липсинк (открытый эллипс) + эмоции (улыбка, удивление, фокус)
+        mouth_y = cy + dim * 0.078
+        syll = 0.65 + 0.35 * abs(math.sin(t * 14.5))
+        open_h = dim * (0.006 + speak_lvl * 0.054 * syll + (0.024 if em == "alert" else 0.0))
+        mouth_w = dim * (0.095 + (0.022 if em == "happy" else (-0.024 if em == "alert" else 0.0)))
+
+        if speak_lvl > 0.05 or em == "alert":
+            p.setPen(QPen(c_acc, max(1.6, dim * 0.014), Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(c_dark)
+            p.drawEllipse(QPointF(cx, mouth_y), mouth_w * 0.55, max(2.0, open_h * 0.65))
+        else:
+            smile_path = QPainterPath()
+            lift = -dim * 0.022 if em == "happy" else (dim * 0.006 if em == "focused" else -dim * 0.006)
+            smile_path.moveTo(cx - mouth_w * 0.52, mouth_y + lift)
+            smile_path.quadTo(cx, mouth_y - lift * 0.8, cx + mouth_w * 0.52, mouth_y + lift)
+            p.setPen(QPen(c_acc, max(1.8, dim * 0.015), Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(smile_path)
 
     def _draw_sphere_2d_impl(self, p: QPainter, now: float, blink: float,
                              speak_lvl: float, astral: bool = False) -> None:
@@ -1137,7 +1485,7 @@ class Avatar(QWidget):
         t = now - self._t0
 
         state_primary = {
-            "idle": "#a78bfa" if astral else "#22d3ee",
+            "idle": "#c084fc" if astral else "#22d3ee",
             "listening": "#38bdf8",
             "thinking": "#a78bfa",
             "acting": "#f59e0b",
@@ -1145,16 +1493,16 @@ class Avatar(QWidget):
             "error": "#ef4444",
         }.get(self._state, "#22d3ee")
         state_secondary = {
-            "idle": "#f472b6" if astral else "#6366f1",
+            "idle": "#f472b6" if astral else "#3b82f6",
             "listening": "#06b6d4",
             "thinking": "#6d28d9",
             "acting": "#ea580c",
             "waiting_confirm": "#9333ea",
             "error": "#991b1b",
-        }.get(self._state, "#6366f1")
+        }.get(self._state, "#3b82f6")
         state_accent = "#67e8f9" if astral else "#a5f3fc"
         if self._emotion == "happy":
-            state_accent = "#fbcfe8" if astral else "#6ee7b7"
+            state_accent = "#fde047" if astral else "#6ee7b7"
 
         c_prim = QColor(state_primary)
         c_sec = QColor(state_secondary)
@@ -1168,115 +1516,136 @@ class Avatar(QWidget):
         elif self._speaking:
             speed_mult = 1.55
 
-        bob = math.sin(t * 1.45) * (dim * 0.012)
+        bob = math.sin(t * 1.45) * (dim * 0.014)
         cy_orb = cy + bob
-        gx = self._gaze_x * (dim * 0.028)
-        gy = self._gaze_y * (dim * 0.028)
+        breath = 1.0 + 0.018 * math.sin(t * 2.1) + speak_lvl * 0.045
 
-        breath = 1.0 + 0.018 * math.sin(t * 2.1) + speak_lvl * 0.055
-        core_r = dim * 0.255 * breath
-
-        # 1) Внешнее голографическое гало
-        halo_r = dim * 0.48
+        # Внешнее гало
+        halo_r = dim * 0.47
         halo = QRadialGradient(cx, cy_orb, halo_r)
-        h_mid = QColor(c_prim); h_mid.setAlphaF(min(0.65, 0.28 + speak_lvl * 0.25))
+        h_mid = QColor(c_prim); h_mid.setAlphaF(min(0.60, 0.24 + speak_lvl * 0.22))
         h_edge = QColor(c_sec); h_edge.setAlphaF(0.0)
-        halo.setColorAt(0.22, h_mid)
-        halo.setColorAt(0.68, QColor(c_sec.red() if hasattr(c_sec, "red") else 99,
-                                     c_sec.green() if hasattr(c_sec, "green") else 102,
-                                     c_sec.blue() if hasattr(c_sec, "blue") else 241, 35)
-                        if hasattr(QColor, "red") else h_edge)
+        halo.setColorAt(0.24, h_mid)
         halo.setColorAt(1.0, h_edge)
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(halo))
         p.drawEllipse(QPointF(cx, cy_orb), halo_r, halo_r)
 
-        # 2) Внутреннее энергетическое тело сферы
-        sphere_grad = QRadialGradient(cx + gx * 0.8 - core_r * 0.22,
-                                      cy_orb + gy * 0.8 - core_r * 0.22,
-                                      core_r * 1.18)
-        g_core = QColor("#ffffff"); g_core.setAlphaF(0.90)
-        g_inner = QColor(c_acc); g_inner.setAlphaF(0.84)
-        g_body = QColor(c_prim); g_body.setAlphaF(0.62)
-        g_rim = QColor(c_sec); g_rim.setAlphaF(0.88)
-        sphere_grad.setColorAt(0.0, g_core)
-        sphere_grad.setColorAt(0.24, g_inner)
-        sphere_grad.setColorAt(0.66, g_body)
-        sphere_grad.setColorAt(1.0, g_rim)
-        p.setBrush(QBrush(sphere_grad))
+        p.save()
+        p.translate(cx, cy_orb)
+        p.rotate(self._tilt_deg * 0.9)
+        p.translate(-cx, -cy_orb)
+
+        if not astral:
+            # НОЙ 2D — Кибер-андроид: антенны-наушники, титановый шлем, тёмный визор, живое лицо
+            head_r = dim * 0.265 * breath
+            # Боковые наушники и антенны
+            p.setPen(QPen(c_prim, max(1.6, dim * 0.015), Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(QColor("#1e293b"))
+            for side in (-1, 1):
+                ex = cx + side * head_r * 1.04
+                p.drawRoundedRect(int(ex - dim * 0.032), int(cy_orb - dim * 0.08),
+                                  int(dim * 0.064), int(dim * 0.16), 6, 6)
+                p.drawLine(QPointF(ex, cy_orb - dim * 0.08),
+                           QPointF(ex + side * dim * 0.02, cy_orb - dim * 0.22))
+
+            # Шлем
+            armor_grad = QRadialGradient(cx - head_r * 0.25, cy_orb - head_r * 0.25, head_r * 1.25)
+            armor_grad.setColorAt(0.0, QColor("#334155"))
+            armor_grad.setColorAt(0.7, QColor("#1e293b"))
+            armor_grad.setColorAt(1.0, QColor("#0f172a"))
+            p.setPen(QPen(c_prim, max(1.5, dim * 0.012)))
+            p.setBrush(QBrush(armor_grad))
+            p.drawEllipse(QPointF(cx, cy_orb), head_r, head_r * 1.06)
+
+            # Визор лица
+            vw, vh = head_r * 1.56, head_r * 1.18
+            p.setPen(QPen(c_acc, max(1.2, dim * 0.008)))
+            p.setBrush(QColor("#070d1b"))
+            p.drawRoundedRect(int(cx - vw / 2), int(cy_orb - vh * 0.48), int(vw), int(vh),
+                              int(dim * 0.10), int(dim * 0.10))
+
+            # Мини-реактор у подбородка / груди
+            p.setPen(QPen(c_prim, max(1.4, dim * 0.012)))
+            p.setBrush(c_acc)
+            p.drawEllipse(QPointF(cx, cy_orb + head_r * 1.14), dim * (0.042 + speak_lvl * 0.025),
+                          dim * (0.042 + speak_lvl * 0.025))
+
+            self._draw_2d_face(p, cx, cy_orb, dim, t, blink, speak_lvl, c_prim, c_acc, astral=False)
+            p.restore()
+            return
+
+        # АРИЯ 2D — Астральный крылатый оракул с диадемой, крыльями и живым лицом
+        core_r = dim * 0.245 * breath
+        flap = math.sin(t * 2.8) * (dim * 0.025)
+        for side in (-1, 1):
+            for upper, dy_k in ((True, -0.05), (False, 0.06)):
+                wing = QPainterPath()
+                wx0 = cx + side * core_r * 0.92
+                wy0 = cy_orb + dim * dy_k
+                wx_tip = cx + side * dim * (0.43 if upper else 0.37)
+                wy_tip = wy0 - (dim * 0.11 if upper else -dim * 0.07) - flap * (1 if upper else -0.6)
+                wing.moveTo(wx0, wy0)
+                wing.quadTo(cx + side * dim * 0.32, wy_tip - dim * 0.05, wx_tip, wy_tip)
+                wing.quadTo(cx + side * dim * 0.30, wy0 + dim * 0.05, wx0, wy0 + dim * 0.03)
+                wing.closeSubpath()
+                wc = QColor(c_prim if upper else c_sec)
+                wc.setAlphaF(0.68)
+                p.setPen(QPen(c_acc, max(1.0, dim * 0.008)))
+                p.setBrush(wc)
+                p.drawPath(wing)
+
+        # Корона-диадема над головой Арии
+        p.setPen(QPen(c_acc, max(1.2, dim * 0.010)))
+        p.setBrush(c_prim)
+        for ci in (-1, 0, 1):
+            cx_sp = cx + ci * dim * 0.072
+            cy_sp = cy_orb - core_r * 1.04 + abs(ci) * dim * 0.015
+            sp = QPainterPath()
+            sp.moveTo(cx_sp - dim * 0.02, cy_sp + dim * 0.035)
+            sp.lineTo(cx_sp, cy_sp - dim * (0.045 if ci == 0 else 0.028))
+            sp.lineTo(cx_sp + dim * 0.02, cy_sp + dim * 0.035)
+            sp.closeSubpath()
+            p.drawPath(sp)
+
+        # Жемчужно-астральная сфера
+        orb_grad = QRadialGradient(cx - core_r * 0.25, cy_orb - core_r * 0.25, core_r * 1.2)
+        orb_grad.setColorAt(0.0, QColor("#3b1d68"))
+        orb_grad.setColorAt(0.65, c_sec)
+        orb_grad.setColorAt(1.0, c_prim)
+        p.setPen(QPen(c_acc, max(1.3, dim * 0.010)))
+        p.setBrush(QBrush(orb_grad))
         p.drawEllipse(QPointF(cx, cy_orb), core_r, core_r)
 
-        # 3) Переплетающиеся энергетические орбиты внутри плазмы
-        for ri, tilt_deg, amp_k in ((0, 26.0, 0.56), (1, -38.0, 0.44), (2, 74.0, 0.34)):
-            p.save()
-            p.translate(cx + gx * 0.35, cy_orb + gy * 0.35)
-            p.rotate(tilt_deg + math.sin(t * 0.8 + ri * 1.7) * 14.0 + self._tilt_deg)
-            rx = core_r * 0.90
-            ry = core_r * amp_k
-            col_fil = QColor(c_acc if ri % 2 == 0 else c_sec)
-            col_fil.setAlphaF(min(0.92, 0.48 + speak_lvl * 0.35))
-            p.setPen(QPen(col_fil, max(1.1, dim * 0.009), Qt.SolidLine, Qt.RoundCap))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(QPointF(0.0, 0.0), rx, ry)
-            p.restore()
+        # Лицо Арии внутри сферы
+        self._draw_2d_face(p, cx, cy_orb, dim, t, blink, speak_lvl, c_prim, c_acc, astral=True)
 
-        # 4) Сердечник кристалла (следит за курсором + пульсирует при речи и моргании)
-        k_r = core_r * (0.28 + speak_lvl * 0.14) * (1.0 - blink * 0.25)
-        kx, ky = cx + gx * 0.75, cy_orb + gy * 0.75
-        diamond = QPainterPath()
-        diamond.moveTo(kx, ky - k_r)
-        diamond.cubicTo(kx + k_r * 0.35, ky - k_r * 0.35, kx + k_r * 0.35, ky - k_r * 0.35, kx + k_r, ky)
-        diamond.cubicTo(kx + k_r * 0.35, ky + k_r * 0.35, kx + k_r * 0.35, ky + k_r * 0.35, kx, ky + k_r)
-        diamond.cubicTo(kx - k_r * 0.35, ky + k_r * 0.35, kx - k_r * 0.35, ky + k_r * 0.35, kx - k_r, ky)
-        diamond.cubicTo(kx - k_r * 0.35, ky - k_r * 0.35, kx - k_r * 0.35, ky - k_r * 0.35, kx, ky - k_r)
-        diamond.closeSubpath()
-        k_col = QColor("#ffffff")
-        k_col.setAlphaF(min(0.98, 0.72 + speak_lvl * 0.26))
-        p.setPen(Qt.NoPen)
-        p.setBrush(k_col)
-        p.drawPath(diamond)
-
-        # 5) 24-полосный голосовой эквалайзер по окружности сферы
+        # Голосовой эквалайзер вокруг короны + HUD кольца
         eq_count = 24
-        eq_base_r = dim * 0.305
+        eq_base_r = dim * 0.295
         for i in range(eq_count):
             ang = (i / eq_count) * math.pi * 2.0 + t * 0.35 * speed_mult
             wave = 0.55 + 0.45 * math.sin(t * 13.0 + i * 1.35)
-            bar_len = dim * (0.016 + speak_lvl * 0.072 * max(0.2, wave))
-            if self._state == "listening" and speak_lvl <= 0.05:
-                bar_len = dim * (0.024 + 0.016 * max(0.0, math.sin(t * 4.2 - i * 0.5)))
+            bar_len = dim * (0.012 + speak_lvl * 0.055 * max(0.2, wave))
             x1 = cx + math.cos(ang) * eq_base_r
             y1 = cy_orb + math.sin(ang) * eq_base_r
             x2 = cx + math.cos(ang) * (eq_base_r + bar_len)
             y2 = cy_orb + math.sin(ang) * (eq_base_r + bar_len)
             bc = QColor(c_acc if i % 2 == 0 else c_prim)
-            bc.setAlphaF(min(0.95, 0.38 + speak_lvl * 0.55))
-            p.setPen(QPen(bc, max(1.4, dim * 0.012), Qt.SolidLine, Qt.RoundCap))
+            bc.setAlphaF(min(0.92, 0.35 + speak_lvl * 0.55))
+            p.setPen(QPen(bc, max(1.2, dim * 0.010), Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
-        # 6) 3 концентрических HUD-кольца Джарвиса + шкала телеметрии
         p.setBrush(Qt.NoBrush)
         rot_base = (t * 44.0 * speed_mult) % 360.0
         for ring_r, lw, span1, span2, off, rcol in (
-            (dim * 0.365, max(1.6, dim * 0.013), 125, 115, rot_base, c_prim),
-            (dim * 0.405, max(1.3, dim * 0.010), 82, 82, -rot_base * 1.35, c_sec),
-            (dim * 0.438, max(1.1, dim * 0.008), 54, 54, rot_base * 0.72 + self._gaze_x * 22.0, c_acc),
+            (dim * 0.355, max(1.4, dim * 0.011), 120, 110, rot_base, c_prim),
+            (dim * 0.402, max(1.1, dim * 0.008), 80, 80, -rot_base * 1.35, c_sec),
         ):
             rc = QColor(rcol)
-            rc.setAlphaF(0.84 if ring_r < dim * 0.42 else 0.68)
+            rc.setAlphaF(0.76)
             p.setPen(QPen(rc, lw, Qt.SolidLine, Qt.RoundCap))
             rect = QRectF(cx - ring_r, cy_orb - ring_r, ring_r * 2.0, ring_r * 2.0)
             p.drawArc(rect, int(off * 16), int(span1 * 16))
             p.drawArc(rect, int((off + 180.0) * 16), int(span2 * 16))
-
-        tick_r1 = dim * 0.392
-        tick_r2 = dim * 0.415
-        tc = QColor(c_acc)
-        tc.setAlphaF(0.45)
-        p.setPen(QPen(tc, max(1.0, dim * 0.007), Qt.SolidLine, Qt.RoundCap))
-        for ti in range(12):
-            ang = (ti / 12.0) * math.pi * 2.0 + t * 0.2
-            p.drawLine(
-                QPointF(cx + math.cos(ang) * tick_r1, cy_orb + math.sin(ang) * tick_r1),
-                QPointF(cx + math.cos(ang) * tick_r2, cy_orb + math.sin(ang) * tick_r2),
-            )
+        p.restore()

@@ -1,4 +1,4 @@
-"""Действия Ной: управление аватарами (сферы Ноя + Grab3D + свои 3D-модели).
+"""Действия Ной: управление аватарами (встроенные 3D-персонажи + Grab3D + свои 3D-модели).
 
   • avatar_add_file    — загрузить локальный файл модели (vrm/glb/gltf/obj/fbx);
   • avatar_add_folder  — найти модели в папке и добавить все;
@@ -7,7 +7,7 @@
   • avatar_remove      — удалить свою модель;
   • avatar_render      — сгенерировать 2D-спрайты для модели.
 
-Встроенные стили — «android» (Сфера Ноя Core) и «aria-3d» (Сфера Ария Astral);
+Встроенные стили — «android» (Ной: Кибер-Андроид Core) и «aria-3d» (Ария: Астральный Оракул);
 плюс 39 моделей Grab3D (CC0) с авто-ригом/скелетом и свои локальные 3D-файлы.
 """
 from noah.actions import Action, register
@@ -20,7 +20,7 @@ def avatar_list() -> str:
     for m in alib.list_models():
         style = m["style"]
         if alib.is_builtin(style):
-            ready = "✓ готов (встроенная 3D/2D сфера)"
+            ready = "✓ готов (встроенный 3D/2D персонаж)"
         elif alib.model_ready(style):
             rig = "скелет" if alib.model_has_skeleton(style) else "авто-риг 3D"
             ready = f"✓ готов (3D · {rig})"
