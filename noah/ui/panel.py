@@ -298,6 +298,11 @@ QListWidget::item { padding: 9px 12px; border-radius: 10px; margin: 1px 2px; }
 
 QListWidget::item:hover { background: rgba(56, 189, 248, 0.10); color: @TEXT0@; }
 QListWidget::item:selected { background: rgba(6, 182, 212, 0.22); color: #ffffff; }
+QListWidget::indicator { width: 16px; height: 16px; border-radius: 5px;
+                         border: 1px solid rgba(56, 189, 248, 0.45); background: @BG2@; }
+QListWidget::indicator:hover { border: 1px solid @ACCENT@; }
+QListWidget::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
+                                 @CHECK_IMG@ }
 QTreeView { background: @BG2@; alternate-background-color: rgba(255, 255, 255, 0.03);
             border: 1px solid @BORDER@; border-radius: 12px; color: @TEXT0@; }
 QTreeView::item { padding: 4px 6px; }
@@ -1294,6 +1299,7 @@ class Panel(QMainWindow):
         self._banner: QFrame | None = None
         self._i18n_bindings: list[tuple[object, str, str]] = []
         self._sec_leftover_paths: list[str] = []
+        self._sec_leftover_items: list[dict] = []
         self._archmap_svg_path = ""
         self._appgen_last_url = ""
         self._appgen_last_entry = ""
@@ -5313,17 +5319,19 @@ class Panel(QMainWindow):
         gv = QVBoxLayout(gr_card)
         gv.setContentsMargins(16, 14, 16, 14)
         gv.setSpacing(8)
-        ghead = QHBoxLayout()
-        ghead.addWidget(self._card_title("Граф знаний — связи между сущностями"))
-        ghead.addStretch(1)
+        ghead = FlowLayout(margin=0, spacing=8)
+        _g_title = self._card_title("Граф знаний — связи между сущностями")
+        ghead.addWidget(_g_title)
         b_gsync = QPushButton("↻ Синхронизировать из памяти")
         b_gsync.setObjectName("ghost")
         b_gsync.setCursor(Qt.PointingHandCursor)
+        b_gsync.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_gsync.clicked.connect(self._mind_graph_sync)
         ghead.addWidget(b_gsync)
         b_gstat = QPushButton("Статистика")
         b_gstat.setObjectName("ghost")
         b_gstat.setCursor(Qt.PointingHandCursor)
+        b_gstat.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_gstat.clicked.connect(self._mind_graph_stats)
         ghead.addWidget(b_gstat)
         gv.addLayout(ghead)
@@ -5377,23 +5385,25 @@ class Panel(QMainWindow):
         self.mind_agent_goal.setPlaceholderText("Сложная задача для планировщика и под-агентов…")
         self.mind_agent_goal.setFixedHeight(38)
         agv.addWidget(self.mind_agent_goal)
-        agrow = QHBoxLayout()
+        agrow = FlowLayout(margin=0, spacing=8)
         b_ag_plan = QPushButton("Составить план")
         b_ag_plan.setObjectName("ghost")
         b_ag_plan.setCursor(Qt.PointingHandCursor)
+        b_ag_plan.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_ag_plan.clicked.connect(self._agents_plan_clicked)
         b_ag_run = QPushButton("▶ Запустить пул")
         b_ag_run.setObjectName("ghost")
         b_ag_run.setCursor(Qt.PointingHandCursor)
+        b_ag_run.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_ag_run.clicked.connect(self._agents_run_clicked)
         b_ag_cancel = QPushButton("Отменить задачу")
         b_ag_cancel.setObjectName("danger")
         b_ag_cancel.setCursor(Qt.PointingHandCursor)
+        b_ag_cancel.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_ag_cancel.clicked.connect(self._agents_cancel_clicked)
         agrow.addWidget(b_ag_plan)
         agrow.addWidget(b_ag_run)
         agrow.addWidget(b_ag_cancel)
-        agrow.addStretch(1)
         agv.addLayout(agrow)
         v.addWidget(ag_card)
 
@@ -5530,14 +5540,21 @@ class Panel(QMainWindow):
         r1 = QHBoxLayout()
         self.studio_book_title = QLineEdit()
         self.studio_book_title.setPlaceholderText("Название книги (для экспорта книги)")
+        self.studio_book_title.setMinimumWidth(180)
         self._reg_i18n(self.studio_book_title, "studio.title_ph", "placeholder")
         self.studio_chapters_lbl = QLabel("Глав:")
+        self.studio_chapters_lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._reg_i18n(self.studio_chapters_lbl, "studio.chapters_lbl", "text")
         self.studio_chapters = QSpinBox()
         self.studio_chapters.setRange(1, 20)
         self.studio_chapters.setValue(3)
+        self.studio_chapters.setMinimumWidth(68)
+        self.studio_chapters.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.studio_book_fmt = QComboBox()
         self.studio_book_fmt.addItems(["md", "docx", "pdf", "fb2"])
+        self.studio_book_fmt.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.studio_book_fmt.setMinimumWidth(82)
+        self.studio_book_fmt.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         _no_wheel(self.studio_book_fmt)
         r1.addWidget(self.studio_book_title, 2)
         r1.addWidget(self.studio_chapters_lbl)
@@ -5979,14 +5996,17 @@ class Panel(QMainWindow):
         g_cand = QHBoxLayout()
         self.ed_sec_host = QLineEdit()
         self.ed_sec_host.setPlaceholderText("Домен или URL для проверки / добавления (например: api.groq.com)")
+        self.ed_sec_host.setMinimumWidth(180)
         g_cand.addWidget(self.ed_sec_host, 1)
         btn_assess = QPushButton("🔎 Проверить домен")
         btn_assess.setObjectName("ghost")
         btn_assess.setCursor(Qt.PointingHandCursor)
+        btn_assess.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_assess.clicked.connect(self._sec_assess_host_clicked)
         g_cand.addWidget(btn_assess)
         btn_sec_add = QPushButton("➕ Добавить в whitelist")
         btn_sec_add.setCursor(Qt.PointingHandCursor)
+        btn_sec_add.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_sec_add.clicked.connect(self._sec_add_host_clicked)
         g_cand.addWidget(btn_sec_add)
         gv.addLayout(g_cand)
@@ -5999,10 +6019,12 @@ class Panel(QMainWindow):
         url_row = QHBoxLayout()
         self.ed_sec_url = QLineEdit()
         self.ed_sec_url.setPlaceholderText("URL или домен для аудита безопасности (https://…)")
+        self.ed_sec_url.setMinimumWidth(180)
         self._reg_i18n(self.ed_sec_url, "security.url_ph", "placeholder")
         b_url_chk = QPushButton("🌐 Проверить URL")
         b_url_chk.setObjectName("ghost")
         b_url_chk.setCursor(Qt.PointingHandCursor)
+        b_url_chk.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._reg_i18n(b_url_chk, "security.audit_url", "text")
         b_url_chk.clicked.connect(lambda: self.bus.send({
             "type": "security.action", "action": "audit_url",
@@ -6015,10 +6037,12 @@ class Panel(QMainWindow):
         file_row = QHBoxLayout()
         self.ed_sec_audit_path = QLineEdit()
         self.ed_sec_audit_path.setPlaceholderText("Путь к файлу или архиву для анализа…")
+        self.ed_sec_audit_path.setMinimumWidth(180)
         self._reg_i18n(self.ed_sec_audit_path, "security.file_ph", "placeholder")
         b_sec_browse = QPushButton("📁 Обзор…")
         b_sec_browse.setObjectName("ghost")
         b_sec_browse.setCursor(Qt.PointingHandCursor)
+        b_sec_browse.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._reg_i18n(b_sec_browse, "btn.browse", "text")
         b_sec_browse.clicked.connect(
             lambda: self._browse_into(self.ed_sec_audit_path, mode="file", caption="Файл для аудита")
@@ -6026,6 +6050,7 @@ class Panel(QMainWindow):
         b_file_chk = QPushButton("🧪 Проверить файл")
         b_file_chk.setObjectName("ghost")
         b_file_chk.setCursor(Qt.PointingHandCursor)
+        b_file_chk.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._reg_i18n(b_file_chk, "security.audit_file", "text")
         b_file_chk.clicked.connect(lambda: self.bus.send({
             "type": "security.action", "action": "audit_file",
@@ -6092,6 +6117,46 @@ class Panel(QMainWindow):
             "Здесь появится отчёт Надзирателя, проверка доменов, журнал заблокированных запросов или аудит кода…"
         )
         cv.addWidget(self.security_out)
+
+        self.sec_leftovers_box = QWidget()
+        self.sec_leftovers_box.setVisible(False)
+        lo_box = QVBoxLayout(self.sec_leftovers_box)
+        lo_box.setContentsMargins(0, 6, 0, 0)
+        lo_box.setSpacing(6)
+        lo_hdr = FlowLayout(margin=0, spacing=8)
+        self.lbl_sec_leftovers_hdr = QLabel("Кандидаты в карантин (отметьте галочкой нужные папки):")
+        self.lbl_sec_leftovers_hdr.setObjectName("pageSub")
+        self.lbl_sec_leftovers_hdr.setWordWrap(True)
+        lo_hdr.addWidget(self.lbl_sec_leftovers_hdr)
+        self.btn_sec_leftovers_all = QPushButton("☑ Выбрать все")
+        self.btn_sec_leftovers_all.setObjectName("ghost")
+        self.btn_sec_leftovers_all.setCursor(Qt.PointingHandCursor)
+        self.btn_sec_leftovers_all.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.btn_sec_leftovers_all.clicked.connect(lambda: self._sec_leftovers_select_all(True))
+        lo_hdr.addWidget(self.btn_sec_leftovers_all)
+        self.btn_sec_leftovers_none = QPushButton("☐ Снять все")
+        self.btn_sec_leftovers_none.setObjectName("ghost")
+        self.btn_sec_leftovers_none.setCursor(Qt.PointingHandCursor)
+        self.btn_sec_leftovers_none.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.btn_sec_leftovers_none.clicked.connect(lambda: self._sec_leftovers_select_all(False))
+        lo_hdr.addWidget(self.btn_sec_leftovers_none)
+        lo_box.addLayout(lo_hdr)
+        self.sec_leftovers_list = QListWidget()
+        self.sec_leftovers_list.setObjectName("leftoversList")
+        self.sec_leftovers_list.setMinimumHeight(180)
+        self.sec_leftovers_list.setMaximumHeight(320)
+        self.sec_leftovers_list.setWordWrap(True)
+        self.sec_leftovers_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sec_leftovers_list.setStyleSheet(
+            f"QListWidget {{ background: {BG2}; border: 1px solid {BORDER}; border-radius: 10px; padding: 4px; }}"
+        )
+        self.sec_leftovers_list.itemChanged.connect(self._sec_leftovers_selection_changed)
+        lo_box.addWidget(self.sec_leftovers_list)
+        self.lbl_sec_leftovers_summary = QLabel("")
+        self.lbl_sec_leftovers_summary.setObjectName("pageSub")
+        self.lbl_sec_leftovers_summary.setWordWrap(True)
+        lo_box.addWidget(self.lbl_sec_leftovers_summary)
+        cv.addWidget(self.sec_leftovers_box)
         v.addWidget(c)
 
         hx_card = self._card()
@@ -6130,15 +6195,128 @@ class Panel(QMainWindow):
         v.addStretch(1)
         return w
 
+    @staticmethod
+    def _sec_fmt_bytes(num: int) -> str:
+        val = float(max(0, int(num or 0)))
+        for unit in ("Б", "КБ", "МБ", "ГБ"):
+            if val < 1024 or unit == "ГБ":
+                return f"{val:.1f} {unit}" if unit in ("МБ", "ГБ") else f"{int(val)} {unit}"
+            val /= 1024.0
+        return f"{int(val)} Б"
+
+    def _sec_leftovers_select_all(self, checked: bool) -> None:
+        lst = getattr(self, "sec_leftovers_list", None)
+        if lst is None:
+            return
+        state = Qt.Checked if checked else Qt.Unchecked
+        lst.blockSignals(True)
+        try:
+            for i in range(lst.count()):
+                it = lst.item(i)
+                if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
+                    it.setCheckState(state)
+        finally:
+            lst.blockSignals(False)
+        self._sec_leftovers_update_summary()
+
+    def _sec_leftovers_selection_changed(self, _item=None) -> None:
+        self._sec_leftovers_update_summary()
+
+    def _sec_leftovers_update_summary(self) -> None:
+        lst = getattr(self, "sec_leftovers_list", None)
+        lbl = getattr(self, "lbl_sec_leftovers_summary", None)
+        if lst is None or lbl is None:
+            return
+        total_dirs = 0
+        checked_dirs = 0
+        total_bytes = 0
+        checked_bytes = 0
+        for i in range(lst.count()):
+            it = lst.item(i)
+            if it is None or not (it.flags() & Qt.ItemIsUserCheckable):
+                continue
+            sz = int(it.data(Qt.UserRole + 1) or 0)
+            total_dirs += 1
+            total_bytes += sz
+            if it.checkState() == Qt.Checked:
+                checked_dirs += 1
+                checked_bytes += sz
+        lbl.setText(
+            f"Отмечено к переносу в карантин: {checked_dirs} из {total_dirs} папок "
+            f"({self._sec_fmt_bytes(checked_bytes)} из {self._sec_fmt_bytes(total_bytes)})."
+        )
+
+    def _sec_leftovers_populate(self, items: list[dict]) -> None:
+        lst = getattr(self, "sec_leftovers_list", None)
+        box = getattr(self, "sec_leftovers_box", None)
+        if lst is None or box is None:
+            return
+        lst.blockSignals(True)
+        try:
+            lst.clear()
+            for entry in items or []:
+                if not isinstance(entry, dict):
+                    continue
+                kind = str(entry.get("kind") or "dir")
+                path = str(entry.get("path") or "").strip()
+                name = str(entry.get("name") or (Path(path).name if path else "?"))
+                if kind == "dir" and path:
+                    sz = int(entry.get("size") or 0)
+                    files = int(entry.get("files") or 0)
+                    age = int(entry.get("age_days") or 0)
+                    meta = (
+                        f"{self._sec_fmt_bytes(sz)} · {files} ф. · {age} дн."
+                        if (sz > 0 or files > 0 or age > 0)
+                        else "папка-хвост"
+                    )
+                    li = QListWidgetItem(f"{name} — {meta}  ·  {path}")
+                    li.setFlags((li.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled) & ~Qt.ItemIsSelectable)
+                    li.setCheckState(Qt.Unchecked)
+                    li.setData(Qt.UserRole, path)
+                    li.setData(Qt.UserRole + 1, sz)
+                    li.setToolTip(path)
+                    lst.addItem(li)
+                elif kind == "registry" and path:
+                    li = QListWidgetItem(f"[реестр, только отчёт] {name}  ·  {path}")
+                    li.setFlags(Qt.ItemIsEnabled)
+                    li.setToolTip(path)
+                    lst.addItem(li)
+        finally:
+            lst.blockSignals(False)
+        box.setVisible(lst.count() > 0)
+        self._sec_leftovers_update_summary()
+
     def _sec_clean_leftovers_clicked(self) -> None:
-        paths = list(getattr(self, "_sec_leftover_paths", []) or [])
-        if not paths:
+        all_paths = list(getattr(self, "_sec_leftover_paths", []) or [])
+        if not all_paths:
             self._toast(APP_NAME, "Сначала запустите скан хвостов программ.", 3000)
             return
+        lst = getattr(self, "sec_leftovers_list", None)
+        if lst is not None and lst.count() > 0:
+            paths = []
+            for i in range(lst.count()):
+                it = lst.item(i)
+                if it is not None and (it.flags() & Qt.ItemIsUserCheckable) and it.checkState() == Qt.Checked:
+                    p = str(it.data(Qt.UserRole) or "").strip()
+                    if p:
+                        paths.append(p)
+            if not paths:
+                self._toast(
+                    APP_NAME,
+                    "Отметьте галочками хотя бы одну папку в списке кандидатов выше.",
+                    4500,
+                )
+                return
+        else:
+            paths = all_paths
+        preview_names = [Path(p).name for p in paths[:8]]
+        tail_more = f"\n…и ещё {len(paths) - 8}" if len(paths) > 8 else ""
         reply = QMessageBox.question(
             self,
             "Карантинная очистка",
-            f"Перенести найденные папки-хвосты ({len(paths)}) в архив-карантин?",
+            f"Перенести выбранные папки-хвосты ({len(paths)}) в архив-карантин?\n\n"
+            + "\n".join(f"• {nm}" for nm in preview_names)
+            + tail_more,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -6164,12 +6342,17 @@ class Panel(QMainWindow):
         r_rule = QHBoxLayout()
         self.auto_rule_name = QLineEdit()
         self.auto_rule_name.setPlaceholderText("Имя правила или ID воркфлоу")
+        self.auto_rule_name.setMinimumWidth(140)
         self._reg_i18n(self.auto_rule_name, "automation.name_ph", "placeholder")
         self.auto_rule_trig = QComboBox()
         self.auto_rule_trig.addItems(["manual", "webhook", "schedule"])
+        self.auto_rule_trig.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.auto_rule_trig.setMinimumWidth(120)
+        self.auto_rule_trig.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         _no_wheel(self.auto_rule_trig)
         self.auto_rule_act = QLineEdit()
         self.auto_rule_act.setPlaceholderText("Действие Ноя (напр. brain_ipw)")
+        self.auto_rule_act.setMinimumWidth(140)
         self._reg_i18n(self.auto_rule_act, "automation.act_ph", "placeholder")
         r_rule.addWidget(self.auto_rule_name, 1)
         r_rule.addWidget(self.auto_rule_trig)
@@ -6218,13 +6401,16 @@ class Panel(QMainWindow):
         wfv.setContentsMargins(16, 14, 16, 14)
         wfv.setSpacing(8)
         wfv.addWidget(self._card_title("Визуальный конструктор сценариев (Workflow Builder)"))
-        wf_row = QHBoxLayout()
+        wf_row = FlowLayout(margin=0, spacing=8)
         self.wf_tpl_cmb = QComboBox()
         self.wf_tpl_cmb.addItem("Шаблон: Контроль здоровья ПК", "system_health_watch")
         self.wf_tpl_cmb.addItem("Шаблон: Сводка дня и Companion Life", "companion_pulse")
         self.wf_tpl_cmb.addItem("Шаблон: Быстрый аудит проекта", "dev_quick_audit")
+        self.wf_tpl_cmb.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.wf_tpl_cmb.setMinimumWidth(240)
+        self.wf_tpl_cmb.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         _no_wheel(self.wf_tpl_cmb)
-        wf_row.addWidget(self.wf_tpl_cmb, 1)
+        wf_row.addWidget(self.wf_tpl_cmb)
         for lbl, wact in (
             ("➕ Из шаблона", "wf_create_template"),
             ("➕ Добавить шаг", "wf_add_step"),
@@ -6235,6 +6421,7 @@ class Panel(QMainWindow):
             wb = QPushButton(lbl)
             wb.setObjectName("ghost")
             wb.setCursor(Qt.PointingHandCursor)
+            wb.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             wb.clicked.connect(lambda _=False, a=wact: self.bus.send({
                 "type": "automation.action",
                 "action": a,
@@ -8679,10 +8866,11 @@ class Panel(QMainWindow):
         _sp_row.addWidget(self.ed_speaches_model, 2)
         _sp_row.addWidget(self.ed_speaches_voice, 1)
         flv.addRow("Speaches модель / голос:", _sp_row)
-        _vdiag_row = QHBoxLayout()
+        _vdiag_row = FlowLayout(margin=0, spacing=8)
         self.btn_qwen3_check = QPushButton("🎙 Qwen3-TTS: проверка / клон")
         self.btn_qwen3_check.setObjectName("ghost")
         self.btn_qwen3_check.setCursor(Qt.PointingHandCursor)
+        self.btn_qwen3_check.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_qwen3_check.setToolTip(
             "Проверить готовность Qwen3-TTS 0.6B / qwentts.cpp и профили клонирования голоса."
         )
@@ -8692,6 +8880,7 @@ class Panel(QMainWindow):
         self.btn_qwen3_install = QPushButton("⬇ Qwen3-TTS")
         self.btn_qwen3_install.setObjectName("ghost")
         self.btn_qwen3_install.setCursor(Qt.PointingHandCursor)
+        self.btn_qwen3_install.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_qwen3_install.setToolTip("Установить опциональный Python-бэкенд qwen-tts для клонирования и VoiceDesign.")
         self.btn_qwen3_install.clicked.connect(
             lambda: self.bus.send({"type": "voice.qwen3_install"})
@@ -8699,15 +8888,16 @@ class Panel(QMainWindow):
         self.btn_voice_latency = QPushButton("⏱ Замер задержки речи")
         self.btn_voice_latency.setObjectName("ghost")
         self.btn_voice_latency.setCursor(Qt.PointingHandCursor)
+        self.btn_voice_latency.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_voice_latency.setToolTip(
             "Показать задержки голосового цикла (STT -> LLM TTFT -> первый звук TTS)."
         )
         self.btn_voice_latency.clicked.connect(
             lambda: self.bus.send({"type": "voice.latency_report"})
         )
-        _vdiag_row.addWidget(self.btn_qwen3_check, 1)
-        _vdiag_row.addWidget(self.btn_qwen3_install, 1)
-        _vdiag_row.addWidget(self.btn_voice_latency, 1)
+        _vdiag_row.addWidget(self.btn_qwen3_check)
+        _vdiag_row.addWidget(self.btn_qwen3_install)
+        _vdiag_row.addWidget(self.btn_voice_latency)
         flv.addRow("Студия и задержки:", _vdiag_row)
         iv.addWidget(gb_voice)
 
@@ -9104,16 +9294,19 @@ class Panel(QMainWindow):
         self.ed_relay_client_key.setEchoMode(QLineEdit.Password)
         self.ed_relay_client_key.setPlaceholderText("X-Relay-Key (необязательно)")
         frl.addRow("Ключ клиента релея:", self.ed_relay_client_key)
-        _rl_row = QHBoxLayout()
+        _rl_row = FlowLayout(margin=0, spacing=8)
         self.ed_relay_node = QLineEdit(str(_rcfg.get("node_id") or "default"))
         self.ed_relay_node.setPlaceholderText("default")
+        self.ed_relay_node.setMinimumWidth(180)
         btn_relay_conn = QPushButton("Разрешить хост и подключить")
         btn_relay_conn.setCursor(Qt.PointingHandCursor)
+        btn_relay_conn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_relay_conn.clicked.connect(self._relay_reconnect_clicked)
         btn_pair_mobile = QPushButton("Конфиг для телефона")
         btn_pair_mobile.setCursor(Qt.PointingHandCursor)
+        btn_pair_mobile.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_pair_mobile.clicked.connect(self._copy_mobile_pairing_clicked)
-        _rl_row.addWidget(self.ed_relay_node, 1)
+        _rl_row.addWidget(self.ed_relay_node)
         _rl_row.addWidget(btn_relay_conn)
         _rl_row.addWidget(btn_pair_mobile)
         frl.addRow("ID узла / запуск:", _rl_row)
@@ -9297,19 +9490,21 @@ class Panel(QMainWindow):
         v.addWidget(cap)
         # v0.9.17: чёрный ящик на виду — путь, открыть папку, показать в окне
         self._journal_path = journal.path()
-        _jrow = QHBoxLayout()
         _jlbl = QLabel(f"Чёрный ящик: {self._journal_path} — при любом сбое "
                        f"этот файл и отчёты data/crash_*.log можно прислать, "
                        f"и причина будет видна.")
         _jlbl.setObjectName("pageSub")
         _jlbl.setWordWrap(True)
+        v.addWidget(_jlbl)
+        _jrow = FlowLayout(margin=0, spacing=8)
         btn_j_open = QPushButton("Открыть папку журналов")
         btn_j_open.setCursor(Qt.PointingHandCursor)
+        btn_j_open.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_j_open.clicked.connect(self._open_journal_folder)
         btn_j_show = QPushButton("Показать журнал в этом окне")
         btn_j_show.setCursor(Qt.PointingHandCursor)
+        btn_j_show.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_j_show.clicked.connect(self._load_journal_into_view)
-        _jrow.addWidget(_jlbl, 1)
         _jrow.addWidget(btn_j_show)
         _jrow.addWidget(btn_j_open)
         v.addLayout(_jrow)
@@ -9737,14 +9932,16 @@ class Panel(QMainWindow):
         b_hotplug.setObjectName("ghost")
         b_hotplug.setCursor(Qt.PointingHandCursor)
         b_hotplug.clicked.connect(self._reload_skills_hotplug)
+        b_refresh.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        b_hotplug.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_show = QPushButton("Показать инструкции")
         b_show.setCursor(Qt.PointingHandCursor)
+        b_show.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         b_show.clicked.connect(self._show_system_skill)
-        srow = QHBoxLayout()
+        srow = FlowLayout(margin=0, spacing=8)
         srow.addWidget(b_refresh)
         srow.addWidget(b_hotplug)
         srow.addWidget(b_show)
-        srow.addStretch(1)
         scv.addLayout(srow)
         self.system_skills_status = QLabel("")
         self.system_skills_status.setObjectName("pageSub")
@@ -11504,7 +11701,11 @@ class Panel(QMainWindow):
                     self.cmb_avatar_style.blockSignals(True)
                     self.cmb_avatar_style.setCurrentIndex(_aidx)
                     self.cmb_avatar_style.blockSignals(False)
-            if self.avatar is not None and (alib.is_builtin(_p_avatar) or alib.style_ready(_p_avatar)):
+            if (
+                self.avatar is not None
+                and getattr(self.avatar, "_style", None) != _p_avatar
+                and (alib.is_builtin(_p_avatar) or alib.style_ready(_p_avatar))
+            ):
                 self.avatar.set_style(_p_avatar)
             try:
                 ve.ENGINE.reconfigure(self.cfg)
@@ -11900,14 +12101,38 @@ class Panel(QMainWindow):
         elif mtype == "security.result":
             if hasattr(self, "security_out"):
                 self.security_out.setPlainText(str(msg.get("message") or ""))
-            if msg.get("leftover_paths") is not None:
-                self._sec_leftover_paths = [str(p) for p in (msg.get("leftover_paths") or []) if str(p)]
+            if msg.get("leftover_paths") is not None or msg.get("leftover_items") is not None:
+                raw_paths = [str(p) for p in (msg.get("leftover_paths") or []) if str(p)]
+                raw_items = msg.get("leftover_items")
+                if isinstance(raw_items, list):
+                    items = [dict(it) for it in raw_items if isinstance(it, dict)]
+                else:
+                    items = [
+                        {"kind": "dir", "path": p, "name": Path(p).name, "size": 0, "files": 0, "age_days": 0}
+                        for p in raw_paths
+                    ]
+                if not raw_paths and items:
+                    raw_paths = [str(it.get("path")) for it in items if it.get("kind") == "dir" and it.get("path")]
+                self._sec_leftover_paths = raw_paths
+                self._sec_leftover_items = items
+                self._sec_leftovers_populate(items)
                 if hasattr(self, "btn_sec_clean_leftovers"):
                     self.btn_sec_clean_leftovers.setEnabled(bool(self._sec_leftover_paths))
             elif msg.get("action") == "leftovers_clean":
-                self._sec_leftover_paths = []
+                cleaned = {str(p) for p in (msg.get("cleaned_paths") or []) if str(p)}
+                if cleaned:
+                    self._sec_leftover_paths = [p for p in self._sec_leftover_paths if p not in cleaned]
+                    self._sec_leftover_items = [
+                        it for it in getattr(self, "_sec_leftover_items", [])
+                        if str(it.get("path") or "") not in cleaned
+                    ]
+                    self._sec_leftovers_populate(self._sec_leftover_items)
+                else:
+                    self._sec_leftover_paths = []
+                    self._sec_leftover_items = []
+                    self._sec_leftovers_populate([])
                 if hasattr(self, "btn_sec_clean_leftovers"):
-                    self.btn_sec_clean_leftovers.setEnabled(False)
+                    self.btn_sec_clean_leftovers.setEnabled(bool(self._sec_leftover_paths))
         elif mtype == "helix.result":
             if hasattr(self, "security_out"):
                 self.security_out.setPlainText(str(msg.get("message") or ""))
@@ -13719,6 +13944,7 @@ class Panel(QMainWindow):
             cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
             roam = bool(self.cfg.get("ui", {}).get("avatar_roaming", True))
             perch = bool(self.cfg.get("ui", {}).get("avatar_perch", True))
+            _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             self.avatar = Avatar(
                 size=size,
                 fps=fps,
@@ -13726,21 +13952,17 @@ class Panel(QMainWindow):
                 camera_mode=cam,
                 roaming=roam,
                 perching=perch,
+                style=_cfg_style,
             )
-            # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
-            _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
-            if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
-                if self.avatar.set_style(_cfg_style):
-                    self.avatar._style = _cfg_style
-                else:
-                    try:
-                        from noah import journal
-                        journal.log("аватар",
-                                    f"аватар «{_cfg_style}» в конфиге, но файлов "
-                                    "нет (ни портрета, ни спрайтов) — оставляю "
-                                    "встроенного андроида")
-                    except Exception:
-                        pass
+            if self.avatar._style != _cfg_style and (not alib.is_builtin(_cfg_style) or _cfg_style != "android"):
+                try:
+                    from noah import journal
+                    journal.log("аватар",
+                                f"аватар «{_cfg_style}» в конфиге, но файлов "
+                                "нет (ни портрета, ни спрайтов) — оставляю "
+                                "встроенного андроида")
+                except Exception:
+                    pass
             self.avatar.openPanelRequested.connect(self._raise_panel)
             self.avatar.openGalleryRequested.connect(lambda: (self._raise_panel(), self._switch_page(self.PAGE_AVATAR)))
             self.avatar.sizeChanged.connect(self._on_avatar_size_changed)

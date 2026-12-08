@@ -107,6 +107,10 @@ let rimLight = null;
 let keyLight = null;
 let fillLight = null;
 let loadNonce = 0;
+let loadedModelUrl = '';
+let pendingModelUrl = '';
+let pendingLoadPromise = null;
+let lastRenderStepMs = performance.now();
 const proceduralTextures = [];
 
 const _tmpQ1 = new THREE.Quaternion();
@@ -282,6 +286,7 @@ function disposeObject(obj) {
 }
 
 function clearModel() {
+  loadedModelUrl = '';
   while (proceduralTextures.length > 0) {
     const t = proceduralTextures.pop();
     if (t && typeof t.dispose === 'function') t.dispose();
@@ -292,7 +297,7 @@ function clearModel() {
   }
   clipCtrl = null;
   if (groundShadow) {
-    scene.remove(groundShadow);
+    if (scene) scene.remove(groundShadow);
     disposeObject(groundShadow);
     groundShadow = null;
   }
@@ -302,11 +307,11 @@ function clearModel() {
     } catch (_e) {
       disposeObject(currentVrm.scene);
     }
-    if (activeRoot) scene.remove(activeRoot);
+    if (activeRoot && scene) scene.remove(activeRoot);
     currentVrm = null;
     activeRoot = null;
   } else if (activeRoot) {
-    scene.remove(activeRoot);
+    if (scene) scene.remove(activeRoot);
     disposeObject(activeRoot);
     activeRoot = null;
   }
@@ -317,6 +322,14 @@ function clearModel() {
     try { scene.remove(vrmLookTarget); } catch (_e) {}
   }
   vrmLookTarget = null;
+  if (scene && Array.isArray(scene.children)) {
+    for (let i = scene.children.length - 1; i >= 0; i -= 1) {
+      const ch = scene.children[i];
+      if (!ch || ch.isLight || ch.isCamera) continue;
+      scene.remove(ch);
+      disposeObject(ch);
+    }
+  }
 }
 
 /**
@@ -628,7 +641,7 @@ function autoRigStaticHumanoid(root) {
   const meshes = [];
   let totalVerts = 0;
   root.traverse((obj) => {
-    if (obj.isMesh && !obj.isSkinnedMesh && obj.geometry?.attributes?.position) {
+    if (obj.isMesh && !obj.isSkinnedMesh && !(obj.userData && obj.userData.__autoRigged) && obj.geometry?.attributes?.position) {
       meshes.push(obj);
       totalVerts += obj.geometry.attributes.position.count;
     }
@@ -874,17 +887,32 @@ function autoRigStaticHumanoid(root) {
 
     const skinned = new THREE.SkinnedMesh(geom, oldMesh.material);
     skinned.name = oldMesh.name;
+    skinned.userData = Object.assign({}, oldMesh.userData || {}, { __autoRigged: true });
     skinned.position.copy(oldMesh.position);
     skinned.rotation.copy(oldMesh.rotation);
     skinned.quaternion.copy(oldMesh.quaternion);
     skinned.scale.copy(oldMesh.scale);
     skinned.frustumCulled = false;
 
+    while (oldMesh.children && oldMesh.children.length > 0) {
+      skinned.add(oldMesh.children[0]);
+    }
     const parent = oldMesh.parent;
     if (parent) {
       const idx = parent.children.indexOf(oldMesh);
-      if (idx >= 0) { parent.children[idx] = skinned; skinned.parent = parent; oldMesh.parent = null; }
-      else { parent.remove(oldMesh); parent.add(skinned); }
+      if (idx >= 0) {
+        parent.children[idx] = skinned;
+        skinned.parent = parent;
+        oldMesh.parent = null;
+      } else {
+        parent.remove(oldMesh);
+        parent.add(skinned);
+      }
+    } else if (oldMesh === root && scene) {
+      const idx = scene.children.indexOf(oldMesh);
+      if (idx >= 0) scene.children[idx] = skinned;
+      skinned.parent = scene;
+      oldMesh.parent = null;
     }
     skinned.updateMatrixWorld(true);
     skinned.bind(skeleton, skinned.matrixWorld.clone());
@@ -1152,104 +1180,138 @@ function armsLookStuckInTPose(rig, root) {
 
 async function loadExternalModel(url, _kindHint = 'auto') {
   if (!state.webgl) return { ok: false, error: 'WebGL unavailable' };
-  const myNonce = ++loadNonce;
-  const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
-  try {
-    const gltf = await loader.loadAsync(url);
-    if (myNonce !== loadNonce) {
-      disposeObject(gltf.scene);
-      return { ok: false, cancelled: true };
-    }
-    clearModel();
-    const vrm = gltf.userData && gltf.userData.vrm ? gltf.userData.vrm : null;
-    if (vrm) {
-      try {
-        VRMUtils.removeUnnecessaryVertices(gltf.scene);
-        if (typeof VRMUtils.combineSkeletons === 'function') {
-          VRMUtils.combineSkeletons(gltf.scene);
-        } else if (typeof VRMUtils.removeUnnecessaryJoints === 'function') {
-          VRMUtils.removeUnnecessaryJoints(gltf.scene);
-        }
-        VRMUtils.rotateVRM0(vrm);
-      } catch (_e) {}
-      currentVrm = vrm;
-      activeRoot = vrm.scene;
-      state.mode = 'vrm';
-      normalizeExternalRoot(activeRoot);
-      vrmRig = bindVrmBones(vrm);
-      if (vrm.lookAt) {
-        try {
-          vrmLookTarget = new THREE.Object3D();
-          vrmLookTarget.position.set(0, 1.48, 1.8);
-          scene.add(vrmLookTarget);
-          vrm.lookAt.target = vrmLookTarget;
-        } catch (_e) {
-          vrmLookTarget = null;
-        }
-      }
-    } else {
-      activeRoot = gltf.scene;
-      state.mode = 'glb';
-      normalizeExternalRoot(activeRoot);
-      const rawAnims = gltf.animations || [];
-      let usedMixer = false;
-      if (rawAnims.length > 0) {
-        mixer = new THREE.AnimationMixer(activeRoot);
-        clipCtrl = buildClipController(rawAnims, mixer);
-        if (clipCtrl) {
-          mixer.update(0.016);
-          usedMixer = true;
-        } else {
-          mixer.stopAllAction();
-          mixer = null;
-        }
-      }
-      glbRig = bindGlbSkeleton(activeRoot, !usedMixer);
-      // Отключаем mixer только у гуманоидов, у которых анимация реально оставляет T-позу
-      if (mixer && glbRig.isHumanoidRig && armsLookStuckInTPose(glbRig, activeRoot)) {
-        mixer.stopAllAction();
-        mixer = null;
-        clipCtrl = null;
-        glbRig = bindGlbSkeleton(activeRoot, true);
-      }
-      if (!glbRig.hasBones) {
-        const riggedOk = autoRigStaticHumanoid(activeRoot);
-        if (riggedOk) {
-          glbRig = bindGlbSkeleton(activeRoot, true);
-          glbRig.autoRigged = true;
-        }
-      }
-      glbRig.baseX = activeRoot.position.x;
-      glbRig.baseY = activeRoot.position.y;
-      glbRig.baseZ = activeRoot.position.z;
-      glbRig.baseRotY = activeRoot.rotation.y;
-    }
-
-    scene.add(activeRoot);
-    state.baseRootRotY = activeRoot.rotation.y || 0.0;
-    state.orbitYaw = 0.0;
-    state.orbitPitch = 0.0;
-    state.orbitTargetYaw = 0.0;
-    state.orbitTargetPitch = 0.0;
-    state.orbitHoldUntil = 0.0;
-    groundShadow = createGroundShadow();
-    scene.add(groundShadow);
-
+  const normUrl = String(url || '');
+  if (normUrl && pendingModelUrl === normUrl && pendingLoadPromise) {
+    return await pendingLoadPromise;
+  }
+  if (normUrl && loadedModelUrl === normUrl && activeRoot && !fallbackRig) {
     fitCameraToObject(activeRoot);
-    updateTriangleCount();
+    applyAccentColor();
     return {
       ok: true,
+      reused: true,
       mode: state.mode,
       triangles: state.triangles,
       hasBones: Boolean((glbRig && glbRig.hasBones) || (vrmRig && vrmRig.hasBones)),
       autoRigged: Boolean(glbRig && glbRig.autoRigged),
       clips: clipCtrl ? Object.keys(clipCtrl.actions) : [],
     };
-  } catch (err) {
-    state.error = String(err || 'Model load error');
-    buildFallbackBeacon();
-    return { ok: false, error: state.error };
+  }
+  const myNonce = ++loadNonce;
+  pendingModelUrl = normUrl;
+  const runPromise = (async () => {
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+    try {
+      const gltf = await loader.loadAsync(normUrl);
+      if (myNonce !== loadNonce) {
+        disposeObject(gltf.scene);
+        return { ok: false, cancelled: true };
+      }
+      clearModel();
+      const vrm = gltf.userData && gltf.userData.vrm ? gltf.userData.vrm : null;
+      if (vrm) {
+        try {
+          VRMUtils.removeUnnecessaryVertices(gltf.scene);
+          if (typeof VRMUtils.combineSkeletons === 'function') {
+            VRMUtils.combineSkeletons(gltf.scene);
+          } else if (typeof VRMUtils.removeUnnecessaryJoints === 'function') {
+            VRMUtils.removeUnnecessaryJoints(gltf.scene);
+          }
+          VRMUtils.rotateVRM0(vrm);
+        } catch (_e) {}
+        currentVrm = vrm;
+        activeRoot = vrm.scene;
+        state.mode = 'vrm';
+        normalizeExternalRoot(activeRoot);
+        vrmRig = bindVrmBones(vrm);
+        if (vrm.lookAt) {
+          try {
+            vrmLookTarget = new THREE.Object3D();
+            vrmLookTarget.position.set(0, 1.48, 1.8);
+            scene.add(vrmLookTarget);
+            vrm.lookAt.target = vrmLookTarget;
+          } catch (_e) {
+            vrmLookTarget = null;
+          }
+        }
+      } else {
+        activeRoot = gltf.scene;
+        state.mode = 'glb';
+        normalizeExternalRoot(activeRoot);
+        const rawAnims = gltf.animations || [];
+        let usedMixer = false;
+        if (rawAnims.length > 0) {
+          mixer = new THREE.AnimationMixer(activeRoot);
+          clipCtrl = buildClipController(rawAnims, mixer);
+          if (clipCtrl) {
+            mixer.update(0.016);
+            usedMixer = true;
+          } else {
+            mixer.stopAllAction();
+            mixer = null;
+          }
+        }
+        glbRig = bindGlbSkeleton(activeRoot, !usedMixer);
+        // Отключаем mixer только у гуманоидов, у которых анимация реально оставляет T-позу
+        if (mixer && glbRig.isHumanoidRig && armsLookStuckInTPose(glbRig, activeRoot)) {
+          mixer.stopAllAction();
+          mixer = null;
+          clipCtrl = null;
+          glbRig = bindGlbSkeleton(activeRoot, true);
+        }
+        if (!glbRig.hasBones) {
+          const riggedOk = autoRigStaticHumanoid(activeRoot);
+          if (riggedOk) {
+            glbRig = bindGlbSkeleton(activeRoot, true);
+            glbRig.autoRigged = true;
+          }
+        }
+        glbRig.baseX = activeRoot.position.x;
+        glbRig.baseY = activeRoot.position.y;
+        glbRig.baseZ = activeRoot.position.z;
+        glbRig.baseRotY = activeRoot.rotation.y;
+      }
+
+      if (myNonce !== loadNonce) {
+        clearModel();
+        return { ok: false, cancelled: true };
+      }
+      scene.add(activeRoot);
+      loadedModelUrl = normUrl;
+      state.baseRootRotY = activeRoot.rotation.y || 0.0;
+      state.orbitYaw = 0.0;
+      state.orbitPitch = 0.0;
+      state.orbitTargetYaw = 0.0;
+      state.orbitTargetPitch = 0.0;
+      state.orbitHoldUntil = 0.0;
+      groundShadow = createGroundShadow();
+      scene.add(groundShadow);
+
+      fitCameraToObject(activeRoot);
+      updateTriangleCount();
+      return {
+        ok: true,
+        mode: state.mode,
+        triangles: state.triangles,
+        hasBones: Boolean((glbRig && glbRig.hasBones) || (vrmRig && vrmRig.hasBones)),
+        autoRigged: Boolean(glbRig && glbRig.autoRigged),
+        clips: clipCtrl ? Object.keys(clipCtrl.actions) : [],
+      };
+    } catch (err) {
+      state.error = String(err || 'Model load error');
+      buildFallbackBeacon();
+      return { ok: false, error: state.error };
+    }
+  })();
+  pendingLoadPromise = runPromise;
+  try {
+    return await runPromise;
+  } finally {
+    if (pendingLoadPromise === runPromise) {
+      pendingLoadPromise = null;
+      if (pendingModelUrl === normUrl) pendingModelUrl = '';
+    }
   }
 }
 
@@ -1670,6 +1732,7 @@ function animate(nowMs) {
   if (state.paused) return;
   requestAnimationFrame(animate);
   if (!state.webgl || !renderer) return;
+  lastRenderStepMs = nowMs;
   const rawDt = Math.min(0.05, Math.max(0.002, (nowMs - prevTime) / 1000));
   prevTime = nowMs;
   smoothDt = smoothDt * 0.65 + rawDt * 0.35;
@@ -1704,6 +1767,14 @@ window.NoahAvatarAPI = {
   captureFrame() {
     if (!renderer || !canvas) return '';
     try {
+      const nowMs = performance.now();
+      if (!state.paused && nowMs - lastRenderStepMs > 28) {
+        lastRenderStepMs = nowMs;
+        const rawDt = Math.min(0.05, Math.max(0.004, (nowMs - prevTime) / 1000));
+        prevTime = nowMs;
+        smoothDt = smoothDt * 0.65 + rawDt * 0.35;
+        stepLiveness(nowMs / 1000, smoothDt);
+      }
       renderer.render(scene, camera);
       const url = canvas.toDataURL('image/webp', 0.90);
       if (url && url.startsWith('data:image/webp')) return url;
@@ -1813,6 +1884,8 @@ window.NoahAvatarAPI = {
       return await loadExternalModel(resolvedUrl, resolvedUrl.endsWith('.vrm') ? 'vrm' : 'glb');
     }
     loadNonce += 1;
+    pendingModelUrl = '';
+    pendingLoadPromise = null;
     buildFallbackBeacon();
     applyAccentColor();
     return { ok: true, mode: 'fallback', style: state.style };

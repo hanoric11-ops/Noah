@@ -5406,10 +5406,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     str(it.get("path")) for it in tails
                     if it.get("kind") == "dir" and it.get("path")
                 ]
+                sec_extra["leftover_items"] = [
+                    dict(it) for it in tails if isinstance(it, dict)
+                ]
             elif act == "leftovers_clean":
                 from noah.actions.cleanup import cleanup_leftovers_clean
                 _paths = [str(x) for x in (message.get("paths") or []) if str(x).strip()]
                 msg_out = cleanup_leftovers_clean(_paths) if _paths else "Укажите пути хвостов для карантинной очистки."
+                if _paths:
+                    sec_extra["cleaned_paths"] = [p for p in _paths if not Path(p).exists()]
             elif act == "os_backup":
                 from noah.actions.system_os import os_backup
                 msg_out = os_backup(action=str(message.get("sub", "list") or "list"))
