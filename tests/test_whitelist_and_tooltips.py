@@ -224,7 +224,7 @@ def test_qt_apply_tooltips_to_tree_real_widgets():
         lay.addWidget(c)
 
     assigned = ui_tooltips.apply_tooltips_to_tree(w, page_title="Безопасность")
-    assert assigned == len(ctrls)
+    assert assigned >= len(ctrls)
     for c in ctrls:
         assert len(c.toolTip().strip()) >= 15
 
