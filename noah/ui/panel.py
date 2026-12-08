@@ -5690,9 +5690,50 @@ class Panel(QMainWindow):
         cv.addLayout(r)
         self.automation_out = QPlainTextEdit()
         self.automation_out.setReadOnly(True)
-        self.automation_out.setMinimumHeight(220)
+        self.automation_out.setMinimumHeight(200)
         cv.addWidget(self.automation_out)
         v.addWidget(c)
+
+        # Блок 4: Визуальный конструктор многошаговых сценариев (Workflow Builder)
+        wf_card = self._card()
+        wfv = QVBoxLayout(wf_card)
+        wfv.setContentsMargins(16, 14, 16, 14)
+        wfv.setSpacing(8)
+        wfv.addWidget(self._card_title("Визуальный конструктор сценариев (Workflow Builder)"))
+        wf_row = QHBoxLayout()
+        self.wf_tpl_cmb = QComboBox()
+        self.wf_tpl_cmb.addItem("Шаблон: Контроль здоровья ПК", "system_health_watch")
+        self.wf_tpl_cmb.addItem("Шаблон: Сводка дня и Companion Life", "companion_pulse")
+        self.wf_tpl_cmb.addItem("Шаблон: Быстрый аудит проекта", "dev_quick_audit")
+        _no_wheel(self.wf_tpl_cmb)
+        wf_row.addWidget(self.wf_tpl_cmb, 1)
+        for lbl, wact in (
+            ("➕ Из шаблона", "wf_create_template"),
+            ("➕ Добавить шаг", "wf_add_step"),
+            ("▶ Запустить цепочку", "wf_run"),
+            ("↻ Список", "wf_list"),
+            ("📤 Экспорт в n8n", "wf_export_n8n"),
+        ):
+            wb = QPushButton(lbl)
+            wb.setObjectName("ghost")
+            wb.setCursor(Qt.PointingHandCursor)
+            wb.clicked.connect(lambda _=False, a=wact: self.bus.send({
+                "type": "automation.action",
+                "action": a,
+                "name": self.auto_rule_name.text().strip(),
+                "template_id": str(self.wf_tpl_cmb.currentData() or "system_health_watch"),
+                "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
+                "step_title": self.auto_rule_act.text().strip() or "Шаг",
+            }))
+            wf_row.addWidget(wb)
+        wfv.addLayout(wf_row)
+        try:
+            from noah.workflow_builder import create_workflow_canvas
+            self.wf_canvas = create_workflow_canvas(wf_card)
+            wfv.addWidget(self.wf_canvas)
+        except Exception:
+            self.wf_canvas = None
+        v.addWidget(wf_card)
         v.addStretch(1)
         return w
 
@@ -5716,7 +5757,7 @@ class Panel(QMainWindow):
         self.sa_doc_path = QLineEdit()
         self.sa_doc_path.setPlaceholderText("Путь к документу (.md, .txt, .docx, .pdf) для DeepDoc RAG…")
         self._reg_i18n(self.sa_doc_path, "search_agents.doc_ph", "placeholder")
-        b_sa_browse = QPushButton("📄 Обзор…")
+        b_sa_browse = QPushButton("📄 Файл…")
         b_sa_browse.setObjectName("ghost")
         b_sa_browse.setCursor(Qt.PointingHandCursor)
         self._reg_i18n(b_sa_browse, "btn.browse", "text")
@@ -5724,13 +5765,26 @@ class Panel(QMainWindow):
             self.sa_doc_path, mode="file", caption="Документ для индексации",
             filt="Documents (*.md *.txt *.docx *.pdf *.py);;All Files (*)",
         ))
+        b_sa_folder = QPushButton("📁 Папка…")
+        b_sa_folder.setObjectName("ghost")
+        b_sa_folder.setCursor(Qt.PointingHandCursor)
+        b_sa_folder.clicked.connect(lambda: self._browse_into(
+            self.sa_doc_path, mode="dir", caption="Папка проекта или документов для RAG / Code-агента",
+        ))
         doc_row.addWidget(self.sa_doc_path, 1)
         doc_row.addWidget(b_sa_browse)
+        doc_row.addWidget(b_sa_folder)
         cv.addLayout(doc_row)
         r = FlowLayout(margin=0, spacing=8)
         for lbl, key, act in (
             ("🔎 FTS5 поиск", "search_agents.fts", "fts_search"),
             ("📑 В RAG (DeepDoc)", "search_agents.ingest", "ingest_doc"),
+            ("📁 Добавить папку в RAG", "search_agents.rag_add", "rag_add_folder"),
+            ("↻ Обновить папки RAG", "search_agents.rag_sync", "rag_sync"),
+            ("📚 Поиск по папкам RAG", "search_agents.rag_query", "rag_query"),
+            ("🧭 Code-агент: обзор", "search_agents.code_inspect", "code_inspect"),
+            ("📝 Code-агент: план", "search_agents.code_plan", "code_plan"),
+            ("🧪 Code-агент: проверки", "search_agents.code_check", "code_check"),
             ("🚀 Запустить в браузере", "search_agents.browser_run", "browser_search"),
             ("🌐 Browser статус", "search_agents.browser", "browser_status"),
             ("⬇ Установить Browser-use", "search_agents.browser_install", "browser_install"),
@@ -11010,6 +11064,13 @@ class Panel(QMainWindow):
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
+            if getattr(self, "wf_canvas", None) is not None and (
+                msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_")
+            ):
+                awf = msg.get("active_workflow")
+                if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
+                    awf = msg["workflows"][0]
+                self.wf_canvas.set_workflow(awf, msg.get("last_run"))
             if msg.get("office_url"):
                 self._auto_office_url = str(msg.get("office_url"))
                 if msg.get("action") == "office_url":

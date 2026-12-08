@@ -608,6 +608,13 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "связи знан": ["knowledge-graph"],
     "присажива": ["window-perching"],
     "на окна": ["window-perching"],
+    # ===== Блок 4: Workflow Builder, Folder RAG, Code-агент =====
+    "воркфлоу": ["workflow-builder"],
+    "цепочк": ["workflow-builder"],
+    "индекс папок": ["folder-rag"],
+    "база знаний по папк": ["folder-rag"],
+    "код-агент": ["code-agent-cli", "code-review"],
+    "аудит проект": ["code-agent-cli"],
     "hardener": ["nemo-helix-hardener"],
     "редтим": ["nemo-helix-hardener"],
     "switchyard": ["nemo-helix-switchyard"],

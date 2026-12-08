@@ -559,6 +559,7 @@ class NoahCore:
                 if now - last_life_poll >= 60.0:
                     last_life_poll = now
                     self._poll_companion_life(bus)
+                    self._poll_workflows(bus)
                 if now - last_announce >= 30.0:
                     last_announce = now
                     try:
@@ -1032,6 +1033,38 @@ class NoahCore:
         except Exception:
             pass
 
+    def _poll_workflows(self, bus) -> None:
+        """Тихий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
+        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        try:
+            from noah import DATA_DIR as _data_dir
+            from noah.workflow_builder import WorkflowEngine
+
+            eng = WorkflowEngine(_data_dir)
+            wfs = eng.list_workflows()
+            if not wfs:
+                return
+            metrics = None
+            try:
+                from noah.home_widgets import collect_system_metrics
+                metrics = collect_system_metrics(_data_dir)
+            except Exception:
+                pass
+            runs = eng.poll_triggers(metrics=metrics)
+            for r in runs:
+                journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
+                bus.send({
+                    "type": "automation.result",
+                    "ok": bool(r.get("ok")),
+                    "action": "wf_trigger",
+                    "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
+                    "workflows": eng.list_workflows(),
+                    "last_run": r,
+                })
+        except Exception:
+            pass
+
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
         lines = ["🛡 **Отчёт Надзирателя Ной**"]
@@ -1209,7 +1242,7 @@ class NoahCore:
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
         if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта")):
-            keep.update({"analyze_code", "code_review_gate", "code_action", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
+            keep.update({"analyze_code", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
         if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
             keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
@@ -1220,12 +1253,12 @@ class NoahCore:
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows")):
             keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status"})
-        if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium")):
-            keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "browser_search", "browser_status", "browser_install"})
+        if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат")):
+            keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "workflow_builder", "browser_search", "browser_status", "browser_install"})
         if any(k in low for k in ("модел", "оллам", "ollama", "gguf", "llamacpp", "llama.cpp", "мозг", "brain", "vram", "видеопамят", "квантов", "quant", "дообуч", "обучен", "finetune", "маршрут", "роут", "движок", "нейросет", "выгруз", "освобод", "мастер")):
             keep.update({"models_status", "models_recommend", "models_install", "models_select", "models_quant_plan", "models_quantize", "models_remove", "models_set_route", "models_setup_engine", "models_wizard", "brain_info", "brain_ipw", "brain_route", "brain_adaptive_status", "brain_finetune_check", "brain_finetune_plan", "brain_finetune_prepare", "brain_finetune_run", "brain_release_vram"})
-        if any(k in low for k in ("разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност")):
-            keep.update({"mind", "knowledge_graph"})
+        if any(k in low for k in ("rag", "раг", "папк", "документ", "индекс", "цитат", "разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност")):
+            keep.update({"mind", "knowledge_graph", "folder_rag"})
         if any(k in low for k in ("не беспоко", "тихие час", "пауза", "отдохн", "перерыв", "передыш", "companion", "забот", "жизн")):
             keep.add("companion_life_status")
         if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "восстанов")):
@@ -5253,10 +5286,59 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type == "automation.action":
             act = str(message.get("action", "status") or "status").strip().lower()
+            from noah import DATA_DIR as _data_dir
             from noah.actions.n8n import format_n8n_status, n8n as _n8n_fn
             from noah.remote import DEFAULT_PORT, list_office_files
+            from noah.workflow_builder import WorkflowEngine
+
             auto_extra: dict = {}
-            if act == "status":
+            if act.startswith("wf_"):
+                eng = WorkflowEngine(_data_dir)
+                wf_name = str(message.get("name", "") or "").strip()
+                if act == "wf_list":
+                    wfs = eng.list_workflows()
+                    auto_extra["workflows"] = wfs
+                    auto_extra["active_workflow"] = wfs[0] if wfs else None
+                    msg_out = f"Локальных сценариев: {len(wfs)}"
+                elif act == "wf_create_template":
+                    tpl = str(message.get("template_id") or "system_health_watch").strip()
+                    wf = eng.create_from_template(tpl, custom_name=wf_name)
+                    auto_extra["workflows"] = eng.list_workflows()
+                    auto_extra["active_workflow"] = wf
+                    msg_out = f"Создан сценарий из шаблона «{tpl}»: {wf.get('name') if wf else 'ошибка'}."
+                elif act == "wf_add_step":
+                    step_act = str(message.get("action_name") or "brain_ipw").strip()
+                    step_ttl = str(message.get("step_title") or step_act).strip()
+                    wf = eng.add_step(wf_name, title=step_ttl, action_name=step_act)
+                    auto_extra["workflows"] = eng.list_workflows()
+                    auto_extra["active_workflow"] = wf
+                    msg_out = (
+                        f"Добавлен шаг «{step_ttl}» в сценарий «{wf.get('name')}»."
+                        if wf
+                        else f"Сценарий «{wf_name}» не найден — сначала создайте из шаблона."
+                    )
+                elif act == "wf_run":
+                    res = eng.run_workflow(wf_name, safe_only=True)
+                    auto_extra["workflows"] = eng.list_workflows()
+                    auto_extra["active_workflow"] = eng.get_workflow(wf_name)
+                    auto_extra["last_run"] = res
+                    msg_out = json.dumps(res, ensure_ascii=False, indent=2)
+                elif act == "wf_export_n8n":
+                    exp = eng.export_n8n_json(wf_name)
+                    msg_out = json.dumps(exp, ensure_ascii=False, indent=2) if exp else f"Сценарий «{wf_name}» не найден."
+                elif act == "wf_history":
+                    msg_out = json.dumps(eng.history(limit=10), ensure_ascii=False, indent=2)
+                elif act == "wf_delete":
+                    ok_d = eng.delete_workflow(wf_name)
+                    wfs = eng.list_workflows()
+                    auto_extra["workflows"] = wfs
+                    auto_extra["active_workflow"] = wfs[0] if wfs else None
+                    msg_out = "Сценарий удалён." if ok_d else f"Сценарий «{wf_name}» не найден."
+                else:
+                    wfs = eng.list_workflows()
+                    auto_extra["workflows"] = wfs
+                    msg_out = json.dumps(wfs, ensure_ascii=False, indent=2)
+            elif act == "status":
                 msg_out = format_n8n_status()
             elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
@@ -5323,6 +5405,36 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 turns = core._memory.context(limit=8) if hasattr(core, "_memory") else []
                 ok_s, draft, err = SkillForge().suggest_from_session(turns)
                 msg_out = draft.markdown if ok_s and draft else err
+            elif act in ("rag_add_folder", "rag_sync", "rag_list", "rag_query", "rag_remove"):
+                from noah import DATA_DIR as _data_dir
+                from noah.folder_rag import FolderRAGStore
+                rag = FolderRAGStore(_data_dir / "folder_rag.db")
+                try:
+                    fp = str(message.get("path", "") or "").strip()
+                    q_rag = str(message.get("query", "") or "").strip()
+                    if act == "rag_add_folder":
+                        msg_out = json.dumps(rag.index_folder(fp), ensure_ascii=False, indent=2) if fp else "Укажите путь к папке."
+                    elif act == "rag_sync":
+                        msg_out = json.dumps(rag.sync_all(), ensure_ascii=False, indent=2)
+                    elif act == "rag_list":
+                        msg_out = json.dumps({"stats": rag.stats(), "folders": rag.list_folders()}, ensure_ascii=False, indent=2)
+                    elif act == "rag_remove":
+                        ok_rm = rag.remove_folder(fp)
+                        msg_out = "Папка удалена из RAG." if ok_rm else "Папка не найдена."
+                    else:
+                        msg_out = json.dumps(rag.query(q_rag, folder_filter=fp), ensure_ascii=False, indent=2) if q_rag else "Укажите вопрос для поиска по папкам."
+                finally:
+                    rag.close()
+            elif act in ("code_inspect", "code_plan", "code_check"):
+                from noah.code_agent import inspect_workspace, plan_coding_task, run_workspace_checks
+                root_p = str(message.get("path", "") or ".").strip() or "."
+                q_task = str(message.get("query", "") or "").strip()
+                if act == "code_plan":
+                    msg_out = json.dumps(plan_coding_task(root_p, q_task), ensure_ascii=False, indent=2)
+                elif act == "code_check":
+                    msg_out = json.dumps(run_workspace_checks(root_p, checks=("git_status", "git_diff")), ensure_ascii=False, indent=2)
+                else:
+                    msg_out = json.dumps(inspect_workspace(root_p), ensure_ascii=False, indent=2)
             bus.send({"type": "search_agents.result", "ok": True, "action": act, "message": msg_out})
             return
 

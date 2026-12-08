@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **408** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **411** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -60,6 +60,7 @@
 - **clinical-reports** — Creates safety-bounded draft structures and runs local deterministic checks for clinical case, diagnostic, trial, safety, and aggregate research reports. Use only with synthetic, de-identified, or aggregate inputs and verified source-fact manifests; every output requires qualified review.
 - **cloud-sync** — Облачное хранение и синхронизация: Настройка облачных хранилищ и синхронизации файлов, резервных копий и совместного доступа.
 - **cobrapy** — Performs constraint-based metabolic modeling with COBRApy, including FBA, pFBA, FVA, gene knockouts, flux sampling, growth media, production envelopes, gap filling, and SBML model validation for systems biology and metabolic engineering.
+- **code-agent-cli** — Code-агент и CLI-оркестратор проектов: Анализ стека проекта, построение безопасного плана изменений, формирование unified diff и запуск проверок (git, pytest) через CLIHands без shell.
 - **code-review** — Ревью кода: Проверка кода на ошибки, уязвимости безопасности и качество с конкретными рекомендациями по исправлению.
 - **color-palette** — Подбор цветовой палитры: Создание гармоничных цветовых палитр с учётом контраста, стиля и доступности интерфейса.
 - **coloring-guide** — Раскрашивание и иллюстрация: Советы по раскрашиванию и иллюстрации: выбор материалов, светотень и пошаговая техника.
@@ -128,6 +129,7 @@
 - **flowkit** — Analyzes flow cytometry data with FlowKit, including spillover compensation, logicle and biexponential transforms, hierarchical gating, GatingML strategies, and supported FlowJo 10 workspaces. Use for reproducible gate counts, population percentages, gated fluorescence summaries, or reproducing a FlowJo analysis in Python. For FCS metadata inspection or file-format repair alone, use FlowIO.
 - **fluidsim** — Plans, configures, inspects, restarts, and analyzes bounded FluidSim computational-fluid-dynamics simulations with explicit numerical-validity and HPC safety checks. Use for FluidSim solver selection, parameter review, FFT/MPI setup, output diagnostics, or restart compatibility.
 - **focus-work** — Концентрация и глубокая работа: Методы повышения фокуса внимания: рабочая среда, техника тайм-блоков и борьба с отвлечениями.
+- **folder-rag** — Локальный RAG по папкам и документам: Инкрементальная индексация целых папок с документами и кодом (PDF, DOCX, MD, TXT, Python/JS/TS) в SQLite с точным цитированием путей и строк.
 - **folklore-variant-evidence** — Retrieves ClinGen gene-disease validity assertions for a public gene or disease, and reviews source-linked public evidence and literature for one supported GRCh38 germline nuclear SNV or simple indel through Folklore Clinical Variant Interpretation MCP. Used when a scientific agent must branch deterministically on resolved, ambiguous, not-found, invalid, unsupported, or unavailable variant outcomes; chain a resolved public variant into related literature or publication details; or preserve evidence provenance without accepting patient, phenotype, family, segregation, or private case data.
 - **form-filling** — Заполнение анкет и форм: Помощь при заполнении официальных бланков, анкет и заявлений с проверкой корректности полей.
 - **game-recommendation** — Подбор компьютерных игр: Рекомендация игр по любимому жанру, платформе, сложности и атмосфере.
@@ -412,5 +414,6 @@
 - **what-if-oracle** — Supports structured what-if scenario analysis for research planning, experimental contingencies, and scientific project decisions. Explores favorable, reference, adverse, wild-card, contrarian, and second-order scenarios with explicit assumptions, evidence, and decision triggers. Use to stress-test a research plan under uncertainty; scenario narratives do not estimate causal effects or calibrated forecast probabilities.
 - **window-perching** — Window Perching и живой 3D-аватар: Присаживание 3D-аватара на верхние кромки окон, слежение глаз VRM за курсором и безопасный отступ от системных кнопок.
 - **woodworking-guide** — Столярное дело и работа с деревом: Рекомендации по работе с древесиной: инструменты, соединения, отделка и техника безопасности.
+- **workflow-builder** — Визуальный конструктор сценариев (Workflow Builder): Создание и запуск многошаговых локальных сценариев (Trigger → Step 1 → Step 2) с расписанием, системными порогами, шаблонами и экспортом в n8n.
 - **writing-assistant** — Помощник по текстам: Написание, редактирование и улучшение любых текстов: статей, постов, писем и заметок.
 - **zarr-python** — Stores and queries chunked N-D scientific arrays with Zarr-Python 3, including codecs, sharding, S3/GCS storage, and NumPy/Dask/Xarray integration. Use for array layout, bounded I/O, format migration, or scientific metadata preservation.
