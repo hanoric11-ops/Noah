@@ -322,7 +322,7 @@ def format_system_mood(metrics: dict) -> str:
     return "Система работает ровно — ресурсов с запасом."
 
 
-def _read_gpu_cached(gpu_ttl_sec: float = 12.0) -> tuple[str | None, dict | None]:
+def _read_gpu_cached(gpu_ttl_sec: float = 25.0) -> tuple[str | None, dict | None]:
     now = time.monotonic()
     with _GPU_CACHE_LOCK:
         cached_name = _GPU_CACHE.get("gpu_name")

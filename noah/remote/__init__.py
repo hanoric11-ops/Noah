@@ -3020,7 +3020,9 @@ class RemoteServer:
             )
             relay_msg = f" VPS-релей: {st.get('ws_url')}."
 
-        return (f"Пульт запущен: http://<IP-Ноя>:{self.port}/ "
+        _lan_ips = lan_ip_candidates()
+        _shown_ip = _lan_ips[0] if _lan_ips and _lan_ips[0] != "127.0.0.1" else "<IP-Ноя>"
+        return (f"Пульт запущен: http://{_shown_ip}:{self.port}/ "
                 f"(токен: data/noah.token). Мобильная страница открыта на телефоне.{relay_msg}")
 
     def stop(self) -> None:

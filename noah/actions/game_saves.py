@@ -24,7 +24,7 @@ from pathlib import Path
 
 from noah.actions import Action, register
 from noah.backup import backups_dir, resolve_backup_root
-from noah.paths import app_data_dir
+from noah.paths import app_data_dir, safe_zip_write
 
 _SAVE_EXTS = {".sav", ".save", ".ess", ".sl2", ".fos", ".sfs", ".vdf", ".slot", ".dat"}
 _TEXT_META_EXTS = {".json", ".xml", ".ini", ".cfg", ".yaml", ".yml", ".txt"}
@@ -271,7 +271,7 @@ def create_game_backup(
         for rel in sorted(manifest.keys()):
             fp = save_dir / rel
             if fp.is_file():
-                zf.write(fp, arcname=rel)
+                safe_zip_write(zf, fp, arcname=rel)
         zf.writestr("noah_save_meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
 
     keep_n = max(1, int(keep or DEFAULT_KEEP))

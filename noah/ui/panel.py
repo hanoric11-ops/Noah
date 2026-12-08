@@ -14153,7 +14153,7 @@ class Panel(QMainWindow):
 
     def _set_idle_timers_active(self, active: bool) -> None:
         """При свёрнутом/скрытом окне останавливать высокочастотные таймеры экономии ради."""
-        for tname in ("_sensor_timer", "_glow_timer2"):
+        for tname in ("_sensor_timer", "_glow_timer2", "_glow_timer", "_home_timer"):
             t = getattr(self, tname, None)
             if t is None:
                 continue
@@ -14342,6 +14342,8 @@ def run_app(port: int, start_hidden: bool = False) -> int:
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
             "--disable-gpu-sandbox --ignore-gpu-blocklist --enable-webgl"
         )
+    if sys.platform == "win32" and "QT_LOGGING_RULES" not in os.environ:
+        os.environ["QT_LOGGING_RULES"] = "qt.qpa.window=false"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")

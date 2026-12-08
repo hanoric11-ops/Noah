@@ -136,3 +136,32 @@ def speech_root() -> Path:
     p.mkdir(parents=True, exist_ok=True)
     return p
 
+
+def safe_zip_write(zf, src, arcname: str | None = None) -> None:
+    """Потоково добавить файл в ZipFile, поджимая mtime < 1980-01-01 (иначе ValueError)."""
+    import shutil
+    import stat
+    import time
+    import zipfile
+
+    fp = Path(src)
+    st = fp.stat()
+    arc = str(arcname) if arcname is not None else fp.name
+    arc = arc.replace(os.sep, "/").lstrip("/")
+    while os.path.splitdrive(arc)[0]:
+        arc = os.path.splitdrive(arc)[1].lstrip("/")
+    try:
+        dt = time.localtime(st.st_mtime)[0:6]
+    except (OSError, OverflowError, ValueError):
+        dt = (1980, 1, 1, 0, 0, 0)
+    if dt[0] < 1980:
+        dt = (1980, 1, 1, 0, 0, 0)
+    zinfo = zipfile.ZipInfo(arc, dt)
+    zinfo.external_attr = (st.st_mode & 0xFFFF) << 16
+    if stat.S_ISDIR(st.st_mode):
+        zinfo.external_attr |= 0x10
+    zinfo.compress_type = zf.compression
+    with fp.open("rb") as f_in, zf.open(zinfo, "w") as f_out:
+        shutil.copyfileobj(f_in, f_out, length=262144)
+
+

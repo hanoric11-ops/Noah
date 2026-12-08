@@ -1280,6 +1280,13 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                 # Быстрый путь для bind/loopback без обращения к DNS
                 if orig_host in ("", "0.0.0.0", "::", "127.0.0.1", "localhost", "::1") or orig_host.startswith("127."):
                     return _SOCKET_GUARD_ORIG["connect"](self, address)
+                # Маршрутный UDP-зонд ОС (SOCK_DGRAM connect без отправки пакетов) для определения LAN IP
+                try:
+                    _p_num = int(port or 0)
+                except (TypeError, ValueError):
+                    _p_num = 0
+                if getattr(self, "type", socket.SOCK_STREAM) == socket.SOCK_DGRAM and orig_host == "10.255.255.255" and _p_num == 1:
+                    return _SOCKET_GUARD_ORIG["connect"](self, address)
 
                 ip = orig_host
                 mapped_host = ""

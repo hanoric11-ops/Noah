@@ -128,6 +128,7 @@ let loadedModelUrl = '';
 let pendingModelUrl = '';
 let pendingLoadPromise = null;
 let lastRenderStepMs = performance.now();
+let lastActivityMs = performance.now();
 let lastPoseNowS = -1.0;
 const poseCur = {};
 const proceduralTextures = [];
@@ -3261,10 +3262,37 @@ function stepLiveness(nowS, dt) {
 
 let prevTime = performance.now();
 let smoothDt = 0.016;
+function _markActive() {
+  lastActivityMs = performance.now();
+}
+function _targetIdleFrameMs(nowMs) {
+  if (state.sleeping && !state.hovered && !state.speaking && !state.moving) {
+    return 82;
+  }
+  const nowS = nowMs / 1000;
+  const activeMode = state.speaking
+    || state.moving
+    || state.moveSpeed > 0.01
+    || state.hovered
+    || (state.aiState && state.aiState !== 'idle')
+    || (state.beatLevel > 0.02)
+    || (nowS < state.pointerUntil)
+    || (nowS < state.actionUntil)
+    || (nowS < state.orbitHoldUntil)
+    || (state.nodImpulse > 0.01)
+    || (state.shakeImpulse > 0.01)
+    || (state.petImpulse > 0.01)
+    || (nowMs - lastActivityMs) < 1500;
+  return activeMode ? 0 : 41;
+}
 function animate(nowMs) {
   if (state.paused) return;
   requestAnimationFrame(animate);
   if (!state.webgl || !renderer) return;
+  const minInterval = _targetIdleFrameMs(nowMs);
+  if (minInterval > 0 && (nowMs - lastRenderStepMs) < minInterval) {
+    return;
+  }
   lastRenderStepMs = nowMs;
   const rawDt = Math.min(0.05, Math.max(0.002, (nowMs - prevTime) / 1000));
   prevTime = nowMs;
@@ -3328,6 +3356,7 @@ window.NoahAvatarAPI = {
   setState(nextState) {
     if (nextState && STATE_HEX[nextState]) {
       state.aiState = nextState;
+      _markActive();
       applyAccentColor();
     }
   },
@@ -3335,19 +3364,23 @@ window.NoahAvatarAPI = {
     state.emotion = (emotion && Object.prototype.hasOwnProperty.call(EMOTION_MAP, emotion))
       ? emotion
       : 'neutral';
+    _markActive();
     applyAccentColor();
   },
   setSpeaking(speaking, level = 0.65) {
     state.speaking = Boolean(speaking);
     state.speakLevel = state.speaking ? Math.max(0.18, Math.min(1.0, Number(level) || 0.68)) : 0.0;
+    _markActive();
   },
   setBeat(level = 0.0) {
     state.beatTarget = Math.max(0.0, Math.min(1.0, Number(level) || 0.0));
+    if (state.beatTarget > 0.01) _markActive();
   },
   triggerPet() {
     state.petImpulse = 1.0;
     state.emotion = 'happy';
     state.sleeping = false;
+    _markActive();
     if (clipCtrl && (clipCtrl.actions.thumbs || clipCtrl.actions.dance)) {
       clipCtrl.play(clipCtrl.actions.thumbs ? 'thumbs' : 'dance', 0.2, 2.0);
     }
@@ -3356,18 +3389,22 @@ window.NoahAvatarAPI = {
   setSleeping(sleeping = false) {
     state.sleeping = Boolean(sleeping);
     if (!state.sleeping && state.blink > 0.8) state.blink = 0.0;
+    _markActive();
   },
   setSitting(sitting = false) {
     state.sitting = Boolean(sitting);
+    _markActive();
   },
   setPerched(perched = false) {
     state.perched = Boolean(perched);
     state.sitting = Boolean(perched);
+    _markActive();
   },
   setPointer(nx, ny) {
     state.pointerX = Math.max(-1.0, Math.min(1.0, Number(nx) || 0.0));
     state.pointerY = Math.max(-1.0, Math.min(1.0, Number(ny) || 0.0));
     state.pointerUntil = performance.now() / 1000 + 2.8;
+    _markActive();
   },
   setMoving(vx = 0, vy = 0, pxPerSec = 0) {
     const x = Math.max(-1.0, Math.min(1.0, Number(vx) || 0.0));
@@ -3376,21 +3413,25 @@ window.NoahAvatarAPI = {
     state.moveVy = y;
     state.moveSpeed = Math.min(1.0, Math.hypot(x, y));
     state.movePxPerSec = Math.max(0.0, Number(pxPerSec) || 0.0);
+    _markActive();
   },
   triggerNod() {
     state.nodImpulse = 1.0;
+    _markActive();
     if (clipCtrl && clipCtrl.actions.yes) {
       clipCtrl.play('yes', 0.16, 1.3);
     }
   },
   triggerShake() {
     state.shakeImpulse = 1.0;
+    _markActive();
     if (clipCtrl && clipCtrl.actions.no) {
       clipCtrl.play('no', 0.16, 1.4);
     }
   },
   setHovered(hovered = false) {
     state.hovered = Boolean(hovered);
+    _markActive();
   },
   triggerAction(name, duration = 2.0) {
     const act = String(name || 'wave').trim().toLowerCase();
@@ -3417,6 +3458,7 @@ window.NoahAvatarAPI = {
     state.actionName = act;
     state.actionDuration = dur;
     state.actionUntil = performance.now() / 1000 + dur;
+    _markActive();
     if (clipCtrl) {
       if (act === 'wave' && clipCtrl.actions.wave) clipCtrl.play('wave', 0.2, dur);
       else if ((act === 'celebrate' || act === 'dance') && clipCtrl.actions.dance) clipCtrl.play('dance', 0.2, dur);
@@ -3428,11 +3470,13 @@ window.NoahAvatarAPI = {
     state.orbitTargetYaw += Number(yawDelta) || 0;
     state.orbitTargetPitch = THREE.MathUtils.clamp(state.orbitTargetPitch + (Number(pitchDelta) || 0), -0.45, 0.45);
     state.orbitHoldUntil = performance.now() / 1000 + 3.5;
+    _markActive();
   },
   resetOrbit() {
     state.orbitTargetYaw = 0.0;
     state.orbitTargetPitch = 0.0;
     state.orbitHoldUntil = 0.0;
+    _markActive();
   },
   setCameraMode(mode) {
     const m = String(mode || 'portrait').toLowerCase();

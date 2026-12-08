@@ -325,10 +325,14 @@ def load_onnx(path: str, opts=None, providers: list[str] | None = None):
 
     provs = list(providers or ["CPUExecutionProvider"])
     sess_opts = opts
+    if sess_opts is None:
+        sess_opts = ort.SessionOptions()
+        try:
+            sess_opts.log_severity_level = 3
+        except Exception:
+            pass
     if "DmlExecutionProvider" in provs:
         # DirectML в ONNX Runtime требует отключённый mem_pattern
-        if sess_opts is None:
-            sess_opts = ort.SessionOptions()
         try:
             sess_opts.enable_mem_pattern = False
         except Exception:

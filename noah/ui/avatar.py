@@ -295,10 +295,10 @@ class Avatar(QWidget):
         self._timer_ms = self._desired_timer_interval()
         self._timer.start(self._timer_ms)
 
-        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~28 Гц)
+        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~15 Гц)
         self._cursor_timer = QTimer(self)
         self._cursor_timer.timeout.connect(self._tick_cursor_and_roam)
-        self._cursor_timer.start(35)
+        self._cursor_timer.start(65)
 
     def _desired_timer_interval(self) -> int:
         if self.renderer_mode() == "web3d":
@@ -330,7 +330,7 @@ class Avatar(QWidget):
             self._timer_ms = self._desired_timer_interval()
             self._timer.start(self._timer_ms)
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
-                self._cursor_timer.start(35)
+                self._cursor_timer.start(65)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
         )
@@ -535,7 +535,7 @@ class Avatar(QWidget):
 
     def _poll_global_cursor(self, now: float | None = None) -> None:
         """Полноэкранное слежение взглядом и головой за курсором во всех мониторах."""
-        if _RawQCursor is None or not hasattr(self, "mapToGlobal"):
+        if _RawQCursor is None or not hasattr(self, "mapToGlobal") or getattr(self, "_sleeping", False):
             return
         try:
             if hasattr(self, "isVisible") and not self.isVisible():
@@ -1168,7 +1168,7 @@ class Avatar(QWidget):
         last_t = getattr(self, "_last_ptr_push_ts", 0.0)
         lnx = getattr(self, "_last_ptr_nx", 0.0)
         lny = getattr(self, "_last_ptr_ny", 0.0)
-        if (now - last_t) < 0.028 and abs(nx - lnx) < 0.025 and abs(ny - lny) < 0.025:
+        if (now - last_t) < 0.048 and abs(nx - lnx) < 0.025 and abs(ny - lny) < 0.025:
             return
         self._last_ptr_push_ts = now
         self._last_ptr_nx = float(nx)
@@ -1673,7 +1673,7 @@ class Avatar(QWidget):
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
                 c_act = self._cursor_timer.isActive() if hasattr(self._cursor_timer, "isActive") else False
                 if not c_act:
-                    self._cursor_timer.start(35)
+                    self._cursor_timer.start(65)
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)
