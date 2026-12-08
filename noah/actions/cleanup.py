@@ -551,10 +551,11 @@ def _collect_installed_tokens(extra_names: list[str] | None = None) -> set[str]:
     return tokens
 
 
-def _folder_stats(folder: Path, max_files: int = 5000) -> tuple[int, int, float]:
+def _folder_stats(folder: Path, max_files: int | None = None) -> tuple[int, int, float]:
     """(files_count, total_bytes, latest_mtime) рекурсивно в каталоге."""
     files = 0
     total = 0
+    cap = int(max_files) if (max_files is not None and int(max_files) > 0) else 0
     try:
         newest = folder.stat().st_mtime
     except OSError:
@@ -563,6 +564,8 @@ def _folder_stats(folder: Path, max_files: int = 5000) -> tuple[int, int, float]
         dirs[:] = [d for d in dirs if not Path(root, d).is_symlink()]
         for fn in fnames:
             fp = Path(root) / fn
+            if fp.is_symlink():
+                continue
             try:
                 st = fp.stat()
             except OSError:
@@ -571,15 +574,16 @@ def _folder_stats(folder: Path, max_files: int = 5000) -> tuple[int, int, float]
             total += int(st.st_size)
             if st.st_mtime > newest:
                 newest = st.st_mtime
-            if files >= max_files:
+            if cap and files >= cap:
                 return files, total, newest
     return files, total, newest
 
 
-def _find_registry_leftovers(installed_tokens: set[str], max_items: int = 25) -> list[dict]:
+def _find_registry_leftovers(installed_tokens: set[str], max_items: int | None = None) -> list[dict]:
     """Поиск потенциальных сиротских веток в HKCU\\Software на Windows (только чтение)."""
     if os.name != "nt":
         return []
+    cap = int(max_items) if (max_items is not None and int(max_items) > 0) else 0
     out: list[dict] = []
     try:
         import winreg  # type: ignore
@@ -607,7 +611,7 @@ def _find_registry_leftovers(installed_tokens: set[str], max_items: int = 25) ->
                     "files": 0,
                     "age_days": 0,
                 })
-                if len(out) >= max_items:
+                if cap and len(out) >= cap:
                     break
     except Exception:
         return []
@@ -618,7 +622,7 @@ def find_leftover_tails(
     roots: list[str] | None = None,
     installed_names: list[str] | None = None,
     min_age_days: int = 14,
-    max_items: int = 40,
+    max_items: int | None = None,
     include_registry: bool = True,
 ) -> list[dict]:
     """Поиск потенциальных хвостов удалённых программ (без удаления)."""
@@ -660,23 +664,27 @@ def find_leftover_tails(
                 "age_days": age_days,
             })
 
+    cap = int(max_items) if (max_items is not None and int(max_items) > 0) else None
     if include_registry and roots is None:
-        candidates.extend(_find_registry_leftovers(installed, max_items=max(5, int(max_items or 40) // 2)))
+        reg_cap = max(5, cap // 2) if cap is not None else None
+        candidates.extend(_find_registry_leftovers(installed, max_items=reg_cap))
 
     candidates.sort(key=lambda item: (item.get("kind") != "dir", -int(item.get("size") or 0)))
-    return candidates[: max(1, int(max_items or 40))]
+    return candidates[:cap] if cap is not None else candidates
 
 
 def cleanup_leftovers_scan(
     min_age_days: int = 14,
     roots: list[str] | None = None,
     installed_names: list[str] | None = None,
+    max_items: int | None = None,
 ) -> str:
     """Найти вероятные хвосты удалённых программ в AppData / ~/.config (только отчёт, без удаления)."""
     items = find_leftover_tails(
         roots=roots,
         installed_names=installed_names,
         min_age_days=min_age_days,
+        max_items=max_items,
     )
     if not items:
         return (
@@ -688,7 +696,7 @@ def cleanup_leftovers_scan(
         f"Найдено кандидатов на очистку (хвосты удалённых программ): {len(items)}, "
         f"суммарно {_fmt(total)} (ничего не удалено):"
     ]
-    for idx, it in enumerate(items[:20], 1):
+    for idx, it in enumerate(items, 1):
         if it.get("kind") == "registry":
             lines.append(f"  {idx}. [реестр] {it['name']} → {it['path']}")
         else:
@@ -725,7 +733,7 @@ def cleanup_leftovers_clean(
     freed = 0
     stamp = time.strftime("%Y%m%d_%H%M%S")
 
-    for raw in raw_paths[:30]:
+    for raw in raw_paths:
         try:
             target = Path(raw).resolve()
         except Exception:
@@ -750,9 +758,12 @@ def cleanup_leftovers_clean(
             safe_nm = re.sub(r"[^a-zA-Z0-9_\-]+", "_", target.name)[:40] or "leftover"
             q_zip = q_dir / f"leftover_{stamp}_{safe_nm}.zip"
             with zipfile.ZipFile(q_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for r, _dirs, fns in os.walk(target):
+                for r, dirs, fns in os.walk(target, followlinks=False):
+                    dirs[:] = [d for d in dirs if not Path(r, d).is_symlink()]
                     for fn in fns:
                         fp = Path(r) / fn
+                        if fp.is_symlink():
+                            continue
                         try:
                             zf.write(fp, arcname=str(fp.relative_to(target.parent)))
                         except OSError:

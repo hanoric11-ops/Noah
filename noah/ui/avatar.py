@@ -155,7 +155,7 @@ class Avatar(QWidget):
     def __init__(self, size: int = 160, fps: int = 20, parent=None,
                  renderer: str | None = None, embedded: bool = False,
                  camera_mode: str = "portrait", roaming: bool | None = None,
-                 perching: bool | None = None):
+                 perching: bool | None = None, style: str | None = None):
         super().__init__(parent)
         self._embedded = bool(embedded)
         size = max(80, min(360, int(size or 160)))
@@ -275,7 +275,7 @@ class Avatar(QWidget):
         self._fps_2d = max(5, int(fps or 20))
         self._sprites: dict[str, QPixmap] = {}
         self._portrait: QPixmap | None = None
-        self._load_style()
+        self._load_style(style)
         self._sync_web3d_backend()
 
         self._apply_click_through()
@@ -362,15 +362,50 @@ class Avatar(QWidget):
         self._apply_click_through()
         self.update()
 
-    def _sync_web3d_geometry(self, w: int | None = None, h: int | None = None) -> None:
-        vw = int(w if w is not None else self.width())
-        vh = int(h if h is not None else self.height())
-        if self._web_view is not None:
+    def _apply_web_view_surface(self, w: int | None = None, h: int | None = None) -> None:
+        """Разместить/скрыть нативный слой QWebEngineView, исключая двойную отрисовку в blit-режиме."""
+        if self._web_view is None:
+            return
+        vw = max(1, int(w if w is not None else self.width()))
+        vh = max(1, int(h if h is not None else self.height()))
+        dont_show = getattr(Qt, "WA_DontShowOnScreen", None)
+        if getattr(self, "_web_blit_active", False):
             try:
-                self._web_view.setGeometry(0, 0, vw, vh)
-                _enable_mouse_passthrough(self._web_view)
+                if dont_show is not None:
+                    self._web_view.setAttribute(dont_show, True)
             except Exception:
                 pass
+            try:
+                self._web_view.setMask(QRegion(-10, -10, 1, 1))
+            except Exception:
+                pass
+            try:
+                # За границами клиентского окна Avatar (vw x vh) HWND полностью обрезан,
+                # но сохраняет реальный размер vw x vh для WebGL captureFrame().
+                self._web_view.setGeometry(vw + 64, vh + 64, vw, vh)
+                self._web_view.lower()
+            except Exception:
+                pass
+            return
+
+        try:
+            if dont_show is not None:
+                self._web_view.setAttribute(dont_show, False)
+        except Exception:
+            pass
+        try:
+            self._web_view.clearMask()
+        except Exception:
+            pass
+        try:
+            self._web_view.setGeometry(0, 0, vw, vh)
+            self._web_view.show()
+            _enable_mouse_passthrough(self._web_view)
+        except Exception:
+            pass
+
+    def _sync_web3d_geometry(self, w: int | None = None, h: int | None = None) -> None:
+        self._apply_web_view_surface(w, h)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         self._sync_web3d_geometry()
@@ -687,11 +722,7 @@ class Avatar(QWidget):
             return
         self._web_blit_active = True
         self._web_blit_inflight = False
-        if self._web_view is not None:
-            try:
-                self._web_view.lower()
-            except Exception:
-                pass
+        self._apply_web_view_surface()
         if self._web_blit_timer is None:
             try:
                 t = QTimer(self)
@@ -703,6 +734,7 @@ class Avatar(QWidget):
         self._tick_web_blit()
 
     def _stop_web_blit(self) -> None:
+        was_active = bool(getattr(self, "_web_blit_active", False))
         self._web_blit_active = False
         self._web_blit_inflight = False
         self._web_frame = None
@@ -711,6 +743,8 @@ class Avatar(QWidget):
                 self._web_blit_timer.stop()
             except Exception:
                 pass
+        if was_active and not self._web_failed and self.renderer_mode() == "web3d":
+            self._apply_web_view_surface()
 
     def _tick_web_blit(self) -> None:
         if not self._web_blit_active or self._paused or self._web_failed or not self._web_ready:
@@ -861,11 +895,15 @@ class Avatar(QWidget):
                 return
 
         if self._web_view is not None and not self._web_failed:
-            self._web_view.setGeometry(0, 0, self.width(), self.height())
-            self._web_view.show()
-            _enable_mouse_passthrough(self._web_view)
+            self._apply_web_view_surface()
             if self._web_ready:
-                self._push_web3d_style()
+                mp_str, mtag = self._cur_model_signature()
+                cur_sig = f"{mp_str}:{mtag}"
+                if (
+                    self._style != getattr(self, "_web_loaded_style", "")
+                    or cur_sig != getattr(self, "_web_loaded_model", "")
+                ):
+                    self._push_web3d_style()
 
     def _fallback_to_qpainter(self, reason: str) -> None:
         self._stop_web_blit()
@@ -1186,9 +1224,13 @@ class Avatar(QWidget):
             self.update()
 
     # ------------------------------------------------------------ стиль
-    def _load_style(self) -> None:
+    def _load_style(self, preferred_style: str | None = None) -> None:
         """Загрузить выбранный стиль аватара (встроенные 3D / VRoid / CC0 / свой .vrm/.glb)."""
-        style = alib.active_style()
+        pref = str(preferred_style or "").strip()
+        if pref and (alib.is_builtin(pref) or alib.style_ready(pref)):
+            style = pref
+        else:
+            style = alib.active_style()
         self._style = style
         self._sprites = {}
         self._portrait = None
@@ -1236,6 +1278,18 @@ class Avatar(QWidget):
 
     def set_style(self, style: str) -> bool:
         """Сменить стиль аватару (через UI/настройки)."""
+        style = str(style or "").strip() or "android"
+        if style == self._style and self.renderer_mode() == "web3d":
+            mp_str, mtag = self._cur_model_signature()
+            cur_sig = f"{mp_str}:{mtag}"
+            if (
+                self._web_loaded_style == style
+                and self._web_loaded_model == cur_sig
+                and self._web_view is not None
+            ):
+                return True
+
+        self._web_frame = None
         if alib.is_builtin(style):
             self._style = style
             self._sprites = {}
@@ -1630,21 +1684,34 @@ class Avatar(QWidget):
     # ------------------------------------------------------------ отрисовка 2D / WebGL Blit
     def paintEvent(self, _event) -> None:  # noqa: N802
         # Режим композитинга WebGL-кадра на Windows при прозрачном DWM-окне
-        if getattr(self, "_web_blit_active", False) and getattr(self, "_web_frame", None) is not None:
+        if getattr(self, "_web_blit_active", False):
             p = QPainter(self)
             try:
                 p.setCompositionMode(QPainter.CompositionMode_Source)
                 p.fillRect(self.rect(), Qt.transparent)
-                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-                p.drawImage(self.rect(), self._web_frame)
+                if getattr(self, "_web_frame", None) is not None:
+                    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                    p.drawImage(self.rect(), self._web_frame)
             finally:
                 if not hasattr(p, "isActive") or p.isActive():
                     p.end()
             return
 
-        if self.renderer_mode() == "web3d" and self._web_ready and not getattr(self, "_web_blit_active", False):
-            return
+        if self.renderer_mode() == "web3d":
+            if self._web_ready:
+                return
+            # Пока WebEngine загружается и виден поверх родителя, не рисуем под ним
+            # 2D-портрет, чтобы не возникало наложения двух слоёв на старте.
+            if self._web_view is not None and not self._web_failed:
+                p = QPainter(self)
+                try:
+                    p.setCompositionMode(QPainter.CompositionMode_Source)
+                    p.fillRect(self.rect(), Qt.transparent)
+                finally:
+                    if not hasattr(p, "isActive") or p.isActive():
+                        p.end()
+                return
 
         now = time.time()
         blink = self._blink_factor(now)
