@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -121,6 +122,40 @@ def extract_ocr_text(img_path: Path | str, data_dir: Path | str | None = None, c
         return ""
 
 
+def _clean_ocr_text(text: str) -> str:
+    """Убрать одиночный графический шум иконы/рамок из сырого OCR."""
+    lines = []
+    for raw in str(text or "").splitlines():
+        s = re.sub(r"\s+", " ", raw).strip()
+        if not s:
+            continue
+        # Отбрасываем одиночные нечитаемые глифы вроде «|», «[ ]», «_ -»
+        alnum = re.findall(r"[а-яёА-ЯЁa-zA-Z0-9]", s)
+        if not alnum:
+            continue
+        if len(s) <= 2 and len(alnum) <= 1 and not s[0].isdigit():
+            continue
+        lines.append(s)
+    return "\n".join(lines).strip()
+
+
+def _is_already_target_language(src: str, lang: str) -> bool:
+    """Проверить, не написан ли распознанный текст уже на целевом языке."""
+    cyr = len(re.findall(r"[а-яёА-ЯЁ]", src))
+    lat = len(re.findall(r"[a-zA-Z]", src))
+    cjk = len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]", src))
+    total = cyr + lat + cjk
+    if total < 6:
+        return False
+    if lang == "ru":
+        # Если кириллицы >= 75% и нет длинных иностранных английских фраз — переводить в 7B не нужно
+        eng_words = re.findall(r"\b[a-zA-Z]{3,}\b", src)
+        return (cyr / total) >= 0.75 and len(eng_words) < 4
+    if lang == "en":
+        return (lat / total) >= 0.85 and cyr < 3
+    return False
+
+
 def translate_text(
     text: str,
     target_lang: str = "ru",
@@ -128,7 +163,7 @@ def translate_text(
     router=None,
 ) -> dict:
     """Перевести текст на target_lang через переданный router (мозг Ноя)."""
-    src = str(text or "").strip()
+    src = _clean_ocr_text(str(text or ""))
     lang = normalize_target_lang(target_lang)
     lang_ru = _LANG_NAMES.get(lang, lang)
     if not src:
@@ -140,6 +175,16 @@ def translate_text(
             "error": "Текст для перевода пуст.",
         }
 
+    if _is_already_target_language(src, lang):
+        return {
+            "ok": True,
+            "source_text": src,
+            "translated_text": src,
+            "target_lang": lang,
+            "model": "ocr-native (уже на нужном языке)",
+            "error": "",
+        }
+
     if router is None:
         return {
             "ok": False,
@@ -149,17 +194,30 @@ def translate_text(
             "error": "Мозг Ноя не передан — показан исходный распознанный текст.",
         }
 
-    prompt = (
-        f"Переведи следующий текст на {lang_ru} язык максимально точно и естественно. "
-        "Сохрани структуру строк, числа, код и имена. Верни ТОЛЬКО перевод без вступлений и комментариев.\n\n"
-        f"{src[:3500]}"
+    clipped = src[:1800]
+    sys_msg = (
+        f"Ты — точный переводчик. Переводи на {lang_ru} язык. "
+        "Сохраняй числа, код и структуру строк. Не придумывай слова, не повторяй строки, "
+        "не добавляй пояснений. Если отдельные строки уже на целевом языке — оставь их как есть."
     )
+    prompt = f"Переведи на {lang_ru} язык:\n\n{clipped}"
     try:
-        reply, _tools, model_label = router.chat(
-            [{"role": "user", "content": prompt}],
-            tools=None,
-            task_profile="simple",
+        import inspect as _insp
+        _chat_fn = router.chat
+        _sig = _insp.signature(_chat_fn)
+        _params = _sig.parameters
+        _accepts_kw = any(p.kind == _insp.Parameter.VAR_KEYWORD for p in _params.values())
+        _kw: dict = {"tools": None, "task_profile": "simple"}
+        if _accepts_kw or "unlimited" in _params:
+            _kw["unlimited"] = False
+        if _accepts_kw or "temperature" in _params:
+            _kw["temperature"] = 0.15
+        _msgs = (
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
+            if (_accepts_kw or "temperature" in _params or "unlimited" in _params)
+            else [{"role": "user", "content": prompt}]
         )
+        reply, _tools, model_label = _chat_fn(_msgs, **_kw)
         translated = str(reply or "").strip()
         if not translated:
             return {
@@ -274,6 +332,7 @@ def create_translation_popup(parent=None):
 
     class _TranslationPopup(QWidget):
         refresh_requested = Signal(str)
+        region_requested = Signal(str)
         speak_requested = Signal(str)
 
         def __init__(self, p=None) -> None:
@@ -283,8 +342,8 @@ def create_translation_popup(parent=None):
                 Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
             )
             self.setAttribute(Qt.WA_TranslucentBackground, True)
-            self.setMinimumSize(460, 320)
-            self.resize(520, 380)
+            self.setMinimumSize(500, 340)
+            self.resize(560, 400)
 
             root = QVBoxLayout(self)
             root.setContentsMargins(16, 14, 16, 14)
@@ -296,12 +355,14 @@ def create_translation_popup(parent=None):
             self._cmb_lang = QComboBox()
             for code, label in (("ru", "Русский"), ("en", "English"), ("de", "Deutsch"), ("es", "Español"), ("zh", "中文")):
                 self._cmb_lang.addItem(label, code)
-            self._btn_again = QPushButton("↻ Переснять")
+            self._btn_region = QPushButton("✂ Область")
+            self._btn_region.setToolTip("Выделить область на экране мышкой для быстрого точного перевода")
+            self._btn_again = QPushButton("↻ Весь экран")
             self._btn_copy = QPushButton("Копировать")
             self._btn_speak = QPushButton("🔊 Озвучить")
             self._btn_close = QPushButton("✕")
             self._btn_close.setFixedWidth(28)
-            for b in (self._btn_again, self._btn_copy, self._btn_speak, self._btn_close):
+            for b in (self._btn_region, self._btn_again, self._btn_copy, self._btn_speak, self._btn_close):
                 b.setCursor(Qt.PointingHandCursor)
                 b.setStyleSheet(
                     "QPushButton { background: rgba(255,255,255,0.08); color: #E8ECFF; "
@@ -309,6 +370,9 @@ def create_translation_popup(parent=None):
                     "QPushButton:hover { background: rgba(124,92,255,0.4); border-color: #9D86FF; }"
                 )
 
+            self._btn_region.clicked.connect(
+                lambda: self.region_requested.emit(str(self._cmb_lang.currentData() or "ru"))
+            )
             self._btn_again.clicked.connect(
                 lambda: self.refresh_requested.emit(str(self._cmb_lang.currentData() or "ru"))
             )
@@ -318,6 +382,7 @@ def create_translation_popup(parent=None):
 
             head.addWidget(title, 1)
             head.addWidget(self._cmb_lang)
+            head.addWidget(self._btn_region)
             head.addWidget(self._btn_again)
             head.addWidget(self._btn_close)
             root.addLayout(head)
@@ -395,3 +460,98 @@ def create_translation_popup(parent=None):
             p.drawPath(path)
 
     return _TranslationPopup(parent)
+
+
+def select_screen_region_async(on_selected) -> object:
+    """Открыть полупрозрачный оверлей выбора прямоугольника экрана мышью.
+
+    on_selected(region_or_none): вызывается с [x, y, w, h] в физических px (или None при Esc).
+    """
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+    from PySide6.QtWidgets import QWidget
+
+    class _SnipOverlay(QWidget):
+        def __init__(self, cb) -> None:
+            super().__init__(None)
+            self._cb = cb
+            self._origin: QPoint | None = None
+            self._current: QPoint | None = None
+            self._done = False
+            self.setWindowFlags(
+                Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+            )
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setCursor(Qt.CrossCursor)
+            scr = QGuiApplication.primaryScreen()
+            geom = scr.virtualGeometry() if scr else QRect(0, 0, 1920, 1080)
+            self._dpr = float(scr.devicePixelRatio()) if scr else 1.0
+            self.setGeometry(geom)
+
+        def keyPressEvent(self, event) -> None:  # noqa: N802
+            if event.key() == Qt.Key_Escape:
+                self._finish(None)
+
+        def mousePressEvent(self, event) -> None:  # noqa: N802
+            if event.button() == Qt.RightButton:
+                self._finish(None)
+                return
+            if event.button() == Qt.LeftButton:
+                self._origin = event.position().toPoint()
+                self._current = self._origin
+                self.update()
+
+        def mouseMoveEvent(self, event) -> None:  # noqa: N802
+            if self._origin is not None:
+                self._current = event.position().toPoint()
+                self.update()
+
+        def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+            if event.button() == Qt.LeftButton and self._origin is not None:
+                self._current = event.position().toPoint()
+                rect = QRect(self._origin, self._current).normalized()
+                if rect.width() >= 14 and rect.height() >= 14:
+                    g = self.geometry()
+                    dpr = self._dpr
+                    reg = [
+                        int((g.x() + rect.x()) * dpr),
+                        int((g.y() + rect.y()) * dpr),
+                        int(rect.width() * dpr),
+                        int(rect.height() * dpr),
+                    ]
+                    self._finish(reg)
+                else:
+                    self._finish(None)
+
+        def _finish(self, region) -> None:
+            if self._done:
+                return
+            self._done = True
+            self.hide()
+            self.deleteLater()
+            if callable(self._cb):
+                self._cb(region)
+
+        def paintEvent(self, event) -> None:  # noqa: N802
+            p = QPainter(self)
+            p.fillRect(self.rect(), QColor(6, 10, 22, 120))
+            if self._origin is not None and self._current is not None:
+                rect = QRect(self._origin, self._current).normalized()
+                p.setCompositionMode(QPainter.CompositionMode_Clear)
+                p.fillRect(rect, Qt.transparent)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                p.setPen(QPen(QColor("#8B5CF6"), 2))
+                p.drawRect(rect)
+                p.setPen(QColor("#E8ECFF"))
+                p.drawText(rect.x() + 6, max(18, rect.y() - 6),
+                           f"{rect.width()} × {rect.height()} (отпустите для перевода)")
+            else:
+                p.setPen(QColor("#E8ECFF"))
+                p.drawText(36, 46, "Выделите мышью область для перевода  ·  Esc / ПКМ — отмена")
+
+    ov = _SnipOverlay(on_selected)
+    ov.showFullScreen()
+    ov.raise_()
+    ov.activateWindow()
+    return ov
+

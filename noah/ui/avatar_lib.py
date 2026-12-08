@@ -236,13 +236,13 @@ def is_grab3d_style(style: str) -> bool:
 
 MODELS: dict[str, dict] = {
     "android": {
-        "name": "Ной (Кибер-Андроид Core)",
+        "name": "Ной (Квантовая Сфера Core)",
         "style": "android",
         "builtin": True,
         "web3d_supported": True,
         "ui_group": "builtin",
         "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Живой 20-костный кибер-андроид Ной: визор с глазами и зрачками, подвижная челюсть и липсинк, брови, эмоции, руки-манипуляторы и плазменный реактор.",
+        "desc": "Модернизированная квантовая сфера в стиле Джарвиса: плазменное ядро и кристалл, стеклянная Fresnel-оболочка, 48-лучевой голосовой эквалайзер, 480 нейрочастиц и 5 прецизионных гиро-колец.",
     },
     "aria-3d": {
         "name": "Ария (Астральный Оракул)",
@@ -252,6 +252,24 @@ MODELS: dict[str, dict] = {
         "ui_group": "builtin",
         "ui_badge": "Встроенный 3D + 2D",
         "desc": "Парящая крылатая сущность с короной и 4 сочленёнными крыльями, выразительным 3D-лицом, живыми глазами/губами, 4 HUD-орбитами и 420 частицами.",
+    },
+    "anime-girl": {
+        "name": "Мира (Аниме-девушка)",
+        "style": "anime-girl",
+        "builtin": True,
+        "web3d_supported": True,
+        "ui_group": "builtin",
+        "ui_badge": "Встроенный 3D + 2D",
+        "desc": "Оригинальная 3D аниме-девушка в духе Stella/Astra: большие блестящие глаза, румянец, липсинк, два хвостика и юбка с пружинной физикой, живая пластика тела и рук.",
+    },
+    "anime-boy": {
+        "name": "Кай (Аниме-парень)",
+        "style": "anime-boy",
+        "builtin": True,
+        "web3d_supported": True,
+        "ui_group": "builtin",
+        "ui_badge": "Встроенный 3D + 2D",
+        "desc": "Оригинальный 3D аниме-парень в духе Stella/Astra: выразительные глаза, липсинк, многослойная причёска и шарф с пружинной физикой, стильный бомбер и живая пластика.",
     },
 }
 for _slug in GRAB3D_MODELS:
@@ -265,7 +283,7 @@ for _slug in GRAB3D_MODELS:
 
 def is_builtin(style: str) -> bool:
     """Встроенный аватар, который работает локально без скачивания файлов."""
-    return str(style or "").strip() in ("android", "aria-3d")
+    return str(style or "").strip() in ("android", "aria-3d", "anime-girl", "anime-boy")
 
 
 def web3d_dir() -> Path:

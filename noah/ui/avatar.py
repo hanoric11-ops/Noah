@@ -559,11 +559,13 @@ class Avatar(QWidget):
 
         best_free = [pt for pt in cands if _overlap_area(pt[0], pt[1]) == 0 and math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y()) >= 90]
         if best_free:
-            return random.choice(best_free[:6])
+            # Предпочитаем уютный ближний/средний перелёт/шаг (110..420 px), а не через весь экран
+            near = [pt for pt in best_free if 100 <= math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y()) <= 440]
+            return random.choice(near or best_free[:6])
         # Если панель на весь экран — выбираем точку с минимальным перекрытием центра (нижние углы)
         scored = sorted(
             cands,
-            key=lambda pt: (_overlap_area(pt[0], pt[1]), -math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y())),
+            key=lambda pt: (_overlap_area(pt[0], pt[1]), abs(math.hypot(pt[0] - cur_pos.x(), pt[1] - cur_pos.y()) - 240.0)),
         )
         return scored[0]
 
@@ -616,18 +618,26 @@ class Avatar(QWidget):
 
                 dist = math.hypot(tx - cur_pos.x(), ty - cur_pos.y())
                 if dist < 90:
-                    self._roam_next_t = now + 4.0
+                    self._roam_next_t = now + 5.0
                     return
+                # Ограничиваем разовый шаг прогулки, чтобы движение оставалось спокойным
+                if dist > 480.0:
+                    scale_d = 480.0 / dist
+                    tx = int(round(cur_pos.x() + (tx - cur_pos.x()) * scale_d))
+                    ty = int(round(cur_pos.y() + (ty - cur_pos.y()) * scale_d))
+                    dist = math.hypot(tx - cur_pos.x(), ty - cur_pos.y())
+                px_per_sec = max(52.0, min(84.0, float(self.width() or 150) * 0.46))
                 self._roam_start_xy = (cur_pos.x(), cur_pos.y())
                 self._roam_target_xy = (tx, ty)
                 self._roam_t0 = now
-                self._roam_dur = max(2.2, min(5.2, dist / 210.0))
+                self._roam_px_per_sec = px_per_sec
+                self._roam_dur = max(2.0, min(9.5, dist / px_per_sec))
                 self._roam_active = True
             except Exception:
                 self._roam_next_t = now + 12.0
             return
 
-        # Анимация шага/перелёта (Ease-In-Out)
+        # Анимация шага/перелёта (Ease-In-Out), синхронизированная со скоростью шага 3D-сцены
         u = (now - self._roam_t0) / max(0.2, self._roam_dur)
         if u >= 1.0:
             tx, ty = self._roam_target_xy
@@ -636,10 +646,12 @@ class Avatar(QWidget):
             except Exception:
                 pass
             self._roam_active = False
-            self._push_web3d_moving(0.0, 0.0)
-            self._roam_next_t = now + random.uniform(11.0, 20.0)
+            self._push_web3d_moving(0.0, 0.0, 0.0)
+            self._roam_next_t = now + random.uniform(14.0, 24.0)
             return
         s = u * u * (3.0 - 2.0 * u)
+        # Производная кубического smoothstep: мгновенная скорость в px/s
+        ds_du = 6.0 * u * (1.0 - u)
         sx, sy = self._roam_start_xy
         tx, ty = self._roam_target_xy
         nx_pos = int(round(sx + (tx - sx) * s))
@@ -648,12 +660,13 @@ class Avatar(QWidget):
             self.move(nx_pos, ny_pos)
         except Exception:
             pass
-        if now - getattr(self, "_roam_last_move_push", 0.0) >= 0.08:
+        if now - getattr(self, "_roam_last_move_push", 0.0) >= 0.06:
             self._roam_last_move_push = now
             dx_total = tx - sx
             dy_total = ty - sy
-            mag = max(1.0, math.hypot(dx_total, dy_total))
-            self._push_web3d_moving(dx_total / mag, -dy_total / mag)
+            dist_total = max(1.0, math.hypot(dx_total, dy_total))
+            cur_px_s = (dist_total / max(0.2, self._roam_dur)) * max(0.2, ds_du)
+            self._push_web3d_moving(dx_total / dist_total, -dy_total / dist_total, cur_px_s)
 
     def _sync_web3d_backend(self) -> None:
         """Поднять или скрыть QtWebEngine 3D-виджет в зависимости от настроек и стиля."""
@@ -891,9 +904,9 @@ class Avatar(QWidget):
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPointer({float(nx):.3f}, {float(ny):.3f});"
         )
 
-    def _push_web3d_moving(self, vx: float, vy: float) -> None:
+    def _push_web3d_moving(self, vx: float, vy: float, px_per_sec: float = 0.0) -> None:
         self._run_js(
-            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setMoving({float(vx):.3f}, {float(vy):.3f});"
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setMoving({float(vx):.3f}, {float(vy):.3f}, {float(px_per_sec):.1f});"
         )
 
     def _push_web3d_orbit(self, dyaw: float, dpitch: float) -> None:
@@ -1474,6 +1487,9 @@ class Avatar(QWidget):
         if self._style == "aria-3d":
             self._paint_aria_2d(now, blink, speak_lvl)
             return
+        if self._style in ("anime-girl", "anime-boy"):
+            self._draw_anime_2d(now, blink, speak_lvl, is_girl=(self._style == "anime-girl"))
+            return
 
         # 3D-модель (спрайты состояний) — соразмерна андроиду и с живой реакцией
         if not alib.is_builtin(self._style) and self._sprites:
@@ -1751,41 +1767,56 @@ class Avatar(QWidget):
         p.translate(-cx, -cy_orb)
 
         if not astral:
-            # НОЙ 2D — Кибер-андроид: антенны-наушники, титановый шлем, тёмный визор, живое лицо
-            head_r = dim * 0.265 * breath
-            # Боковые наушники и антенны
-            p.setPen(QPen(c_prim, max(1.6, dim * 0.015), Qt.SolidLine, Qt.RoundCap))
-            p.setBrush(QColor("#1e293b"))
-            for side in (-1, 1):
-                ex = cx + side * head_r * 1.04
-                p.drawRoundedRect(int(ex - dim * 0.032), int(cy_orb - dim * 0.08),
-                                  int(dim * 0.064), int(dim * 0.16), 6, 6)
-                p.drawLine(QPointF(ex, cy_orb - dim * 0.08),
-                           QPointF(ex + side * dim * 0.02, cy_orb - dim * 0.22))
+            # НОЙ 2D — Квантовая Сфера в стиле Джарвиса: многослойный плазменный шар,
+            # стеклянный блик, 48-лучевой эквалайзер и вращающиеся гироскопы.
+            core_r = dim * 0.235 * breath
+            orb_grad = QRadialGradient(cx - core_r * 0.28, cy_orb - core_r * 0.28, core_r * 1.25)
+            orb_grad.setColorAt(0.0, QColor("#e0f7ff"))
+            orb_grad.setColorAt(0.28, c_acc)
+            orb_grad.setColorAt(0.72, c_prim)
+            orb_grad.setColorAt(1.0, QColor("#0b1736"))
+            p.setPen(QPen(c_acc, max(1.3, dim * 0.010)))
+            p.setBrush(QBrush(orb_grad))
+            p.drawEllipse(QPointF(cx, cy_orb), core_r, core_r)
 
-            # Шлем
-            armor_grad = QRadialGradient(cx - head_r * 0.25, cy_orb - head_r * 0.25, head_r * 1.25)
-            armor_grad.setColorAt(0.0, QColor("#334155"))
-            armor_grad.setColorAt(0.7, QColor("#1e293b"))
-            armor_grad.setColorAt(1.0, QColor("#0f172a"))
-            p.setPen(QPen(c_prim, max(1.5, dim * 0.012)))
-            p.setBrush(QBrush(armor_grad))
-            p.drawEllipse(QPointF(cx, cy_orb), head_r, head_r * 1.06)
+            # Внутренний кристалл-пульсар
+            kr = core_r * (0.44 + speak_lvl * 0.14 + 0.04 * math.sin(t * 3.8))
+            inner_c = QColor("#ffffff")
+            inner_c.setAlphaF(0.72)
+            p.setPen(QPen(c_acc, max(1.0, dim * 0.008)))
+            p.setBrush(inner_c)
+            p.drawEllipse(QPointF(cx + self._gaze_x * dim * 0.018, cy_orb + self._gaze_y * dim * 0.014), kr, kr)
 
-            # Визор лица
-            vw, vh = head_r * 1.56, head_r * 1.18
-            p.setPen(QPen(c_acc, max(1.2, dim * 0.008)))
-            p.setBrush(QColor("#070d1b"))
-            p.drawRoundedRect(int(cx - vw / 2), int(cy_orb - vh * 0.48), int(vw), int(vh),
-                              int(dim * 0.10), int(dim * 0.10))
+            # 32-лучевой голосовой эквалайзер
+            eq_count = 32
+            eq_base_r = dim * 0.268
+            for i in range(eq_count):
+                ang = (i / eq_count) * math.pi * 2.0 + t * 0.40 * speed_mult
+                wave = 0.55 + 0.45 * math.sin(t * 14.0 + i * 1.15)
+                bar_len = dim * (0.012 + speak_lvl * 0.062 * max(0.2, wave))
+                x1 = cx + math.cos(ang) * eq_base_r
+                y1 = cy_orb + math.sin(ang) * eq_base_r
+                x2 = cx + math.cos(ang) * (eq_base_r + bar_len)
+                y2 = cy_orb + math.sin(ang) * (eq_base_r + bar_len)
+                bc = QColor(c_acc if i % 2 == 0 else c_prim)
+                bc.setAlphaF(min(0.95, 0.38 + speak_lvl * 0.55))
+                p.setPen(QPen(bc, max(1.2, dim * 0.010), Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
-            # Мини-реактор у подбородка / груди
-            p.setPen(QPen(c_prim, max(1.4, dim * 0.012)))
-            p.setBrush(c_acc)
-            p.drawEllipse(QPointF(cx, cy_orb + head_r * 1.14), dim * (0.042 + speak_lvl * 0.025),
-                          dim * (0.042 + speak_lvl * 0.025))
-
-            self._draw_2d_face(p, cx, cy_orb, dim, t, blink, speak_lvl, c_prim, c_acc, astral=False)
+            # 3 гироскопические орбиты + спутники
+            p.setBrush(Qt.NoBrush)
+            rot_base = (t * 48.0 * speed_mult) % 360.0
+            for ring_r, lw, span1, span2, off, rcol in (
+                (dim * 0.340, max(1.5, dim * 0.011), 130, 120, rot_base, c_prim),
+                (dim * 0.388, max(1.2, dim * 0.009), 90, 90, -rot_base * 1.4, c_sec),
+                (dim * 0.428, max(1.0, dim * 0.007), 56, 56, rot_base * 0.7, c_acc),
+            ):
+                rc = QColor(rcol)
+                rc.setAlphaF(0.82)
+                p.setPen(QPen(rc, lw, Qt.SolidLine, Qt.RoundCap))
+                rect = QRectF(cx - ring_r, cy_orb - ring_r, ring_r * 2.0, ring_r * 2.0)
+                p.drawArc(rect, int(off * 16), int(span1 * 16))
+                p.drawArc(rect, int((off + 180.0) * 16), int(span2 * 16))
             p.restore()
             return
 
@@ -1863,3 +1894,95 @@ class Avatar(QWidget):
             p.drawArc(rect, int(off * 16), int(span1 * 16))
             p.drawArc(rect, int((off + 180.0) * 16), int(span2 * 16))
         p.restore()
+
+    def _draw_anime_2d(self, now: float, blink: float, speak_lvl: float,
+                       is_girl: bool = True) -> None:
+        """2D-откат встроенных аниме-персонажей «Мира» и «Кай»."""
+        p = QPainter(self)
+        try:
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect(), Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            p.setRenderHint(QPainter.Antialiasing, True)
+
+            w, h = self.width(), self.height()
+            dim = min(w, h)
+            cx, cy = w / 2.0, h / 2.0
+            t = now - self._t0
+            bob = math.sin(t * 1.65) * (dim * 0.014)
+            cy_c = cy + bob
+            breath = 1.0 + 0.015 * math.sin(t * 2.0) + speak_lvl * 0.03
+
+            c_acc = QColor("#f472b6" if is_girl else "#38bdf8")
+            c_hair = QColor("#f5c6e0" if is_girl else "#3b4868")
+            c_hair_tip = QColor("#a78bfa" if is_girl else "#67e8f9")
+            c_skin = QColor("#ffe4d6" if is_girl else "#f7dacb")
+            c_cloth = QColor("#261f47" if is_girl else "#161f33")
+
+            # Мягкое аурное гало
+            halo = QRadialGradient(cx, cy_c, dim * 0.46)
+            hm = QColor(c_acc); hm.setAlphaF(0.24 + speak_lvl * 0.22)
+            he = QColor(c_hair_tip); he.setAlphaF(0.0)
+            halo.setColorAt(0.25, hm)
+            halo.setColorAt(1.0, he)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(QPointF(cx, cy_c), dim * 0.46, dim * 0.46)
+
+            p.save()
+            p.translate(cx, cy_c)
+            p.rotate(self._tilt_deg * 0.8)
+            p.translate(-cx, -cy_c)
+
+            head_r = dim * 0.235 * breath
+            sway = math.sin(t * 2.1) * dim * 0.015
+            # Хвостики (для Миры) или воротник (для Кая)
+            if is_girl:
+                p.setPen(QPen(c_hair_tip, max(1.0, dim * 0.008)))
+                p.setBrush(c_hair)
+                for side in (-1, 1):
+                    tx = cx + side * head_r * 1.12 + sway * side
+                    p.drawEllipse(QPointF(tx, cy_c + dim * 0.06), dim * 0.072, dim * 0.175)
+                    # Ушки-ободок
+                    ear = QPainterPath()
+                    ear.moveTo(cx + side * dim * 0.09, cy_c - head_r * 0.72)
+                    ear.lineTo(cx + side * dim * 0.19, cy_c - head_r * 1.24)
+                    ear.lineTo(cx + side * dim * 0.22, cy_c - head_r * 0.62)
+                    ear.closeSubpath()
+                    p.setBrush(c_cloth)
+                    p.drawPath(ear)
+
+            # Плечи / воротник
+            p.setPen(QPen(c_acc, max(1.1, dim * 0.008)))
+            p.setBrush(c_cloth)
+            p.drawRoundedRect(int(cx - dim * 0.19), int(cy_c + head_r * 0.72),
+                              int(dim * 0.38), int(dim * 0.17), int(dim * 0.07), int(dim * 0.07))
+
+            # Лицо
+            p.setPen(QPen(QColor("#e9bfa9"), max(1.0, dim * 0.006)))
+            p.setBrush(c_skin)
+            p.drawEllipse(QPointF(cx, cy_c), head_r * 0.96, head_r * 1.02)
+
+            # Волосы-шапка + чёлка
+            p.setPen(Qt.NoPen)
+            p.setBrush(c_hair)
+            p.drawChord(QRectF(cx - head_r * 1.05, cy_c - head_r * 1.12, head_r * 2.10, head_r * 1.48),
+                        0, 180 * 16)
+            for bi in (-2, -1, 0, 1, 2):
+                bx = cx + bi * dim * 0.055
+                bang = QPainterPath()
+                bang.moveTo(bx - dim * 0.032, cy_c - head_r * 0.52)
+                bang.lineTo(bx + sway * 0.15 if is_girl else bx, cy_c - head_r * 0.14)
+                bang.lineTo(bx + dim * 0.032, cy_c - head_r * 0.52)
+                bang.closeSubpath()
+                p.setBrush(c_hair_tip if bi % 2 == 0 else c_hair)
+                p.drawPath(bang)
+
+            # Аниме-глаза, румянец и рот-липсинк
+            self._draw_2d_face(p, cx, cy_c + dim * 0.025, dim, t, blink, speak_lvl,
+                               c_acc, c_acc if not is_girl else QColor("#c084fc"), astral=True)
+            p.restore()
+        finally:
+            if not hasattr(p, "isActive") or p.isActive():
+                p.end()
+

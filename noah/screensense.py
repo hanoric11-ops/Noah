@@ -399,28 +399,54 @@ class ScreenWatcher:
         return ""
 
     # --- встроенный OCR (Windows WinRT OCR или Linux tesseract) ---
+    @staticmethod
+    def _prepare_ocr_image(img_path: Path) -> tuple[Path, bool]:
+        """Подготовить снимок для точного OCR: авто-инверсия тёмного фона, контраст, 2x апскейл."""
+        try:
+            from PIL import Image, ImageEnhance, ImageOps, ImageStat
+            with Image.open(img_path) as im:
+                gray = im.convert("L")
+                mean_luma = float(ImageStat.Stat(gray).mean[0])
+                # Темная тема (белый текст на тёмном фоне): WinRT/Tesseract на порядок точнее на светлом фоне
+                if mean_luma < 135.0:
+                    gray = ImageOps.invert(gray)
+                gray = ImageOps.autocontrast(gray, cutoff=1)
+                w, h = gray.size
+                if max(w, h) < 2200:
+                    scale = 2.0 if max(w, h) < 1200 else 1.5
+                    resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                    gray = gray.resize((max(1, int(w * scale)), max(1, int(h * scale))), resamp)
+                gray = ImageEnhance.Sharpness(gray).enhance(1.8)
+                tmp = img_path.with_name(f".ocr_prep_{img_path.stem}.png")
+                gray.save(tmp, "PNG")
+                return tmp, True
+        except Exception:
+            return img_path, False
+
     def _ocr(self, img_path: Path) -> str:
         import shutil
         import subprocess
         import sys
-        if sys.platform != "win32":
-            tess = shutil.which("tesseract")
-            if not tess:
+        prep_path, is_tmp = self._prepare_ocr_image(img_path)
+        try:
+            if sys.platform != "win32":
+                tess = shutil.which("tesseract")
+                if not tess:
+                    return ""
+                for langs in ("rus+eng", "eng"):
+                    try:
+                        r = subprocess.run(
+                            [tess, str(prep_path), "stdout", "-l", langs, "--psm", "6"],
+                            capture_output=True, timeout=45,
+                        )
+                        if r.returncode == 0:
+                            txt = r.stdout.decode("utf-8", errors="replace").strip()
+                            if txt:
+                                return txt[:4000]
+                    except Exception:
+                        pass
                 return ""
-            for langs in ("rus+eng", "eng"):
-                try:
-                    r = subprocess.run(
-                        [tess, str(img_path), "stdout", "-l", langs],
-                        capture_output=True, timeout=45,
-                    )
-                    if r.returncode == 0:
-                        txt = r.stdout.decode("utf-8", errors="replace").strip()
-                        if txt:
-                            return txt[:4000]
-                except Exception:
-                    pass
-            return ""
-        ps = r'''
+            ps = r'''
 $ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -443,23 +469,30 @@ try {
   $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
   $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-  Write-Output $res.Text
+  $lines = ($res.Lines | ForEach-Object { $_.Text }) -join "`n"
+  if ($lines) { Write-Output $lines } else { Write-Output $res.Text }
 } catch {
   Write-Output ('OCR_ERROR: ' + $_.Exception.Message)
 }
-'''.replace("%PATH%", str(img_path).replace("'", "''"))
-        try:
-            r = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-                capture_output=True, timeout=60,
-            )
-            out = r.stdout.decode("utf-8", errors="replace").strip()
-        except Exception as e:
-            log.warning("OCR не удался: %s", e)
-            return ""
-        if not out or out.startswith("OCR_ENGINE_MISSING") or out.startswith("OCR_ERROR"):
-            return ""
-        return out[:4000]
+'''.replace("%PATH%", str(prep_path).replace("'", "''"))
+            try:
+                r = subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                    capture_output=True, timeout=60,
+                )
+                out = r.stdout.decode("utf-8", errors="replace").strip()
+            except Exception as e:
+                log.warning("OCR не удался: %s", e)
+                return ""
+            if not out or out.startswith("OCR_ENGINE_MISSING") or out.startswith("OCR_ERROR"):
+                return ""
+            return out[:4000]
+        finally:
+            if is_tmp:
+                try:
+                    prep_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
 
 # ------------------------------------------------------------------ утилиты

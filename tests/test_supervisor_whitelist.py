@@ -107,6 +107,7 @@ def test_all_registry_actions_reachable_in_select_tools_for_query():
         "разум память запомни саморазвитие",
         "бэкап откат резерв",
         "игра майнкрафт сейв",
+        "документ word excel офис терминал powershell команда",
     ]
     reachable: set[str] = set()
     for pq in probe_queries:
@@ -121,6 +122,9 @@ def test_all_registry_actions_reachable_in_select_tools_for_query():
     simple_names = {(t.get("function") or {}).get("name") for t in (simple or [])}
     assert len(simple_names) <= 20
     assert "game_connect" not in simple_names
+    assert "office" not in simple_names
+    assert "run_shell" not in simple_names
+    assert "run_powershell" not in simple_names
 
 
 def test_companions_guard_url_and_configured_hosts(tmp_path, monkeypatch):

@@ -116,9 +116,10 @@ def main() -> int:
                 _pump(app, 250)
                 win.grab().save(str(art / "pass1_home.png"))
 
-                # 1. Все кнопки бокового меню + проверка ненулевой геометрии страниц
+                # 1. Все хаб-кнопки бокового меню + все верхние подвкладки (все 22 страницы)
                 def _check_all_nav():
                     clicked = []
+                    visited_pages = set()
                     for btn in win.nav_buttons:
                         idx = int(btn.property("page"))
                         QTest.mouseClick(btn, Qt.LeftButton)
@@ -127,9 +128,19 @@ def main() -> int:
                         pg = win.stack.currentWidget()
                         assert pg.width() >= 200 and pg.height() >= 200, f"page {idx} collapsed: {pg.size()}"
                         clicked.append((idx, btn.property("label")))
+                        visited_pages.add(idx)
+                        for sb in list(getattr(win, "_subtab_buttons", []) or []):
+                            sidx = int(sb.property("page"))
+                            QTest.mouseClick(sb, Qt.LeftButton)
+                            _pump(app, 50)
+                            assert win.stack.currentIndex() == sidx, f"subtab {sidx} did not activate"
+                            spg = win.stack.currentWidget()
+                            assert spg.width() >= 200 and spg.height() >= 200, f"subpage {sidx} collapsed: {spg.size()}"
+                            visited_pages.add(sidx)
+                    assert len(visited_pages) == 22, f"visited only {sorted(visited_pages)}"
                     QTest.mouseClick(win.nav_buttons[0], Qt.LeftButton)
                     _pump(app, 60)
-                    return f"прокликано {len(clicked)}/{len(win.nav_buttons)} страниц меню"
+                    return f"прокликано {len(clicked)} хабов и все {len(visited_pages)} страниц меню"
 
                 rep.check("Клик по всем разделам боковой навигации", _check_all_nav)
 
@@ -372,9 +383,19 @@ def main() -> int:
                     _pump(app, 150)
                     win.grab().save(str(art / "pass1_mind.png"))
 
-                    # Настройки: переключатель простого/полного режима + скриншот
+                    # Настройки: 4 вкладки + переключатель простого/полного режима + Островок
                     win._switch_page(win.PAGE_SETTINGS)
                     _pump(app, 120)
+                    stabs = getattr(win, "_settings_tabs", None)
+                    assert stabs is not None and stabs.count() == 4, "ожидаются 4 вкладки настроек"
+                    for ti in range(stabs.count()):
+                        stabs.setCurrentIndex(ti)
+                        _pump(app, 50)
+                    stabs.setCurrentIndex(1)  # Островок, Обучение и Мобильный
+                    _pump(app, 60)
+                    assert getattr(win, "cb_island", None) is not None and win.cb_island.isVisibleTo(stabs)
+                    assert getattr(win, "island", None) is not None, "Островок не поднялся на старте"
+                    stabs.setCurrentIndex(0)
                     cb = getattr(win, "cb_settings_simple", None)
                     if cb is not None:
                         cb.setChecked(False)
