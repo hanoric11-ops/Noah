@@ -12,25 +12,26 @@ if str(ROOT) not in sys.path:
 
 
 def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch):
-    # Собираем C++20 библиотеки (CMake на Windows/Linux или Makefile с g++)
+    # Собираем C++20 библиотеки (CMake с --parallel на Windows/Linux или Makefile с g++)
     build_dir = ROOT / "native" / "build"
     if shutil.which("cmake"):
-        cfg = subprocess.run(
-            ["cmake", "-S", str(ROOT / "native"), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"],
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-        assert cfg.returncode == 0, f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}"
+        if not (build_dir / "CMakeCache.txt").is_file():
+            cfg = subprocess.run(
+                ["cmake", "-S", str(ROOT / "native"), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            assert cfg.returncode == 0, f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}"
         res = subprocess.run(
-            ["cmake", "--build", str(build_dir), "--config", "Release"],
+            ["cmake", "--build", str(build_dir), "--config", "Release", "--parallel"],
             capture_output=True,
             text=True,
             timeout=120,
         )
     else:
         res = subprocess.run(
-            ["make", "-C", str(ROOT / "native")],
+            ["make", "-j4", "-C", str(ROOT / "native")],
             capture_output=True,
             text=True,
             timeout=60,
