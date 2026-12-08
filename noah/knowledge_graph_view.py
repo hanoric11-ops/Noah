@@ -19,7 +19,7 @@ from typing import Any
 _CATEGORY_COLORS = {
     "user": "#22d3ee",
     "person": "#f472b6",
-    "project": "#a78bfa",
+    "project": "#818cf8",
     "preference": "#34d399",
     "skill": "#fbbf24",
     "entity": "#60a5fa",
@@ -479,7 +479,7 @@ def create_knowledge_graph_canvas(parent=None):
                 is_focus = bool(
                     self._selected and (src_nm == self._selected or dst_nm == self._selected)
                 )
-                edge_color = QColor("#a78bfa" if is_focus else "#3f386b")
+                edge_color = QColor("#38bdf8" if is_focus else "#1e293b")
                 if self._selected and not is_focus:
                     edge_color.setAlpha(85)
                 painter.setPen(QPen(edge_color, 1.8 if is_focus else 1.1))
@@ -503,7 +503,7 @@ def create_knowledge_graph_canvas(parent=None):
                     )
                 if is_focus:
                     rel_lbl = str(e.get("relation") or "")[:18]
-                    painter.setPen(QColor("#d8ccf8"))
+                    painter.setPen(QColor("#bae6fd"))
                     painter.drawText(
                         int((x1 + x2) / 2 - 42),
                         int((y1 + y2) / 2 - 6),

@@ -285,20 +285,20 @@ def create_spotlight_overlay(parent=None):
             self._card = QFrame(self)
             self._card.setFixedWidth(360)
             self._card.setStyleSheet(
-                "QFrame { background: #141830; border: 1.5px solid #7C5CFF; border-radius: 14px; }"
+                "QFrame { background: #0b111d; border: 1.5px solid #0ea5e9; border-radius: 14px; }"
             )
             cv = QVBoxLayout(self._card)
             cv.setContentsMargins(16, 14, 16, 14)
             cv.setSpacing(8)
 
             self._progress_lbl = QLabel("Шаг 1 из 1")
-            self._progress_lbl.setStyleSheet("color: #A78BFA; font-size: 11px; font-weight: 700; border: none;")
+            self._progress_lbl.setStyleSheet("color: #38bdf8; font-size: 11px; font-weight: 700; border: none;")
             self._title_lbl = QLabel("Подсказка")
             self._title_lbl.setWordWrap(True)
-            self._title_lbl.setStyleSheet("color: #F4F6FF; font-size: 14px; font-weight: 700; border: none;")
+            self._title_lbl.setStyleSheet("color: #f1f5f9; font-size: 14px; font-weight: 700; border: none;")
             self._body_lbl = QLabel("")
             self._body_lbl.setWordWrap(True)
-            self._body_lbl.setStyleSheet("color: #CBD5F5; font-size: 12px; border: none;")
+            self._body_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; border: none;")
 
             brow = QHBoxLayout()
             brow.setSpacing(6)
@@ -308,9 +308,9 @@ def create_spotlight_overlay(parent=None):
             for b in (self._btn_prev, self._btn_next, self._btn_close):
                 b.setCursor(Qt.PointingHandCursor)
                 b.setStyleSheet(
-                    "QPushButton { background: rgba(124,92,255,0.22); color: #F4F6FF; "
-                    "border: 1px solid rgba(124,92,255,0.55); border-radius: 8px; padding: 5px 10px; font-size: 11px; }"
-                    "QPushButton:hover { background: rgba(124,92,255,0.45); }"
+                    "QPushButton { background: rgba(6,182,212,0.18); color: #f1f5f9; "
+                    "border: 1px solid rgba(56,189,248,0.48); border-radius: 8px; padding: 5px 10px; font-size: 11px; }"
+                    "QPushButton:hover { background: rgba(6,182,212,0.38); border-color: #38bdf8; }"
                 )
             self._btn_prev.clicked.connect(self.prev_requested.emit)
             self._btn_next.clicked.connect(self.next_requested.emit)
@@ -367,7 +367,7 @@ def create_spotlight_overlay(parent=None):
             hole = QPainterPath()
             hole.addRoundedRect(self._target_rect, 14.0, 14.0)
             dimmed = full.subtracted(hole)
-            p.fillPath(dimmed, QColor(8, 10, 24, 165))
+            p.fillPath(dimmed, QColor(5, 9, 17, 172))
             p.setPen(QPen(QColor(56, 189, 248, 235), 2.5))
             p.drawRoundedRect(self._target_rect, 14.0, 14.0)
 

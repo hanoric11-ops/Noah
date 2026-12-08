@@ -115,7 +115,7 @@ def _enable_mouse_passthrough(widget) -> None:
 STATE_COLORS = {
     "idle":            QColor("#22d3ee"),   # голубой
     "listening":       QColor("#38bdf8"),   # небесно-голубой (слушает)
-    "thinking":        QColor("#a78bfa"),   # фиолетовый
+    "thinking":        QColor("#818cf8"),   # мягкий индиго
     "acting":          QColor("#f59e0b"),   # янтарный
     "waiting_confirm": QColor("#f472b6"),   # розовый
     "error":           QColor("#ef4444"),   # красный
@@ -800,8 +800,8 @@ class Avatar(QWidget):
                     pass
                 page = view.page()
                 if self._embedded:
-                    view.setStyleSheet("background: #131129; border-radius: 14px;")
-                    page.setBackgroundColor(QColor("#131129"))
+                    view.setStyleSheet("background: #09101d; border-radius: 14px;")
+                    page.setBackgroundColor(QColor("#09101d"))
                 else:
                     _set_transparent_attrs(view)
                     view.setStyleSheet("background: transparent;")

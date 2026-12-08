@@ -169,13 +169,15 @@ QPushButton#nav:checked:disabled { color: @TEXT0@; }
 QLabel#miniState { color: @TEXT2@; font-size: 11px; }
 
 /* ---------- нижний стеклянный Command Dock ---------- */
-QFrame#commandDock { background: rgba(9, 14, 24, 0.90); border: none;
-                     border-top: 1px solid @BORDER@; }
+QFrame#commandDock { background: rgba(8, 12, 22, 0.94); border: none;
+                     border-top: 1px solid rgba(56, 189, 248, 0.22); }
 QPushButton#dockBtn { background: rgba(23, 34, 53, 0.85); color: @TEXT1@;
                       border: 1px solid @BORDER@; border-radius: 11px;
                       padding: 6px 12px; font-size: 12px; font-weight: 600; }
 QPushButton#dockBtn:hover { background: rgba(6, 182, 212, 0.18);
                           border: 1px solid @BORDER_STRONG@; color: #ffffff; }
+QPushButton#dockBtn:checked { background: rgba(6, 182, 212, 0.24);
+                            border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
 QLabel#dockPill { background: rgba(23, 34, 53, 0.72); border: 1px solid @BORDER@;
                   border-radius: 10px; padding: 4px 10px; color: @TEXT1@;
                   font-size: 11px; font-weight: 600; }
@@ -184,10 +186,12 @@ QLabel#dockPill { background: rgba(23, 34, 53, 0.72); border: 1px solid @BORDER@
 QLabel#iconChip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
                   border-radius: 12px; color: @ACCENT_TEXT@; font-size: 16px; }
 QPushButton#chipBtn { background: rgba(17, 25, 39, 0.92); color: @TEXT1@; border: 1px solid @BORDER@;
-                      border-radius: 12px; padding: 9px 12px; font-size: 12px;
+                      border-radius: 12px; padding: 8px 12px; font-size: 12px;
                       font-weight: 600; text-align: left; }
 QPushButton#chipBtn:hover { background: rgba(6, 182, 212, 0.16);
                           border: 1px solid @BORDER_STRONG@; color: #ffffff; }
+QPushButton#chipBtn:checked { background: rgba(6, 182, 212, 0.24);
+                            border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
 QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
 
 /* ---------- кнопки ---------- */
@@ -204,11 +208,15 @@ QPushButton#ghost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDE
 QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
                           background: rgba(6, 182, 212, 0.12); }
 QPushButton#ghost:pressed { background: rgba(6, 182, 212, 0.22); }
+QPushButton#ghost:checked { border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
+                            background: rgba(6, 182, 212, 0.22); }
 QPushButton#miniGhost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@; color: @TEXT1@;
                         border-radius: 9px; padding: 4px 11px; font-size: 12px;
                         font-weight: 600; }
 QPushButton#miniGhost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
                               background: rgba(6, 182, 212, 0.14); }
+QPushButton#miniGhost:checked { border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
+                                background: rgba(6, 182, 212, 0.24); }
 QPushButton#danger { background: rgba(239, 68, 68, 0.12);
                      border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5;
                      border-radius: 11px; }
@@ -237,8 +245,8 @@ QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
 QLabel#pageSub { color: @TEXT2@; font-size: 13px; }
 QLabel#statValue { font-size: 25px; font-weight: 800; color: #ffffff; }
 QLabel#statLabel { color: @TEXT2@; font-size: 12px; }
-QLabel#groupTitle { color: @TEXT1@; font-size: 11px; font-weight: 700;
-                    letter-spacing: 2px; }
+QLabel#groupTitle { color: #7dd3fc; font-size: 11px; font-weight: 700;
+                    letter-spacing: 1.6px; }
 QLabel#chip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
               border-radius: 10px; padding: 5px 12px; color: @ACCENT_TEXT@;
               font-size: 12px; font-weight: 600; }
@@ -821,7 +829,7 @@ class NotificationBubble(QWidget):
 
     # ------------------------------------------------------------ отрисовка
     def paintEvent(self, event) -> None:  # noqa: N802
-        """Скруглённое облачко с хвостиком к аватару — фирменный фиолет."""
+        """Скруглённое облачко с хвостиком к аватару — Spatial Obsidian & Cyan."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         body = QRectF(0.5, 0.5, self._w - 1, self.height() - 22)
@@ -887,8 +895,12 @@ class TitleBar(QFrame):
             _n_hosts = len(supervisor_mod.get_allowed_hosts())
         except Exception:
             _n_hosts = 0
-        self.guard_btn = QPushButton(f"🛡 Страж: {_n_hosts}")
+        self.guard_btn = QPushButton(f"Страж: {_n_hosts}")
         self.guard_btn.setObjectName("guardBadge")
+        _g_ic = _qicon("shield")
+        if _g_ic is not None:
+            self.guard_btn.setIcon(_g_ic)
+            self.guard_btn.setIconSize(QSize(14, 14))
         self.guard_btn.setCursor(Qt.PointingHandCursor)
         self.guard_btn.setToolTip("Открыть раздел «Безопасность» и белые списки Стража")
         self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
@@ -901,7 +913,7 @@ class TitleBar(QFrame):
             b = QPushButton(text)
             b.setObjectName(name)
             b.setCursor(Qt.PointingHandCursor)
-            b.setFixedWidth(40)
+            b.setFixedSize(36, 30)
             b.clicked.connect(cb)
             h.addWidget(b)
 
@@ -1897,8 +1909,12 @@ class Panel(QMainWindow):
         v.addWidget(nav_scroll, 1)
 
         # Компактный переключатель профиля и кнопка сворачивания внизу левого рельса
-        self.profile_btn = QPushButton(f"👤  Профиль: {self._profile_v}")
+        self.profile_btn = QPushButton(f"Профиль: {self._profile_v}")
         self.profile_btn.setObjectName("ghost")
+        _prof_ic = _qicon("users")
+        if _prof_ic is not None:
+            self.profile_btn.setIcon(_prof_ic)
+            self.profile_btn.setIconSize(QSize(16, 16))
         self.profile_btn.setCursor(Qt.PointingHandCursor)
         self.profile_btn.setToolTip("Кто сейчас за компьютером. У каждого профиля свои "
                                     "диалоги, память и напоминания. Переключение также "
@@ -1953,8 +1969,12 @@ class Panel(QMainWindow):
         lay.addWidget(status_wrap)
 
         # Быстрые команды дока (всегда на виду внизу, даже если левое меню свёрнуто)
-        speak = QPushButton(" Говорить")
+        speak = QPushButton("Говорить")
         speak.setObjectName("dockBtn")
+        _ic_mic = _qicon("mic")
+        if _ic_mic is not None:
+            speak.setIcon(_ic_mic)
+            speak.setIconSize(QSize(15, 15))
         speak.setCursor(Qt.PointingHandCursor)
         speak.setToolTip("Нажмите и скажите фразу — она уйдёт в диалог. "
                          "«Закрой это напоминание» тоже работает. "
@@ -1963,8 +1983,12 @@ class Panel(QMainWindow):
         self._side_speak = speak
         lay.addWidget(speak)
 
-        ears = QPushButton(" 👂 Уши: вкл")
+        ears = QPushButton("Уши: вкл")
         ears.setObjectName("dockBtn")
+        _ic_vol = _qicon("volume")
+        if _ic_vol is not None:
+            ears.setIcon(_ic_vol)
+            ears.setIconSize(QSize(15, 15))
         ears.setCursor(Qt.PointingHandCursor)
         ears.setToolTip("Будилка «Ной»: Ной постоянно слушает микрофон и реагирует "
                         "на своё имя.\nСказали «Ной» — уши открыты, дальше говорите "
@@ -1974,24 +1998,36 @@ class Panel(QMainWindow):
         self._side_ears = ears
         lay.addWidget(ears)
 
-        dictate = QPushButton(" 📝 Диктовка")
+        dictate = QPushButton("Диктовка")
         dictate.setObjectName("dockBtn")
+        _ic_dic = _qicon("journal")
+        if _ic_dic is not None:
+            dictate.setIcon(_ic_dic)
+            dictate.setIconSize(QSize(15, 15))
         dictate.setCursor(Qt.PointingHandCursor)
         dictate.setToolTip("Голосовой ввод (Ctrl+Shift+D): нажал → продиктовал → нажал снова, и текст вставится в активное окно.")
         dictate.clicked.connect(lambda: self._dictate_clicked("active_window"))
         self._side_dictate = dictate
         lay.addWidget(dictate)
 
-        tr_scr = QPushButton(" 🌐 Перевод")
+        tr_scr = QPushButton("Перевод")
         tr_scr.setObjectName("dockBtn")
+        _ic_tr = _qicon("globe")
+        if _ic_tr is not None:
+            tr_scr.setIcon(_ic_tr)
+            tr_scr.setIconSize(QSize(15, 15))
         tr_scr.setCursor(Qt.PointingHandCursor)
         tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
         tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
         self._side_translate = tr_scr
         lay.addWidget(tr_scr)
 
-        pal_btn = QPushButton(" ⌘ Палитра")
+        pal_btn = QPushButton("Палитра")
         pal_btn.setObjectName("dockBtn")
+        _ic_pal = _qicon("zap")
+        if _ic_pal is not None:
+            pal_btn.setIcon(_ic_pal)
+            pal_btn.setIconSize(QSize(15, 15))
         pal_btn.setCursor(Qt.PointingHandCursor)
         pal_btn.setToolTip("Быстрая палитра команд Ноя (Ctrl+Shift+Space / Alt+Space).")
         pal_btn.clicked.connect(self._open_quick_palette)
@@ -2043,13 +2079,14 @@ class Panel(QMainWindow):
         self._side_sub.setVisible(not collapsed)
         _lang_cur = getattr(self, "_ui_lang", "ru")
         _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
+        _uic = _qicon("users")
         if collapsed:
-            _uic = _qicon("users")
             self.profile_btn.setIcon(_uic if _uic is not None else QIcon())
             self.profile_btn.setText("" if _uic is not None else "👤")
             self.profile_btn.setToolTip(_prof_tip)
         else:
-            self.profile_btn.setIcon(QIcon())
+            self.profile_btn.setIcon(_uic if _uic is not None else QIcon())
+            self.profile_btn.setIconSize(QSize(16, 16))
             self.profile_btn.setText(_prof_tip)
         self._side_collapse_btn.setText("▸" if collapsed else "◂")
         self._side_collapse_btn.setToolTip(
@@ -2108,7 +2145,8 @@ class Panel(QMainWindow):
         btn = getattr(self, "_side_ears", None)
         if btn is not None:
             lang = getattr(self, "_ui_lang", "ru")
-            btn.setText(i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang))
+            txt = i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang)
+            btn.setText(txt.replace("👂", "").strip())
 
     def _ensure_dictation_mgr(self):
         if getattr(self, "_dictation_mgr", None) is None:
@@ -2126,9 +2164,14 @@ class Panel(QMainWindow):
         if mgr.active:
             res = mgr.stop()
             if hasattr(self, "_side_dictate"):
-                self._side_dictate.setText(" 📝 Диктовка")
+                _ic_d = _qicon("journal")
+                if _ic_d is not None:
+                    self._side_dictate.setIcon(_ic_d)
+                self._side_dictate.setText("Диктовка")
             if hasattr(self, "dictate_chat_btn"):
-                self.dictate_chat_btn.setText("📝")
+                _ic_m = _qicon("mic")
+                self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
+                self.dictate_chat_btn.setText("" if _ic_m is not None else "📝")
             if self.island is not None:
                 try:
                     self.island.model.set_core_state("idle")
@@ -2148,9 +2191,14 @@ class Panel(QMainWindow):
                 self.dictation_error.emit(f"Ошибка старта диктовки: {exc}")
 
         if hasattr(self, "_side_dictate"):
-            self._side_dictate.setText(" ⏹ Стоп диктовку")
+            _ic_s = _qicon("stop")
+            if _ic_s is not None:
+                self._side_dictate.setIcon(_ic_s)
+            self._side_dictate.setText("Стоп диктовку")
         if hasattr(self, "dictate_chat_btn"):
-            self.dictate_chat_btn.setText("⏹")
+            _ic_s2 = _qicon("stop")
+            self.dictate_chat_btn.setIcon(_ic_s2 if _ic_s2 is not None else QIcon())
+            self.dictate_chat_btn.setText("" if _ic_s2 is not None else "⏹")
         if self.island is not None:
             try:
                 self.island.model.set_core_state("listening", "Диктовка текста…")
@@ -2161,9 +2209,14 @@ class Panel(QMainWindow):
 
     def _on_dictation_ready(self, res: dict) -> None:
         if hasattr(self, "_side_dictate"):
-            self._side_dictate.setText(" 📝 Диктовка")
+            _ic_d = _qicon("journal")
+            if _ic_d is not None:
+                self._side_dictate.setIcon(_ic_d)
+            self._side_dictate.setText("Диктовка")
         if hasattr(self, "dictate_chat_btn"):
-            self.dictate_chat_btn.setText("📝")
+            _ic_m = _qicon("mic")
+            self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
+            self.dictate_chat_btn.setText("" if _ic_m is not None else "📝")
         if self.island is not None:
             try:
                 self.island.model.set_core_state("idle")
@@ -2184,9 +2237,14 @@ class Panel(QMainWindow):
 
     def _on_dictation_error(self, err: str) -> None:
         if hasattr(self, "_side_dictate"):
-            self._side_dictate.setText(" 📝 Диктовка")
+            _ic_d = _qicon("journal")
+            if _ic_d is not None:
+                self._side_dictate.setIcon(_ic_d)
+            self._side_dictate.setText("Диктовка")
         if hasattr(self, "dictate_chat_btn"):
-            self.dictate_chat_btn.setText("📝")
+            _ic_m = _qicon("mic")
+            self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
+            self.dictate_chat_btn.setText("" if _ic_m is not None else "📝")
         if self.island is not None:
             try:
                 self.island.model.set_core_state("idle")
@@ -2861,11 +2919,17 @@ class Panel(QMainWindow):
         code = getattr(self, "_ui_lang", "ru")
         if btn is not None:
             if listening:
-                btn.setText("⏹ " + i18nmod.tr("btn.stop", code))
+                _ic_st = _qicon("stop")
+                if _ic_st is not None:
+                    btn.setIcon(_ic_st)
+                btn.setText(i18nmod.tr("btn.stop", code))
                 btn.setToolTip("Слушаю… скажите фразу — она уйдёт в диалог. "
                                "Повторное нажатие — стоп.")
             else:
-                btn.setText(" " + i18nmod.tr("btn.speak", code))
+                _ic_mc = _qicon("mic")
+                if _ic_mc is not None:
+                    btn.setIcon(_ic_mc)
+                btn.setText(i18nmod.tr("btn.speak", code))
                 btn.setToolTip("Нажмите и скажите фразу — уйдёт в диалог. "
                                "«Закрой это напоминание» тоже работает.")
         if listening:
@@ -2910,7 +2974,7 @@ class Panel(QMainWindow):
         if getattr(self, "_sidebar_collapsed", False):
             self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
         else:
-            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+            self.profile_btn.setText(f"Профиль: {self._profile_v}")
         if getattr(self, "clear_btn", None) is not None:
             self.clear_btn.setText(f"Стереть диалоги профиля «{self._profile_v}»")
             self.clear_btn.adjustSize()
@@ -3282,7 +3346,7 @@ class Panel(QMainWindow):
         return c
 
     def _card_title(self, text: str) -> QLabel:
-        lab = QLabel(f"·  {text.upper()}")
+        lab = QLabel(text.upper())
         lab.setObjectName("groupTitle")
         return lab
 
@@ -3300,10 +3364,10 @@ class Panel(QMainWindow):
         chip.setObjectName("iconChip")
         _ic = _qicon(icon)
         if _ic is not None:
-            chip.setPixmap(_ic.pixmap(34, 34))
+            chip.setPixmap(_ic.pixmap(22, 22))
         else:
             chip.setText(icon)
-        chip.setFixedSize(38, 38)
+        chip.setFixedSize(40, 40)
         chip.setAlignment(Qt.AlignCenter)
         h.addWidget(chip)
         col = QVBoxLayout()
@@ -3362,7 +3426,11 @@ class Panel(QMainWindow):
         hcol.addWidget(self.hero_title)
         hcol.addWidget(self.hero_sub)
         hv.addLayout(hcol)
-        start_btn = QPushButton("＋ Диалог")
+        start_btn = QPushButton("Новый диалог")
+        _st_ic = _qicon("message")
+        if _st_ic is not None:
+            start_btn.setIcon(_st_ic)
+            start_btn.setIconSize(QSize(16, 16))
         start_btn.setToolTip("Начать новый диалог")
         start_btn.setCursor(Qt.PointingHandCursor)
         start_btn.setFixedHeight(40)
@@ -3400,10 +3468,10 @@ class Panel(QMainWindow):
         mchip.setObjectName("iconChip")
         _mic = _qicon("brain")
         if _mic is not None:
-            mchip.setPixmap(_mic.pixmap(26, 26))
+            mchip.setPixmap(_mic.pixmap(22, 22))
         else:
             mchip.setText("B")
-        mchip.setFixedSize(38, 38)
+        mchip.setFixedSize(40, 40)
         mchip.setAlignment(Qt.AlignCenter)
         mh.addWidget(mchip)
         mcol = QVBoxLayout()
@@ -3429,10 +3497,15 @@ class Panel(QMainWindow):
         # и обрезалась на узком окне)
         srow = FlowLayout(spacing=14)
 
-        def sys_block(chip_text: str, value_text: str, caption: str):
-            chip = QLabel(chip_text)
+        def sys_block(chip_text: str, value_text: str, caption: str, icon_name: str = ""):
+            chip = QLabel()
             chip.setObjectName("iconChip")
-            chip.setFixedSize(38, 38)
+            _sic = _qicon(icon_name) if icon_name else None
+            if _sic is not None:
+                chip.setPixmap(_sic.pixmap(20, 20))
+            else:
+                chip.setText(chip_text)
+            chip.setFixedSize(40, 40)
             chip.setAlignment(Qt.AlignCenter)
             srow.addWidget(chip)
             colv = QVBoxLayout()
@@ -3446,8 +3519,8 @@ class Panel(QMainWindow):
             srow.addLayout(colv)
             return val
 
-        self.sys_cpu = sys_block("⚙", "0%", "CPU")
-        self.sys_uptime = sys_block("◷", "0 ч", "аптайм")
+        self.sys_cpu = sys_block("⚙", "0%", "CPU", "settings")
+        self.sys_uptime = sys_block("◷", "0 ч", "аптайм", "clock")
         sv.addLayout(srow)
         self.sys_ram_lab = QLabel("RAM: —")
         self.sys_ram_lab.setObjectName("statLabel")
@@ -3551,7 +3624,13 @@ class Panel(QMainWindow):
         mhead = QHBoxLayout()
         mhead.addWidget(self._card_title("Сейчас играет"))
         mhead.addStretch(1)
-        self.btn_home_media_refresh = QPushButton("↻")
+        self.btn_home_media_refresh = QPushButton()
+        _mr_ic = _qicon("refresh")
+        if _mr_ic is not None:
+            self.btn_home_media_refresh.setIcon(_mr_ic)
+            self.btn_home_media_refresh.setIconSize(QSize(13, 13))
+        else:
+            self.btn_home_media_refresh.setText("↻")
         self.btn_home_media_refresh.setObjectName("miniGhost")
         self.btn_home_media_refresh.setCursor(Qt.PointingHandCursor)
         self.btn_home_media_refresh.setFixedSize(28, 26)
@@ -3563,7 +3642,7 @@ class Panel(QMainWindow):
         self.home_media_title = QLabel("Сейчас ничего не играет")
         self.home_media_title.setObjectName("sysLine")
         self.home_media_title.setWordWrap(True)
-        self.home_media_title.setStyleSheet("font-weight:700; color:#f4f6ff;")
+        self.home_media_title.setStyleSheet("font-weight:700; color:#f1f5f9;")
         mdv.addWidget(self.home_media_title)
         self.home_media_meta = QLabel("Системный медиа-контроль готов")
         self.home_media_meta.setObjectName("statLabel")
@@ -3572,7 +3651,11 @@ class Panel(QMainWindow):
         mctrl = QHBoxLayout()
         mctrl.setSpacing(6)
         self.btn_home_media_prev = QPushButton("⏮")
-        self.btn_home_media_play = QPushButton("⏯ Пауза / Старт")
+        self.btn_home_media_play = QPushButton("Пауза / Старт")
+        _pl_ic = _qicon("play")
+        if _pl_ic is not None:
+            self.btn_home_media_play.setIcon(_pl_ic)
+            self.btn_home_media_play.setIconSize(QSize(13, 13))
         self.btn_home_media_next = QPushButton("⏭")
         for mb, cmd in (
             (self.btn_home_media_prev, "prev"),
@@ -3658,7 +3741,13 @@ class Panel(QMainWindow):
         whead = QHBoxLayout()
         whead.addWidget(self._card_title("Погода"))
         whead.addStretch(1)
-        self.btn_home_weather_refresh = QPushButton("↻")
+        self.btn_home_weather_refresh = QPushButton()
+        _wr_ic = _qicon("refresh")
+        if _wr_ic is not None:
+            self.btn_home_weather_refresh.setIcon(_wr_ic)
+            self.btn_home_weather_refresh.setIconSize(QSize(13, 13))
+        else:
+            self.btn_home_weather_refresh.setText("↻")
         self.btn_home_weather_refresh.setObjectName("miniGhost")
         self.btn_home_weather_refresh.setCursor(Qt.PointingHandCursor)
         self.btn_home_weather_refresh.setFixedSize(28, 26)
@@ -3762,10 +3851,10 @@ class Panel(QMainWindow):
         rdv.setSpacing(6)
         rdv.addWidget(self._card_title("Дорожная карта"))
         self.home_road = QLabel(
-            f"v{__version__} · Голос: 15 голосов Blue TTS v3, уши GigaAM-v3\n"
-            "Надзиратель — ГОТОВ: белый список сети, socket-guard, DLP\n"
-            "Разум + Саморазвитие — граф знаний, пул агентов, песочница\n"
-            "Умения — Вакансии, Плагины, Офис, Студия, Генератор приложений, Мобильный пульт")
+            f"✓ v{__version__} · Голос (TTS/STT) и живой 3D-аватар VRM/GLB\n"
+            "✓ Надзиратель — белый список сети, socket-guard и DLP\n"
+            "✓ Разум и Саморазвитие — граф знаний, пул агентов, песочница\n"
+            "• Умения — Плагины, Офис, Студия, Приложения, Мобильный пульт")
         self.home_road.setObjectName("sysLine")
         self.home_road.setWordWrap(True)
         self.home_road.setAlignment(Qt.AlignTop)
@@ -3906,11 +3995,11 @@ class Panel(QMainWindow):
                  f"Имя: {name or 'не сказано'}",
                  f"Мозг: {self._brain_name}",
                  f"Зрение: {'вкл' if self._ss_watching_val else 'выкл'}",
-                 f"✨ Вкусов: {prefs_n}",
-                 f"📇 Контактов: {st.get('contacts_count', 0)}",
-                 f"🧩 Навыков: {st.get('skills_count', 0)}",
+                 f"Вкусов: {prefs_n}",
+                 f"Контактов: {st.get('contacts_count', 0)}",
+                 f"Навыков: {st.get('skills_count', 0)}",
                  f"Проектов: {st.get('projects_count', 0)}",
-                 f"📄 В индексе: {st.get('files_indexed', 0)}"]
+                 f"В индексе: {st.get('files_indexed', 0)}"]
         for text in chips:
             if olds:
                 lab = olds.pop(0)
@@ -4361,9 +4450,12 @@ class Panel(QMainWindow):
             qtxt = str(payload.get("text") or "").strip()
             if qtxt:
                 self._switch_page(self.PAGE_CHAT)
-                if hasattr(self, "chat_in"):
+                if hasattr(self, "input") and self.input is not None:
+                    self.input.setText(qtxt)
+                    self._send()
+                elif hasattr(self, "chat_in"):
                     self.chat_in.setPlainText(qtxt)
-                    self._send_chat()
+                    self._send()
 
     @property
     def _ss_watching_val(self) -> bool:
@@ -4394,11 +4486,15 @@ class Panel(QMainWindow):
         sv = QVBoxLayout(side)
         sv.setContentsMargins(12, 14, 12, 12)
         sv.setSpacing(8)
-        new_btn = QPushButton("＋  Новый диалог")
+        new_btn = QPushButton("Новый диалог")
+        _nb_ic = _qicon("message")
+        if _nb_ic is not None:
+            new_btn.setIcon(_nb_ic)
+            new_btn.setIconSize(QSize(16, 16))
         new_btn.setCursor(Qt.PointingHandCursor)
         new_btn.clicked.connect(self._new_session)
         sv.addWidget(new_btn)
-        cap = QLabel("·  ИСТОРИЯ ДИАЛОГОВ")
+        cap = QLabel("ИСТОРИЯ ДИАЛОГОВ")
         cap.setObjectName("navGroup")
         sv.addWidget(cap)
         self.sessions_list = QListWidget()
@@ -4407,8 +4503,10 @@ class Panel(QMainWindow):
         self.sessions_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sessions_list.customContextMenuRequested.connect(self._session_menu)
         sv.addWidget(self.sessions_list, 1)
-        # v0.19.0: удалить ВСЕ диалоги — кнопка с подтверждением
-        del_all_btn = QPushButton("🗑  Удалить все диалоги")
+        # v0.19.0: удалить ВСЕ диалоги — сдержанная опасная кнопка с подтверждением
+        del_all_btn = QPushButton("Удалить все диалоги")
+        del_all_btn.setObjectName("danger")
+        del_all_btn.setStyleSheet("padding: 7px 12px; font-size: 12px;")
         del_all_btn.setCursor(Qt.PointingHandCursor)
         del_all_btn.setToolTip("Стереть ВСЮ историю диалогов этого профиля.\n"
                                "Сначала спросим подтверждение — действие\n"
@@ -4446,15 +4544,23 @@ class Panel(QMainWindow):
         self.agent_mode_cb.setToolTip("Запускать Planner + AgentPool для многошаговых задач")
         top_bar.addWidget(self.agent_mode_cb)
 
-        self.regen_btn = QPushButton("↻ Вариант")
+        self.regen_btn = QPushButton("Вариант")
         self.regen_btn.setObjectName("ghost")
+        _rg_ic = _qicon("refresh")
+        if _rg_ic is not None:
+            self.regen_btn.setIcon(_rg_ic)
+            self.regen_btn.setIconSize(QSize(14, 14))
         self.regen_btn.setCursor(Qt.PointingHandCursor)
         self.regen_btn.setToolTip("Сгенерировать альтернативный вариант ответа (ветка диалога)")
         self.regen_btn.clicked.connect(self._regen_last_prompt)
         top_bar.addWidget(self.regen_btn)
 
-        self.artifact_toggle_btn = QPushButton("📄 Артефакт")
+        self.artifact_toggle_btn = QPushButton("Артефакт")
         self.artifact_toggle_btn.setObjectName("ghost")
+        _ar_ic = _qicon("code")
+        if _ar_ic is not None:
+            self.artifact_toggle_btn.setIcon(_ar_ic)
+            self.artifact_toggle_btn.setIconSize(QSize(14, 14))
         self.artifact_toggle_btn.setCursor(Qt.PointingHandCursor)
         self.artifact_toggle_btn.setToolTip("Показать/скрыть панель превью кода, HTML, SVG или диаграмм")
         self.artifact_toggle_btn.clicked.connect(self._toggle_artifact_panel)
@@ -4469,7 +4575,7 @@ class Panel(QMainWindow):
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
         self.chat_view.setStyleSheet(
-            f"background:rgba(16,16,28,0.72); border:1px solid {BORDER}; border-radius:14px; padding:6px;")
+            f"background:rgba(9,14,24,0.84); border:1px solid {BORDER}; border-radius:14px; padding:8px;")
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()
@@ -4488,7 +4594,7 @@ class Panel(QMainWindow):
         apv.addLayout(ap_head)
         self.artifact_view = QTextBrowser()
         self.artifact_view.setStyleSheet(
-            f"background:#0d1117; border:1px solid {BORDER}; border-radius:10px; padding:6px;")
+            f"background:#070b12; border:1px solid {BORDER}; border-radius:10px; padding:8px;")
         apv.addWidget(self.artifact_view, 1)
         self.artifact_panel.setVisible(False)
         self._last_artifact_raw = ""
@@ -4519,22 +4625,34 @@ class Panel(QMainWindow):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.attach_btn = QPushButton("📎")
+        self.attach_btn = QPushButton()
+        _at_ic = _qicon("paperclip")
+        if _at_ic is not None:
+            self.attach_btn.setIcon(_at_ic)
+            self.attach_btn.setIconSize(QSize(18, 18))
+        else:
+            self.attach_btn.setText("📎")
         self.attach_btn.setObjectName("ghost")
         self.attach_btn.setCursor(Qt.PointingHandCursor)
         self.attach_btn.setFixedSize(44, 42)
-        self.attach_btn.setStyleSheet("padding: 0px; font-size: 16px;")
+        self.attach_btn.setStyleSheet("padding: 0px;")
         self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
         self.attach_btn.clicked.connect(self._attach_files_clicked)
-        self.dictate_chat_btn = QPushButton("📝")
+        self.dictate_chat_btn = QPushButton()
+        _dc_ic = _qicon("mic")
+        if _dc_ic is not None:
+            self.dictate_chat_btn.setIcon(_dc_ic)
+            self.dictate_chat_btn.setIconSize(QSize(18, 18))
+        else:
+            self.dictate_chat_btn.setText("📝")
         self.dictate_chat_btn.setObjectName("ghost")
         self.dictate_chat_btn.setCursor(Qt.PointingHandCursor)
         self.dictate_chat_btn.setFixedSize(44, 42)
-        self.dictate_chat_btn.setStyleSheet("padding: 0px; font-size: 16px;")
+        self.dictate_chat_btn.setStyleSheet("padding: 0px;")
         self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
         self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V / 📎) — Enter отправит")
+        self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V) — Enter отправит")
         self.input.setFixedHeight(42)
         self.input.setAcceptDrops(True)
         self.input.installEventFilter(self)
@@ -4547,13 +4665,21 @@ class Panel(QMainWindow):
         _slash_comp.setCaseSensitivity(Qt.CaseInsensitive)
         _slash_comp.setCompletionMode(QCompleter.PopupCompletion)
         self.input.setCompleter(_slash_comp)
-        self.send_btn = QPushButton("➤")
+        self.send_btn = QPushButton(i18nmod.tr("btn.send", getattr(self, "_ui_lang", "ru")))
+        _sn_ic = _qicon("send")
+        if _sn_ic is not None:
+            self.send_btn.setIcon(_sn_ic)
+            self.send_btn.setIconSize(QSize(15, 15))
         self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setMinimumWidth(96)
+        self.send_btn.setMinimumWidth(110)
         self.send_btn.setFixedHeight(42)
-        self.send_btn.setStyleSheet("padding: 8px 14px;")
+        self.send_btn.setStyleSheet("padding: 8px 16px;")
         self.send_btn.clicked.connect(lambda _=False: self._send())
-        self.cancel_btn = QPushButton("■ Стоп")
+        self.cancel_btn = QPushButton(i18nmod.tr("btn.stop", getattr(self, "_ui_lang", "ru")))
+        _cn_ic = _qicon("stop")
+        if _cn_ic is not None:
+            self.cancel_btn.setIcon(_cn_ic)
+            self.cancel_btn.setIconSize(QSize(14, 14))
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
         self.cancel_btn.setMinimumWidth(86)
@@ -6848,7 +6974,23 @@ class Panel(QMainWindow):
                 try:
                     pm = QPixmap(str(pp))
                     if not pm.isNull():
-                        thumb.setPixmap(pm.scaled(46, 46, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+                        sz = 46
+                        sc = pm.scaled(sz, sz, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                        rounded = QPixmap(sz, sz)
+                        rounded.fill(Qt.transparent)
+                        p_th = QPainter(rounded)
+                        p_th.setRenderHint(QPainter.Antialiasing, True)
+                        clip = QPainterPath()
+                        clip.addRoundedRect(QRectF(0.5, 0.5, sz - 1.0, sz - 1.0), 12.0, 12.0)
+                        p_th.setClipPath(clip)
+                        ox = (sz - sc.width()) // 2
+                        oy = (sz - sc.height()) // 2
+                        p_th.drawPixmap(ox, oy, sc)
+                        p_th.setClipping(False)
+                        p_th.setPen(QPen(QColor("#22d3ee" if is_act else "#334155"), 1.4 if is_act else 1.0))
+                        p_th.drawPath(clip)
+                        p_th.end()
+                        thumb.setPixmap(rounded)
                         pm_ok = True
                 except Exception:
                     pm_ok = False
@@ -10507,24 +10649,45 @@ class Panel(QMainWindow):
     @staticmethod
     def _esc(text: str) -> str:
         raw = str(text or "")
-        # Open-WebUI UX: стильное отображение тройных code-блоков ```lang ... ```
+        # Open-WebUI UX: стильное отображение тройных code-блоков ```lang ... ``` + инлайн-код + жирный
+        def _fmt_inline(seg: str) -> str:
+            out: list[str] = []
+            for idx_p, chunk in enumerate(re.split(r"(`[^`\n]+`)", seg)):
+                if idx_p % 2 == 1 and len(chunk) >= 2:
+                    code_txt = html.escape(chunk[1:-1])
+                    out.append(
+                        f'<code style="background:#0c192c;color:#67e8f9;'
+                        f'border:1px solid rgba(56,189,248,0.22);border-radius:4px;'
+                        f'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;">'
+                        f'{code_txt}</code>'
+                    )
+                else:
+                    esc = html.escape(chunk)
+                    esc = re.sub(
+                        r"\*\*([^*\n]{1,160}?)\*\*",
+                        r'<b style="color:#ffffff;">\1</b>',
+                        esc,
+                    )
+                    out.append(esc.replace("\n", "<br>"))
+            return "".join(out)
+
         parts: list[str] = []
         pos = 0
         for m in re.finditer(r"```([a-zA-Z0-9_-]*)\n([\s\S]*?)```", raw):
             if m.start() > pos:
-                parts.append(html.escape(raw[pos:m.start()]).replace("\n", "<br>"))
+                parts.append(_fmt_inline(raw[pos:m.start()]))
             lang = html.escape(m.group(1) or "code")
             code_body = html.escape(m.group(2).rstrip())
             parts.append(
-                f'<div style="margin:6px 0;background:#0d1117;border:1px solid #30363d;'
-                f'border-radius:8px;padding:8px;">'
-                f'<div style="color:#8b949e;font-size:10px;margin-bottom:4px;">{lang}</div>'
+                f'<div style="margin:7px 0;background:#070b12;border:1px solid rgba(56,189,248,0.22);'
+                f'border-radius:10px;padding:9px 11px;">'
+                f'<div style="color:#7dd3fc;font-size:10px;font-weight:700;letter-spacing:0.6px;margin-bottom:4px;">{lang}</div>'
                 f'<pre style="margin:0;white-space:pre-wrap;font-family:Consolas,monospace;'
-                f'font-size:12px;color:#e6edf3;">{code_body}</pre></div>'
+                f'font-size:12px;color:#e2e8f0;">{code_body}</pre></div>'
             )
             pos = m.end()
         if pos < len(raw):
-            parts.append(html.escape(raw[pos:]).replace("\n", "<br>"))
+            parts.append(_fmt_inline(raw[pos:]))
         return "".join(parts)
 
     @staticmethod
@@ -10541,19 +10704,19 @@ class Panel(QMainWindow):
         t = self._hhmm(ts)
         if who == "user":
             meta = f'<span style="color:#bae6fd;font-size:11px;font-weight:700;">Вы · {t}</span>'
-            body = (f'<div style="margin:6px 4px 6px 88px; padding:11px 16px; '
-                    f'background-color:#0e2439; '
-                    f'border:1px solid rgba(56,189,248,0.42); '
-                    f'border-radius:16px 16px 4px 16px;">'
-                    f'{meta}<br>{self._esc(text)}</div>')
+            body = (f'<div style="margin:7px 4px 7px 88px; padding:12px 16px; '
+                    f'background-color:#0c233a; '
+                    f'border:1px solid rgba(56,189,248,0.40); '
+                    f'border-radius:16px 16px 4px 16px; line-height:1.45;">'
+                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
             meta = (f'<span style="color:#38bdf8;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
-                    f'background-color:#0f1726; '
+            body = (f'<div style="margin:7px 88px 7px 4px; padding:12px 16px; '
+                    f'background-color:#0b1322; '
                     f'border:1px solid rgba(6,182,212,0.32); border-left:3px solid {ACCENT}; '
-                    f'border-radius:16px 16px 16px 4px;">'
-                    f'{meta}<br>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
+                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
+                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
             meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
@@ -10576,11 +10739,11 @@ class Panel(QMainWindow):
                     cards_html = render_smart_cards_html(use_cards)
             except Exception:
                 pass
-            body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
-                    f'background-color:#0f1726; '
-                    f'border:1px solid rgba(56,189,248,0.18); border-left:3px solid {ACCENT_2}; '
-                    f'border-radius:16px 16px 16px 4px;">'
-                    f'{meta}<br>{self._esc(text)}{trace_html}{cards_html}</div>')
+            body = (f'<div style="margin:7px 88px 7px 4px; padding:12px 16px; '
+                    f'background-color:#0b1322; '
+                    f'border:1px solid rgba(56,189,248,0.20); border-left:3px solid {ACCENT_2}; '
+                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
+                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}{trace_html}{cards_html}</div>')
         return body
 
     def _rebuild_chat_bubbles(self) -> None:
@@ -12708,7 +12871,7 @@ class Panel(QMainWindow):
         if getattr(self, "_sidebar_collapsed", False):
             self.profile_btn.setToolTip(f"Профиль: {self._profile_v}")
         else:
-            self.profile_btn.setText(f"👤  Профиль: {self._profile_v}")
+            self.profile_btn.setText(f"Профиль: {self._profile_v}")
         self._update_know_chips()
         # v0.9.0: масштаб применяем сразу (перезапуск не нужен).
         # v0.9.1: перерисовку оборачиваем в setUpdatesEnabled(False/True) —
@@ -12977,14 +13140,15 @@ class Panel(QMainWindow):
                     self.titlebar.search.setPlaceholderText(i18nmod.tr("title.search", code))
                 if hasattr(self.titlebar, "guard_btn"):
                     _hn = len(supervisor_mod.get_allowed_hosts())
-                    self.titlebar.guard_btn.setText(i18nmod.tr("guard.chip", code, n=_hn))
+                    _gtxt = i18nmod.tr("guard.chip", code, n=_hn).replace("🛡", "").strip()
+                    self.titlebar.guard_btn.setText(_gtxt)
                     self.titlebar.guard_btn.setToolTip(i18nmod.tr("guard.chip_tip", code))
             except Exception:
                 pass
         if hasattr(self, "_side_speak") and self._side_speak is not None:
             try:
                 if not getattr(self, "_sidebar_collapsed", False):
-                    self._side_speak.setText(" " + i18nmod.tr("btn.speak", code))
+                    self._side_speak.setText(i18nmod.tr("btn.speak", code))
             except Exception:
                 pass
         if hasattr(self, "input") and self.input is not None:
@@ -13000,7 +13164,7 @@ class Panel(QMainWindow):
                 pass
         if hasattr(self, "cancel_btn") and self.cancel_btn is not None:
             try:
-                self.cancel_btn.setText("■ " + i18nmod.tr("btn.stop", code))
+                self.cancel_btn.setText(i18nmod.tr("btn.stop", code))
             except Exception:
                 pass
         if hasattr(self, "_side_ears") and self._side_ears is not None:
@@ -13010,7 +13174,7 @@ class Panel(QMainWindow):
                 pass
         if hasattr(self, "profile_btn") and self.profile_btn is not None:
             try:
-                _ptip = i18nmod.tr("btn.profile_prefix", code, profile=self._profile_v)
+                _ptip = i18nmod.tr("btn.profile_prefix", code, profile=self._profile_v).replace("👤", "").strip()
                 self.profile_btn.setToolTip(_ptip)
                 if not getattr(self, "_sidebar_collapsed", False):
                     self.profile_btn.setText(_ptip)

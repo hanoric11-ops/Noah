@@ -351,10 +351,16 @@ def create_translation_popup(parent=None):
 
             head = QHBoxLayout()
             title = QLabel("🌐 Экранный переводчик Ноя")
-            title.setStyleSheet("color: #F4F6FF; font-weight: 700; font-size: 13px; background: transparent;")
+            title.setStyleSheet("color: #f1f5f9; font-weight: 700; font-size: 13px; background: transparent;")
             self._cmb_lang = QComboBox()
             for code, label in (("ru", "Русский"), ("en", "English"), ("de", "Deutsch"), ("es", "Español"), ("zh", "中文")):
                 self._cmb_lang.addItem(label, code)
+            self._cmb_lang.setStyleSheet(
+                "QComboBox { background: rgba(15,23,42,0.92); color: #e2e8f0; "
+                "border: 1px solid rgba(56,189,248,0.28); border-radius: 8px; padding: 4px 10px; font-size: 12px; }"
+                "QComboBox QAbstractItemView { background: #0b111d; color: #f1f5f9; "
+                "border: 1px solid rgba(56,189,248,0.36); selection-background-color: #0284c7; }"
+            )
             self._btn_region = QPushButton("✂ Область")
             self._btn_region.setToolTip("Выделить область на экране мышкой для быстрого точного перевода")
             self._btn_again = QPushButton("↻ Весь экран")
@@ -365,9 +371,9 @@ def create_translation_popup(parent=None):
             for b in (self._btn_region, self._btn_again, self._btn_copy, self._btn_speak, self._btn_close):
                 b.setCursor(Qt.PointingHandCursor)
                 b.setStyleSheet(
-                    "QPushButton { background: rgba(255,255,255,0.08); color: #E8ECFF; "
-                    "border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; padding: 4px 9px; font-size: 12px; }"
-                    "QPushButton:hover { background: rgba(124,92,255,0.4); border-color: #9D86FF; }"
+                    "QPushButton { background: rgba(23,34,53,0.85); color: #e2e8f0; "
+                    "border: 1px solid rgba(56,189,248,0.24); border-radius: 8px; padding: 4px 9px; font-size: 12px; }"
+                    "QPushButton:hover { background: rgba(6,182,212,0.34); border-color: #38bdf8; color: #ffffff; }"
                 )
 
             self._btn_region.clicked.connect(
@@ -402,8 +408,8 @@ def create_translation_popup(parent=None):
 
             for ed in (self._src_edit, self._out_edit):
                 ed.setStyleSheet(
-                    "QPlainTextEdit { background: rgba(18,22,42,0.88); color: #F4F6FF; "
-                    "border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 6px; font-size: 13px; }"
+                    "QPlainTextEdit { background: rgba(9,14,24,0.90); color: #f1f5f9; "
+                    "border: 1px solid rgba(56,189,248,0.22); border-radius: 10px; padding: 8px; font-size: 13px; }"
                 )
             root.addWidget(self._src_edit)
             root.addWidget(self._out_edit, 1)
@@ -455,8 +461,8 @@ def create_translation_popup(parent=None):
             rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
             path = QPainterPath()
             path.addRoundedRect(rect, 16.0, 16.0)
-            p.fillPath(path, QColor(13, 16, 33, 240))
-            p.setPen(QPen(QColor(124, 92, 255, 170), 1.3))
+            p.fillPath(path, QColor(8, 13, 24, 242))
+            p.setPen(QPen(QColor(56, 189, 248, 165), 1.3))
             p.drawPath(path)
 
     return _TranslationPopup(parent)
@@ -540,13 +546,13 @@ def select_screen_region_async(on_selected) -> object:
                 p.setCompositionMode(QPainter.CompositionMode_Clear)
                 p.fillRect(rect, Qt.transparent)
                 p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                p.setPen(QPen(QColor("#8B5CF6"), 2))
+                p.setPen(QPen(QColor("#38bdf8"), 2))
                 p.drawRect(rect)
-                p.setPen(QColor("#E8ECFF"))
+                p.setPen(QColor("#f1f5f9"))
                 p.drawText(rect.x() + 6, max(18, rect.y() - 6),
                            f"{rect.width()} × {rect.height()} (отпустите для перевода)")
             else:
-                p.setPen(QColor("#E8ECFF"))
+                p.setPen(QColor("#f1f5f9"))
                 p.drawText(36, 46, "Выделите мышью область для перевода  ·  Esc / ПКМ — отмена")
 
     ov = _SnipOverlay(on_selected)
