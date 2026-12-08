@@ -244,21 +244,7 @@ const ctx = vm.createContext({
 vm.runInContext(src, ctx, { filename: 'scene.js' });
 
 const out = vm.runInContext(`(() => {
-  // 1) Проверка лица Арии: нет BoxGeometry-квадратов на глазах, рот скрывает cavity в покое
-  const lidIsTorus = builtinRig.face.eyeL.topLid.geometry.type === 'TorusGeometry';
-  stepLiveness(0.5, 0.016);
-  const restCavityVisible = builtinRig.face.cavity.visible;
-  const openPupilVis = builtinRig.face.eyeL.pupilGroup.visible;
-
-  // Моргание и речь
-  state.blink = 0.92;
-  state.speaking = true; state.speakLevel = 0.9; state.mouth = 0.85;
-  updateExpressiveFace(builtinRig.face, 1.0, 0, 0, 0.92, 0.85, 0.5, state.emoWeights);
-  const blinkPupilVis = builtinRig.face.eyeL.pupilGroup.visible;
-  const blinkScleraY = builtinRig.face.eyeL.sclera.scale.y;
-  const speakCavityVisible = builtinRig.face.cavity.visible;
-
-  // 2) Широкая Т-позная модель (size.x > size.y из-за разведённых рук + катана) -> авто-риг не должен отказываться
+  // 1) Широкая Т-позная модель (size.x > size.y из-за разведённых рук + катана) -> авто-риг не должен отказываться
   const wideHuman = new THREE.Group();
   const addBox = (w, h, d, x, y, z) => {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d, 3, 6, 3), new THREE.MeshStandardMaterial());
@@ -295,12 +281,6 @@ const out = vm.runInContext(`(() => {
   camera.aspect = 0.55; fitCameraToObject(activeRoot); const distNarrow = camera.position.z;
 
   return {
-    lidIsTorus,
-    restCavityVisible,
-    openPupilVis,
-    blinkPupilVis,
-    blinkScleraY: Number(blinkScleraY.toFixed(3)),
-    speakCavityVisible,
     wideAutoOk,
     wideBonesCount: Object.keys(glbRig.bones).length,
     wideRelaxedDirY: Number(wideRelaxedDirY.toFixed(3)),
@@ -316,12 +296,6 @@ console.log(JSON.stringify(out));
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, f"Node probe failed: {r.stderr}"
     res = json.loads(r.stdout.strip().splitlines()[-1])
-    assert res["lidIsTorus"] is True
-    assert res["restCavityVisible"] is False
-    assert res["openPupilVis"] is True
-    assert res["blinkPupilVis"] is False
-    assert res["blinkScleraY"] < 0.25
-    assert res["speakCavityVisible"] is True
     assert res["wideAutoOk"] is True
     assert res["wideBonesCount"] == 22
     assert res["wideRelaxedDirY"] < -0.75

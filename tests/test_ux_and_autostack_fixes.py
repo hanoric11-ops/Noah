@@ -145,9 +145,9 @@ def test_panel_crlf_and_ui_fixes_markers():
 
 def test_avatar_non_android_has_no_cyan_halo():
     src = Path("noah/ui/avatar.py").read_text(encoding="utf-8")
-    idx_portrait = src.index("self._style != \"android\" and self._portrait is not None")
-    idx_android = src.index("def _draw_android", idx_portrait) if "def _draw_android" in src else src.index("1) мягкое свечение позади", idx_portrait)
-    portrait_block = src[idx_portrait:idx_android]
+    idx_portrait = src.index("def _draw_portrait_2d(")
+    idx_badge = src.index("def _draw_minimal_badge(", idx_portrait)
+    portrait_block = src[idx_portrait:idx_badge]
     assert "QPen" not in portrait_block
     assert "drawEllipse" not in portrait_block
 

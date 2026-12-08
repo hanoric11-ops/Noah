@@ -16,19 +16,19 @@ def test_block1_builtin_avatars_and_roaming_contracts():
     from noah.ui import avatar_lib as alib
 
     models = {m["style"]: m for m in alib.list_models()}
-    for key in ("android", "aria-3d", "anime-girl", "anime-boy"):
+    for key in ("android", "aria-3d", "anime-girl", "anime-boy", "seed-san", "cat-cc0", "dragon-cc0"):
         assert key in models, f"Встроенный аватар {key} отсутствует"
         assert models[key]["ready"] is True
         assert alib.is_builtin(key) is True
-    assert "Сфера" in models["android"]["name"]
+        assert alib.portrait_path(key) is not None
+    assert "Robot" in models["android"]["name"] or "Ной" in models["android"]["name"]
     assert "Мира" in models["anime-girl"]["name"]
     assert "Кай" in models["anime-boy"]["name"]
 
     av_src = (ROOT / "noah" / "ui" / "avatar.py").read_text(encoding="utf-8")
-    assert "def _draw_anime_2d(" in av_src
+    assert "def _draw_portrait_2d(" in av_src
     assert "self._push_web3d_moving(dx_total / dist_total, -dy_total / dist_total, cur_px_s)" in av_src
     assert "def _push_web3d_moving(self, vx: float, vy: float, px_per_sec: float = 0.0)" in av_src
-    assert 'if self._style in ("anime-girl", "anime-boy"):' in av_src
 
 
 def test_block1_web3d_all_4_builtins_and_walking_sync():
@@ -37,75 +37,99 @@ def test_block1_web3d_all_4_builtins_and_walking_sync():
         pytest.skip("Node.js не установлен")
 
     script = r"""
+import { registerHooks } from 'node:module';
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
-import * as THREE from './noah/ui/web3d/vendor/three.module.js';
+import { pathToFileURL } from 'node:url';
 
-const rawSrc = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
-  .replace(/import \* as THREE from .*?;/, '')
-  .replace(/import \{ GLTFLoader \} from .*?;/, '')
-  .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, '');
+const root = path.resolve('./noah/ui/web3d');
+const vendor = path.join(root, 'vendor');
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'three') return { url: pathToFileURL(path.join(vendor, 'three.module.js')).href, shortCircuit: true };
+    if (specifier.startsWith('three/addons/')) return { url: pathToFileURL(path.join(vendor, 'jsm', specifier.slice('three/addons/'.length))).href, shortCircuit: true };
+    if (specifier === '@pixiv/three-vrm') return { url: pathToFileURL(path.join(vendor, 'three-vrm.module.min.js')).href, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
 
-class MockWebGLRenderer {
-  constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {}
-}
-const MockTHREE = Object.create(THREE);
-MockTHREE.WebGLRenderer = MockWebGLRenderer;
-MockTHREE.PMREMGenerator = class {
-  compileEquirectangularShader() {}
-  fromScene() { return { texture: new THREE.Texture() }; }
-  dispose() {}
+const THREE = await import('three');
+const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+const ThreeVRM = await import('@pixiv/three-vrm');
+
+const fake2d = {
+  createRadialGradient() { return { addColorStop() {} }; },
+  createLinearGradient() { return { addColorStop() {} }; },
+  fillRect() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {},
+};
+const fakeCanvas = {
+  width: 320, height: 320, style: {}, clientWidth: 320, clientHeight: 320,
+  addEventListener() {},
+  getContext(k) { return k === '2d' ? fake2d : {}; },
+  toDataURL() { return ''; },
+};
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.location = { search: '?style=android' };
+globalThis.document = {
+  body: { classList: { add() {} }, appendChild() {}, style: {} },
+  getElementById: () => fakeCanvas,
+  createElement: (t) => t === 'canvas' ? { ...fakeCanvas, style: {} } : { style: {}, classList: { add() {} }, addEventListener() {}, appendChild() {} },
+};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.innerWidth = 320; globalThis.innerHeight = 320; globalThis.devicePixelRatio = 1;
+globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
+globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
+
+globalThis.__THREE__ = {
+  ...THREE,
+  WebGLRenderer: class {
+    constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
+    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+  },
+  PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
+};
+globalThis.__ADDONS__ = { GLTFLoader };
+globalThis.__THREE_VRM__ = ThreeVRM;
+
+GLTFLoader.prototype.loadAsync = async function(url) {
+  let u = String(url);
+  if (u.startsWith('/builtin-models/')) u = 'models/' + u.slice('/builtin-models/'.length);
+  else u = u.replace(/^\.?\//, '');
+  const fp = path.join(root, u);
+  const buf = fs.readFileSync(fp);
+  return await this.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), path.dirname(fp) + '/');
 };
 
-const ctx = vm.createContext({
-  THREE: MockTHREE,
-  GLTFLoader: class { register() {} },
-  VRMLoaderPlugin: class {},
-  VRMUtils: { deepDispose() {}, removeUnnecessaryVertices() {}, removeUnnecessaryJoints() {}, rotateVRM0() {} },
-  document: {
-    body: { classList: { add: () => {} } },
-    getElementById: () => ({ width: 320, height: 320, style: {} }),
-    createElement: () => ({ width: 256, height: 256, getContext: () => ({
-      fillStyle: '', strokeStyle: '', lineWidth: 1,
-      save: () => {}, restore: () => {}, translate: () => {}, scale: () => {},
-      createLinearGradient: () => ({ addColorStop: () => {} }),
-      createRadialGradient: () => ({ addColorStop: () => {} }),
-      fillRect: () => {}, beginPath: () => {}, arc: () => {},
-      fill: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {},
-    }) }),
-  },
-  window: {
-    devicePixelRatio: 1, innerWidth: 320, innerHeight: 320,
-    location: { search: '?style=android' },
-    addEventListener: () => {},
-  },
-  performance: { now: () => 1000 },
-  requestAnimationFrame: () => {},
-  URLSearchParams, console, Math, Number, String, Boolean, Object, Array, Float32Array, Uint16Array,
-});
-vm.runInContext(rawSrc, ctx, { filename: 'scene.js' });
+const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
+  .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
+  .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
+  .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
+  + '\nglobalThis.__WALK_PROBE__ = () => ({ state, stepLiveness });\n';
+
+vm.runInThisContext(rawSrc, { filename: 'scene.js' });
+const api = globalThis.window.NoahAvatarAPI;
+const probe = globalThis.__WALK_PROBE__;
 
 const out = {};
-for (const style of ['android', 'aria-3d', 'anime-girl', 'anime-boy']) {
-  out[style] = vm.runInContext(`(() => {
-    window.NoahAvatarAPI.setStyle('${style}');
-    window.NoahAvatarAPI.setState('speaking');
-    window.NoahAvatarAPI.setEmotion('happy');
-    window.NoahAvatarAPI.setMoving(0.9, 0.1, 72);
-    stepLiveness(1.0, 0.016);
-    stepLiveness(1.25, 0.016);
-    const s = window.NoahAvatarAPI.getStats();
-    return {
-      isNoahSphere: Boolean(builtinRig && builtinRig.isNoahSphere),
-      isAnime: Boolean(builtinRig && builtinRig.isAnime),
-      isAria: Boolean(builtinRig && builtinRig.isAria),
-      hasBones: s.hasBones,
-      bonesCount: s.bonesCount,
-      moving: s.moving,
-      walkCycle: Number(state.walkCycle.toFixed(3)),
-    };
-  })()`, ctx);
+for (const style of ['android', 'aria-3d', 'anime-girl', 'anime-boy', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
+  await api.setStyle(style);
+  api.setState('speaking');
+  api.setEmotion('happy');
+  api.setMoving(0.9, 0.1, 72);
+  probe().stepLiveness(1.0, 0.016);
+  probe().stepLiveness(1.25, 0.016);
+  const s = api.getStats();
+  out[style] = {
+    mode: s.mode,
+    hasBones: s.hasBones,
+    bonesCount: s.bonesCount,
+    moving: s.moving,
+    walkCycle: Number(probe().state.walkCycle.toFixed(3)),
+    tris: s.triangles,
+  };
 }
 console.log(JSON.stringify(out));
 """
@@ -113,11 +137,11 @@ console.log(JSON.stringify(out));
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     rep = json.loads(r.stdout.strip().splitlines()[-1])
-    assert rep["android"]["isNoahSphere"] is True and rep["android"]["hasBones"] is True
-    assert rep["aria-3d"]["isAria"] is True and rep["aria-3d"]["hasBones"] is True
-    assert rep["anime-girl"]["isAnime"] is True and rep["anime-girl"]["bonesCount"] >= 19
-    assert rep["anime-boy"]["isAnime"] is True and rep["anime-boy"]["bonesCount"] >= 19
-    assert all(rep[s]["moving"] is True for s in rep)
+    assert rep["android"]["mode"] == "glb" and rep["android"]["hasBones"] is True
+    for k in ("aria-3d", "anime-girl", "anime-boy", "seed-san"):
+        assert rep[k]["mode"] == "vrm" and rep[k]["bonesCount"] >= 19
+    assert rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"
+    assert all(rep[s]["moving"] is True and rep[s]["tris"] > 1000 for s in rep)
     assert rep["anime-girl"]["walkCycle"] > 0.0
 
 

@@ -99,144 +99,151 @@ RISK_LABELS = {"safe": "безопасно", "confirm": "с подтвержде
                "динамический": "зависит от ситуации"}
 
 # ============================================================ цветовые токены
-# Тёмная палитра интерфейса Ноя (глубокий тёмный фон + фиолетовый акцент)
-# v0.30.5: palette refined — deeper blacks, warmer accents, clearer hierarchy
-BG0 = "#06060c"        # --bg-0   самый тёмный (шапка, тёмные фоны)
-BG1 = "#0b0b14"        # --bg-1   фон окна
-BG2 = "#13131f"        # --bg-2   поля ввода, попапы
-BG3 = "#1a1a2e"        # --bg-3   карточки, ховеры
-ACCENT = "#8b5cf6"     # --accent (фиолетовый — фирменный)
-ACCENT_LIGHT = "#a78bfa"  # светлее для ховеров
-ACCENT_2 = "#6d28d9"   # тёмный край градиента кнопок
-ACCENT_TEXT = "#c4b5fd"
+# Spatial Obsidian & Cyan-Indigo 2026 — чистый воздух, стеклянные поверхности,
+# ледяной циан и глубокий индиго вместо устаревшей фиолетовой темы.
+BG0 = "#070b12"        # --bg-0   космический обсидиан (шапка, док, борта)
+BG1 = "#0b111d"        # --bg-1   глубокий фон окна
+BG2 = "#111927"        # --bg-2   поля ввода, попапы, меню
+BG3 = "#172235"        # --bg-3   поверхности карточек, пилюли, ховеры
+ACCENT = "#06b6d4"     # --accent (электрик-циан — основной акцент)
+ACCENT_LIGHT = "#38bdf8"  # ледяной циан для акцентов и ховеров
+ACCENT_2 = "#4f46e5"   # глубокий индиго для градиентов
+ACCENT_TEXT = "#a5f3fc"
 # Дополнительные акценты для статусов и интерактивности
 OK_GREEN = "#34d399"       # успешно / вкл
 WARN_AMBER = "#fbbf24"     # ожидание / предупреждение
 ERR_RED = "#f87171"        # ошибка / выкл
-TEXT0 = "#f0eff7"
-TEXT1 = "#b8b5d0"
-TEXT2 = "#6e6c8a"
-BORDER = "rgba(139, 92, 246, 0.14)"
-BORDER_STRONG = "rgba(139, 92, 246, 0.35)"
+TEXT0 = "#f1f5f9"
+TEXT1 = "#cbd5e1"
+TEXT2 = "#64748b"
+BORDER = "rgba(56, 189, 248, 0.14)"
+BORDER_STRONG = "rgba(34, 211, 238, 0.42)"
 
-# Шаблон темы: токены @...@ заменяются на значения выше.
-# v0.30.5: современный тёмный интерфейс — глубокие чёрные фоне,
-# мягкие фиолетовые градиенты, улучшенные ховеры и фокусы.
+# Шаблон темы 2026: токены @...@ заменяются на значения выше.
 _QSS_TEMPLATE = """
 * { outline: none; }
 QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
-         font-family: 'Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', sans-serif; }
+         font-family: 'Segoe UI Variable', 'Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', sans-serif; }
 QMainWindow { background: @BG1@; }
 QLabel { background: transparent; }
 
-/* ---------- шапка окна ---------- */
-QFrame#titlebar { background: #f2@BG0_@; border: none; border-bottom: 1px solid @BORDER@; }
-QLabel#brand { font-size: 16px; font-weight: 800; letter-spacing: 3px; color: @ACCENT_TEXT@; }
-QLabel#brandSub { color: @TEXT2@; font-size: 12px; }
-QLineEdit#search { background: @BG2@; border: 1px solid @BORDER@; border-radius: 9px;
-                   padding: 6px 14px; color: @TEXT0@; }
-QLineEdit#search:focus { border: 1px solid @ACCENT@; }
-QPushButton#guardBadge { background: rgba(52, 211, 153, 0.12);
-                         border: 1px solid rgba(52, 211, 153, 0.30);
-                         border-radius: 9px; padding: 4px 10px;
+/* ---------- шапка окна (52px glass command bar) ---------- */
+QFrame#titlebar { background: rgba(7, 11, 18, 0.94); border: none; border-bottom: 1px solid @BORDER@; }
+QLabel#brand { font-size: 15px; font-weight: 800; letter-spacing: 3px; color: @ACCENT_TEXT@; }
+QLabel#brandSub { color: @TEXT2@; font-size: 12px; font-weight: 500; }
+QLineEdit#search { background: rgba(17, 25, 39, 0.90); border: 1px solid @BORDER@; border-radius: 14px;
+                   padding: 7px 16px; color: @TEXT0@; font-size: 13px; }
+QLineEdit#search:focus { border: 1px solid @ACCENT@; background: #142033; }
+QPushButton#guardBadge { background: rgba(52, 211, 153, 0.10);
+                         border: 1px solid rgba(52, 211, 153, 0.28);
+                         border-radius: 12px; padding: 5px 12px;
                          color: #6ee7b7; font-size: 11px; font-weight: 700; }
-QPushButton#guardBadge:hover { background: rgba(52, 211, 153, 0.22);
-                               border: 1px solid rgba(52, 211, 153, 0.55); color: #ffffff; }
+QPushButton#guardBadge:hover { background: rgba(52, 211, 153, 0.20);
+                               border: 1px solid rgba(52, 211, 153, 0.52); color: #ffffff; }
 QPushButton#guardBadgeWarn { background: rgba(251, 191, 36, 0.14);
                              border: 1px solid rgba(251, 191, 36, 0.36);
-                             border-radius: 9px; padding: 4px 10px;
+                             border-radius: 12px; padding: 5px 12px;
                              color: #fde68a; font-size: 11px; font-weight: 700; }
 QPushButton#guardBadgeWarn:hover { background: rgba(251, 191, 36, 0.26); color: #ffffff; }
-QPushButton#wbtn { background: transparent; border: none; border-radius: 8px;
-                   padding: 5px 13px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
-QPushButton#wbtn:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+QPushButton#wbtn { background: transparent; border: none; border-radius: 10px;
+                   padding: 5px 12px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
+QPushButton#wbtn:hover { background: rgba(56, 189, 248, 0.12); color: #ffffff; }
 QPushButton#wbtnClose:hover { background: #e81123; color: #ffffff; }
 QListWidget#searchPop { background: @BG2@; border: 1px solid @BORDER_STRONG@;
-                        border-radius: 10px; color: @TEXT0@; }
+                        border-radius: 12px; color: @TEXT0@; }
 
-/* ---------- сайдбар ---------- */
-QFrame#sidebar { background: #e80d0d17; border: none; border-right: 1px solid @BORDER@; }
+/* ---------- левый navigation rail ---------- */
+QFrame#sidebar { background: rgba(9, 14, 24, 0.92); border: none; border-right: 1px solid @BORDER@; }
 QLabel#navGroup { color: @TEXT2@; font-size: 10px; font-weight: 700;
-                  letter-spacing: 2px; padding: 10px 12px 2px 12px; }
+                  letter-spacing: 2px; padding: 12px 12px 4px 12px; }
 QPushButton#nav { background: transparent; color: @TEXT1@; text-align: left;
-                  padding: 9px 12px; border-radius: 9px; border: 1px solid transparent;
+                  padding: 10px 14px; border-radius: 12px; border: 1px solid transparent;
                   font-weight: 600; font-size: 14px; }
-QPushButton#nav:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@;
+QPushButton#nav:hover { background: rgba(56, 189, 248, 0.09); color: #ffffff;
                         border: 1px solid @BORDER@; }
 QPushButton#nav:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                          stop:0 rgba(139, 92, 246, 0.24), stop:1 rgba(99, 102, 241, 0.12));
+                          stop:0 rgba(6, 182, 212, 0.22), stop:1 rgba(79, 70, 229, 0.14));
                           border: 1px solid @BORDER_STRONG@;
                           border-left: 3px solid @ACCENT_LIGHT@; color: #ffffff; }
 QPushButton#nav:checked:disabled { color: @TEXT0@; }
 QLabel#miniState { color: @TEXT2@; font-size: 11px; }
 
-/* v0.34.2: 2026-ые иконки — акцент на чипах и кнопках */
-QLabel#iconChip { background: rgba(139, 92, 246, 0.14); border: 1px solid @BORDER@;
-                   border-radius: 11px; color: @ACCENT_TEXT@; font-size: 16px; }
-QPushButton#chipBtn { background: @BG2@; color: @TEXT1@; border: 1px solid @BORDER@;
-                      border-radius: 11px; padding: 9px 10px; font-size: 12px;
+/* ---------- нижний стеклянный Command Dock ---------- */
+QFrame#commandDock { background: rgba(9, 14, 24, 0.90); border: none;
+                     border-top: 1px solid @BORDER@; }
+QPushButton#dockBtn { background: rgba(23, 34, 53, 0.85); color: @TEXT1@;
+                      border: 1px solid @BORDER@; border-radius: 11px;
+                      padding: 6px 12px; font-size: 12px; font-weight: 600; }
+QPushButton#dockBtn:hover { background: rgba(6, 182, 212, 0.18);
+                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
+QLabel#dockPill { background: rgba(23, 34, 53, 0.72); border: 1px solid @BORDER@;
+                  border-radius: 10px; padding: 4px 10px; color: @TEXT1@;
+                  font-size: 11px; font-weight: 600; }
+
+/* ---------- акцентные чипы и быстрые кнопки ---------- */
+QLabel#iconChip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
+                  border-radius: 12px; color: @ACCENT_TEXT@; font-size: 16px; }
+QPushButton#chipBtn { background: rgba(17, 25, 39, 0.92); color: @TEXT1@; border: 1px solid @BORDER@;
+                      border-radius: 12px; padding: 9px 12px; font-size: 12px;
                       font-weight: 600; text-align: left; }
-QPushButton#chipBtn:hover { background: rgba(139, 92, 246, 0.16);
-                          border: 1px solid @BORDER_STRONG@; color: @TEXT0@; }
+QPushButton#chipBtn:hover { background: rgba(6, 182, 212, 0.16);
+                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
 QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
 
 /* ---------- кнопки ---------- */
 QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
               stop:0 @ACCENT@, stop:1 @ACCENT_2@); color: #ffffff; border: none;
-              border-radius: 10px; padding: 9px 18px; font-weight: 600;
-
-}
-
+              border-radius: 11px; padding: 9px 18px; font-weight: 600; }
 QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                     stop:0 @ACCENT_LIGHT@, stop:1 @ACCENT@); }
 QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                     stop:1 @ACCENT_2@, stop:0 @ACCENT@); }
-QPushButton:disabled { background: #1a1830; color: @TEXT2@; }
-QPushButton#ghost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@;
-                    border-radius: 10px; }
-QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
-                          background: rgba(139, 92, 246, 0.08); }
-QPushButton#ghost:pressed { background: rgba(139, 92, 246, 0.16); }
-QPushButton#miniGhost { background: @BG3@; border: 1px solid @BORDER@; color: @TEXT1@;
-                        border-radius: 8px; padding: 3px 10px; font-size: 12px;
+QPushButton:disabled { background: #141c2c; color: @TEXT2@; }
+QPushButton#ghost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@; color: @TEXT1@;
+                    border-radius: 11px; }
+QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
+                          background: rgba(6, 182, 212, 0.12); }
+QPushButton#ghost:pressed { background: rgba(6, 182, 212, 0.22); }
+QPushButton#miniGhost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@; color: @TEXT1@;
+                        border-radius: 9px; padding: 4px 11px; font-size: 12px;
                         font-weight: 600; }
-QPushButton#miniGhost:hover { border: 1px solid @BORDER_STRONG@; color: @TEXT0@;
-                              background: rgba(139, 92, 246, 0.10); }
+QPushButton#miniGhost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
+                              background: rgba(6, 182, 212, 0.14); }
 QPushButton#danger { background: rgba(239, 68, 68, 0.12);
                      border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5;
-                     border-radius: 10px; }
+                     border-radius: 11px; }
 QPushButton#danger:hover { background: rgba(239, 68, 68, 0.22); color: #ffffff; }
 
-/* ---------- карточки ---------- */
+/* ---------- Bento карточки ---------- */
 QFrame#card { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-              stop:0 rgba(28, 26, 48, 0.88), stop:1 rgba(18, 17, 34, 0.90));
-              border: 1px solid @BORDER@; border-radius: 14px; }
+              stop:0 rgba(21, 31, 49, 0.90), stop:1 rgba(13, 20, 33, 0.94));
+              border: 1px solid @BORDER@; border-radius: 16px; }
 QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
                     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(34, 31, 60, 0.94), stop:1 rgba(22, 20, 40, 0.95)); }
+                    stop:0 rgba(26, 39, 61, 0.96), stop:1 rgba(16, 25, 42, 0.96)); }
 QFrame#heroCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                  stop:0 rgba(139, 92, 246, 0.22), stop:0.55 rgba(30, 26, 58, 0.92),
-                  stop:1 rgba(14, 18, 36, 0.95));
-                  border: 1px solid rgba(167, 139, 250, 0.36); border-radius: 16px; }
-QFrame#cardActive { background: rgba(139, 92, 246, 0.14); border: 2px solid @ACCENT@;
-                    border-radius: 14px; }
+                  stop:0 rgba(6, 182, 212, 0.22), stop:0.52 rgba(21, 31, 52, 0.94),
+                  stop:1 rgba(79, 70, 229, 0.26));
+                  border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 18px; }
+QFrame#cardActive { background: rgba(6, 182, 212, 0.14); border: 2px solid @ACCENT@;
+                    border-radius: 16px; }
 QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: @BG3@; }
 QSlider::sub-page:horizontal { border-radius: 3px; background: @ACCENT@; }
 QSlider::handle:horizontal { width: 16px; height: 16px; margin: -5px 0; border-radius: 8px;
                              background: #ffffff; border: 2px solid @ACCENT@; }
-QLabel#heroTitle { font-size: 26px; font-weight: 800; color: #ffffff; }
+QLabel#heroTitle { font-size: 25px; font-weight: 800; color: #ffffff; }
 QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
 QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
 QLabel#pageSub { color: @TEXT2@; font-size: 13px; }
-QLabel#statValue { font-size: 26px; font-weight: 800; color: #ffffff; }
+QLabel#statValue { font-size: 25px; font-weight: 800; color: #ffffff; }
 QLabel#statLabel { color: @TEXT2@; font-size: 12px; }
 QLabel#groupTitle { color: @TEXT1@; font-size: 11px; font-weight: 700;
                     letter-spacing: 2px; }
-QLabel#chip { background: rgba(139, 92, 246, 0.14); border: 1px solid @BORDER@;
-              border-radius: 9px; padding: 5px 12px; color: @ACCENT_TEXT@;
+QLabel#chip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
+              border-radius: 10px; padding: 5px 12px; color: @ACCENT_TEXT@;
               font-size: 12px; font-weight: 600; }
-QFrame#prefCell { background: rgba(139, 92, 246, 0.07); border: 1px solid @BORDER@;
-                  border-radius: 10px; }
+QFrame#prefCell { background: rgba(6, 182, 212, 0.07); border: 1px solid @BORDER@;
+                  border-radius: 11px; }
 QFrame#prefCell:hover { border: 1px solid @BORDER_STRONG@; }
 QLabel#miniLog { color: @TEXT2@; font-family: 'Cascadia Code', 'Consolas', monospace;
                  font-size: 11px; }
@@ -244,28 +251,28 @@ QLabel#sysLine { color: @TEXT1@; font-size: 13px; }
 QLabel#dot { color: #34d399; font-size: 12px; }
 
 /* ---------- прогресс-бары ---------- */
-QProgressBar { background: rgba(139, 92, 246, 0.10); border: none;
+QProgressBar { background: rgba(56, 189, 248, 0.12); border: none;
                border-radius: 6px; min-height: 10px; max-height: 10px; }
 QProgressBar::chunk { border-radius: 6px;
                       background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                      stop:0 @ACCENT@, stop:1 @ACCENT_LIGHT@); }
+                      stop:0 @ACCENT@, stop:1 @ACCENT_2@); }
 
 /* ---------- поля ввода и списки ---------- */
 QTextBrowser, QPlainTextEdit {
-    background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
-    padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
+    background: @BG2@; border: 1px solid @BORDER@; border-radius: 12px;
+    padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(6, 182, 212, 0.36);
 }
 QLineEdit, QComboBox {
-    background: @BG2@; border: 1px solid @BORDER@; border-radius: 10px;
-    padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(139, 92, 246, 0.40);
+    background: @BG2@; border: 1px solid @BORDER@; border-radius: 11px;
+    padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(6, 182, 212, 0.36);
 }
 QComboBox {
     padding: 6px 30px 6px 12px; min-height: 20px;
 }
 QComboBox::drop-down {
     subcontrol-origin: padding; subcontrol-position: top right; width: 26px;
-    border-left: 1px solid @BORDER@; border-top-right-radius: 10px;
-    border-bottom-right-radius: 10px; background: rgba(139, 92, 246, 0.10);
+    border-left: 1px solid @BORDER@; border-top-right-radius: 11px;
+    border-bottom-right-radius: 11px; background: rgba(6, 182, 212, 0.10);
 }
 QComboBox::down-arrow { width: 12px; height: 12px; @CHEVRON_ARROW@ }
 QComboBox QLineEdit {
@@ -273,83 +280,79 @@ QComboBox QLineEdit {
 }
 
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
-    border: 1px solid @ACCENT@; background: #16162a; }
+    border: 1px solid @ACCENT@; background: #142033; }
 QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-    border-radius: 10px; selection-background-color: rgba(139, 92, 246, 0.35);
+    border-radius: 11px; selection-background-color: rgba(6, 182, 212, 0.32);
     padding: 6px 6px; outline: none; }
-QComboBox QAbstractItemView::item { padding: 7px 12px; min-height: 24px; border-radius: 6px; }
+QComboBox QAbstractItemView::item { padding: 7px 12px; min-height: 24px; border-radius: 7px; }
 QListWidget { background: transparent; border: none; color: @TEXT1@; }
-QListWidget::item { padding: 9px 12px; border-radius: 9px; margin: 1px 2px;
+QListWidget::item { padding: 9px 12px; border-radius: 10px; margin: 1px 2px; }
 
-                    }
-
-QListWidget::item:hover { background: rgba(139, 92, 246, 0.10); color: @TEXT0@; }
-QListWidget::item:selected { background: rgba(139, 92, 246, 0.20); color: #ffffff; }
+QListWidget::item:hover { background: rgba(56, 189, 248, 0.10); color: @TEXT0@; }
+QListWidget::item:selected { background: rgba(6, 182, 212, 0.22); color: #ffffff; }
 QTreeView { background: @BG2@; alternate-background-color: rgba(255, 255, 255, 0.03);
-            border: 1px solid @BORDER@; border-radius: 10px; color: @TEXT0@; }
+            border: 1px solid @BORDER@; border-radius: 12px; color: @TEXT0@; }
 QTreeView::item { padding: 4px 6px; }
-QTreeView::item:hover { background: rgba(139, 92, 246, 0.12); color: @TEXT0@; }
-QTreeView::item:selected { background: rgba(139, 92, 246, 0.24); color: #ffffff; }
+QTreeView::item:hover { background: rgba(56, 189, 248, 0.12); color: @TEXT0@; }
+QTreeView::item:selected { background: rgba(6, 182, 212, 0.24); color: #ffffff; }
 QHeaderView::section { background: @BG3@; color: @TEXT1@; border: none;
                        border-right: 1px solid @BORDER@; padding: 5px 8px; }
 
 /* ---------- настройки ---------- */
-QGroupBox { background: rgba(26, 26, 46, 0.75); border: 1px solid @BORDER@;
-            border-radius: 14px; margin-top: 16px; padding: 14px 10px 10px 10px; }
+QGroupBox { background: rgba(17, 25, 39, 0.80); border: 1px solid @BORDER@;
+            border-radius: 16px; margin-top: 16px; padding: 14px 10px 10px 10px; }
 QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 16px; padding: 0 6px;
                    font-weight: 600; }
 QCheckBox { color: @TEXT1@; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
-                       border: 1px solid rgba(139, 92, 246, 0.45); background: @BG2@;
-
-                       }
+                       border: 1px solid rgba(56, 189, 248, 0.45); background: @BG2@; }
 
 QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
 QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
                                 @CHECK_IMG@ }
 
 /* ---------- служебные ---------- */
-QMenu { background: @BG2@; border: 1px solid @BORDER_STRONG@; border-radius: 10px;
+QMenu { background: @BG2@; border: 1px solid @BORDER_STRONG@; border-radius: 12px;
         color: @TEXT0@; padding: 6px; }
-QMenu::item { padding: 8px 24px; border-radius: 7px; }
-QMenu::item:hover { background: rgba(139, 92, 246, 0.12); }
-QMenu::item:selected { background: rgba(139, 92, 246, 0.35); }
+QMenu::item { padding: 8px 24px; border-radius: 8px; }
+QMenu::item:hover { background: rgba(56, 189, 248, 0.12); }
+QMenu::item:selected { background: rgba(6, 182, 212, 0.32); }
 QMessageBox { background: @BG2@; }
 QMessageBox QLabel { color: @TEXT0@; }
 QToolTip { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-           padding: 6px 10px; border-radius: 8px; }
+           padding: 6px 10px; border-radius: 9px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: rgba(139, 92, 246, 0.25);
+QScrollBar::handle:vertical { background: rgba(56, 189, 248, 0.24);
                               border-radius: 5px; min-height: 40px;
                               border: 2px solid transparent; }
-QScrollBar::handle:vertical:hover { background: rgba(139, 92, 246, 0.50); }
-QScrollBar::handle:vertical:pressed { background: rgba(139, 92, 246, 0.65); }
+QScrollBar::handle:vertical:hover { background: rgba(56, 189, 248, 0.48); }
+QScrollBar::handle:vertical:pressed { background: rgba(6, 182, 212, 0.65); }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: rgba(139, 92, 246, 0.25);
+QScrollBar::handle:horizontal { background: rgba(56, 189, 248, 0.24);
                                 border-radius: 5px; min-width: 40px;
                                 border: 2px solid transparent; }
-QScrollBar::handle:horizontal:hover { background: rgba(139, 92, 246, 0.50); }
-QScrollBar::handle:horizontal:pressed { background: rgba(139, 92, 246, 0.65); }
+QScrollBar::handle:horizontal:hover { background: rgba(56, 189, 248, 0.48); }
+QScrollBar::handle:horizontal:pressed { background: rgba(6, 182, 212, 0.65); }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 /* ---------- верхние подвкладки и вкладки настроек ---------- */
-QFrame#subtabBar { background: rgba(18, 17, 34, 0.72); border-bottom: 1px solid @BORDER@; }
+QFrame#subtabBar { background: rgba(11, 17, 29, 0.85); border-bottom: 1px solid @BORDER@; }
 QPushButton#subtab { background: transparent; color: @TEXT2@; border: 1px solid transparent;
-                     border-radius: 9px; padding: 6px 14px; font-weight: 600; font-size: 13px; }
-QPushButton#subtab:hover { background: rgba(139, 92, 246, 0.14); color: @TEXT0@; }
-QPushButton#subtab:checked { background: rgba(139, 92, 246, 0.24); color: #ffffff;
-                           border: 1px solid rgba(167, 139, 250, 0.48); }
-QTabWidget#settingsTabs::pane { border: 1px solid @BORDER@; border-radius: 12px;
-                               background: rgba(16, 15, 30, 0.45); top: -1px; }
-QTabWidget#settingsTabs QTabBar::tab { background: rgba(26, 26, 46, 0.70); color: @TEXT2@;
+                     border-radius: 10px; padding: 6px 14px; font-weight: 600; font-size: 13px; }
+QPushButton#subtab:hover { background: rgba(56, 189, 248, 0.14); color: @TEXT0@; }
+QPushButton#subtab:checked { background: rgba(6, 182, 212, 0.22); color: #ffffff;
+                           border: 1px solid rgba(56, 189, 248, 0.48); }
+QTabWidget#settingsTabs::pane { border: 1px solid @BORDER@; border-radius: 14px;
+                               background: rgba(17, 25, 39, 0.50); top: -1px; }
+QTabWidget#settingsTabs QTabBar::tab { background: rgba(23, 34, 53, 0.72); color: @TEXT2@;
                                        border: 1px solid @BORDER@; border-bottom: none;
-                                       border-top-left-radius: 10px; border-top-right-radius: 10px;
+                                       border-top-left-radius: 11px; border-top-right-radius: 11px;
                                        padding: 8px 16px; margin-right: 4px; font-weight: 600; }
-QTabWidget#settingsTabs QTabBar::tab:hover { color: @TEXT0@; background: rgba(139, 92, 246, 0.16); }
-QTabWidget#settingsTabs QTabBar::tab:selected { color: #ffffff; background: rgba(139, 92, 246, 0.30);
+QTabWidget#settingsTabs QTabBar::tab:hover { color: @TEXT0@; background: rgba(56, 189, 248, 0.16); }
+QTabWidget#settingsTabs QTabBar::tab:selected { color: #ffffff; background: rgba(6, 182, 212, 0.28);
                                               border-color: @ACCENT@; }
 """
 
@@ -388,21 +391,23 @@ QSS = make_qss(100)
 
 # ------------------------------------------------------------------ helpers
 def sphere_pixmap(d: int) -> QPixmap:
-    """Сфера-логотип Ной — тот же градиент, что у эмблемы Киры."""
+    """Квантовая бирюзово-индиговая сфера-эмблема Ной."""
     d = max(10, int(d))
     pm = QPixmap(d, d)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    g = QRadialGradient(QPoint(int(d * 0.35), int(d * 0.30)), int(d * 0.75))
-    g.setColorAt(0.0, QColor("#e2d8ff"))
-    g.setColorAt(0.55, QColor(ACCENT))
-    g.setColorAt(1.0, QColor("#2e1065"))
+    g = QRadialGradient(QPoint(int(d * 0.34), int(d * 0.28)), int(d * 0.78))
+    g.setColorAt(0.0, QColor("#e0f2fe"))
+    g.setColorAt(0.32, QColor("#22d3ee"))
+    g.setColorAt(0.72, QColor("#4f46e5"))
+    g.setColorAt(1.0, QColor("#0f172a"))
     p.setBrush(g)
-    p.setPen(Qt.NoPen)
+    p.setPen(QPen(QColor(103, 232, 249, 140), max(1.0, d * 0.04)))
     p.drawEllipse(1, 1, d - 2, d - 2)
-    p.setBrush(QColor(255, 255, 255, 170))
-    p.drawEllipse(int(d * 0.22), int(d * 0.17), int(d * 0.15), int(d * 0.10))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(255, 255, 255, 190))
+    p.drawEllipse(int(d * 0.22), int(d * 0.16), int(d * 0.18), int(d * 0.11))
     p.end()
     return pm
 
@@ -592,34 +597,27 @@ class _AdaptiveScrollArea(QScrollArea):
 
 
 class Backdrop(QWidget):
-    """Фон окна: базовый цвет + радиальные свечения, как в CSS Киры."""
+    """Фон окна: глубокий космический обсидиан + тонкое циан-индиговое северное сияние."""
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         r = self.rect()
         p.fillRect(r, QColor(BG1))
-        g1 = QRadialGradient(QPoint(int(r.width() * 0.80), int(r.height() * 0.02)),
-                             max(200, int(r.width() * 0.55)))
-        g1.setColorAt(0.0, QColor(139, 92, 246, 36))
-        g1.setColorAt(1.0, QColor(139, 92, 246, 0))
+        g1 = QRadialGradient(QPoint(int(r.width() * 0.82), int(r.height() * 0.04)),
+                             max(240, int(r.width() * 0.58)))
+        g1.setColorAt(0.0, QColor(6, 182, 212, 34))
+        g1.setColorAt(1.0, QColor(6, 182, 212, 0))
         p.fillRect(r, g1)
-        g2 = QRadialGradient(QPoint(int(r.width() * 0.04), int(r.height() * 1.02)),
-                             max(180, int(r.width() * 0.45)))
-        g2.setColorAt(0.0, QColor(76, 29, 149, 46))
-        g2.setColorAt(1.0, QColor(76, 29, 149, 0))
+        g2 = QRadialGradient(QPoint(int(r.width() * 0.08), int(r.height() * 0.96)),
+                             max(200, int(r.width() * 0.48)))
+        g2.setColorAt(0.0, QColor(79, 70, 229, 38))
+        g2.setColorAt(1.0, QColor(79, 70, 229, 0))
         p.fillRect(r, g2)
         p.end()
 
 
 class CursorGlow(QWidget):
-    """v0.9.1 «свет рядом с курсором» — наш ответ на подсветку Киры.
-
-    Хозяин: «там свет рядом с курсором… скопировать внешний вид, но изменить
-    под нас, чтоб не было плагиатом». Сделано ПО-СВОЕМУ: пятно живёт внутри
-    нашего окна, в фирменном фиолете Ной, едет за мышью с мягким запаздыванием
-    (пружинка), прозрачное для мыши и дешёвое — двигается только свой
-    прямоугольник 320×320, а не всё окно.
-    """
+    """Мягкий фоновый отсвет рядом с курсором в циан-индиговой палитре Ной."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -658,9 +656,9 @@ class CursorGlow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         g = QRadialGradient(QPoint(self._d // 2, self._d // 2), self._d // 2)
-        g.setColorAt(0.0, QColor(139, 92, 246, 34))
-        g.setColorAt(0.45, QColor(99, 62, 210, 16))
-        g.setColorAt(1.0, QColor(99, 62, 210, 0))
+        g.setColorAt(0.0, QColor(34, 211, 238, 28))
+        g.setColorAt(0.45, QColor(79, 70, 229, 14))
+        g.setColorAt(1.0, QColor(79, 70, 229, 0))
         p.fillRect(self.rect(), g)
         p.end()
 
@@ -714,9 +712,9 @@ class NotificationBubble(QWidget):
         self.btn_close.setFixedSize(26, 26)
         self.btn_close.setToolTip("Закрыть (облачко висит, пока сам не закроешь)")
         self.btn_close.setStyleSheet(
-            "QPushButton { color:#b9a8ff; background:rgba(139,92,246,0.16); "
-            "border:1px solid rgba(139,92,246,0.35); border-radius:13px; font-size:12px; }"
-            "QPushButton:hover { background:rgba(139,92,246,0.38); color:#ffffff; }")
+            "QPushButton { color:#a5f3fc; background:rgba(6,182,212,0.16); "
+            "border:1px solid rgba(56,189,248,0.38); border-radius:13px; font-size:12px; }"
+            "QPushButton:hover { background:rgba(6,182,212,0.40); color:#ffffff; }")
         self.btn_close.clicked.connect(self.close)
 
         self.setFixedWidth(self._w)
@@ -838,7 +836,7 @@ class NotificationBubble(QWidget):
         tail.closeSubpath()
         for pp in (path, tail):
             p.fillPath(pp, QColor(BG2))
-        p.setPen(QPen(QColor(139, 92, 246, 88), 1.2))
+        p.setPen(QPen(QColor(34, 211, 238, 96), 1.2))
         p.drawPath(path)
         p.drawLine(QPointF(self._w - 78, self.height() - 24),
                    QPointF(tip_x, tip_y))
@@ -848,26 +846,26 @@ class NotificationBubble(QWidget):
 
 
 class TitleBar(QFrame):
-    """Шапка безрамочного окна: сфера + имя, глобальный поиск, кнопки окна."""
+    """Шапка окна Spatial Shell: эмблема-сфера, центрированный глобальный поиск, Страж, окна."""
 
     def __init__(self, panel: "Panel"):
         super().__init__(panel)
         self.setObjectName("titlebar")
-        self.setFixedHeight(48)
+        self.setFixedHeight(52)
         self.panel = panel
 
         h = QHBoxLayout(self)
-        h.setContentsMargins(14, 8, 10, 8)
-        h.setSpacing(10)
+        h.setContentsMargins(16, 8, 12, 8)
+        h.setSpacing(12)
 
         logo = QLabel()
-        logo.setPixmap(sphere_pixmap(24))
-        logo.setFixedSize(24, 24)
+        logo.setPixmap(sphere_pixmap(26))
+        logo.setFixedSize(26, 26)
         h.addWidget(logo)
         brand = QLabel(APP_NAME.upper())
         brand.setObjectName("brand")
         h.addWidget(brand)
-        sub = QLabel("персональный ассистент")
+        sub = QLabel("AI OS")
         sub.setObjectName("brandSub")
         self.sub = sub
         h.addWidget(sub)
@@ -875,9 +873,9 @@ class TitleBar(QFrame):
 
         self.search = QLineEdit()
         self.search.setObjectName("search")
-        self.search.setPlaceholderText("Глобальный поиск      Ctrl+K")
-        self.search.setMinimumWidth(140)
-        self.search.setMaximumWidth(360)
+        self.search.setPlaceholderText("⌘  Быстрый поиск по Ною…      Ctrl+K")
+        self.search.setMinimumWidth(180)
+        self.search.setMaximumWidth(440)
         self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search)
@@ -1735,7 +1733,13 @@ class Panel(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         body.addWidget(self._build_sidebar())
-        body.addWidget(self._build_stack(), 1)
+        right_shell = QWidget()
+        rv_shell = QVBoxLayout(right_shell)
+        rv_shell.setContentsMargins(0, 0, 0, 0)
+        rv_shell.setSpacing(0)
+        rv_shell.addWidget(self._build_stack(), 1)
+        rv_shell.addWidget(self._build_command_dock())
+        body.addWidget(right_shell, 1)
         v.addLayout(body, 1)
         if self._frameless:
             grip = QSizeGrip(central)
@@ -1775,17 +1779,17 @@ class Panel(QMainWindow):
             self.bus.send({"type": "reminders.list"})
             self.bus.send({"type": "notifications.list"})
 
-    # ---------------------------------------------------------------- сайдбар
+    # ---------------------------------------------------------------- сайдбар (Navigation Rail)
     def _build_sidebar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("sidebar")
         self._sidebar_widget = bar
-        self._sidebar_width_full = 226
+        self._sidebar_width_full = 216
         self._sidebar_width_mini = 68
         bar.setFixedWidth(self._sidebar_width_full)
         v = QVBoxLayout(bar)
-        v.setContentsMargins(12, 12, 12, 12)
-        v.setSpacing(4)
+        v.setContentsMargins(12, 14, 12, 12)
+        v.setSpacing(6)
 
         head = QHBoxLayout()
         logo = QLabel()
@@ -1804,14 +1808,9 @@ class Panel(QMainWindow):
         cols.addWidget(sub)
         head.addLayout(cols)
         v.addLayout(head)
-        v.addSpacing(6)
+        v.addSpacing(4)
 
         self.nav_buttons: list[QPushButton] = []
-        # v0.9.3: навигация живёт в ПРОКРУЧИВАЕМОЙ области. Раньше 12 кнопок
-        # + 4 заголовка впритык не влезали в невысокое окно, layout сжимал
-        # кнопки в узкие полоски (выглядело как «разделы пропали»).
-        # Теперь кнопки всегда нормальной высоты, а меню при нехватке места
-        # просто прокручивается — ничего не исчезает.
         nav_scroll = QScrollArea()
         self._nav_scroll = nav_scroll
         nav_scroll.setObjectName("navScroll")
@@ -1824,8 +1823,6 @@ class Panel(QMainWindow):
         nv = QVBoxLayout(nav_content)
         nv.setContentsMargins(0, 0, 0, 0)
         nv.setSpacing(4)
-        # v0.9.0: новые личные разделы (Пользователи, Контакты, Навыки,
-        # Проекты, Файлы) — с иконками, как в современных лаунчерах
         # Полный каталог 22 подстраниц (контракт для поиска и тестов)
         _ALL_GROUPS_SPEC = (
             ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
@@ -1841,7 +1838,7 @@ class Panel(QMainWindow):
             ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
                           (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
         )
-        # Понятные 8 хабов в боковом меню + подвкладки сверху справа (без визуального шума)
+        # Понятные 8 хабов в боковом рельсе + подвкладки сверху справа
         self._hub_subpages: dict[int, list[tuple[int, str, str]]] = {
             0: [(0, "home", "Командный центр")],
             1: [(1, "chat", "Диалог")],
@@ -1873,7 +1870,7 @@ class Panel(QMainWindow):
         self._all_groups_spec = _ALL_GROUPS_SPEC
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
-            cap = QLabel(f"· {group}")
+            cap = QLabel(group)
             cap.setObjectName("navGroup")
             nv.addWidget(cap)
             self._nav_group_labels.append(cap)
@@ -1899,28 +1896,7 @@ class Panel(QMainWindow):
         nav_scroll.setWidget(nav_content)
         v.addWidget(nav_scroll, 1)
 
-        # v0.9.0: «огонёк» — пульсирующая точка состояния (живой индикатор)
-        dotrow = QHBoxLayout()
-        dotrow.setSpacing(6)
-        self.glow_dot = QLabel("●")
-        self.glow_dot.setObjectName("glowDot")
-        self.glow_dot.setFixedWidth(14)
-        dotrow.addWidget(self.glow_dot)
-        self.status_label = QLabel("Подключение…")
-        self.status_label.setObjectName("miniState")
-        self.status_label.setWordWrap(True)
-        dotrow.addWidget(self.status_label, 1)
-        v.addLayout(dotrow)
-        self.vision_label = QLabel("зрение: …")
-        self.vision_label.setObjectName("miniState")
-        self.vision_label.setWordWrap(True)
-        v.addWidget(self.vision_label)
-        self.brain_label = QLabel("мозг: …")
-        self.brain_label.setObjectName("miniState")
-        self.brain_label.setWordWrap(True)
-        v.addWidget(self.brain_label)
-        self._side_small_labels = [self.status_label, self.vision_label, self.brain_label]
-        # Фаза 5: кнопка профиля — быстрое переключение «кто за компьютером»
+        # Компактный переключатель профиля и кнопка сворачивания внизу левого рельса
         self.profile_btn = QPushButton(f"👤  Профиль: {self._profile_v}")
         self.profile_btn.setObjectName("ghost")
         self.profile_btn.setCursor(Qt.PointingHandCursor)
@@ -1930,55 +1906,7 @@ class Panel(QMainWindow):
                                     "Создавать/редактировать/удалять — раздел «Пользователи».")
         self.profile_btn.clicked.connect(self._profile_menu)
         v.addWidget(self.profile_btn)
-        v.addSpacing(6)
 
-        speak = QPushButton(" Говорить")
-        speak.setObjectName("ghost")
-        speak.setCursor(Qt.PointingHandCursor)
-        speak.setToolTip("Нажмите и скажите фразу — она уйдёт в диалог. "
-                         "«Закрой это напоминание» тоже работает. "
-                         "Включается галочкой «Голосовой ввод» в Настройках.")
-        speak.clicked.connect(self._speak_clicked)
-        self._side_speak = speak
-        v.addWidget(speak)
-
-        # v0.17.0: «Уши» — будилка «Ной»: Ной постоянно слушает своё имя
-        ears = QPushButton(" 👂 Уши: вкл")
-        ears.setObjectName("ghost")
-        ears.setCursor(Qt.PointingHandCursor)
-        ears.setToolTip("Будилка «Ной»: Ной постоянно слушает микрофон и реагирует "
-                        "на своё имя.\nСказали «Ной» — уши открыты, дальше говорите "
-                        "команду; пауза до 5 секунд — он подождёт.\nКоманда появит"
-                        "ся в диалоге, ответ прозвучит голосом. Всё локально.")
-        ears.clicked.connect(self._ears_clicked)
-        self._side_ears = ears
-        v.addWidget(ears)
-
-        dictate = QPushButton(" 📝 Диктовка")
-        dictate.setObjectName("ghost")
-        dictate.setCursor(Qt.PointingHandCursor)
-        dictate.setToolTip("Голосовой ввод (Ctrl+Shift+D): нажал → продиктовал → нажал снова, и текст вставится в активное окно.")
-        dictate.clicked.connect(lambda: self._dictate_clicked("active_window"))
-        self._side_dictate = dictate
-        v.addWidget(dictate)
-
-        tr_scr = QPushButton(" 🌐 Перевод экрана")
-        tr_scr.setObjectName("ghost")
-        tr_scr.setCursor(Qt.PointingHandCursor)
-        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
-        tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
-        self._side_translate = tr_scr
-        v.addWidget(tr_scr)
-
-        pal_btn = QPushButton(" ⌘ Палитра команд")
-        pal_btn.setObjectName("ghost")
-        pal_btn.setCursor(Qt.PointingHandCursor)
-        pal_btn.setToolTip("Быстрая палитра команд Ноя (Ctrl+Shift+Space / Alt+Space).")
-        pal_btn.clicked.connect(self._open_quick_palette)
-        self._side_palette = pal_btn
-        v.addWidget(pal_btn)
-
-        # v0.9.0: переключатель «телефонного режима» — сворачивание сайдбара
         collapse = QPushButton("◂")
         collapse.setObjectName("miniGhost")
         collapse.setCursor(Qt.PointingHandCursor)
@@ -1996,12 +1924,87 @@ class Panel(QMainWindow):
         self._glow_timer.start()
         return bar
 
+    def _build_command_dock(self) -> QWidget:
+        """Нижний стеклянный Command Dock: живая телеметрия ядра + быстрые голосовые/экранные команды."""
+        dock = QFrame()
+        dock.setObjectName("commandDock")
+        self._command_dock = dock
+        lay = FlowLayout(dock, margin=8, spacing=8)
+
+        # Левый телеметрический блок (живая связь / зрение / мозг)
+        status_wrap = QWidget()
+        sh = QHBoxLayout(status_wrap)
+        sh.setContentsMargins(6, 2, 6, 2)
+        sh.setSpacing(6)
+        self.glow_dot = QLabel("●")
+        self.glow_dot.setObjectName("glowDot")
+        self.glow_dot.setFixedWidth(12)
+        sh.addWidget(self.glow_dot)
+        self.status_label = QLabel("Подключение…")
+        self.status_label.setObjectName("dockPill")
+        sh.addWidget(self.status_label)
+        self.vision_label = QLabel("зрение: …")
+        self.vision_label.setObjectName("dockPill")
+        sh.addWidget(self.vision_label)
+        self.brain_label = QLabel("мозг: …")
+        self.brain_label.setObjectName("dockPill")
+        sh.addWidget(self.brain_label)
+        self._side_small_labels = [self.status_label, self.vision_label, self.brain_label]
+        lay.addWidget(status_wrap)
+
+        # Быстрые команды дока (всегда на виду внизу, даже если левое меню свёрнуто)
+        speak = QPushButton(" Говорить")
+        speak.setObjectName("dockBtn")
+        speak.setCursor(Qt.PointingHandCursor)
+        speak.setToolTip("Нажмите и скажите фразу — она уйдёт в диалог. "
+                         "«Закрой это напоминание» тоже работает. "
+                         "Включается галочкой «Голосовой ввод» в Настройках.")
+        speak.clicked.connect(self._speak_clicked)
+        self._side_speak = speak
+        lay.addWidget(speak)
+
+        ears = QPushButton(" 👂 Уши: вкл")
+        ears.setObjectName("dockBtn")
+        ears.setCursor(Qt.PointingHandCursor)
+        ears.setToolTip("Будилка «Ной»: Ной постоянно слушает микрофон и реагирует "
+                        "на своё имя.\nСказали «Ной» — уши открыты, дальше говорите "
+                        "команду; пауза до 5 секунд — он подождёт.\nКоманда появит"
+                        "ся в диалоге, ответ прозвучит голосом. Всё локально.")
+        ears.clicked.connect(self._ears_clicked)
+        self._side_ears = ears
+        lay.addWidget(ears)
+
+        dictate = QPushButton(" 📝 Диктовка")
+        dictate.setObjectName("dockBtn")
+        dictate.setCursor(Qt.PointingHandCursor)
+        dictate.setToolTip("Голосовой ввод (Ctrl+Shift+D): нажал → продиктовал → нажал снова, и текст вставится в активное окно.")
+        dictate.clicked.connect(lambda: self._dictate_clicked("active_window"))
+        self._side_dictate = dictate
+        lay.addWidget(dictate)
+
+        tr_scr = QPushButton(" 🌐 Перевод")
+        tr_scr.setObjectName("dockBtn")
+        tr_scr.setCursor(Qt.PointingHandCursor)
+        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
+        tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
+        self._side_translate = tr_scr
+        lay.addWidget(tr_scr)
+
+        pal_btn = QPushButton(" ⌘ Палитра")
+        pal_btn.setObjectName("dockBtn")
+        pal_btn.setCursor(Qt.PointingHandCursor)
+        pal_btn.setToolTip("Быстрая палитра команд Ноя (Ctrl+Shift+Space / Alt+Space).")
+        pal_btn.clicked.connect(self._open_quick_palette)
+        self._side_palette = pal_btn
+        lay.addWidget(pal_btn)
+        return dock
+
     def _pulse_glow(self) -> None:
         """Огонёк: точка и рамка логотипа мягко «дышат»."""
         self._glow_on = not self._glow_on
         if getattr(self, "glow_dot", None) is not None:
             self.glow_dot.setStyleSheet(
-                f"color:{ACCENT if self._glow_on else '#34d399'}; font-size:12px;")
+                f"color:{ACCENT_LIGHT if self._glow_on else '#34d399'}; font-size:12px;")
         if getattr(self, "_side_logo", None) is not None:
             eff = self._side_logo.graphicsEffect()
             if eff is None:
@@ -2036,18 +2039,8 @@ class Panel(QMainWindow):
                 Qt.ScrollBarAlwaysOff if collapsed else Qt.ScrollBarAsNeeded)
         for lab in self._nav_group_labels:
             lab.setVisible(not collapsed)
-        for lab in getattr(self, "_side_small_labels", []):
-            lab.setVisible(not collapsed)
         self._side_brand.setVisible(not collapsed)
         self._side_sub.setVisible(not collapsed)
-        self._side_speak.setVisible(not collapsed)
-        ears = getattr(self, "_side_ears", None)
-        if ears is not None:
-            ears.setVisible(not collapsed)
-        for _sb_attr in ("_side_dictate", "_side_translate", "_side_palette"):
-            _sb_w = getattr(self, _sb_attr, None)
-            if _sb_w is not None:
-                _sb_w.setVisible(not collapsed)
         _lang_cur = getattr(self, "_ui_lang", "ru")
         _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
         if collapsed:
@@ -2340,8 +2333,8 @@ class Panel(QMainWindow):
         fr = QFrame()
         fr.setObjectName("dlStrip")
         fr.setStyleSheet(
-            "QFrame#dlStrip { background: rgba(139,92,246,0.16); "
-            "border-bottom: 1px solid rgba(139,92,246,0.35); }")
+            "QFrame#dlStrip { background: rgba(6,182,212,0.14); "
+            "border-bottom: 1px solid rgba(56,189,248,0.32); }")
         h = QHBoxLayout(fr)
         h.setContentsMargins(16, 7, 16, 7)
         h.setSpacing(10)
@@ -4506,7 +4499,7 @@ class Panel(QMainWindow):
 
         self.attach_bar = QFrame()
         self.attach_bar.setStyleSheet(
-            "background:rgba(139,92,246,0.12); border:1px solid rgba(139,92,246,0.32); border-radius:10px;")
+            "background:rgba(6,182,212,0.12); border:1px solid rgba(56,189,248,0.32); border-radius:10px;")
         ab_lay = QHBoxLayout(self.attach_bar)
         ab_lay.setContentsMargins(10, 5, 8, 5)
         ab_lay.setSpacing(8)
@@ -6427,8 +6420,8 @@ class Panel(QMainWindow):
     def _avatar_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Персонаж и 3D-аватар",
-            "Живой 3D/2D предпросмотр, настройка размера и ракурса, тест мимики и речи, "
-            "галерея 40+ CC0-моделей Grab3D и импорт своих .vrm / .glb файлов.",
+            "7 встроенных живых 3D-персонажей (VRM / GLB), настройка размера и ракурса, "
+            "тест мимики и речи, галерея Grab3D и импорт своих .vrm / .glb файлов.",
         )
         # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
         top_row = QBoxLayout(QBoxLayout.LeftToRight)
@@ -6448,9 +6441,9 @@ class Panel(QMainWindow):
         self._avp_stage_box = QFrame()
         self._avp_stage_box.setFixedSize(252, 252)
         self._avp_stage_box.setStyleSheet(
-            "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.62, "
-            "stop:0 #231e4f, stop:0.65 #131129, stop:1 #0b0a17); "
-            "border: 1px solid rgba(167, 139, 250, 0.35); border-radius: 16px; }"
+            "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.65, "
+            "stop:0 #0e1e36, stop:0.62 #0b1220, stop:1 #06090f); "
+            "border: 1px solid rgba(56, 189, 248, 0.34); border-radius: 18px; }"
         )
         stage_lay = QVBoxLayout(self._avp_stage_box)
         stage_lay.setContentsMargins(14, 14, 14, 14)
@@ -6849,7 +6842,7 @@ class Panel(QMainWindow):
             thumb = QLabel()
             thumb.setFixedSize(46, 46)
             thumb.setAlignment(Qt.AlignCenter)
-            pp = alib.portrait_path(st) if not is_builtin else None
+            pp = alib.portrait_path(st)
             pm_ok = False
             if pp is not None:
                 try:
@@ -6861,21 +6854,21 @@ class Panel(QMainWindow):
                     pm_ok = False
             if not pm_ok:
                 if st == "android":
-                    thumb.setText("CORE")
+                    thumb.setText("BOT")
                     thumb.setStyleSheet(
                         "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #67e8f9, stop:0.55 #0284c7, stop:1 #0f172a); "
                         "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 elif st == "aria-3d":
-                    thumb.setText("ORB")
+                    thumb.setText("VRM")
                     thumb.setStyleSheet(
-                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #f472b6, stop:0.55 #7c3aed, stop:1 #1e1b4b); "
+                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #38bdf8, stop:0.55 #4f46e5, stop:1 #0f172a); "
                         "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 else:
                     thumb.setText("3D" if is_model else ("IMG" if is_ready else "CC0"))
                     thumb.setStyleSheet(
-                        "background: rgba(139, 92, 246, 0.18); color: #c4b5fd; "
+                        "background: rgba(6, 182, 212, 0.16); color: #a5f3fc; "
                         "font-weight: 700; font-size: 12px; border-radius: 10px;"
                     )
             hdr.addWidget(thumb)
@@ -6898,7 +6891,7 @@ class Panel(QMainWindow):
             elif is_ready:
                 badge_txt += " · ✓ Готов"
             b_lbl = QLabel(badge_txt)
-            b_lbl.setStyleSheet("font-size: 11px; color: #a78bfa;" if is_act or is_ready else "font-size: 11px; color: #94a3b8;")
+            b_lbl.setStyleSheet("font-size: 11px; color: #38bdf8;" if is_act or is_ready else "font-size: 11px; color: #94a3b8;")
             title_box.addWidget(t_lbl)
             title_box.addWidget(b_lbl)
             hdr.addLayout(title_box, 1)
@@ -10547,18 +10540,18 @@ class Panel(QMainWindow):
                      trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
-            meta = f'<span style="color:#ddd6fe;font-size:11px;font-weight:700;">Вы · {t}</span>'
+            meta = f'<span style="color:#bae6fd;font-size:11px;font-weight:700;">Вы · {t}</span>'
             body = (f'<div style="margin:6px 4px 6px 88px; padding:11px 16px; '
-                    f'background-color:#261b4d; '
-                    f'border:1px solid rgba(167,139,250,0.45); '
+                    f'background-color:#0e2439; '
+                    f'border:1px solid rgba(56,189,248,0.42); '
                     f'border-radius:16px 16px 4px 16px;">'
                     f'{meta}<br>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:#a78bfa;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
+            meta = (f'<span style="color:#38bdf8;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
             body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
-                    f'background-color:#151428; '
-                    f'border:1px solid rgba(139,92,246,0.28); border-left:3px solid {ACCENT}; '
+                    f'background-color:#0f1726; '
+                    f'border:1px solid rgba(6,182,212,0.32); border-left:3px solid {ACCENT}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
@@ -10584,8 +10577,8 @@ class Panel(QMainWindow):
             except Exception:
                 pass
             body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
-                    f'background-color:#151428; '
-                    f'border:1px solid rgba(139,92,246,0.20); border-left:3px solid {ACCENT_2}; '
+                    f'background-color:#0f1726; '
+                    f'border:1px solid rgba(56,189,248,0.18); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px;">'
                     f'{meta}<br>{self._esc(text)}{trace_html}{cards_html}</div>')
         return body
@@ -11941,7 +11934,7 @@ class Panel(QMainWindow):
             self.rc_state.setStyleSheet("color:#34d399; font-weight:600;")
         else:
             self.rc_state.setText(f"● {label}")
-            self.rc_state.setStyleSheet("color:#c4b5fd; font-weight:600;")
+            self.rc_state.setStyleSheet("color:#38bdf8; font-weight:600;")
         if detail:
             self.status_label.setToolTip(detail)
         if self.avatar:
@@ -13728,24 +13721,23 @@ class Panel(QMainWindow):
         super().hideEvent(event)
 
     def _sync_avatar_overlap(self) -> None:
-        """Не давать плавающей эмблеме перекрывать кнопки активной панели."""
+        """Держать десктопного 3D-персонажа видимым поверх окна без автоскрытия.
+
+        В режиме прозрачности кликов (по умолчанию) мышь проходит сквозь персонажа,
+        так что он может спокойно жить поверх угла окна и оставаться на месте
+        при активации панели.
+        """
         av = getattr(self, "avatar", None)
         if av is None:
             return
-        if bool(self.cfg.get("ui", {}).get("avatar_over_panel", False)):
-            return
-        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
-            try:
-                if self.frameGeometry().intersects(av.frameGeometry()) and av.isVisible():
-                    self._avatar_auto_hidden = True
-                    av.hide()
-            except Exception:
-                pass
-        else:
-            if getattr(self, "_avatar_auto_hidden", False):
-                self._avatar_auto_hidden = False
-                if bool(self.cfg.get("ui", {}).get("show_avatar", True)):
+        try:
+            self._avatar_auto_hidden = False
+            if bool(self.cfg.get("ui", {}).get("show_avatar", True)):
+                if not av.isVisible():
                     av.show()
+                av.raise_()
+        except Exception:
+            pass
 
     def _raise_panel(self) -> None:
         if getattr(self, "_was_maximized", False) or self.isMaximized():
