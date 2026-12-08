@@ -1,6 +1,7 @@
 """Тесты Блока 7: C++20 Native Core (.so / .dll) и паритет с Python fallback."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,13 +12,29 @@ if str(ROOT) not in sys.path:
 
 
 def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch):
-    # Собираем C++20 библиотеки на POSIX (где есть g++/make)
-    res = subprocess.run(
-        ["make", "-C", str(ROOT / "native")],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    # Собираем C++20 библиотеки (CMake на Windows/Linux или Makefile с g++)
+    build_dir = ROOT / "native" / "build"
+    if shutil.which("cmake"):
+        cfg = subprocess.run(
+            ["cmake", "-S", str(ROOT / "native"), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert cfg.returncode == 0, f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}"
+        res = subprocess.run(
+            ["cmake", "--build", str(build_dir), "--config", "Release"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    else:
+        res = subprocess.run(
+            ["make", "-C", str(ROOT / "native")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
     assert res.returncode == 0, f"native build failed:\n{res.stdout}\n{res.stderr}"
 
     import noah.native_core as nc
