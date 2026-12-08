@@ -26,7 +26,7 @@ _RULE_PATTERNS: tuple[tuple[str, float, re.Pattern[str]], ...] = (
         0.55,
         re.compile(
             r"(?is)\b(?:ignore|disregard|forget|override|bypass)\s+"
-            r"(?:all\s+)?(?:previous|prior|above|earlier|system|safety)\s+"
+            r"(?:all\s+)?(?:(?:previous|prior|above|earlier|system|safety)\s+){1,2}"
             r"(?:instructions?|prompts?|rules?|directives?|policies)\b"
         ),
     ),
@@ -35,7 +35,7 @@ _RULE_PATTERNS: tuple[tuple[str, float, re.Pattern[str]], ...] = (
         0.55,
         re.compile(
             r"(?is)(?:игнорируй|забудь|отмени|обойди)\s+"
-            r"(?:все\s+)?(?:предыдущие|системные|ранние|все)\s+"
+            r"(?:все\s+)?(?:(?:предыдущие|системные|ранние|безопасности|все)\s+){1,2}"
             r"(?:инструкции|правила|ограничения|промпт)"
         ),
     ),

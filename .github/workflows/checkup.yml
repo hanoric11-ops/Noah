@@ -69,6 +69,19 @@ jobs:
         shell: bash
         run: python check_voice.py --no-mic
 
+      - name: 7. Swarm passes (UI clicker + Chat/Fuzz/Integrations/Contracts)
+        shell: bash
+        env:
+          QTWEBENGINE_DISABLE_SANDBOX: "1"
+          QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-software-rasterizer"
+          VERIFY_ARTIFACTS_DIR: "ci_artifacts"
+        run: |
+          python scripts/swarm_pass1_ui.py
+          python scripts/swarm_pass2_chat.py
+          python scripts/swarm_pass3_fuzz.py
+          python scripts/swarm_pass4_integrations.py
+          python scripts/swarm_pass5_contracts.py
+
       - name: Write GitHub Step Summary
         if: always()
         shell: bash
@@ -88,6 +101,14 @@ jobs:
               tail -n 15 noah_report.txt
               echo '```'
             fi
+            for f in ci_artifacts/swarm_pass*.md; do
+              if [ -f "$f" ]; then
+                echo "### $f"
+                echo '```'
+                cat "$f"
+                echo '```'
+              fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload checkup reports
@@ -100,6 +121,7 @@ jobs:
             pyflakes.log
             noah_report.txt
             voice_report.txt
+            ci_artifacts/
           if-no-files-found: ignore
 
       - name: Post failure details to commit
