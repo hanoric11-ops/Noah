@@ -1372,6 +1372,10 @@ class Panel(QMainWindow):
             lambda: self._dictate_clicked("active_window"))
         QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(
             lambda: self._translate_screen_clicked("ru"))
+        QShortcut(QKeySequence("Ctrl+Shift+Space"), self).activated.connect(
+            self._open_quick_palette)
+        QShortcut(QKeySequence("Alt+Space"), self).activated.connect(
+            self._open_quick_palette)
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
