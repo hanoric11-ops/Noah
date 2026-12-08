@@ -1256,8 +1256,8 @@ class NoahCore:
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows", "настроен", "парк", "отлож")):
             keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status", "companion_mood", "park_resume"})
-        if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат")):
-            keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "workflow_builder", "browser_search", "browser_status", "browser_install"})
+        if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат", "канбан", "kanban", "доск")):
+            keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "workflow_builder", "workflow_kanban", "browser_search", "browser_status", "browser_install"})
         if any(k in low for k in ("модел", "оллам", "ollama", "gguf", "llamacpp", "llama.cpp", "мозг", "brain", "vram", "видеопамят", "квантов", "quant", "дообуч", "обучен", "finetune", "маршрут", "роут", "движок", "нейросет", "выгруз", "освобод", "мастер")):
             keep.update({"models_status", "models_recommend", "models_install", "models_select", "models_quant_plan", "models_quantize", "models_remove", "models_set_route", "models_setup_engine", "models_wizard", "brain_info", "brain_ipw", "brain_route", "brain_adaptive_status", "brain_finetune_check", "brain_finetune_plan", "brain_finetune_prepare", "brain_finetune_run", "brain_release_vram"})
         if any(k in low for k in ("rag", "раг", "папк", "документ", "индекс", "цитат", "разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност", "дайджест", "итог")):
@@ -1774,7 +1774,16 @@ class NoahCore:
             if cache_key and text_response:
                 self._answer_cache_put(cache_key, text_response)
             _record_helix_trace(status="ok", resp_text=str(text_response or ""))
-            return {"role": "assistant", "content": text_response}
+            _ret_msg: dict = {"role": "assistant", "content": text_response}
+            if _trace_tools or _trace_model:
+                _ret_msg["trace"] = {
+                    "tools": list(_trace_tools),
+                    "elapsed_ms": round((time.perf_counter() - _trace_t0) * 1000.0, 1),
+                    "provider": _trace_provider,
+                    "model": _trace_model,
+                    "profile": _trace_prof,
+                }
+            return _ret_msg
         except Exception as exc:
             _record_helix_trace(status="error", err=f"{type(exc).__name__}: {exc}")
             if type(exc).__name__ == "GenerationCancelled":
@@ -3227,6 +3236,18 @@ class NoahCore:
         if act == "park_list":
             return {"ok": True, "action": act, "parked": store.list_parked()}
 
+        if act == "avatar_beat":
+            from noah.avatar_effects import compute_audio_beat
+            pcm = message.get("pcm")
+            if pcm is not None:
+                lvl = compute_audio_beat(bytes(pcm) if not isinstance(pcm, (bytes, bytearray)) else pcm)
+            else:
+                try:
+                    lvl = max(0.0, min(1.0, float(message.get("level") or 0.0)))
+                except Exception:
+                    lvl = 0.0
+            return {"ok": True, "action": act, "beat_level": lvl}
+
         return {"ok": False, "action": act, "message": f"Неизвестное действие Главной: {act}"}
 
     @staticmethod
@@ -4257,10 +4278,17 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         except Exception:
             pass
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
-        bus.send({"type": "chat.assistant", "text": str(answer), "brain": "main",
-                  "ts": time.time(),
-                  "channel": message.get("channel"),
-                  "rid": message.get("rid")})
+        _asst_pkt = {
+            "type": "chat.assistant",
+            "text": str(answer),
+            "brain": "main",
+            "ts": time.time(),
+            "channel": message.get("channel"),
+            "rid": message.get("rid"),
+        }
+        if isinstance(result, dict) and isinstance(result.get("trace"), dict):
+            _asst_pkt["trace"] = result["trace"]
+        bus.send(_asst_pkt)
         return
 
     if msg_type == "chat.new_session":
@@ -4311,6 +4339,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         bus.send({"type": "chat.status", "state": "thinking",
                   "detail": f"генерирую альтернативный вариант №{variant}…"})
         ans = ""
+        regen_trace = None
         try:
             mem = getattr(core, "_memory", None)
             do_chat = getattr(core, "_do_chat", None)
@@ -4357,6 +4386,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 temp_val = min(1.15, 0.90 + 0.08 * max(0, variant - 2))
                 res = do_chat(regen_msgs, bypass_cache=True, temperature=temp_val)
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+                regen_trace = res.get("trace") if isinstance(res, dict) else None
                 # Контрольный повтор, если малая модель всё же выдала почти идентичную строку
                 norm_ans = " ".join(ans.lower().split())
                 if ans and any(" ".join(p.lower().split()) == norm_ans for p in prev_answers):
@@ -4368,6 +4398,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     ans2 = res2.get("content", "") if isinstance(res2, dict) else str(res2 or "")
                     if ans2 and " ".join(ans2.lower().split()) != norm_ans:
                         ans = ans2
+                        regen_trace = res2.get("trace") if isinstance(res2, dict) else regen_trace
                 if getattr(core, "_chat_seq", my_seq) != my_seq or (isinstance(res, dict) and res.get("cancelled")):
                     bus.send({"type": "chat.status", "state": "idle", "detail": "генерация остановлена"})
                     bus.send({
@@ -4398,6 +4429,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     "agent_mode": bool(message.get("agent_mode", False)),
                 })
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
+                regen_trace = res.get("trace") if isinstance(res, dict) else None
         except Exception as _rexc:
             ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
@@ -4407,6 +4439,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "brain": f"вариант №{variant}",
             "branch": True,
             "variant": variant,
+            "trace": regen_trace,
             "ts": time.time(),
             "channel": message.get("channel") or "text",
             "rid": message.get("rid"),
@@ -5479,6 +5512,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     auto_extra["workflows"] = wfs
                     auto_extra["active_workflow"] = wfs[0] if wfs else None
                     msg_out = "Сценарий удалён." if ok_d else f"Сценарий «{wf_name}» не найден."
+                elif act == "wf_kanban_board":
+                    kb = eng.kanban_board()
+                    auto_extra["kanban"] = kb
+                    msg_out = f"Канбан-доска: карточек {kb['total']}."
+                elif act == "wf_kanban_add":
+                    kb = eng.kanban_add(
+                        str(message.get("title") or wf_name),
+                        column=str(message.get("column") or "idea"),
+                        note=str(message.get("note") or ""),
+                    )
+                    auto_extra["kanban"] = kb
+                    msg_out = "Карточка добавлена на Канбан-доску." if kb.get("ok") else str(kb.get("error") or "Ошибка")
+                elif act == "wf_kanban_move":
+                    kb = eng.kanban_move(str(message.get("card_id") or ""), str(message.get("column") or "plan"))
+                    auto_extra["kanban"] = kb
+                    msg_out = "Карточка перемещена." if kb.get("ok") else str(kb.get("error") or "Ошибка")
+                elif act == "wf_kanban_delete":
+                    kb = eng.kanban_delete(str(message.get("card_id") or ""))
+                    auto_extra["kanban"] = kb
+                    msg_out = "Карточка удалена." if kb.get("ok") else str(kb.get("error") or "Ошибка")
                 else:
                     wfs = eng.list_workflows()
                     auto_extra["workflows"] = wfs
@@ -5728,6 +5781,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "home.action":
             res = core._home_action(message)
             bus.send({"type": "home.widgets", **res})
+            if res.get("beat_level") is not None:
+                bus.send({"type": "audio.beat", "level": float(res.get("beat_level") or 0.0)})
             if str(res.get("action") or "") == "reminder_done" and res.get("ok"):
                 items = core._reminders.pending(limit=30) if core._reminders else []
                 bus.send({"type": "reminders.list", "items": items})

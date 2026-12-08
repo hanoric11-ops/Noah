@@ -1256,6 +1256,8 @@ class Panel(QMainWindow):
         self._screen_changes_hour = 0
         # v0.8.0: стриминг ответа и плавающий баннер уведомлений
         self._bubbles: list[str] = []        # html-пузыри текущего диалога
+        self._chat_records: list[dict] = []  # структурированные записи для перерисовки trace/cards
+        self._expanded_traces: set[str] = set()
         self._stream_text: str | None = None # печатаемый сейчас ответ
         self._await_stream = False           # ждём ли стриминг после отправки
         self._voice_stream_active = False    # потоковая озвучка по предложениям
@@ -4260,6 +4262,8 @@ class Panel(QMainWindow):
         chat_split = QSplitter(Qt.Horizontal)
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
+        self.chat_view.setOpenLinks(False)
+        self.chat_view.anchorClicked.connect(self._on_chat_anchor_clicked)
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
         self.chat_view.setStyleSheet(
@@ -5920,8 +5924,111 @@ class Panel(QMainWindow):
         except Exception:
             self.wf_canvas = None
         v.addWidget(wf_card)
+
+        # ---- Блок 11: Канбан-доска идей и сценариев (workflows.json) ----
+        kb_card = self._card()
+        kbv = QVBoxLayout(kb_card)
+        kbv.setContentsMargins(16, 14, 16, 14)
+        kbv.setSpacing(8)
+        kbv.addWidget(self._card_title("Канбан-доска: Идея → План → В работе → Готово"))
+        kb_ctrl = FlowLayout(margin=0, spacing=8)
+        self.kb_title_ed = QLineEdit()
+        self.kb_title_ed.setPlaceholderText("Новая идея или задача для доски…")
+        self.kb_title_ed.setMinimumWidth(220)
+        self.kb_col_cmb = QComboBox()
+        for col_k, col_lbl in (("idea", "Идея"), ("plan", "План"), ("doing", "В работе"), ("done", "Готово")):
+            self.kb_col_cmb.addItem(col_lbl, col_k)
+        _no_wheel(self.kb_col_cmb)
+        btn_kb_add = QPushButton("＋ Карточка")
+        btn_kb_add.setObjectName("primary")
+        btn_kb_add.setCursor(Qt.PointingHandCursor)
+        btn_kb_add.clicked.connect(self._kanban_add_clicked)
+        btn_kb_move = QPushButton("↪ Перенести в колонку")
+        btn_kb_move.setObjectName("ghost")
+        btn_kb_move.setCursor(Qt.PointingHandCursor)
+        btn_kb_move.clicked.connect(self._kanban_move_clicked)
+        btn_kb_del = QPushButton("✕ Удалить")
+        btn_kb_del.setObjectName("danger")
+        btn_kb_del.setCursor(Qt.PointingHandCursor)
+        btn_kb_del.clicked.connect(self._kanban_del_clicked)
+        btn_kb_ref = QPushButton("↻ Обновить")
+        btn_kb_ref.setObjectName("ghost")
+        btn_kb_ref.setCursor(Qt.PointingHandCursor)
+        btn_kb_ref.clicked.connect(lambda: self.bus.send({"type": "automation.action", "action": "wf_kanban_board"}))
+        kb_ctrl.addWidget(self.kb_title_ed)
+        kb_ctrl.addWidget(self.kb_col_cmb)
+        kb_ctrl.addWidget(btn_kb_add)
+        kb_ctrl.addWidget(btn_kb_move)
+        kb_ctrl.addWidget(btn_kb_del)
+        kb_ctrl.addWidget(btn_kb_ref)
+        kbv.addLayout(kb_ctrl)
+
+        kb_cols_row = QHBoxLayout()
+        kb_cols_row.setSpacing(8)
+        self._kanban_lists: dict[str, QListWidget] = {}
+        for col_k, col_lbl in (("idea", "💡 Идея"), ("plan", "🗺 План"), ("doing", "⚙ В работе"), ("done", "✅ Готово")):
+            col_box = QVBoxLayout()
+            col_box.setSpacing(4)
+            col_box.addWidget(QLabel(col_lbl))
+            lst = QListWidget()
+            lst.setMaximumHeight(130)
+            lst.itemClicked.connect(lambda _it, ck=col_k: self._kanban_select_col(ck))
+            self._kanban_lists[col_k] = lst
+            col_box.addWidget(lst)
+            kb_cols_row.addLayout(col_box, 1)
+        kbv.addLayout(kb_cols_row)
+        self._kanban_active_col = "idea"
+        v.addWidget(kb_card)
         v.addStretch(1)
         return w
+
+    def _kanban_select_col(self, col_k: str) -> None:
+        self._kanban_active_col = str(col_k or "idea")
+
+    def _kanban_selected_card_id(self) -> str:
+        lists = getattr(self, "_kanban_lists", {}) or {}
+        act_col = getattr(self, "_kanban_active_col", "idea")
+        ordered = [act_col] + [k for k in lists if k != act_col]
+        for ck in ordered:
+            lst = lists.get(ck)
+            if lst is not None and lst.currentItem() is not None:
+                cid = str(lst.currentItem().data(Qt.UserRole) or "")
+                if cid:
+                    return cid
+        return ""
+
+    def _kanban_add_clicked(self) -> None:
+        ttl = self.kb_title_ed.text().strip() if hasattr(self, "kb_title_ed") else ""
+        if not ttl:
+            return
+        col = str(self.kb_col_cmb.currentData() or "idea")
+        self.kb_title_ed.clear()
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_add", "title": ttl, "column": col})
+
+    def _kanban_move_clicked(self) -> None:
+        cid = self._kanban_selected_card_id()
+        if not cid:
+            return
+        col = str(self.kb_col_cmb.currentData() or "plan")
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_move", "card_id": cid, "column": col})
+
+    def _kanban_del_clicked(self) -> None:
+        cid = self._kanban_selected_card_id()
+        if not cid:
+            return
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_delete", "card_id": cid})
+
+    def _fill_kanban_board(self, kb: dict) -> None:
+        lists = getattr(self, "_kanban_lists", {}) or {}
+        cols = kb.get("columns") if isinstance(kb, dict) else {}
+        if not isinstance(cols, dict):
+            return
+        for ck, lst in lists.items():
+            lst.clear()
+            for card in (cols.get(ck) or [])[:30]:
+                it = QListWidgetItem(str(card.get("title") or ""))
+                it.setData(Qt.UserRole, str(card.get("id") or ""))
+                lst.addItem(it)
 
     def _search_agents_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
@@ -10136,7 +10243,8 @@ class Panel(QMainWindow):
         return time.strftime("%H:%M", time.localtime(t))
 
     def _bubble_html(self, who: str, text: str, brain: str = "",
-                     ts: float | None = None) -> str:
+                     ts: float | None = None, trace: dict | None = None,
+                     trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
             meta = f'<span style="color:#ddd6fe;font-size:11px;font-weight:700;">Вы · {t}</span>'
@@ -10156,15 +10264,104 @@ class Panel(QMainWindow):
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
             meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            trace_html = ""
+            cards_html = ""
+            try:
+                from noah.chat_cards import (
+                    build_thought_timeline,
+                    extract_smart_cards,
+                    render_smart_cards_html,
+                    render_thought_timeline_html,
+                )
+                if trace_id and isinstance(trace, dict):
+                    tl = build_thought_timeline(trace, trace_id)
+                    if tl:
+                        expanded = trace_id in getattr(self, "_expanded_traces", set())
+                        trace_html = render_thought_timeline_html(tl, expanded=expanded)
+                use_cards = cards if cards is not None else extract_smart_cards(text, trace)
+                if use_cards:
+                    cards_html = render_smart_cards_html(use_cards)
+            except Exception:
+                pass
             body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
                     f'background-color:#151428; '
                     f'border:1px solid rgba(139,92,246,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px;">'
-                    f'{meta}<br>{self._esc(text)}</div>')
+                    f'{meta}<br>{self._esc(text)}{trace_html}{cards_html}</div>')
         return body
 
-    def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None) -> None:
-        self._bubbles.append(self._bubble_html(who, text, brain, ts))
+    def _rebuild_chat_bubbles(self) -> None:
+        self._bubbles = [
+            self._bubble_html(
+                rec["who"],
+                rec["text"],
+                rec.get("brain", ""),
+                rec.get("ts"),
+                trace=rec.get("trace"),
+                trace_id=rec.get("trace_id", ""),
+                cards=rec.get("cards"),
+            )
+            for rec in getattr(self, "_chat_records", [])
+        ]
+
+    def _on_chat_anchor_clicked(self, url: QUrl) -> None:
+        try:
+            scheme = str(url.scheme() or "").lower()
+            host = str(url.host() or "").lower()
+            path = str(url.path() or "").lstrip("/")
+            if scheme == "noah":
+                if host == "trace" and path:
+                    exp = getattr(self, "_expanded_traces", set())
+                    if path in exp:
+                        exp.remove(path)
+                    else:
+                        exp.add(path)
+                    self._expanded_traces = exp
+                    self._rebuild_chat_bubbles()
+                    self._flush_chat()
+                    return
+                if host == "nav":
+                    page_map = {
+                        "home": getattr(self, "PAGE_HOME", 0),
+                        "chat": getattr(self, "PAGE_CHAT", 1),
+                        "memory": getattr(self, "PAGE_MEMORY", 5),
+                        "mind": getattr(self, "PAGE_MIND", 6),
+                        "automation": getattr(self, "PAGE_AUTOMATION", 17),
+                    }
+                    if path in page_map and hasattr(self, "_nav"):
+                        self._nav(int(page_map[path]))
+                    return
+                if host == "open" and path:
+                    from urllib.parse import unquote as _unq
+                    raw_p = _unq(path)
+                    cand = Path(raw_p).expanduser()
+                    if not cand.is_absolute():
+                        from noah.paths import app_data_dir
+                        cand = (BASE_DIR / raw_p) if (BASE_DIR / raw_p).exists() else (app_data_dir() / raw_p)
+                    if cand.exists():
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(str(cand.resolve())))
+                    return
+        except Exception as exc:
+            log.debug("chat anchor click error: %s", exc)
+
+    def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None,
+                       trace: dict | None = None, cards: list[dict] | None = None) -> None:
+        if not hasattr(self, "_chat_records"):
+            self._chat_records = []
+        trace_id = f"tr-{len(self._chat_records) + 1}-{int((ts or time.time()) * 100) % 100000}" if trace else ""
+        rec = {
+            "who": who,
+            "text": text,
+            "brain": brain,
+            "ts": ts,
+            "trace": trace,
+            "trace_id": trace_id,
+            "cards": cards,
+        }
+        self._chat_records.append(rec)
+        self._bubbles.append(
+            self._bubble_html(who, text, brain, ts, trace=trace, trace_id=trace_id, cards=cards)
+        )
         self._flush_chat()
 
     def _flush_chat(self) -> None:
@@ -10187,6 +10384,8 @@ class Panel(QMainWindow):
 
     def _clear_chat(self) -> None:
         self._bubbles = []
+        self._chat_records = []
+        self._expanded_traces = set()
         self._stream_text = None
         self._await_stream = False
         self._voice_stream_active = False
@@ -10536,7 +10735,8 @@ class Panel(QMainWindow):
                 self._regen_answers = [final_text.strip()] if final_text.strip() else []
                 brain_lbl = str(msg.get("brain", "") or "")
             self._append_bubble("noah", final_text, brain_lbl,
-                               ts=msg.get("ts"))
+                               ts=msg.get("ts"), trace=msg.get("trace"),
+                               cards=msg.get("cards"))
             self._update_artifact_from_text(final_text)
             self._set_status("idle")
             if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
@@ -11265,6 +11465,8 @@ class Panel(QMainWindow):
                 if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
                     awf = msg["workflows"][0]
                 self.wf_canvas.set_workflow(awf, msg.get("last_run"))
+            if isinstance(msg.get("kanban"), dict):
+                self._fill_kanban_board(msg["kanban"])
             if msg.get("office_url"):
                 self._auto_office_url = str(msg.get("office_url"))
                 if msg.get("action") == "office_url":

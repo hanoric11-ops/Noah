@@ -170,6 +170,27 @@ register(
     )
 )
 
+def workflow_kanban(
+    action: str = "board",
+    title: str = "",
+    column: str = "idea",
+    card_id: str = "",
+    note: str = "",
+) -> str:
+    """Канбан-доска идей и сценариев: board | add | move | delete."""
+    from noah.workflow_builder import WorkflowEngine
+
+    eng = WorkflowEngine(DATA_DIR)
+    act = str(action or "board").strip().lower()
+    if act == "add":
+        return json.dumps(eng.kanban_add(title, column=column, note=note), ensure_ascii=False, indent=2)
+    if act == "move":
+        return json.dumps(eng.kanban_move(card_id, column), ensure_ascii=False, indent=2)
+    if act == "delete":
+        return json.dumps(eng.kanban_delete(card_id), ensure_ascii=False, indent=2)
+    return json.dumps(eng.kanban_board(), ensure_ascii=False, indent=2)
+
+
 register(
     Action(
         name="code_agent",
@@ -186,5 +207,25 @@ register(
         },
         risk="safe",
         func=code_agent,
+    )
+)
+
+register(
+    Action(
+        name="workflow_kanban",
+        description="Локальная Канбан-доска идей и сценариев автоматизации (Идея / План / В работе / Готово): просмотр, добавление и перемещение карточек",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["board", "add", "move", "delete"], "description": "Команда доски"},
+                "title": {"type": "string", "description": "Заголовок новой карточки (для add)"},
+                "column": {"type": "string", "enum": ["idea", "plan", "doing", "done"], "description": "Колонка: idea, plan, doing, done"},
+                "card_id": {"type": "string", "description": "ID карточки (для move или delete)"},
+                "note": {"type": "string", "description": "Короткое примечание к карточке"},
+            },
+            "required": [],
+        },
+        risk="safe",
+        func=workflow_kanban,
     )
 )

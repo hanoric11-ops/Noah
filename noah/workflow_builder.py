@@ -123,6 +123,15 @@ def _render_args(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     return rendered
 
 
+KANBAN_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("idea", "Идея"),
+    ("plan", "План"),
+    ("doing", "В работе"),
+    ("done", "Готово"),
+)
+_KANBAN_KEYS = {k for k, _ in KANBAN_COLUMNS}
+
+
 class WorkflowEngine:
     """Хранилище и исполнитель многошаговых сценариев с защитой рисковых действий."""
 
@@ -145,10 +154,14 @@ class WorkflowEngine:
                     wfs = [WorkflowDef.from_dict(w) for w in (raw.get("workflows") or []) if isinstance(w, dict)]
                     execs = list(raw.get("executions") or [])[-40:]
                     file_mtimes = dict(raw.get("file_mtimes") or {})
-                    return {"workflows": wfs, "executions": execs, "file_mtimes": file_mtimes}
+                    kanban = [
+                        c for c in (raw.get("kanban") or [])
+                        if isinstance(c, dict) and c.get("title")
+                    ][:120]
+                    return {"workflows": wfs, "executions": execs, "file_mtimes": file_mtimes, "kanban": kanban}
         except Exception:
             pass
-        return {"workflows": [], "executions": [], "file_mtimes": {}}
+        return {"workflows": [], "executions": [], "file_mtimes": {}, "kanban": []}
 
     def _save(self) -> None:
         try:
@@ -157,6 +170,7 @@ class WorkflowEngine:
                 "workflows": [asdict(w) for w in self._data["workflows"]],
                 "executions": list(self._data["executions"])[-40:],
                 "file_mtimes": dict(self._data["file_mtimes"]),
+                "kanban": list(self._data.get("kanban") or [])[:120],
             }
             self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -448,6 +462,87 @@ class WorkflowEngine:
             connections[prev_name] = {"main": [[{"node": nname, "type": "main", "index": 0}]]}
             prev_name = nname
         return {"name": wf["name"], "nodes": nodes, "connections": connections, "active": bool(wf["enabled"])}
+
+    # ── Kanban-доска идей и сценариев (Идея / План / В работе / Готово) ──
+    def _kanban_snapshot_unlocked(self) -> dict[str, Any]:
+        cards = list(self._data.get("kanban") or [])
+        columns = {k: [] for k, _ in KANBAN_COLUMNS}
+        for c in cards:
+            col = str(c.get("column") or "idea").lower()
+            if col not in _KANBAN_KEYS:
+                col = "idea"
+            columns[col].append(dict(c))
+        return {
+            "columns": columns,
+            "labels": dict(KANBAN_COLUMNS),
+            "counts": {k: len(v) for k, v in columns.items()},
+            "cards": cards,
+            "total": len(cards),
+        }
+
+    def kanban_board(self) -> dict[str, Any]:
+        with self._lock:
+            return {"ok": True, **self._kanban_snapshot_unlocked()}
+
+    def kanban_add(
+        self,
+        title: str,
+        *,
+        column: str = "idea",
+        note: str = "",
+        workflow_id: str = "",
+    ) -> dict[str, Any]:
+        clean = " ".join(str(title or "").split())[:160]
+        if not clean:
+            return {**self.kanban_board(), "ok": False, "error": "Укажите заголовок карточки."}
+        col = str(column or "idea").strip().lower()
+        if col not in _KANBAN_KEYS:
+            col = "idea"
+        with self._lock:
+            cards = self._data.setdefault("kanban", [])
+            card = {
+                "id": uuid.uuid4().hex[:8],
+                "title": clean,
+                "column": col,
+                "note": str(note or "").strip()[:300],
+                "workflow_id": str(workflow_id or "").strip()[:32],
+                "created_ts": int(time.time()),
+                "updated_ts": int(time.time()),
+            }
+            cards.insert(0, card)
+            self._data["kanban"] = cards[:120]
+            self._save()
+            return {"ok": True, "card": card, **self._kanban_snapshot_unlocked()}
+
+    def kanban_move(self, card_id: str, target_column: str) -> dict[str, Any]:
+        cid = str(card_id or "").strip()
+        col = str(target_column or "").strip().lower()
+        if col not in _KANBAN_KEYS:
+            return {**self.kanban_board(), "ok": False, "error": f"Недопустимая колонка «{target_column}»."}
+        with self._lock:
+            cards = self._data.setdefault("kanban", [])
+            found = None
+            for c in cards:
+                if str(c.get("id")) == cid:
+                    c["column"] = col
+                    c["updated_ts"] = int(time.time())
+                    found = dict(c)
+                    break
+            if found is None:
+                return {**self._kanban_snapshot_unlocked(), "ok": False, "error": "Карточка не найдена."}
+            self._save()
+            return {"ok": True, "card": found, **self._kanban_snapshot_unlocked()}
+
+    def kanban_delete(self, card_id: str) -> dict[str, Any]:
+        cid = str(card_id or "").strip()
+        with self._lock:
+            cards = self._data.setdefault("kanban", [])
+            before = len(cards)
+            self._data["kanban"] = [c for c in cards if str(c.get("id")) != cid]
+            if len(self._data["kanban"]) == before:
+                return {**self._kanban_snapshot_unlocked(), "ok": False, "error": "Карточка не найдена."}
+            self._save()
+            return {"ok": True, **self._kanban_snapshot_unlocked()}
 
 
 def create_workflow_canvas(parent=None):
