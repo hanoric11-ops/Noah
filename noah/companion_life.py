@@ -345,6 +345,10 @@ class CompanionLifeEngine:
 
             # 3. Перерыв для глаз/разминки при долгой непрерывной сессии
             last_break = float(self._state.get("last_break_ts", ts) or ts)
+            if last_break > ts:
+                # Симуляция времени или перевод системных часов назад
+                last_break = ts
+                self._state["last_break_ts"] = ts
             if (
                 candidate is None
                 and (ts - last_break) >= self._config.break_interval_min * 60.0

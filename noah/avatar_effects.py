@@ -7,10 +7,50 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass
 
 from noah import native_core
+
+
+_RE_GREETING = re.compile(
+    r"^(?:привет(?:ик)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+(?:день|вечер)|"
+    r"доброй\s+ночи|салют|хай|hello|hi|hey)\b",
+    re.IGNORECASE,
+)
+_RE_ERROR_TONE = re.compile(
+    r"\b(?:ошибк[аиу]|не\s+удалось|не\s+получилось|сбой|невозможно|отказано|провал)\b",
+    re.IGNORECASE,
+)
+_RE_SUCCESS_TONE = re.compile(
+    r"\b(?:готово|выполнено|успешно|сделано|сделал[а]?|создал[а]?|наш[ёе]л|нашла|"
+    r"рад\s+помочь|пожалуйста|отлично|супер|ура|завершено)\b",
+    re.IGNORECASE,
+)
+_RE_CURIOUS_TONE = re.compile(
+    r"(?:\?\s*$|\b(?:уточни(?:те)?|подскажи(?:те)?|какой\s+именно|давай\s+подумаем|хм+)\b)",
+    re.IGNORECASE,
+)
+
+
+def classify_reply_reaction(text: str, *, ok: bool = True) -> tuple[str, str, float]:
+    """Определить естественную эмоцию и жест аватара по тону ответа: (emotion, action, duration_s)."""
+    if not ok:
+        return ("alert", "shake", 2.6)
+    clean = str(text or "").strip()
+    if not clean:
+        return ("neutral", "", 0.0)
+    head = clean[:140]
+    if _RE_GREETING.search(head):
+        return ("happy", "wave", 2.2)
+    if _RE_ERROR_TONE.search(head) and not _RE_SUCCESS_TONE.search(head):
+        return ("alert", "shake", 2.4)
+    if len(clean) <= 280 and _RE_CURIOUS_TONE.search(clean) and not clean.startswith(("Готово", "Выполнено", "Отлично")):
+        return ("curious", "", 3.0)
+    if _RE_SUCCESS_TONE.search(head):
+        return ("happy", "nod", 2.0)
+    return ("neutral", "", 0.0)
 
 
 def compute_audio_beat(

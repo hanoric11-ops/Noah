@@ -6770,6 +6770,19 @@ class Panel(QMainWindow):
         self.avp_status_lbl.setWordWrap(True)
         self.avp_status_lbl.setAlignment(Qt.AlignCenter)
         pv.addWidget(self.avp_status_lbl)
+
+        self.avp_arch_lbl = QLabel("Архетип: авто-определение 3D-модели")
+        self.avp_arch_lbl.setWordWrap(True)
+        self.avp_arch_lbl.setAlignment(Qt.AlignCenter)
+        self.avp_arch_lbl.setStyleSheet("font-size: 11px; color: #38bdf8;")
+        pv.addWidget(self.avp_arch_lbl)
+
+        btn_reset_orbit = QPushButton("↺ Сбросить ракурс 3D")
+        btn_reset_orbit.setObjectName("miniGhost")
+        btn_reset_orbit.setCursor(Qt.PointingHandCursor)
+        btn_reset_orbit.setToolTip("Вернуть камеру предпросмотра в исходный ракурс (или двойной клик по модели)")
+        btn_reset_orbit.clicked.connect(self._avatar_reset_orbit)
+        pv.addWidget(btn_reset_orbit, 0, Qt.AlignHCenter)
         top_row.addWidget(prev_card, 0)
 
         # Правая карточка: Параметры + Тест мимики + Импорт
@@ -6903,19 +6916,31 @@ class Panel(QMainWindow):
         emo_flow.addWidget(b_nod)
         for albl, aname in (
             ("🖐 Помахать", "wave"),
+            ("🪑 Сесть / Встать", "sit_toggle"),
+            ("🙇 Поклон", "bow"),
+            ("🤔 Подумать", "think"),
+            ("💃 Танец", "dance"),
+            ("👀 Осмотреться", "look_around"),
+            ("🤲 Презентация", "present"),
             ("🎉 Радость!", "celebrate"),
             ("🧘 Потянуться", "stretch"),
+            ("🙅 Нет", "shake"),
         ):
             ab = QPushButton(albl)
             ab.setObjectName("miniGhost")
             ab.setCursor(Qt.PointingHandCursor)
             ab.clicked.connect(lambda _=False, act=aname: self._avatar_test_action(act))
             emo_flow.addWidget(ab)
+        b_sleep = QPushButton("😴 Сон")
+        b_sleep.setObjectName("miniGhost")
+        b_sleep.setCursor(Qt.PointingHandCursor)
+        b_sleep.clicked.connect(self._avatar_test_sleep)
+        emo_flow.addWidget(b_sleep)
         cv.addLayout(emo_flow)
 
         # Кнопки импорта своих моделей
         imp_row = FlowLayout(margin=0, spacing=8)
-        b_imp = QPushButton("＋ Импорт .vrm / .glb…")
+        b_imp = QPushButton("＋ Импорт .vrm / .glb / .obj…")
         b_imp.setObjectName("ghost")
         b_imp.setCursor(Qt.PointingHandCursor)
         b_imp.clicked.connect(self._avatar_import_vrm)
@@ -6987,12 +7012,47 @@ class Panel(QMainWindow):
             cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
             prev = Avatar(size=220, fps=24, parent=self._avp_stage_box,
                           renderer=rend, embedded=True, camera_mode=cam)
+            if hasattr(prev, "archetypeDetected"):
+                try:
+                    prev.archetypeDetected.connect(self._on_preview_archetype_detected)
+                except Exception:
+                    pass
             self._avp_stage_lay.addWidget(prev, 0, Qt.AlignCenter)
             self._avp_preview = prev
             prev.show()
             on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
             if hasattr(prev, "set_paused"):
                 prev.set_paused(not on_page)
+
+    @staticmethod
+    def _format_archetype_summary(info: dict) -> str:
+        if not isinstance(info, dict) or not info:
+            return "Тип: авто-определение 3D-модели"
+        lbl = str(info.get("archetypeLabelRu") or info.get("archetype_label") or info.get("archetype") or "3D-модель")
+        mouth_raw = str(info.get("mouthSource") or info.get("mouth_source") or "")
+        mouth_map = {
+            "vrm-expr": "VRM-мимика и речь",
+            "morph": "морф-липсинк",
+            "jaw-bone": "кость челюсти",
+            "expressive-fallback": "авто-мимика",
+            "pulse": "пульс-анимация",
+        }
+        parts = [lbl]
+        if mouth_raw:
+            parts.append(mouth_map.get(mouth_raw, mouth_raw))
+        fingers = int(info.get("fingerCount") or 0)
+        if fingers > 0:
+            parts.append(f"пальцы: {fingers}")
+        springs = int(info.get("springCount") or 0)
+        if springs > 0:
+            parts.append(f"физика: {springs}")
+        if info.get("hasRoboArm"):
+            parts.append("манипулятор")
+        return " · ".join(parts)
+
+    def _on_preview_archetype_detected(self, info: dict) -> None:
+        if hasattr(self, "avp_arch_lbl"):
+            self.avp_arch_lbl.setText(self._format_archetype_summary(info))
 
     def _sync_avatar_preview(self) -> None:
         prev = getattr(self, "_avp_preview", None)
@@ -7015,6 +7075,11 @@ class Panel(QMainWindow):
             self.avp_status_lbl.setText(
                 f"Активен: {name} · профиль «{getattr(self, '_profile_v', 'default')}» · рендер {rmode}"
             )
+        if hasattr(self, "avp_arch_lbl"):
+            info = prev.archetype_info() if hasattr(prev, "archetype_info") else alib.inspect_model_metadata(
+                alib.resolve_3d_model_path(cur), style_hint=cur
+            )
+            self.avp_arch_lbl.setText(self._format_archetype_summary(info))
 
     def _refresh_avatar_page(self) -> None:
         if not hasattr(self, "_avp_grid"):
@@ -7444,9 +7509,21 @@ class Panel(QMainWindow):
             if w is not None and hasattr(w, "trigger_action"):
                 w.trigger_action(name)
 
+    def _avatar_test_sleep(self) -> None:
+        for w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if w is not None and hasattr(w, "set_sleep"):
+                w.set_sleep(not bool(getattr(w, "_sleeping", False)))
+
+    def _avatar_reset_orbit(self) -> None:
+        prev = getattr(self, "_avp_preview", None)
+        if prev is not None and hasattr(prev, "reset_orbit"):
+            prev.reset_orbit()
+            if hasattr(prev, "trigger_nod"):
+                prev.trigger_nod()
+
     def _avatar_scan_folder(self) -> None:
         try:
-            folder = QFileDialog.getExistingDirectory(self, "Папка с 3D-моделями (.vrm / .glb)", str(Path.home()))
+            folder = QFileDialog.getExistingDirectory(self, "Папка с 3D-моделями (.vrm / .glb / .gltf / .obj)", str(Path.home()))
         except Exception:
             folder = ""
         if not folder:
@@ -11392,8 +11469,11 @@ class Panel(QMainWindow):
                                cards=msg.get("cards"))
             self._update_artifact_from_text(final_text)
             self._set_status("idle")
-            if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
-                self.avatar.set_emotion("happy", duration_s=2.5)
+            if self.avatar is not None:
+                if hasattr(self.avatar, "react_to_reply"):
+                    self.avatar.react_to_reply(final_text, ok=bool(msg.get("ok", True)))
+                elif hasattr(self.avatar, "set_emotion"):
+                    self.avatar.set_emotion("happy", duration_s=2.5)
             self._sessions_refresh.start()
             # v0.17.0 канальность: голосовые запросы — озвучиваем; чат — только
             # текст. При потоковой озвучке дочитываем только оставшийся хвост.
@@ -12336,6 +12416,10 @@ class Panel(QMainWindow):
 
     def _confirm_dialog(self, msg: dict) -> None:
         details = "\n".join(str(d) for d in msg.get("details", []))
+        if self.avatar is not None and hasattr(self.avatar, "set_state"):
+            self.avatar.set_state("waiting_confirm")
+            if hasattr(self.avatar, "set_emotion"):
+                self.avatar.set_emotion("curious", duration_s=8.0)
         box = QMessageBox(self)
         box.setWindowTitle("Ной просит подтверждение")
         box.setIcon(QMessageBox.Question)
@@ -12345,7 +12429,11 @@ class Panel(QMainWindow):
         box.setCheckBox(cb_rem)
         yes = box.addButton("Разрешить", QMessageBox.YesRole)
         box.addButton("Запретить", QMessageBox.NoRole)
-        box.exec()
+        try:
+            box.exec()
+        finally:
+            if self.avatar is not None and hasattr(self.avatar, "set_state"):
+                self.avatar.set_state("idle")
         self.bus.send({
             "type": "action.confirm_response",
             "id": msg.get("id"),
@@ -13248,7 +13336,7 @@ class Panel(QMainWindow):
         try:
             path, _ = QFileDialog.getOpenFileName(
                 self,
-                "Импорт 3D-аватара (.vrm / .glb)",
+                "Импорт 3D-аватара (.vrm / .glb / .gltf / .obj)",
                 str(Path.home()),
                 "3D-аватары (*.vrm *.glb *.gltf *.obj *.fbx);;Все файлы (*)",
             )

@@ -362,8 +362,19 @@ def save_share_chunk(
         return {"ok": False, "message": "Некорректный base64 чанка."}
 
     max_b64_len = (max_bytes * 4) // 3 + 16
+    now = time.time()
     with _CHUNK_LOCK:
-        st = _SHARE_CHUNKS.setdefault(uid, {"name": clean_name, "total": total, "parts": {}, "b64_len": 0, "ts": time.time()})
+        # Чистка просроченных незавершённых чанковых загрузок (>1 ч)
+        stale_uids = [k for k, v in _SHARE_CHUNKS.items() if now - float(v.get("ts") or 0.0) > 3600.0]
+        for k in stale_uids:
+            _SHARE_CHUNKS.pop(k, None)
+        if uid not in _SHARE_CHUNKS and len(_SHARE_CHUNKS) >= 32:
+            oldest = min(_SHARE_CHUNKS.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[0]
+            _SHARE_CHUNKS.pop(oldest, None)
+        st = _SHARE_CHUNKS.setdefault(uid, {"name": clean_name, "total": total, "parts": {}, "b64_len": 0, "ts": now})
+        if st["name"] != clean_name or int(st["total"]) != total:
+            return {"ok": False, "message": "Параметры чанка не совпадают с началом загрузки."}
+        st["ts"] = now
         if seq not in st["parts"]:
             st["b64_len"] += len(part_b64)
         if st["b64_len"] > max_b64_len:

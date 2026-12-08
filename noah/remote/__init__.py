@@ -65,6 +65,29 @@ _FORBIDDEN_SHARE_EXTS = {
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf",
     ".scr", ".msi", ".dll", ".sys", ".com", ".pif", ".sh", ".hta",
 }
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _strict_bool(val: object, default: bool = False) -> bool:
+    """Строгое приведение JSON-значения к bool (строки 'false'/'0'/'no' -> False)."""
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "on", "да"):
+            return True
+        if s in ("false", "0", "no", "off", "нет", ""):
+            return False
+        return False
+    return False
 
 _STATE_LOCK = threading.Lock()
 _ACTIVE_SERVER: "RemoteServer | None" = None
@@ -84,21 +107,31 @@ def _office_dir() -> Path:
 
 
 def _safe_office_path(raw_name: str) -> Path | None:
-    """Безопасный путь офисного документа (внутри data/office/ или Documents)."""
+    """Безопасный путь офисного документа (строго внутри data/office/)."""
     txt = str(raw_name or "").strip()
-    if not txt:
+    if not txt or "\x00" in txt:
         return None
+    odir = _office_dir().resolve()
     if os.path.isabs(txt):
         try:
-            from noah.actions.office import _safe_path
-            return _safe_path(txt)
+            cand = Path(txt).resolve()
+            if not cand.is_relative_to(odir) or cand.name.startswith("."):
+                return None
+            if cand.suffix.lower() not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
+                return None
+            stem = cand.stem.upper()
+            if stem in _WIN_RESERVED_NAMES:
+                return None
+            return cand
         except Exception:
             return None
     name = os.path.basename(txt.replace("\\", "/")).strip()
     if not name or name in (".", "..") or name.startswith("."):
         return None
-    ext = os.path.splitext(name)[1].lower()
-    if ext not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
+    stem, ext = os.path.splitext(name)
+    if stem.upper() in _WIN_RESERVED_NAMES:
+        return None
+    if ext.lower() not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
         return None
     return _office_dir() / name
 
@@ -192,13 +225,19 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
 
 def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
     """Нормализовать имя файла для локального LAN-обмена (PairDrop)."""
-    name = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
+    raw = str(raw_name or "")
+    if "\x00" in raw:
+        return False, "", "Недопустимый нулевой байт в имени файла."
+    name = os.path.basename(raw.replace("\\", "/")).strip()
     if not name or name in (".", "..") or name.startswith("."):
         return False, "", "Недопустимое имя файла."
     cleaned = re.sub(r"[^A-Za-zА-Яа-яЁё0-9._\-\s()]", "_", name).strip()
     if not cleaned or cleaned in (".", ".."):
         return False, "", "Имя файла пустое после нормализации."
-    ext = os.path.splitext(cleaned)[1].lower()
+    stem, ext_raw = os.path.splitext(cleaned)
+    if stem.strip().upper() in _WIN_RESERVED_NAMES:
+        return False, "", f"Зарезервированное системное имя файла «{stem}»."
+    ext = ext_raw.lower()
     if ext in _FORBIDDEN_SHARE_EXTS:
         return False, "", f"Расширение «{ext}» запрещено политикой LAN-обмена."
     return True, cleaned[:120], ""
@@ -660,11 +699,16 @@ class _RemoteState:
         act = REGISTRY.get(str(name))
         if act is None:
             return f"Неизвестное действие: {name}"
-        if act.risk_for(args or {}) == "confirm" and not confirmed:
+        safe_args = args if isinstance(args, dict) else {}
+        try:
+            risk = act.risk_for(safe_args)
+        except Exception as e:
+            return f"Неверные параметры для «{name}»: {e}"
+        if risk == "confirm" and not (confirmed is True):
             return (f"Действие «{name}» требует подтверждения — нажмите "
                     "подтверждение на телефоне (confirmed).")
         try:
-            return str(act.func(**(args or {})))
+            return str(act.func(**safe_args))
         except TypeError as e:
             return f"Неверные параметры для «{name}»: {e}"
         except Exception as e:
@@ -1968,7 +2012,9 @@ async function loadRemoteDeck() {{
           const b = document.createElement('b');
           b.textContent = wf.name || wf.id;
           const sp = document.createElement('div');
-          sp.innerHTML = '<span>' + ((wf.steps || []).length) + ' шагов · ' + (wf.trigger || 'manual') + '</span>';
+          const spSpan = document.createElement('span');
+          spSpan.textContent = String((wf.steps || []).length) + ' шагов · ' + String(wf.trigger || 'manual');
+          sp.appendChild(spSpan);
           info.appendChild(b);
           info.appendChild(sp);
           const btn = document.createElement('button');
@@ -2564,12 +2610,14 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/relay/reconnect":
             from noah.config import load as load_cfg
             rc = ((load_cfg() or {}).get("remote") or {}).get("relay") or {}
+            raw_td = body.get("trusted_devices") if "trusted_devices" in body else (rc.get("trusted_devices") or [])
+            td = [str(x) for x in raw_td] if isinstance(raw_td, list) else []
             st = configure_relay(
-                enabled=bool(body.get("enabled", rc.get("enabled", True))),
+                enabled=_strict_bool(body.get("enabled"), default=bool(rc.get("enabled", True))),
                 url=str(body.get("url") or rc.get("url") or ""),
                 secret=str(body.get("secret") or rc.get("secret") or ""),
                 node_id=str(body.get("node_id") or rc.get("node_id") or "default"),
-                trusted_devices=list(body.get("trusted_devices") if "trusted_devices" in body else (rc.get("trusted_devices") or [])),
+                trusted_devices=td,
                 client_key=str(body.get("client_key") or rc.get("client_key") or ""),
             )
             self._json(200, {"ok": True, "relay": st})
@@ -2651,8 +2699,8 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/confirm":
             res = self.state.resolve_confirm(
                 str(body.get("id") or ""),
-                bool(body.get("approved")),
-                bool(body.get("remember", False)),
+                _strict_bool(body.get("approved"), default=False),
+                _strict_bool(body.get("remember"), default=False),
             )
             self._json(200 if res.get("ok") else 404, res)
             return
@@ -2665,19 +2713,33 @@ class _Handler(BaseHTTPRequestHandler):
             if not kind:
                 self._json(400, {"ok": False, "error": "Укажите kind тяжёлой задачи."})
                 return
+            try:
+                sync_wait_s = float(body.get("sync_wait_s") or 0.0)
+            except (ValueError, TypeError):
+                self._json(400, {"ok": False, "error": "Некорректное значение sync_wait_s."})
+                return
+            if sync_wait_s != sync_wait_s:  # NaN
+                sync_wait_s = 0.0
             job = start_heavy_job(
                 kind=kind,
                 prompt=str(body.get("prompt") or ""),
                 params=body.get("params") if isinstance(body.get("params"), dict) else {},
-                confirmed=bool(body.get("confirmed", False)),
-                sync_wait_s=max(0.0, min(25.0, float(body.get("sync_wait_s") or 0.0))),
+                confirmed=_strict_bool(body.get("confirmed"), default=False),
+                sync_wait_s=max(0.0, min(25.0, sync_wait_s)),
             )
             self._json(200, {"ok": True, **job})
             return
         if parsed.path == "/api/action":
             name = str(body.get("name", "") or "")
-            args = body.get("args") or {}
-            confirmed = bool(body.get("confirmed", False))
+            raw_args = body.get("args")
+            if raw_args is None:
+                args = {}
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                self._json(400, {"ok": False, "error": "Параметр args должен быть JSON-объектом."})
+                return
+            confirmed = _strict_bool(body.get("confirmed"), default=False)
             result = self.state.run_action(name, args, confirmed)
             self.state.record_usage("action", name)
             self._json(200, {"ok": True, "result": result})
@@ -2697,7 +2759,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/whitelist/auto":
             from noah.supervisor import adapt_whitelist_from_config, set_auto_adapt_enabled
-            enabled = bool(body.get("enabled", True))
+            enabled = _strict_bool(body.get("enabled"), default=True)
             r = set_auto_adapt_enabled(enabled, who="remote_mobile")
             rep = adapt_whitelist_from_config(who="remote_mobile_enable") if (r.get("ok") and enabled) else None
             msg = (rep.get("summary") if rep else r.get("error") or ("Автоадаптация включена." if enabled else "Автоадаптация выключена."))
@@ -2829,11 +2891,17 @@ class _Handler(BaseHTTPRequestHandler):
             })
             return
         if parsed.path == "/api/share/chunk":
+            try:
+                seq = int(body.get("seq") if body.get("seq") is not None else 0)
+                total = int(body.get("total") if body.get("total") is not None else 0)
+            except (ValueError, TypeError):
+                self._json(400, {"ok": False, "message": "Некорректные значения seq/total."})
+                return
             res = save_share_chunk(
                 upload_id=str(body.get("upload_id") or ""),
                 name=str(body.get("name") or ""),
-                seq=int(body.get("seq") or 0),
-                total=int(body.get("total") or 0),
+                seq=seq,
+                total=total,
                 data_b64=str(body.get("data_b64") or ""),
                 max_bytes=MAX_SHARE_BYTES,
             )
@@ -2853,7 +2921,7 @@ class _Handler(BaseHTTPRequestHandler):
             ok_tg, msg_tg = send_telegram_file(
                 target,
                 caption=str(body.get("caption") or f"PairDrop: {clean_name}"),
-                as_photo=bool(body.get("as_photo", False)),
+                as_photo=_strict_bool(body.get("as_photo"), default=False),
             )
             self._json(200 if ok_tg else 400, {"ok": ok_tg, "message": msg_tg})
             return

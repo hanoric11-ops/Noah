@@ -1105,16 +1105,38 @@ def remove_allowed_host(host: str, who: str = "") -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
-def resolved_allowed_ips() -> set[str]:
-    """IP-адреса белого списка (DNS один раз за период, ошибки — не фатал)."""
+def resolved_allowed_ips(timeout_s: float = 2.0) -> set[str]:
+    """IP-адреса белого списка (быстрый параллельный DNS с коротким бюджетом)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     ips: set[str] = {"127.0.0.1", "::1"}
-    for host, _why in get_allowed_hosts():
+    hosts = [h for h, _why in get_allowed_hosts() if str(h or "").strip()]
+    if not hosts:
+        return ips
+
+    getaddr = _SOCKET_GUARD_ORIG.get("getaddrinfo") or socket.getaddrinfo
+
+    def _resolve_one(h: str) -> list[str]:
         try:
-            infos = socket.getaddrinfo(host, None)
-            for info in infos:
-                ips.add(str(info[4][0]))
+            return [str(info[4][0]) for info in getaddr(h, None)]
         except OSError:
-            continue
+            return []
+
+    ex = ThreadPoolExecutor(max_workers=min(12, len(hosts)))
+    try:
+        futs = [ex.submit(_resolve_one, h) for h in hosts]
+        deadline = time.monotonic() + max(0.2, float(timeout_s))
+        for fut in futs:
+            rem = max(0.0, deadline - time.monotonic())
+            if rem <= 0.0:
+                break
+            try:
+                for addr in fut.result(timeout=rem):
+                    ips.add(addr)
+            except Exception:
+                continue
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
     return ips
 
 
@@ -1274,12 +1296,24 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                 if _ip_in_allowed(ip, set()):
                     return _SOCKET_GUARD_ORIG["connect"](self, address)
 
+                effective_host = mapped_host or ("" if _is_ip_literal(orig_host) else orig_host)
                 rules_ips = (supervisor._rules.get("allowed_ips")
                              if (supervisor is not None and isinstance(getattr(supervisor, "_rules", None), dict))
                              else None)
+                if not rules_ips and effective_host:
+                    if is_host_allowed(effective_host):
+                        with _LIVE_IP_CACHE_LOCK:
+                            _LIVE_IP_CACHE.add(ip)
+                        return _SOCKET_GUARD_ORIG["connect"](self, address)
+                    adapt_res = evaluate_and_adapt_host(effective_host, service=effective_host, source="socket_guard")
+                    if adapt_res.get("ok"):
+                        with _LIVE_IP_CACHE_LOCK:
+                            _LIVE_IP_CACHE.add(ip)
+                        return _SOCKET_GUARD_ORIG["connect"](self, address)
+                    _deny(ip, port, host=effective_host, reason=str(adapt_res.get("reason") or ""))
+
                 allowed = set(rules_ips) if rules_ips else _get_cached_allowed_ips()
                 if not _ip_in_allowed(ip, allowed):
-                    effective_host = mapped_host or ("" if _is_ip_literal(orig_host) else orig_host)
                     deny_reason = ""
                     if effective_host:
                         if is_host_allowed(effective_host):

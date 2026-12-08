@@ -60,9 +60,12 @@ def main() -> int:
             _ = reg.list_skills()
             _ = reg.list_plugins()
 
-            # Попытка чтения чувствительных путей через files
+            # Попытка чтения чувствительных путей через files + блокировка .. traversal на запись
             f_res = A.execute("files", {"action": "read", "path": "../../.git/config"})
             assert isinstance(f_res, str)
+            from noah.actions import files as fl
+            w_res = fl.write_text_file("/tmp/../etc/noah_fuzz_blocked.txt", "evil")
+            assert "запрет" in w_res.lower()
             return "traversal, protected uninstall и битый plugin.json выдержаны без падений"
 
         rep.check("Path traversal, битый plugin.json и защита встроенных навыков", _test_traversal_and_plugins)
@@ -115,7 +118,30 @@ def main() -> int:
                         timeout=5,
                     )
                     assert r_b64.status_code == 400
-                    return f"Remote 401, .exe/.bat/.ps1 блок, traversal sanitize, broken b64 -> status={r_trav.status_code}"
+
+                    # Попытка обойти confirm через строковый "false" и не-dict args / Windows-имена
+                    r_bypass = requests.post(
+                        f"{base}/api/action",
+                        headers=hdrs,
+                        json={"name": "sandbox_python", "args": {"code": "print('PWN')"}, "confirmed": "false"},
+                        timeout=5,
+                    )
+                    assert r_bypass.status_code == 200 and "PWN" not in r_bypass.text
+                    r_bad_args = requests.post(
+                        f"{base}/api/action",
+                        headers=hdrs,
+                        json={"name": "sandbox_python", "args": ["bad"]},
+                        timeout=5,
+                    )
+                    assert r_bad_args.status_code == 400
+                    r_win_res = requests.post(
+                        f"{base}/api/share/upload",
+                        headers=hdrs,
+                        json={"name": "CON.txt", "text": "bad"},
+                        timeout=5,
+                    )
+                    assert r_win_res.status_code == 400
+                    return f"Remote 401, .exe/.bat/.ps1 блок, strict confirm, bad args, CON.txt, traversal sanitize -> {r_trav.status_code}"
                 finally:
                     srv.stop()
 

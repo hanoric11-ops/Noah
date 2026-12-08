@@ -38,7 +38,7 @@ def avatar_list() -> str:
                 tag = "✓ готов (Web3D VRM)"
             elif info.get("ready"):
                 tag = "✓ готов"
-            elif fmt in ("glb", "gltf"):
+            elif fmt in ("glb", "gltf", "obj"):
                 tag = "готов для Web3D (для 2D-режима можно avatar_render)"
             else:
                 tag = "спрайты не готовы"
@@ -57,7 +57,7 @@ def avatar_add_file(path: str) -> str:
     except RuntimeError as e:
         return f"Не удалось добавить модель: {e}"
     fmt = str(entry.get("format") or "").lower()
-    if fmt == "vrm":
+    if fmt == "vrm" or (fmt in ("glb", "gltf", "obj") and alib.is_valid_3d_geometry_file(entry.get("path"))):
         hint = "Модель готова для Web3D — активируйте через avatar_select."
     else:
         hint = "Сгенерируйте спрайты (avatar_render) и активируйте (avatar_select)."

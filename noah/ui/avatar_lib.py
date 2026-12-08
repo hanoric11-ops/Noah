@@ -830,18 +830,256 @@ def portrait_path(style: str) -> Path | None:
     return None
 
 
+def is_valid_3d_geometry_file(path: Path | str | None) -> bool:
+    """Проверить, что локальный .vrm/.glb/.gltf/.obj содержит валидную 3D-структуру."""
+    if path is None:
+        return False
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size < 120:
+            return False
+        ext = p.suffix.lower()
+        if ext in (".glb", ".vrm"):
+            with p.open("rb") as fh:
+                hdr = fh.read(12)
+            return len(hdr) >= 12 and hdr[:4] == b"glTF"
+        if ext == ".gltf":
+            txt = p.read_text(encoding="utf-8", errors="ignore")[:131072]
+            data = json.loads(txt)
+            return isinstance(data, dict) and ("asset" in data or "meshes" in data or "nodes" in data)
+        if ext == ".obj":
+            has_v = False
+            has_f = False
+            with p.open("r", encoding="utf-8", errors="ignore") as fh:
+                for idx, line in enumerate(fh):
+                    if idx > 8000 or (has_v and has_f):
+                        break
+                    s = line.lstrip()
+                    if s.startswith("v "):
+                        has_v = True
+                    elif s.startswith("f "):
+                        has_f = True
+            return has_v and has_f
+    except Exception:
+        return False
+    return False
+
+
+_ARCH_HUMAN_BONES = frozenset({
+    "hips", "pelvis", "spine", "chest", "upperchest", "neck", "head",
+    "shoulder", "upperarm", "lowerarm", "forearm", "hand", "palm",
+    "upperleg", "lowerleg", "thigh", "shin", "foot",
+})
+
+
+def inspect_model_metadata(path: Path | str | None, style_hint: str = "") -> dict:
+    """Быстрая мета-классификация 3D-файла (архетип, лицо, кости) без WebGL."""
+    import re
+    import struct
+
+    base = {
+        "archetype": "object",
+        "subtype": "prop_device",
+        "archetype_label": "Предмет / Объект",
+        "mouth_source": "pulse",
+        "has_vrm": False,
+        "bones_count": 0,
+        "morph_count": 0,
+        "clip_count": 0,
+    }
+    p = Path(path) if path is not None else None
+    hint_low = f"{style_hint} {(p.stem if p else '')}".lower()
+    ext = p.suffix.lower() if p else ""
+
+    node_names: list[str] = [hint_low]
+    morph_names: list[str] = []
+    clip_names: list[str] = []
+    vrm_exprs: list[str] = []
+    has_vrm = False
+    bones_count = 0
+
+    if p is not None and p.is_file():
+        try:
+            gltf = None
+            if ext in (".glb", ".vrm"):
+                with p.open("rb") as fh:
+                    hdr = fh.read(12)
+                    if len(hdr) == 12 and hdr[:4] == b"glTF":
+                        c_hdr = fh.read(8)
+                        if len(c_hdr) == 8:
+                            c_len, c_type = struct.unpack("<II", c_hdr)
+                            if c_type == 0x4E4F534A and 0 < c_len <= 16 * 1024 * 1024:
+                                gltf = json.loads(fh.read(c_len).decode("utf-8", errors="ignore"))
+            elif ext == ".gltf":
+                gltf = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+            elif ext == ".obj":
+                verts: list[tuple[float, float, float]] = []
+                obj_names: list[str] = [p.stem]
+                with p.open("r", encoding="utf-8", errors="ignore") as fh:
+                    for idx, raw in enumerate(fh):
+                        if idx > 40_000:
+                            break
+                        s = raw.strip()
+                        if s.startswith(("o ", "g ")):
+                            obj_names.append(s[2:].strip())
+                        elif s.startswith("v "):
+                            parts = s.split()
+                            if len(parts) >= 4:
+                                try:
+                                    verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+                                except ValueError:
+                                    pass
+                node_names.extend(obj_names)
+                if len(verts) >= 16:
+                    xs = [v[0] for v in verts]
+                    ys = [v[1] for v in verts]
+                    zs = [v[2] for v in verts]
+                    cx = (min(xs) + max(xs)) * 0.5
+                    cy = (min(ys) + max(ys)) * 0.5
+                    cz = (min(zs) + max(zs)) * 0.5
+                    sx = max(1e-4, max(xs) - min(xs))
+                    sy = max(1e-4, max(ys) - min(ys))
+                    sz = max(1e-4, max(zs) - min(zs))
+                    cubic_ratio = max(sx, sy, sz) / max(1e-4, min(sx, sy, sz))
+                    radii = [((v[0] - cx) ** 2 + (v[1] - cy) ** 2 + (v[2] - cz) ** 2) ** 0.5 for v in verts]
+                    mean_r = sum(radii) / len(radii)
+                    cv = ((sum((r - mean_r) ** 2 for r in radii) / len(radii)) ** 0.5 / mean_r) if mean_r > 1e-4 else 1.0
+                    if cubic_ratio <= 1.28 and cv <= 0.145:
+                        base.update({
+                            "archetype": "sphere",
+                            "subtype": "energy_orb",
+                            "archetype_label": "Шар / Сфера",
+                        })
+                        return base
+
+            if isinstance(gltf, dict):
+                exts = gltf.get("extensions") or {}
+                has_vrm = bool(ext == ".vrm" or "VRM" in exts or "VRMC_vrm" in exts)
+                nodes = gltf.get("nodes") or []
+                skins = gltf.get("skins") or []
+                joint_ids: set[int] = set()
+                for sk in skins:
+                    for j in sk.get("joints") or []:
+                        if isinstance(j, int):
+                            joint_ids.add(j)
+                bones_count = len(joint_ids)
+                for n in nodes:
+                    if isinstance(n, dict) and n.get("name"):
+                        node_names.append(str(n["name"]))
+                for mesh in gltf.get("meshes") or []:
+                    if isinstance(mesh, dict):
+                        if mesh.get("name"):
+                            node_names.append(str(mesh["name"]))
+                        t_names = (mesh.get("extras") or {}).get("targetNames") or []
+                        for tn in t_names:
+                            morph_names.append(str(tn))
+                        for prim in mesh.get("primitives") or []:
+                            pt = (prim.get("extras") or {}).get("targetNames") or []
+                            for tn in pt:
+                                morph_names.append(str(tn))
+                for anim in gltf.get("animations") or []:
+                    if isinstance(anim, dict) and anim.get("name"):
+                        clip_names.append(str(anim["name"]))
+                if has_vrm:
+                    v0 = exts.get("VRM") or {}
+                    for bg in (v0.get("blendShapeMaster") or {}).get("blendShapeGroups") or []:
+                        if bg.get("presetName") or bg.get("name"):
+                            vrm_exprs.append(str(bg.get("presetName") or bg.get("name")).lower())
+                    v1 = exts.get("VRMC_vrm") or {}
+                    preset = (v1.get("expressions") or {}).get("preset") or {}
+                    vrm_exprs.extend(str(k).lower() for k in preset.keys())
+        except Exception:
+            pass
+
+    joined = " ".join(node_names + clip_names).lower()
+    tokens = set(re.findall(r"[a-zа-яё0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", " ".join(node_names + clip_names)).lower()))
+
+    human_role_hits = sum(1 for kw in _ARCH_HUMAN_BONES if kw in joined)
+    has_wings = bool(re.search(r"wing|крыл|feather|pinion", joined))
+    has_tail = bool(re.search(r"(?<![a-z])(tail|хвост)", joined)) and not bool(re.search(r"hair_?tail|ponytail|pigtail|twintail", joined))
+    is_dragon = bool(tokens & {"dragon", "wyvern", "drake", "дракон"})
+    is_fantasy = is_dragon or bool(tokens & {"griffin", "phoenix", "pegasus", "unicorn", "demon", "fairy", "monster", "golem", "slime", "ghost", "spirit", "фэнтези", "монстр", "слайм"})
+    is_feline = bool(tokens & {"cat", "kitten", "kitty", "neko", "feline", "tiger", "lion", "кот", "кошка"})
+    is_canine = bool(tokens & {"dog", "puppy", "wolf", "fox", "hound", "собака", "волк", "лиса"})
+    is_bird = bool(tokens & {"bird", "owl", "eagle", "crow", "raven", "parrot", "duck", "птица", "сова"})
+    is_aqua = bool(tokens & {"fish", "shark", "whale", "dolphin", "рыба", "акула"})
+    is_sphere = bool(tokens & {"sphere", "orb", "ball", "globe", "planet", "eyeball", "шар", "сфера"})
+    is_robot = bool(tokens & {"robot", "android", "cyborg", "mech", "mecha", "робот", "андроид"})
+    is_human = bool(tokens & {"human", "man", "woman", "girl", "boy", "person", "character", "samurai", "knight", "ninja", "avatar", "anime", "vroid", "человек"})
+    is_prop = bool(tokens & {"chair", "table", "cup", "mug", "sword", "weapon", "book", "crystal", "gem", "box", "cube", "lamp", "vehicle", "car", "ship", "drone", "кристалл", "предмет"})
+
+    if has_vrm:
+        arch, sub, lbl = "humanoid", "human_vrm", ("Гуманоид (VRM с крыльями)" if has_wings else "Гуманоид (VRM)")
+    elif human_role_hits >= 5 and not (is_dragon or (has_wings and is_fantasy)):
+        arch = "humanoid"
+        sub = "robot_humanoid" if is_robot else "human_rigged"
+        lbl = "Гуманоид-робот" if is_robot else "Гуманоид (со скелетом)"
+    elif is_sphere and bones_count <= 2 and not is_human and not is_prop:
+        arch, sub, lbl = "sphere", "energy_orb", "Шар / Сфера"
+    elif is_dragon or (is_fantasy and not is_human) or (has_wings and not is_bird and human_role_hits < 5):
+        arch = "fantasy"
+        sub = "dragon" if is_dragon else ("winged_creature" if has_wings else "fantasy_biped")
+        lbl = "Фэнтези-существо (дракон)" if is_dragon else "Фэнтези-существо"
+    elif is_feline or is_canine or is_bird or is_aqua or ((has_tail or bool(tokens & {"animal", "pet", "quadruped", "животное"})) and human_role_hits < 5 and not is_prop):
+        arch = "animal"
+        if is_feline:
+            sub, lbl = "feline", "Животное (кошачье)"
+        elif is_canine:
+            sub, lbl = "canine", "Животное (псовое)"
+        elif is_bird:
+            sub, lbl = "bird", "Животное (птица)"
+        elif is_aqua:
+            sub, lbl = "aquatic", "Животное (водное)"
+        else:
+            sub, lbl = "quadruped", "Животное (питомец)"
+    elif is_human and not is_prop:
+        arch, sub, lbl = "humanoid", "human_static", "Гуманоид (авто-скелет)"
+    else:
+        arch, sub, lbl = "object", "prop_device", "Предмет / Объект"
+
+    m_low = " ".join(morph_names).lower()
+    has_mouth_morph = bool(re.search(r"mouth_?open|mouse_?open|jaw_?open|jawopen|viseme_aa|mth_a|fcl_mth_a|lip_a|\baa\b", m_low))
+    has_jaw_bone = bool(re.search(r"jaw|mandible|lower_?beak|chin", joined))
+    has_emo_morph = bool(re.search(r"smile|happy|surprised|angry|sad|joy", m_low))
+    if has_vrm and (any(k in ("a", "aa", "ih", "ou", "ee", "oh") for k in vrm_exprs) or not vrm_exprs):
+        mouth_src = "vrm-expr"
+    elif has_mouth_morph:
+        mouth_src = "morph"
+    elif has_jaw_bone:
+        mouth_src = "jaw-bone"
+    elif has_emo_morph:
+        mouth_src = "expressive-fallback"
+    else:
+        mouth_src = "pulse"
+
+    return {
+        "archetype": arch,
+        "subtype": sub,
+        "archetype_label": lbl,
+        "mouth_source": mouth_src,
+        "has_vrm": has_vrm,
+        "bones_count": bones_count,
+        "morph_count": len(morph_names),
+        "clip_count": len(clip_names),
+    }
+
+
 def style_ready(style: str) -> bool:
-    """Стиль можно показывать? (встроенный, спрайты, портрет, каталожная модель или custom .vrm)."""
+    """Стиль можно показывать? (встроенный, спрайты, портрет, каталожная модель или свой 3D)."""
     if is_builtin(style):
         return True
     cp = custom_path(style)
-    if cp is not None and cp.suffix.lower() == ".vrm":
-        return True
+    if cp is not None:
+        ext = cp.suffix.lower()
+        if ext == ".vrm":
+            return True
+        if ext in (".glb", ".gltf", ".obj") and is_valid_3d_geometry_file(cp):
+            return True
     return sprites_ready(style) or portrait_ready(style) or model_ready(style)
 
 
 def model_ready(style: str) -> bool:
-    """Есть ли локальная 3D-модель (.vrm/.glb/.gltf/.fbx) для стиля."""
+    """Есть ли локальная 3D-модель (.vrm/.glb/.gltf/.obj/.fbx) для стиля."""
     if is_builtin(style):
         return builtin_model_path(style) is not None
     return model_path(style) is not None
@@ -851,7 +1089,7 @@ def model_path(style: str) -> Path | None:
     """Путь к скачанной модели каталога или None."""
     if is_builtin(style):
         return None
-    for fmt in ("vrm", "glb", "gltf", "fbx"):
+    for fmt in ("vrm", "glb", "gltf", "obj", "fbx"):
         p = model_file(style, fmt)
         if p.exists() and p.stat().st_size > 10_000:
             return p
@@ -859,15 +1097,15 @@ def model_path(style: str) -> Path | None:
 
 
 def resolve_3d_model_path(style: str) -> Path | None:
-    """Путь к любой 3D-модели (.vrm/.glb/.gltf) — встроенной, каталожной или импортированной."""
+    """Путь к любой 3D-модели (.vrm/.glb/.gltf/.obj) — встроенной, каталожной или импортированной."""
     bm = builtin_model_path(style)
     if bm is not None:
         return bm
     mp = model_path(style)
-    if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+    if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"):
         return mp
     cp = custom_path(style)
-    if cp is not None and cp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+    if cp is not None and cp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"):
         return cp
     return None
 
@@ -934,17 +1172,22 @@ def status() -> dict:
             continue
         cp = custom_path(ckey)
         fmt = str(centry.get("format") or (cp.suffix.lstrip(".") if cp else "glb"))
+        meta = inspect_model_metadata(cp, style_hint=ckey)
         out[ckey] = {
             "name": f"{ckey} (свой {fmt.upper()})",
             "style": ckey,
             "builtin": False,
             "custom": True,
             "ui_group": "custom",
-            "ui_badge": f"Свой {fmt.upper()}",
-            "web3d_supported": fmt.lower() in ("vrm", "glb", "gltf"),
+            "ui_badge": f"Свой {fmt.upper()} · {meta['archetype_label']}",
+            "archetype": meta["archetype"],
+            "subtype": meta["subtype"],
+            "archetype_label": meta["archetype_label"],
+            "mouth_source": meta["mouth_source"],
+            "web3d_supported": fmt.lower() in ("vrm", "glb", "gltf", "obj"),
             "source": "Пользовательский файл",
             "license": "Локальная модель",
-            "desc": f"Импортированная 3D-модель ({fmt.upper()}).",
+            "desc": f"Импортированная 3D-модель ({fmt.upper()}): {meta['archetype_label']}.",
             "sprites_ready": sprites_ready(ckey),
             "portrait_ready": portrait_ready(ckey),
             "model_ready": cp is not None,
@@ -959,7 +1202,7 @@ def status() -> dict:
 
 
 def list_models(only_ready: bool = False, include_custom: bool = True) -> list[dict]:
-    """Список моделей (встроенные, Grab3D и пользовательские .vrm/.glb) для UI."""
+    """Список моделей (встроенные, Grab3D и пользовательские .vrm/.glb/.obj) для UI."""
     st = status()
     keys = list(MODELS.keys())
     if include_custom:
@@ -985,7 +1228,7 @@ _WEB3D_STATIC_EXTS = frozenset({
     ".webp", ".png", ".jpg", ".jpeg",
 })
 _WEB3D_MODEL_EXTS = frozenset({
-    ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg",
+    ".vrm", ".glb", ".gltf", ".obj", ".bin", ".webp", ".png", ".jpg", ".jpeg",
 })
 
 _WEB3D_MIME = {
@@ -997,6 +1240,7 @@ _WEB3D_MIME = {
     ".vrm": "model/gltf-binary",
     ".glb": "model/gltf-binary",
     ".gltf": "model/gltf+json",
+    ".obj": "text/plain; charset=utf-8",
     ".webp": "image/webp",
     ".png": "image/png",
     ".jpg": "image/jpeg",
