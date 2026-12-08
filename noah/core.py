@@ -2884,6 +2884,117 @@ class NoahCore:
             return {"ok": False, "message": f"Ошибка: {exc}"}
         return {"ok": False, "message": "неизвестное действие"}
 
+    def _home_action(self, message: dict) -> dict:
+        """Обработка виджетов Командного центра и Островка (Блок 1)."""
+        from noah.home_widgets import (
+            HomeWidgetsStore,
+            build_home_snapshot,
+            collect_system_metrics,
+            get_home_weather,
+            scan_cleanup_summary,
+        )
+        from noah.media_control import get_media_status, send_media_command
+
+        act = str(message.get("action") or "snapshot").strip().lower()
+        prof = str(getattr(self, "_profile", "default") or "default")
+        store = HomeWidgetsStore(
+            data_dir=getattr(self, "_home_widgets_dir", None),
+            profile=prof,
+        )
+        ui_cfg = (self._config.get("ui") or {}) if isinstance(getattr(self, "_config", None), dict) else {}
+        weather_auto = bool(ui_cfg.get("home_weather_auto", False))
+        city = str(message.get("city") or "").strip()
+
+        if act in ("snapshot", "refresh"):
+            res = build_home_snapshot(
+                store=store,
+                profile=prof,
+                city=city,
+                weather_force=bool(message.get("weather_force", False)),
+                weather_auto=weather_auto,
+                cleanup_force=bool(message.get("cleanup_force", False)),
+                include_system=bool(message.get("include_system", True)),
+                config=getattr(self, "_config", None),
+            )
+            res["action"] = act
+            return res
+
+        if act == "task_add":
+            r = store.add_task(str(message.get("title") or ""))
+            return {"action": act, **r}
+        if act == "task_toggle":
+            r = store.toggle_task(str(message.get("id") or ""))
+            return {"action": act, **r}
+        if act == "task_delete":
+            r = store.delete_task(str(message.get("id") or ""))
+            return {"action": act, **r}
+        if act == "tasks_clear_done":
+            r = store.clear_done_tasks()
+            return {"action": act, **r}
+
+        if act == "note_add":
+            r = store.add_note(
+                str(message.get("text") or ""),
+                category=str(message.get("category") or "note"),
+            )
+            return {"action": act, **r}
+        if act == "note_toggle":
+            r = store.toggle_note(str(message.get("id") or ""))
+            return {"action": act, **r}
+        if act == "note_delete":
+            r = store.delete_note(str(message.get("id") or ""))
+            return {"action": act, **r}
+
+        if act == "media":
+            cmd = str(message.get("command") or "").strip()
+            if not cmd:
+                st = get_media_status(force=bool(message.get("force", True)))
+                return {"ok": bool(st.get("ok", True)), "action": act, "media": st}
+            mr = send_media_command(cmd)
+            if not mr.get("media"):
+                mr["media"] = get_media_status(force=False)
+            return {"action": act, **mr}
+
+        if act == "weather":
+            w = get_home_weather(
+                city=city,
+                force=bool(message.get("force", True)),
+                auto_fetch=True,
+                config=getattr(self, "_config", None),
+            )
+            return {"ok": bool(w.get("ok")), "action": act, "weather": w}
+
+        if act == "cleanup_scan":
+            cl = scan_cleanup_summary(force=True)
+            sys_m = collect_system_metrics()
+            return {"ok": bool(cl.get("ok")), "action": act, "cleanup": cl, "system": sys_m}
+
+        if act == "system":
+            return {"ok": True, "action": act, "system": collect_system_metrics()}
+
+        if act == "reminder_done":
+            if self._reminders is None:
+                return {"ok": False, "action": act, "message": "Напоминания недоступны."}
+            rid_raw = message.get("id")
+            rid = int(rid_raw) if rid_raw is not None else None
+            if rid is None:
+                pending = self._reminders.pending(limit=1)
+                if not pending:
+                    return {"ok": False, "action": act, "message": "Активных напоминаний нет."}
+                rid = int(pending[0]["id"])
+            item = self._reminders.get(rid)
+            if item is None:
+                return {"ok": False, "action": act, "reminder_id": rid, "message": "Напоминание не найдено."}
+            self._reminders.mark_done(rid)
+            return {
+                "ok": True,
+                "action": act,
+                "reminder_id": rid,
+                "message": f"Напоминание #{rid} отмечено выполненным.",
+            }
+
+        return {"ok": False, "action": act, "message": f"Неизвестное действие Главной: {act}"}
+
     @staticmethod
     def _parse_when(when) -> float | None:
         """«18:30», «+30s», «+30m», «+2h», ISO → unix timestamp."""
@@ -3685,6 +3796,8 @@ _KNOWN_TYPES = frozenset((
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
+    # Блок 1: живые виджеты Командного центра и Островка
+    "home.action",
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
@@ -5254,6 +5367,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 "history": _sup.list_history(60),
             })
             return
+
+        if msg_type == "home.action":
+            res = core._home_action(message)
+            bus.send({"type": "home.widgets", **res})
+            if str(res.get("action") or "") == "reminder_done" and res.get("ok"):
+                items = core._reminders.pending(limit=30) if core._reminders else []
+                bus.send({"type": "reminders.list", "items": items})
+                bus.send(core._stats_payload())
+            return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
@@ -5271,6 +5393,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "support.send": "support.sent",
             "support.flush": "support.flush_result",
             "quick.run": "action.executed",
+            "home.action": "home.widgets",
         }
         if msg_type in _err_map:
             err_msg = f"Ошибка: {type(_exc).__name__}: {_exc}"
@@ -5314,7 +5437,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
-        "companion.action", "voice.qwen3_install",
+        "companion.action", "voice.qwen3_install", "home.action",
         "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:
