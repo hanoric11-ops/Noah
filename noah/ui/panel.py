@@ -11346,11 +11346,20 @@ class Panel(QMainWindow):
             if not advice and msg.get("game"):
                 advice = f"🎮 Определена игра: {msg.get('game')} ({msg.get('genre') or '—'})"
             if advice:
-                self._show_banner("🎮 Игровой коуч", advice[:320], 10000)
+                self._show_banner("🎮 Игровой коуч", advice[:320], 6000)
                 if hasattr(self, "security_out"):
                     self.security_out.setPlainText(advice)
                 if getattr(self, "island", None) is not None and hasattr(self.island, "push_notification"):
-                    self.island.push_notification("🎮 Игровой коуч", advice[:120], ttl_sec=8)
+                    hud = msg.get("hud") if isinstance(msg.get("hud"), dict) else {}
+                    hud_title = str(hud.get("title") or "🎮 Игровой коуч")
+                    hud_text = str(hud.get("text") or advice[:96])
+                    hud_ttl = float(hud.get("ttl_sec") or 5.0)
+                    self.island.push_notification(hud_title, hud_text, ttl_sec=hud_ttl)
+        elif mtype == "teach.state":
+            self._apply_teach_state(msg)
+        elif mtype == "audio.beat":
+            if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
+                self.avatar.set_audio_beat(float(msg.get("level") or 0.0))
         elif mtype == "dictation.result":
             if msg.get("message"):
                 self._toast("Диктовка", str(msg.get("message")), 4000)
@@ -12913,6 +12922,28 @@ class Panel(QMainWindow):
     def _on_mouth_busy(self, busy: bool) -> None:
         if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
             self.avatar.set_speaking(bool(busy))
+        if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
+            self.avatar.set_audio_beat(0.55 if busy else 0.0)
+
+    def _apply_teach_state(self, msg: dict) -> None:
+        """Показать или обновить оверлей пошагового обучения Teach Me."""
+        try:
+            active = bool(msg.get("active"))
+            ov = getattr(self, "_teach_overlay", None)
+            if not active:
+                if ov is not None:
+                    ov.apply_state(msg)
+                return
+            if ov is None:
+                from noah.teach_overlay import create_spotlight_overlay
+                ov = create_spotlight_overlay()
+                ov.next_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "next"}))
+                ov.prev_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "prev"}))
+                ov.close_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "stop"}))
+                self._teach_overlay = ov
+            ov.apply_state(msg)
+        except Exception as exc:
+            log.debug("teach overlay error: %s", exc)
 
     def _speaker_emotion(self, emotion: str) -> None:
         try:

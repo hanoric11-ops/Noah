@@ -1234,8 +1234,8 @@ class NoahCore:
             keep.add("game_coach")
         if any(k in low for k in ("игр", "сейв", "сохранен", "game_saves", "коуч")):
             keep.update({"game_saves", "game_coach"})
-        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк")):
-            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness"})
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк", "обуч", "гид", "покажи как", "teach")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness", "teach_me_guide"})
         if any(k in low for k in ("громк", "звук", "микшер", "тише", "громче", "mute", "заглуш")):
             keep.update({"set_volume", "app_volume_mixer", "music_control"})
         if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
@@ -4032,7 +4032,7 @@ _KNOWN_TYPES = frozenset((
     "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
     # Блок 1, Блок 2, Блок 3 и Блок 5: Командный центр, переводчик, диктовка, Companion Life, Игровой коуч и Палитра
     "home.action", "translator.action", "dictation.action", "companion_life.action",
-    "game_coach.action", "palette.action",
+    "game_coach.action", "palette.action", "teach.action",
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
@@ -5893,6 +5893,34 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             items = search_palette_commands(q, recent_ids=store.load(), limit=int(message.get("limit", 10) or 10))
             bus.send({"type": "palette.result", "ok": True, "action": act, "items": items})
             return
+
+        if msg_type == "teach.action":
+            from noah.teach_overlay import TeachGuideEngine
+
+            eng = getattr(core, "_teach_engine", None)
+            if eng is None:
+                eng = TeachGuideEngine()
+                core._teach_engine = eng
+            act = str(message.get("action") or "status").strip().lower()
+            if act == "list":
+                bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(), **eng.snapshot()})
+                return
+            if act == "start":
+                payload = message.get("steps") or str(message.get("recipe") or "first_run")
+                st = eng.start_guide(payload, title=str(message.get("title") or ""))
+                bus.send({"type": "teach.state", "action": act, **st})
+                return
+            if act == "next":
+                bus.send({"type": "teach.state", "action": act, **eng.next_step()})
+                return
+            if act == "prev":
+                bus.send({"type": "teach.state", "action": act, **eng.prev_step()})
+                return
+            if act == "stop":
+                bus.send({"type": "teach.state", "action": act, **eng.stop_guide()})
+                return
+            bus.send({"type": "teach.state", "action": act, **eng.snapshot()})
+            return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
@@ -5916,6 +5944,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "companion_life.action": "companion_life.result",
             "game_coach.action": "game_coach.result",
             "palette.action": "palette.result",
+            "teach.action": "teach.state",
         }
         if msg_type in _err_map:
             err_msg = f"Ошибка: {type(_exc).__name__}: {_exc}"
@@ -5960,7 +5989,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
         "companion.action", "voice.qwen3_install", "home.action", "translator.action", "dictation.action",
-        "companion_life.action", "game_coach.action", "palette.action",
+        "companion_life.action", "game_coach.action", "palette.action", "teach.action",
         "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:

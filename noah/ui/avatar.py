@@ -34,6 +34,7 @@ except Exception:
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
+from noah.avatar_effects import PettingTracker, compute_audio_beat, is_edge_docked
 from noah.ui import avatar_lib as alib
 from noah.ui.avatar_lib import Web3DAssetServer
 
@@ -207,6 +208,10 @@ class Avatar(QWidget):
         self._orbit_accum_dy = 0.0
         self._action_name = ""
         self._action_until = 0.0
+        self._beat_level = 0.0
+        self._sleeping = False
+        self._pet_tracker = PettingTracker()
+        self._idle_since_ts = self._t0
 
         # Свободное перемещение по экрану (roaming) для живого оверлея
         if roaming is None:
@@ -862,6 +867,16 @@ class Avatar(QWidget):
             f"{'true' if self._speaking else 'false'}, {float(self._speech_level):.3f});"
         )
 
+    def _push_web3d_beat(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setBeat({float(self._beat_level):.3f});"
+        )
+
+    def _push_web3d_sleep(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setSleeping({'true' if self._sleeping else 'false'});"
+        )
+
     def _push_web3d_pointer(self, nx: float, ny: float) -> None:
         now = time.time()
         last_t = getattr(self, "_last_ptr_push_ts", 0.0)
@@ -1044,8 +1059,25 @@ class Avatar(QWidget):
         }.get(self._state, 0.9)
         if self._speaking:
             speed = max(speed, 2.2)
+        if self._beat_level > 0.05:
+            speed = max(speed, 1.8 + self._beat_level * 2.2)
+            self._beat_level = max(0.0, self._beat_level * 0.86)
         self._rot = (self._rot + speed) % 360
         self._step_liveness()
+        # Edge-sleep: если оверлей прижат к краю экрана и в покое > 45 сек
+        if not self._embedded and self._state == "idle" and not self._speaking and self._beat_level < 0.05:
+            if (time.time() - getattr(self, "_idle_since_ts", self._t0)) >= 45.0 and not self._sleeping:
+                try:
+                    screen = QApplication.primaryScreen()
+                    if screen is not None:
+                        geo = screen.availableGeometry()
+                        if is_edge_docked(
+                            self.x(), self.y(), self.width(), self.height(),
+                            geo.left(), geo.top(), geo.right(), geo.bottom(),
+                        ):
+                            self.set_sleep(True)
+                except Exception:
+                    pass
         self._sync_timer_rate()
         if self.renderer_mode() != "web3d":
             self.update()
@@ -1141,6 +1173,12 @@ class Avatar(QWidget):
     def set_state(self, state: str) -> None:
         if state in STATE_COLORS:
             self._state = state
+            if state == "idle":
+                self._idle_since_ts = time.time()
+            else:
+                self._idle_since_ts = time.time()
+                if self._sleeping:
+                    self.set_sleep(False)
             if time.time() >= self._emotion_until:
                 self._emotion_until = 0.0
                 self._emotion = _STATE_DEFAULT_EMOTION.get(state, "neutral")
@@ -1152,6 +1190,9 @@ class Avatar(QWidget):
     def set_speaking(self, speaking: bool, level: float | None = None) -> None:
         """Включить/выключить реакцию аватара на речь (губы, волна, наклон)."""
         self._speaking = bool(speaking)
+        self._idle_since_ts = time.time()
+        if self._speaking and self._sleeping:
+            self.set_sleep(False)
         if level is not None:
             lvl = max(0.0, min(1.0, float(level)))
             self._speech_target = lvl
@@ -1162,6 +1203,36 @@ class Avatar(QWidget):
         else:
             self._speech_target = 0.72
         self._push_web3d_speaking()
+        if self.renderer_mode() != "web3d":
+            self.update()
+
+    def set_audio_beat(self, level: float) -> float:
+        """Передать нормализованный аудио-бит (0.0..1.0) для ритмичного танца аватара."""
+        lvl = max(0.0, min(1.0, float(level)))
+        self._beat_level = lvl
+        self._idle_since_ts = time.time()
+        if lvl > 0.05 and self._sleeping:
+            self.set_sleep(False)
+        self._push_web3d_beat()
+        if self.renderer_mode() != "web3d":
+            self._tilt_deg = math.sin(time.time() * 9.8) * lvl * 7.5
+            self.update()
+        return lvl
+
+    def feed_audio_pcm(self, samples_i16: list[int] | tuple[int, ...] | bytes) -> float:
+        """Вычислить аудио-бит через native_core.rms_i16 и применить к аватару."""
+        beat = compute_audio_beat(samples_i16)
+        return self.set_audio_beat(beat)
+
+    def set_sleep(self, sleeping: bool) -> None:
+        """Включить/выключить режим сна на краю экрана (Edge-Sleep)."""
+        val = bool(sleeping)
+        if self._sleeping == val:
+            return
+        self._sleeping = val
+        if not val:
+            self._idle_since_ts = time.time()
+        self._push_web3d_sleep()
         if self.renderer_mode() != "web3d":
             self.update()
 
@@ -1199,6 +1270,9 @@ class Avatar(QWidget):
             "speaking": bool(self._speaking),
             "mouth": lvl,
             "speech_level": lvl,
+            "beat_level": round(float(self._beat_level), 3),
+            "sleeping": bool(self._sleeping),
+            "pet_count": int(self._pet_tracker.pet_count),
             "emotion": self._emotion,
             "blink": round(self._blink_factor(), 3),
             "gaze": (round(self._gaze_x, 3), round(self._gaze_y, 3)),
@@ -1252,6 +1326,9 @@ class Avatar(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
+            self._idle_since_ts = time.time()
+            if self._sleeping:
+                self.set_sleep(False)
             if self._roam_active:
                 self._roam_active = False
                 self._push_web3d_moving(0.0, 0.0)
@@ -1284,6 +1361,13 @@ class Avatar(QWidget):
             self._gaze_ty = ny * 0.45
             self._pointer_until = time.time() + 2.5
             self._push_web3d_pointer(nx, -ny)
+            if not self._dragging and self._pet_tracker.record(
+                float(pt.x()), float(pt.y()), width=float(self.width()), height=float(self.height())
+            ):
+                if self._sleeping:
+                    self.set_sleep(False)
+                self.set_emotion("happy", duration_s=3.5)
+                self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerPet && window.NoahAvatarAPI.triggerPet();")
         except Exception:
             pass
         if self._dragging and not self._embedded:

@@ -112,6 +112,20 @@ KNOWN_GAMES: tuple[GameSignature, ...] = (
 )
 
 
+def format_hud_advice(advice: str, game_name: str = "", max_chars: int = 96) -> dict[str, Any]:
+    """Сформировать компактную 5-секундную подсказку HUD (Surface over Overlay)."""
+    clean_lines = [
+        ln.lstrip("•-* 🎮\t ").strip()
+        for ln in str(advice or "").splitlines()
+        if ln.strip() and not ln.strip().startswith("🎮 Игровой коуч")
+    ]
+    body = " · ".join(clean_lines) if clean_lines else str(advice or "").strip()
+    if len(body) > max_chars:
+        body = body[: max_chars - 1].rstrip(" ,.;:") + "…"
+    title = f"🎮 {game_name}" if game_name and game_name != "Неизвестная игра" else "🎮 Игровой коуч"
+    return {"title": title[:40], "text": body, "ttl_sec": 5.0}
+
+
 def match_game_from_titles(titles: list[str]) -> GameSignature | None:
     """Определить известную игру по заголовкам видимых окон/процессов."""
     for raw_t in titles or []:
@@ -326,6 +340,7 @@ class GameCoachEngine:
             "genre": det.get("genre", ""),
             "ocr_excerpt": extracted_ocr.strip()[:300],
             "advice": advice,
+            "hud": format_hud_advice(advice, game_name),
             "model": model_used,
             "image_path": shot_path,
         }
