@@ -25,6 +25,7 @@ from noah.paths import app_data_dir
 
 _MAX_TASKS = 120
 _MAX_NOTES = 120
+_MAX_PARKED = 40
 _MAX_TITLE_LEN = 240
 
 _GPU_CACHE_LOCK = threading.Lock()
@@ -67,16 +68,17 @@ class HomeWidgetsStore:
 
     def _load_unlocked(self) -> dict:
         if not self._path.is_file():
-            return {"version": 1, "tasks": [], "notes": []}
+            return {"version": 1, "tasks": [], "notes": [], "parked": []}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
-            return {"version": 1, "tasks": [], "notes": []}
+            return {"version": 1, "tasks": [], "notes": [], "parked": []}
         if not isinstance(raw, dict):
-            return {"version": 1, "tasks": [], "notes": []}
+            return {"version": 1, "tasks": [], "notes": [], "parked": []}
         tasks = [t for t in (raw.get("tasks") or []) if isinstance(t, dict) and t.get("title")]
         notes = [n for n in (raw.get("notes") or []) if isinstance(n, dict) and n.get("text")]
-        return {"version": 1, "tasks": tasks[:_MAX_TASKS], "notes": notes[:_MAX_NOTES]}
+        parked = [p for p in (raw.get("parked") or []) if isinstance(p, dict) and p.get("title")]
+        return {"version": 1, "tasks": tasks[:_MAX_TASKS], "notes": notes[:_MAX_NOTES], "parked": parked[:_MAX_PARKED]}
 
     def _save_unlocked(self, data: dict) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -88,6 +90,7 @@ class HomeWidgetsStore:
     def _build_snapshot(data: dict) -> dict:
         tasks = list(data.get("tasks") or [])
         notes = list(data.get("notes") or [])
+        parked = list(data.get("parked") or [])
         total = len(tasks)
         done = sum(1 for t in tasks if bool(t.get("done")))
         if total == 0:
@@ -97,10 +100,12 @@ class HomeWidgetsStore:
         return {
             "tasks": tasks,
             "notes": notes,
+            "parked": parked,
             "tasks_done": done,
             "tasks_total": total,
             "tasks_summary": summary,
             "notes_total": len(notes),
+            "parked_total": len(parked),
         }
 
     def snapshot(self) -> dict:
@@ -209,6 +214,93 @@ class HomeWidgetsStore:
                 return {"ok": False, "error": "Заметка не найдена.", **self._build_snapshot(data)}
             self._save_unlocked(data)
             return {"ok": True, **self._build_snapshot(data)}
+
+    # ── Park & Resume Checkpoints (Блок 9) ───────────────────────────────
+    def park_task(
+        self,
+        title: str,
+        *,
+        context: str = "",
+        active_window: str = "",
+        open_apps: list[str] | None = None,
+        note: str = "",
+    ) -> dict:
+        clean = " ".join(str(title or "").split())[:_MAX_TITLE_LEN]
+        if not clean:
+            return {"ok": False, "error": "Укажите название задачи для откладывания.", **self.snapshot()}
+        with self._lock:
+            data = self._load_unlocked()
+            parked = data.setdefault("parked", [])
+            item = {
+                "id": uuid.uuid4().hex[:10],
+                "title": clean,
+                "context": str(context or "").strip()[:500],
+                "active_window": str(active_window or "").strip()[:160],
+                "open_apps": [str(a).strip()[:64] for a in (open_apps or []) if str(a).strip()][:12],
+                "note": str(note or "").strip()[:300],
+                "parked_ts": int(time.time()),
+                "resumed_ts": 0,
+                "status": "parked",
+            }
+            parked.insert(0, item)
+            data["parked"] = parked[:_MAX_PARKED]
+            self._save_unlocked(data)
+            return {"ok": True, "item": item, **self._build_snapshot(data)}
+
+    def resume_task(self, checkpoint_id: str = "") -> dict:
+        cid = str(checkpoint_id or "").strip()
+        with self._lock:
+            data = self._load_unlocked()
+            parked = data.get("parked") or []
+            target = None
+            if cid:
+                for it in parked:
+                    if str(it.get("id")) == cid:
+                        target = it
+                        break
+            else:
+                for it in parked:
+                    if it.get("status", "parked") == "parked":
+                        target = it
+                        break
+                if target is None and parked:
+                    target = parked[0]
+            if target is None:
+                return {"ok": False, "error": "Отложенных задач пока нет.", **self._build_snapshot(data)}
+            target["status"] = "resumed"
+            target["resumed_ts"] = int(time.time())
+            self._save_unlocked(data)
+            parts = [f"Возврат к задаче: «{target.get('title')}»"]
+            if target.get("active_window"):
+                parts.append(f"окно: {target['active_window']}")
+            if target.get("context"):
+                parts.append(f"контекст: {target['context']}")
+            if target.get("note"):
+                parts.append(f"заметка: {target['note']}")
+            if target.get("open_apps"):
+                parts.append("приложения: " + ", ".join(target["open_apps"][:5]))
+            return {
+                "ok": True,
+                "item": dict(target),
+                "summary": " | ".join(parts),
+                **self._build_snapshot(data),
+            }
+
+    def delete_parked(self, checkpoint_id: str) -> dict:
+        cid = str(checkpoint_id or "").strip()
+        with self._lock:
+            data = self._load_unlocked()
+            parked = data.get("parked") or []
+            before = len(parked)
+            data["parked"] = [p for p in parked if str(p.get("id")) != cid]
+            if len(data["parked"]) == before:
+                return {"ok": False, "error": "Отложенный чекпоинт не найден.", **self._build_snapshot(data)}
+            self._save_unlocked(data)
+            return {"ok": True, **self._build_snapshot(data)}
+
+    def list_parked(self) -> list[dict]:
+        with self._lock:
+            return list(self._load_unlocked().get("parked") or [])
 
 
 def format_system_mood(metrics: dict) -> str:

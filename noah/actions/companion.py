@@ -122,6 +122,137 @@ def knowledge_graph(
                 pass
 
 
+def park_resume(
+    action: str = "list",
+    title: str = "",
+    context: str = "",
+    note: str = "",
+    checkpoint_id: str = "",
+) -> str:
+    """Управление отложенными задачами (Park & Resume): park | resume | list | delete."""
+    from noah.home_widgets import HomeWidgetsStore
+
+    store = HomeWidgetsStore(data_dir=DATA_DIR)
+    act = str(action or "list").strip().lower()
+    if act == "park":
+        res = store.park_task(title, context=context, note=note)
+        if not res.get("ok"):
+            return str(res.get("error") or "Не удалось отложить задачу.")
+        it = res.get("item") or {}
+        return f"Запарковал задачу «{it.get('title')}» (id={it.get('id')})."
+    if act == "resume":
+        res = store.resume_task(checkpoint_id)
+        if not res.get("ok"):
+            return str(res.get("error") or "Отложенных задач пока нет.")
+        return str(res.get("summary") or "Задача возобновлена.")
+    if act == "delete":
+        res = store.delete_parked(checkpoint_id)
+        return "Отложенный чекпоинт удалён." if res.get("ok") else str(res.get("error") or "Не найден.")
+    items = store.list_parked()
+    if not items:
+        return "Отложенных задач (Park & Resume) сейчас нет."
+    lines = ["🅿 Отложенные задачи (Park & Resume):"]
+    for it in items[:15]:
+        st = "↩ возобновлена" if it.get("status") == "resumed" else "🅿 ожидает"
+        ctx = f" — {it['context']}" if it.get("context") else ""
+        lines.append(f"• [{it.get('id')}] {it.get('title')} ({st}){ctx}")
+    return "\n".join(lines)
+
+
+def companion_mood(action: str = "status", text: str = "") -> str:
+    """Прочитать настроение/тон компаньона Ноя или оценить эмоциональный тон фразы."""
+    from noah.companion_life import CompanionLifeEngine, detect_user_tone
+    from noah import config as cfgmod
+
+    cfg = cfgmod.load()
+    engine = CompanionLifeEngine(DATA_DIR, config=cfg.get("companion_life"))
+    act = str(action or "status").strip().lower()
+    if act == "detect" and text.strip():
+        res = engine.update_mood_from_interaction(text)
+        return json.dumps(res, ensure_ascii=False)
+    if act == "analyze" and text.strip():
+        return json.dumps(detect_user_tone(text), ensure_ascii=False)
+    return json.dumps(engine.mood_snapshot(), ensure_ascii=False)
+
+
+def daily_digest(hours: int = 24) -> str:
+    """Собрать дневной/ночной дайджест фактов памяти, отложенных задач и напоминаний."""
+    from noah.mind.memory import KnowledgeStore, MemoryConsolidator
+    from noah.home_widgets import HomeWidgetsStore
+
+    db_path = DATA_DIR / "mind" / "memory.db"
+    if not db_path.is_file() and (DATA_DIR / "mind" / "knowledge.db").is_file():
+        db_path = DATA_DIR / "mind" / "knowledge.db"
+    ks = KnowledgeStore(db_path)
+    try:
+        hw = HomeWidgetsStore(data_dir=DATA_DIR)
+        cons = MemoryConsolidator()
+        res = cons.build_daily_digest(
+            ks,
+            parked_tasks=hw.list_parked(),
+            hours=max(1, min(168, int(hours or 24))),
+        )
+        return str(res.get("markdown") or "Дайджест пуст.")
+    finally:
+        try:
+            ks.close()
+        except Exception:
+            pass
+
+
+register(
+    Action(
+        name="park_resume",
+        description="Отложить текущую задачу с контекстом (Park & Resume) или вернуться к ранее отложенной задаче",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "park", "resume", "delete"], "description": "Действие: park, resume, list, delete"},
+                "title": {"type": "string", "description": "Название задачи при action=park"},
+                "context": {"type": "string", "description": "Краткий контекст (на чём остановились)"},
+                "note": {"type": "string", "description": "Личная пометка к следующему шагу"},
+                "checkpoint_id": {"type": "string", "description": "ID чекпоинта для resume или delete"},
+            },
+            "required": [],
+        },
+        risk="safe",
+        func=park_resume,
+    )
+)
+
+register(
+    Action(
+        name="companion_mood",
+        description="Получить текущее состояние настроения Ноя или определить эмоциональный тон текста пользователя",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["status", "detect", "analyze"], "description": "Команда: status, detect, analyze"},
+                "text": {"type": "string", "description": "Фраза пользователя для оценки тона"},
+            },
+            "required": [],
+        },
+        risk="safe",
+        func=companion_mood,
+    )
+)
+
+register(
+    Action(
+        name="daily_digest",
+        description="Собрать вечерний/ночной дайджест по новым фактам памяти и отложенным задачам за N часов",
+        parameters={
+            "type": "object",
+            "properties": {
+                "hours": {"type": "integer", "description": "Период дайджеста в часах (по умолчанию 24)"},
+            },
+            "required": [],
+        },
+        risk="safe",
+        func=daily_digest,
+    )
+)
+
 register(
     Action(
         name="companion_life_status",

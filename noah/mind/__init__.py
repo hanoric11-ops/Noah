@@ -507,6 +507,23 @@ class Mind:
                     dialogue_memory=self._dialogue_mem,
                     brain=(self._ask_brain if kw.get("use_brain") else None),
                 )
+            if a == "daily_digest":
+                from noah.mind.memory import MemoryConsolidator
+                cons = MemoryConsolidator()
+                return cons.build_daily_digest(
+                    self.knowledge,
+                    parked_tasks=kw.get("parked_tasks"),
+                    reminders=kw.get("reminders"),
+                    hours=int(kw.get("hours", 24) or 24),
+                )
+            if a == "what_i_know":
+                lim = max(10, min(300, int(kw.get("limit", 100) or 100)))
+                return {
+                    "status": "ok",
+                    "notes": self.knowledge.notes(limit=lim),
+                    "graph": self.knowledge.graph_stats(),
+                    "reflections": self.knowledge.reflections(limit=10),
+                }
             if a == "dialogue_search":
                 q = str(kw.get("query", "")).strip()
                 if not self._dialogue_mem:

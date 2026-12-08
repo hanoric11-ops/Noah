@@ -1254,16 +1254,16 @@ class NoahCore:
             keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
         if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
-        if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows")):
-            keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status"})
+        if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows", "настроен", "парк", "отлож")):
+            keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status", "companion_mood", "park_resume"})
         if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат")):
             keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "workflow_builder", "browser_search", "browser_status", "browser_install"})
         if any(k in low for k in ("модел", "оллам", "ollama", "gguf", "llamacpp", "llama.cpp", "мозг", "brain", "vram", "видеопамят", "квантов", "quant", "дообуч", "обучен", "finetune", "маршрут", "роут", "движок", "нейросет", "выгруз", "освобод", "мастер")):
             keep.update({"models_status", "models_recommend", "models_install", "models_select", "models_quant_plan", "models_quantize", "models_remove", "models_set_route", "models_setup_engine", "models_wizard", "brain_info", "brain_ipw", "brain_route", "brain_adaptive_status", "brain_finetune_check", "brain_finetune_plan", "brain_finetune_prepare", "brain_finetune_run", "brain_release_vram"})
-        if any(k in low for k in ("rag", "раг", "папк", "документ", "индекс", "цитат", "разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност")):
-            keep.update({"mind", "knowledge_graph", "folder_rag"})
+        if any(k in low for k in ("rag", "раг", "папк", "документ", "индекс", "цитат", "разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност", "дайджест", "итог")):
+            keep.update({"mind", "knowledge_graph", "folder_rag", "daily_digest"})
         if any(k in low for k in ("не беспоко", "тихие час", "пауза", "отдохн", "перерыв", "передыш", "companion", "забот", "жизн")):
-            keep.add("companion_life_status")
+            keep.update({"companion_life_status", "companion_mood", "park_resume"})
         if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "восстанов")):
             keep.update({"noah_backup", "os_backup", "game_saves", "appgen_rollback"})
 
@@ -1455,6 +1455,52 @@ class NoahCore:
             quick = _quick_reply(last_user)
             if quick:
                 return {"role": "assistant", "content": quick}
+        if not bypass_cache and last_user and not _persona_slug and not has_attachments:
+            try:
+                from noah.offline_commands import match_and_execute_offline
+                from noah.home_widgets import HomeWidgetsStore
+                _hw_store = HomeWidgetsStore(
+                    data_dir=getattr(self, "_home_widgets_dir", None),
+                    profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
+                )
+                off_res = match_and_execute_offline(
+                    last_user,
+                    has_attachments=has_attachments,
+                    persona_slug=_persona_slug,
+                    park_fn=lambda title: _hw_store.park_task(title),
+                    resume_fn=lambda: _hw_store.resume_task(),
+                )
+                if off_res is not None and off_res.matched:
+                    if bus is not None and off_res.hud:
+                        try:
+                            bus.send({
+                                "type": "home.widgets",
+                                "action": off_res.action,
+                                "hud": off_res.hud,
+                            })
+                        except Exception:
+                            pass
+                    return {"role": "assistant", "content": off_res.reply}
+            except Exception:
+                pass
+        # Обновить настроение/тон компаньона по живому сообщению
+        if last_user and not _persona_slug:
+            try:
+                from noah.companion_life import CompanionLifeEngine
+                _cl_cfg = (self._config.get("companion_life") if isinstance(getattr(self, "_config", None), dict) else None)
+                _cl_dir = getattr(self, "_home_widgets_dir", None) or app_data_dir()
+                _cl_eng = CompanionLifeEngine(
+                    _cl_dir,
+                    profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
+                    config=_cl_cfg,
+                )
+                _mood_res = _cl_eng.update_mood_from_interaction(last_user)
+                _hint = str(_mood_res.get("empathy_hint") or "").strip()
+                if _hint and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
+                    messages = list(messages)
+                    messages[0] = {**messages[0], "content": f"{messages[0].get('content', '')}\n[Тон ответа: {_hint}]"}
+            except Exception:
+                pass
         # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю и личности)
         prof_prefix = f"{scope_profile}::" if scope_profile else ""
         pers_prefix = f"persona={_persona_slug}::" if _persona_slug else ""
@@ -3160,6 +3206,27 @@ class NoahCore:
             )
             return {"action": act, **res}
 
+        if act == "park_task":
+            r = store.park_task(
+                str(message.get("title") or ""),
+                context=str(message.get("context") or ""),
+                active_window=str(message.get("active_window") or ""),
+                open_apps=message.get("open_apps"),
+                note=str(message.get("note") or ""),
+            )
+            return {"action": act, **r}
+
+        if act == "resume_task":
+            r = store.resume_task(str(message.get("id") or ""))
+            return {"action": act, **r}
+
+        if act == "delete_parked":
+            r = store.delete_parked(str(message.get("id") or ""))
+            return {"action": act, **r}
+
+        if act == "park_list":
+            return {"ok": True, "action": act, "parked": store.list_parked()}
+
         return {"ok": False, "action": act, "message": f"Неизвестное действие Главной: {act}"}
 
     @staticmethod
@@ -4792,6 +4859,21 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 # передаём аргументы Разума (без action/type/origin/kind)
                 kw = {k: v for k, v in message.items()
                       if k not in ("type", "origin", "action")}
+                if action == "daily_digest":
+                    try:
+                        from noah.home_widgets import HomeWidgetsStore
+                        hw = HomeWidgetsStore(
+                            data_dir=getattr(core, "_home_widgets_dir", None),
+                            profile=str(getattr(core, "_profile", "default") or "default"),
+                        )
+                        kw.setdefault("parked_tasks", hw.list_parked())
+                    except Exception:
+                        pass
+                    if getattr(core, "_reminders", None) is not None:
+                        try:
+                            kw.setdefault("reminders", core._reminders.pending(limit=10))
+                        except Exception:
+                            pass
                 if action == "review_now" or (action == "run_module" and kw.get("confirmed")):
                     kw.setdefault("sync", True)
                 _r = core._mind.mind_action(action, **kw)

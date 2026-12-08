@@ -4045,6 +4045,16 @@ class Panel(QMainWindow):
                 if isinstance(msg.get("shelf"), list):
                     self.island.model.set_shelf_items(msg["shelf"])
                     self.island.refresh_display()
+                if isinstance(msg.get("hud"), dict):
+                    hd = msg["hud"]
+                    self.island.model.push_hud(
+                        str(hd.get("badge") or "✦"),
+                        str(hd.get("title") or "Ной"),
+                        str(hd.get("text") or ""),
+                        ttl_sec=float(hd.get("ttl_sec") or 2.4),
+                        accent=str(hd.get("accent") or "#38BDF8"),
+                    )
+                    self.island.refresh_display()
             except Exception:
                 pass
 
@@ -4591,6 +4601,52 @@ class Panel(QMainWindow):
         pv.addLayout(prow)
         v.addWidget(prefs_card)
 
+        # ---- Блок 9: Единый редактор фактов памяти «Что Ной знает» + Ночной дайджест ----
+        facts_card = self._card()
+        fv = QVBoxLayout(facts_card)
+        fv.setContentsMargins(16, 14, 16, 14)
+        fv.setSpacing(8)
+        fhead = FlowLayout(margin=0, spacing=8)
+        fhead.addWidget(self._card_title("Факты памяти и Ночной дайджест"))
+        self.btn_mem_digest = QPushButton("🌙 Собрать дайджест")
+        self.btn_mem_digest.setObjectName("ghost")
+        self.btn_mem_digest.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_digest.clicked.connect(
+            lambda: self.bus.send({"type": "mind.action", "action": "daily_digest", "hours": 24})
+        )
+        self.btn_mem_facts_refresh = QPushButton("↻ Обновить факты")
+        self.btn_mem_facts_refresh.setObjectName("ghost")
+        self.btn_mem_facts_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_facts_refresh.clicked.connect(
+            lambda: self.bus.send({"type": "mind.action", "action": "what_i_know"})
+        )
+        self.btn_mem_fact_edit = QPushButton("✎ Править")
+        self.btn_mem_fact_edit.setObjectName("ghost")
+        self.btn_mem_fact_edit.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_fact_edit.clicked.connect(self._mem_fact_edit_clicked)
+        self.btn_mem_fact_del = QPushButton("✕ Забыть")
+        self.btn_mem_fact_del.setObjectName("danger")
+        self.btn_mem_fact_del.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_fact_del.clicked.connect(self._mem_fact_del_clicked)
+        fhead.addWidget(self.btn_mem_digest)
+        fhead.addWidget(self.btn_mem_facts_refresh)
+        fhead.addWidget(self.btn_mem_fact_edit)
+        fhead.addWidget(self.btn_mem_fact_del)
+        fv.addLayout(fhead)
+
+        self.mem_facts_list = QListWidget()
+        self.mem_facts_list.setMaximumHeight(165)
+        fv.addWidget(self.mem_facts_list)
+
+        self.mem_digest_lab = QLabel(
+            "Нажмите «Собрать дайджест», чтобы увидеть сводку новых фактов, "
+            "отложенных задач (Park & Resume) и напоминаний за последние 24 часа."
+        )
+        self.mem_digest_lab.setObjectName("pageSub")
+        self.mem_digest_lab.setWordWrap(True)
+        fv.addWidget(self.mem_digest_lab)
+        v.addWidget(facts_card)
+
         self.clear_btn = QPushButton(f"Стереть диалоги профиля «{self._profile_v}»")
         self.clear_btn.setObjectName("danger")
         self.clear_btn.setCursor(Qt.PointingHandCursor)
@@ -4698,6 +4754,43 @@ class Panel(QMainWindow):
             return
         idx = rows.index(val)
         self.bus.send({"type": "prefs.delete", "id": self._prefs_cache[idx]["id"]})
+
+    def _mem_fill_facts(self, items: list[dict]) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        if lst is None:
+            return
+        lst.clear()
+        self._mem_facts_cache = list(items or [])
+        for it in self._mem_facts_cache[:80]:
+            nid = it.get("id")
+            topic = f"[{it['topic']}] " if it.get("topic") else ""
+            txt = str(it.get("content") or "").strip()
+            row = QListWidgetItem(f"#{nid} · {topic}{txt[:140]}")
+            row.setData(Qt.UserRole, nid)
+            row.setData(Qt.UserRole + 1, txt)
+            lst.addItem(row)
+
+    def _mem_fact_edit_clicked(self) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        item = lst.currentItem() if lst is not None else None
+        if item is None:
+            return
+        nid = item.data(Qt.UserRole)
+        cur_txt = str(item.data(Qt.UserRole + 1) or "")
+        new_txt, ok = QInputDialog.getText(
+            self, "Редактировать факт памяти", f"Факт #{nid}:", text=cur_txt
+        )
+        if ok and new_txt.strip() and nid is not None:
+            self.bus.send({"type": "mind.action", "action": "edit", "id": int(nid), "content": new_txt.strip()})
+
+    def _mem_fact_del_clicked(self) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        item = lst.currentItem() if lst is not None else None
+        if item is None:
+            return
+        nid = item.data(Qt.UserRole)
+        if nid is not None:
+            self.bus.send({"type": "mind.action", "action": "forget", "id": int(nid)})
 
     def _clear_memory(self) -> None:
         box = QMessageBox(self)
@@ -10911,6 +11004,7 @@ class Panel(QMainWindow):
             items = msg.get("items") or []
             if kind in ("notes", "memory"):
                 self._fill_mind_notes(items)
+                self._mem_fill_facts(items)
             elif kind == "ideas":
                 self._fill_mind_ideas(items)
             elif kind == "modules":
@@ -10928,9 +11022,16 @@ class Panel(QMainWindow):
                 self.bus.send({"type": "mind.status"})
                 self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
-            elif action in ("forget", "approve_idea", "done_idea", "reject_idea"):
+            elif action in ("forget", "edit", "approve_idea", "done_idea", "reject_idea"):
                 self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+            elif action == "what_i_know":
+                self._mem_fill_facts(result.get("notes") or [])
+            elif action == "daily_digest":
+                md = str(result.get("markdown") or note or "Дайджест собран.")
+                if hasattr(self, "mem_digest_lab"):
+                    self.mem_digest_lab.setText(md)
+                self._show_banner("Ночной дайджест Ноя", md[:240], 7000)
             elif action == "review_now":
                 txt = str(result.get("text") or note or "Обзор разума завершён.")
                 try:

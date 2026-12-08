@@ -67,6 +67,7 @@
 - **comic-drawing** — Создание комиксов: Разработка комиксов и раскадровок: композиция панелей, сюжет и визуальный стиль.
 - **communication-skills** — Навыки общения: Улучшение коммуникации: ясность изложения, активное слушание и конструктивная обратная связь.
 - **companion-life** — Companion Life (фоновая жизнь Ноя): Бережная фоновая забота ассистента с тихими часами, анти-спам бюджетом, перерывами для отдыха и паузой «Не беспокоить».
+- **companion-offline-park** — Оффлайн-команды, Park & Resume и Дневной дайджест: Быстрое выполнение команд без вызова LLM (громкость, яркость, медиа, время, микшер), откладывание задач с контекстом (Park & Resume), определение тона пользователя и ночной дайджест памяти.
 - **conflict-resolution** — Разрешение конфликтов: Тактики урегулирования спорных ситуаций: конструктивный диалог, поиск компромиссов и снятие напряжения.
 - **consciousness-council** — Structures a multi-perspective council exercise for decisions, research trade-offs, and creative challenges. Simulates thinking archetypes, separates evidence from assumptions and values, and synthesizes a conditional recommendation. Use when the user requests a council, panel, devil's advocate analysis, "mind council", or deliberate comparison of perspectives on a difficult choice.
 - **content-creation** — Создание контента: Подготовка контента для блогов, видео и соцсетей: идеи, план, структура и черновики.

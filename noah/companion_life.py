@@ -21,6 +21,79 @@ from typing import Any
 
 
 @dataclass
+class MoodState:
+    """Живое состояние настроения компаньона Ноя (clean-room, Блок 9)."""
+    energy: int = 82
+    warmth: int = 78
+    focus: int = 76
+    mood: str = "calm"          # calm | cheerful | focused | empathetic | tired
+    last_tone: str = "neutral"  # neutral | positive | stressed | urgent | playful
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> "MoodState":
+        d = raw if isinstance(raw, dict) else {}
+        return cls(
+            energy=max(0, min(100, int(d.get("energy", 82)))),
+            warmth=max(0, min(100, int(d.get("warmth", 78)))),
+            focus=max(0, min(100, int(d.get("focus", 76)))),
+            mood=str(d.get("mood") or "calm"),
+            last_tone=str(d.get("last_tone") or "neutral"),
+        )
+
+
+_STRESS_CUES = (
+    "устал", "выгор", "бесит", "достал", "сломалось", "не работает", "паника",
+    "блин", "чёрт", "черт", "ужас", "кошмар", "ненавижу", "тяжело", "стресс",
+    "ошибка", "задолбал", "exhausted", "frustrated", "broken", "stressed",
+)
+_URGENT_CUES = (
+    "срочно", "быстрее", "немедленно", "горит", "дедлайн", "прямо сейчас",
+    "asap", "urgent", "hurry",
+)
+_POSITIVE_CUES = (
+    "спасибо", "супер", "круто", "отлично", "класс", "ура", "молодец",
+    "получилось", "кайф", "люблю", "прекрасно", "thanks", "awesome", "great",
+)
+_PLAYFUL_CUES = (
+    "хаха", "ахах", "лол", "ржу", "шутк", "прикол", "хех", "lol", "haha", ":)", "))",
+)
+
+
+def detect_user_tone(text: str) -> dict[str, Any]:
+    """Определить эмоциональный тон короткого сообщения пользователя (без ML)."""
+    raw = str(text or "").strip()
+    low = raw.lower().replace("ё", "е")
+    if not low:
+        return {"tone": "neutral", "confidence": 0.3, "empathy_hint": ""}
+
+    if any(k in low for k in _STRESS_CUES):
+        return {
+            "tone": "stressed",
+            "confidence": 0.78,
+            "empathy_hint": "Пользователь выглядит уставшим или раздражённым: отвечай спокойно, бережно и сразу к делу без лишней воды.",
+        }
+    if any(k in low for k in _URGENT_CUES) or raw.count("!") >= 2:
+        return {
+            "tone": "urgent",
+            "confidence": 0.72,
+            "empathy_hint": "Запрос срочный: дай максимально короткий и чёткий шаг без длинного вступления.",
+        }
+    if any(k in low for k in _PLAYFUL_CUES):
+        return {
+            "tone": "playful",
+            "confidence": 0.7,
+            "empathy_hint": "Лёгкий дружелюбный тон: можно ответить тепло и с мягким юмором.",
+        }
+    if any(k in low for k in _POSITIVE_CUES):
+        return {
+            "tone": "positive",
+            "confidence": 0.75,
+            "empathy_hint": "Пользователь в хорошем настроении: поддержи позитивный и тёплый контакт.",
+        }
+    return {"tone": "neutral", "confidence": 0.5, "empathy_hint": ""}
+
+
+@dataclass
 class CompanionLifeConfig:
     enabled: bool = True
     quiet_start_hour: int = 23
@@ -91,6 +164,7 @@ class CompanionLifeEngine:
             "last_break_ts": ts,
             "dnd_until_ts": 0.0,
             "history": [],
+            "mood_state": asdict(MoodState()),
         }
 
     def _load_state(self) -> dict[str, Any]:
@@ -336,3 +410,65 @@ class CompanionLifeEngine:
             self._state["history"] = hist[-30:]
             self._save_state()
             return event
+
+    # ── Mood / Tone engine (Блок 9) ──────────────────────────────────────
+    def mood_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            ms = MoodState.from_dict(self._state.get("mood_state"))
+            return asdict(ms)
+
+    def update_mood_from_interaction(
+        self,
+        text: str = "",
+        *,
+        tone: str | None = None,
+        metrics: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        detected = {"tone": tone, "empathy_hint": ""} if tone else detect_user_tone(text)
+        t = str(detected.get("tone") or "neutral")
+        with self._lock:
+            ms = MoodState.from_dict(self._state.get("mood_state"))
+            ms.last_tone = t
+            if t == "positive":
+                ms.warmth = min(100, ms.warmth + 4)
+                ms.energy = min(100, ms.energy + 3)
+                ms.mood = "cheerful"
+            elif t == "playful":
+                ms.warmth = min(100, ms.warmth + 3)
+                ms.mood = "cheerful"
+            elif t == "stressed":
+                ms.warmth = min(100, ms.warmth + 5)
+                ms.focus = min(100, ms.focus + 4)
+                ms.mood = "empathetic"
+            elif t == "urgent":
+                ms.focus = min(100, ms.focus + 8)
+                ms.mood = "focused"
+            else:
+                ms.mood = "calm"
+
+            if isinstance(metrics, dict):
+                cpu = float(metrics.get("cpu_pct") or 0.0)
+                ram = float(metrics.get("ram_pct") or 0.0)
+                if cpu >= 90.0 or ram >= 90.0:
+                    ms.energy = max(25, ms.energy - 5)
+                    if ms.mood == "calm":
+                        ms.mood = "tired"
+
+            d = asdict(ms)
+            self._state["mood_state"] = d
+            self._save_state()
+            return {**d, "empathy_hint": str(detected.get("empathy_hint") or "")}
+
+    def prompt_tone_hint(self, text: str = "") -> str:
+        """Вернуть короткую деликатную подсказку тона для системного промпта."""
+        det = detect_user_tone(text)
+        hint = str(det.get("empathy_hint") or "").strip()
+        if hint:
+            return hint
+        ms = self.mood_snapshot()
+        if ms.get("mood") == "empathetic":
+            return "Держи мягкий, поддерживающий и спокойный тон."
+        if ms.get("mood") == "focused":
+            return "Отвечай кратко, по делу и структурированно."
+        return ""
+
