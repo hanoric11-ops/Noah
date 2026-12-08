@@ -613,11 +613,14 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "база знаний по папк": ["folder-rag"],
     "код-агент": ["code-agent-cli", "code-review"],
     "аудит проект": ["code-agent-cli"],
-    # ===== Блок 5: Игровой коуч и быстрая палитра команд =====
+    # ===== Блок 5–6: Игровой коуч, быстрая палитра и PWA пульт =====
     "игровой коуч": ["game-coach"],
     "подсказка по игре": ["game-coach"],
     "палитра команд": ["quick-palette"],
     "быстрая команда": ["quick-palette"],
+    "pwa": ["mobile-pwa-deck"],
+    "мобильный пульт": ["mobile-pwa-deck"],
+    "пульт на телефон": ["mobile-pwa-deck"],
     "hardener": ["nemo-helix-hardener"],
     "редтим": ["nemo-helix-hardener"],
     "switchyard": ["nemo-helix-switchyard"],

@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **413** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **414** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -204,6 +204,7 @@
 - **memory-technique** — Техники развития памяти: Упражнения и приёмы улучшения памяти: мнемоника, ассоциации и интервальное повторение.
 - **mindfulness-practice** — Осознанность и медитация: Простые практики осознанности и дыхательные упражнения для спокойствия и ясности ума.
 - **modal** — Modal is a serverless cloud platform for running Python on demand, including on-demand GPUs. Use when deploying or serving AI/ML models, running GPU-accelerated workloads (training, fine-tuning, inference), serving web endpoints, scheduling batch jobs, or scaling Python code to cloud containers with the Modal SDK.
+- **mobile-pwa-deck** — Мобильный пульт и PWA-приложение Ноя: Установка веб-пульта Ноя как PWA-приложения на смартфон или ПК и удалённое управление плеером, задачами, сценариями Workflow и игровым коучем.
 - **molecular-dynamics** — Runs and analyzes molecular dynamics simulations with OpenMM and MDAnalysis. Sets up protein/small molecule systems, defines force fields, runs energy minimization and production MD, and analyzes trajectories (RMSD, RMSF, contact maps, free energy surfaces). For structural biology, drug binding, and biophysics.
 - **molfeat** — Featurizes small molecules with Molfeat for QSAR/QSPR, chemical similarity, virtual screening, and molecular ML. Covers ECFP/MACCS fingerprints, RDKit descriptors, pharmacophores, pretrained embeddings, configuration persistence, and molecule-to-label alignment.
 - **movie-recommendation** — Подбор фильмов и сериалов: Рекомендации фильмов и сериалов под настроение, любимый жанр и высокие оценки зрителей.
