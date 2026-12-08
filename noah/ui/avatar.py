@@ -52,6 +52,8 @@ from noah.avatar_effects import (
     PettingTracker,
     classify_reply_reaction,
     compute_audio_beat,
+    compute_tap_reaction,
+    idle_micro_habit,
     is_edge_docked,
 )
 from noah.ui import avatar_lib as alib
@@ -222,6 +224,9 @@ class Avatar(QWidget):
         self._hovered = False
         self._pet_tracker = PettingTracker()
         self._idle_since_ts = self._t0
+        self._tap_count = 0
+        self._tap_impulse = 0.0
+        self._idle_habit = "calm"
 
         # Свободное перемещение по экрану (roaming) для живого оверлея
         if roaming is None:
@@ -440,6 +445,26 @@ class Avatar(QWidget):
         """Дружелюбный кивок при взаимодействии."""
         self._idle_since_ts = time.time()
         self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerNod();")
+
+    def trigger_tap(self) -> tuple[str, str, float]:
+        """Живая реакция на клик/тап: улыбка, кивок/приветствие и вспышка ауры."""
+        self._idle_since_ts = time.time()
+        if self._sleeping:
+            self.set_sleep(False)
+        self._tap_count += 1
+        self._tap_impulse = 1.0
+        emo, act, dur = compute_tap_reaction(self._state, self._emotion, self._tap_count)
+        self.set_emotion(emo, duration_s=dur)
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerTap && window.NoahAvatarAPI.triggerTap();")
+        if act == "wave":
+            self.trigger_action("wave", duration=min(2.2, dur))
+        elif act == "celebrate":
+            self.trigger_action("celebrate", duration=min(2.1, dur))
+        elif act == "nod":
+            self.trigger_nod()
+        if self.renderer_mode() != "web3d":
+            self.update()
+        return emo, act, dur
 
     def trigger_shake(self) -> None:
         """Выразительное покачивание головой (отказ/сомнение/ошибка)."""
@@ -1307,6 +1332,18 @@ class Avatar(QWidget):
         self._gaze_y += (self._gaze_ty - self._gaze_y) * 0.20
 
         rel_t = t - self._t0
+        if getattr(self, "_tap_impulse", 0.0) > 0.01:
+            self._tap_impulse = max(0.0, float(self._tap_impulse) * 0.84)
+        else:
+            self._tap_impulse = 0.0
+        self._idle_habit = idle_micro_habit(rel_t, self._state)
+        habit_tilt = {
+            "curious_tilt": 2.4,
+            "shift_left": -1.3,
+            "shift_right": 1.3,
+            "attentive": 0.9,
+        }.get(self._idle_habit, 0.0)
+
         if self._speaking:
             wave = (
                 0.76
@@ -1330,7 +1367,9 @@ class Avatar(QWidget):
             elif self._state == "listening":
                 target_tilt = 1.6 + math.sin(rel_t * 0.95) * 0.8
             else:
-                target_tilt = math.sin(rel_t * 0.73) * 0.95 + math.cos(rel_t * 0.41) * 0.55
+                target_tilt = math.sin(rel_t * 0.73) * 0.95 + math.cos(rel_t * 0.41) * 0.55 + habit_tilt
+            if self._hovered:
+                target_tilt += 1.2 * math.sin(rel_t * 1.5)
         self._tilt_deg += (target_tilt - self._tilt_deg) * 0.16
 
     def _tick(self) -> None:
@@ -1588,6 +1627,9 @@ class Avatar(QWidget):
             "speech_level": lvl,
             "beat_level": round(float(self._beat_level), 3),
             "sleeping": bool(self._sleeping),
+            "hovered": bool(self._hovered),
+            "idle_habit": str(getattr(self, "_idle_habit", "calm")),
+            "tap_active": bool(getattr(self, "_tap_impulse", 0.0) > 0.05),
             "pet_count": int(self._pet_tracker.pet_count),
             "emotion": self._emotion,
             "blink": round(self._blink_factor(), 3),
@@ -1704,8 +1746,8 @@ class Avatar(QWidget):
                 except Exception:
                     self._orbit_last = None
             else:
-                self.trigger_nod()
                 self._dragging = True
+                self._moved = False
                 self._drag_off = event.globalPosition().toPoint() - self.pos()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
@@ -1742,14 +1784,17 @@ class Avatar(QWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._embedded:
             if self._orbit_dragging and not self._orbit_moved:
-                self.trigger_nod()
+                self.trigger_tap()
             self._orbit_dragging = False
             self._orbit_last = None
             self._orbit_moved = False
             return
-        if self._dragging and self._moved:
-            self._save_pos()
-            self._roam_next_t = time.time() + 22.0
+        if self._dragging:
+            if self._moved:
+                self._save_pos()
+                self._roam_next_t = time.time() + 22.0
+            else:
+                self.trigger_tap()
         self._dragging = False
         self._moved = False
 
@@ -1916,11 +1961,12 @@ class Avatar(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
+            tap_k = float(getattr(self, "_tap_impulse", 0.0))
             breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
-            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0)
+            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0) - tap_k * (h * 0.022)
             pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
-            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032
-            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042) * (1.0 - 0.045 * blink)
+            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032 + tap_k * 0.025
+            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042 + tap_k * 0.025) * (1.0 - 0.045 * blink)
             dx = self._gaze_x * (w * 0.018)
             dy = self._gaze_y * (h * 0.012)
             target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
@@ -1930,6 +1976,7 @@ class Avatar(QWidget):
             p.scale(sx, sy)
             p.translate(-w / 2, -h / 2)
             p.drawPixmap(target, pm, QRectF(pm.rect()))
+            self._draw_ambient_sparkles(p, w, h, pad, t, speak_lvl)
             self._draw_speech_bars(p, w, h, pad, t, speak_lvl)
             self._draw_sleep_zzz(p, w, h, pad, t)
             p.restore()
@@ -1948,11 +1995,12 @@ class Avatar(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
+            tap_k = float(getattr(self, "_tap_impulse", 0.0))
             breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
-            bob = breath * (h * 0.010) - (h * 0.015 if self._emotion == "happy" else 0.0)
+            bob = breath * (h * 0.010) - (h * 0.015 if self._emotion == "happy" else 0.0) - tap_k * (h * 0.020)
             pad = max(6.0, w * (0.05 - speak_lvl * 0.008))
-            sx = 1.0 + breath * 0.011 + speak_lvl * 0.028
-            sy = (1.0 - breath * 0.007 + speak_lvl * 0.036) * (1.0 - 0.035 * blink)
+            sx = 1.0 + breath * 0.011 + speak_lvl * 0.028 + tap_k * 0.022
+            sy = (1.0 - breath * 0.007 + speak_lvl * 0.036 + tap_k * 0.022) * (1.0 - 0.035 * blink)
             dx = self._gaze_x * (w * 0.014)
             dy = self._gaze_y * (h * 0.010)
             target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
@@ -1977,9 +2025,10 @@ class Avatar(QWidget):
                     QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.18 * eff_blink),
                     rad * 0.5, rad * 0.5,
                 )
-            if self._state != "idle" or self._hovered or self._speaking:
-                glow = QColor("#6366f1" if self._sleeping else STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-                glow.setAlphaF(0.28 if (self._speaking or self._hovered) else 0.18)
+            if self._state != "idle" or self._hovered or self._speaking or tap_k > 0.05:
+                glow_hex = "#fbbf24" if tap_k > 0.25 else ("#6366f1" if self._sleeping else None)
+                glow = QColor(glow_hex) if glow_hex else QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                glow.setAlphaF(0.32 if (self._speaking or self._hovered or tap_k > 0.1) else 0.18)
                 p.setPen(Qt.NoPen)
                 p.setBrush(QBrush(glow))
                 bar_h = max(3.0, h * 0.045)
@@ -1988,12 +2037,51 @@ class Avatar(QWidget):
                     bar_h * 0.5, bar_h * 0.5,
                 )
             p.setClipping(False)
+            self._draw_ambient_sparkles(p, w, h, pad, t, speak_lvl)
             self._draw_speech_bars(p, w, h, pad, t, speak_lvl)
             self._draw_sleep_zzz(p, w, h, pad, t)
             p.restore()
         finally:
             if not hasattr(p, "isActive") or p.isActive():
                 p.end()
+
+    def _draw_ambient_sparkles(self, p: QPainter, w: int, h: int, pad: float,
+                               t: float, speak_lvl: float) -> None:
+        """Невесомые светлячки жизни вокруг аватара при радости, наведении, речи или тапе."""
+        tap_k = float(getattr(self, "_tap_impulse", 0.0))
+        active = (
+            self._hovered
+            or self._speaking
+            or tap_k > 0.05
+            or self._emotion == "happy"
+            or self._state in ("thinking", "listening", "acting")
+        )
+        if self._sleeping or not active:
+            return
+        p.save()
+        p.setPen(Qt.NoPen)
+        warm = tap_k > 0.12 or self._emotion == "happy"
+        base_col = QColor("#fbbf24" if warm else "#38bdf8")
+        if self._state == "thinking":
+            base_col = QColor("#818cf8")
+        elif self._state == "acting":
+            base_col = QColor("#f59e0b")
+        count = 6
+        for idx in range(count):
+            ph = (t * (0.65 + idx * 0.11) + idx * 1.15) % 6.283
+            rx = (w * 0.38) * math.cos(ph + idx * 0.4)
+            ry = (h * 0.34) * math.sin(ph * 0.8 + idx) - tap_k * h * 0.08
+            cx = w * 0.5 + rx
+            cy = h * 0.46 + ry
+            sz = max(2.2, min(w, h) * (0.022 + speak_lvl * 0.012 + tap_k * 0.015))
+            alpha = 0.25 + 0.45 * (0.5 + 0.5 * math.sin(t * 2.8 + idx * 1.7))
+            if tap_k > 0.1:
+                alpha = min(0.92, alpha + tap_k * 0.35)
+            c = QColor(base_col)
+            c.setAlphaF(max(0.08, min(0.90, alpha)))
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(cx - sz * 0.5, cy - sz * 0.5, sz, sz), sz * 0.5, sz * 0.5)
+        p.restore()
 
     def _draw_sleep_zzz(self, p: QPainter, w: int, h: int, pad: float, t: float) -> None:
         if not self._sleeping:
@@ -2033,7 +2121,7 @@ class Avatar(QWidget):
                               int(bar_w / 2), int(bar_w / 2))
 
     def _draw_minimal_badge(self, now: float, speak_lvl: float) -> None:
-        """Чистый минимальный медальон состояния (если нет ни WebGL, ни PNG-файлов)."""
+        """Живой светящийся медальон состояния с глазами и дыханием (если нет ни WebGL, ни PNG)."""
         p = QPainter(self)
         try:
             p.setCompositionMode(QPainter.CompositionMode_Source)
@@ -2042,18 +2130,46 @@ class Avatar(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             dim = min(w, h)
-            cx, cy = w / 2.0, h / 2.0
             t = now - self._t0
-            c_state = QColor(STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-            r = dim * (0.28 + 0.02 * math.sin(t * 2.0) + speak_lvl * 0.04)
-            grad = QRadialGradient(cx, cy, r)
+            tap_k = float(getattr(self, "_tap_impulse", 0.0))
+            bob = math.sin(t * 1.9) * dim * 0.015 - tap_k * dim * 0.025
+            cx = w / 2.0 + self._gaze_x * dim * 0.025
+            cy = h / 2.0 + bob + self._gaze_y * dim * 0.018
+            c_state = QColor("#6366f1" if self._sleeping else STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+            r = dim * (0.28 + 0.018 * math.sin(t * 2.0) + speak_lvl * 0.04 + tap_k * 0.025)
+
+            halo = QColor(c_state)
+            halo.setAlphaF(0.20 + (0.18 if self._hovered else 0.0) + speak_lvl * 0.16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(cx, cy), r * 1.24, r * 1.24)
+
+            grad = QRadialGradient(cx, cy - r * 0.18, r * 1.1)
             grad.setColorAt(0.0, QColor("#e0f7ff"))
-            grad.setColorAt(0.45, c_state)
+            grad.setColorAt(0.42, c_state)
             grad.setColorAt(1.0, QColor("#090d16"))
             p.setPen(QPen(c_state, max(1.6, dim * 0.016)))
             p.setBrush(QBrush(grad))
             p.drawEllipse(QPointF(cx, cy), r, r)
+
+            # Живые глазки, следящие за курсором и моргающие
+            eff_blink = max(self._blink_factor(now), 0.92) if self._sleeping else self._blink_factor(now)
+            eye_sep = r * 0.34
+            eye_w = max(3.5, r * 0.17)
+            eye_h = max(1.6, r * 0.25 * (1.0 - 0.88 * eff_blink))
+            ex_off = self._gaze_x * r * 0.14
+            ey_off = self._gaze_y * r * 0.10 - r * 0.06
+            eye_col = QColor("#fef3c7" if (self._emotion == "happy" or tap_k > 0.2) else "#f8fafc")
+            p.setPen(Qt.NoPen)
+            p.setBrush(eye_col)
+            for sign in (-1.0, 1.0):
+                ex = cx + sign * eye_sep + ex_off - eye_w * 0.5
+                ey = cy + ey_off - eye_h * 0.5
+                p.drawRoundedRect(QRectF(ex, ey, eye_w, eye_h), eye_w * 0.5, eye_h * 0.5)
+
+            self._draw_ambient_sparkles(p, w, h, dim * 0.12, t, speak_lvl)
             self._draw_speech_bars(p, w, h, dim * 0.15, t, speak_lvl)
+            self._draw_sleep_zzz(p, w, h, dim * 0.14, t)
         finally:
             if not hasattr(p, "isActive") or p.isActive():
                 p.end()

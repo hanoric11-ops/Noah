@@ -368,6 +368,23 @@ QTabWidget#settingsTabs QTabBar::tab { background: rgba(23, 34, 53, 0.72); color
 QTabWidget#settingsTabs QTabBar::tab:hover { color: @TEXT0@; background: rgba(56, 189, 248, 0.16); }
 QTabWidget#settingsTabs QTabBar::tab:selected { color: #ffffff; background: rgba(6, 182, 212, 0.28);
                                               border-color: @ACCENT@; }
+
+/* ---------- живые элементы интерфейса (статус-пилюля, быстрый старт, печать) ---------- */
+QPushButton#headerStatusPill { background: rgba(52, 211, 153, 0.12);
+                               border: 1px solid rgba(52, 211, 153, 0.32);
+                               border-radius: 12px; padding: 5px 12px;
+                               color: #6ee7b7; font-size: 11px; font-weight: 700; }
+QPushButton#headerStatusPill:hover { background: rgba(52, 211, 153, 0.22);
+                                     border: 1px solid rgba(52, 211, 153, 0.56); color: #ffffff; }
+QPushButton#heroChipBtn { background: rgba(15, 23, 42, 0.78); color: @ACCENT_TEXT@;
+                          border: 1px solid rgba(56, 189, 248, 0.26); border-radius: 12px;
+                          padding: 6px 13px; font-size: 12px; font-weight: 600; }
+QPushButton#heroChipBtn:hover { background: rgba(6, 182, 212, 0.24);
+                                border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
+QFrame#chatTypingBar { background: rgba(6, 182, 212, 0.10);
+                       border: 1px solid rgba(56, 189, 248, 0.28);
+                       border-radius: 11px; }
+QLabel#chatTypingLabel { color: @ACCENT_TEXT@; font-size: 12px; font-weight: 600; }
 """
 
 
@@ -901,6 +918,13 @@ class TitleBar(QFrame):
             _n_hosts = len(supervisor_mod.get_allowed_hosts())
         except Exception:
             _n_hosts = 0
+        self.status_pill = QPushButton("● Готов")
+        self.status_pill.setObjectName("headerStatusPill")
+        self.status_pill.setCursor(Qt.PointingHandCursor)
+        self.status_pill.setToolTip("Текущее состояние Ноя (клик откроет Диалог)")
+        self.status_pill.clicked.connect(lambda: panel._switch_page(panel.PAGE_CHAT))
+        h.addWidget(self.status_pill)
+
         self.guard_btn = QPushButton(f"Страж: {_n_hosts}")
         self.guard_btn.setObjectName("guardBadge")
         _g_ic = _qicon("shield")
@@ -3456,10 +3480,12 @@ class Panel(QMainWindow):
         # герой
         hero = self._card()
         hero.setObjectName("heroCard")
+        hero_box = QVBoxLayout(hero)
+        hero_box.setContentsMargins(20, 18, 20, 16)
+        hero_box.setSpacing(12)
         # v0.9.3: FlowLayout — на узком окне кнопка «＋ Диалог» переносится
         # под текст, ничего не обрезается
-        hv = FlowLayout(hero, spacing=16)
-        hv.setContentsMargins(20, 18, 20, 18)
+        hv = FlowLayout(margin=0, spacing=16)
         logo = QLabel()
         logo.setPixmap(sphere_pixmap(52))
         hv.addWidget(logo)
@@ -3475,6 +3501,10 @@ class Panel(QMainWindow):
         hcol.addWidget(self.hero_title)
         hcol.addWidget(self.hero_sub)
         hv.addLayout(hcol)
+        self.hero_model_chip = QLabel("модель: auto")
+        self.hero_model_chip.setObjectName("chip")
+        self.hero_model_chip.setToolTip("Активный локальный/облачный мозг Ноя")
+        hv.addWidget(self.hero_model_chip)
         start_btn = QPushButton("Новый диалог")
         _st_ic = _qicon("message")
         if _st_ic is not None:
@@ -3485,6 +3515,22 @@ class Panel(QMainWindow):
         start_btn.setFixedHeight(40)
         start_btn.clicked.connect(self._new_session)
         hv.addWidget(start_btn)
+        hero_box.addLayout(hv)
+
+        qflow = FlowLayout(margin=0, spacing=8)
+        for q_lbl, q_prompt, q_tip in (
+            ("⚡ Сводка дня", "Сделай краткую сводку моего дня, активных задач и ближайших напоминаний.", "Быстро получить обзор задач, заметок и напоминаний"),
+            ("💻 Состояние ПК", "Проверь загрузку процессора, оперативной памяти и свободное место на диске.", "Проверить ресурсы системы одним кликом"),
+            ("👁 Что на экране?", "Посмотри на экран и расскажи, что там сейчас открыто.", "Локальный анализ экрана зрением Ноя"),
+            ("📝 План дел", "Помоги составить чёткий план дел на сегодня по приоритетам.", "Быстро спланировать задачи на день"),
+        ):
+            qb = QPushButton(q_lbl)
+            qb.setObjectName("heroChipBtn")
+            qb.setCursor(Qt.PointingHandCursor)
+            qb.setToolTip(q_tip)
+            qb.clicked.connect(lambda _=False, pr=q_prompt: self._quick_ask_prompt(pr))
+            qflow.addWidget(qb)
+        hero_box.addLayout(qflow)
         cv.addWidget(hero)
 
         # 4 карточки статистики (v0.9.2: перестраиваются 4-в-ряд / 2×2, не прячутся)
@@ -4132,6 +4178,12 @@ class Panel(QMainWindow):
                 self.sys_uptime.setText(f"{up / 3600:.1f} ч")
             except Exception:
                 pass
+            if self.island is not None:
+                try:
+                    self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -4679,6 +4731,17 @@ class Panel(QMainWindow):
         self.artifact_toggle_btn.setToolTip("Показать/скрыть панель превью кода, HTML, SVG или диаграмм")
         self.artifact_toggle_btn.clicked.connect(self._toggle_artifact_panel)
         top_bar.addWidget(self.artifact_toggle_btn)
+
+        self.copy_last_btn = QPushButton("Копировать")
+        self.copy_last_btn.setObjectName("ghost")
+        _cp_ic = _qicon("copy")
+        if _cp_ic is not None:
+            self.copy_last_btn.setIcon(_cp_ic)
+            self.copy_last_btn.setIconSize(QSize(14, 14))
+        self.copy_last_btn.setCursor(Qt.PointingHandCursor)
+        self.copy_last_btn.setToolTip("Скопировать последний ответ Ноя в буфер обмена")
+        self.copy_last_btn.clicked.connect(self._copy_last_reply)
+        top_bar.addWidget(self.copy_last_btn)
         cv.addLayout(top_bar)
 
         chat_split = QSplitter(Qt.Horizontal)
@@ -4736,6 +4799,17 @@ class Panel(QMainWindow):
         ab_lay.addWidget(self.attach_clear_btn, 0)
         self.attach_bar.setVisible(False)
         cv.addWidget(self.attach_bar)
+
+        self.chat_typing_bar = QFrame()
+        self.chat_typing_bar.setObjectName("chatTypingBar")
+        ct_lay = QHBoxLayout(self.chat_typing_bar)
+        ct_lay.setContentsMargins(12, 5, 12, 5)
+        ct_lay.setSpacing(8)
+        self.chat_typing_lbl = QLabel("✦ Ной обдумывает ответ…")
+        self.chat_typing_lbl.setObjectName("chatTypingLabel")
+        ct_lay.addWidget(self.chat_typing_lbl, 1)
+        self.chat_typing_bar.setVisible(False)
+        cv.addWidget(self.chat_typing_bar)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -11442,6 +11516,32 @@ class Panel(QMainWindow):
         if hasattr(self, "artifact_panel"):
             self.artifact_panel.setVisible(not self.artifact_panel.isVisible())
 
+    def _quick_ask_prompt(self, prompt: str) -> None:
+        """Отправить быстрый сценарий с Главной сразу в диалог."""
+        q = str(prompt or "").strip()
+        if not q or not hasattr(self, "input"):
+            return
+        self.input.setText(q)
+        self._send()
+
+    def _copy_last_reply(self) -> None:
+        """Скопировать последний ответ Ноя в буфер обмена."""
+        last_txt = ""
+        for rec in reversed(getattr(self, "_chat_records", []) or []):
+            if str(rec.get("who") or "") == "noah" and str(rec.get("text") or "").strip():
+                last_txt = str(rec.get("text") or "").strip()
+                break
+        if not last_txt:
+            self._toast(APP_NAME, "Ответов для копирования пока нет.", 2600)
+            return
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(last_txt)
+            self._toast(APP_NAME, "Последний ответ Ноя скопирован.", 2600)
+        except Exception as exc:
+            log.debug("copy_last_reply error: %s", exc)
+
     def _update_artifact_from_text(self, text: str) -> None:
         if not hasattr(self, "artifact_view"):
             return
@@ -11778,6 +11878,12 @@ class Panel(QMainWindow):
                 pass
             if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
                 self.avatar.set_speaking(False)
+            if self.island is not None:
+                try:
+                    self.island.model.set_speaking(False, 0.0)
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         elif mtype == "chat.delta":
             # v0.8.0: живой ответ — текст появляется по мере генерации
             # v0.30.4: delta приходит как ИНКРЕМЕНТ (новый кусок),
@@ -11923,6 +12029,8 @@ class Panel(QMainWindow):
             self._brain_v = msg.get("local_model") or "?"
             self.brain_label.setText(
                 f"мозг: {msg.get('local_model') or '?'} · режим {msg.get('route_mode') or '?'}")
+            if hasattr(self, "hero_model_chip"):
+                self.hero_model_chip.setText(f"модель: {self._brain_v}")
             if hasattr(self, "chat_model_cb"):
                 self.chat_model_cb.blockSignals(True)
                 lm = str(msg.get("local_model") or "").strip()
@@ -12606,6 +12714,29 @@ class Panel(QMainWindow):
         busy = state in ("thinking", "acting", "streaming")
         if hasattr(self, "cancel_btn"):
             self.cancel_btn.setVisible(busy)
+        if hasattr(self, "chat_typing_bar"):
+            self.chat_typing_bar.setVisible(busy)
+            if busy and hasattr(self, "chat_typing_lbl"):
+                note_txt = f"✦ {label}" + (f" · {detail}" if detail else "")
+                self.chat_typing_lbl.setText(note_txt[:110])
+        if hasattr(self, "titlebar") and hasattr(self.titlebar, "status_pill"):
+            _pill_style = {
+                "idle": ("#6ee7b7", "rgba(52, 211, 153, 0.12)", "rgba(52, 211, 153, 0.34)"),
+                "thinking": ("#c7d2fe", "rgba(129, 140, 248, 0.16)", "rgba(129, 140, 248, 0.42)"),
+                "acting": ("#fde68a", "rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.42)"),
+                "listening": ("#6ee7b7", "rgba(16, 185, 129, 0.18)", "rgba(16, 185, 129, 0.45)"),
+                "speaking": ("#a5f3fc", "rgba(6, 182, 212, 0.18)", "rgba(56, 189, 248, 0.45)"),
+                "waiting_confirm": ("#fbcfe8", "rgba(244, 114, 182, 0.18)", "rgba(244, 114, 182, 0.45)"),
+                "offline": ("#fca5a5", "rgba(239, 68, 68, 0.16)", "rgba(239, 68, 68, 0.40)"),
+            }.get(state, ("#a5f3fc", "rgba(6, 182, 212, 0.14)", "rgba(56, 189, 248, 0.36)"))
+            self.titlebar.status_pill.setText(f"● {label}" if state == "idle" else f"◌ {label}")
+            self.titlebar.status_pill.setStyleSheet(
+                f"background: {_pill_style[1]}; border: 1px solid {_pill_style[2]}; "
+                f"border-radius: 12px; padding: 5px 12px; color: {_pill_style[0]}; "
+                "font-size: 11px; font-weight: 700;"
+            )
+            if detail:
+                self.titlebar.status_pill.setToolTip(f"{label} — {detail}")
         if state == "idle":
             self.rc_state.setText("● Ной в сети")
             self.rc_state.setStyleSheet("color:#34d399; font-weight:600;")
@@ -14192,6 +14323,12 @@ class Panel(QMainWindow):
             self.avatar.set_speaking(bool(busy))
         if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
             self.avatar.set_audio_beat(0.55 if busy else 0.0)
+        if self.island is not None:
+            try:
+                self.island.model.set_speaking(bool(busy), 0.72 if busy else 0.0)
+                self.island.refresh_display()
+            except Exception:
+                pass
 
     def _apply_teach_state(self, msg: dict) -> None:
         """Показать или обновить оверлей пошагового обучения Teach Me."""
@@ -14344,6 +14481,8 @@ class Panel(QMainWindow):
                 from noah.ui.island import create_island_widget
                 isl = create_island_widget()
                 isl.open_panel_requested.connect(self._raise_panel)
+                if hasattr(isl, "chat_focus_requested"):
+                    isl.chat_focus_requested.connect(self._focus_chat_from_island)
                 isl.mic_toggle_requested.connect(self._ears_clicked)
                 isl.media_command_requested.connect(
                     lambda cmd: self.bus.send({"type": "home.action", "action": "media", "command": cmd})
@@ -14387,6 +14526,16 @@ class Panel(QMainWindow):
             self.act_island.blockSignals(True)
             self.act_island.setChecked(bool(show))
             self.act_island.blockSignals(False)
+
+    def _focus_chat_from_island(self) -> None:
+        """Поднять окно Ноя прямо на страницу диалога и поставить фокус на ввод."""
+        try:
+            self._raise_panel()
+            self._switch_page(self.PAGE_CHAT)
+            if hasattr(self, "input"):
+                self.input.setFocus()
+        except Exception as exc:
+            log.debug("focus chat from island error: %s", exc)
 
     def _toggle_island_pomodoro(self) -> None:
         if self.island is None:

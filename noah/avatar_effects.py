@@ -176,3 +176,39 @@ class PettingTracker:
             self.reset()
             return True
         return False
+
+
+_IDLE_HABITS = ("calm", "shift_left", "attentive", "shift_right", "curious_tilt")
+
+
+def idle_micro_habit(elapsed_s: float, state: str = "idle") -> str:
+    """Выбрать естественную микро-привычку аватара для текущего момента времени."""
+    st = str(state or "idle").strip().lower()
+    if st == "thinking":
+        return "focus"
+    if st in ("listening", "waiting_confirm"):
+        return "attentive"
+    if st != "idle":
+        return "calm"
+    slot = int(max(0.0, float(elapsed_s)) // 9.5) % len(_IDLE_HABITS)
+    return _IDLE_HABITS[slot]
+
+
+def compute_tap_reaction(
+    state: str = "idle",
+    emotion: str = "neutral",
+    tap_count: int = 1,
+) -> tuple[str, str, float]:
+    """Определить живую реакцию на короткий клик по аватару: (emotion, action, duration_s)."""
+    st = str(state or "idle").strip().lower()
+    if st == "thinking":
+        return ("curious", "nod", 2.0)
+    if st == "error":
+        return ("alert", "nod", 2.0)
+    n = max(1, int(tap_count))
+    if n % 4 == 0:
+        return ("happy", "celebrate", 2.1)
+    if n % 3 == 0:
+        return ("happy", "wave", 2.2)
+    return ("happy", "nod", 2.0)
+

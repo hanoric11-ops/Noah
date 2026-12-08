@@ -33,6 +33,9 @@ class IslandModel:
     voice_partial: str = ""
     tool_name: str = ""
     wake_enabled: bool = True
+    speaking: bool = False
+    audio_level: float = 0.0
+    system_hint: str = ""
     media: dict = field(default_factory=dict)
     upcoming_reminder: dict | None = None
     alert_title: str = ""
@@ -69,6 +72,16 @@ class IslandModel:
         self.voice_partial = str(text or "").strip()
         if self.voice_partial and self.core_state == "idle":
             self.core_state = "listening"
+
+    def set_speaking(self, speaking: bool, level: float = 0.65) -> None:
+        self.speaking = bool(speaking)
+        self.audio_level = max(0.0, min(1.0, float(level) if self.speaking else 0.0))
+
+    def set_audio_level(self, level: float) -> None:
+        self.audio_level = max(0.0, min(1.0, float(level or 0.0)))
+
+    def set_system_hint(self, hint: str) -> None:
+        self.system_hint = str(hint or "").strip()[:48]
 
     def set_media(self, media: dict | None) -> None:
         self.media = dict(media) if isinstance(media, dict) else {}
@@ -311,26 +324,33 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": True,
+                "audio_level": max(0.35, float(self.audio_level)),
+                "shimmer": False,
                 "visible": visible,
             }
 
-        if self.core_state in ("thinking", "acting", "speaking"):
+        eff_work_state = self.core_state if self.core_state in ("thinking", "acting", "speaking") else ("speaking" if self.speaking else "")
+        if eff_work_state in ("thinking", "acting", "speaking"):
             labels = {
                 "thinking": ("🧠", "Думаю…", "#818CF8"),
                 "acting": ("⚙", f"Выполняю: {self.tool_name}" if self.tool_name else "Выполняю…", "#38BDF8"),
                 "speaking": ("🔊", "Отвечаю голосом", "#2DD4BF"),
             }
-            badge, title, accent = labels[self.core_state]
+            badge, title, accent = labels[eff_work_state]
             return {
                 "mode": "working",
                 "badge": badge,
                 "title": title,
-                "subtitle": (self.detail or "Работаю над запросом")[:85],
+                "subtitle": (self.detail or ("Озвучиваю ответ" if eff_work_state == "speaking" else "Работаю над запросом"))[:85],
                 "accent": accent,
                 "show_media_controls": media_playing,
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": eff_work_state == "speaking",
+                "audio_level": max(0.45, float(self.audio_level)) if eff_work_state == "speaking" else 0.0,
+                "shimmer": eff_work_state in ("thinking", "acting"),
                 "visible": visible,
             }
 
@@ -348,6 +368,9 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"],
                 "shelf_count": shelf_cnt,
+                "audio_bars": media_playing,
+                "audio_level": 0.42 if media_playing else 0.0,
+                "shimmer": False,
                 "visible": visible,
             }
 
@@ -363,6 +386,9 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": True,
+                "audio_level": max(0.45, float(self.audio_level)),
+                "shimmer": False,
                 "visible": visible,
             }
 
@@ -379,6 +405,9 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": False,
                 "visible": visible,
             }
 
@@ -398,33 +427,43 @@ class IslandModel:
                 "reminder_id": int(rid) if rid is not None else None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": False,
                 "visible": visible,
             }
 
         # 8. Спокойный режим
         mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
+        hint = str(self.system_hint or "").strip()
+        idle_title = f"Ной · {hint}" if hint else "Ной · Готов"
         return {
             "mode": "idle",
             "badge": "✦",
-            "title": "Ной · Готов",
+            "title": idle_title[:42],
             "subtitle": f"{mic_label} · Кинь файл на островок или крути колесо для громкости",
             "accent": "#06B6D4",
             "show_media_controls": False,
             "reminder_id": None,
             "pomodoro_progress": 0.0,
             "shelf_count": 0,
+            "audio_bars": False,
+            "audio_level": 0.0,
+            "shimmer": False,
             "visible": visible,
         }
 
 
 def create_island_widget(parent=None):
     """Создать PySide6-виджет плавающего Островка (ленивый импорт Qt)."""
+    import math
     from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-    from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
-    from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    from PySide6.QtGui import QColor, QCursor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+    from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
     class _NoahIslandWidget(QWidget):
         open_panel_requested = Signal()
+        chat_focus_requested = Signal()
         mic_toggle_requested = Signal()
         media_command_requested = Signal(str)
         reminder_done_requested = Signal(int)
@@ -435,17 +474,23 @@ def create_island_widget(parent=None):
         pomodoro_toggle_requested = Signal()
         shelf_clear_requested = Signal()
 
-        _COMPACT_W = 256
+        _COMPACT_W = 264
         _COMPACT_H = 38
-        _EXPANDED_W = 432
-        _EXPANDED_H = 82
+        _EXPANDED_W = 448
+        _EXPANDED_H = 86
 
         def __init__(self, p=None) -> None:
             super().__init__(p)
             self.model = IslandModel()
             self._expanded = False
+            self._anim_t = 0.0
             self._accent = "#06B6D4"
+            self._cur_accent = QColor("#06B6D4")
             self._pomo_progress = 0.0
+            self._audio_bars_on = False
+            self._audio_level = 0.0
+            self._shimmer_on = False
+            self._wave_phase = 0.0
             self._dragging = False
             self._moved = False
             self._drag_offset = QPoint(0, 0)
@@ -478,7 +523,7 @@ def create_island_widget(parent=None):
             top_row.setSpacing(7)
 
             self._badge_lbl = QLabel("✦")
-            self._badge_lbl.setFixedWidth(18)
+            self._badge_lbl.setFixedSize(20, 20)
             self._badge_lbl.setAlignment(Qt.AlignCenter)
             f_badge = QFont()
             f_badge.setPointSize(10)
@@ -492,6 +537,11 @@ def create_island_widget(parent=None):
             self._title_lbl.setFont(f_title)
             self._title_lbl.setStyleSheet("color: #F4F6FF; background: transparent;")
 
+            self._eq_spacer = QWidget(self)
+            self._eq_spacer.setFixedSize(24, 18)
+            self._eq_spacer.setStyleSheet("background: transparent;")
+            self._eq_spacer.hide()
+
             self._btn_mic = QPushButton("🎤")
             self._btn_mic.setFixedSize(24, 22)
             self._btn_mic.setCursor(Qt.PointingHandCursor)
@@ -501,7 +551,7 @@ def create_island_widget(parent=None):
             self._btn_open = QPushButton("⌘")
             self._btn_open.setFixedSize(24, 22)
             self._btn_open.setCursor(Qt.PointingHandCursor)
-            self._btn_open.setToolTip("Открыть окно Ноя")
+            self._btn_open.setToolTip("Открыть окно Ноя (или двойной клик — быстрый чат)")
             self._btn_open.clicked.connect(self.open_panel_requested.emit)
 
             self._btn_style_small(self._btn_mic)
@@ -509,6 +559,7 @@ def create_island_widget(parent=None):
 
             top_row.addWidget(self._badge_lbl)
             top_row.addWidget(self._title_lbl, 1)
+            top_row.addWidget(self._eq_spacer)
             top_row.addWidget(self._btn_mic)
             top_row.addWidget(self._btn_open)
             root.addLayout(top_row)
@@ -521,6 +572,7 @@ def create_island_widget(parent=None):
             self._sub_lbl = QLabel("")
             self._sub_lbl.setStyleSheet("color: #A5B0D6; font-size: 11px; background: transparent;")
 
+            self._btn_chat = QPushButton("💬")
             self._btn_pomo = QPushButton("🍅")
             self._btn_shelf_clear = QPushButton("🧹")
             self._btn_prev = QPushButton("⏮")
@@ -529,6 +581,7 @@ def create_island_widget(parent=None):
             self._btn_done = QPushButton("✓")
             self._btn_hide = QPushButton("✕")
             for b in (
+                self._btn_chat,
                 self._btn_pomo,
                 self._btn_shelf_clear,
                 self._btn_prev,
@@ -541,7 +594,8 @@ def create_island_widget(parent=None):
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
 
-            self._btn_pomo.setToolTip("Pomodoro Фокус-таймер (25 мин / пауза)")
+            self._btn_chat.setToolTip("Быстро написать Ною (открыть диалог с фокусом на ввод)")
+            self._btn_pomo.setToolTip("Pomodoro Фокус-таймер (25 мин / пауза; ПКМ по островку — выбор длительности)")
             self._btn_shelf_clear.setToolTip("Очистить полку файлов PairDrop")
             self._btn_prev.setToolTip("Предыдущий трек")
             self._btn_play.setToolTip("Пауза / продолжить")
@@ -549,6 +603,7 @@ def create_island_widget(parent=None):
             self._btn_done.setToolTip("Отметить напоминание выполненным")
             self._btn_hide.setToolTip("Скрыть Островок")
 
+            self._btn_chat.clicked.connect(self.chat_focus_requested.emit)
             self._btn_pomo.clicked.connect(self.pomodoro_toggle_requested.emit)
             self._btn_shelf_clear.clicked.connect(self.shelf_clear_requested.emit)
             self._btn_prev.clicked.connect(lambda: self.media_command_requested.emit("prev"))
@@ -558,6 +613,7 @@ def create_island_widget(parent=None):
             self._btn_hide.clicked.connect(self._on_hide_clicked)
 
             extra.addWidget(self._sub_lbl, 1)
+            extra.addWidget(self._btn_chat)
             extra.addWidget(self._btn_pomo)
             extra.addWidget(self._btn_shelf_clear)
             extra.addWidget(self._btn_prev)
@@ -578,15 +634,25 @@ def create_island_widget(parent=None):
             self._tick_timer.timeout.connect(self._on_tick)
             self._tick_timer.start()
 
+            self._anim_timer = QTimer(self)
+            self._anim_timer.setInterval(20)
+            self._anim_timer.timeout.connect(self._on_anim_step)
+
+            try:
+                from noah.ui.tooltips import apply_tooltips_to_tree
+                apply_tooltips_to_tree(self)
+            except Exception:
+                pass
+
             self.place_default()
             self.refresh_display()
 
         @staticmethod
         def _btn_style_small(btn: QPushButton) -> None:
             btn.setStyleSheet(
-                "QPushButton { background: rgba(23,34,53,0.85); color: #f1f5f9; "
-                "border: 1px solid rgba(56,189,248,0.22); border-radius: 10px; font-size: 11px; }"
-                "QPushButton:hover { background: rgba(6,182,212,0.34); border-color: #38BDF8; color: #ffffff; }"
+                "QPushButton { background: rgba(23,34,53,0.88); color: #f1f5f9; "
+                "border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(6,182,212,0.36); border-color: #38BDF8; color: #ffffff; }"
             )
 
         def _on_done_clicked(self) -> None:
@@ -621,15 +687,52 @@ def create_island_widget(parent=None):
             y = geo.y() + 8
             self.move(x, y)
 
+        def _sync_anim_timer(self) -> None:
+            target = 1.0 if self._expanded else 0.0
+            in_transition = abs(self._anim_t - target) > 0.005
+            color_moving = (
+                abs(self._cur_accent.red() - QColor(self._accent).red()) > 2
+                or abs(self._cur_accent.green() - QColor(self._accent).green()) > 2
+                or abs(self._cur_accent.blue() - QColor(self._accent).blue()) > 2
+            )
+            need_anim = in_transition or color_moving or self._audio_bars_on or self._shimmer_on
+            if need_anim and not self._anim_timer.isActive():
+                self._anim_timer.start()
+            elif not need_anim and self._anim_timer.isActive():
+                self._anim_timer.stop()
+
+        def _on_anim_step(self) -> None:
+            target = 1.0 if self._expanded else 0.0
+            diff = target - self._anim_t
+            if abs(diff) <= 0.02:
+                self._anim_t = target
+            else:
+                self._anim_t += diff * 0.28
+            eased = 1.0 - pow(1.0 - self._anim_t, 3) if self._expanded else pow(self._anim_t, 2)
+            w = int(round(self._COMPACT_W + (self._EXPANDED_W - self._COMPACT_W) * eased))
+            h = int(round(self._COMPACT_H + (self._EXPANDED_H - self._COMPACT_H) * eased))
+            if self.width() != w or self.height() != h:
+                self.setFixedSize(w, h)
+                self.place_default()
+            self._extra_row.setVisible(self._anim_t >= 0.35 or self._expanded)
+
+            tc = QColor(self._accent)
+            self._cur_accent = QColor(
+                int(round(self._cur_accent.red() + (tc.red() - self._cur_accent.red()) * 0.22)),
+                int(round(self._cur_accent.green() + (tc.green() - self._cur_accent.green()) * 0.22)),
+                int(round(self._cur_accent.blue() + (tc.blue() - self._cur_accent.blue()) * 0.22)),
+            )
+            self._wave_phase = (self._wave_phase + 0.24) % 62.83
+            self.update()
+            self._sync_anim_timer()
+
         def _set_expanded(self, expanded: bool) -> None:
             if self._expanded == expanded:
                 return
             self._expanded = expanded
-            w = self._EXPANDED_W if expanded else self._COMPACT_W
-            h = self._EXPANDED_H if expanded else self._COMPACT_H
-            self.setFixedSize(w, h)
-            self._extra_row.setVisible(expanded)
-            self.place_default()
+            if expanded:
+                self._extra_row.show()
+            self._sync_anim_timer()
             self.update()
 
         def _maybe_collapse(self) -> None:
@@ -698,11 +801,15 @@ def create_island_widget(parent=None):
 
             self._accent = str(d.get("accent") or "#06B6D4")
             self._pomo_progress = float(d.get("pomodoro_progress") or 0.0)
+            self._audio_bars_on = bool(d.get("audio_bars"))
+            self._audio_level = float(d.get("audio_level") or 0.0)
+            self._shimmer_on = bool(d.get("shimmer"))
             self._current_rem_id = d.get("reminder_id")
             self._badge_lbl.setText(str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
             self._title_lbl.setText(str(d.get("title") or "Ной"))
             self._sub_lbl.setText(str(d.get("subtitle") or ""))
+            self._eq_spacer.setVisible(self._audio_bars_on)
 
             show_media = bool(d.get("show_media_controls")) or self._expanded
             self._btn_prev.setVisible(show_media)
@@ -717,7 +824,39 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(255,255,255,0.08); color: #9CA3AF; "
                 "border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 11px; }"
             )
+            self._sync_anim_timer()
             self.update()
+
+        def contextMenuEvent(self, event) -> None:  # noqa: N802
+            menu = QMenu(self)
+            menu.setStyleSheet(
+                "QMenu { background:#0b111d; color:#f1f5f9; border:1px solid rgba(56,189,248,0.34); "
+                "border-radius:10px; padding:5px; } "
+                "QMenu::item { padding:6px 14px; border-radius:6px; } "
+                "QMenu::item:selected { background:#0284c7; color:#ffffff; }"
+            )
+            menu.addAction("💬 Спросить Ноя", self.chat_focus_requested.emit)
+            menu.addAction("⌘ Открыть панель Ноя", self.open_panel_requested.emit)
+            menu.addAction(
+                "🎤 Выключить уши" if self.model.wake_enabled else "🎤 Включить уши",
+                self.mic_toggle_requested.emit,
+            )
+            pomo_menu = menu.addMenu("🍅 Фокус-таймер")
+            pomo_menu.addAction("Старт 25 мин (Фокус)", lambda: (self.model.start_pomodoro(25, "Фокус"), self.refresh_display()))
+            pomo_menu.addAction("Спринт 45 мин", lambda: (self.model.start_pomodoro(45, "Спринт"), self.refresh_display()))
+            pomo_menu.addAction("Перерыв 5 мин", lambda: (self.model.start_pomodoro(5, "Перерыв"), self.refresh_display()))
+            snap = self.model.pomodoro_snapshot()
+            if snap.get("active"):
+                pomo_menu.addAction(
+                    "▶ Продолжить" if snap.get("paused") else "⏸ Пауза",
+                    self.pomodoro_toggle_requested.emit,
+                )
+                pomo_menu.addAction("↺ Сбросить таймер", lambda: (self.model.reset_pomodoro(), self.refresh_display()))
+            if self.model.shelf_items:
+                menu.addAction("🧹 Очистить полку файлов", self.shelf_clear_requested.emit)
+            menu.addSeparator()
+            menu.addAction("Скрыть Островок", self._on_hide_clicked)
+            menu.exec(event.globalPos())
 
         def dragEnterEvent(self, event) -> None:  # noqa: N802
             md = event.mimeData()
@@ -765,6 +904,13 @@ def create_island_widget(parent=None):
             self._collapse_timer.start()
             super().leaveEvent(event)
 
+        def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+            if event.button() == Qt.LeftButton:
+                self.chat_focus_requested.emit()
+                event.accept()
+                return
+            super().mouseDoubleClickEvent(event)
+
         def mousePressEvent(self, event) -> None:  # noqa: N802
             if event.button() == Qt.LeftButton:
                 self._dragging = True
@@ -798,7 +944,7 @@ def create_island_widget(parent=None):
             super().mouseReleaseEvent(event)
 
         def closeEvent(self, event) -> None:  # noqa: N802
-            for t in (getattr(self, "_tick_timer", None), getattr(self, "_collapse_timer", None)):
+            for t in (getattr(self, "_tick_timer", None), getattr(self, "_collapse_timer", None), getattr(self, "_anim_timer", None)):
                 if t is not None:
                     try:
                         t.stop()
@@ -809,24 +955,95 @@ def create_island_widget(parent=None):
         def paintEvent(self, event) -> None:  # noqa: N802
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+            rect = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
+            radius = min(rect.height() / 2.0, 19.0 + 3.0 * self._anim_t)
             path = QPainterPath()
-            radius = rect.height() / 2.0 if not self._expanded else 22.0
             path.addRoundedRect(rect, radius, radius)
 
-            p.fillPath(path, QColor(8, 13, 24, 240))
-            ac = QColor(self._accent)
-            ac.setAlpha(155)
-            p.setPen(QPen(ac, 1.25))
+            ac = QColor(self._cur_accent)
+
+            # Мягкое внешнее свечение капсулы
+            aura = QColor(ac)
+            aura.setAlpha(46 if not self._expanded else 68)
+            p.setPen(QPen(aura, 3.2))
             p.drawPath(path)
 
-            if self._pomo_progress > 0.0:
-                bar_w = max(8.0, (rect.width() - 36.0) * min(1.0, self._pomo_progress))
-                bar_rect = QRectF(rect.left() + 18.0, rect.bottom() - 4.0, bar_w, 2.5)
-                bar_col = QColor(self._accent)
-                bar_col.setAlpha(230)
+            # Глубокий стеклянный градиент корпуса
+            bg_grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            bg_grad.setColorAt(0.0, QColor(14, 22, 40, 245))
+            bg_grad.setColorAt(1.0, QColor(6, 10, 20, 248))
+            p.fillPath(path, bg_grad)
+
+            # Лёгкий цветной отсвет слева у бейджа
+            p.save()
+            p.setClipPath(path)
+            spot = QRadialGradient(rect.left() + 26.0, rect.top() + 19.0, 56.0)
+            sc0 = QColor(ac)
+            sc0.setAlpha(58)
+            sc1 = QColor(ac)
+            sc1.setAlpha(0)
+            spot.setColorAt(0.0, sc0)
+            spot.setColorAt(1.0, sc1)
+            p.fillRect(rect, spot)
+
+            # Бегущий блик для рабочего состояния (thinking / acting)
+            if self._shimmer_on:
+                sweep = ((self._wave_phase * 0.08) % 1.4) - 0.2
+                sx = rect.left() + rect.width() * sweep
+                sh = QLinearGradient(sx - 45.0, rect.top(), sx + 45.0, rect.top())
+                c_none = QColor(255, 255, 255, 0)
+                c_glow = QColor(ac.red(), ac.green(), ac.blue(), 110)
+                sh.setColorAt(0.0, c_none)
+                sh.setColorAt(0.5, c_glow)
+                sh.setColorAt(1.0, c_none)
                 p.setPen(Qt.NoPen)
-                p.setBrush(bar_col)
-                p.drawRoundedRect(bar_rect, 1.2, 1.2)
+                p.setBrush(sh)
+                p.drawRect(QRectF(rect.left(), rect.top(), rect.width(), 3.0))
+
+            # Верхний 1px стеклянный блик
+            hi = QColor(255, 255, 255, 32)
+            p.setPen(QPen(hi, 1.0))
+            p.drawLine(int(rect.left() + radius * 0.7), int(rect.top() + 1.0),
+                       int(rect.right() - radius * 0.7), int(rect.top() + 1.0))
+            p.restore()
+
+            # Светящаяся рамка
+            border_c = QColor(ac)
+            border_c.setAlpha(175 if self._expanded else 145)
+            p.setPen(QPen(border_c, 1.25))
+            p.drawPath(path)
+
+            # Живое кольцо прогресса Pomodoro вокруг бейджа
+            if self._pomo_progress > 0.0:
+                bg_geo = self._badge_lbl.geometry()
+                ring_rect = QRectF(bg_geo).adjusted(-2.5, -2.5, 2.5, 2.5)
+                ring_col = QColor(ac)
+                ring_col.setAlpha(235)
+                p.setPen(QPen(ring_col, 2.0, Qt.SolidLine, Qt.RoundCap))
+                span = int(-round(min(1.0, self._pomo_progress) * 360 * 16))
+                p.drawArc(ring_rect, 90 * 16, span)
+
+                bar_w = max(8.0, (rect.width() - 36.0) * min(1.0, self._pomo_progress))
+                bar_rect = QRectF(rect.left() + 18.0, rect.bottom() - 4.0, bar_w, 2.6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(ring_col)
+                p.drawRoundedRect(bar_rect, 1.3, 1.3)
+
+            # 4-полосный живой аудио-эквалайзер (при речи, слушании или музыке)
+            if self._audio_bars_on and self._eq_spacer.isVisible():
+                eq_g = self._eq_spacer.geometry()
+                lvl = max(0.32, min(1.0, self._audio_level))
+                bar_w = 2.5
+                gap = 4.5
+                x0 = eq_g.left() + 3.0
+                cy = eq_g.center().y() + 0.5
+                p.setPen(Qt.NoPen)
+                for bi in range(4):
+                    amp = 0.42 + 0.58 * abs(math.sin(self._wave_phase * 1.45 + bi * 1.15))
+                    bh = max(3.5, eq_g.height() * 0.78 * lvl * amp)
+                    bc = QColor("#FFFFFF" if bi in (1, 2) else ac.name())
+                    bc.setAlpha(225)
+                    p.setBrush(bc)
+                    p.drawRoundedRect(QRectF(x0 + bi * gap, cy - bh * 0.5, bar_w, bh), 1.2, 1.2)
 
     return _NoahIslandWidget(parent)
