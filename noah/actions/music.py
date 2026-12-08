@@ -215,6 +215,100 @@ register(Action(
     func=voice_dictation,
 ))
 
+def app_volume_mixer(
+    action: str = "list",
+    app_name: str = "",
+    level: int | None = None,
+    muted: bool | None = None,
+) -> str:
+    """По-приложенческий микшер громкости: list | set | mute | unmute."""
+    from noah.media_control import list_app_audio_sessions, set_app_volume
+
+    act = str(action or "list").strip().lower()
+    if act == "list":
+        sessions = list_app_audio_sessions()
+        if not sessions:
+            return "Активных аудиопотоков приложений сейчас не найдено."
+        lines = ["🔊 Активные аудио-сессии приложений:"]
+        for s in sessions[:20]:
+            m_tag = " [MUTE]" if s.get("muted") else ""
+            lines.append(f"• {s.get('name')} — {s.get('volume_pct')}%{m_tag}")
+        return "\n".join(lines)
+
+    if act == "mute":
+        res = set_app_volume(app_name, level_pct=level, muted=True)
+    elif act == "unmute":
+        res = set_app_volume(app_name, level_pct=level, muted=False)
+    elif act == "set":
+        res = set_app_volume(app_name, level_pct=level, muted=muted)
+    else:
+        return "Неизвестное действие микшера. Используйте: list, set, mute или unmute."
+
+    if not res.get("ok"):
+        return str(res.get("error") or "Не удалось изменить громкость приложения.")
+    matched = ", ".join(res.get("matched") or [app_name])
+    parts = [f"Микшер ({matched})"]
+    if res.get("level") is not None:
+        parts.append(f"громкость {res['level']}%")
+    if res.get("muted") is True:
+        parts.append("звук выключен")
+    elif res.get("muted") is False:
+        parts.append("звук включён")
+    return ": ".join(parts) + "."
+
+
+def set_brightness_action(level: int | None = None, delta: int | None = None) -> str:
+    """Установить или сдвинуть яркость экрана (0–100%)."""
+    from noah.media_control import adjust_brightness, get_brightness, set_brightness
+
+    if delta is not None and level is None:
+        res = adjust_brightness(int(delta))
+    elif level is not None:
+        res = set_brightness(int(level))
+    else:
+        cur = get_brightness()
+        return (
+            f"Текущая яркость экрана: {cur.get('level')}%."
+            if cur.get("ok")
+            else str(cur.get("error") or "Яркость экрана недоступна.")
+        )
+    if res.get("ok"):
+        return str(res.get("message") or f"Яркость установлена на {res.get('level')}%.")
+    return str(res.get("error") or "Не удалось изменить яркость экрана.")
+
+
+register(Action(
+    name="app_volume_mixer",
+    description="Микшер громкости по отдельным приложениям (список потоков, громкость, mute/unmute для браузера, игры или плеера)",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "set", "mute", "unmute"], "description": "Действие микшера"},
+            "app_name": {"type": "string", "description": "Имя приложения/процесса (например Chrome, Spotify, Telegram)"},
+            "level": {"type": "integer", "description": "Уровень громкости 0–100"},
+            "muted": {"type": "boolean", "description": "true — выключить звук, false — включить"},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=app_volume_mixer,
+))
+
+register(Action(
+    name="set_brightness",
+    description="Узнать, установить или отрегулировать яркость экрана компьютера/ноутбука (0–100%)",
+    parameters={
+        "type": "object",
+        "properties": {
+            "level": {"type": "integer", "description": "Точная яркость 0–100"},
+            "delta": {"type": "integer", "description": "Относительный сдвиг яркости (например +10 или -15)"},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=set_brightness_action,
+))
+
 register(Action(
     name="translate_screen",
     description="Распознать текст с экрана (OCR) и перевести на выбранный язык",

@@ -1,0 +1,262 @@
+"""Тесты Блока 8: Островок Ноя Pro (Shelf, Pomodoro, HUD, Fullscreen), микшер приложений и яркость."""
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+
+def test_island_model_shelf_pomodoro_hud_and_fullscreen():
+    from noah.ui.island import IslandModel
+
+    m = IslandModel()
+    # Idle
+    d = m.compute_display(now=100.0)
+    assert d["mode"] == "idle"
+    assert d["visible"] is True
+
+    # Shelf
+    m.add_shelf_files([{"name": "report.pdf", "size": 1024, "path": "/tmp/report.pdf"}])
+    d = m.compute_display(now=100.0)
+    assert d["mode"] == "shelf"
+    assert d["shelf_count"] == 1
+    assert "report.pdf" in d["subtitle"]
+
+    # Pomodoro beats Shelf & Media
+    m.set_media({"playing": True, "title": "Track", "artist": "Artist"})
+    p = m.start_pomodoro(minutes=25, label="Код", now=100.0)
+    assert p["active"] is True
+    d = m.compute_display(now=250.0)
+    assert d["mode"] == "pomodoro"
+    assert "Код" in d["title"]
+    assert 0.05 <= d["pomodoro_progress"] <= 0.15
+    assert d["show_media_controls"] is True
+
+    # Pause & Resume
+    m.pause_pomodoro(now=250.0)
+    d_paused = m.compute_display(now=400.0)
+    assert "(пауза)" in d_paused["title"]
+    m.resume_pomodoro(now=400.0)
+    snap_resumed = m.pomodoro_snapshot(now=400.0)
+    assert snap_resumed["paused"] is False
+
+    # Pomodoro completes and fires alert
+    d_done = m.compute_display(now=2000.0)
+    assert d_done["mode"] == "alert"
+    assert "Фокус" in d_done["title"]
+    m.clear_alert()
+
+    # Short HUD pulse beats media/pomodoro
+    m.push_hud("🔊", "Громкость 65%", "Колесо мыши", ttl_sec=2.0, now=2005.0)
+    d_hud = m.compute_display(now=2006.0)
+    assert d_hud["mode"] == "hud"
+    assert "65%" in d_hud["title"]
+    d_after_hud = m.compute_display(now=2008.0)
+    assert d_after_hud["mode"] == "media"
+
+    # Fullscreen auto-hide suppresses normal modes, keeps urgent alerts visible
+    m.set_fullscreen_active(True)
+    d_fs = m.compute_display(now=2008.0)
+    assert d_fs["visible"] is False
+
+    m.push_alert("Внимание", "Срочно", ttl_sec=5.0, now=2008.0)
+    d_fs_alert = m.compute_display(now=2009.0)
+    assert d_fs_alert["mode"] == "alert"
+    assert d_fs_alert["visible"] is True
+
+    m.clear_alert()
+    m.set_core_state("waiting_confirm", "Запуск команды")
+    d_fs_confirm = m.compute_display(now=2009.0)
+    assert d_fs_confirm["visible"] is True
+
+    # Clear shelf
+    assert m.remove_shelf_item("report.pdf") is True
+    assert m.remove_shelf_item("missing.txt") is False
+
+
+def test_parse_pactl_and_app_mixer(monkeypatch):
+    from noah import media_control as mc
+
+    sample_pactl = """
+Sink Input #42
+    Mute: no
+    Volume: front-left: 42598 /  65% / -11.23 dB
+    Properties:
+        application.name = "Mozilla Firefox"
+        application.process.id = "1234"
+Sink Input #99
+    Mute: yes
+    Volume: front-left: 19660 /  30% / -31.38 dB
+    Properties:
+        application.name = "Telegram Desktop"
+        application.process.id = "5678"
+"""
+    parsed = mc._parse_pactl_sink_inputs(sample_pactl)
+    assert len(parsed) == 2
+    assert parsed[0] == {"id": 42, "name": "Mozilla Firefox", "pid": 1234, "volume_pct": 65, "muted": False}
+    assert parsed[1] == {"id": 99, "name": "Telegram Desktop", "pid": 5678, "volume_pct": 30, "muted": True}
+
+    monkeypatch.setattr(mc.sys, "platform", "linux")
+    monkeypatch.setattr(mc.shutil, "which", lambda cmd: f"/usr/bin/{cmd}" if cmd == "pactl" else None)
+
+    calls = []
+
+    class _Res:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout = stdout
+            self.returncode = returncode
+
+    def _fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["/usr/bin/pactl", "list", "sink-inputs"]:
+            return _Res(sample_pactl, 0)
+        return _Res("", 0)
+
+    monkeypatch.setattr(mc.subprocess, "run", _fake_run)
+    sessions = mc.list_app_audio_sessions()
+    assert len(sessions) == 2
+    res = mc.set_app_volume("firefox", level_pct=45, muted=False)
+    assert res["ok"] is True
+    assert res["matched"] == ["Mozilla Firefox"]
+    assert ["/usr/bin/pactl", "set-sink-input-volume", "42", "45%"] in calls
+    assert ["/usr/bin/pactl", "set-sink-input-mute", "42", "0"] in calls
+
+    miss = mc.set_app_volume("nonexistent", level_pct=50)
+    assert miss["ok"] is False
+
+
+def test_registry_actions_app_mixer_and_brightness(monkeypatch):
+    from noah.actions import REGISTRY
+    from noah import media_control as mc
+
+    assert "app_volume_mixer" in REGISTRY
+    assert "set_brightness" in REGISTRY
+
+    monkeypatch.setattr(
+        mc,
+        "list_app_audio_sessions",
+        lambda: [{"id": 1, "name": "Spotify", "volume_pct": 70, "muted": False}],
+    )
+    monkeypatch.setattr(
+        mc,
+        "set_app_volume",
+        lambda app, level_pct=None, muted=None: {"ok": True, "matched": [app], "level": level_pct, "muted": muted},
+    )
+    monkeypatch.setattr(mc, "set_brightness", lambda level: {"ok": True, "level": level, "message": f"Яркость {level}%."})
+    monkeypatch.setattr(mc, "adjust_brightness", lambda delta: {"ok": True, "level": 60, "delta": delta, "message": "Яркость 60%."})
+
+    out_list = REGISTRY["app_volume_mixer"].func(action="list")
+    assert "Spotify" in out_list and "70%" in out_list
+
+    out_mute = REGISTRY["app_volume_mixer"].func(action="mute", app_name="Spotify")
+    assert "Spotify" in out_mute and "выключен" in out_mute
+
+    assert "80%" in REGISTRY["set_brightness"].func(level=80)
+    assert "60%" in REGISTRY["set_brightness"].func(delta=-10)
+
+
+def test_stage_file_to_share_safety_and_roundtrip(tmp_path, monkeypatch):
+    from noah import remote
+
+    share_dir = tmp_path / "share"
+    share_dir.mkdir(parents=True)
+    monkeypatch.setattr(remote, "_share_dir", lambda: share_dir)
+
+    good = tmp_path / "notes.txt"
+    good.write_text("hello pairdrop", encoding="utf-8")
+    res = remote.stage_file_to_share(good)
+    assert res["ok"] is True
+    assert (share_dir / "notes.txt").is_file()
+    assert len(remote.list_shared_files()) == 1
+
+    bad_exe = tmp_path / "evil.exe"
+    bad_exe.write_bytes(b"MZ")
+    assert remote.stage_file_to_share(bad_exe)["ok"] is False
+
+    bad_tok = tmp_path / "noah.token"
+    bad_tok.write_text("secret", encoding="utf-8")
+    assert remote.stage_file_to_share(bad_tok)["ok"] is False
+
+    bad_db = tmp_path / "memory.db"
+    bad_db.write_bytes(b"sqlite")
+    assert remote.stage_file_to_share(bad_db)["ok"] is False
+
+    rm = remote.remove_shared_file("notes.txt")
+    assert rm["ok"] is True
+    assert remote.list_shared_files() == []
+
+
+def test_core_home_action_shelf_and_mixer(tmp_path, monkeypatch):
+    from noah.core import NoahCore
+    from noah import media_control as mc
+    from noah import remote
+
+    share_dir = tmp_path / "share"
+    share_dir.mkdir(parents=True)
+    monkeypatch.setattr(remote, "_share_dir", lambda: share_dir)
+
+    src = tmp_path / "demo.md"
+    src.write_text("# Demo", encoding="utf-8")
+
+    fake_core = object.__new__(NoahCore)
+    fake_core._profile = "default"
+    fake_core._config = {}
+    fake_core._reminders = None
+    fake_core._home_widgets_dir = tmp_path / "hw"
+
+    r_add = NoahCore._home_action(fake_core, {"action": "shelf_add", "paths": [str(src)]})
+    assert r_add["ok"] is True
+    assert len(r_add["shelf"]) == 1
+
+    r_list = NoahCore._home_action(fake_core, {"action": "shelf_list"})
+    assert len(r_list["shelf"]) == 1
+
+    r_clr = NoahCore._home_action(fake_core, {"action": "shelf_clear"})
+    assert r_clr["ok"] is True
+    assert r_clr["shelf"] == []
+
+    monkeypatch.setattr(mc, "adjust_volume", lambda d: {"ok": True, "level": 55, "delta": d})
+    monkeypatch.setattr(mc, "adjust_brightness", lambda d: {"ok": True, "level": 70, "delta": d})
+    assert NoahCore._home_action(fake_core, {"action": "volume_step", "delta": 5})["level"] == 55
+    assert NoahCore._home_action(fake_core, {"action": "brightness_step", "delta": -5})["level"] == 70
+
+
+def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
+    import ast
+
+    src = Path("noah/ui/island.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    methods = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    for req in (
+        "push_notification",
+        "show_notification",
+        "dragEnterEvent",
+        "dropEvent",
+        "wheelEvent",
+        "_poll_system_hud",
+    ):
+        assert req in methods, f"В noah/ui/island.py отсутствует метод {req}"
+
+    try:
+        from PySide6 import QtWidgets as qt_widgets
+    except ImportError as exc:
+        pytest.skip(f"PySide6 QtWidgets недоступен без системного libGL: {exc}")
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = qt_widgets.QApplication.instance() or qt_widgets.QApplication([])
+    assert app is not None
+
+    from noah.ui.island import create_island_widget
+
+    isl = create_island_widget()
+    try:
+        assert isl.acceptDrops() is True
+        assert hasattr(isl, "push_notification")
+        assert hasattr(isl, "show_notification")
+        isl.push_notification("Коуч", "Проверка уведомления", ttl_sec=5.0)
+        d = isl.model.compute_display()
+        assert d["mode"] == "alert"
+        assert "Коуч" in d["title"]
+    finally:
+        isl.close()

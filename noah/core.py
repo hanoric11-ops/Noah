@@ -1234,8 +1234,10 @@ class NoahCore:
             keep.add("game_coach")
         if any(k in low for k in ("игр", "сейв", "сохранен", "game_saves", "коуч")):
             keep.update({"game_saves", "game_coach"})
-        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд")):
-            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach"})
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness"})
+        if any(k in low for k in ("громк", "звук", "микшер", "тише", "громче", "mute", "заглуш")):
+            keep.update({"set_volume", "app_volume_mixer", "music_control"})
         if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
             keep.update({"mail", "gmail"})
         if any(k in low for k in ("телеграм", "telegram", "дискорд", "discord", "мессендж", "шлюз", "сообщени", "a2a")):
@@ -1249,7 +1251,7 @@ class NoahCore:
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
             keep.update({"ui_ux_design", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
         if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов")):
-            keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation"})
+            keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
         if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows")):
@@ -3098,6 +3100,65 @@ class NoahCore:
                 "reminder_id": rid,
                 "message": f"Напоминание #{rid} отмечено выполненным.",
             }
+
+        if act == "shelf_add":
+            from noah.remote import list_shared_files, stage_file_to_share
+            raw_paths = message.get("paths") or ([message.get("path")] if message.get("path") else [])
+            added, errors = [], []
+            for p in raw_paths:
+                sr = stage_file_to_share(p)
+                if sr.get("ok"):
+                    added.append(sr)
+                else:
+                    errors.append(str(sr.get("error") or p))
+            return {
+                "ok": bool(added) or not errors,
+                "action": act,
+                "added": added,
+                "errors": errors,
+                "shelf": list_shared_files(),
+            }
+
+        if act == "shelf_list":
+            from noah.remote import list_shared_files
+            return {"ok": True, "action": act, "shelf": list_shared_files()}
+
+        if act == "shelf_clear":
+            from noah.remote import list_shared_files, remove_shared_file
+            name = str(message.get("name") or "").strip()
+            if name:
+                r = remove_shared_file(name)
+                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+            removed = 0
+            for it in list_shared_files():
+                if remove_shared_file(str(it.get("name") or "")).get("ok"):
+                    removed += 1
+            return {"ok": True, "action": act, "removed": removed, "shelf": list_shared_files()}
+
+        if act == "volume_step":
+            from noah.media_control import adjust_volume
+            delta = int(message.get("delta", 0))
+            res = adjust_volume(delta)
+            return {"action": act, **res}
+
+        if act == "brightness_step":
+            from noah.media_control import adjust_brightness
+            delta = int(message.get("delta", 0))
+            res = adjust_brightness(delta)
+            return {"action": act, **res}
+
+        if act == "app_mixer_list":
+            from noah.media_control import list_app_audio_sessions
+            return {"ok": True, "action": act, "sessions": list_app_audio_sessions()}
+
+        if act == "app_mixer_set":
+            from noah.media_control import set_app_volume
+            res = set_app_volume(
+                str(message.get("app_name") or ""),
+                level_pct=message.get("level"),
+                muted=message.get("muted"),
+            )
+            return {"action": act, **res}
 
         return {"ok": False, "action": act, "message": f"Неизвестное действие Главной: {act}"}
 

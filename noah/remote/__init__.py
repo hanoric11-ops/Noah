@@ -228,6 +228,67 @@ def list_shared_files() -> list[dict]:
     return items
 
 
+_FORBIDDEN_STAGE_NAMES = frozenset({
+    "noah.token", "config.json", "secrets.json", ".env", "credentials.json",
+    "supervisor_ipc.json", "access.json",
+})
+_FORBIDDEN_STAGE_EXTS = frozenset({
+    ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",
+})
+
+
+def stage_file_to_share(src_path: str | Path) -> dict:
+    """Безопасно положить локальный файл на полку PairDrop (data/share/)."""
+    import shutil as _shutil
+
+    try:
+        src = Path(str(src_path)).expanduser().resolve()
+    except Exception:
+        return {"ok": False, "error": "Некорректный путь к файлу."}
+    if not src.is_file():
+        return {"ok": False, "error": f"Файл не найден: {src.name}"}
+    if src.name.lower() in _FORBIDDEN_STAGE_NAMES or src.suffix.lower() in _FORBIDDEN_STAGE_EXTS:
+        return {"ok": False, "error": f"Файл «{src.name}» защищён политикой безопасности."}
+    ok_name, clean_name, err = _safe_share_name(src.name)
+    if not ok_name:
+        return {"ok": False, "error": err}
+    try:
+        sz = int(src.stat().st_size)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    if sz > MAX_SHARE_BYTES:
+        return {"ok": False, "error": f"Файл «{src.name}» больше лимита {MAX_SHARE_BYTES // (1024 * 1024)} МБ."}
+
+    sdir = _share_dir()
+    existing = [p for p in sdir.iterdir() if p.is_file() and not p.name.startswith(".")]
+    if len(existing) >= MAX_SHARE_FILES:
+        return {"ok": False, "error": f"Полка обмена заполнена (лимит {MAX_SHARE_FILES} файлов)."}
+
+    dest = sdir / clean_name
+    try:
+        if src != dest.resolve():
+            _shutil.copy2(str(src), str(dest))
+    except Exception as exc:
+        return {"ok": False, "error": f"Не удалось поместить файл на полку: {exc}"}
+    return {"ok": True, "name": clean_name, "path": str(dest), "size": sz}
+
+
+def remove_shared_file(raw_name: str) -> dict:
+    """Удалить файл с полки обмена data/share/."""
+    ok_name, clean_name, err = _safe_share_name(raw_name)
+    if not ok_name:
+        return {"ok": False, "error": err}
+    dest = _share_dir() / clean_name
+    if not dest.is_file():
+        return {"ok": False, "error": f"Файл «{clean_name}» не найден на полке."}
+    try:
+        dest.unlink()
+        return {"ok": True, "name": clean_name}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+
 # ---------------------------------------------------------------- авто-спаривание NoahMobile
 def lan_ip_candidates() -> list[str]:
     """Определить локальные IPv4-адреса ПК в домашней сети (без внешнего трафика)."""

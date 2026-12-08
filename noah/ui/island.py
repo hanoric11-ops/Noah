@@ -1,16 +1,27 @@
-"""Плавающий «Островок» Ноя (clean-room, Блок 1).
+"""Плавающий «Островок» Ноя (clean-room, Блок 1 + Блок 8 Pro).
 
 Состоит из двух чётко разделённых слоёв:
-  1. IslandModel — чистая Python-модель приоритета состояний, форматирования и
-     акцентов (работает и тестируется в headless-режиме без Qt/libGL).
+  1. IslandModel — чистая Python-модель приоритета состояний, Полки файлов (Shelf),
+     Pomodoro-таймера, коротких HUD-уведомлений и автоскрытия в полноэкранном режиме
+     (работает и тестируется в headless-режиме без Qt/libGL).
   2. NoahIsland(QWidget) — компактная стеклянная капсула поверх окон у верхнего
-     края экрана (ленивая сборка Qt-класса), которая раскрывается при наведении
-     или клике и даёт быстрые действия (микрофон, медиа, напоминания, панель).
+     края экрана (ленивая сборка Qt-класса):
+     - Drag & Drop файлов на Островок (PairDrop / data/share/);
+     - Колесо мыши по Островку (громкость слева/центр, яркость справа или с Shift);
+     - Встроенный Pomodoro-таймер с кольцом/полосой прогресса;
+     - Короткие HUD-импульсы (громкость, яркость, CapsLock, устройство звука);
+     - Автоскрытие при полноэкранных играх и видео.
 """
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
+
+
+def _fmt_mmss(seconds: float) -> str:
+    sec = max(0, int(round(float(seconds))))
+    return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
 @dataclass
@@ -28,6 +39,24 @@ class IslandModel:
     alert_text: str = ""
     alert_expires_ts: float = 0.0
     user_name: str = ""
+
+    # Блок 8: Shelf (файловая полка), Pomodoro, короткий HUD, fullscreen auto-hide
+    shelf_items: list[dict] = field(default_factory=list)
+    pomodoro: dict = field(default_factory=lambda: {
+        "active": False,
+        "paused": False,
+        "label": "Фокус",
+        "duration_sec": 25 * 60,
+        "end_ts": 0.0,
+        "remaining_sec": 0.0,
+    })
+    hud_badge: str = ""
+    hud_title: str = ""
+    hud_text: str = ""
+    hud_accent: str = "#38BDF8"
+    hud_expires_ts: float = 0.0
+    auto_hide_fullscreen: bool = True
+    fullscreen_suppressed: bool = False
 
     def set_core_state(self, state: str, detail: str = "") -> None:
         self.core_state = str(state or "idle").strip().lower() or "idle"
@@ -65,13 +94,165 @@ class IslandModel:
         self.alert_text = ""
         self.alert_expires_ts = 0.0
 
+    # ── HUD-импульсы (2–3 сек) ───────────────────────────────────────────
+    def push_hud(
+        self,
+        badge: str,
+        title: str,
+        text: str = "",
+        ttl_sec: float = 2.6,
+        accent: str = "#38BDF8",
+        now: float | None = None,
+    ) -> None:
+        cur = time.monotonic() if now is None else float(now)
+        self.hud_badge = str(badge or "✦").strip()
+        self.hud_title = str(title or "").strip()
+        self.hud_text = str(text or "").strip()
+        self.hud_accent = str(accent or "#38BDF8").strip()
+        self.hud_expires_ts = cur + max(0.8, float(ttl_sec))
+
+    def clear_hud(self) -> None:
+        self.hud_title = ""
+        self.hud_text = ""
+        self.hud_expires_ts = 0.0
+
+    # ── Полка файлов (PairDrop Shelf) ────────────────────────────────────
+    def set_shelf_items(self, items: list[dict] | None) -> None:
+        clean: list[dict] = []
+        for it in (items or [])[:12]:
+            if isinstance(it, dict) and it.get("name"):
+                clean.append({
+                    "name": str(it["name"]),
+                    "size": int(it.get("size") or 0),
+                    "path": str(it.get("path") or ""),
+                })
+        self.shelf_items = clean
+
+    def add_shelf_files(self, paths_or_items: list[str | dict]) -> list[dict]:
+        seen = {it.get("name") for it in self.shelf_items}
+        for raw in paths_or_items or []:
+            if isinstance(raw, dict):
+                name = str(raw.get("name") or os.path.basename(str(raw.get("path") or ""))).strip()
+                path = str(raw.get("path") or "").strip()
+                size = int(raw.get("size") or 0)
+            else:
+                path = str(raw or "").strip()
+                name = os.path.basename(path)
+                try:
+                    size = int(os.path.getsize(path)) if os.path.isfile(path) else 0
+                except OSError:
+                    size = 0
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            self.shelf_items.append({"name": name, "path": path, "size": size})
+            if len(self.shelf_items) >= 12:
+                break
+        return list(self.shelf_items)
+
+    def remove_shelf_item(self, name: str) -> bool:
+        target = str(name or "").strip()
+        before = len(self.shelf_items)
+        self.shelf_items = [it for it in self.shelf_items if it.get("name") != target]
+        return len(self.shelf_items) < before
+
+    def clear_shelf(self) -> None:
+        self.shelf_items = []
+
+    # ── Pomodoro Фокус-таймер ────────────────────────────────────────────
+    def start_pomodoro(
+        self,
+        minutes: int = 25,
+        label: str = "Фокус",
+        now: float | None = None,
+    ) -> dict:
+        cur = time.monotonic() if now is None else float(now)
+        dur = max(60, min(180 * 60, int(minutes) * 60))
+        self.pomodoro = {
+            "active": True,
+            "paused": False,
+            "label": str(label or "Фокус").strip()[:32],
+            "duration_sec": dur,
+            "end_ts": cur + dur,
+            "remaining_sec": float(dur),
+        }
+        return self.pomodoro_snapshot(now=cur)
+
+    def pause_pomodoro(self, now: float | None = None) -> dict:
+        cur = time.monotonic() if now is None else float(now)
+        if not self.pomodoro.get("active"):
+            return self.pomodoro_snapshot(now=cur)
+        if not self.pomodoro.get("paused"):
+            rem = max(0.0, float(self.pomodoro.get("end_ts") or 0.0) - cur)
+            self.pomodoro["remaining_sec"] = rem
+            self.pomodoro["paused"] = True
+        return self.pomodoro_snapshot(now=cur)
+
+    def resume_pomodoro(self, now: float | None = None) -> dict:
+        cur = time.monotonic() if now is None else float(now)
+        if not self.pomodoro.get("active"):
+            return self.pomodoro_snapshot(now=cur)
+        if self.pomodoro.get("paused"):
+            rem = max(1.0, float(self.pomodoro.get("remaining_sec") or 60.0))
+            self.pomodoro["end_ts"] = cur + rem
+            self.pomodoro["paused"] = False
+        return self.pomodoro_snapshot(now=cur)
+
+    def reset_pomodoro(self) -> dict:
+        self.pomodoro = {
+            "active": False,
+            "paused": False,
+            "label": "Фокус",
+            "duration_sec": 25 * 60,
+            "end_ts": 0.0,
+            "remaining_sec": 0.0,
+        }
+        return self.pomodoro_snapshot()
+
+    def pomodoro_snapshot(self, now: float | None = None) -> dict:
+        cur = time.monotonic() if now is None else float(now)
+        p = dict(self.pomodoro)
+        if not p.get("active"):
+            return {"active": False, "paused": False, "label": p.get("label", "Фокус"), "remaining_sec": 0, "progress": 0.0, "finished": False}
+        dur = max(1.0, float(p.get("duration_sec") or 1500.0))
+        if p.get("paused"):
+            rem = max(0.0, float(p.get("remaining_sec") or 0.0))
+        else:
+            rem = max(0.0, float(p.get("end_ts") or 0.0) - cur)
+        finished = (not p.get("paused")) and rem <= 0.0
+        if finished:
+            self.pomodoro["active"] = False
+            self.pomodoro["remaining_sec"] = 0.0
+            self.push_alert("🍅 Фокус завершён", f"Сессия «{p.get('label', 'Фокус')}» окончена — пора сделать перерыв!", ttl_sec=14.0, now=cur)
+            return {"active": False, "paused": False, "label": p.get("label", "Фокус"), "remaining_sec": 0, "progress": 1.0, "finished": True}
+        progress = max(0.0, min(1.0, (dur - rem) / dur))
+        return {
+            "active": True,
+            "paused": bool(p.get("paused")),
+            "label": str(p.get("label") or "Фокус"),
+            "remaining_sec": int(round(rem)),
+            "progress": round(progress, 3),
+            "finished": False,
+        }
+
+    def set_fullscreen_active(self, active: bool) -> None:
+        self.fullscreen_suppressed = bool(active)
+
     def compute_display(self, now: float | None = None) -> dict:
         """Рассчитать текущий компактный/расширенный вид по приоритетам."""
         cur = time.monotonic() if now is None else float(now)
+        pomo = self.pomodoro_snapshot(now=cur)
         media_playing = bool(self.media.get("playing"))
         media_title = str(self.media.get("title") or "").strip()
         media_artist = str(self.media.get("artist") or "").strip()
         media_track = f"{media_artist} — {media_title}" if (media_artist and media_title) else (media_title or "Музыка")
+        shelf_cnt = len(self.shelf_items)
+
+        urgent = (
+            self.core_state == "waiting_confirm"
+            or bool(self.alert_text and cur < float(self.alert_expires_ts or 0.0))
+        )
+        visible = not (self.auto_hide_fullscreen and self.fullscreen_suppressed and not urgent)
 
         # 1. Подтверждение действия или срочное уведомление
         if self.core_state == "waiting_confirm":
@@ -83,6 +264,9 @@ class IslandModel:
                 "accent": "#F59E0B",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": True,
             }
 
         if self.alert_text and cur < float(self.alert_expires_ts or 0.0):
@@ -94,9 +278,27 @@ class IslandModel:
                 "accent": "#F59E0B",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": True,
             }
 
-        # 2. Голос / работа агента
+        # 2. Короткий системный HUD-импульс (громкость, яркость, CapsLock, устройство)
+        if self.hud_title and cur < float(self.hud_expires_ts or 0.0):
+            return {
+                "mode": "hud",
+                "badge": self.hud_badge or "✦",
+                "title": self.hud_title[:42],
+                "subtitle": (self.hud_text or "Системное действие")[:80],
+                "accent": self.hud_accent or "#38BDF8",
+                "show_media_controls": media_playing,
+                "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
+            }
+
+        # 3. Голос / работа агента
         if self.core_state == "listening" or self.voice_partial:
             sub = self.voice_partial or self.detail or "Слушаю команду…"
             return {
@@ -107,6 +309,9 @@ class IslandModel:
                 "accent": "#10B981",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
             }
 
         if self.core_state in ("thinking", "acting", "speaking"):
@@ -124,9 +329,29 @@ class IslandModel:
                 "accent": accent,
                 "show_media_controls": media_playing,
                 "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
             }
 
-        # 3. Активный медиа-трек
+        # 4. Активный Pomodoro Фокус-таймер
+        if pomo["active"]:
+            mmss = _fmt_mmss(pomo["remaining_sec"])
+            paused_tag = " (пауза)" if pomo["paused"] else ""
+            return {
+                "mode": "pomodoro",
+                "badge": "🍅",
+                "title": f"{mmss} · {pomo['label']}{paused_tag}",
+                "subtitle": f"Фокус-сессия · {int(pomo['progress'] * 100)}%" + (f" · ♪ {media_track[:28]}" if media_playing else ""),
+                "accent": "#F43F5E" if not pomo["paused"] else "#F59E0B",
+                "show_media_controls": media_playing,
+                "reminder_id": None,
+                "pomodoro_progress": pomo["progress"],
+                "shelf_count": shelf_cnt,
+                "visible": visible,
+            }
+
+        # 5. Активный медиа-трек
         if media_playing:
             return {
                 "mode": "media",
@@ -136,9 +361,28 @@ class IslandModel:
                 "accent": "#2DD4BF",
                 "show_media_controls": True,
                 "reminder_id": None,
+                "pomodoro_progress": 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
             }
 
-        # 4. Ближайшее напоминание
+        # 6. Полка файлов (Shelf) для PairDrop / быстрой отправки
+        if shelf_cnt > 0:
+            first_name = str(self.shelf_items[-1].get("name") or "")
+            return {
+                "mode": "shelf",
+                "badge": "🗂",
+                "title": f"Полка: {shelf_cnt} файл(ов)",
+                "subtitle": f"Последний: {first_name[:42]} · Готово к отправке в PairDrop",
+                "accent": "#60A5FA",
+                "show_media_controls": False,
+                "reminder_id": None,
+                "pomodoro_progress": 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
+            }
+
+        # 7. Ближайшее напоминание
         if isinstance(self.upcoming_reminder, dict) and self.upcoming_reminder.get("text"):
             due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
             when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else "скоро"
@@ -152,18 +396,24 @@ class IslandModel:
                 "accent": "#A78BFA",
                 "show_media_controls": False,
                 "reminder_id": int(rid) if rid is not None else None,
+                "pomodoro_progress": 0.0,
+                "shelf_count": shelf_cnt,
+                "visible": visible,
             }
 
-        # 5. Спокойный режим
+        # 8. Спокойный режим
         mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
         return {
             "mode": "idle",
             "badge": "✦",
             "title": "Ной · Готов",
-            "subtitle": f"{mic_label} · Нажмите, чтобы открыть панель",
+            "subtitle": f"{mic_label} · Кинь файл на островок или крути колесо для громкости",
             "accent": "#7C5CFF",
             "show_media_controls": False,
             "reminder_id": None,
+            "pomodoro_progress": 0.0,
+            "shelf_count": 0,
+            "visible": visible,
         }
 
 
@@ -179,22 +429,32 @@ def create_island_widget(parent=None):
         media_command_requested = Signal(str)
         reminder_done_requested = Signal(int)
         hide_requested = Signal()
+        files_dropped = Signal(list)
+        volume_step_requested = Signal(int)
+        brightness_step_requested = Signal(int)
+        pomodoro_toggle_requested = Signal()
+        shelf_clear_requested = Signal()
 
-        _COMPACT_W = 248
-        _COMPACT_H = 36
-        _EXPANDED_W = 396
-        _EXPANDED_H = 78
+        _COMPACT_W = 256
+        _COMPACT_H = 38
+        _EXPANDED_W = 432
+        _EXPANDED_H = 82
 
         def __init__(self, p=None) -> None:
             super().__init__(p)
             self.model = IslandModel()
             self._expanded = False
             self._accent = "#7C5CFF"
+            self._pomo_progress = 0.0
             self._dragging = False
             self._moved = False
             self._drag_offset = QPoint(0, 0)
             self._user_offset_x = 0
             self._current_rem_id: int | None = None
+            self._user_hidden = False
+            self._suppressed_hidden = False
+            self._last_caps: bool | None = None
+            self._last_batt_bucket: int | None = None
 
             self.setWindowFlags(
                 Qt.FramelessWindowHint
@@ -205,10 +465,11 @@ def create_island_widget(parent=None):
             self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.setAttribute(Qt.WA_ShowWithoutActivating, True)
             self.setMouseTracking(True)
+            self.setAcceptDrops(True)
             self.setFixedSize(self._COMPACT_W, self._COMPACT_H)
 
             root = QVBoxLayout(self)
-            root.setContentsMargins(14, 6, 14, 6)
+            root.setContentsMargins(14, 6, 14, 8)
             root.setSpacing(4)
 
             top_row = QHBoxLayout()
@@ -254,34 +515,50 @@ def create_island_widget(parent=None):
             self._extra_row = QWidget(self)
             extra = QHBoxLayout(self._extra_row)
             extra.setContentsMargins(0, 0, 0, 0)
-            extra.setSpacing(6)
+            extra.setSpacing(5)
 
             self._sub_lbl = QLabel("")
             self._sub_lbl.setStyleSheet("color: #A5B0D6; font-size: 11px; background: transparent;")
 
+            self._btn_pomo = QPushButton("🍅")
+            self._btn_shelf_clear = QPushButton("🧹")
             self._btn_prev = QPushButton("⏮")
             self._btn_play = QPushButton("⏯")
             self._btn_next = QPushButton("⏭")
             self._btn_done = QPushButton("✓")
             self._btn_hide = QPushButton("✕")
-            for b in (self._btn_prev, self._btn_play, self._btn_next, self._btn_done, self._btn_hide):
+            for b in (
+                self._btn_pomo,
+                self._btn_shelf_clear,
+                self._btn_prev,
+                self._btn_play,
+                self._btn_next,
+                self._btn_done,
+                self._btn_hide,
+            ):
                 b.setFixedSize(24, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
 
+            self._btn_pomo.setToolTip("Pomodoro Фокус-таймер (25 мин / пауза)")
+            self._btn_shelf_clear.setToolTip("Очистить полку файлов PairDrop")
             self._btn_prev.setToolTip("Предыдущий трек")
             self._btn_play.setToolTip("Пауза / продолжить")
             self._btn_next.setToolTip("Следующий трек")
             self._btn_done.setToolTip("Отметить напоминание выполненным")
             self._btn_hide.setToolTip("Скрыть Островок")
 
+            self._btn_pomo.clicked.connect(self.pomodoro_toggle_requested.emit)
+            self._btn_shelf_clear.clicked.connect(self.shelf_clear_requested.emit)
             self._btn_prev.clicked.connect(lambda: self.media_command_requested.emit("prev"))
             self._btn_play.clicked.connect(lambda: self.media_command_requested.emit("play_pause"))
             self._btn_next.clicked.connect(lambda: self.media_command_requested.emit("next"))
             self._btn_done.clicked.connect(self._on_done_clicked)
-            self._btn_hide.clicked.connect(self.hide_requested.emit)
+            self._btn_hide.clicked.connect(self._on_hide_clicked)
 
             extra.addWidget(self._sub_lbl, 1)
+            extra.addWidget(self._btn_pomo)
+            extra.addWidget(self._btn_shelf_clear)
             extra.addWidget(self._btn_prev)
             extra.addWidget(self._btn_play)
             extra.addWidget(self._btn_next)
@@ -296,8 +573,8 @@ def create_island_widget(parent=None):
             self._collapse_timer.timeout.connect(self._maybe_collapse)
 
             self._tick_timer = QTimer(self)
-            self._tick_timer.setInterval(2000)
-            self._tick_timer.timeout.connect(self.refresh_display)
+            self._tick_timer.setInterval(1000)
+            self._tick_timer.timeout.connect(self._on_tick)
             self._tick_timer.start()
 
             self.place_default()
@@ -314,6 +591,24 @@ def create_island_widget(parent=None):
         def _on_done_clicked(self) -> None:
             if self._current_rem_id is not None:
                 self.reminder_done_requested.emit(int(self._current_rem_id))
+
+        def _on_hide_clicked(self) -> None:
+            self._user_hidden = True
+            self.hide_requested.emit()
+
+        def set_user_hidden(self, hidden: bool) -> None:
+            self._user_hidden = bool(hidden)
+            if not hidden:
+                self._suppressed_hidden = False
+                self.show()
+
+        def push_notification(self, title: str, text: str, ttl_sec: float = 10.0) -> None:
+            """Совместимый метод вызова уведомления из UI-панели."""
+            self.model.push_alert(title, text, ttl_sec=ttl_sec)
+            self.refresh_display()
+
+        def show_notification(self, title: str, text: str, ttl_sec: float = 10.0) -> None:
+            self.push_notification(title, text, ttl_sec=ttl_sec)
 
         def place_default(self) -> None:
             screen = QApplication.primaryScreen()
@@ -340,9 +635,60 @@ def create_island_widget(parent=None):
             if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
                 self._set_expanded(False)
 
+        def _poll_system_hud(self) -> None:
+            # 1. Fullscreen auto-hide
+            try:
+                from noah.ui.window_perch import is_fullscreen_app_active
+                self.model.set_fullscreen_active(bool(is_fullscreen_app_active()))
+            except Exception:
+                pass
+            # 2. Windows CapsLock HUD
+            if os.name == "nt":
+                try:
+                    import ctypes
+                    caps = bool(ctypes.windll.user32.GetKeyState(0x14) & 1)
+                    if self._last_caps is not None and caps != self._last_caps:
+                        self.model.push_hud(
+                            "⇪",
+                            "Caps Lock ВКЛ" if caps else "Caps Lock ВЫКЛ",
+                            "Состояние регистра клавиатуры",
+                            ttl_sec=1.8,
+                            accent="#F59E0B" if caps else "#64748B",
+                        )
+                    self._last_caps = caps
+                except Exception:
+                    pass
+            # 3. Low battery HUD (< 20%)
+            try:
+                import psutil
+                batt = psutil.sensors_battery()
+                if batt is not None and not batt.power_plugged:
+                    pct = int(batt.percent)
+                    if pct <= 15 and (self._last_batt_bucket is None or self._last_batt_bucket > 15):
+                        self.model.push_hud("🪫", f"Заряд {pct}%", "Рекомендуется подключить питание", ttl_sec=4.0, accent="#EF4444")
+                    self._last_batt_bucket = pct
+                elif batt is not None and batt.power_plugged:
+                    self._last_batt_bucket = 100
+            except Exception:
+                pass
+
+        def _on_tick(self) -> None:
+            self._poll_system_hud()
+            self.refresh_display()
+
         def refresh_display(self) -> None:
             d = self.model.compute_display()
+            want_visible = bool(d.get("visible", True))
+            if not self._user_hidden:
+                if not want_visible and self.isVisible():
+                    self._suppressed_hidden = True
+                    self.hide()
+                elif want_visible and self._suppressed_hidden:
+                    self._suppressed_hidden = False
+                    self.show()
+
             self._accent = str(d.get("accent") or "#7C5CFF")
+            self._pomo_progress = float(d.get("pomodoro_progress") or 0.0)
             self._current_rem_id = d.get("reminder_id")
             self._badge_lbl.setText(str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
@@ -354,6 +700,7 @@ def create_island_widget(parent=None):
             self._btn_play.setVisible(show_media)
             self._btn_next.setVisible(show_media)
             self._btn_done.setVisible(self._current_rem_id is not None)
+            self._btn_shelf_clear.setVisible(int(d.get("shelf_count") or 0) > 0)
             self._btn_mic.setStyleSheet(
                 "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
                 "border: 1px solid rgba(16,185,129,0.55); border-radius: 10px; font-size: 11px; }"
@@ -362,6 +709,43 @@ def create_island_widget(parent=None):
                 "border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 11px; }"
             )
             self.update()
+
+        def dragEnterEvent(self, event) -> None:  # noqa: N802
+            md = event.mimeData()
+            if md and md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+                self._set_expanded(True)
+                self.model.push_hud("🗂", "Отпустите для Полки", "Файлы будут готовы для PairDrop", ttl_sec=2.0, accent="#60A5FA")
+                self.refresh_display()
+                event.acceptProposedAction()
+                return
+            super().dragEnterEvent(event)
+
+        def dropEvent(self, event) -> None:  # noqa: N802
+            md = event.mimeData()
+            if md and md.hasUrls():
+                paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+                if paths:
+                    self.model.add_shelf_files(paths)
+                    self.model.push_hud("🗂", f"На полке: {len(self.model.shelf_items)}", os.path.basename(paths[-1]), ttl_sec=2.8, accent="#60A5FA")
+                    self.refresh_display()
+                    self.files_dropped.emit(paths)
+                    event.acceptProposedAction()
+                    return
+            super().dropEvent(event)
+
+        def wheelEvent(self, event) -> None:  # noqa: N802
+            dy = event.angleDelta().y()
+            if dy == 0:
+                super().wheelEvent(event)
+                return
+            step = 5 if dy > 0 else -5
+            right_zone = event.position().x() >= (self.width() * 0.65)
+            shift_held = bool(event.modifiers() & Qt.ShiftModifier)
+            if right_zone or shift_held:
+                self.brightness_step_requested.emit(step)
+            else:
+                self.volume_step_requested.emit(step)
+            event.accept()
 
         def enterEvent(self, event) -> None:  # noqa: N802
             self._collapse_timer.stop()
@@ -421,10 +805,19 @@ def create_island_widget(parent=None):
             radius = rect.height() / 2.0 if not self._expanded else 22.0
             path.addRoundedRect(rect, radius, radius)
 
-            p.fillPath(path, QColor(13, 16, 33, 232))
+            p.fillPath(path, QColor(13, 16, 33, 234))
             ac = QColor(self._accent)
             ac.setAlpha(155)
             p.setPen(QPen(ac, 1.25))
             p.drawPath(path)
+
+            if self._pomo_progress > 0.0:
+                bar_w = max(8.0, (rect.width() - 36.0) * min(1.0, self._pomo_progress))
+                bar_rect = QRectF(rect.left() + 18.0, rect.bottom() - 4.0, bar_w, 2.5)
+                bar_col = QColor(self._accent)
+                bar_col.setAlpha(230)
+                p.setPen(Qt.NoPen)
+                p.setBrush(bar_col)
+                p.drawRoundedRect(bar_rect, 1.2, 1.2)
 
     return _NoahIslandWidget(parent)

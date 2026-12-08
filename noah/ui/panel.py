@@ -4027,6 +4027,27 @@ class Panel(QMainWindow):
                 except Exception:
                     pass
 
+        if self.island is not None:
+            try:
+                act_name = str(msg.get("action") or "")
+                if act_name == "volume_step" and msg.get("level") is not None:
+                    self.island.model.push_hud(
+                        "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
+                        ttl_sec=2.0, accent="#38BDF8",
+                    )
+                    self.island.refresh_display()
+                elif act_name == "brightness_step" and msg.get("level") is not None:
+                    self.island.model.push_hud(
+                        "☀", f"Яркость {int(msg['level'])}%", "Колесо справа / Shift+колесо",
+                        ttl_sec=2.0, accent="#FBBF24",
+                    )
+                    self.island.refresh_display()
+                if isinstance(msg.get("shelf"), list):
+                    self.island.model.set_shelf_items(msg["shelf"])
+                    self.island.refresh_display()
+            except Exception:
+                pass
+
         weather = cache.get("weather")
         if isinstance(weather, dict) and hasattr(self, "home_weather_lab"):
             self.home_weather_lab.setText(str(weather.get("summary") or "Укажите город или нажмите ↻."))
@@ -12934,6 +12955,19 @@ class Panel(QMainWindow):
                     lambda rid: self.bus.send({"type": "home.action", "action": "reminder_done", "id": int(rid)})
                 )
                 isl.hide_requested.connect(self._hide_island_from_widget)
+                isl.files_dropped.connect(
+                    lambda paths: self.bus.send({"type": "home.action", "action": "shelf_add", "paths": list(paths)})
+                )
+                isl.volume_step_requested.connect(
+                    lambda step: self.bus.send({"type": "home.action", "action": "volume_step", "delta": int(step)})
+                )
+                isl.brightness_step_requested.connect(
+                    lambda step: self.bus.send({"type": "home.action", "action": "brightness_step", "delta": int(step)})
+                )
+                isl.pomodoro_toggle_requested.connect(self._toggle_island_pomodoro)
+                isl.shelf_clear_requested.connect(
+                    lambda: self.bus.send({"type": "home.action", "action": "shelf_clear"})
+                )
                 isl.model.wake_enabled = bool(self.cfg.get("voice", {}).get("wake_enabled", True))
                 if self._reminders_cache:
                     isl.model.set_reminders(self._reminders_cache)
@@ -12942,6 +12976,7 @@ class Panel(QMainWindow):
                 isl.refresh_display()
                 isl.show()
                 self.island = isl
+                self.bus.send({"type": "home.action", "action": "shelf_list"})
             elif not show and self.island is not None:
                 try:
                     self.island.close()
@@ -12955,6 +12990,18 @@ class Panel(QMainWindow):
             self.act_island.blockSignals(True)
             self.act_island.setChecked(bool(show))
             self.act_island.blockSignals(False)
+
+    def _toggle_island_pomodoro(self) -> None:
+        if self.island is None:
+            return
+        snap = self.island.model.pomodoro_snapshot()
+        if not snap.get("active"):
+            self.island.model.start_pomodoro(minutes=25, label="Фокус")
+        elif snap.get("paused"):
+            self.island.model.resume_pomodoro()
+        else:
+            self.island.model.pause_pomodoro()
+        self.island.refresh_display()
 
     def _hide_island_from_widget(self) -> None:
         if hasattr(self, "cb_island"):
