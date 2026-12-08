@@ -70,9 +70,9 @@ def render_thought_timeline_html(
 
     header = (
         f'<div style="margin:6px 0 4px 0; padding:6px 10px; '
-        f'background:rgba(124,92,255,0.10); border:1px solid rgba(124,92,255,0.28); '
+        f'background:rgba(6,182,212,0.10); border:1px solid rgba(56,189,248,0.28); '
         f'border-radius:8px; font-size:11px;">'
-        f'<a href="noah://trace/{tid}" style="color:#C4B5FD; text-decoration:none; font-weight:700;">'
+        f'<a href="noah://trace/{tid}" style="color:#67e8f9; text-decoration:none; font-weight:700;">'
         f'{arrow} {verb}</a> '
         f'<span style="color:#94A3B8;">({html.escape(summary)})</span>'
     )

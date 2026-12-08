@@ -600,7 +600,7 @@ def create_workflow_canvas(parent=None):
                 x = start_x + (i + 1) * (box_w + gap)
                 sid = str(st.get("id") or "")
                 sr = self._last_results.get(sid)
-                col = "#34d399" if (sr and sr.get("ok")) else ("#ef4444" if sr else "#a78bfa")
+                col = "#34d399" if (sr and sr.get("ok")) else ("#ef4444" if sr else "#38bdf8")
                 sub = str(st.get("action_name") or st.get("kind") or "action")
                 out.append((i, QRectF(x, cy, box_w, box_h), str(st.get("title") or "Шаг"), sub, col))
             return out
@@ -620,13 +620,13 @@ def create_workflow_canvas(parent=None):
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
             bg = self.rect().adjusted(1, 1, -1, -1)
-            p.setPen(QPen(QColor("#2c2552"), 1.2))
-            p.setBrush(QBrush(QColor("#0e0c1d")))
+            p.setPen(QPen(QColor(56, 189, 248, 60), 1.2))
+            p.setBrush(QBrush(QColor("#090f1c")))
             p.drawRoundedRect(bg, 12, 12)
 
             boxes = self._boxes()
             if not boxes:
-                p.setPen(QColor("#8e88b8"))
+                p.setPen(QColor("#94a3b8"))
                 p.setFont(QFont("Segoe UI", 10))
                 p.drawText(
                     bg,
@@ -642,7 +642,7 @@ def create_workflow_canvas(parent=None):
                 r2 = boxes[i + 1][1]
                 x1, y1 = r1.right(), r1.center().y()
                 x2, y2 = r2.left(), r2.center().y()
-                p.setPen(QPen(QColor("#6d59d8"), 2.0))
+                p.setPen(QPen(QColor("#0284c7"), 2.0))
                 p.drawLine(int(x1), int(y1), int(x2 - 4), int(y2))
                 p.drawLine(int(x2 - 9), int(y2 - 4), int(x2 - 3), int(y2))
                 p.drawLine(int(x2 - 9), int(y2 + 4), int(x2 - 3), int(y2))
@@ -653,10 +653,10 @@ def create_workflow_canvas(parent=None):
                 col = QColor(col_hex)
                 is_sel = idx == self._selected_idx
                 p.setPen(QPen(QColor("#ffffff") if is_sel else col, 2.0 if is_sel else 1.4))
-                p.setBrush(QBrush(QColor("#18152f")))
+                p.setBrush(QBrush(QColor("#0f172a")))
                 p.drawRoundedRect(rect, 10, 10)
 
-                p.setPen(QColor("#f5f3ff"))
+                p.setPen(QColor("#f1f5f9"))
                 p.setFont(f_title)
                 p.drawText(
                     rect.adjusted(8, 8, -8, -32),

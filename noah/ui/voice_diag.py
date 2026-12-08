@@ -38,10 +38,21 @@ def run_gui(no_mic: bool = False, play: bool = False) -> None:
     win = QWidget()
     win.setWindowTitle("Ной — диагностика голоса")
     win.resize(880, 660)
+    win.setStyleSheet(
+        "QWidget { background: #070b12; color: #f1f5f9; font-family: 'Segoe UI', sans-serif; font-size: 13px; }"
+        "QLabel { background: transparent; color: #cbd5e1; }"
+        "QCheckBox { color: #e2e8f0; spacing: 8px; }"
+        "QProgressBar { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.22); "
+        "border-radius: 7px; text-align: center; color: #f1f5f9; min-height: 18px; }"
+        "QProgressBar::chunk { border-radius: 6px; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #4f46e5); }"
+        "QPlainTextEdit { background: #0d1522; color: #e2e8f0; border: 1px solid rgba(56,189,248,0.20); border-radius: 10px; padding: 8px; }"
+        "QPushButton { background: rgba(23,34,53,0.88); color: #e2e8f0; border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; padding: 7px 14px; font-weight: 600; }"
+        "QPushButton:hover { background: rgba(6,182,212,0.22); border-color: #38bdf8; color: #ffffff; }"
+    )
 
     lay = QVBoxLayout(win)
     title = QLabel("Уши и рот Ной — проверка тракта (всё локально)")
-    title.setStyleSheet("font-size: 16px; font-weight: 600; padding: 4px;")
+    title.setStyleSheet("font-size: 17px; font-weight: 700; color: #ffffff; padding: 4px 0;")
     lay.addWidget(title)
 
     # ---- живой уровень микрофона

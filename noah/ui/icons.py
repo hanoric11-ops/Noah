@@ -82,6 +82,11 @@ _ICONS = {
               '<path d="M5.5 5.5 3 12.5v6h18v-6l-2.5-7a2 2 0 0 0-1.9-1.4H7.4a2 2 0 0 0-1.9 1.4Z"/>'),
     "star": ('<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8L3.5 9.7l5.9-.9L12 3.5Z"/>'),
     "play": ('<path d="M8 5.5v13l11-6.5-11-6.5Z"/>'),
+    "stop": ('<rect x="6" y="6" width="12" height="12" rx="2"/>'),
+    "mic": ('<rect x="9" y="3" width="6" height="11" rx="3"/>'
+            '<path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M9 21h6"/>'),
+    "volume": ('<path d="M11 5 6 9H3v6h3l5 4V5Z"/>'
+               '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
     "arrow-right": ('<path d="M5 12h14M13 6l6 6-6 6"/>'),
     "chevron-down": ('<path d="m6 9 6 6 6-6"/>'),
 }

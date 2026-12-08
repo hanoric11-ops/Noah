@@ -11,10 +11,10 @@ from noah.paths import app_data_dir
 PWA_ICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
     '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
-    '<stop offset="0%" stop-color="#8b5cf6"/>'
-    '<stop offset="100%" stop-color="#38bdf8"/>'
+    '<stop offset="0%" stop-color="#06b6d4"/>'
+    '<stop offset="100%" stop-color="#4f46e5"/>'
     '</linearGradient></defs>'
-    '<rect width="128" height="128" rx="28" fill="#090812"/>'
+    '<rect width="128" height="128" rx="28" fill="#070b12"/>'
     '<circle cx="64" cy="64" r="44" fill="url(#g)" opacity="0.22"/>'
     '<path d="M40 88V40l48 48V40" fill="none" stroke="url(#g)" '
     'stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>'
@@ -32,8 +32,8 @@ def build_pwa_manifest(start_url: str = "/") -> dict[str, Any]:
         "scope": "/",
         "display": "standalone",
         "orientation": "portrait-primary",
-        "theme_color": "#090812",
-        "background_color": "#090812",
+        "theme_color": "#070b12",
+        "background_color": "#070b12",
         "icons": [
             {
                 "src": "/icon.svg",

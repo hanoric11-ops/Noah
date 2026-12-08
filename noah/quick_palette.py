@@ -346,21 +346,21 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
             outer.setContentsMargins(8, 8, 8, 8)
             frame = QFrame(self)
             frame.setStyleSheet(
-                "QFrame { background:#131126; border:1px solid #6d59d8; border-radius:14px; }"
+                "QFrame { background:#090f1d; border:1px solid rgba(56,189,248,0.44); border-radius:14px; }"
             )
             fv = QVBoxLayout(frame)
             fv.setContentsMargins(14, 12, 14, 12)
             fv.setSpacing(8)
 
             hdr = QLabel("⌘ Палитра команд Ноя · Esc — закрыть")
-            hdr.setStyleSheet("color:#9c94c8; font-size:11px; border:none;")
+            hdr.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600; border:none;")
             fv.addWidget(hdr)
 
             self.input = QLineEdit()
             self.input.setPlaceholderText("Команда, страница, вычисление (= 24*60) или вопрос Ною…")
             self.input.setStyleSheet(
-                "QLineEdit { background:#1b1834; color:#f8f7ff; border:1px solid #3c346e; "
-                "border-radius:9px; padding:9px 12px; font-size:14px; }"
+                "QLineEdit { background:#0f172a; color:#f1f5f9; border:1px solid rgba(56,189,248,0.30); "
+                "border-radius:10px; padding:9px 12px; font-size:14px; }"
             )
             self.input.textChanged.connect(self._refresh)
             self.input.returnPressed.connect(self._run_selected)
@@ -369,10 +369,11 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
             self.list_w = QListWidget()
             self.list_w.setMaximumHeight(290)
             self.list_w.setStyleSheet(
-                "QListWidget { background:#100e20; color:#ebe9fb; border:1px solid #2b2550; "
-                "border-radius:9px; padding:4px; } "
-                "QListWidget::item { padding:7px 10px; border-radius:6px; } "
-                "QListWidget::item:selected { background:#5b21b6; color:#ffffff; }"
+                "QListWidget { background:#070c17; color:#e2e8f0; border:1px solid rgba(56,189,248,0.18); "
+                "border-radius:10px; padding:4px; } "
+                "QListWidget::item { padding:7px 10px; border-radius:7px; } "
+                "QListWidget::item:hover { background:rgba(56,189,248,0.12); } "
+                "QListWidget::item:selected { background:#0284c7; color:#ffffff; }"
             )
             self.list_w.itemActivated.connect(lambda _it: self._run_selected())
             fv.addWidget(self.list_w)

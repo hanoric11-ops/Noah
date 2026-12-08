@@ -316,7 +316,7 @@ class IslandModel:
 
         if self.core_state in ("thinking", "acting", "speaking"):
             labels = {
-                "thinking": ("🧠", "Думаю…", "#8B5CF6"),
+                "thinking": ("🧠", "Думаю…", "#818CF8"),
                 "acting": ("⚙", f"Выполняю: {self.tool_name}" if self.tool_name else "Выполняю…", "#38BDF8"),
                 "speaking": ("🔊", "Отвечаю голосом", "#2DD4BF"),
             }
@@ -393,7 +393,7 @@ class IslandModel:
                 "badge": "⏰",
                 "title": f"{when} · {rtext[:36]}",
                 "subtitle": f"Напоминание: {rtext[:80]}",
-                "accent": "#A78BFA",
+                "accent": "#38BDF8",
                 "show_media_controls": False,
                 "reminder_id": int(rid) if rid is not None else None,
                 "pomodoro_progress": 0.0,
@@ -408,7 +408,7 @@ class IslandModel:
             "badge": "✦",
             "title": "Ной · Готов",
             "subtitle": f"{mic_label} · Кинь файл на островок или крути колесо для громкости",
-            "accent": "#7C5CFF",
+            "accent": "#06B6D4",
             "show_media_controls": False,
             "reminder_id": None,
             "pomodoro_progress": 0.0,
@@ -444,7 +444,7 @@ def create_island_widget(parent=None):
             super().__init__(p)
             self.model = IslandModel()
             self._expanded = False
-            self._accent = "#7C5CFF"
+            self._accent = "#06B6D4"
             self._pomo_progress = 0.0
             self._dragging = False
             self._moved = False
@@ -584,9 +584,9 @@ def create_island_widget(parent=None):
         @staticmethod
         def _btn_style_small(btn: QPushButton) -> None:
             btn.setStyleSheet(
-                "QPushButton { background: rgba(255,255,255,0.08); color: #E8ECFF; "
-                "border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; font-size: 11px; }"
-                "QPushButton:hover { background: rgba(124,92,255,0.38); border-color: #9D86FF; }"
+                "QPushButton { background: rgba(23,34,53,0.85); color: #f1f5f9; "
+                "border: 1px solid rgba(56,189,248,0.22); border-radius: 10px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(6,182,212,0.34); border-color: #38BDF8; color: #ffffff; }"
             )
 
         def _on_done_clicked(self) -> None:
@@ -696,7 +696,7 @@ def create_island_widget(parent=None):
                     self._suppressed_hidden = False
                     self.show()
 
-            self._accent = str(d.get("accent") or "#7C5CFF")
+            self._accent = str(d.get("accent") or "#06B6D4")
             self._pomo_progress = float(d.get("pomodoro_progress") or 0.0)
             self._current_rem_id = d.get("reminder_id")
             self._badge_lbl.setText(str(d.get("badge") or "✦"))
@@ -814,7 +814,7 @@ def create_island_widget(parent=None):
             radius = rect.height() / 2.0 if not self._expanded else 22.0
             path.addRoundedRect(rect, radius, radius)
 
-            p.fillPath(path, QColor(13, 16, 33, 234))
+            p.fillPath(path, QColor(8, 13, 24, 240))
             ac = QColor(self._accent)
             ac.setAlpha(155)
             p.setPen(QPen(ac, 1.25))
