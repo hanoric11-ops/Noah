@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -93,9 +94,13 @@ def main() -> int:
         from noah.skills import SkillRegistry
         from noah.ui.panel import NotificationBubble, Panel
 
-        # Аватар-проверка делается в отдельном lightweight тесте, но show_avatar=False
-        # ускоряет закрытие окна, а здесь включим его явно для проверки animation_snapshot
-        with live_hub_and_core(cfg_patch={"ui": {"show_avatar": True}}) as (port, _hub, core):
+        # На offscreen QPA (headless CI) используем встроенный QPainter-рендерер аватара,
+        # чтобы Chromium WebEngine/OpenGL не падал при захвате экрана без GPU/дисплея.
+        is_offscreen = os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+        ui_patch = {"show_avatar": True}
+        if is_offscreen:
+            ui_patch["avatar_renderer"] = "qpainter"
+        with live_hub_and_core(cfg_patch={"ui": ui_patch}) as (port, _hub, core):
             win = Panel(port=port)
             win.resize(1280, 820)
             win.show()
@@ -403,8 +408,17 @@ def main() -> int:
             finally:
                 NotificationBubble.close_all()
                 win._really_quit = True
+                for tname in ("_home_timer", "_sensor_timer", "_rem_sync_timer", "_boot_timer", "_sessions_refresh", "_island_media_timer"):
+                    t = getattr(win, tname, None)
+                    if t is not None:
+                        try:
+                            t.stop()
+                        except Exception:
+                            pass
                 win.close()
                 _pump(app, 120)
+                win.deleteLater()
+                _pump(app, 60)
 
     ok = rep.write_report("swarm_pass1.md")
     return 0 if ok else 1
