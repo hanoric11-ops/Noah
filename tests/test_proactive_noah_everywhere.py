@@ -284,7 +284,7 @@ vm.runInContext(src + `
   ambientAura = createAmbientAura();
   const idleMsBefore = _targetIdleFrameMs();
   window.NoahAvatarAPI.setMood('cheerful');
-  window.NoahAvatarAPI.triggerProactiveCue(0.95);
+  window.NoahAvatarAPI.triggerProactiveCue('wave', true);
   stepAmbientAura(0.016, 4.0);
   const stAfterCue = window.NoahAvatarAPI.getStats();
   const idleMsDuring = _targetIdleFrameMs();
@@ -390,19 +390,28 @@ def test_qt_avatar_and_island_proactive_widgets():
     app = QApplication.instance() or QApplication([])
     assert app is not None
 
-    av = Avatar(size=120, renderer="2d", style="android")
+    av = Avatar(size=120, renderer="qpainter", style="android", roaming=False, perching=False)
     clicked = []
     av.proactiveClicked.connect(lambda: clicked.append(True))
     av.set_mood("cheerful")
-    av.set_proactive_hint("Совет", "Сделаем паузу?", action={"label": "Ок", "action_type": "home_action"})
+    av.set_proactive_hint(
+        "Совет",
+        "Сделаем паузу?",
+        action={"label": "Ок", "action_type": "home_action"},
+        emotion="curious",
+        duration_s=12.0,
+    )
     snap = av.animation_snapshot()
     assert snap["mood"] == "cheerful"
     assert snap["has_proactive_hint"] is True
-    assert snap["proactive_beacon"] >= 0.0
-    av._pressed = True
-    av._dragged = False
+    assert snap["proactive_beacon"] is True
+    assert snap["proactive_pulse"] > 0.0
+    av._dragging = True
+    av._moved = False
     av.mouseReleaseEvent(SimpleNamespace(button=lambda: Qt.LeftButton, globalPosition=lambda: QPointF(10, 10)))
     assert clicked == [True]
+    av.clear_proactive_hint()
+    assert av.animation_snapshot()["has_proactive_hint"] is False
     av.close()
 
     isl = create_island_widget()

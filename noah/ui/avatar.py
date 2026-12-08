@@ -488,20 +488,32 @@ class Avatar(QWidget):
         """Включить или выключить ненавязчивую инициативу аватара в простое."""
         self._proactive_initiative = bool(enabled)
 
-    def set_proactive_hint(self, title: str, text: str = "", action: dict | None = None) -> None:
+    def set_proactive_hint(
+        self,
+        title: str,
+        text: str = "",
+        action: dict | None = None,
+        *,
+        emotion: str = "",
+        duration_s: float = 18.0,
+    ) -> None:
         """Показать проактивный маячок инициативы и живой жест привлечения внимания."""
         ttl = str(title or "").strip()
         txt = str(text or "").strip()
+        now = time.time()
         self._proactive_hint = {
             "title": ttl,
             "text": txt,
             "action": dict(action) if isinstance(action, dict) else None,
-            "ts": time.time(),
+            "ts": now,
+            "expires_ts": now + max(5.0, float(duration_s or 18.0)),
         }
         self._proactive_beacon = True
         self._proactive_pulse = 1.0
         if self._sleeping:
             self.set_sleep(False)
+        if emotion:
+            self.set_emotion(emotion, duration_s=min(8.0, max(2.0, float(duration_s or 6.0))))
         tip = f"✦ {ttl}: {txt}" if (ttl and txt) else (ttl or txt or "У Ноя есть подсказка — нажмите!")
         try:
             self.setToolTip(tip[:260])
@@ -1401,11 +1413,15 @@ class Avatar(QWidget):
         else:
             self._tap_impulse = 0.0
         self._idle_habit = idle_micro_habit(rel_t, self._state, mood=getattr(self, "_mood", "calm"))
+        phint = getattr(self, "_proactive_hint", None)
+        if isinstance(phint, dict) and float(phint.get("expires_ts", 0.0) or 0.0) > 0.0 and t >= float(phint["expires_ts"]):
+            self.clear_proactive_hint()
+            phint = None
         beacon = compute_proactive_beacon(
             rel_t,
             max(0.0, t - float(getattr(self, "_last_interaction_ts", self._t0) or self._t0)),
             mood=getattr(self, "_mood", "calm"),
-            has_proactive_hint=bool(getattr(self, "_proactive_hint", None)),
+            has_proactive_hint=bool(phint),
             initiative_enabled=bool(getattr(self, "_proactive_initiative", True)),
         )
         self._proactive_beacon = bool(beacon.get("beacon_active", False))
@@ -1720,7 +1736,9 @@ class Avatar(QWidget):
             "idle_habit": str(getattr(self, "_idle_habit", "calm")),
             "tap_active": bool(getattr(self, "_tap_impulse", 0.0) > 0.05),
             "mood": str(getattr(self, "_mood", "calm")),
+            "has_proactive_hint": getattr(self, "_proactive_hint", None) is not None,
             "proactive_beacon": bool(getattr(self, "_proactive_beacon", False)),
+            "proactive_pulse": round(float(getattr(self, "_proactive_pulse", 0.0) or 0.0), 3),
             "pet_count": int(self._pet_tracker.pet_count),
             "emotion": self._emotion,
             "blink": round(self._blink_factor(), 3),
