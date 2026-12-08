@@ -838,9 +838,14 @@ class Speaker:
         self.say(raw, force=force)
 
     def stop(self, wait_ms: int = 0) -> None:
-        """Перебить текущую фразу и вычистить очередь."""
+        """Перебить текущую фразу и вычистить очередь мгновенно."""
         self._stop_evt.set()
         self._abort.set()             # v0.23.0: и конвейер синтеза тоже
+        try:
+            from noah import voice_engine as _ve
+            _ve.ENGINE.mouth_busy.clear()
+        except Exception:
+            pass
         while True:
             try:
                 self._q.get_nowait()
@@ -1188,6 +1193,10 @@ class Speaker:
                 ensure_app_volume(self.app_volume, throttle=5.0)
                 for i in range(0, len(mv), chunk_bytes):
                     if self._stop_evt.is_set():
+                        try:
+                            stream.abort()
+                        except Exception:
+                            pass
                         return
                     stream.write(mv[i:i + chunk_bytes])
         except Exception as e:

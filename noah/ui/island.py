@@ -456,6 +456,7 @@ def create_island_widget(parent=None):
             self._last_caps: bool | None = None
             self._last_batt_bucket: int | None = None
 
+            self.setWindowTitle("NoahIsland")
             self.setWindowFlags(
                 Qt.FramelessWindowHint
                 | Qt.WindowStaysOnTopHint
@@ -636,10 +637,18 @@ def create_island_widget(parent=None):
                 self._set_expanded(False)
 
         def _poll_system_hud(self) -> None:
-            # 1. Fullscreen auto-hide
+            # 1. Fullscreen auto-hide (с учётом геометрии текущего экрана и исключением Ноя)
             try:
-                from noah.ui.window_perch import is_fullscreen_app_active
-                self.model.set_fullscreen_active(bool(is_fullscreen_app_active()))
+                from noah.ui.window_perch import ScreenBounds, enumerate_desktop_windows, is_fullscreen_app_active
+                scr = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+                sb = None
+                if scr is not None:
+                    g = scr.geometry()
+                    sb = ScreenBounds(int(g.x()), int(g.y()), int(g.right() + 1), int(g.bottom() + 1))
+                wins = enumerate_desktop_windows(
+                    exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
+                )
+                self.model.set_fullscreen_active(bool(is_fullscreen_app_active(wins, sb)))
             except Exception:
                 pass
             # 2. Windows CapsLock HUD

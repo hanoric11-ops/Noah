@@ -75,20 +75,51 @@ def _lev1(a: str, b: str) -> bool:
 
 _BARGE_STOP_WORDS = frozenset({
     "стоп", "стой", "хватит", "замолчи", "молчи",
-    "тихо", "перестань", "прекрати", "достаточно", "stop",
+    "тихо", "тише", "перестань", "прекрати", "остановись",
+    "стопэ", "достаточно", "отмена", "stop", "quiet", "silence",
 })
 
 
 def is_barge_in_stop(text: str, wake_word: str = "ной") -> bool:
-    """Короткая команда экстренной остановки голоса («Стоп!», «Ной, хватит!»)."""
+    """Короткая команда экстренной остановки голоса («Стоп!», «Ной, хватит!», «стоп алиса стоп»)."""
     toks = re.findall(r"[а-яёa-z0-9]+", str(text or "").lower())
-    if not toks or len(toks) > 4:
+    if not toks or len(toks) > 6:
         return False
     w = str(wake_word or "ной").strip().lower()
-    core_toks = [t for t in toks if t != w and not _lev1(t, w) and t not in ("эй", "ну", "а", "пожалуйста")]
-    if not core_toks or len(core_toks) > 2:
+    stop_hits = [t for t in toks if t in _BARGE_STOP_WORDS]
+    if not stop_hits:
         return False
-    return any(t in _BARGE_STOP_WORDS for t in core_toks)
+    other_toks = [
+        t for t in toks
+        if t not in _BARGE_STOP_WORDS and t != w and not _lev1(t, w)
+        and t not in ("эй", "ну", "а", "пожалуйста", "алиса", "алис", "все", "всё")
+    ]
+    # Если это короткая команда со стоп-словом (и не больше 2 лишних слов) — прерываем!
+    return len(other_toks) <= 2
+
+
+def _has_speech_energy(audio) -> bool:
+    """Быстрая (<=0.2 мс) проверка: похож ли фрагмент на речь, а не ровный гул/тишину."""
+    try:
+        import numpy as np
+        n = len(audio)
+        if n < 3200:  # < 0.2 c
+            return False
+        rms_all = float(np.sqrt(np.mean(audio * audio)))
+        if rms_all < 0.002:
+            return False
+        win = 800  # 50 мс @ 16 кГц
+        m = n // win
+        if m < 4:
+            return True
+        frames = audio[:m * win].reshape(m, win)
+        env = np.sqrt(np.mean(frames * frames, axis=1))
+        lo = float(np.percentile(env, 20)) + 1e-5
+        hi = float(np.percentile(env, 90))
+        # Речь всегда имеет слоговую модуляцию (динамический разброс hi/lo >= 1.35)
+        return (hi / lo) >= 1.32 or hi >= 0.04
+    except Exception:
+        return True
 
 
 class WakeListener:
@@ -553,7 +584,9 @@ class WakeListener:
         barge_seg: list = []
         barge_voice = False
         barge_sil_frames = 0
+        barge_last_probe_t = 0.0
         was_mouth_busy = False
+        last_mouth_busy_t = 0.0
 
         transcribe_meta = lambda a: self._transcribe_meta(a)  # noqa: E731
 
@@ -565,17 +598,35 @@ class WakeListener:
         def close_segment() -> None:
             nonlocal seg, seg_voice, seg_silence_frames, hangover
             nonlocal cmd_audio, cmd_texts, cmd_voice_t, cmd_started_t
-            nonlocal state, cmd_silence_frames
+            nonlocal state, cmd_silence_frames, cooldown
             audio = np.concatenate(seg) if len(seg) > 1 else (seg[0] if seg else None)
             seg, seg_voice, seg_silence_frames, hangover = [], False, 0, 0
             if audio is None or len(audio) < int(16000 * 0.15):
                 return                    # короче 150 мс — не речь
             if self._alive is False or time.time() < cooldown:
                 return
+            # Быстрая отсечка ровного шума/вентилятора до запуска STT (экономит CPU)
+            if state == "idle" and not _has_speech_energy(audio):
+                self._empty_frags += 1
+                self._empty_frag_s += len(audio) / 16000.0
+                return
             # v0.25.1: громкость фрагмента выравниваем ЦЕЛИКОМ (было: покадрово)
             audio = self._normalize_segment(audio)
             meta = transcribe_meta(audio)
             text = str(meta.get("text") or "").strip()
+            # Если Ной недавно говорил или в паузе между фразами, команда «стоп» даже без имени
+            # должна мгновенно сработать как barge-in, а не падать в «слышал без имени: стоп».
+            if (state == "idle" and self._on_barge_in is not None
+                    and text and confident(meta, 0.80, -1.25)
+                    and is_barge_in_stop(text, self._word)
+                    and (time.time() - last_mouth_busy_t <= 10.0 or time.time() < self._followup_until)):
+                journal.log("будилка", f"голосовой перебой в паузе (стоп): «{text[:60]}»")
+                cooldown = time.time() + 0.5
+                try:
+                    self._on_barge_in(text)
+                except Exception as _be:  # noqa: BLE001
+                    journal.error("будилка", "ошибка barge-in", exc=_be)
+                return
             # v0.26.0: видно, ЧТО будилка слышит вместо имени — иначе
             # «не слышит Ной» невозможно отличить от «слышит другое»
             if state == "idle" and len(audio) >= int(16000 * 0.4):
@@ -772,10 +823,11 @@ class WakeListener:
             from noah import voice_engine
             if voice_engine.ENGINE.mouth_busy.is_set():
                 was_mouth_busy = True
+                last_mouth_busy_t = time.time()
                 if self._on_barge_in is not None:
                     b_rms = (float(np.sqrt(np.mean(a * a)) * 32768.0) if len(a) else 0.0)
                     b_noise = noise if noise is not None else max(b_rms, 5.0)
-                    b_thr = max(b_noise * max(self._noise_factor, 2.7), abs_min * 1.35)
+                    b_thr = max(b_noise * max(min(self._noise_factor, 2.2), 1.9), abs_min * 0.80)
                     if b_rms > b_thr:
                         if not barge_voice:
                             barge_voice = True
@@ -790,16 +842,25 @@ class WakeListener:
                         if len(preroll) > _PREROLL_FRAMES:
                             preroll.pop(0)
                     barge_len_s = sum(len(x) for x in barge_seg) / 16000.0
-                    if barge_voice and (barge_sil_frames * frame_s >= 0.42 or barge_len_s >= 1.5):
+                    now_b = time.time()
+                    should_probe = barge_voice and (
+                        barge_sil_frames * frame_s >= 0.24
+                        or (barge_len_s >= 0.50 and (now_b - barge_last_probe_t) >= 0.34)
+                        or barge_len_s >= 1.25
+                    )
+                    if should_probe:
+                        barge_last_probe_t = now_b
                         b_audio = np.concatenate(barge_seg) if len(barge_seg) > 1 else barge_seg[0]
-                        barge_seg, barge_voice, barge_sil_frames = [], False, 0
+                        if barge_sil_frames * frame_s >= 0.24 or barge_len_s >= 1.25:
+                            barge_seg, barge_voice, barge_sil_frames = [], False, 0
                         if len(b_audio) >= int(16000 * 0.25):
                             try:
                                 b_audio = self._normalize_segment(b_audio)
                                 b_meta = transcribe_meta(b_audio)
                                 b_text = str(b_meta.get("text") or "").strip()
-                                if b_text and confident(b_meta, 0.55, -1.0) and is_barge_in_stop(b_text, self._word):
+                                if b_text and confident(b_meta, 0.78, -1.35) and is_barge_in_stop(b_text, self._word):
                                     journal.log("будилка", f"голосовой перебой (стоп): «{b_text[:60]}»")
+                                    barge_seg, barge_voice, barge_sil_frames = [], False, 0
                                     voice_engine.ENGINE.mouth_busy.clear()
                                     cooldown = time.time() + 0.45
                                     try:
@@ -897,6 +958,10 @@ class WakeListener:
             if seg_voice and voiced:
                 seg_silence_frames = 0
                 seg.append(a)
+                # В режиме ожидания имени «Ной» не копим 25-секундные фоновые разговоры:
+                # закрываем фрагмент на 4.5 с, экономя CPU и убирая ложный STT-спам.
+                if state == "idle" and (len(seg) * frame_s) >= 4.5:
+                    close_segment()
             if not seg_voice:
                 preroll.append(a)
                 if len(preroll) > _PREROLL_FRAMES:

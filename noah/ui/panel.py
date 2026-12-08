@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
-    QSizePolicy, QSlider, QSpinBox,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
 )
 
 # Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
@@ -334,6 +334,23 @@ QScrollBar::handle:horizontal:hover { background: rgba(139, 92, 246, 0.50); }
 QScrollBar::handle:horizontal:pressed { background: rgba(139, 92, 246, 0.65); }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+
+/* ---------- верхние подвкладки и вкладки настроек ---------- */
+QFrame#subtabBar { background: rgba(18, 17, 34, 0.72); border-bottom: 1px solid @BORDER@; }
+QPushButton#subtab { background: transparent; color: @TEXT2@; border: 1px solid transparent;
+                     border-radius: 9px; padding: 6px 14px; font-weight: 600; font-size: 13px; }
+QPushButton#subtab:hover { background: rgba(139, 92, 246, 0.14); color: @TEXT0@; }
+QPushButton#subtab:checked { background: rgba(139, 92, 246, 0.24); color: #ffffff;
+                           border: 1px solid rgba(167, 139, 250, 0.48); }
+QTabWidget#settingsTabs::pane { border: 1px solid @BORDER@; border-radius: 12px;
+                               background: rgba(16, 15, 30, 0.45); top: -1px; }
+QTabWidget#settingsTabs QTabBar::tab { background: rgba(26, 26, 46, 0.70); color: @TEXT2@;
+                                       border: 1px solid @BORDER@; border-bottom: none;
+                                       border-top-left-radius: 10px; border-top-right-radius: 10px;
+                                       padding: 8px 16px; margin-right: 4px; font-weight: 600; }
+QTabWidget#settingsTabs QTabBar::tab:hover { color: @TEXT0@; background: rgba(139, 92, 246, 0.16); }
+QTabWidget#settingsTabs QTabBar::tab:selected { color: #ffffff; background: rgba(139, 92, 246, 0.30);
+                                              border-color: @ACCENT@; }
 """
 
 
@@ -1335,7 +1352,7 @@ class Panel(QMainWindow):
         # keeps delta window short — значение обновляется чаще и точнее.
         self._cpu_last = 0.0
         self._sensor_timer = QTimer(self)
-        self._sensor_timer.setInterval(500)
+        self._sensor_timer.setInterval(1500)
         self._sensor_timer.timeout.connect(self._sensor_tick)
         self._sensor_timer.start()
 
@@ -1809,7 +1826,8 @@ class Panel(QMainWindow):
         nv.setSpacing(4)
         # v0.9.0: новые личные разделы (Пользователи, Контакты, Навыки,
         # Проекты, Файлы) — с иконками, как в современных лаунчерах
-        groups = (
+        # Полный каталог 22 подстраниц (контракт для поиска и тестов)
+        _ALL_GROUPS_SPEC = (
             ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
             ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
                         (3, "memory", "Память"), (8, "contact", "Контакты"))),
@@ -1823,6 +1841,36 @@ class Panel(QMainWindow):
             ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
                           (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
         )
+        # Понятные 8 хабов в боковом меню + подвкладки сверху справа (без визуального шума)
+        self._hub_subpages: dict[int, list[tuple[int, str, str]]] = {
+            0: [(0, "home", "Командный центр")],
+            1: [(1, "chat", "Диалог")],
+            2: [(2, "clock", "Напоминания"), (3, "memory", "Память"),
+                (8, "contact", "Контакты"), (7, "users", "Пользователи")],
+            20: [(20, "sparkle", "Персонаж"), (13, "image", "Студия"),
+                 (14, "code", "Приложения")],
+            9: [(9, "puzzle", "Навыки"), (4, "zap", "Действия"),
+                (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
+                (10, "folder", "Проекты"), (11, "folder", "Проводник")],
+            12: [(12, "brain", "Разум"), (19, "sparkle", "Разум PRO"),
+                 (16, "shield", "Безопасность"), (15, "globe", "Архитектура")],
+            5: [(5, "settings", "Настройки")],
+            6: [(6, "journal", "Журнал"), (21, "lifebuoy", "Поддержка")],
+        }
+        self._page_to_hub: dict[int, int] = {}
+        for _hid, _subs in self._hub_subpages.items():
+            for _pid, _pic, _plbl in _subs:
+                self._page_to_hub[_pid] = _hid
+
+        groups = (
+            ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"),
+                     (2, "clock", "Память и Дела"))),
+            ("ТВОРЧЕСТВО И ИНСТРУМЕНТЫ", ((20, "sparkle", "Персонаж и Студия"),
+                                         (9, "puzzle", "Инструменты"),
+                                         (12, "brain", "Разум и Щит"))),
+            ("СИСТЕМА", ((5, "settings", "Настройки"), (6, "journal", "Система"))),
+        )
+        self._all_groups_spec = _ALL_GROUPS_SPEC
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
             cap = QLabel(f"· {group}")
@@ -1837,6 +1885,7 @@ class Panel(QMainWindow):
                 b.setProperty("page", idx)
                 b.setProperty("icon", icon)
                 b.setProperty("label", name)
+                b.setProperty("hub_label", name)
                 b.setCursor(Qt.PointingHandCursor)
                 b.setToolTip(name)
                 _ic = _qicon(icon)
@@ -2154,14 +2203,53 @@ class Panel(QMainWindow):
         if err:
             self._toast("Диктовка", err, 5000)
 
-    def _translate_screen_clicked(self, target_lang: str = "ru") -> None:
-        """Снять экран, распознать текст (OCR) и перевести на выбранный язык."""
-        self._show_banner("Экранный переводчик", "Снимаю экран и распознаю текст…", 3500)
-        self.bus.send({
-            "type": "translator.action",
-            "action": "capture_translate",
-            "target_lang": str(target_lang or "ru"),
-        })
+    def _translate_screen_clicked(self, target_lang: str = "ru", choose_region: bool = False) -> None:
+        """Снять экран (или выделенную область) без окна Ноя, распознать OCR и перевести."""
+        lang = str(target_lang or "ru")
+
+        def _dispatch_capture(region=None) -> None:
+            was_vis = self.isVisible()
+            pop = getattr(self, "_translator_popup", None)
+            pop_vis = bool(pop is not None and pop.isVisible())
+            if pop_vis:
+                pop.hide()
+            if was_vis:
+                self.setWindowOpacity(0.0)
+                QApplication.processEvents()
+
+            def _do_grab() -> None:
+                msg: dict = {
+                    "type": "translator.action",
+                    "action": "capture_translate",
+                    "target_lang": lang,
+                }
+                if region:
+                    msg["region"] = list(region)
+                self.bus.send(msg)
+                if was_vis:
+                    self.setWindowOpacity(1.0)
+                self._show_banner("Экранный переводчик", "Распознаю текст и перевожу…", 3500)
+
+            QTimer.singleShot(140, _do_grab)
+
+        if choose_region:
+            pop = getattr(self, "_translator_popup", None)
+            if pop is not None and pop.isVisible():
+                pop.hide()
+            try:
+                from noah.screen_translator import select_screen_region_async
+
+                def _on_reg(reg) -> None:
+                    if reg is not None:
+                        _dispatch_capture(reg)
+                    elif pop is not None:
+                        pop.show()
+
+                self._snip_overlay = select_screen_region_async(_on_reg)
+                return
+            except Exception as exc:
+                log.debug("region snip unavailable: %s", exc)
+        _dispatch_capture(None)
 
     def _voice_setup(self) -> None:
         """Подготовка ушей в фоне: наш движок faster-whisper → старт слушания.
@@ -3052,6 +3140,21 @@ class Panel(QMainWindow):
         dlg.exec()
 
     def _build_stack(self) -> QWidget:
+        wrap = QWidget()
+        wv = QVBoxLayout(wrap)
+        wv.setContentsMargins(0, 0, 0, 0)
+        wv.setSpacing(0)
+
+        self._subtab_bar = QFrame()
+        self._subtab_bar.setObjectName("subtabBar")
+        self._subtab_layout = QHBoxLayout(self._subtab_bar)
+        self._subtab_layout.setContentsMargins(18, 8, 18, 8)
+        self._subtab_layout.setSpacing(6)
+        self._subtab_buttons: list[QPushButton] = []
+        self._subtab_cur_hub: int | None = None
+        self._subtab_bar.hide()
+        wv.addWidget(self._subtab_bar)
+
         self.stack = QStackedWidget()
         self.stack.addWidget(self._home_page())       # 0
         self.stack.addWidget(self._chat_page())       # 1
@@ -3076,12 +3179,51 @@ class Panel(QMainWindow):
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
         self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
         self.stack.addWidget(self._support_page())    # 21 «Поддержка»
-        return self.stack
+        wv.addWidget(self.stack, 1)
+        return wrap
+
+    def _refresh_subtab_bar(self, idx: int) -> None:
+        if not hasattr(self, "_subtab_bar"):
+            return
+        hub_map = getattr(self, "_page_to_hub", {})
+        subs_map = getattr(self, "_hub_subpages", {})
+        hub = hub_map.get(idx, idx)
+        subs = subs_map.get(hub) or []
+        if len(subs) <= 1:
+            self._subtab_bar.hide()
+            return
+        if self._subtab_cur_hub != hub:
+            self._subtab_cur_hub = hub
+            while self._subtab_layout.count():
+                item = self._subtab_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+            self._subtab_buttons = []
+            for pid, picon, plbl in subs:
+                sb = QPushButton(plbl)
+                sb.setObjectName("subtab")
+                sb.setCheckable(True)
+                sb.setProperty("page", pid)
+                sb.setCursor(Qt.PointingHandCursor)
+                _ic = _qicon(picon)
+                if _ic is not None:
+                    sb.setIcon(_ic)
+                    sb.setIconSize(QSize(15, 15))
+                sb.clicked.connect(lambda _=False, i=pid: self._switch_page(i))
+                self._subtab_layout.addWidget(sb)
+                self._subtab_buttons.append(sb)
+            self._subtab_layout.addStretch(1)
+        for sb in self._subtab_buttons:
+            sb.setChecked(int(sb.property("page") or 0) == idx)
+        self._subtab_bar.show()
 
     def _switch_page(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
+        hub = getattr(self, "_page_to_hub", {}).get(idx, idx)
         for b in self.nav_buttons:
-            b.setChecked(int(b.property("page") or 0) == idx)
+            b.setChecked(int(b.property("page") or 0) == hub)
+        self._refresh_subtab_bar(idx)
         prev = getattr(self, "_avp_preview", None)
         if prev is not None and hasattr(prev, "set_paused"):
             prev.set_paused(idx != self.PAGE_AVATAR)
@@ -3816,10 +3958,10 @@ class Panel(QMainWindow):
             self.bus.send({"type": "quick.run", "name": "sleep_pc"})
 
     def _sensor_tick(self) -> None:
-        """v0.30.2: короткий опрос CPU — держим delta-окно коротким,
-        чтобы датчик соответствовал диспетчеру задач.
-        """
+        """v0.30.2: короткий опрос CPU — пропускаем при скрытом окне для экономии idle CPU."""
         try:
+            if not self.isVisible() or self.isMinimized():
+                return
             self._cpu_last = psutil.cpu_percent(interval=None)
         except Exception:
             pass
@@ -4161,7 +4303,9 @@ class Panel(QMainWindow):
             if getattr(self, "_translator_popup", None) is None:
                 from noah.screen_translator import create_translation_popup
                 pop = create_translation_popup()
-                pop.refresh_requested.connect(self._translate_screen_clicked)
+                pop.refresh_requested.connect(lambda l: self._translate_screen_clicked(l, choose_region=False))
+                if hasattr(pop, "region_requested"):
+                    pop.region_requested.connect(lambda l: self._translate_screen_clicked(l, choose_region=True))
                 pop.speak_requested.connect(
                     lambda t: self.speaker.say(t, force=True) if (self.speaker is not None and t) else None
                 )
@@ -7593,12 +7737,7 @@ class Panel(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(22, 20, 22, 20)
-
-        scroll = _AdaptiveScrollArea()
-        inner = QWidget()
-        iv = QVBoxLayout(inner)
-        iv.setContentsMargins(0, 0, 10, 0)
-        iv.setSpacing(10)
+        v.setSpacing(10)
 
         # v0.35.0 (чекап): простой режим настроек — показываем только
         # основное, второстепенное — за «Подробно». Чтобы раздел не
@@ -7608,13 +7747,31 @@ class Panel(QMainWindow):
         self.cb_settings_simple = QCheckBox("Простые настройки — только основное")
         self.cb_settings_simple.setChecked(True)
         self.cb_settings_simple.setToolTip(
-            "В простом режиме — мозги, маршрут, голос и безопасность. "
-            "Отключите, чтобы увидеть профили, зрение, облик, проводник, "
-            "бэкапы и whitelist host.")
+            "В простом режиме скрываются продвинутые параметры (профили, специалисты, "
+            "бэкапы и whitelist host). Вкладка «Островок, Обучение и Мобильный» доступна всегда.")
         self.cb_settings_simple.toggled.connect(self._toggle_settings_simple)
         _simple_row.addWidget(self.cb_settings_simple)
         _simple_row.addStretch(1)
-        iv.addLayout(_simple_row)
+        v.addLayout(_simple_row)
+
+        self._settings_tabs = QTabWidget()
+        self._settings_tabs.setObjectName("settingsTabs")
+
+        def _mk_settings_tab():
+            sc = _AdaptiveScrollArea()
+            cnt = QWidget()
+            lay = QVBoxLayout(cnt)
+            lay.setContentsMargins(12, 12, 12, 12)
+            lay.setSpacing(10)
+            sc.setWidget(cnt)
+            return sc, cnt, lay
+
+        _t0_sc, _t0_cnt, iv_main = _mk_settings_tab()
+        _t1_sc, _t1_cnt, iv_isl = _mk_settings_tab()
+        _t2_sc, _t2_cnt, iv_voice = _mk_settings_tab()
+        _t3_sc, _t3_cnt, iv_sys = _mk_settings_tab()
+        iv = iv_main  # для совместимости создания секций; ниже раскладываем по вкладкам
+        _spec_boxes: list = []
 
         gb_me = QGroupBox("Знакомство")
         flm = QFormLayout(gb_me)
@@ -7948,6 +8105,7 @@ class Panel(QMainWindow):
             hl.setWordWrap(True)
             fls2.addRow(hl)
             iv.addWidget(gb)
+            _spec_boxes.append(gb)
             self._settings_extra.append(gb)
             self._spec_widgets[role] = {"enabled": cb_on, "provider": cmb,
                                         "key": ed_key, "model": ed_model,
@@ -8621,13 +8779,67 @@ class Panel(QMainWindow):
                                      "(Windows)» — тот, что стоит в системе.")
         _no_wheel(self.cmb_audio_in)
         flu.addRow("Микрофон:", self.cmb_audio_in)
+        # Создаём видимую карточку «Островок, Обучение и Мобильный пульт»
+        gb_island_teach = QGroupBox("Плавающий Островок, Обучение (Teach Me) и Мобильный пульт")
+        fit = QFormLayout(gb_island_teach)
+        self.cb_island = QCheckBox("Показывать плавающий Островок Ноя сверху экрана")
+        self.cb_island.setChecked(bool(self.cfg.get("ui", {}).get("island_enabled", True)))
+        self.cb_island.setToolTip("Компактная капсула поверх окон: статус голоса и мозга, медиа-кнопки, напоминания и PairDrop.")
+        fit.addRow(self.cb_island)
+
+        _isl_btns = FlowLayout(margin=0, spacing=8)
+        btn_isl_raise = QPushButton("✦ Показать / поднять Островок сейчас")
+        btn_isl_raise.setObjectName("ghost")
+        btn_isl_raise.setCursor(Qt.PointingHandCursor)
+        btn_isl_raise.clicked.connect(lambda: (self.cb_island.setChecked(True), self._show_island(True)))
+        _isl_btns.addWidget(btn_isl_raise)
+
+        self.cmb_teach_recipe = QComboBox()
+        _no_wheel(self.cmb_teach_recipe)
+        for _tid, _tlbl in (
+            ("first_run", "Знакомство с Ноем за 5 шагов"),
+            ("island_pro", "Островок Ноя Pro (колесо, PairDrop, Pomodoro)"),
+            ("pairdrop_mobile", "Пульт на телефоне и PairDrop"),
+            ("workflow_builder", "Конструктор сценариев и Канбан"),
+        ):
+            self.cmb_teach_recipe.addItem(_tlbl, _tid)
+        _isl_btns.addWidget(self.cmb_teach_recipe)
+
+        btn_teach_go = QPushButton("✨ Запустить обучение (прожектор)")
+        btn_teach_go.setObjectName("primary")
+        btn_teach_go.setCursor(Qt.PointingHandCursor)
+        btn_teach_go.clicked.connect(
+            lambda: self.bus.send({
+                "type": "teach.action",
+                "action": "start",
+                "recipe": str(self.cmb_teach_recipe.currentData() or "first_run"),
+            })
+        )
+        _isl_btns.addWidget(btn_teach_go)
+
+        btn_mob_open = QPushButton("📱 Открыть мобильный пульт (LAN / QR)")
+        btn_mob_open.setObjectName("ghost")
+        btn_mob_open.setCursor(Qt.PointingHandCursor)
+        btn_mob_open.clicked.connect(self._open_mobile_remote_clicked)
+        _isl_btns.addWidget(btn_mob_open)
+        fit.addRow("Быстрые действия:", _isl_btns)
+
+        self.lbl_mobile_lan = QLabel("")
+        self.lbl_mobile_lan.setObjectName("pageSub")
+        self.lbl_mobile_lan.setWordWrap(True)
+        try:
+            from noah.remote import DEFAULT_PORT, lan_ip_candidates
+            _rp = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+            _lip = lan_ip_candidates()[0]
+            self.lbl_mobile_lan.setText(f"Локальный адрес пульта для телефона в одной Wi-Fi сети: http://{_lip}:{_rp}/")
+        except Exception:
+            pass
+        fit.addRow(self.lbl_mobile_lan)
+        iv_isl.addWidget(gb_island_teach)
+
         self.cb_tray = QCheckBox("Сворачивать в трей при закрытии панели (Ной продолжает работать)")
         self.cb_tray.setChecked(bool(self.cfg.get("ui", {}).get("close_to_tray", True)))
         flu.addRow(self.cb_tray)
-        self.cb_island = QCheckBox("Показывать плавающий Островок Ноя сверху экрана")
-        self.cb_island.setChecked(bool(self.cfg.get("ui", {}).get("island_enabled", True)))
-        self.cb_island.setToolTip("Компактная капсула поверх окон: статус голоса и мозга, медиа-кнопки и напоминания.")
-        flu.addRow(self.cb_island)
         self.cb_weather_auto = QCheckBox("Загружать погоду на Главной автоматически при запуске")
         self.cb_weather_auto.setChecked(bool(self.cfg.get("ui", {}).get("home_weather_auto", False)))
         flu.addRow(self.cb_weather_auto)
@@ -8642,8 +8854,7 @@ class Panel(QMainWindow):
         except Exception:
             self.cb_autostart.setChecked(False)
         flu.addRow(self.cb_autostart)
-        iv.addWidget(gb_ui)
-        self._settings_extra.append(gb_ui)
+        iv_isl.addWidget(gb_ui)
 
         # v0.9.0: проводник — файловый индекс
         _fcfg = self.cfg.get("files", {})
@@ -8836,16 +9047,40 @@ class Panel(QMainWindow):
         self.lbl_settings_saved = QLabel("Изменения сохраняются и применяются автоматически.")
         self.lbl_settings_saved.setObjectName("pageSub")
         self.lbl_settings_saved.setWordWrap(True)
-        iv.addWidget(self.lbl_settings_saved)
-        iv.addStretch(1)
-        for _fl_w in inner.findChildren(QFormLayout):
-            _fl_w.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-            _fl_w.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        for _cmb_w in inner.findChildren(QComboBox):
-            _cmb_w.setMinimumWidth(0)
-            _cmb_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        scroll.setWidget(inner)
-        v.addWidget(scroll)
+
+        # Распределяем группы по 4 вкладкам для наглядности (без бесконечной ленты)
+        for _g_mv in (gb_voice, gb_ss):
+            iv.removeWidget(_g_mv)
+            iv_voice.addWidget(_g_mv)
+        if _g_mv is not None and gb_ss in self._settings_extra:
+            self._settings_extra.remove(gb_ss)
+
+        for _g_mv in (gb_relay,):
+            iv.removeWidget(_g_mv)
+            iv_isl.addWidget(_g_mv)
+            if _g_mv in self._settings_extra:
+                self._settings_extra.remove(_g_mv)
+
+        for _g_mv in (*_spec_boxes, gb_selfdev, gb_integ, gb_files, gb_super, gb_bak, gb_hosts):
+            iv.removeWidget(_g_mv)
+            iv_sys.addWidget(_g_mv)
+
+        for _tl in (iv_main, iv_isl, iv_voice, iv_sys):
+            _tl.addStretch(1)
+        for _cnt in (_t0_cnt, _t1_cnt, _t2_cnt, _t3_cnt):
+            for _fl_w in _cnt.findChildren(QFormLayout):
+                _fl_w.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+                _fl_w.setRowWrapPolicy(QFormLayout.WrapLongRows)
+            for _cmb_w in _cnt.findChildren(QComboBox):
+                _cmb_w.setMinimumWidth(0)
+                _cmb_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        self._settings_tabs.addTab(_t0_sc, "Основные и Мозг")
+        self._settings_tabs.addTab(_t1_sc, "Островок, Обучение и Мобильный")
+        self._settings_tabs.addTab(_t2_sc, "Голос и Зрение")
+        self._settings_tabs.addTab(_t3_sc, "Ядро, Файлы и Защита")
+        v.addWidget(self._settings_tabs, 1)
+        v.addWidget(self.lbl_settings_saved)
 
         # Простой режим при старте действительно скрывает расширенные блоки
         self._toggle_settings_simple(self.cb_settings_simple.isChecked())
@@ -11933,6 +12168,22 @@ class Panel(QMainWindow):
         self._save_settings(silent=True)
         self.bus.send({"type": "relay.reconnect"})
 
+    def _open_mobile_remote_clicked(self) -> None:
+        """Открыть локальный адрес мобильного пульта в браузере и скопировать noah://connect."""
+        self._copy_mobile_pairing_clicked()
+        try:
+            from noah.remote import DEFAULT_PORT, lan_ip_candidates
+            rport = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+            lan_ip = lan_ip_candidates()[0]
+            url = f"http://{lan_ip}:{rport}/"
+            if hasattr(self, "lbl_mobile_lan"):
+                self.lbl_mobile_lan.setText(
+                    f"Мобильный пульт: {url} (ссылка noah://connect скопирована в буфер обмена)"
+                )
+            QDesktopServices.openUrl(QUrl(url))
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось открыть пульт: {exc}", 5000)
+
     def _copy_mobile_pairing_clicked(self) -> None:
         self._save_settings(silent=True)
         try:
@@ -12680,13 +12931,23 @@ class Panel(QMainWindow):
         for b in getattr(self, "nav_buttons", []) or []:
             try:
                 pidx = int(b.property("page") or 0)
+                hub_lbl = str(b.property("hub_label") or "")
                 key = page_i18n_keys.get(pidx, "")
-                lbl = i18nmod.tr(key, code) if key else ""
+                lbl = hub_lbl if (code == "ru" and hub_lbl) else (i18nmod.tr(key, code) if key else hub_lbl)
                 if lbl:
                     b.setProperty("label", lbl)
                     b.setToolTip(lbl)
                     if not getattr(self, "_sidebar_collapsed", False):
                         b.setText(lbl)
+            except Exception:
+                pass
+        for sb in getattr(self, "_subtab_buttons", []) or []:
+            try:
+                pidx = int(sb.property("page") or 0)
+                key = page_i18n_keys.get(pidx, "")
+                lbl = i18nmod.tr(key, code) if key else ""
+                if lbl:
+                    sb.setText(lbl)
             except Exception:
                 pass
         if hasattr(self, "stack") and self.stack is not None:
@@ -12701,13 +12962,20 @@ class Panel(QMainWindow):
                             cap.setText(i18nmod.tr(key, code))
                 except Exception:
                     pass
-        _group_keys = ("nav.group.noah", "nav.group.personal", "nav.group.tools",
-                       "nav.group.pro", "nav.group.system")
-        for g_lbl, g_key in zip(getattr(self, "_nav_group_labels", []) or [], _group_keys):
-            try:
-                g_lbl.setText(i18nmod.tr(g_key, code))
-            except Exception:
-                pass
+        if code == "ru":
+            for g_lbl, g_txt in zip(getattr(self, "_nav_group_labels", []) or [],
+                                    ("· НОЙ", "· ТВОРЧЕСТВО И ИНСТРУМЕНТЫ", "· СИСТЕМА")):
+                try:
+                    g_lbl.setText(g_txt)
+                except Exception:
+                    pass
+        else:
+            _group_keys = ("nav.group.noah", "nav.group.pro", "nav.group.system")
+            for g_lbl, g_key in zip(getattr(self, "_nav_group_labels", []) or [], _group_keys):
+                try:
+                    g_lbl.setText(i18nmod.tr(g_key, code))
+                except Exception:
+                    pass
         if hasattr(self, "titlebar"):
             try:
                 if hasattr(self.titlebar, "sub"):
@@ -13346,7 +13614,7 @@ class Panel(QMainWindow):
                 from noah.ui.island import create_island_widget
                 isl = create_island_widget()
                 isl.open_panel_requested.connect(self._raise_panel)
-                isl.mic_toggle_requested.connect(self._toggle_ears_clicked)
+                isl.mic_toggle_requested.connect(self._ears_clicked)
                 isl.media_command_requested.connect(
                     lambda cmd: self.bus.send({"type": "home.action", "action": "media", "command": cmd})
                 )

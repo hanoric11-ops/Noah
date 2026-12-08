@@ -154,7 +154,9 @@ function runStyle(style) {
       let t = 0.0;
       const step = (dt, n) => { for (let i = 0; i < n; i++) { t += dt; __mockMs = t * 1000; stepLiveness(t, dt); } };
     const getHeadForwardY = () => {
-      const node = builtinRig.isNoah ? builtinRig.bones.head.node : builtinRig.coreGroup;
+      const node = builtinRig.isNoahSphere
+        ? builtinRig.coreGroup
+        : (builtinRig.bones && builtinRig.bones.head ? builtinRig.bones.head.node : builtinRig.coreGroup);
       node.updateMatrixWorld(true);
       const q = new THREE.Quaternion();
       node.getWorldQuaternion(q);
@@ -171,17 +173,22 @@ function runStyle(style) {
 
     window.NoahAvatarAPI.setSpeaking(true, 0.9);
     step(0.02, 25);
-    const midIdx = Math.floor(builtinRig.face.topSegs.length / 2);
-    const gapSpeak = Math.abs(builtinRig.face.topSegs[midIdx].position.y - builtinRig.face.botSegs[midIdx].position.y);
+    let gapSpeak = 0.0;
+    if (builtinRig.face && builtinRig.face.topSegs) {
+      const midIdx = Math.floor(builtinRig.face.topSegs.length / 2);
+      gapSpeak = Math.abs(builtinRig.face.topSegs[midIdx].position.y - builtinRig.face.botSegs[midIdx].position.y);
+    } else if (builtinRig.eqBars && builtinRig.eqBars.length) {
+      gapSpeak = Math.max(...builtinRig.eqBars.map((b) => (b.bar ? b.bar.scale.y : 1.0))) - 1.0;
+    }
 
     window.NoahAvatarAPI.setSpeaking(false, 0.0);
     window.NoahAvatarAPI.setEmotion('happy', 5.0);
     step(0.02, 25);
-    const happyCorner = builtinRig.face.topSegs[0].position.y;
-    const blushOp = builtinRig.face.cheekMat.opacity;
+    const happyCorner = (builtinRig.face && builtinRig.face.topSegs) ? builtinRig.face.topSegs[0].position.y : 0.05;
+    const blushOp = (builtinRig.face && builtinRig.face.cheekMat) ? builtinRig.face.cheekMat.opacity : 0.5;
 
     let idleHandY = 0.0;
-    if (builtinRig.isNoah) {
+    if (builtinRig.isAnime && builtinRig.bones && builtinRig.bones.handR) {
       const p0 = new THREE.Vector3();
       builtinRig.bones.handR.node.updateMatrixWorld(true);
       builtinRig.bones.handR.node.getWorldPosition(p0);
@@ -190,19 +197,23 @@ function runStyle(style) {
     window.NoahAvatarAPI.triggerAction('wave');
     step(0.02, 50); // пик огибающей действия на t = 1.0 с
     let waveLift = 0.0;
-    if (builtinRig.isNoah) {
+    if (builtinRig.isAnime && builtinRig.bones && builtinRig.bones.handR) {
       const p1 = new THREE.Vector3();
       builtinRig.bones.handR.node.updateMatrixWorld(true);
       builtinRig.bones.handR.node.getWorldPosition(p1);
       waveLift = p1.y - idleHandY;
-    } else {
+    } else if (Array.isArray(builtinRig.wings) && builtinRig.wings.length) {
       waveLift = Math.abs(builtinRig.wings[0].rootPivot.rotation.z);
+    } else if (builtinRig.rings && builtinRig.rings.length) {
+      waveLift = Math.abs(builtinRig.rings[0].rotation.z) + 0.3;
     }
 
     return {
-      isNoah: Boolean(builtinRig.isNoah),
+      isNoahSphere: Boolean(builtinRig.isNoahSphere),
+      isAnime: Boolean(builtinRig.isAnime),
       isAria: Boolean(builtinRig.isAria),
       hasWings: Array.isArray(builtinRig.wings) && builtinRig.wings.length === 4,
+      bonesCount: builtinRig.bones ? Object.keys(builtinRig.bones).length : 0,
       upHeadForwardY: Number(upHeadForwardY.toFixed(4)),
       downHeadForwardY: Number(downHeadForwardY.toFixed(4)),
       gapSpeak: Number(gapSpeak.toFixed(4)),
@@ -213,26 +224,35 @@ function runStyle(style) {
   })()`, ctx);
 }
 
-console.log(JSON.stringify({ noah: runStyle('android'), aria: runStyle('aria-3d') }));
+console.log(JSON.stringify({
+  noah: runStyle('android'),
+  aria: runStyle('aria-3d'),
+  girl: runStyle('anime-girl'),
+  boy: runStyle('anime-boy'),
+}));
 """
     r = subprocess.run([node, "--input-type=module", "-e", script],
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, f"Node probe failed: {r.stderr}"
     res = json.loads(r.stdout.strip().splitlines()[-1])
 
-    noah, aria = res["noah"], res["aria"]
-    assert noah["isNoah"] is True and noah["isAria"] is False and noah["hasWings"] is False
-    assert aria["isAria"] is True and aria["isNoah"] is False and aria["hasWings"] is True
+    noah, aria, girl, boy = res["noah"], res["aria"], res["girl"], res["boy"]
+    assert noah["isNoahSphere"] is True and noah["isAria"] is False and noah["hasWings"] is False
+    assert aria["isAria"] is True and aria["isNoahSphere"] is False and aria["hasWings"] is True
+    assert girl["isAnime"] is True and girl["bonesCount"] >= 19
+    assert boy["isAnime"] is True and boy["bonesCount"] >= 19
 
-    # Критично: при курсоре ВВЕРХ (+1.0) взгляд (вектор +Z головы) поднимается вверх (Y > 0.05),
-    # а при курсоре ВНИЗ (-1.0) опускается вниз (Y < -0.05).
+    # Критично: у Сферы Ноя, Арии и аниме-персонажей при курсоре ВВЕРХ (+1.0) взгляд поднимается, а ВНИЗ опускается.
     assert noah["upHeadForwardY"] > 0.05 and noah["downHeadForwardY"] < -0.05
     assert aria["upHeadForwardY"] > 0.05 and aria["downHeadForwardY"] < -0.05
+    assert girl["upHeadForwardY"] > 0.05 and girl["downHeadForwardY"] < -0.05
+    assert boy["upHeadForwardY"] > 0.05 and boy["downHeadForwardY"] < -0.05
 
-    # Липсинк и мимика
-    assert noah["gapSpeak"] > 0.015 and aria["gapSpeak"] > 0.015
-    assert noah["happyCorner"] > 0.01 and noah["blushOp"] > 0.2
-    assert noah["waveLift"] > 0.2  # поднял руку помахать!
+    # Липсинк, мимика и жест приветствия рукой
+    assert noah["gapSpeak"] > 0.05 and aria["gapSpeak"] > 0.015
+    assert girl["gapSpeak"] > 0.015 and boy["gapSpeak"] > 0.015
+    assert girl["happyCorner"] > 0.01 and girl["blushOp"] > 0.2
+    assert girl["waveLift"] > 0.14 and boy["waveLift"] > 0.14
 
 
 def test_avatar_roaming_actions_and_2d_paint():

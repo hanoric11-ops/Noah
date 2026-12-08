@@ -1203,8 +1203,7 @@ class NoahCore:
     _BASE_TOOLS = frozenset({
         "whats_on_screen", "take_screenshot", "get_weather", "web_search",
         "files", "reminders", "start_program", "open_url", "system",
-        "set_volume", "clipboard", "office", "run_shell", "run_powershell",
-        "agent_plan",
+        "set_volume", "clipboard", "agent_plan",
     })
 
     @classmethod
@@ -1213,7 +1212,7 @@ class NoahCore:
         """Оставить компактный релевантный набор инструментов вместо всех 109 сразу.
 
         4096-контекст локальной модели не переполняется, а модель не путает
-        «что на экране?» с игровым мостом Minecraft.
+        обычный диалог с вызовом office / shell / Minecraft.
         """
         if not tools:
             return tools
@@ -1228,6 +1227,20 @@ class NoahCore:
         keep = set(cls._BASE_TOOLS)
         if has_attachments:
             keep.update({"office", "analyze_code", "files"})
+        # Офисные документы и shell подключаем только по явному намерению, чтобы
+        # 7B-модель не дёргала office confirm на разговорных репликах.
+        if any(k in low for k in (
+            "word", "docx", "excel", "xlsx", "pptx", "pdf", "таблиц",
+            "документ", "презентац", "ворд", "эксель", "отчет", "отчёт",
+            "office", "офис",
+        )):
+            keep.add("office")
+        if any(k in low for k in (
+            "терминал", "консол", "powershell", "cmd", "bash", "shell",
+            "скрипт", "выполни команд", "запусти команд", "пинг", "ping",
+            "ipconfig", "netstat", "реестр",
+        )):
+            keep.update({"run_shell", "run_powershell"})
         # Игры включаются ТОЛЬКО по явному запросу
         if is_game:
             keep.update(game_tools)

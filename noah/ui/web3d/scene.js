@@ -79,6 +79,10 @@ const state = {
   moveVx: 0.0,
   moveVy: 0.0,
   moveSpeed: 0.0,
+  movePxPerSec: 0.0,
+  walkCycle: 0.0,
+  idlePoseIdx: 0,
+  nextPoseAt: 7.5,
   nextSaccadeAt: 1.4,
   frameCount: 0,
   fps: 0,
@@ -907,10 +911,12 @@ function updateExpressiveFace(face, nowS, lookX, lookY, blinkVal, mouthOpen, mou
 }
 
 /**
- * НОЙ ('android') — многосуставный Кибер-Андроид с 3D-лицом, визором,
- * подвижной челюстью, квантовым реактором в груди и руками/ногами.
+ * НОЙ ('android') — Модернизированная Квантовая Сфера в стиле Джарвиса:
+ * кристалл-сердечник, живое плазменное ядро с шейдером, стеклянная
+ * Fresnel-оболочка, геодезическая сетка, 480 нейрочастиц, 48-лучевой
+ * эквалайзер и 5 прецизионных гиро-орбит со спутниками.
  */
-function buildBuiltinNoah() {
+function buildBuiltinNoahSphere() {
   clearModel();
   state.baseRootRotY = 0.0;
   state.orbitYaw = 0.0;
@@ -925,234 +931,515 @@ function buildBuiltinNoah() {
   const colSecondary = new THREE.Color(pal.secondary);
   const colAccent = new THREE.Color(pal.accent);
 
-  const armorMat = new THREE.MeshPhysicalMaterial({
-    color: 0x1b2438,
-    roughness: 0.28,
-    metalness: 0.78,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.18,
+  const coreGroup = new THREE.Group();
+  coreGroup.position.set(0, 1.15, 0);
+  root.add(coreGroup);
+
+  const coreAsm = createPlasmaCoreAssembly(colPrimary, colSecondary, colAccent, 1.0, 0.285);
+  coreGroup.add(coreAsm.group);
+
+  // Дополнительный орбитальный поток микро-частиц (итого 480 частиц)
+  const extraCount = 60;
+  const extraGeo = new THREE.BufferGeometry();
+  const ePos = new Float32Array(extraCount * 3);
+  for (let i = 0; i < extraCount; i += 1) {
+    const t = (i / extraCount) * Math.PI * 2;
+    const r = 0.255 + (i % 5) * 0.025;
+    ePos[i * 3 + 0] = Math.cos(t) * r;
+    ePos[i * 3 + 1] = Math.sin(t * 2.0) * 0.14;
+    ePos[i * 3 + 2] = Math.sin(t) * r;
+  }
+  extraGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
+  const extraMat = new THREE.PointsMaterial({
+    color: colAccent,
+    size: 0.012,
+    transparent: true,
+    opacity: 0.85,
   });
-  const darkJointMat = new THREE.MeshStandardMaterial({
-    color: 0x0b101d,
-    roughness: 0.48,
-    metalness: 0.68,
+  const extraOrbitParticles = new THREE.Points(extraGeo, extraMat);
+  coreGroup.add(extraOrbitParticles);
+
+  // Стеклянная сфера поверх плазмы (Fresnel-ореол и отражения студии)
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x09162d,
+    emissive: colSecondary,
+    emissiveIntensity: 0.20,
+    roughness: 0.06,
+    metalness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    transparent: true,
+    opacity: 0.26,
   });
-  const neonMat = new THREE.MeshStandardMaterial({
+  const glassShell = new THREE.Mesh(new THREE.SphereGeometry(0.214, 36, 28), glassMat);
+  coreGroup.add(glassShell);
+
+  const hudPrimaryMat = new THREE.MeshStandardMaterial({
     color: colPrimary,
     emissive: colPrimary,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
-  });
-  const visorMat = new THREE.MeshPhysicalMaterial({
-    color: 0x060b16,
-    roughness: 0.06,
-    metalness: 0.22,
-    clearcoat: 1.0,
+    emissiveIntensity: 1.25,
+    roughness: 0.20,
+    metalness: 0.48,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.88,
+  });
+  const hudSecondaryMat = new THREE.MeshStandardMaterial({
+    color: colSecondary,
+    emissive: colSecondary,
+    emissiveIntensity: 1.08,
+    roughness: 0.24,
+    metalness: 0.42,
+    transparent: true,
+    opacity: 0.80,
+  });
+  const hudAccentMat = new THREE.MeshStandardMaterial({
+    color: colAccent,
+    emissive: colAccent,
+    emissiveIntensity: 1.48,
+    roughness: 0.16,
+    metalness: 0.28,
+    transparent: true,
+    opacity: 0.92,
   });
 
-  // Скелетные узлы (иерархия костей)
+  // 4 прецизионных HUD-гироскопа + меридианы + спутники
+  const ringA = makeOrbitArcGroup(
+    0.322, 0.0044,
+    [[10, 140], [190, 140]],
+    hudPrimaryMat, 24, hudAccentMat,
+  );
+  ringA.rotation.set(0.42, 0.24, 0.0);
+  const satA1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.012, 0), hudAccentMat);
+  satA1.position.set(0.322, 0, 0);
+  const satA2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.012, 0), hudAccentMat);
+  satA2.position.set(-0.322, 0, 0);
+  ringA.add(satA1, satA2);
+  coreGroup.add(ringA);
+
+  const ringB = makeOrbitArcGroup(
+    0.360, 0.0036,
+    [[0, 96], [120, 96], [240, 96]],
+    hudSecondaryMat, 12, hudPrimaryMat,
+  );
+  ringB.rotation.set(-0.66, 0.54, 0.30);
+  const satB = new THREE.Mesh(new THREE.SphereGeometry(0.010, 12, 12), hudAccentMat);
+  satB.position.set(0, 0.360, 0);
+  ringB.add(satB);
+  coreGroup.add(ringB);
+
+  const ringC = makeOrbitArcGroup(
+    0.394, 0.0028,
+    [[22, 64], [112, 64], [202, 64], [292, 64]],
+    hudAccentMat, 8, hudPrimaryMat,
+  );
+  ringC.rotation.set(0.84, -0.45, 0.18);
+  coreGroup.add(ringC);
+
+  const reticleRing = makeOrbitArcGroup(
+    0.425, 0.0024,
+    [[18, 54], [108, 54], [198, 54], [288, 54]],
+    hudPrimaryMat, 12, hudAccentMat,
+  );
+  coreGroup.add(reticleRing);
+
+  const meridianA = new THREE.Mesh(
+    new THREE.TorusGeometry(0.268, 0.0028, 8, 56, Math.PI * 1.25),
+    hudSecondaryMat,
+  );
+  meridianA.rotation.y = Math.PI / 2;
+  const meridianB = new THREE.Mesh(
+    new THREE.TorusGeometry(0.278, 0.0022, 8, 56, Math.PI * 0.95),
+    hudAccentMat,
+  );
+  meridianB.rotation.set(Math.PI / 3, -Math.PI / 4, 0.25);
+  coreGroup.add(meridianA, meridianB);
+
+  activeRoot = root;
+  scene.add(root);
+  groundShadow = createGroundShadow();
+  scene.add(groundShadow);
+
+  state.mode = 'builtin';
+  state.style = 'android';
+  builtinRig = {
+    isSphere: true,
+    isNoahSphere: true,
+    astralPreset: false,
+    root,
+    coreGroup,
+    glassShell,
+    glassMat,
+    extraOrbitParticles,
+    extraMat,
+    ringA,
+    ringB,
+    ringC,
+    reticleRing,
+    meridianA,
+    meridianB,
+    hudPrimaryMat,
+    hudSecondaryMat,
+    hudAccentMat,
+    ...coreAsm,
+  };
+  applyBuiltinCamera();
+  updateTriangleCount();
+}
+
+/**
+ * АНИМЕ-ПЕРСОНАЖИ ('anime-girl' «Мира», 'anime-boy' «Кай») — в духе Stella/Astra:
+ * оригинальные встроенные 24-костные персонажи с живыми аниме-глазами,
+ * двойными бликами, румянцем, липсинком и пружинной физикой волос/одежды.
+ */
+function buildBuiltinAnimeCharacter(variant = 'girl') {
+  clearModel();
+  state.baseRootRotY = 0.0;
+  state.orbitYaw = 0.0;
+  state.orbitPitch = 0.0;
+  state.orbitTargetYaw = 0.0;
+  state.orbitTargetPitch = 0.0;
+  state.orbitHoldUntil = 0.0;
+
+  const isGirl = variant !== 'boy';
+  const root = new THREE.Group();
+  const pal = STATE_PALETTE[state.aiState] || STATE_PALETTE.idle;
+
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    color: isGirl ? 0xffe4d6 : 0xf7dacb,
+    roughness: 0.56,
+    metalness: 0.02,
+    clearcoat: 0.14,
+  });
+  const hairMat = new THREE.MeshPhysicalMaterial({
+    color: isGirl ? 0xf6c7e2 : 0x3b4868,
+    roughness: 0.34,
+    metalness: 0.08,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.25,
+  });
+  const hairTipMat = new THREE.MeshPhysicalMaterial({
+    color: isGirl ? 0xa78bfa : 0x67e8f9,
+    emissive: isGirl ? 0x7c3aed : 0x0284c7,
+    emissiveIntensity: 0.18,
+    roughness: 0.32,
+    clearcoat: 0.5,
+  });
+  const topMat = new THREE.MeshStandardMaterial({
+    color: isGirl ? 0xf8fafc : 0xe2e8f0,
+    roughness: 0.58,
+    metalness: 0.05,
+  });
+  const outerClothMat = new THREE.MeshStandardMaterial({
+    color: isGirl ? 0x261f47 : 0x161f33,
+    roughness: 0.46,
+    metalness: 0.14,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: isGirl ? 0xf472b6 : pal.primary,
+    emissive: isGirl ? 0xec4899 : pal.primary,
+    emissiveIntensity: 0.85,
+    roughness: 0.24,
+  });
+  const skirtOrPantsMat = new THREE.MeshStandardMaterial({
+    color: isGirl ? 0x31245b : 0x1e293b,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
+  const shoeMat = new THREE.MeshStandardMaterial({
+    color: isGirl ? 0x1f1938 : 0x0f172a,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+
   const hips = new THREE.Group();
-  hips.position.set(0, 0.86, 0);
+  hips.position.set(0, isGirl ? 0.83 : 0.87, 0);
   root.add(hips);
 
-  const pelvisMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.10, 0.12, 18), armorMat);
+  const pelvisMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(isGirl ? 0.105 : 0.108, 18, 14),
+    skirtOrPantsMat,
+  );
+  pelvisMesh.scale.set(1.05, 0.72, 0.84);
   hips.add(pelvisMesh);
 
+  let skirtGroup = null;
+  let scarfTail = null;
+  if (isGirl) {
+    skirtGroup = new THREE.Group();
+    skirtGroup.position.set(0, 0.02, 0);
+    hips.add(skirtGroup);
+    const skirtMain = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.095, 0.175, 0.22, 24, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: 0x31245b,
+        roughness: 0.50,
+        side: THREE.DoubleSide,
+      }),
+    );
+    skirtMain.position.y = -0.10;
+    skirtGroup.add(skirtMain);
+    const skirtTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.172, 0.006, 8, 28),
+      accentMat,
+    );
+    skirtTrim.rotation.x = Math.PI / 2;
+    skirtTrim.position.y = -0.205;
+    skirtGroup.add(skirtTrim);
+    for (let p = 0; p < 12; p += 1) {
+      const ang = (p / 12) * Math.PI * 2;
+      const pleat = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.21, 0.012), outerClothMat);
+      pleat.position.set(Math.sin(ang) * 0.132, -0.10, Math.cos(ang) * 0.132);
+      pleat.rotation.y = ang;
+      pleat.rotation.x = -0.32;
+      skirtGroup.add(pleat);
+    }
+  } else {
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.104, 0.104, 0.032, 18), outerClothMat);
+    belt.scale.set(1.04, 1.0, 0.80);
+    belt.position.y = 0.04;
+    hips.add(belt);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.016), accentMat);
+    buckle.position.set(0, 0.04, 0.088);
+    hips.add(buckle);
+  }
+
   const spine = new THREE.Group();
-  spine.position.set(0, 0.09, 0);
+  spine.position.set(0, 0.06, 0);
   hips.add(spine);
-  const waistMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.112, 0.096, 0.16, 18), darkJointMat);
-  waistMesh.position.y = 0.06;
+  const waistMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(isGirl ? 0.078 : 0.096, isGirl ? 0.086 : 0.098, 0.15, 16),
+    topMat,
+  );
+  waistMesh.scale.set(1.0, 1.0, 0.78);
+  waistMesh.position.y = 0.07;
   spine.add(waistMesh);
 
   const chest = new THREE.Group();
-  chest.position.set(0, 0.16, 0);
+  chest.position.set(0, 0.145, 0);
   spine.add(chest);
 
-  const torsoMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.116, 0.24, 18), armorMat);
-  torsoMesh.scale.set(1.05, 1.0, 0.74);
+  const torsoW = isGirl ? 0.104 : 0.134;
+  const torsoMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(torsoW, isGirl ? 0.080 : 0.098, 0.21, 18),
+    isGirl ? topMat : outerClothMat,
+  );
+  torsoMesh.scale.set(1.04, 1.0, 0.74);
   torsoMesh.position.y = 0.10;
   chest.add(torsoMesh);
 
-  // Плазменный реактор + 48-лучевой эквалайзер + 420 частиц на груди/вокруг Ноя
-  const coreAsm = createPlasmaCoreAssembly(colPrimary, colSecondary, colAccent, 0.46, 0.23);
-  coreAsm.group.position.set(0, 0.11, 0.095);
-  chest.add(coreAsm.group);
+  if (isGirl) {
+    const sailorCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.114, 0.102, 0.068, 18),
+      outerClothMat,
+    );
+    sailorCollar.scale.set(1.06, 1.0, 0.82);
+    sailorCollar.position.set(0, 0.18, -0.005);
+    chest.add(sailorCollar);
+    const bowCenter = new THREE.Mesh(new THREE.SphereGeometry(0.016, 12, 10), accentMat);
+    bowCenter.position.set(0, 0.148, 0.088);
+    chest.add(bowCenter);
+    for (const bs of [1, -1]) {
+      const wingBow = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.042, 8), accentMat);
+      wingBow.rotation.z = bs * (Math.PI / 2 - 0.18);
+      wingBow.position.set(bs * 0.028, 0.148, 0.086);
+      chest.add(wingBow);
+    }
+  } else {
+    const shirtFront = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.20, 0.032), topMat);
+    shirtFront.position.set(0, 0.105, 0.082);
+    chest.add(shirtFront);
+    const pendant = new THREE.Mesh(new THREE.OctahedronGeometry(0.014, 0), accentMat);
+    pendant.position.set(0, 0.145, 0.104);
+    chest.add(pendant);
+    const scarfRing = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.022, 10, 22), outerClothMat);
+    scarfRing.rotation.x = Math.PI / 2 - 0.12;
+    scarfRing.position.set(0, 0.205, 0.006);
+    chest.add(scarfRing);
+    scarfTail = new THREE.Group();
+    scarfTail.position.set(0.046, 0.195, 0.068);
+    const scarfCloth = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.18, 0.016), accentMat);
+    scarfCloth.position.y = -0.085;
+    scarfTail.add(scarfCloth);
+    chest.add(scarfTail);
+  }
 
-  // Воротник и плечевые полосы
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.092, 0.012, 10, 28), neonMat);
-  collar.rotation.x = Math.PI / 2 - 0.15;
-  collar.position.set(0, 0.225, 0.006);
-  chest.add(collar);
-
-  const ringA = makeOrbitArcGroup(0.30, 0.0038, [[15, 130], [195, 130]], neonMat, 16, neonMat);
-  ringA.position.set(0, 0.12, 0);
-  ringA.rotation.set(0.75, 0.2, 0);
-  chest.add(ringA);
-
-  // Шея + Голова + Подвижная челюсть
   const neck = new THREE.Group();
-  neck.position.set(0, 0.24, 0);
+  neck.position.set(0, 0.215, 0);
   chest.add(neck);
-  const neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.052, 0.09, 14), darkJointMat);
-  neckMesh.position.y = 0.04;
+  const neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.036, 0.075, 14), skinMat);
+  neckMesh.position.y = 0.032;
   neck.add(neckMesh);
 
   const head = new THREE.Group();
-  head.position.set(0, 0.095, 0);
+  head.position.set(0, 0.075, 0);
   neck.add(head);
 
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.145, 28, 22), armorMat);
-  cranium.scale.set(0.95, 1.08, 1.02);
-  cranium.position.y = 0.105;
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.126, 28, 24), skinMat);
+  cranium.scale.set(0.98, 1.04, 0.96);
+  cranium.position.y = 0.108;
   head.add(cranium);
+  const chinMesh = new THREE.Mesh(new THREE.SphereGeometry(0.080, 18, 14), skinMat);
+  chinMesh.scale.set(0.95, 0.85, 0.88);
+  chinMesh.position.set(0, 0.056, 0.018);
+  head.add(chinMesh);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.016, 8), skinMat);
+  nose.rotation.x = Math.PI / 2 - 0.25;
+  nose.position.set(0, 0.090, 0.124);
+  head.add(nose);
 
-  // Панорамный тёмный визор для выразительного лица
-  const visor = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.138, 0.128, 0.165, 24, 1, false, -Math.PI * 0.44, Math.PI * 0.88),
-    visorMat,
-  );
-  visor.position.set(0, 0.102, 0.025);
-  head.add(visor);
-
-  // Боковые наушники и светящиеся антенны Ноя
-  const earGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.032, 18);
-  const earRingGeo = new THREE.TorusGeometry(0.036, 0.0048, 8, 24);
-  const antGeo = new THREE.CylinderGeometry(0.004, 0.007, 0.09, 8);
-  for (const side of [1, -1]) {
-    const ear = new THREE.Mesh(earGeo, armorMat);
-    ear.rotation.z = Math.PI / 2;
-    ear.position.set(side * 0.145, 0.105, -0.005);
-    head.add(ear);
-    const eRing = new THREE.Mesh(earRingGeo, neonMat);
-    eRing.rotation.y = Math.PI / 2;
-    eRing.position.set(side * 0.162, 0.105, -0.005);
-    head.add(eRing);
-    const ant = new THREE.Mesh(antGeo, neonMat);
-    ant.position.set(side * 0.150, 0.17, -0.015);
-    ant.rotation.z = side * -0.14;
-    head.add(ant);
-  }
-
-  // Подвижная нижняя кибер-челюсть
-  const jaw = new THREE.Group();
-  jaw.position.set(0, 0.045, 0.02);
-  head.add(jaw);
-  const chinMesh = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.042, 0.11), armorMat);
-  chinMesh.position.set(0, -0.018, 0.052);
-  jaw.add(chinMesh);
-  const chinTrim = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.008, 0.012), neonMat);
-  chinTrim.position.set(0, -0.008, 0.108);
-  jaw.add(chinTrim);
-
-  // Живое 3D-лицо (глаза + зрачки + веки + брови + 10-сегментный рот)
   const face = createExpressiveFaceAssembly({
-    eyeColor: pal.accent,
-    browColor: pal.primary,
-    mouthColor: pal.accent,
-    cheekColor: 0x38bdf8,
-    eyeSep: 0.048,
-    eyeScaleX: 1.05,
-    eyeScaleY: 0.92,
-    mouthWidth: 0.072,
-    almond: false,
+    eyeColor: isGirl ? 0xc084fc : 0x38bdf8,
+    browColor: isGirl ? 0x7e4d82 : 0x263147,
+    mouthColor: isGirl ? 0xf472b6 : 0xe07a7a,
+    cheekColor: 0xfb7185,
+    lidColor: isGirl ? 0x4c1d95 : 0x1e293b,
+    eyeSep: 0.044,
+    eyeScaleX: isGirl ? 1.24 : 1.12,
+    eyeScaleY: isGirl ? 1.30 : 1.08,
+    mouthWidth: isGirl ? 0.048 : 0.054,
+    almond: true,
   });
-  face.faceGroup.position.set(0, 0.104, 0.156);
+  face.faceGroup.position.set(0, 0.095, 0.118);
   head.add(face.faceGroup);
 
-  // Встроенный голо-обод над головой (подчёркивает состояние ИИ)
-  const crownHalo = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.0038, 8, 36), neonMat);
-  crownHalo.rotation.x = Math.PI / 2;
-  crownHalo.position.set(0, 0.265, -0.01);
-  head.add(crownHalo);
+  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.133, 24, 20), hairMat);
+  hairCap.scale.set(1.03, 1.06, 1.04);
+  hairCap.position.set(0, 0.120, -0.010);
+  head.add(hairCap);
 
-  // Многосуставные руки: shoulder -> arm -> fore -> hand (с ладонью и пальцами)
-  const buildArm = (side) => {
+  const hairBack = new THREE.Mesh(
+    new THREE.SphereGeometry(0.136, 22, 18, 0, Math.PI * 2, 0.2, Math.PI * 0.72),
+    hairMat,
+  );
+  hairBack.position.set(0, 0.112, -0.025);
+  head.add(hairBack);
+
+  const hairFront = new THREE.Group();
+  hairFront.position.set(0, 0.18, 0.095);
+  head.add(hairFront);
+  const bangCount = isGirl ? 6 : 7;
+  for (let i = 0; i < bangCount; i += 1) {
+    const u = (i / (bangCount - 1)) * 2.0 - 1.0;
+    const strand = new THREE.Mesh(
+      new THREE.ConeGeometry(isGirl ? 0.024 : 0.022, isGirl ? 0.088 : 0.095, 8),
+      i % 3 === 0 ? hairTipMat : hairMat,
+    );
+    strand.rotation.x = Math.PI - 0.18;
+    strand.rotation.z = u * 0.22;
+    strand.position.set(u * 0.085, -0.028 + Math.abs(u) * 0.008, 0.022 - Math.abs(u) * 0.020);
+    hairFront.add(strand);
+  }
+
+  let hairL = null;
+  let hairR = null;
+  if (isGirl) {
+    const makeTwinTail = (side) => {
+      const piv = new THREE.Group();
+      piv.position.set(side * 0.126, 0.165, -0.028);
+      head.add(piv);
+      const ribbon = new THREE.Mesh(new THREE.TorusGeometry(0.020, 0.006, 8, 16), accentMat);
+      piv.add(ribbon);
+      const seg1 = new THREE.Mesh(new THREE.ConeGeometry(0.040, 0.22, 12), hairMat);
+      seg1.rotation.x = Math.PI;
+      seg1.position.set(side * 0.024, -0.10, -0.012);
+      seg1.rotation.z = side * 0.18;
+      piv.add(seg1);
+      const seg2 = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.18, 10), hairTipMat);
+      seg2.rotation.x = Math.PI;
+      seg2.position.set(side * 0.044, -0.24, -0.022);
+      seg2.rotation.z = side * 0.12;
+      piv.add(seg2);
+      return piv;
+    };
+    hairL = makeTwinTail(1);
+    hairR = makeTwinTail(-1);
+
+    for (const side of [1, -1]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.056, 6), outerClothMat);
+      ear.position.set(side * 0.088, 0.245, 0.0);
+      ear.rotation.z = side * -0.35;
+      head.add(ear);
+      const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.036, 6), accentMat);
+      earInner.position.set(side * 0.088, 0.242, 0.012);
+      earInner.rotation.z = side * -0.35;
+      head.add(earInner);
+    }
+  } else {
+    for (const side of [1, -1]) {
+      const sLock = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.115, 8), hairMat);
+      sLock.rotation.x = Math.PI - 0.10;
+      sLock.rotation.z = side * 0.16;
+      sLock.position.set(side * 0.118, 0.095, 0.042);
+      head.add(sLock);
+    }
+    const ahoge = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.068, 8), hairTipMat);
+    ahoge.position.set(0.02, 0.258, -0.01);
+    ahoge.rotation.z = -0.32;
+    head.add(ahoge);
+  }
+
+  const buildCharArm = (side) => {
     const sh = new THREE.Group();
-    sh.position.set(side * 0.165, 0.195, 0);
+    sh.position.set(side * (isGirl ? 0.112 : 0.142), 0.185, 0);
     chest.add(sh);
-    const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.052, 16, 12), armorMat);
-    pauldron.scale.set(1.1, 0.9, 1.0);
-    sh.add(pauldron);
-
     const arm = new THREE.Group();
-    arm.position.set(side * 0.045, -0.01, 0);
+    arm.position.set(side * 0.015, -0.008, 0);
     sh.add(arm);
-    const upperM = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.030, 0.22, 12), armorMat);
-    upperM.position.y = -0.11;
+    const sleeveMat = isGirl ? topMat : outerClothMat;
+    const upperM = new THREE.Mesh(new THREE.CylinderGeometry(isGirl ? 0.026 : 0.032, isGirl ? 0.022 : 0.028, 0.20, 12), sleeveMat);
+    upperM.position.y = -0.10;
     arm.add(upperM);
-    const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), darkJointMat);
-    elbowJoint.position.y = -0.22;
-    arm.add(elbowJoint);
-
     const fore = new THREE.Group();
-    fore.position.set(0, -0.22, 0);
+    fore.position.set(0, -0.20, 0);
     arm.add(fore);
-    const foreM = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.025, 0.21, 12), armorMat);
-    foreM.position.y = -0.105;
+    const foreMat = isGirl ? skinMat : outerClothMat;
+    const foreM = new THREE.Mesh(new THREE.CylinderGeometry(isGirl ? 0.021 : 0.027, isGirl ? 0.017 : 0.021, 0.19, 12), foreMat);
+    foreM.position.y = -0.095;
     fore.add(foreM);
-    const wristStrip = new THREE.Mesh(new THREE.TorusGeometry(0.027, 0.004, 8, 16), neonMat);
-    wristStrip.rotation.x = Math.PI / 2;
-    wristStrip.position.y = -0.18;
-    fore.add(wristStrip);
-
     const hand = new THREE.Group();
-    hand.position.set(0, -0.215, 0);
+    hand.position.set(0, -0.19, 0);
     fore.add(hand);
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.056, 0.020), armorMat);
-    palm.position.y = -0.028;
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), skinMat);
+    palm.scale.set(0.85, 1.35, 0.55);
+    palm.position.y = -0.024;
     hand.add(palm);
-    const fingerBlock = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.036, 0.016), darkJointMat);
-    fingerBlock.position.set(0, -0.068, 0.004);
-    hand.add(fingerBlock);
-    const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.028, 0.012), neonMat);
-    thumb.position.set(-side * 0.022, -0.034, 0.012);
-    thumb.rotation.z = side * 0.35;
-    hand.add(thumb);
     return { sh, arm, fore, hand };
   };
-  const armLParts = buildArm(1);
-  const armRParts = buildArm(-1);
+  const armLParts = buildCharArm(1);
+  const armRParts = buildCharArm(-1);
 
-  // Ноги: thigh -> shin -> foot
-  const buildLeg = (side) => {
+  const buildCharLeg = (side) => {
     const thigh = new THREE.Group();
-    thigh.position.set(side * 0.088, -0.04, 0);
+    thigh.position.set(side * (isGirl ? 0.056 : 0.068), -0.02, 0);
     hips.add(thigh);
-    const hipBall = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), darkJointMat);
-    thigh.add(hipBall);
-    const thighM = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, 0.36, 14), armorMat);
-    thighM.position.y = -0.18;
+    const thighM = new THREE.Mesh(
+      new THREE.CylinderGeometry(isGirl ? 0.038 : 0.044, isGirl ? 0.030 : 0.036, 0.35, 14),
+      isGirl ? skinMat : skirtOrPantsMat,
+    );
+    thighM.position.y = -0.175;
     thigh.add(thighM);
-    const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.040, 12, 10), darkJointMat);
-    kneeJoint.position.y = -0.37;
-    thigh.add(kneeJoint);
-
     const shin = new THREE.Group();
-    shin.position.set(0, -0.37, 0);
+    shin.position.set(0, -0.35, 0);
     thigh.add(shin);
-    const shinM = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.031, 0.36, 14), armorMat);
+    const shinM = new THREE.Mesh(
+      new THREE.CylinderGeometry(isGirl ? 0.030 : 0.036, isGirl ? 0.023 : 0.028, 0.36, 14),
+      isGirl ? outerClothMat : skirtOrPantsMat,
+    );
     shinM.position.y = -0.18;
     shin.add(shinM);
-    const shinGlow = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.22, 0.012), neonMat);
-    shinGlow.position.set(0, -0.18, 0.036);
-    shin.add(shinGlow);
-
     const foot = new THREE.Group();
-    foot.position.set(0, -0.38, 0);
+    foot.position.set(0, -0.37, 0);
     shin.add(foot);
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.055, 0.135), armorMat);
-    boot.position.set(0, -0.032, 0.028);
-    foot.add(boot);
-    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.014, 0.140), neonMat);
-    sole.position.set(0, -0.062, 0.028);
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.045, 0.115), shoeMat);
+    shoe.position.set(0, -0.025, 0.022);
+    foot.add(shoe);
+    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.060, 0.014, 0.120), isGirl ? accentMat : topMat);
+    sole.position.set(0, -0.050, 0.022);
     foot.add(sole);
     return { thigh, shin, foot };
   };
-  const legLParts = buildLeg(1);
-  const legRParts = buildLeg(-1);
+  const legLParts = buildCharLeg(1);
+  const legRParts = buildCharLeg(-1);
 
   activeRoot = root;
   scene.add(root);
@@ -1164,7 +1451,6 @@ function buildBuiltinNoah() {
     chest: createWorldAlignedAxes(chest, chest.quaternion),
     neck: createWorldAlignedAxes(neck, neck.quaternion),
     head: createWorldAlignedAxes(head, head.quaternion),
-    jaw: createWorldAlignedAxes(jaw, jaw.quaternion),
     shoulderL: createWorldAlignedAxes(armLParts.sh, armLParts.sh.quaternion),
     armL: createWorldAlignedAxes(armLParts.arm, armLParts.arm.quaternion),
     foreL: createWorldAlignedAxes(armLParts.fore, armLParts.fore.quaternion),
@@ -1185,19 +1471,21 @@ function buildBuiltinNoah() {
   scene.add(groundShadow);
 
   state.mode = 'builtin';
-  state.style = 'android';
+  state.style = isGirl ? 'anime-girl' : 'anime-boy';
   builtinRig = {
-    isSphere: true,
-    isNoah: true,
+    isSphere: false,
+    isAnime: true,
+    animeVariant: variant,
     astralPreset: false,
     root,
     bones,
     face,
-    crownHalo,
-    ringA,
-    neonMat,
-    armorMat,
-    ...coreAsm,
+    accentMat,
+    hairFront,
+    hairL,
+    hairR,
+    skirtGroup,
+    scarfTail,
   };
   applyBuiltinCamera();
   updateTriangleCount();
@@ -1422,11 +1710,15 @@ function buildBuiltinAria() {
   updateTriangleCount();
 }
 
-function buildBuiltinSphere(astralPreset = false) {
-  if (astralPreset) {
+function buildBuiltinSphere(preset = false) {
+  if (preset === true || preset === 'aria-3d') {
     buildBuiltinAria();
+  } else if (preset === 'anime-girl') {
+    buildBuiltinAnimeCharacter('girl');
+  } else if (preset === 'anime-boy') {
+    buildBuiltinAnimeCharacter('boy');
   } else {
-    buildBuiltinNoah();
+    buildBuiltinNoahSphere();
   }
 }
 
@@ -1436,17 +1728,30 @@ function buildBuiltinAndroid(astralPreset = false) {
 
 function applyBuiltinCamera() {
   if (!camera) return;
-  const isNoah = Boolean(builtinRig && builtinRig.isNoah);
-  if (isNoah) {
+  if (builtinRig && builtinRig.isAnime) {
+    const isGirl = builtinRig.animeVariant !== 'boy';
     if (state.cameraMode === 'full') {
-      camera.position.set(0, 0.90, 4.15);
-      camera.lookAt(0, 0.88, 0);
+      camera.position.set(0, 0.88, 3.85);
+      camera.lookAt(0, 0.86, 0);
     } else if (state.cameraMode === 'bust') {
-      camera.position.set(0, 1.32, 2.52);
-      camera.lookAt(0, 1.28, 0);
+      camera.position.set(0, isGirl ? 1.24 : 1.28, 2.38);
+      camera.lookAt(0, isGirl ? 1.20 : 1.24, 0);
     } else {
-      camera.position.set(0, 1.54, 2.22);
-      camera.lookAt(0, 1.52, 0);
+      camera.position.set(0, isGirl ? 1.46 : 1.50, 2.08);
+      camera.lookAt(0, isGirl ? 1.43 : 1.47, 0);
+    }
+    return;
+  }
+  if (builtinRig && builtinRig.isNoahSphere) {
+    if (state.cameraMode === 'full') {
+      camera.position.set(0, 1.15, 3.22);
+      camera.lookAt(0, 1.15, 0);
+    } else if (state.cameraMode === 'bust') {
+      camera.position.set(0, 1.15, 2.74);
+      camera.lookAt(0, 1.15, 0);
+    } else {
+      camera.position.set(0, 1.15, 2.36);
+      camera.lookAt(0, 1.15, 0);
     }
     return;
   }
@@ -2479,7 +2784,7 @@ function applyAccentColor() {
     || (isAria ? ARIA_PALETTE.idle : STATE_PALETTE.idle);
   const hex = srcPal.primary || STATE_HEX[state.aiState] || STATE_HEX.idle;
   if (rimLight) rimLight.color.setHex(hex);
-  if (!builtinRig || !builtinRig.isSphere) return;
+  if (!builtinRig) return;
 
   let pCol = srcPal.primary;
   const sCol = srcPal.secondary;
@@ -2489,6 +2794,13 @@ function applyAccentColor() {
   } else if (state.emotion === 'alert') {
     pCol = 0xf43f5e;
   }
+
+  if (builtinRig.isAnime && builtinRig.accentMat) {
+    const accHex = builtinRig.animeVariant === 'boy' ? pCol : (state.aiState === 'idle' ? 0xf472b6 : pCol);
+    builtinRig.accentMat.color.setHex(accHex);
+    builtinRig.accentMat.emissive.setHex(accHex);
+  }
+  if (!builtinRig.isSphere) return;
 
   builtinRig.plasmaUniforms.uColorA.value.setHex(pCol);
   builtinRig.plasmaUniforms.uColorB.value.setHex(sCol);
@@ -2505,11 +2817,15 @@ function applyAccentColor() {
   builtinRig.eqBarMat.color.setHex(aCol);
   builtinRig.eqBarMat.emissive.setHex(pCol);
 
-  if (builtinRig.isNoah) {
-    builtinRig.neonMat.color.setHex(pCol);
-    builtinRig.neonMat.emissive.setHex(pCol);
-    builtinRig.face.lipMat.color.setHex(aCol);
-    builtinRig.face.lipMat.emissive.setHex(aCol);
+  if (builtinRig.isNoahSphere) {
+    builtinRig.hudPrimaryMat.color.setHex(pCol);
+    builtinRig.hudPrimaryMat.emissive.setHex(pCol);
+    builtinRig.hudSecondaryMat.color.setHex(sCol);
+    builtinRig.hudSecondaryMat.emissive.setHex(sCol);
+    builtinRig.hudAccentMat.color.setHex(aCol);
+    builtinRig.hudAccentMat.emissive.setHex(aCol);
+    builtinRig.glassMat.emissive.setHex(sCol);
+    builtinRig.extraMat.color.setHex(aCol);
   }
   if (builtinRig.isAria) {
     builtinRig.hudPrimaryMat.color.setHex(pCol);
@@ -2655,11 +2971,103 @@ function stepBuiltinAriaRig(nowS, pointerActive, swayX, swayY, actInfo) {
   rig.eqRingGroup.rotation.z = nowS * 0.18 * speedMult;
 }
 
+function stepBuiltinNoahSphereRig(nowS, pointerActive, swayX, swayY, actInfo) {
+  const rig = builtinRig;
+  if (!rig || !rig.isNoahSphere) return;
+
+  const isThink = state.aiState === 'thinking' ? 1.0 : 0.0;
+  const isAct = state.aiState === 'acting' ? 1.0 : 0.0;
+  const isListen = state.aiState === 'listening' ? 1.0 : 0.0;
+  const wHappy = state.emoWeights.happy || 0;
+  const wCurious = state.emoWeights.curious || 0;
+  const wAlert = state.emoWeights.alert || 0;
+  const beatDance = state.beatLevel > 0.03 ? state.beatLevel : 0.0;
+  const speedMult = 1.0 + isThink * 0.9 + isAct * 1.2 + (state.speaking ? 0.6 : 0.0) + beatDance * 0.7;
+
+  stepReactorEq(rig, nowS, speedMult, isThink, isAct, isListen);
+
+  const floatY = Math.sin(nowS * 1.45) * 0.016 + Math.cos(nowS * 0.72) * 0.006
+    + wHappy * Math.abs(Math.sin(nowS * 3.1)) * 0.014
+    + beatDance * Math.sin(nowS * 9.8) * 0.014;
+  const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.35, -0.45, 0.45) : 0.0;
+  const moveTilt = state.moveSpeed > 0.05 ? state.moveSpeed * 0.10 : 0.0;
+
+  rig.coreGroup.position.y = 1.15 + floatY;
+  rig.coreGroup.position.x = Math.sin(nowS * 0.62) * 0.008;
+  rig.coreGroup.rotation.y = swayY * 0.65 + state.orbitYaw + moveYaw;
+  rig.coreGroup.rotation.x = swayX * 0.60 + state.orbitPitch + moveTilt;
+  rig.coreGroup.rotation.z = wCurious * 0.12 - state.moveVx * 0.07 + Math.sin(nowS * 0.55) * 0.025;
+
+  const pulseScale = 1.0 + state.mouth * 0.055 + state.nodImpulse * 0.05 + beatDance * 0.04;
+  rig.glassShell.scale.setScalar(pulseScale);
+  rig.glassMat.emissiveIntensity = 0.18 + state.mouth * 0.25 + isThink * 0.18 + wAlert * 0.22;
+
+  rig.extraOrbitParticles.rotation.y = nowS * 0.45 * speedMult;
+  rig.extraOrbitParticles.rotation.z = Math.sin(nowS * 0.7) * 0.22;
+
+  const lookYaw = state.lookX * (pointerActive ? 0.42 : 0.12);
+  const lookPitch = state.lookY * (pointerActive ? 0.32 : 0.09);
+
+  rig.ringA.rotation.z = nowS * 0.62 * speedMult + (actInfo.name === 'celebrate' ? actInfo.env * 2.4 : 0);
+  rig.ringA.rotation.x = 0.42 - lookPitch * 0.45 + Math.sin(nowS * 0.58) * 0.14;
+  rig.ringA.rotation.y = 0.24 + lookYaw * 0.55 + Math.cos(nowS * 0.44) * 0.18;
+
+  rig.ringB.rotation.z = -nowS * 0.78 * speedMult;
+  rig.ringB.rotation.x = -0.66 + Math.sin(nowS * 0.48) * 0.20 + wCurious * 0.24;
+  rig.ringB.rotation.y = 0.54 + Math.cos(nowS * 0.42) * 0.24;
+
+  rig.ringC.rotation.z = nowS * 0.46 * speedMult;
+  rig.ringC.rotation.y = -0.45 + lookYaw * 0.75;
+  rig.ringC.rotation.x = 0.84 - lookPitch * 0.65;
+
+  rig.reticleRing.rotation.z = -nowS * 0.28 + (pointerActive ? state.lookX * 0.38 : 0);
+  rig.reticleRing.rotation.y = lookYaw * 0.90;
+  rig.reticleRing.rotation.x = -lookPitch * 0.90;
+
+  rig.meridianA.rotation.z = nowS * 0.28 * speedMult;
+  rig.meridianB.rotation.x = Math.PI / 3 + nowS * 0.34 * speedMult;
+
+  rig.eqRingGroup.rotation.y = lookYaw * 0.70;
+  rig.eqRingGroup.rotation.x = 0.24 - lookPitch * 0.58;
+  rig.eqRingGroup.rotation.z = nowS * 0.20 * speedMult;
+}
+
+function stepAnimeSprings(rig, nowS, walkAmt, walkPhase) {
+  if (!rig || !rig.isAnime) return;
+  const wHappy = state.emoWeights.happy || 0;
+  const swayWind = Math.sin(nowS * 1.9) * 0.045 + Math.cos(nowS * 1.1) * 0.025;
+  const walkSwing = walkAmt * Math.sin(walkPhase - 0.55) * 0.18;
+  const headInertia = -state.lookX * 0.08;
+
+  if (rig.hairFront) {
+    rig.hairFront.rotation.x = Math.sin(nowS * 2.2) * 0.03 + walkAmt * 0.08;
+    rig.hairFront.rotation.z = swayWind * 0.35 + headInertia * 0.4;
+  }
+  if (rig.hairL) {
+    rig.hairL.rotation.z = 0.08 + swayWind + wHappy * 0.06 * Math.sin(nowS * 5.0) + walkAmt * 0.10 + headInertia * 0.5;
+    rig.hairL.rotation.x = 0.06 + Math.abs(walkSwing) * 0.45;
+  }
+  if (rig.hairR) {
+    rig.hairR.rotation.z = -0.08 - swayWind - wHappy * 0.06 * Math.cos(nowS * 5.0) - walkAmt * 0.10 + headInertia * 0.5;
+    rig.hairR.rotation.x = 0.06 + Math.abs(walkSwing) * 0.45;
+  }
+  if (rig.skirtGroup) {
+    rig.skirtGroup.rotation.z = walkAmt * Math.sin(walkPhase) * 0.06 + swayWind * 0.35;
+    rig.skirtGroup.rotation.x = walkAmt * 0.05;
+  }
+  if (rig.scarfTail) {
+    rig.scarfTail.rotation.x = -0.10 - walkAmt * 0.28 - Math.abs(swayWind) * 0.8;
+    rig.scarfTail.rotation.z = swayWind * 1.4 - state.moveVx * 0.22;
+  }
+}
+
 /**
- * Процедурная генерация живых движений человека/андроида по суставам:
- * учитывает ходьбу (при перемещении по экрану), эмоции, жесты речи и разовые действия.
- * ВНИМАНИЕ: поворот головы/шеи по оси X: отрицательный = поднять голову ВВЕРХ,
- * положительный = опустить ВНИЗ (лицо направлено вдоль +Z).
+ * Процедурная генерация живых, пластичных движений для гуманоидов
+ * (включая anime-girl, anime-boy, VRM и модели Grab3D):
+ *   • синхронный шаг по скорости перемещения окна (`state.walkCycle`),
+ *   • сменяемые естественные позы покоя с переносом веса тела,
+ *   • многосуставный принцип overlapping action (плечо → локоть → кисть → корпус → голова),
+ *   • выразительный язык тела на эмоциях и речи вместо жёсткого «поднятия рук вверх».
  */
 function stepHumanoidBones(bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
   if (!bones) return;
@@ -2674,183 +3082,219 @@ function stepHumanoidBones(bones, nowS, pointerActive, breathCycle, swayX, swayY
   const sp = state.speaking ? Math.max(0.22, state.speakLevel) : 0.0;
   const nodTap = Math.sin(state.nodImpulse * Math.PI) * state.nodImpulse;
   const walkAmt = Math.min(1.0, state.moveSpeed);
-  const walkPhase = nowS * 6.5;
+  const walkPhase = state.walkCycle;
 
-  // 1) Центр тяжести, походка и перенос веса (без отрыва стоп в покое)
-  const shiftPhase = nowS * (isActing ? 0.95 : 0.56);
-  const weightShift = Math.sin(shiftPhase) * 0.012 + Math.cos(nowS * 0.27) * 0.004;
-  const kneeBounce = Math.abs(Math.sin(shiftPhase)) * 0.022
-    + wHappy * Math.abs(Math.sin(nowS * 3.1)) * 0.032
-    + (actInfo.name === 'celebrate' ? Math.abs(Math.sin(actInfo.phase * Math.PI * 2)) * 0.055 : 0);
+  // Сменяемые естественные позы покоя (плавный цикл ~9 секунд)
+  const poseWaveA = Math.max(0, Math.sin(nowS * 0.36));
+  const poseWaveB = Math.max(0, -Math.sin(nowS * 0.36));
+  const shiftPhase = nowS * (isActing ? 0.90 : 0.52);
+  const weightShift = Math.sin(shiftPhase) * 0.015 + Math.cos(nowS * 0.27) * 0.005;
+  const kneeBounce = Math.abs(Math.sin(shiftPhase)) * 0.018
+    + wHappy * Math.abs(Math.sin(nowS * 3.0)) * 0.026
+    + (actInfo.name === 'celebrate' ? Math.abs(Math.sin(actInfo.phase * Math.PI * 2)) * 0.045 : 0);
 
   if (bones.hips) {
-    bones.hips.node.position.x = bones.hips.basePos.x + weightShift * (1.0 - walkAmt * 0.4);
-    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.08 + walkAmt * Math.abs(Math.sin(walkPhase)) * 0.024;
+    bones.hips.node.position.x = bones.hips.basePos.x + weightShift * (1.0 - walkAmt * 0.5);
+    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.07 + walkAmt * Math.abs(Math.sin(walkPhase)) * 0.020;
     applyWorldPoseDelta(
       bones.hips,
-      (isListen ? 0.025 : (isActing ? 0.035 : 0.0)) + walkAmt * 0.04,
-      Math.sin(shiftPhase) * 0.045 + torsoTurnY * 0.25 + walkAmt * Math.sin(walkPhase) * 0.07,
-      Math.sin(shiftPhase) * 0.028 + walkAmt * Math.cos(walkPhase) * 0.03,
+      (isListen ? 0.022 : (isActing ? 0.032 : 0.0)) + walkAmt * 0.035,
+      Math.sin(shiftPhase) * 0.055 + torsoTurnY * 0.28 + walkAmt * Math.sin(walkPhase) * 0.08,
+      Math.sin(shiftPhase) * 0.032 + walkAmt * Math.cos(walkPhase) * 0.035,
     );
   }
 
-  // Ноги и носки: плавный перекат шага при moveSpeed > 0 или опора на месте
-  const strideL = walkAmt * Math.sin(walkPhase) * 0.34;
-  const strideR = walkAmt * Math.sin(walkPhase + Math.PI) * 0.34;
-  const legBendL = 0.03 + Math.max(0, Math.sin(shiftPhase)) * 0.045 + kneeBounce * 0.4 + Math.max(0, -strideL) * 0.7;
-  const legBendR = 0.03 + Math.max(0, -Math.sin(shiftPhase)) * 0.045 + kneeBounce * 0.4 + Math.max(0, -strideR) * 0.7;
+  // Ноги и носки: шаг синхронизирован с движением по экрану
+  const strideL = walkAmt * Math.sin(walkPhase) * 0.32;
+  const strideR = walkAmt * Math.sin(walkPhase + Math.PI) * 0.32;
+  const legBendL = 0.04 + Math.max(0, Math.sin(shiftPhase)) * 0.048 + kneeBounce * 0.36 + Math.max(0, -strideL) * 0.72;
+  const legBendR = 0.04 + Math.max(0, -Math.sin(shiftPhase)) * 0.048 + kneeBounce * 0.36 + Math.max(0, -strideR) * 0.72;
 
-  if (bones.thighL) applyWorldPoseDelta(bones.thighL, -legBendL * 0.5 - strideL, 0.03, 0.02);
+  if (bones.thighL) applyWorldPoseDelta(bones.thighL, -legBendL * 0.5 - strideL, 0.035, 0.022);
   if (bones.shinL) applyWorldPoseDelta(bones.shinL, legBendL, 0, 0);
-  if (bones.footL) applyWorldPoseDelta(bones.footL, -legBendL * 0.45 + strideL * 0.4, 0, 0);
-  if (bones.toeL) applyWorldPoseDelta(bones.toeL, walkAmt * Math.max(0, strideL) * 0.35, 0, 0);
+  if (bones.footL) applyWorldPoseDelta(bones.footL, -legBendL * 0.45 + strideL * 0.38, 0, 0);
+  if (bones.toeL) applyWorldPoseDelta(bones.toeL, walkAmt * Math.max(0, strideL) * 0.32, 0, 0);
 
-  if (bones.thighR) applyWorldPoseDelta(bones.thighR, -legBendR * 0.5 - strideR, -0.03, -0.02);
+  if (bones.thighR) applyWorldPoseDelta(bones.thighR, -legBendR * 0.5 - strideR, -0.035, -0.022);
   if (bones.shinR) applyWorldPoseDelta(bones.shinR, legBendR, 0, 0);
-  if (bones.footR) applyWorldPoseDelta(bones.footR, -legBendR * 0.45 + strideR * 0.4, 0, 0);
-  if (bones.toeR) applyWorldPoseDelta(bones.toeR, walkAmt * Math.max(0, strideR) * 0.35, 0, 0);
+  if (bones.footR) applyWorldPoseDelta(bones.footR, -legBendR * 0.45 + strideR * 0.38, 0, 0);
+  if (bones.toeR) applyWorldPoseDelta(bones.toeR, walkAmt * Math.max(0, strideR) * 0.32, 0, 0);
 
-  // 2) Позвоночник и грудная клетка (дыхание, осанка, эмоции)
-  const leanFwd = (isListen ? 0.055 : (isActing ? 0.045 : (isThink ? -0.025 : 0.0)))
-    + wFocused * 0.05 - wAlert * 0.045 + sp * 0.025 + walkAmt * 0.05;
+  // Позвоночник и грудная клетка (естественная осанка, контр-повороты, наклон на эмоциях)
+  const leanFwd = (isListen ? 0.06 : (isActing ? 0.045 : (isThink ? -0.022 : 0.0)))
+    + wFocused * 0.055 - wAlert * 0.045 + sp * 0.025 + walkAmt * 0.048;
   if (bones.spine) {
     applyWorldPoseDelta(
       bones.spine,
-      breathCycle * 0.022 + leanFwd * 0.55 - (actInfo.name === 'stretch' ? actInfo.env * 0.14 : 0),
-      torsoTurnY * 0.38 - Math.sin(shiftPhase) * 0.03 - walkAmt * Math.sin(walkPhase) * 0.05,
-      torsoTiltZ * 0.45 - Math.sin(shiftPhase) * 0.022,
+      breathCycle * 0.024 + leanFwd * 0.52 - (actInfo.name === 'stretch' ? actInfo.env * 0.14 : 0),
+      torsoTurnY * 0.38 - Math.sin(shiftPhase) * 0.04 - walkAmt * Math.sin(walkPhase) * 0.06,
+      torsoTiltZ * 0.45 - Math.sin(shiftPhase) * 0.026 + (poseWaveA - poseWaveB) * 0.025,
     );
   }
   if (bones.chest) {
     applyWorldPoseDelta(
       bones.chest,
-      breathCycle * 0.034 + leanFwd * 0.45 - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0),
-      torsoTurnY * 0.45 + (sp > 0 ? Math.sin(nowS * 1.9) * 0.045 * sp : 0),
-      torsoTiltZ * 0.55 + wCurious * 0.055,
+      breathCycle * 0.036 + leanFwd * 0.48 - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0) + wHappy * 0.03 * Math.sin(nowS * 2.8),
+      torsoTurnY * 0.45 + (sp > 0 ? Math.sin(nowS * 1.9) * 0.055 * sp : Math.sin(nowS * 0.42) * 0.03),
+      torsoTiltZ * 0.55 + wCurious * 0.065 + wHappy * Math.sin(nowS * 2.2) * 0.04,
     );
   }
 
-  // 3) Плечи, руки, локти и кисти — эмоции + речь + ходьба + действия
-  const breathArm = breathCycle * 0.045;
-  const idleDriftL = Math.sin(nowS * 0.85) * 0.048;
-  const idleDriftR = Math.cos(nowS * 0.78) * 0.048;
+  // Живая многосуставная работа рук с запаздыванием фаз (shoulder -> arm -> forearm -> hand)
+  const breathArm = breathCycle * 0.04;
+  const idleDriftL = Math.sin(nowS * 0.85) * 0.04 + poseWaveA * 0.08;
+  const idleDriftR = Math.cos(nowS * 0.78 + 0.6) * 0.04 + poseWaveB * 0.08;
 
-  let armLFwd = 0.06 + breathArm * 0.4 + idleDriftL - strideL * 0.65;
-  let armLOut = 0.045 + breathArm * 0.5 + wHappy * 0.14 + wAlert * 0.18;
-  let armLYaw = 0.05;
-  let foreLFlex = 0.25 + Math.sin(nowS * 0.9) * 0.05 + wHappy * 0.22 + wAlert * 0.35;
-  let handLWave = Math.sin(nowS * 1.1) * 0.07;
+  // Базовая расслабленная стойка: руки мягко согнуты в локтях, слегка у корпуса (без Т-позы и палок)
+  let armLFwd = 0.08 + breathArm * 0.35 + idleDriftL - strideL * 0.60;
+  let armLOut = 0.05 + breathArm * 0.35 + poseWaveA * 0.05;
+  let armLYaw = 0.10 + poseWaveA * 0.08;
+  let foreLFlex = 0.32 + Math.sin(nowS * 0.88 - 0.5) * 0.06 + poseWaveA * 0.22;
+  let handLWave = Math.sin(nowS * 1.05 - 1.0) * 0.09;
 
-  let armRFwd = 0.06 + breathArm * 0.4 + idleDriftR - strideR * 0.65;
-  let armROut = 0.045 + breathArm * 0.5 + wHappy * 0.14 + wAlert * 0.18;
-  let armRYaw = 0.05;
-  let foreRFlex = 0.25 + Math.cos(nowS * 0.85) * 0.05 + wHappy * 0.22 + wAlert * 0.35;
-  let handRWave = Math.cos(nowS * 1.05) * 0.07;
+  let armRFwd = 0.08 + breathArm * 0.35 + idleDriftR - strideR * 0.60;
+  let armROut = 0.05 + breathArm * 0.35 + poseWaveB * 0.05;
+  let armRYaw = 0.10 + poseWaveB * 0.08;
+  let foreRFlex = 0.34 + Math.cos(nowS * 0.82 - 0.5) * 0.06 + poseWaveB * 0.22;
+  let handRWave = Math.cos(nowS * 1.0 - 1.0) * 0.09;
 
+  // Асимметричная речь с мягкой жестикуляцией у груди/плеч (overlapping action)
   if (sp > 0.05) {
-    const gL = Math.sin(nowS * 2.8) * 0.5 + 0.5;
-    const gR = Math.cos(nowS * 2.3 + 0.8) * 0.5 + 0.5;
-    armLFwd += sp * (0.20 + 0.18 * gL);
-    armLOut += sp * (0.09 + 0.10 * Math.sin(nowS * 1.9));
-    armLYaw += sp * (0.18 * Math.sin(nowS * 2.1));
-    foreLFlex += sp * (0.50 + 0.32 * gL);
-    handLWave += sp * (0.30 * Math.sin(nowS * 4.2));
+    const waveR = Math.sin(nowS * 3.1) * 0.5 + 0.5;
+    const waveL = Math.sin(nowS * 2.4 + 1.3) * 0.5 + 0.5;
+    armRFwd += sp * (0.28 + 0.20 * waveR);
+    armROut += sp * (0.14 + 0.08 * Math.sin(nowS * 2.1));
+    armRYaw -= sp * (0.12 + 0.16 * Math.sin(nowS * 1.8));
+    foreRFlex += sp * (0.68 + 0.26 * Math.sin(nowS * 3.1 - 0.45));
+    handRWave += sp * (0.34 * Math.sin(nowS * 4.4 - 0.8));
 
-    armRFwd += sp * (0.22 + 0.18 * gR);
-    armROut += sp * (0.09 + 0.10 * Math.cos(nowS * 1.7));
-    armRYaw += sp * (0.18 * Math.cos(nowS * 2.0));
-    foreRFlex += sp * (0.54 + 0.32 * gR);
-    handRWave += sp * (0.32 * Math.cos(nowS * 4.5));
+    armLFwd += sp * (0.14 + 0.14 * waveL);
+    armLOut += sp * (0.06 + 0.06 * Math.cos(nowS * 1.6));
+    armLYaw += sp * (0.10 * Math.cos(nowS * 1.9));
+    foreLFlex += sp * (0.48 + 0.22 * Math.sin(nowS * 2.4 + 0.8));
+    handLWave += sp * (0.24 * Math.cos(nowS * 3.8));
   } else if (isThink || actInfo.name === 'think') {
     const tk = actInfo.name === 'think' ? Math.max(0.75, actInfo.env) : 1.0;
-    armRFwd = 0.48 * tk + Math.sin(nowS * 0.9) * 0.04;
-    armROut = -0.10 * tk;
-    armRYaw = -0.28 * tk;
-    foreRFlex = 1.28 * tk + Math.sin(nowS * 1.1) * 0.05;
-    handRWave = 0.18;
+    // Задумчивый жест: правая рука к подбородку, левая поддерживает под локоть
+    armRFwd = 0.52 * tk + Math.sin(nowS * 0.85) * 0.03;
+    armROut = -0.06 * tk;
+    armRYaw = -0.34 * tk;
+    foreRFlex = 1.42 * tk + Math.sin(nowS * 1.05 - 0.4) * 0.04;
+    handRWave = 0.22;
 
-    armLFwd = 0.18;
-    armLOut = -0.02;
-    armLYaw = -0.22;
-    foreLFlex = 0.62;
+    armLFwd = 0.26;
+    armLOut = -0.04;
+    armLYaw = -0.38;
+    foreLFlex = 0.92;
+    handLWave = -0.08;
   } else if (isListen) {
-    armLFwd = 0.12 + breathArm * 0.3;
-    armRFwd = 0.12 + breathArm * 0.3;
-    foreLFlex = 0.38;
-    foreRFlex = 0.38;
+    // Внимательное слушание: корпус чуть вперёд, спокойные руки у поясницы
+    armLFwd = 0.14 + breathArm * 0.3;
+    armRFwd = 0.14 + breathArm * 0.3;
+    armLYaw = -0.14;
+    armRYaw = -0.14;
+    foreLFlex = 0.48;
+    foreRFlex = 0.48;
   } else if (isActing || isConfirm) {
-    armLFwd = 0.24 + Math.sin(nowS * 2.1) * 0.08;
-    armRFwd = 0.24 + Math.cos(nowS * 2.1) * 0.08;
-    armLOut = 0.11;
-    armROut = 0.11;
-    foreLFlex = 0.56 + Math.sin(nowS * 2.4) * 0.10;
-    foreRFlex = 0.56 + Math.cos(nowS * 2.4) * 0.10;
+    armLFwd = 0.28 + Math.sin(nowS * 2.0) * 0.07;
+    armRFwd = 0.28 + Math.cos(nowS * 2.0) * 0.07;
+    armLOut = 0.12;
+    armROut = 0.12;
+    foreLFlex = 0.72 + Math.sin(nowS * 2.2 - 0.3) * 0.10;
+    foreRFlex = 0.72 + Math.cos(nowS * 2.2 - 0.3) * 0.10;
+  } else if (wHappy > 0.25) {
+    // Живая радостная асимметрия (левая рука у бедра/груди, правая приветливо согнута, а не просто «подняты палки»)
+    armLFwd += wHappy * 0.14;
+    armLOut += wHappy * 0.16;
+    armLYaw -= wHappy * 0.18;
+    foreLFlex += wHappy * 0.68;
+    handLWave += wHappy * 0.20 * Math.sin(nowS * 3.4);
+
+    armRFwd += wHappy * (0.28 + 0.08 * Math.sin(nowS * 3.0));
+    armROut += wHappy * 0.24;
+    armRYaw -= wHappy * 0.15;
+    foreRFlex += wHappy * (0.86 + 0.12 * Math.sin(nowS * 3.0 - 0.4));
+    handRWave += wHappy * 0.28 * Math.sin(nowS * 4.2);
   } else if (wCurious > 0.25) {
-    // Любопытный жест одной рукой
-    armRFwd += wCurious * 0.22;
-    foreRFlex += wCurious * 0.58;
+    // Любопытство: рука приподнята к лицу согнутым локтем, наклон головы
+    armRFwd += wCurious * 0.36;
+    armRYaw -= wCurious * 0.26;
+    foreRFlex += wCurious * 0.98;
     handRWave += wCurious * 0.22;
+    armLFwd += wCurious * 0.10;
+    foreLFlex += wCurious * 0.35;
   } else if (wFocused > 0.25) {
-    // Собранная уверенная поза
-    armLFwd += wFocused * 0.16;
-    armRFwd += wFocused * 0.16;
-    foreLFlex += wFocused * 0.48;
-    foreRFlex += wFocused * 0.48;
+    // Собранность: руки мягко сведены спереди
+    armLFwd += wFocused * 0.20;
+    armRFwd += wFocused * 0.20;
+    armLYaw -= wFocused * 0.24;
+    armRYaw -= wFocused * 0.24;
+    foreLFlex += wFocused * 0.72;
+    foreRFlex += wFocused * 0.72;
+  } else if (wAlert > 0.25) {
+    // Настороженность: локти согнуты, ладони наготове на уровне груди
+    armLFwd += wAlert * 0.24;
+    armRFwd += wAlert * 0.24;
+    armLOut += wAlert * 0.18;
+    armROut += wAlert * 0.18;
+    foreLFlex += wAlert * 0.85;
+    foreRFlex += wAlert * 0.85;
   }
 
   // Разовые яркие действия-анимации
   if (actInfo.env > 0.01) {
     const e = actInfo.env;
     if (actInfo.name === 'wave') {
-      armRFwd = 0.55 * e;
-      armROut = 1.28 * e;
-      foreRFlex = (1.15 + 0.36 * Math.sin(nowS * 10.5)) * e;
-      handRWave = Math.sin(nowS * 10.5) * 0.48 * e;
+      armRFwd = 0.48 * e;
+      armROut = 1.08 * e;
+      foreRFlex = (1.18 + 0.32 * Math.sin(nowS * 10.0)) * e;
+      handRWave = Math.sin(nowS * 10.0 - 0.3) * 0.45 * e;
     } else if (actInfo.name === 'celebrate') {
-      armLFwd = 0.42 * e;
-      armRFwd = 0.42 * e;
-      armLOut = 1.38 * e;
-      armROut = 1.38 * e;
-      foreLFlex = (0.65 + 0.24 * Math.sin(nowS * 9.0)) * e;
-      foreRFlex = (0.65 + 0.24 * Math.cos(nowS * 9.0)) * e;
+      armLFwd = 0.36 * e;
+      armRFwd = 0.36 * e;
+      armLOut = 1.12 * e;
+      armROut = 1.12 * e;
+      foreLFlex = (0.72 + 0.22 * Math.sin(nowS * 8.5)) * e;
+      foreRFlex = (0.72 + 0.22 * Math.cos(nowS * 8.5)) * e;
     } else if (actInfo.name === 'stretch') {
-      armLFwd = 0.35 * e;
-      armRFwd = 0.35 * e;
-      armLOut = 1.15 * e;
-      armROut = 1.15 * e;
-      foreLFlex = 0.18;
-      foreRFlex = 0.18;
+      armLFwd = 0.32 * e;
+      armRFwd = 0.32 * e;
+      armLOut = 0.92 * e;
+      armROut = 0.92 * e;
+      foreLFlex = 0.38;
+      foreRFlex = 0.38;
     }
   }
 
   if (nodTap > 0.02) {
-    armRFwd += nodTap * 0.24;
-    armROut += nodTap * 0.18;
-    foreRFlex += nodTap * 0.48;
+    armRFwd += nodTap * 0.22;
+    armROut += nodTap * 0.14;
+    foreRFlex += nodTap * 0.45;
   }
 
-  const shLift = breathCycle * 0.028 + sp * 0.03 + wHappy * 0.04 + wAlert * 0.06;
-  if (bones.shoulderL) applyWorldPoseDelta(bones.shoulderL, 0, 0, shLift);
-  if (bones.shoulderR) applyWorldPoseDelta(bones.shoulderR, 0, 0, -shLift);
+  const shLiftL = breathCycle * 0.024 + sp * 0.025 + wHappy * 0.035 + wAlert * 0.055;
+  const shLiftR = breathCycle * 0.024 + sp * 0.032 + wHappy * 0.045 + wAlert * 0.055;
+  if (bones.shoulderL) applyWorldPoseDelta(bones.shoulderL, 0, 0, shLiftL);
+  if (bones.shoulderR) applyWorldPoseDelta(bones.shoulderR, 0, 0, -shLiftR);
 
   if (bones.armL) applyWorldPoseDelta(bones.armL, -armLFwd, armLYaw, armLOut);
-  if (bones.foreL) applyWorldPoseDelta(bones.foreL, -foreLFlex, 0.08, -0.05);
-  if (bones.handL) applyWorldPoseDelta(bones.handL, -handLWave * 0.4, handLWave * 0.5, handLWave);
+  if (bones.foreL) applyWorldPoseDelta(bones.foreL, -foreLFlex, 0.10, -0.05);
+  if (bones.handL) applyWorldPoseDelta(bones.handL, -handLWave * 0.35, handLWave * 0.55, handLWave);
 
   if (bones.armR) applyWorldPoseDelta(bones.armR, -armRFwd, -armRYaw, -armROut);
-  if (bones.foreR) applyWorldPoseDelta(bones.foreR, -foreRFlex, -0.08, 0.05);
-  if (bones.handR) applyWorldPoseDelta(bones.handR, -handRWave * 0.4, -handRWave * 0.5, -handRWave);
+  if (bones.foreR) applyWorldPoseDelta(bones.foreR, -foreRFlex, -0.10, 0.05);
+  if (bones.handR) applyWorldPoseDelta(bones.handR, -handRWave * 0.35, -handRWave * 0.55, -handRWave);
 
-  // 4) Шея, голова и челюсть (включая правильный знак вертикального взгляда!)
+  // Шея, голова и челюсть
   const headPitch = swayX
-    + (isThink ? -0.07 : (isListen ? 0.04 : 0.0))
-    + wFocused * 0.055
-    - wAlert * 0.07
+    + (isThink ? -0.075 : (isListen ? 0.045 : 0.0))
+    + wFocused * 0.05
+    - wAlert * 0.065
     - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0);
   const headYaw = swayY + (pointerActive ? state.lookX * 0.12 : 0.0);
-  const headRoll = wCurious * 0.18
-    + (isThink ? -0.065 + Math.sin(nowS * 0.77) * 0.022 : Math.sin(nowS * 0.59) * 0.028)
-    + (wHappy * Math.sin(nowS * 2.6) * 0.05);
+  const headRoll = wCurious * 0.20
+    + (isThink ? -0.07 + Math.sin(nowS * 0.77) * 0.024 : Math.sin(nowS * 0.59) * 0.032)
+    + (wHappy * Math.sin(nowS * 2.5) * 0.06);
 
   if (bones.neck) {
     applyWorldPoseDelta(bones.neck, headPitch * 0.36, headYaw * 0.38, headRoll * 0.35);
@@ -2979,17 +3423,19 @@ function stepLiveness(nowS, dt) {
 
   const actInfo = activeActionEnvelope(nowS);
 
-  if (builtinRig && builtinRig.isNoah) {
-    const isThink = state.aiState === 'thinking' ? 1.0 : 0.0;
-    const isAct = state.aiState === 'acting' ? 1.0 : 0.0;
-    const isListen = state.aiState === 'listening' ? 1.0 : 0.0;
-    const speedMult = 1.0 + isThink * 0.8 + isAct * 1.1 + (state.speaking ? 0.5 : 0.0);
-    stepReactorEq(builtinRig, nowS, speedMult, isThink, isAct, isListen);
-    builtinRig.ringA.rotation.z = nowS * 0.65 * speedMult;
-    builtinRig.crownHalo.rotation.z = Math.sin(nowS * 1.1) * 0.08;
-    builtinRig.crownHalo.position.y = 0.265 + state.mouth * 0.014;
+  // Синхронизированный со скоростью окна счётчик шага (`stridePx ≈ 115 px/шаг`)
+  if (state.moveSpeed > 0.04) {
+    const pxSpeed = Math.max(40.0, Number(state.movePxPerSec) || 68.0);
+    state.walkCycle += dt * (pxSpeed / 115.0) * Math.PI * 2.0;
+  }
 
+  if (builtinRig && builtinRig.isNoahSphere) {
+    stepBuiltinNoahSphereRig(nowS, pointerActive, swayX, swayY, actInfo);
+  } else if (builtinRig && builtinRig.isAria) {
+    stepBuiltinAriaRig(nowS, pointerActive, swayX, swayY, actInfo);
+  } else if (builtinRig && builtinRig.isAnime) {
     stepHumanoidBones(builtinRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo);
+    stepAnimeSprings(builtinRig, nowS, Math.min(1.0, state.moveSpeed), state.walkCycle);
     updateExpressiveFace(
       builtinRig.face,
       nowS,
@@ -3000,11 +3446,9 @@ function stepLiveness(nowS, dt) {
       state.mouthWidth,
       state.emoWeights,
     );
-    const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
+    const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.45, -0.52, 0.52) : 0.0;
     activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
     activeRoot.rotation.x = state.orbitPitch * 0.45;
-  } else if (builtinRig && builtinRig.isAria) {
-    stepBuiltinAriaRig(nowS, pointerActive, swayX, swayY, actInfo);
   } else if (currentVrm) {
     const em = currentVrm.expressionManager;
     if (em) {
@@ -3173,12 +3617,13 @@ window.NoahAvatarAPI = {
     state.pointerY = Math.max(-1.0, Math.min(1.0, Number(ny) || 0.0));
     state.pointerUntil = performance.now() / 1000 + 2.8;
   },
-  setMoving(vx = 0, vy = 0) {
+  setMoving(vx = 0, vy = 0, pxPerSec = 0) {
     const x = Math.max(-1.0, Math.min(1.0, Number(vx) || 0.0));
     const y = Math.max(-1.0, Math.min(1.0, Number(vy) || 0.0));
     state.moveVx = x;
     state.moveVy = y;
     state.moveSpeed = Math.min(1.0, Math.hypot(x, y));
+    state.movePxPerSec = Math.max(0.0, Number(pxPerSec) || 0.0);
   },
   triggerNod() {
     state.nodImpulse = 1.0;
@@ -3223,7 +3668,7 @@ window.NoahAvatarAPI = {
       return await loadExternalModel(modelUrl, style.endsWith('.vrm') || modelUrl.endsWith('.vrm') ? 'vrm' : 'glb');
     }
     loadNonce += 1;
-    buildBuiltinSphere(state.style === 'aria-3d');
+    buildBuiltinSphere(state.style);
     applyAccentColor();
     return { ok: true, mode: 'builtin', style: state.style };
   },
@@ -3275,7 +3720,7 @@ if (initThree()) {
   if (initModel) {
     loadExternalModel(initModel).then(() => applyAccentColor());
   } else {
-    buildBuiltinSphere(initStyle === 'aria-3d');
+    buildBuiltinSphere(initStyle);
     applyAccentColor();
   }
   requestAnimationFrame(animate);

@@ -266,16 +266,33 @@ def enumerate_desktop_windows(
 
 
 def is_fullscreen_app_active(
-    windows: Sequence[DesktopWindow],
-    screen: ScreenBounds,
+    windows: Sequence[DesktopWindow] | None = None,
+    screen: ScreenBounds | None = None,
     tolerance: int = 16,
 ) -> bool:
-    """True, если активное окно (или крупное окно на переднем плане) занимает весь экран."""
+    """True, если активное стороннее окно (не Ной/Островок) занимает весь экран."""
+    if windows is None:
+        windows = enumerate_desktop_windows(
+            exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
+        )
     if not windows:
         return False
+    if screen is None:
+        sw, sh = 1920, 1080
+        if os.name == "nt":
+            try:
+                import ctypes
+                sw = max(640, int(ctypes.windll.user32.GetSystemMetrics(0)))
+                sh = max(480, int(ctypes.windll.user32.GetSystemMetrics(1)))
+            except Exception:
+                pass
+        screen = ScreenBounds(0, 0, sw, sh)
     sw = screen.width
     sh = screen.height
     for w in windows:
+        t_low = str(w.title or "").lower()
+        if any(k in t_low for k in ("noah", "ной", "noahisland")):
+            continue
         if not w.is_foreground and len(windows) > 1:
             continue
         covers_x = w.left <= screen.left + tolerance and w.right >= screen.right - tolerance
