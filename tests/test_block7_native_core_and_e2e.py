@@ -1,0 +1,69 @@
+"""Тесты Блока 7: C++20 Native Core (.so / .dll) и паритет с Python fallback."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch):
+    # Собираем C++20 библиотеки на POSIX (где есть g++/make)
+    res = subprocess.run(
+        ["make", "-C", str(ROOT / "native")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode == 0, f"native build failed:\n{res.stdout}\n{res.stderr}"
+
+    import noah.native_core as nc
+
+    # Тестовые данные
+    samples = [0, 500, -500, 1200, -1200, 3000, -3000, 1500]
+    ref = [0, 100, -100, 200, -200, 500, -500, 300]
+    probe_dir = tmp_path / "scan_tree"
+    (probe_dir / "sub").mkdir(parents=True)
+    (probe_dir / ".git").mkdir()
+    (probe_dir / "a.txt").write_text("hello", encoding="utf-8")
+    (probe_dir / "sub" / "b.md").write_text("world", encoding="utf-8")
+    (probe_dir / ".git" / "ignored.txt").write_text("x", encoding="utf-8")
+
+    # 1) Нативный C++20 режим
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st_nat = nc.reload_native()
+    assert st_nat["io_loaded"] is True
+    assert st_nat["index_loaded"] is True
+    assert st_nat["game_loaded"] is True
+
+    rms_nat = nc.rms_i16(samples)
+    vad_nat = nc.vad_active_i16(samples, threshold_rms=800.0)
+    aec_nat = nc.aec_subtract_i16(samples, ref, gain=0.8)
+    fnv_nat = nc.fast_fnv1a("Ной Native Core 2026")
+    cnt_nat = nc.count_files_fast(probe_dir)
+    pos_nat = nc.smooth_pos(10.0, 20.0, 110.0, 220.0, alpha=0.25)
+    clamped_nat = nc.clamp_frame(-50, 2000, 300, 400, 1920, 1080)
+
+    # 2) Чистый Python fallback режим
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    st_py = nc.reload_native()
+    assert st_py["io_loaded"] is False
+    assert st_py["index_loaded"] is False
+    assert st_py["game_loaded"] is False
+
+    assert abs(rms_nat - nc.rms_i16(samples)) < 1e-6
+    assert vad_nat is nc.vad_active_i16(samples, threshold_rms=800.0)
+    assert aec_nat == nc.aec_subtract_i16(samples, ref, gain=0.8)
+    assert fnv_nat == nc.fast_fnv1a("Ной Native Core 2026")
+    assert cnt_nat == 2
+    assert cnt_nat == nc.count_files_fast(probe_dir)
+    assert pos_nat == nc.smooth_pos(10.0, 20.0, 110.0, 220.0, alpha=0.25)
+    assert clamped_nat == (0, 680)
+    assert clamped_nat == nc.clamp_frame(-50, 2000, 300, 400, 1920, 1080)
+
+    # Восстанавливаем нормальное состояние модуля для последующих тестов
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

@@ -1,0 +1,38 @@
+name: Build Native Core (C++20)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main', 'arena/*']
+    paths:
+      - 'native/**'
+      - '.github/workflows/build_native.yml'
+
+jobs:
+  build-native:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: ubuntu-latest
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build shared libraries
+        run: cmake --build native/build --config Release
+
+      - name: Upload native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: noah-native-${{ matrix.name }}
+          path: |
+            native/build/**/*.dll
+            native/build/**/*.so
+            native/build/*.dll
+            native/build/*.so

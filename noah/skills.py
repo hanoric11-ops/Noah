@@ -621,6 +621,8 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "pwa": ["mobile-pwa-deck"],
     "мобильный пульт": ["mobile-pwa-deck"],
     "пульт на телефон": ["mobile-pwa-deck"],
+    "native core": ["native-core"],
+    "нативное ядро": ["native-core"],
     "hardener": ["nemo-helix-hardener"],
     "редтим": ["nemo-helix-hardener"],
     "switchyard": ["nemo-helix-switchyard"],

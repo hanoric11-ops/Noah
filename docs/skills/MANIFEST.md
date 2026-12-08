@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **414** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **415** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -211,6 +211,7 @@
 - **music-practice** — Занятия музыкой: Составление графика музыкальных репетиций и упражнений на инструменте или вокале.
 - **music-services** — Музыкальные сервисы и системный плеер: Управление музыкой (пауза, следующий/предыдущий трек, громкость, что сейчас играет) и поиск треков в Яндекс.Музыке, VK, YouTube Music, Spotify и SoundCloud.
 - **music-theory** — Теория музыки: Объяснение нотной грамоты, гамм, аккордов, гармонии и музыкальных размеров.
+- **native-core** — Нативное C++20-ядро (Native Core) с Python fallback: Кросс-платформенные C++20 модули (noah_native_io, noah_native_index, noah_game_layer) для низкоуровневого VAD/AEC, быстрого подсчёта файлов и сглаживания координат с 100% Python fallback.
 - **ncats-arax** — Queries the NCATS Translator ARAX production API for bounded, typed, provenance-rich one-hop and endpoint-pinned two-hop biomedical knowledge-graph relationships. Use for Biolink-constrained RTX-KG2 lookup, explicit selected-provider ARAX federation, separate entity normalization, qualifier-aware graph traversal, and inspection of TRAPI edge bindings, publications, and knowledge-source provenance. Do not use for inference, ranking, open-ended pathfinding, clinical guidance, or sensitive queries.
 - **nemo-helix-compass** — NeMo Compass — анализ трейсов диалогов и вызовов инструментов Ноя, выявление повторяющихся сбоев, аномалий задержек, нарушений политик и формирование устойчивых Insights и eval-кейсов. Trigger: compass, трейсы, инсайты, анализ сбоев, trace analysis.
 - **nemo-helix-evals** — NeMo Evals & Eval Author — оценка качества, точности и безопасности агента по метрикам ExactMatch, Token F1, BLEU, NumberCheck, ToolCallAccuracy и LLM-Judge в режиме closed-book или open-book. Trigger: evals, оценка агента, метрики, bleu, f1, closed book, eval author.
