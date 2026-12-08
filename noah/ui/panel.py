@@ -4798,7 +4798,7 @@ class Panel(QMainWindow):
         odv.addWidget(self.mind_mod_result)
         v.addWidget(mod_card)
 
-        # ---------------- граф знаний (v0.33.27)
+        # ---------------- граф знаний (v0.33.27 + Блок 3 интерактивный холст)
         gr_card = self._card()
         gv = QVBoxLayout(gr_card)
         gv.setContentsMargins(16, 14, 16, 14)
@@ -4806,6 +4806,11 @@ class Panel(QMainWindow):
         ghead = QHBoxLayout()
         ghead.addWidget(self._card_title("Граф знаний — связи между сущностями"))
         ghead.addStretch(1)
+        b_gsync = QPushButton("↻ Синхронизировать из памяти")
+        b_gsync.setObjectName("ghost")
+        b_gsync.setCursor(Qt.PointingHandCursor)
+        b_gsync.clicked.connect(self._mind_graph_sync)
+        ghead.addWidget(b_gsync)
         b_gstat = QPushButton("Статистика")
         b_gstat.setObjectName("ghost")
         b_gstat.setCursor(Qt.PointingHandCursor)
@@ -4824,6 +4829,13 @@ class Panel(QMainWindow):
         grow.addWidget(b_gfind)
         grow.addStretch(1)
         gv.addLayout(grow)
+        try:
+            from noah.knowledge_graph_view import create_knowledge_graph_canvas
+            self.mind_graph_canvas = create_knowledge_graph_canvas(gr_card)
+            self.mind_graph_canvas.nodeSelected.connect(self._on_graph_node_selected)
+            gv.addWidget(self.mind_graph_canvas)
+        except Exception:
+            self.mind_graph_canvas = None
         self.mind_graph_v = QLabel("Граф знаний: вызовите статистику или поищите сущность.")
         self.mind_graph_v.setObjectName("pageSub")
         self.mind_graph_v.setWordWrap(True)
@@ -4888,6 +4900,7 @@ class Panel(QMainWindow):
         self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
         self.bus.send({"type": "mind.list", "kind": "modules"})
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
         self.bus.send({"type": "agents.status"})
 
     def _refresh_agents_pool(self) -> None:
@@ -5968,12 +5981,17 @@ class Panel(QMainWindow):
         self.avp_cb_roam = QCheckBox("Гулять по экрану")
         self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
         self.avp_cb_roam.toggled.connect(self._on_avatar_roaming_toggled)
+        self.avp_cb_perch = QCheckBox("Садиться на окна")
+        self.avp_cb_perch.setChecked(bool(self.cfg.get("ui", {}).get("avatar_perch", True)))
+        self.avp_cb_perch.setToolTip("Во время прогулки аватар может присаживаться на верхнюю кромку открытых окон.")
+        self.avp_cb_perch.toggled.connect(self._on_avatar_perching_toggled)
         btn_reset_pos = QPushButton("⌖ Сбросить место")
         btn_reset_pos.setObjectName("miniGhost")
         btn_reset_pos.setCursor(Qt.PointingHandCursor)
         btn_reset_pos.clicked.connect(self._avatar_reset_position)
         vis_row.addWidget(self.avp_cb_show)
         vis_row.addWidget(self.avp_cb_roam)
+        vis_row.addWidget(self.avp_cb_perch)
         vis_row.addWidget(btn_reset_pos)
         form.addRow("Оверлей:", vis_row)
         cv.addLayout(form)
@@ -6169,6 +6187,10 @@ class Panel(QMainWindow):
             self.avp_cb_roam.blockSignals(True)
             self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
             self.avp_cb_roam.blockSignals(False)
+        if hasattr(self, "avp_cb_perch"):
+            self.avp_cb_perch.blockSignals(True)
+            self.avp_cb_perch.setChecked(bool(self.cfg.get("ui", {}).get("avatar_perch", True)))
+            self.avp_cb_perch.blockSignals(False)
         self._relayout_avatar_page()
         self._rebuild_avatar_gallery()
 
@@ -6481,6 +6503,22 @@ class Panel(QMainWindow):
         try:
             fresh = cfgmod.load()
             fresh.setdefault("ui", {})["avatar_roaming"] = val
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_perching_toggled(self, checked: bool) -> None:
+        val = bool(checked)
+        self.cfg.setdefault("ui", {})["avatar_perch"] = val
+        if self.avatar is not None and hasattr(self.avatar, "set_perching"):
+            self.avatar.set_perching(val)
+        if hasattr(self, "avp_cb_perch"):
+            self.avp_cb_perch.blockSignals(True)
+            self.avp_cb_perch.setChecked(val)
+            self.avp_cb_perch.blockSignals(False)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_perch"] = val
             cfgmod.save(fresh)
         except Exception:
             pass
@@ -6862,13 +6900,30 @@ class Panel(QMainWindow):
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
+
+    def _mind_graph_sync(self) -> None:
+        self.mind_graph_v.setText("Синхронизирую память, проекты и предпочтения в граф…")
+        self.bus.send({"type": "mind.action", "action": "graph_sync"})
+
+    def _on_graph_node_selected(self, name: str) -> None:
+        nm = str(name or "").strip()
+        if not nm:
+            return
+        if hasattr(self, "mind_graph_text"):
+            self.mind_graph_text.setText(nm)
+        self.bus.send({"type": "mind.action", "action": "graph_query", "name": nm})
 
     def _mind_graph_find(self) -> None:
         name = self.mind_graph_text.text().strip()
         if not name:
+            self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
             return
+        if getattr(self, "mind_graph_canvas", None) is not None:
+            self.mind_graph_canvas.set_selected(name)
         self.bus.send({"type": "mind.action", "action": "graph_query",
                        "name": name})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot", "query": name})
 
     def _fill_mind_notes(self, items: list) -> None:
         self.mind_notes_list.clear()
@@ -8164,6 +8219,10 @@ class Panel(QMainWindow):
         self.cb_weather_auto = QCheckBox("Загружать погоду на Главной автоматически при запуске")
         self.cb_weather_auto.setChecked(bool(self.cfg.get("ui", {}).get("home_weather_auto", False)))
         flu.addRow(self.cb_weather_auto)
+        self.cb_companion_life = QCheckBox("Companion Life — бережная фоновая забота (тихие часы, пауза в играх)")
+        self.cb_companion_life.setChecked(bool((self.cfg.get("companion_life") or {}).get("enabled", True)))
+        self.cb_companion_life.setToolTip("Мягкие редкие уведомления (утро/вечер, отдых для глаз, перегруз ОЗУ/диска) строго вне игр и тихих часов.")
+        flu.addRow(self.cb_companion_life)
         self.cb_autostart = QCheckBox("Запускать Ной вместе с системой (скрыто, в трее)")
         try:
             from noah.actions.system import autostart_enabled
@@ -10763,13 +10822,36 @@ class Panel(QMainWindow):
                 else:
                     self.mind_graph_v.setText(
                         f"Граф знаний: вершин {n_nodes}, связей {n_edges}.")
+            elif action in ("graph_snapshot", "graph_sync"):
+                snap = result.get("snapshot") or {}
+                if getattr(self, "mind_graph_canvas", None) is not None:
+                    self.mind_graph_canvas.set_graph(snap)
+                st_g = snap.get("stats") or {}
+                synced = snap.get("synced") or {}
+                n_all = int(st_g.get("total_nodes", 0) or 0)
+                e_all = int(st_g.get("total_edges", 0) or 0)
+                n_sh = int(st_g.get("shown_nodes", 0) or 0)
+                e_sh = int(st_g.get("shown_edges", 0) or 0)
+                add_e = int(synced.get("added_edges", 0) or 0)
+                if n_all == 0:
+                    self.mind_graph_v.setText(
+                        "Граф знаний пока пуст — расскажите о себе или нажмите «↻ Синхронизировать из памяти»."
+                    )
+                else:
+                    suffix = f" (+новых связей: {add_e})" if action == "graph_sync" and add_e > 0 else ""
+                    self.mind_graph_v.setText(
+                        f"Граф знаний: вершин {n_all}, связей {e_all} (показано {n_sh}/{e_sh}){suffix}. Клик по узлу покажет детали."
+                    )
             elif action == "graph_query":
                 node = result.get("node") or {}
+                nm_sel = str(node.get("name") or "")
+                if nm_sel and getattr(self, "mind_graph_canvas", None) is not None:
+                    self.mind_graph_canvas.set_selected(nm_sel)
                 links = [f"{l.get('relation', '?')} → {l.get('to', '?')}"
                          for l in node.get("links", [])]
                 inbound = [f"{l.get('from', '?')} → {l.get('relation', '?')}"
                            for l in node.get("inbound", [])]
-                lines = [f"Сущность «{node.get('name', '')}»:"]
+                lines = [f"Сущность «{nm_sel}»:"]
                 lines += ["· " + l for l in links]
                 lines += ["· " + l for l in inbound]
                 self.mind_graph_v.setText("\n".join(lines))
@@ -11007,6 +11089,23 @@ class Panel(QMainWindow):
         elif mtype == "dictation.result":
             if msg.get("message"):
                 self._toast("Диктовка", str(msg.get("message")), 4000)
+        elif mtype in ("companion_life.pulse", "companion_life.result"):
+            ev = msg.get("event") if isinstance(msg.get("event"), dict) else None
+            if ev:
+                ttl = str(ev.get("title") or APP_NAME)
+                txt = str(ev.get("text") or "")
+                emo = str(ev.get("emotion") or "happy")
+                if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+                    try:
+                        self.avatar.set_emotion(emo, 6.0)
+                    except Exception:
+                        pass
+                self._show_banner(ttl, txt, 9000)
+                if self.island is not None and hasattr(self.island, "show_notification"):
+                    try:
+                        self.island.show_notification(ttl, txt)
+                    except Exception:
+                        pass
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -11677,6 +11776,8 @@ class Panel(QMainWindow):
             cfg["ui"]["island_enabled"] = self.cb_island.isChecked()
         if hasattr(self, "cb_weather_auto"):
             cfg["ui"]["home_weather_auto"] = self.cb_weather_auto.isChecked()
+        if hasattr(self, "cb_companion_life"):
+            cfg.setdefault("companion_life", {})["enabled"] = self.cb_companion_life.isChecked()
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
@@ -12629,7 +12730,15 @@ class Panel(QMainWindow):
             rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
             cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
             roam = bool(self.cfg.get("ui", {}).get("avatar_roaming", True))
-            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam, roaming=roam)
+            perch = bool(self.cfg.get("ui", {}).get("avatar_perch", True))
+            self.avatar = Avatar(
+                size=size,
+                fps=fps,
+                renderer=rend,
+                camera_mode=cam,
+                roaming=roam,
+                perching=perch,
+            )
             # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
             _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
@@ -12649,6 +12758,8 @@ class Panel(QMainWindow):
             self.avatar.sizeChanged.connect(self._on_avatar_size_changed)
             self.avatar.cameraModeChanged.connect(self._on_avatar_camera_changed)
             self.avatar.roamingChanged.connect(self._on_avatar_roaming_toggled)
+            if hasattr(self.avatar, "perchingChanged"):
+                self.avatar.perchingChanged.connect(self._on_avatar_perching_toggled)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()

@@ -92,6 +92,7 @@ let mixer = null;
 let builtinRig = null;
 let glbRig = null;
 let vrmRig = null;
+let vrmLookTarget = null;
 let groundShadow = null;
 let rimLight = null;
 let keyLight = null;
@@ -307,6 +308,10 @@ function clearModel() {
   builtinRig = null;
   glbRig = null;
   vrmRig = null;
+  if (vrmLookTarget && scene) {
+    try { scene.remove(vrmLookTarget); } catch (_e) {}
+  }
+  vrmLookTarget = null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2397,6 +2402,16 @@ async function loadExternalModel(url, _kindHint = 'auto') {
       state.mode = 'vrm';
       normalizeExternalRoot(activeRoot);
       vrmRig = bindVrmBones(vrm);
+      if (vrm.lookAt) {
+        try {
+          vrmLookTarget = new THREE.Object3D();
+          vrmLookTarget.position.set(0, 1.48, 1.8);
+          scene.add(vrmLookTarget);
+          vrm.lookAt.target = vrmLookTarget;
+        } catch (_e) {
+          vrmLookTarget = null;
+        }
+      }
     } else {
       activeRoot = gltf.scene;
       state.mode = 'glb';
@@ -2993,6 +3008,13 @@ function stepLiveness(nowS, dt) {
       em.setValue('relaxed', (state.emoWeights.focused || 0) * 0.42);
       em.setValue('angry', 0.0);
       em.setValue('sad', 0.0);
+    }
+    if (vrmLookTarget && currentVrm.lookAt) {
+      vrmLookTarget.position.set(
+        THREE.MathUtils.clamp(state.lookX * 0.95, -1.2, 1.2),
+        1.44 + THREE.MathUtils.clamp(-state.lookY * 0.65, -0.7, 0.7),
+        1.8,
+      );
     }
     if (vrmRig && vrmRig.hasBones) {
       stepHumanoidBones(vrmRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo);

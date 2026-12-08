@@ -241,6 +241,7 @@ DEFAULTS: dict = {
         "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
         "avatar_camera": "portrait", # ракурс 3D-камеры: portrait | bust | full
         "avatar_roaming": True,      # живое перемещение аватара по экрану (можно отключить)
+        "avatar_perch": True,        # присаживаться на верхние кромки открытых окон (Window Perching)
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "island_enabled": True,      # плавающий Островок Ноя сверху экрана
@@ -486,6 +487,16 @@ DEFAULTS: dict = {
             "capable_model": "",
             "efficient_model": "",
         },
+    },
+    # Блок 3: Companion Life — бережная фоновая забота с тихими часами и анти-спам бюджетом
+    "companion_life": {
+        "enabled": True,
+        "quiet_start_hour": 23,
+        "quiet_end_hour": 8,
+        "min_cooldown_min": 45,
+        "break_interval_min": 90,
+        "daily_limit": 6,
+        "allow_sound": False,
     },
 }
 

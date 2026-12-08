@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **405** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **408** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -65,6 +65,7 @@
 - **coloring-guide** — Раскрашивание и иллюстрация: Советы по раскрашиванию и иллюстрации: выбор материалов, светотень и пошаговая техника.
 - **comic-drawing** — Создание комиксов: Разработка комиксов и раскадровок: композиция панелей, сюжет и визуальный стиль.
 - **communication-skills** — Навыки общения: Улучшение коммуникации: ясность изложения, активное слушание и конструктивная обратная связь.
+- **companion-life** — Companion Life (фоновая жизнь Ноя): Бережная фоновая забота ассистента с тихими часами, анти-спам бюджетом, перерывами для отдыха и паузой «Не беспокоить».
 - **conflict-resolution** — Разрешение конфликтов: Тактики урегулирования спорных ситуаций: конструктивный диалог, поиск компромиссов и снятие напряжения.
 - **consciousness-council** — Structures a multi-perspective council exercise for decisions, research trade-offs, and creative challenges. Simulates thinking archetypes, separates evidence from assumptions and values, and synthesizes a conditional recommendation. Use when the user requests a council, panel, devil's advocate analysis, "mind council", or deliberate comparison of perspectives on a difficult choice.
 - **content-creation** — Создание контента: Подготовка контента для блогов, видео и соцсетей: идеи, план, структура и черновики.
@@ -169,6 +170,7 @@
 - **invitation-draft** — Тексты приглашений: Написание приглашений на встречи, праздники и деловые мероприятия в подходящем стиле.
 - **iso-standards-readiness** — Prepares and structurally reviews readiness evidence for ISO management-system and laboratory-competence standards - ISO 13485 medical device QMS, ISO 14971 device risk management, ISO/IEC 17025 testing and calibration laboratories, and ISO 15189 medical laboratories. Use when organizing declared scope, controlled documents, risk-management files, scope of accreditation, traceability, CAPA, external-provider controls, or bounded local evidence manifests, and when separating ISO certification from laboratory accreditation, FDA QMSR inspection, CLIA certification, MDSAP, and EU MDR/IVDR evidence boundaries. Not for legal applicability, compliance, certification, or accreditation decisions; contains no clause text.
 - **knitting-guide** — Вязание и рукоделие: Помощь по вязанию спицами и крючком: разбор схем, подбор пряжи и исправление ошибок.
+- **knowledge-graph** — Живой Граф знаний Ноя: Визуализация связей между сущностями, фактами, проектами и предпочтениями с автоматической синхронизацией памяти.
 - **lab-hardware-cad** — Designs custom laboratory hardware as parametric build123d models and exports fabrication artifacts as STEP, STL, and DXF files - microfluidic chips and molds, optomechanical mounts and breadboard adapters, cuvette and microplate holders, tube racks, animal-behavior rigs, and 3D-printed instrument fixtures. Use when a research task needs a physical part that must mate with standardized labware, an optical table, a cage system, or a printer, CNC, or laser process.
 - **labarchive-integration** — Integrates with the official LabArchives ELN REST-like API and Inventory API v1. Supports regional endpoint selection, signed-request construction, user authorization and UID flows, local LA container validation, and verified LabArchives integration workflows.
 - **lamindb** — Manages biological datasets and models with LaminDB, including artifact registration, lineage tracking, schema validation, Bionty ontology annotation, query/search, collections, branches, storage, and workflow integrations. Use for reproducible biological data curation or a LaminDB lakehouse.
@@ -408,6 +410,7 @@
 - **waypoint-bio** — Supports work with Outpost Bio's open microbiome foundation models - the Waypoint checkpoints (Waypoint-6m, Waypoint-45m, Waypoint-170m), the Atlas pretraining corpus, the Compass eight-task benchmark, or the `waypoint` CLI from the `waypoint-bio` package. Covers embedding microbiome samples, fine-tuning on taxonomic abundance data, benchmarking a checkpoint on Compass, pretraining a GPT-2 model on taxonomic abundance profiles, and converting MetaPhlAn, Kraken2, QIIME 2, or MGnify abundance tables into waypoint format.
 - **web-research** — Веб-исследование и поиск информации: Поиск сведений в интернете, перекрёстная проверка источников и сбор структурированного резюме.
 - **what-if-oracle** — Supports structured what-if scenario analysis for research planning, experimental contingencies, and scientific project decisions. Explores favorable, reference, adverse, wild-card, contrarian, and second-order scenarios with explicit assumptions, evidence, and decision triggers. Use to stress-test a research plan under uncertainty; scenario narratives do not estimate causal effects or calibrated forecast probabilities.
+- **window-perching** — Window Perching и живой 3D-аватар: Присаживание 3D-аватара на верхние кромки окон, слежение глаз VRM за курсором и безопасный отступ от системных кнопок.
 - **woodworking-guide** — Столярное дело и работа с деревом: Рекомендации по работе с древесиной: инструменты, соединения, отделка и техника безопасности.
 - **writing-assistant** — Помощник по текстам: Написание, редактирование и улучшение любых текстов: статей, постов, писем и заметок.
 - **zarr-python** — Stores and queries chunked N-D scientific arrays with Zarr-Python 3, including codecs, sharding, S3/GCS storage, and NumPy/Dask/Xarray integration. Use for array layout, bounded I/O, format migration, or scientific metadata preservation.

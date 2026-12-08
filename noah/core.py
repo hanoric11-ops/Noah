@@ -530,6 +530,7 @@ class NoahCore:
             return
         last_announce = _time.time()
         last_rem_poll = 0.0
+        last_life_poll = _time.time()
         try:
             while not getattr(self, "_stopped", False):
                 inbox = getattr(self, "_inbox", None)
@@ -555,6 +556,9 @@ class NoahCore:
                 if now - last_rem_poll >= 1.0:
                     last_rem_poll = now
                     self._poll_due_reminders(bus)
+                if now - last_life_poll >= 60.0:
+                    last_life_poll = now
+                    self._poll_companion_life(bus)
                 if now - last_announce >= 30.0:
                     last_announce = now
                     try:
@@ -962,6 +966,72 @@ class NoahCore:
         except Exception:
             pass
 
+    def _poll_companion_life(self, bus) -> None:
+        """Фоновая бережная оценка обстановки (Companion Life) с учётом полноэкранных приложений."""
+        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        try:
+            cfg = getattr(self, "_config", None) or {}
+            life_cfg = cfg.get("companion_life") if isinstance(cfg, dict) else {}
+            if not isinstance(life_cfg, dict) or not bool(life_cfg.get("enabled", True)):
+                return
+
+            from noah import DATA_DIR as _data_dir
+            from noah.companion_life import CompanionLifeEngine
+            engine = CompanionLifeEngine(
+                _data_dir,
+                profile=self._active_profile(),
+                config=life_cfg,
+            )
+
+            fullscreen_active = False
+            try:
+                from noah.ui.window_perch import (
+                    ScreenBounds,
+                    enumerate_desktop_windows,
+                    is_fullscreen_app_active,
+                )
+                wins = enumerate_desktop_windows()
+                # Оценка для стандартного экрана (если QApplication не активен в core)
+                if wins:
+                    max_r = max(w.right for w in wins)
+                    max_b = max(w.bottom for w in wins)
+                    min_l = min(w.left for w in wins)
+                    min_t = min(w.top for w in wins)
+                    if max_r - min_l >= 800 and max_b - min_t >= 600:
+                        fullscreen_active = is_fullscreen_app_active(
+                            wins, ScreenBounds(min_l, min_t, max_r, max_b)
+                        )
+            except Exception:
+                pass
+
+            metrics = None
+            try:
+                from noah.home_widgets import collect_system_metrics
+                metrics = collect_system_metrics(_data_dir)
+            except Exception:
+                pass
+
+            pending_cnt = 0
+            try:
+                if self._reminders is not None:
+                    pending_cnt = len(self._reminders.pending(limit=20) or [])
+            except Exception:
+                pass
+
+            ev = engine.evaluate(
+                metrics=metrics,
+                fullscreen_active=fullscreen_active,
+                pending_reminders=pending_cnt,
+                user_busy=bool(getattr(self, "_chat_busy", False)),
+                force=False,
+            )
+            if ev:
+                journal_log("жизнь", "companion_pulse", detail=f"{ev.get('kind')}: {ev.get('title')}")
+                bus.send({"type": "companion_life.pulse", "event": ev})
+        except Exception:
+            pass
+
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
         lines = ["🛡 **Отчёт Надзирателя Ной**"]
@@ -1149,13 +1219,15 @@ class NoahCore:
         if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows")):
-            keep.update({"system_informer", "sillytavern", "ouroboros", "winhance"})
+            keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status"})
         if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium")):
             keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "browser_search", "browser_status", "browser_install"})
         if any(k in low for k in ("модел", "оллам", "ollama", "gguf", "llamacpp", "llama.cpp", "мозг", "brain", "vram", "видеопамят", "квантов", "quant", "дообуч", "обучен", "finetune", "маршрут", "роут", "движок", "нейросет", "выгруз", "освобод", "мастер")):
             keep.update({"models_status", "models_recommend", "models_install", "models_select", "models_quant_plan", "models_quantize", "models_remove", "models_set_route", "models_setup_engine", "models_wizard", "brain_info", "brain_ipw", "brain_route", "brain_adaptive_status", "brain_finetune_check", "brain_finetune_plan", "brain_finetune_prepare", "brain_finetune_run", "brain_release_vram"})
-        if any(k in low for k in ("разум", "память", "запомн", "иде", "саморазвит", "самоанализ")):
-            keep.add("mind")
+        if any(k in low for k in ("разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност")):
+            keep.update({"mind", "knowledge_graph"})
+        if any(k in low for k in ("не беспоко", "тихие час", "пауза", "отдохн", "перерыв", "передыш", "companion", "забот", "жизн")):
+            keep.add("companion_life_status")
         if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "восстанов")):
             keep.update({"noah_backup", "os_backup", "game_saves", "appgen_rollback"})
 
@@ -3796,8 +3868,8 @@ _KNOWN_TYPES = frozenset((
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
-    # Блок 1 и Блок 2: Командный центр, переводчик экрана, диктовка
-    "home.action", "translator.action", "dictation.action",
+    # Блок 1, Блок 2 и Блок 3: Командный центр, переводчик экрана, диктовка, Companion Life
+    "home.action", "translator.action", "dictation.action", "companion_life.action",
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
@@ -4592,6 +4664,34 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             if core._mind is None:
                 bus.send({"type": "mind.result", "action": action, "ok": False,
                           "message": "Разум недоступен"})
+            elif action in ("graph_snapshot", "graph_sync"):
+                from noah.knowledge_graph_view import (
+                    collect_graph_snapshot,
+                    sync_personal_to_graph,
+                )
+                q = str(message.get("query") or message.get("name") or "").strip()
+                personal = getattr(core, "_personal", None)
+                semantic = getattr(core._mind, "semantic", None)
+                sync_res = {"added_edges": 0, "notes_scanned": 0}
+                if action == "graph_sync":
+                    sync_res = sync_personal_to_graph(
+                        core._mind.knowledge, personal=personal, semantic=semantic
+                    )
+                snap = collect_graph_snapshot(
+                    core._mind.knowledge,
+                    personal=personal,
+                    semantic=semantic,
+                    query=q,
+                    auto_sync=(action == "graph_snapshot"),
+                )
+                if action == "graph_sync":
+                    snap["synced"] = sync_res
+                bus.send({
+                    "type": "mind.result",
+                    "action": action,
+                    "ok": True,
+                    "result": {"status": "ok", "snapshot": snap},
+                })
             else:
                 # передаём аргументы Разума (без action/type/origin/kind)
                 kw = {k: v for k, v in message.items()
@@ -5439,6 +5539,64 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             st = mgr.status()
             bus.send({"type": "dictation.result", "action": act, **st})
             return
+
+        if msg_type == "companion_life.action":
+            from noah import DATA_DIR as _data_dir
+            from noah.companion_life import CompanionLifeEngine
+            act = str(message.get("action") or "status").strip().lower()
+            cfg = getattr(core, "_config", None) or {}
+            life_cfg = cfg.get("companion_life") if isinstance(cfg, dict) else {}
+            engine = CompanionLifeEngine(
+                _data_dir,
+                profile=getattr(core, "_active_profile", lambda: "default")(),
+                config=life_cfg,
+            )
+            if act == "evaluate":
+                metrics = None
+                try:
+                    from noah.home_widgets import collect_system_metrics
+                    metrics = collect_system_metrics(_data_dir)
+                except Exception:
+                    pass
+                pending_cnt = 0
+                try:
+                    if getattr(core, "_reminders", None):
+                        pending_cnt = len(core._reminders.pending(limit=20) or [])
+                except Exception:
+                    pass
+                ev = engine.evaluate(
+                    metrics=metrics,
+                    pending_reminders=pending_cnt,
+                    force=bool(message.get("force", True)),
+                )
+                bus.send({"type": "companion_life.result", "ok": True, "action": act, "event": ev, "status": engine.status()})
+                return
+            if act == "set_dnd":
+                mins = int(message.get("minutes", 60) or 0)
+                st = engine.set_dnd(mins)
+                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": st})
+                return
+            if act in ("enable", "disable", "toggle"):
+                cur_on = bool((life_cfg or {}).get("enabled", True))
+                new_on = True if act == "enable" else (False if act == "disable" else (not cur_on))
+                try:
+                    from noah import config as cfgmod
+                    fresh = cfgmod.load()
+                    fresh.setdefault("companion_life", {})["enabled"] = new_on
+                    cfgmod.save(fresh)
+                    if isinstance(getattr(core, "_config", None), dict):
+                        core._config.setdefault("companion_life", {})["enabled"] = new_on
+                    engine.update_config(fresh.get("companion_life"))
+                except Exception:
+                    engine.set_enabled(new_on)
+                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": engine.status()})
+                return
+            if act == "reset_today":
+                st = engine.reset_today()
+                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": st})
+                return
+            bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": engine.status()})
+            return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
@@ -5459,6 +5617,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "home.action": "home.widgets",
             "translator.action": "translator.result",
             "dictation.action": "dictation.result",
+            "companion_life.action": "companion_life.result",
         }
         if msg_type in _err_map:
             err_msg = f"Ошибка: {type(_exc).__name__}: {_exc}"
@@ -5503,6 +5662,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
         "companion.action", "voice.qwen3_install", "home.action", "translator.action", "dictation.action",
+        "companion_life.action",
         "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:

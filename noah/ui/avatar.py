@@ -151,10 +151,12 @@ class Avatar(QWidget):
     sizeChanged = _sig(int)
     cameraModeChanged = _sig(str)
     roamingChanged = _sig(bool)
+    perchingChanged = _sig(bool)
 
     def __init__(self, size: int = 160, fps: int = 20, parent=None,
                  renderer: str | None = None, embedded: bool = False,
-                 camera_mode: str = "portrait", roaming: bool | None = None):
+                 camera_mode: str = "portrait", roaming: bool | None = None,
+                 perching: bool | None = None):
         super().__init__(parent)
         self._embedded = bool(embedded)
         size = max(80, min(360, int(size or 160)))
@@ -215,6 +217,15 @@ class Avatar(QWidget):
             except Exception:
                 roaming = True
         self._roaming_enabled = (not self._embedded) and bool(roaming)
+        if perching is None:
+            try:
+                from noah import config as cfgmod
+                _ui_cfg = cfgmod.load().get("ui", {})
+                perching = bool(_ui_cfg.get("avatar_perch", True))
+            except Exception:
+                perching = True
+        self._perch_enabled = (not self._embedded) and bool(perching)
+        self._perch_window_title = ""
         self._roam_active = False
         self._roam_start_xy = (0, 0)
         self._roam_target_xy = (0, 0)
@@ -393,6 +404,12 @@ class Avatar(QWidget):
             self._push_web3d_moving(0.0, 0.0)
         self._roam_next_t = time.time() + 4.0
 
+    def set_perching(self, enabled: bool) -> None:
+        """Включить или выключить присаживание аватара на верхние кромки открытых окон."""
+        self._perch_enabled = bool(enabled) and (not self._embedded)
+        if not self._perch_enabled:
+            self._perch_window_title = ""
+
     def _tick_cursor_and_roam(self) -> None:
         if getattr(self, "_paused", False):
             return
@@ -470,6 +487,33 @@ class Avatar(QWidget):
         max_y = max(min_y, avail.bottom() - h - margin)
 
         panel_rects = self._visible_panel_rects(self)
+        if getattr(self, "_perch_enabled", False) and random.random() < 0.58:
+            try:
+                from noah.ui.window_perch import (
+                    ScreenBounds,
+                    enumerate_desktop_windows,
+                    select_perch_spot,
+                )
+                wins = enumerate_desktop_windows(exclude_titles=("Ной", "Noah"))
+                scr_bounds = ScreenBounds(avail.left(), avail.top(), avail.right(), avail.bottom())
+                avoid = [
+                    (pr.left(), pr.top(), pr.right(), pr.bottom())
+                    for pr in panel_rects
+                ]
+                spot = select_perch_spot(
+                    wins,
+                    scr_bounds,
+                    w,
+                    h,
+                    cur_pos=(cur_pos.x(), cur_pos.y()),
+                    avoid_rects=avoid,
+                )
+                if spot is not None:
+                    self._perch_window_title = spot[2]
+                    return spot[0], spot[1]
+            except Exception:
+                pass
+        self._perch_window_title = ""
         cands: list[tuple[int, int]] = []
         for _ in range(18):
             roll = random.random()
@@ -1288,6 +1332,13 @@ class Avatar(QWidget):
         act_roam.triggered.connect(lambda checked=False: (
             self.set_roaming(bool(checked)),
             self.roamingChanged.emit(bool(checked)),
+        ))
+        act_perch = menu.addAction("Садиться на окна")
+        act_perch.setCheckable(True)
+        act_perch.setChecked(bool(getattr(self, "_perch_enabled", True)))
+        act_perch.triggered.connect(lambda checked=False: (
+            self.set_perching(bool(checked)),
+            self.perchingChanged.emit(bool(checked)),
         ))
         act_menu = menu.addMenu("Анимация / действие")
         for lbl, act_id in (
