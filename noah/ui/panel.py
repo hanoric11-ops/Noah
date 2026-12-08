@@ -1164,6 +1164,8 @@ class Panel(QMainWindow):
     avatar_install_done = Signal(object)      # (style, name, portrait_ok, model_ok, sprites_ok, last_err)
     autoprovision_done = Signal(object)       # итог фонового автоподбора/загрузки моделей
     raise_requested = Signal()                # IPC single-instance: поднять главное окно
+    dictation_ready = Signal(object)          # итог голосовой диктовки
+    dictation_error = Signal(str)             # ошибка диктовки
 
     def __init__(self, port: int):
         super().__init__()
@@ -1217,6 +1219,8 @@ class Panel(QMainWindow):
         self.hw_status_ready.connect(self._apply_hw_status)
         self.engine_setup_ready.connect(self._on_engine_setup_ready)
         self.voice_mouth_busy.connect(self._on_mouth_busy)
+        self.dictation_ready.connect(self._on_dictation_ready)
+        self.dictation_error.connect(self._on_dictation_error)
         self.voice_avatar_emotion.connect(self._on_avatar_emotion_gui)
         self.avatar_install_done.connect(self._avatar_install_done_ui)
         self.autoprovision_done.connect(self._on_autoprovision_done)
@@ -1237,6 +1241,8 @@ class Panel(QMainWindow):
 
         self.avatar: Avatar | None = None
         self.island = None
+        self._dictation_mgr = None
+        self._translator_popup = None
         self._home_widgets_cache: dict = {}
         self._home_widgets_mode = "tasks"
         self._really_quit = False
@@ -1359,6 +1365,10 @@ class Panel(QMainWindow):
             lambda: self._switch_page(self.PAGE_SETTINGS))
         QShortcut(QKeySequence("Ctrl+Shift+M"), self).activated.connect(
             self._speak_clicked)
+        QShortcut(QKeySequence("Ctrl+Shift+D"), self).activated.connect(
+            lambda: self._dictate_clicked("active_window"))
+        QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(
+            lambda: self._translate_screen_clicked("ru"))
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
@@ -1888,6 +1898,22 @@ class Panel(QMainWindow):
         self._side_ears = ears
         v.addWidget(ears)
 
+        dictate = QPushButton(" 📝 Диктовка")
+        dictate.setObjectName("ghost")
+        dictate.setCursor(Qt.PointingHandCursor)
+        dictate.setToolTip("Голосовой ввод (Ctrl+Shift+D): нажал → продиктовал → нажал снова, и текст вставится в активное окно.")
+        dictate.clicked.connect(lambda: self._dictate_clicked("active_window"))
+        self._side_dictate = dictate
+        v.addWidget(dictate)
+
+        tr_scr = QPushButton(" 🌐 Перевод экрана")
+        tr_scr.setObjectName("ghost")
+        tr_scr.setCursor(Qt.PointingHandCursor)
+        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
+        tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
+        self._side_translate = tr_scr
+        v.addWidget(tr_scr)
+
         # v0.9.0: переключатель «телефонного режима» — сворачивание сайдбара
         collapse = QPushButton("◂")
         collapse.setObjectName("miniGhost")
@@ -1954,6 +1980,10 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
+        for _sb_attr in ("_side_dictate", "_side_translate"):
+            _sb_w = getattr(self, _sb_attr, None)
+            if _sb_w is not None:
+                _sb_w.setVisible(not collapsed)
         _lang_cur = getattr(self, "_ui_lang", "ru")
         _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
         if collapsed:
@@ -2022,6 +2052,101 @@ class Panel(QMainWindow):
         if btn is not None:
             lang = getattr(self, "_ui_lang", "ru")
             btn.setText(i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang))
+
+    def _ensure_dictation_mgr(self):
+        if getattr(self, "_dictation_mgr", None) is None:
+            from noah.dictation import DictationManager
+            self._dictation_mgr = DictationManager(
+                on_result=lambda res: self.dictation_ready.emit(res),
+                on_error=lambda err: self.dictation_error.emit(str(err)),
+                input_device=self.cfg.get("ui", {}).get("audio_input_device"),
+            )
+        return self._dictation_mgr
+
+    def _dictate_clicked(self, target: str = "active_window") -> None:
+        """Переключить голосовой ввод текста (диктовка в активное окно или чат)."""
+        mgr = self._ensure_dictation_mgr()
+        if mgr.active:
+            res = mgr.stop()
+            if hasattr(self, "_side_dictate"):
+                self._side_dictate.setText(" 📝 Диктовка")
+            if hasattr(self, "dictate_chat_btn"):
+                self.dictate_chat_btn.setText("📝")
+            if self.island is not None:
+                try:
+                    self.island.model.set_core_state("idle")
+                    self.island.refresh_display()
+                except Exception:
+                    pass
+            self._toast(APP_NAME, str(res.get("message") or "Распознаю диктовку…"), 3000)
+            return
+
+        def _prep_and_start() -> None:
+            try:
+                ve.ENGINE.build(self.cfg)
+                st = mgr.start(target=target, input_device=self.cfg.get("ui", {}).get("audio_input_device"))
+                if not st.get("ok"):
+                    self.dictation_error.emit(str(st.get("error") or "Микрофон недоступен."))
+            except Exception as exc:
+                self.dictation_error.emit(f"Ошибка старта диктовки: {exc}")
+
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" ⏹ Стоп диктовку")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("⏹")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("listening", "Диктовка текста…")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        threading.Thread(target=_prep_and_start, daemon=True, name="noah-dictation-start").start()
+
+    def _on_dictation_ready(self, res: dict) -> None:
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" 📝 Диктовка")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("📝")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("idle")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        txt = str((res or {}).get("text") or "").strip()
+        if not txt:
+            return
+        if (res or {}).get("target") == "chat" and hasattr(self, "input"):
+            cur = self.input.text().strip()
+            self.input.setText(f"{cur} {txt}".strip() if cur else txt)
+            self.input.setFocus()
+            self._switch_page(self.PAGE_CHAT)
+            return
+        msg = str((res or {}).get("message") or "Текст продиктован.")
+        self._toast("Диктовка", f"{msg}\n{txt[:140]}", 5000)
+
+    def _on_dictation_error(self, err: str) -> None:
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" 📝 Диктовка")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("📝")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("idle")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        if err:
+            self._toast("Диктовка", err, 5000)
+
+    def _translate_screen_clicked(self, target_lang: str = "ru") -> None:
+        """Снять экран, распознать текст (OCR) и перевести на выбранный язык."""
+        self._show_banner("Экранный переводчик", "Снимаю экран и распознаю текст…", 3500)
+        self.bus.send({
+            "type": "translator.action",
+            "action": "capture_translate",
+            "target_lang": str(target_lang or "ru"),
+        })
 
     def _voice_setup(self) -> None:
         """Подготовка ушей в фоне: наш движок faster-whisper → старт слушания.
@@ -3564,7 +3689,9 @@ class Panel(QMainWindow):
                  ("refresh", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})),
                  ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
                  ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
-                 ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
+                 ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)),
+                 ("globe", "Перевод экрана", lambda: self._translate_screen_clicked("ru")),
+                 ("zap", "Диктовка", lambda: self._dictate_clicked("active_window")))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
             b.setObjectName("chipBtn")
@@ -3922,6 +4049,23 @@ class Panel(QMainWindow):
         if isinstance(cleanup, dict) and hasattr(self, "sys_cleanup_lab"):
             self.sys_cleanup_lab.setText(str(cleanup.get("summary") or ""))
 
+    def _apply_translator_result(self, msg: dict) -> None:
+        try:
+            if getattr(self, "_translator_popup", None) is None:
+                from noah.screen_translator import create_translation_popup
+                pop = create_translation_popup()
+                pop.refresh_requested.connect(self._translate_screen_clicked)
+                pop.speak_requested.connect(
+                    lambda t: self.speaker.say(t, force=True) if (self.speaker is not None and t) else None
+                )
+                self._translator_popup = pop
+            self._translator_popup.set_result(msg)
+        except Exception as exc:
+            txt = str(msg.get("translated_text") or msg.get("source_text") or msg.get("error") or "")
+            if txt:
+                self._show_banner("Экранный переводчик", txt[:320], 9000)
+            log.debug("translator popup fallback: %s", exc)
+
     @property
     def _ss_watching_val(self) -> bool:
         return bool(getattr(self, "_ss_watching_v", False))
@@ -4081,6 +4225,13 @@ class Panel(QMainWindow):
         self.attach_btn.setStyleSheet("padding: 0px; font-size: 16px;")
         self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
         self.attach_btn.clicked.connect(self._attach_files_clicked)
+        self.dictate_chat_btn = QPushButton("📝")
+        self.dictate_chat_btn.setObjectName("ghost")
+        self.dictate_chat_btn.setCursor(Qt.PointingHandCursor)
+        self.dictate_chat_btn.setFixedSize(44, 42)
+        self.dictate_chat_btn.setStyleSheet("padding: 0px; font-size: 16px;")
+        self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
+        self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
         self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V / 📎) — Enter отправит")
         self.input.setFixedHeight(42)
@@ -4111,6 +4262,7 @@ class Panel(QMainWindow):
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
         row.addWidget(self.attach_btn)
+        row.addWidget(self.dictate_chat_btn)
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
@@ -10850,6 +11002,11 @@ class Panel(QMainWindow):
                 self._toast(APP_NAME, info_txt, 5000)
         elif mtype == "home.widgets":
             self._apply_home_widgets(msg)
+        elif mtype == "translator.result":
+            self._apply_translator_result(msg)
+        elif mtype == "dictation.result":
+            if msg.get("message"):
+                self._toast("Диктовка", str(msg.get("message")), 4000)
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -12658,6 +12815,17 @@ class Panel(QMainWindow):
             except Exception:
                 pass
             self.island = None
+        if getattr(self, "_translator_popup", None) is not None:
+            try:
+                self._translator_popup.close()
+            except Exception:
+                pass
+            self._translator_popup = None
+        if getattr(self, "_dictation_mgr", None) is not None:
+            try:
+                self._dictation_mgr.stop()
+            except Exception:
+                pass
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -12698,6 +12866,17 @@ class Panel(QMainWindow):
                 except Exception:
                     pass
                 self.island = None
+            if getattr(self, "_translator_popup", None) is not None:
+                try:
+                    self._translator_popup.close()
+                except Exception:
+                    pass
+                self._translator_popup = None
+            if getattr(self, "_dictation_mgr", None) is not None:
+                try:
+                    self._dictation_mgr.stop()
+                except Exception:
+                    pass
             super().closeEvent(event)
             return
         event.ignore()

@@ -1130,8 +1130,8 @@ class NoahCore:
             keep.update(game_tools)
         if any(k in low for k in ("игр", "сейв", "сохранен", "game_saves")):
             keep.add("game_saves")
-        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт")):
-            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer"})
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen"})
         if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
             keep.update({"mail", "gmail"})
         if any(k in low for k in ("телеграм", "telegram", "дискорд", "discord", "мессендж", "шлюз", "сообщени", "a2a")):
@@ -1144,8 +1144,8 @@ class NoahCore:
             keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
             keep.update({"ui_ux_design", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
-        if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон")):
-            keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_save", "studio_style_delete", "voice_studio"})
+        if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов")):
+            keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation"})
         if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
             keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows")):
@@ -3796,8 +3796,8 @@ _KNOWN_TYPES = frozenset((
     "chat.regen", "chat.model_switch",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
-    # Блок 1: живые виджеты Командного центра и Островка
-    "home.action",
+    # Блок 1 и Блок 2: Командный центр, переводчик экрана, диктовка
+    "home.action", "translator.action", "dictation.action",
     # удалённый confirm-список и управление VPS-релеем
     "action.confirm_list", "relay.status", "relay.reconnect",
     # диагностика задержек голоса и статус Qwen3-TTS
@@ -5376,6 +5376,69 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 bus.send({"type": "reminders.list", "items": items})
                 bus.send(core._stats_payload())
             return
+
+        if msg_type == "translator.action":
+            from noah.screen_translator import (
+                clear_translation_history,
+                translate_screen,
+                translate_text,
+                translation_history,
+            )
+            act = str(message.get("action") or "capture_translate").strip().lower()
+            target_lang = str(message.get("target_lang") or "ru")
+            if act == "history":
+                bus.send({"type": "translator.result", "ok": True, "action": act, "history": translation_history()})
+                return
+            if act == "clear_history":
+                clear_translation_history()
+                bus.send({"type": "translator.result", "ok": True, "action": act, "history": []})
+                return
+            if act == "translate_text":
+                tr = translate_text(str(message.get("text") or ""), target_lang=target_lang, router=getattr(core, "_router", None))
+                bus.send({"type": "translator.result", "action": act, **tr})
+                return
+            region = message.get("region") if isinstance(message.get("region"), (list, tuple)) else None
+            res = translate_screen(
+                target_lang=target_lang,
+                region=region,
+                image_path=message.get("image_path"),
+                router=getattr(core, "_router", None),
+                config=getattr(core, "_config", None),
+            )
+            bus.send({"type": "translator.result", "action": act, **res})
+            return
+
+        if msg_type == "dictation.action":
+            from noah.dictation import clean_dictation_text, get_dictation_manager
+            act = str(message.get("action") or "status").strip().lower()
+            target = str(message.get("target") or "active_window").strip().lower()
+            mgr = get_dictation_manager()
+            if act == "format_text":
+                txt = clean_dictation_text(str(message.get("text") or ""))
+                bus.send({"type": "dictation.result", "ok": bool(txt), "action": act, "text": txt})
+                return
+            if act == "paste_text":
+                res = mgr.process_recognized_text(str(message.get("text") or ""), target=target)
+                bus.send({"type": "dictation.result", "action": act, **res})
+                return
+            if act == "history":
+                bus.send({"type": "dictation.result", "ok": True, "action": act, "history": mgr.history()})
+                return
+            if act == "start":
+                res = mgr.start(target=target)
+                bus.send({"type": "dictation.result", "action": act, **res})
+                return
+            if act == "stop":
+                res = mgr.stop()
+                bus.send({"type": "dictation.result", "action": act, **res})
+                return
+            if act == "toggle":
+                res = mgr.toggle(target=target)
+                bus.send({"type": "dictation.result", "action": act, **res})
+                return
+            st = mgr.status()
+            bus.send({"type": "dictation.result", "action": act, **st})
+            return
     except Exception as _exc:
         journal_log("ядро", "panel_request_error",
                     detail=f"{msg_type}: {type(_exc).__name__}: {_exc}",
@@ -5394,6 +5457,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "support.flush": "support.flush_result",
             "quick.run": "action.executed",
             "home.action": "home.widgets",
+            "translator.action": "translator.result",
+            "dictation.action": "dictation.result",
         }
         if msg_type in _err_map:
             err_msg = f"Ошибка: {type(_exc).__name__}: {_exc}"
@@ -5437,7 +5502,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
-        "companion.action", "voice.qwen3_install", "home.action",
+        "companion.action", "voice.qwen3_install", "home.action", "translator.action", "dictation.action",
         "support.status", "support.preview", "support.send", "support.flush",
     )
     if mtype in _ASYNC_TYPES:

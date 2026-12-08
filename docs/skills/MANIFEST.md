@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **402** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **405** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -203,6 +203,7 @@
 - **molfeat** — Featurizes small molecules with Molfeat for QSAR/QSPR, chemical similarity, virtual screening, and molecular ML. Covers ECFP/MACCS fingerprints, RDKit descriptors, pharmacophores, pretrained embeddings, configuration persistence, and molecule-to-label alignment.
 - **movie-recommendation** — Подбор фильмов и сериалов: Рекомендации фильмов и сериалов под настроение, любимый жанр и высокие оценки зрителей.
 - **music-practice** — Занятия музыкой: Составление графика музыкальных репетиций и упражнений на инструменте или вокале.
+- **music-services** — Музыкальные сервисы и системный плеер: Управление музыкой (пауза, следующий/предыдущий трек, громкость, что сейчас играет) и поиск треков в Яндекс.Музыке, VK, YouTube Music, Spotify и SoundCloud.
 - **music-theory** — Теория музыки: Объяснение нотной грамоты, гамм, аккордов, гармонии и музыкальных размеров.
 - **ncats-arax** — Queries the NCATS Translator ARAX production API for bounded, typed, provenance-rich one-hop and endpoint-pinned two-hop biomedical knowledge-graph relationships. Use for Biolink-constrained RTX-KG2 lookup, explicit selected-provider ARAX federation, separate entity normalization, qualifier-aware graph traversal, and inspection of TRAPI edge bindings, publications, and knowledge-source provenance. Do not use for inference, ranking, open-ended pathfinding, clinical guidance, or sensitive queries.
 - **nemo-helix-compass** — NeMo Compass — анализ трейсов диалогов и вызовов инструментов Ноя, выявление повторяющихся сбоев, аномалий задержек, нарушений политик и формирование устойчивых Insights и eval-кейсов. Trigger: compass, трейсы, инсайты, анализ сбоев, trace analysis.
@@ -341,6 +342,7 @@
 - **scikit-bio** — Biological data toolkit. Sequence analysis, alignments, phylogenetic trees, diversity metrics (alpha/beta, UniFrac), ordination (PCoA), PERMANOVA, FASTA/Newick I/O, for microbiome analysis.
 - **scikit-learn** — Supports machine learning in Python with scikit-learn. Applies when working with supervised learning (classification, regression), unsupervised learning (clustering, dimensionality reduction), model evaluation, hyperparameter tuning, preprocessing, or building ML pipelines. Provides comprehensive reference documentation for algorithms, preprocessing techniques, pipelines, and best practices.
 - **scikit-survival** — Builds, evaluates, and audits right-censored or competing-risk survival workflows with scikit-survival, including leakage-safe preprocessing, model selection, probability prediction, and censoring-aware metrics.
+- **screen-translator** — Экранный переводчик (снимок + OCR + перевод): Захват экрана или области, локальное распознавание текста (WinRT OCR / Tesseract) и перевод на русский, английский и другие языки с выводом во всплывающем окне.
 - **script-writing** — Написание сценариев: Создание сценариев для кино, видео, сцены или подкаста: структура сцен, реплики и динамика.
 - **scvelo** — Performs RNA velocity analysis with scVelo from spliced and unspliced single-cell RNA counts. Fits deterministic or dynamical models, examines gene phase portraits, builds velocity graphs, estimates relative latent time, and ranks velocity-associated genes. Use for directional trajectory hypotheses and kinetic-model diagnostics alongside Scanpy; velocity alone does not establish cell fate or causal drivers.
 - **scvi-tools** — Fits probabilistic models for single-cell omics, including scVI batch integration, scANVI annotation, totalVI CITE-seq, MultiVI RNA/ATAC integration, and posterior differential expression. Use for generative modeling, reference mapping, multimodal analysis, or model-based uncertainty; use scanpy for standard preprocessing and exploratory analysis.
@@ -401,6 +403,7 @@
 - **video-editing** — Видеомонтаж: Советы по монтажу видео: склейки, переходы, цветокоррекция, звук и экспорт.
 - **video-script** — Сценарии для видео и роликов: Написание сценария видео: сильное начало (хук), структура подачи, тайминг и призыв к действию.
 - **vocabulary-practice** — Расширение словарного запаса: Упражнения и подборки слов для активного пополнения словарного запаса на родном или иностранном языке.
+- **voice-dictation** — Голосовой ввод текста и диктовка: Преобразование устной речи в отформатированный текст с пунктуацией и вставка в активное окно, чат или буфер обмена через локальные модели речи.
 - **voice-practice** — Постановка голоса и дикция: Упражнения для голоса, дыхания, дикции и выразительности речи.
 - **waypoint-bio** — Supports work with Outpost Bio's open microbiome foundation models - the Waypoint checkpoints (Waypoint-6m, Waypoint-45m, Waypoint-170m), the Atlas pretraining corpus, the Compass eight-task benchmark, or the `waypoint` CLI from the `waypoint-bio` package. Covers embedding microbiome samples, fine-tuning on taxonomic abundance data, benchmarking a checkpoint on Compass, pretraining a GPT-2 model on taxonomic abundance profiles, and converting MetaPhlAn, Kraken2, QIIME 2, or MGnify abundance tables into waypoint format.
 - **web-research** — Веб-исследование и поиск информации: Поиск сведений в интернете, перекрёстная проверка источников и сбор структурированного резюме.

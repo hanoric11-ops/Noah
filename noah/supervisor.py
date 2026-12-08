@@ -167,6 +167,12 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("docs.sillytavern.app", "документация SillyTavern"),
     ("ouroboros-agent.ai", "портал и документация Ouroboros"),
     ("winhance.net", "портал утилиты настройки Windows Winhance"),
+    # Музыкальные сервисы для music_search_play (открытие в браузере)
+    ("music.yandex.ru", "Яндекс.Музыка (поиск и воспроизведение)"),
+    ("music.youtube.com", "YouTube Music (поиск и воспроизведение)"),
+    ("open.spotify.com", "Spotify (поиск и воспроизведение)"),
+    ("vk.com", "VK Музыка (поиск и воспроизведение)"),
+    ("soundcloud.com", "SoundCloud (поиск и воспроизведение)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.

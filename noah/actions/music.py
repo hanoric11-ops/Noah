@@ -1,0 +1,231 @@
+"""Действия Блока 2 (clean-room): музыкальные сервисы, диктовка и перевод экрана."""
+from __future__ import annotations
+
+from urllib.parse import quote_plus
+
+from noah.actions import Action, register
+
+_MUSIC_SERVICES: dict[str, str] = {
+    "yandex": "https://music.yandex.ru/search?text={q}",
+    "vk": "https://vk.com/audio?q={q}",
+    "youtube_music": "https://music.youtube.com/search?q={q}",
+    "spotify": "https://open.spotify.com/search/{q}",
+    "soundcloud": "https://soundcloud.com/search?q={q}",
+}
+
+_SERVICE_ALIASES = {
+    "yandex": "yandex",
+    "яндекс": "yandex",
+    "яндекс музыка": "yandex",
+    "яндекс.музыка": "yandex",
+    "vk": "vk",
+    "вк": "vk",
+    "вконтакте": "vk",
+    "youtube": "youtube_music",
+    "youtube_music": "youtube_music",
+    "ytm": "youtube_music",
+    "ютуб": "youtube_music",
+    "ютуб музыка": "youtube_music",
+    "spotify": "spotify",
+    "спотифай": "spotify",
+    "soundcloud": "soundcloud",
+    "саундклауд": "soundcloud",
+}
+
+
+def music_now_playing() -> str:
+    """Узнать, какой трек сейчас играет в системном плеере."""
+    from noah.media_control import get_media_status
+
+    st = get_media_status(force=True)
+    title = str(st.get("title") or "").strip()
+    artist = str(st.get("artist") or "").strip()
+    app_name = str(st.get("source_app") or "").strip()
+    if title and artist:
+        state = "Играет" if st.get("playing") else "На паузе"
+        suffix = f" ({app_name})" if app_name else ""
+        return f"{state}: {artist} — {title}{suffix}"
+    if title:
+        state = "Играет" if st.get("playing") else "На паузе"
+        return f"{state}: {title}"
+    return str(st.get("status_text") or "Сейчас ничего не играет.")
+
+
+def music_control(command: str = "play_pause", volume: int | None = None) -> str:
+    """Управление воспроизведением музыки (play_pause, next, prev, stop, mute, volume)."""
+    cmd_low = str(command or "play_pause").strip().lower()
+    notes: list[str] = []
+
+    if volume is not None:
+        from noah.actions.system import set_volume
+        notes.append(set_volume(int(volume)))
+
+    if cmd_low in ("mute", "тишина", "без звука"):
+        from noah.actions.system import set_volume
+        return set_volume(0)
+    if cmd_low in ("volume_only", "громкость") and volume is not None:
+        return " ".join(notes)
+
+    from noah.media_control import send_media_command
+    res = send_media_command(cmd_low)
+    if not res.get("ok"):
+        err = str(res.get("error") or "не удалось выполнить команду плеера")
+        return f"{'; '.join(notes + [err])}" if notes else f"Ошибка управления музыкой: {err}"
+
+    media = res.get("media") or {}
+    track = ""
+    if media.get("title") and media.get("artist"):
+        track = f" — {media['artist']} — {media['title']}"
+    elif media.get("title"):
+        track = f" — {media['title']}"
+    notes.append(f"Команда «{res.get('command')}» выполнена{track}.")
+    return " ".join(notes)
+
+
+def music_search_play(query: str = "", service: str = "yandex") -> str:
+    """Найти и открыть музыку в браузере (Яндекс.Музыка, VK, YouTube Music, Spotify, SoundCloud)."""
+    q = str(query or "").strip()
+    if not q:
+        return "Укажите название трека, исполнителя или подборки для поиска."
+
+    svc_key = _SERVICE_ALIASES.get(str(service or "yandex").strip().lower(), "yandex")
+    tmpl = _MUSIC_SERVICES[svc_key]
+    url = tmpl.format(q=quote_plus(q))
+
+    from noah.actions.system import open_url
+    res = open_url(url)
+    return f"[{svc_key}] {res}"
+
+
+def voice_dictation(mode: str = "status", target: str = "active_window", text: str = "") -> str:
+    """Управление голосовой диктовкой текста (status, start, stop, toggle, format_text, paste_text)."""
+    from noah.dictation import clean_dictation_text, get_dictation_manager, insert_text_into_active_window
+
+    m = str(mode or "status").strip().lower()
+    mgr = get_dictation_manager()
+
+    if m == "format_text":
+        cleaned = clean_dictation_text(text)
+        return cleaned or "Пустой текст."
+    if m == "paste_text":
+        cleaned = clean_dictation_text(text)
+        res = insert_text_into_active_window(
+            cleaned,
+            paste_mode="clipboard_only" if target == "clipboard" else "clipboard_paste",
+        )
+        return str(res.get("message") or ("Готово." if res.get("ok") else "Не удалось вставить."))
+    if m == "start":
+        res = mgr.start(target=target)
+        return str(res.get("message") or res.get("error") or "Не удалось запустить диктовку.")
+    if m == "stop":
+        res = mgr.stop()
+        return str(res.get("message") or res.get("error") or "Диктовка остановлена.")
+    if m == "toggle":
+        res = mgr.toggle(target=target)
+        return str(res.get("message") or res.get("error") or "Переключено.")
+
+    st = mgr.status()
+    state = "включена" if st.get("active") else "в режиме ожидания"
+    return f"Голосовая диктовка: {state} (цель: {st.get('target')}, записей: {st.get('history_count')})."
+
+
+def translate_screen_action(target_lang: str = "ru", image_path: str = "") -> str:
+    """Сделать снимок экрана, распознать текст (OCR) и перевести на нужный язык."""
+    from noah.screen_translator import translate_screen
+
+    res = translate_screen(
+        target_lang=target_lang,
+        image_path=image_path or None,
+        router=None,
+    )
+    if res.get("ok"):
+        return f"Перевод ({res['target_lang']}):\n{res['translated_text']}"
+    src = str(res.get("source_text") or "").strip()
+    err = str(res.get("error") or "Не удалось перевести экран.")
+    if src:
+        return f"Распознанный текст с экрана ({err}):\n{src[:2000]}"
+    return err
+
+
+register(Action(
+    name="music_now_playing",
+    description="Показать текущий трек и статус системного медиаплеера",
+    parameters={"type": "object", "properties": {}, "required": []},
+    risk="safe",
+    func=music_now_playing,
+))
+
+register(Action(
+    name="music_control",
+    description="Управлять воспроизведением музыки (пауза/старт, следующий/предыдущий трек, стоп, громкость)",
+    parameters={
+        "type": "object",
+        "properties": {
+            "command": {
+                "type": "string",
+                "enum": ["play_pause", "next", "prev", "stop", "mute", "volume_only"],
+                "description": "Команда плееру",
+            },
+            "volume": {
+                "type": "integer",
+                "description": "Необязательный уровень громкости 0–100",
+            },
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=music_control,
+))
+
+register(Action(
+    name="music_search_play",
+    description="Найти и открыть трек, исполнителя или плейлист в музыкальном сервисе (Яндекс.Музыка, VK, YouTube Music, Spotify, SoundCloud)",
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Что найти (трек, артист, настроение)"},
+            "service": {
+                "type": "string",
+                "enum": ["yandex", "vk", "youtube_music", "spotify", "soundcloud"],
+                "description": "Музыкальный сервис",
+            },
+        },
+        "required": ["query"],
+    },
+    risk="safe",
+    func=music_search_play,
+))
+
+register(Action(
+    name="voice_dictation",
+    description="Голосовой ввод текста (диктовка): старт/стоп микрофона, очистка пунктуации и вставка в активное окно",
+    parameters={
+        "type": "object",
+        "properties": {
+            "mode": {
+                "type": "string",
+                "enum": ["status", "start", "stop", "toggle", "format_text", "paste_text"],
+            },
+            "target": {"type": "string", "enum": ["active_window", "clipboard", "chat"]},
+            "text": {"type": "string", "description": "Текст для форматирования или вставки"},
+        },
+        "required": [],
+    },
+    risk=lambda args: "confirm" if str((args or {}).get("mode") or "") == "paste_text" else "safe",
+    func=voice_dictation,
+))
+
+register(Action(
+    name="translate_screen",
+    description="Распознать текст с экрана (OCR) и перевести на выбранный язык",
+    parameters={
+        "type": "object",
+        "properties": {
+            "target_lang": {"type": "string", "description": "Целевой язык (ru, en, de, es, fr, zh, ja)"},
+            "image_path": {"type": "string", "description": "Необязательный путь к изображению вместо снимка экрана"},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=translate_screen_action,
+))
