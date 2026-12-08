@@ -197,7 +197,16 @@ class heavy_profile_scope:
         return False
 
 
+_WARMUP_SEC = 20.0
+_WARN_COOLDOWN_SEC = 180.0
+
+
 def _run() -> None:
+    started_mono = time.monotonic()
+    last_warn_mono = 0.0
+    last_mem_warn_mono = 0.0
+    # Не считаем прогрев при старте UI/моделей «нагрузкой в простое»
+    _stop_evt.wait(min(_interval, _WARMUP_SEC))
     while not _stop_evt.is_set():
         try:
             s = sample(interval=max(0.5, _interval / 2))
@@ -208,16 +217,28 @@ def _run() -> None:
             if prof in UNLIMITED_HEAVY_PROFILES:
                 _stop_evt.wait(_interval)
                 continue
-            # в простое — только journal, если что-то выше порога
-            if s.get("cpu_pct", 0) > IDLE_CPU_PCT_MAX:
-                log.warning("нагрузка в простое выше цели: CPU %.1f%% "
-                            "(цель 0–3%%, порог %.0f%%)",
-                            s.get("cpu_pct", 0), IDLE_CPU_PCT_MAX)
+            now_mono = time.monotonic()
+            if (now_mono - started_mono) < _WARMUP_SEC:
+                _stop_evt.wait(_interval)
+                continue
+            # в простое — только journal, если что-то выше порога (с rate-limit от спама)
+            cpu_val = float(s.get("cpu_pct", 0) or 0.0)
+            if cpu_val > IDLE_CPU_PCT_MAX:
+                if (now_mono - last_warn_mono) >= _WARN_COOLDOWN_SEC or cpu_val >= 25.0:
+                    last_warn_mono = now_mono
+                    log.warning("нагрузка в простое выше цели: CPU %.1f%% "
+                                "(цель 0–3%%, порог %.0f%%)",
+                                cpu_val, IDLE_CPU_PCT_MAX)
+                else:
+                    log.debug("нагрузка в простое: CPU %.1f%%", cpu_val)
             # v0.36.4: память и видеокарта — тоже повод сказать честно
-            if s.get("mem_gb", 0.0) > IDLE_MEM_GB_MAX:
-                log.warning("память Ноя в простое %.1f ГБ (порог %.1f ГБ) — "
-                            "что-то держит модели в памяти",
-                            s.get("mem_gb", 0.0), IDLE_MEM_GB_MAX)
+            mem_val = float(s.get("mem_gb", 0.0) or 0.0)
+            if mem_val > IDLE_MEM_GB_MAX:
+                if (now_mono - last_mem_warn_mono) >= _WARN_COOLDOWN_SEC:
+                    last_mem_warn_mono = now_mono
+                    log.warning("память Ноя в простое %.1f ГБ (порог %.1f ГБ) — "
+                                "что-то держит модели в памяти",
+                                mem_val, IDLE_MEM_GB_MAX)
             if s.get("gpu_pct", 0.0) > IDLE_GPU_PCT_MAX:
                 log.info("видеокарта занята: %.0f%% GPU, %.1f из %.1f ГБ "
                          "видеопамяти (это может быть мозг или чужая программа)",

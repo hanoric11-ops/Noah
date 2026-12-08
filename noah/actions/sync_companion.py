@@ -17,7 +17,7 @@ from pathlib import Path
 
 from noah.actions import Action, register
 from noah.backup import _sanitize_config
-from noah.paths import app_data_dir
+from noah.paths import app_data_dir, safe_zip_write
 
 _EXCLUDE_SYNC_NAMES = {"noah.token", "noah.lock", ".env", "secrets.json"}
 _EXCLUDE_SYNC_EXTS = {".pem", ".key", ".p12", ".pfx"}
@@ -86,9 +86,9 @@ def sync_prepare_bundle(share: bool = False) -> str:
                         continue
                     rel = fp.relative_to(data).as_posix()
                     try:
-                        zf.write(fp, rel)
+                        safe_zip_write(zf, fp, rel)
                         added += 1
-                    except OSError:
+                    except (OSError, ValueError):
                         continue
 
     extra = ""

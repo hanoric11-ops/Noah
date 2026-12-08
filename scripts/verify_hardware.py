@@ -199,8 +199,21 @@ def check_gui_pyside6(lines: list[str], art_dir: Path) -> bool:
                 bad_pages.append(f"{idx}:{label}({sz.width()}x{sz.height()})")
             if idx == win.PAGE_HOME:
                 win.grab().save(str(art_dir / "panel_home.png"))
+            elif idx == win.PAGE_CHAT:
+                win.grab().save(str(art_dir / "panel_chat.png"))
             elif idx == win.PAGE_MIND:
                 win.grab().save(str(art_dir / "panel_mind.png"))
+            elif idx == win.PAGE_SECURITY:
+                win.grab().save(str(art_dir / "panel_security.png"))
+            elif idx == win.PAGE_STUDIO:
+                win.grab().save(str(art_dir / "panel_studio.png"))
+            elif idx == win.PAGE_APPGEN:
+                win.grab().save(str(art_dir / "panel_appgen.png"))
+            elif idx == win.PAGE_AVATAR:
+                for _ in range(8):
+                    app.processEvents()
+                    time.sleep(0.03)
+                win.grab().save(str(art_dir / "panel_avatar_studio.png"))
         lines.append(
             f"- Все {len(win.PAGE_LABELS)} страниц панели (0..{len(win.PAGE_LABELS) - 1}): "
             f"`{'OK' if not bad_pages else 'BAD: ' + ', '.join(bad_pages)}`"
@@ -1121,40 +1134,24 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                 app.processEvents()
                 time.sleep(0.03)
 
-            av_ext.set_style("aria-3d")
-            av_ext._push_web3d_orbit(42.0, -14.0)
-            for _ in range(10):
-                app.processEvents()
-                time.sleep(0.04)
-            av_ext.grab().save(str(art_dir / "avatar_web3d_orbit.png"))
-            av_ext.reset_orbit()
+            aria_path = alib.resolve_3d_model_path("aria-3d")
+            aria_url = av_ext._web_server.model_url_for_path(aria_path) if (av_ext._web_server and aria_path) else ""
 
-            # Загрузка процедурного .glb + проверка autoRigStaticHumanoid через NoahAvatarAPI
-            stats_box: dict = {}
-            if av_ext._web_view is not None and av_ext._web_server is not None and not av_ext._web_failed and api_st == "ready":
-                murl = av_ext._web_server.model_url_for_path(glb_path)
-                js_code = (
-                    "window.__noahProbeGlbJson = '';"
+            def _run_web3d_probe(js_body: str, key: str = "__noahProbeRes") -> dict:
+                if av_ext._web_view is None or av_ext._web_failed or api_st != "ready":
+                    return {}
+                full_js = (
+                    f"window.{key} = '';"
                     "(async () => {"
                     "try {"
-                    "if (!window.NoahAvatarAPI || !window.NoahAvatarAPI.setStyle) {"
-                    "window.__noahProbeGlbJson = JSON.stringify({done: true, loadOk: false, error: 'NoahAvatarAPI missing'});"
-                    "return;"
-                    "}"
-                    f"const r = await window.NoahAvatarAPI.setStyle('probe-humanoid', {json.dumps(murl)});"
-                    "const st = window.NoahAvatarAPI.getStats();"
-                    "window.__noahProbeGlbJson = JSON.stringify({"
-                    "done: true, loadOk: Boolean(r && r.ok), mode: st.mode, webgl: st.webgl, "
-                    "hasBones: st.hasBones, autoRigged: st.autoRigged, triangles: st.triangles, "
-                    "error: (r && r.error) ? String(r.error) : ''"
-                    "});"
+                    + js_body +
                     "} catch (e) {"
-                    "window.__noahProbeGlbJson = JSON.stringify({done: true, loadOk: false, error: String(e)});"
+                    f"window.{key} = JSON.stringify({{done: true, loadOk: false, error: String(e)}});"
                     "}"
                     "})();"
                 )
-                av_ext._web_view.page().runJavaScript(js_code)
-                t_js = time.time() + 10.0
+                av_ext._web_view.page().runJavaScript(full_js)
+                t_js = time.time() + 12.0
                 while time.time() < t_js:
                     cur_done = [False]
                     raw_box = [""]
@@ -1163,7 +1160,7 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                         _raw[0] = str(val or "")
                         _done[0] = True
 
-                    av_ext._web_view.page().runJavaScript("window.__noahProbeGlbJson || ''", _on_probe)
+                    av_ext._web_view.page().runJavaScript(f"window.{key} || ''", _on_probe)
                     t_cb = time.time() + 0.6
                     while not cur_done[0] and time.time() < t_cb:
                         app.processEvents()
@@ -1174,14 +1171,106 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                         except Exception:
                             parsed = {}
                         if isinstance(parsed, dict) and parsed.get("done"):
-                            stats_box.update(parsed)
-                            break
+                            return parsed
                     time.sleep(0.05)
+                return {}
+
+            _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('aria-3d', {json.dumps(aria_url)});"
+                "const st = window.NoahAvatarAPI.getStats();"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode});"
+            )
+            av_ext._push_web3d_orbit(42.0, -14.0)
+            for _ in range(10):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_orbit.png"))
+            av_ext.reset_orbit()
+
+            # 7c.1: Aria perch + shake + sleep
+            aria_stats = _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('aria-3d', {json.dumps(aria_url)});"
+                "window.NoahAvatarAPI.setPerched(true);"
+                "window.NoahAvatarAPI.triggerShake(0.85);"
+                "window.NoahAvatarAPI.setSleeping(true);"
+                "window.NoahAvatarAPI.setHovered(true);"
+                "const st = window.NoahAvatarAPI.getStats();"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode, springCount:st.springCount, arch:st.archetypeDetected});"
+            )
+            for _ in range(8):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_aria_perch_sleep.png"))
+
+            # 7c.2: seed-san.vrm -> hasRoboArm + secondary springs + hover
+            seed_path = alib.resolve_3d_model_path("seed-san")
+            seed_url = av_ext._web_server.model_url_for_path(seed_path) if (av_ext._web_server and seed_path) else ""
+            seed_stats = _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('seed-san', {json.dumps(seed_url)});"
+                "window.NoahAvatarAPI.setPerched(false);"
+                "window.NoahAvatarAPI.setSleeping(false);"
+                "window.NoahAvatarAPI.setHovered(true);"
+                "window.NoahAvatarAPI.setSpeaking(true, 0.85);"
+                "const st = window.NoahAvatarAPI.getStats();"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode, hasRoboArm:st.hasRoboArm, springCount:st.springCount, arch:st.archetypeDetected});"
+            )
+            for _ in range(8):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_seed_san.png"))
+
+            # 7c.3: .obj парсер + авто-архетип на реальной GPU WebEngine
+            obj_path = probe_dir / "octa.obj"
+            obj_path.write_text(
+                "o Octa\n"
+                "v 0 1 0\nv 0 -1 0\nv 1 0 0\nv -1 0 0\nv 0 0 1\nv 0 0 -1\n"
+                "f 1 5 3\nf 1 3 6\nf 1 6 4\nf 1 4 5\n"
+                "f 2 3 5\nf 2 6 3\nf 2 4 6\nf 2 5 4\n",
+                encoding="utf-8",
+            )
+            obj_url = av_ext._web_server.model_url_for_path(obj_path) if av_ext._web_server else ""
+            obj_stats = _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('probe-obj', {json.dumps(obj_url)});"
+                "const st = window.NoahAvatarAPI.getStats();"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode, triangles:st.triangles, arch:st.archetypeDetected});"
+            )
+            for _ in range(8):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_obj.png"))
+
+            # Загрузка процедурного .glb + проверка autoRigStaticHumanoid через NoahAvatarAPI
+            stats_box: dict = {}
+            if av_ext._web_view is not None and av_ext._web_server is not None and not av_ext._web_failed and api_st == "ready":
+                murl = av_ext._web_server.model_url_for_path(glb_path)
+                stats_box = _run_web3d_probe(
+                    "if (!window.NoahAvatarAPI || !window.NoahAvatarAPI.setStyle) {"
+                    "window.__noahProbeGlbJson = JSON.stringify({done: true, loadOk: false, error: 'NoahAvatarAPI missing'});"
+                    "return;"
+                    "}"
+                    f"const r = await window.NoahAvatarAPI.setStyle('probe-humanoid', {json.dumps(murl)});"
+                    "const st = window.NoahAvatarAPI.getStats();"
+                    "window.__noahProbeGlbJson = JSON.stringify({"
+                    "done: true, loadOk: Boolean(r && r.ok), mode: st.mode, webgl: st.webgl, "
+                    "hasBones: st.hasBones, autoRigged: st.autoRigged, triangles: st.triangles, "
+                    "error: (r && r.error) ? String(r.error) : ''"
+                    "});",
+                    key="__noahProbeGlbJson",
+                )
                 for _ in range(6):
                     app.processEvents()
                     time.sleep(0.03)
                 av_ext.grab().save(str(art_dir / "avatar_web3d_glb.png"))
 
+            round2_ok = (
+                bool(seed_stats.get("loadOk"))
+                and bool(seed_stats.get("hasRoboArm"))
+                and int(seed_stats.get("springCount") or 0) > 0
+                and int(aria_stats.get("springCount") or 0) > 0
+                and bool(obj_stats.get("loadOk"))
+                and obj_stats.get("mode") == "obj"
+                and int(obj_stats.get("triangles") or 0) >= 8
+            )
             probe_ok = (
                 not av_ext._web_failed
                 and api_st == "ready"
@@ -1192,10 +1281,15 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                 and bool(stats_box.get("hasBones"))
                 and bool(stats_box.get("autoRigged"))
                 and int(stats_box.get("triangles") or 0) > 0
+                and round2_ok
             )
             lines.append(
                 f"- Web3D орбита и GLB+AutoRig: web_ready=`{av_ext._web_ready}`, api=`{api_st}`, "
                 f"stats=`{json.dumps({k: stats_box.get(k) for k in ('loadOk', 'mode', 'webgl', 'hasBones', 'autoRigged', 'triangles', 'error')}, ensure_ascii=False)}`"
+            )
+            lines.append(
+                f"- Web3D Round2 (seed-san roboArm/springs, aria perch/sleep, .obj parser): "
+                f"seed=`{json.dumps(seed_stats, ensure_ascii=False)}`, aria=`{json.dumps(aria_stats, ensure_ascii=False)}`, obj=`{json.dumps(obj_stats, ensure_ascii=False)}`"
             )
             if not probe_ok:
                 ok = False

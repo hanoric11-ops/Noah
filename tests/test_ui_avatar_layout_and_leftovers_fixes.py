@@ -80,6 +80,7 @@ def test_core_leftovers_scan_and_selective_clean_payload(tmp_path, monkeypatch):
     app_root.mkdir()
     monkeypatch.setattr(cln, "_leftover_app_roots", lambda roots=None: [app_root.resolve()])
     monkeypatch.setattr(cln, "_collect_installed_tokens", lambda extra_names=None: set())
+    monkeypatch.setattr(cln, "_find_registry_leftovers", lambda installed, max_items=None: [])
 
     old_ts = time.time() - 40 * 86400
     dirs: list[Path] = []

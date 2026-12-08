@@ -106,7 +106,7 @@ def _has_speech_energy(audio) -> bool:
         if n < 3200:  # < 0.2 c
             return False
         rms_all = float(np.sqrt(np.mean(audio * audio)))
-        if rms_all < 0.002:
+        if rms_all < 0.0025:
             return False
         win = 800  # 50 мс @ 16 кГц
         m = n // win
@@ -116,7 +116,9 @@ def _has_speech_energy(audio) -> bool:
         env = np.sqrt(np.mean(frames * frames, axis=1))
         lo = float(np.percentile(env, 20)) + 1e-5
         hi = float(np.percentile(env, 90))
-        # Речь всегда имеет слоговую модуляцию (динамический разброс hi/lo >= 1.35)
+        # Речь всегда имеет слоговую модуляцию (динамический разброс hi/lo >= 1.32) и ощутимый слоговой пик
+        if hi < 0.0045 and rms_all < 0.004:
+            return False
         return (hi / lo) >= 1.32 or hi >= 0.04
     except Exception:
         return True
@@ -565,12 +567,14 @@ class WakeListener:
 
     def _run(self) -> None:
         import numpy as np
+        from noah import voice_engine
         frame_bytes = None
         noise = None                      # v0.23.0: старт от реального шума комнаты
         abs_min = self._min_voice_rms
         preroll: list = []
         seg: list = []                    # текущий фрагмент (float16k)
         seg_voice = False
+        seg_raw_voiced_frames = 0
         seg_silence_frames = 0
         hangover = 0
         state = "idle"                    # idle | command
@@ -596,14 +600,19 @@ class WakeListener:
                     and float(meta.get("avg_logprob") or -9.0) >= min_alp)
 
         def close_segment() -> None:
-            nonlocal seg, seg_voice, seg_silence_frames, hangover
+            nonlocal seg, seg_voice, seg_raw_voiced_frames, seg_silence_frames, hangover
             nonlocal cmd_audio, cmd_texts, cmd_voice_t, cmd_started_t
             nonlocal state, cmd_silence_frames, cooldown
             audio = np.concatenate(seg) if len(seg) > 1 else (seg[0] if seg else None)
-            seg, seg_voice, seg_silence_frames, hangover = [], False, 0, 0
+            raw_voiced_n = seg_raw_voiced_frames
+            seg, seg_voice, seg_raw_voiced_frames, seg_silence_frames, hangover = [], False, 0, 0, 0
             if audio is None or len(audio) < int(16000 * 0.15):
                 return                    # короче 150 мс — не речь
             if self._alive is False or time.time() < cooldown:
+                return
+            # Отсечка единичных коротких щелчков (< 4 активных кадров ~120 мс) в тишине —
+            # экономит CPU/GPU от холостых прогонов GigaAM на стуке клавиш/мыши.
+            if state == "idle" and raw_voiced_n < 4:
                 return
             # Быстрая отсечка ровного шума/вентилятора до запуска STT (экономит CPU)
             if state == "idle" and not _has_speech_energy(audio):
@@ -820,7 +829,6 @@ class WakeListener:
             if self._rate != 16000:
                 a = self._resample(a, self._rate, 16000)
             # Пока рот занят: обычные команды не слушаем (анти-эхо), но ловим явный перебой «Стоп / Хватит!»
-            from noah import voice_engine
             if voice_engine.ENGINE.mouth_busy.is_set():
                 was_mouth_busy = True
                 last_mouth_busy_t = time.time()
@@ -937,6 +945,7 @@ class WakeListener:
                 self._flush_empty_frags()
             if voiced:
                 hangover = 6              # 180 мс мостик через микропаузы
+                seg_raw_voiced_frames += 1
                 if state == "command":
                     # v0.25.0: cmd_voice_t — время ПОСЛЕДНЕГО РАСПОЗНАННОГО
                     # текста, а не «громкого кадра». Иначе постоянный шум

@@ -709,7 +709,64 @@ def hardware_line(prof: dict | None = None) -> str:
 _lock = threading.Lock()
 
 
-_CUSTOM_ALLOWED_HOSTS = ("huggingface.co", "hf-mirror.com")
+_CUSTOM_ALLOWED_HOSTS = (
+    "huggingface.co",
+    "www.huggingface.co",
+    "hf.co",
+    "hf-mirror.com",
+    "cdn.huggingface.co",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs-us-1.huggingface.co",
+    "cdn-lfs-eu-1.huggingface.co",
+    "cdn-lfs-ap-1.huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "github.com",
+    "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "media.githubusercontent.com",
+    "modelscope.cn",
+    "www.modelscope.cn",
+)
+
+
+MODEL_SOURCE_LINKS: dict[str, list[dict[str, str]]] = {
+    "huggingface": [
+        {"title": "Qwen3-4B (Instruct GGUF · Bartowski)", "url": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF"},
+        {"title": "Qwen3-8B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen3-8B-GGUF"},
+        {"title": "Qwen3-14B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen3-14B-GGUF"},
+        {"title": "Qwen3-30B-A3B MoE (GGUF · Unsloth)", "url": "https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF"},
+        {"title": "Qwen2.5-1.5B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF"},
+        {"title": "Qwen2.5-3B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF"},
+        {"title": "Qwen2.5-7B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF"},
+        {"title": "Qwen2.5-14B (GGUF · Qwen Official)", "url": "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF"},
+        {"title": "Ternary-Bonsai-2.5-27B (1.58-bit GGUF · PrismML)", "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF"},
+        {"title": "SmolVLM-500M Vision (GGUF · ggml-org)", "url": "https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF"},
+        {"title": "Qwen2.5-VL-3B Vision (GGUF · ggml-org)", "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF"},
+        {"title": "Blue TTS v3 (ONNX 44.1 кГц · речь Ноя)", "url": "https://huggingface.co/notmax123/BlueV3-onnx"},
+        {"title": "GigaAM-v3 ONNX (быстрое распознавание речи)", "url": "https://huggingface.co/istupakov/gigaam-v3-onnx"},
+        {"title": "Qwen3-TTS-1.7B (клонирование голоса)", "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
+        {"title": "Зеркало HuggingFace (hf-mirror.com)", "url": "https://hf-mirror.com"},
+    ],
+    "github": [
+        {"title": "Репозиторий Ной (hanoric11-ops/Noah)", "url": "https://github.com/hanoric11-ops/Noah"},
+        {"title": "Движок PrismML llama.cpp (TQ1_0 / Q4_K_M)", "url": "https://github.com/PrismML-Eng/llama.cpp"},
+        {"title": "Базовый движок llama.cpp (ggml-org)", "url": "https://github.com/ggml-org/llama.cpp"},
+        {"title": "3D-движок WebGL Three.js", "url": "https://github.com/mrdoob/three.js"},
+        {"title": "3D-аватары @pixiv/three-vrm", "url": "https://github.com/pixiv/three-vrm"},
+        {"title": "Коллекция VRoid Sample VRM", "url": "https://github.com/madjin/vrm-samples"},
+        {"title": "Коллекция Quaternius GLB (CC0)", "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets"},
+        {"title": "Эталонные образцы glTF 2.0 (Khronos)", "url": "https://github.com/KhronosGroup/glTF-Sample-Assets"},
+    ],
+}
+
+
+def get_external_model_links() -> dict[str, list[dict[str, str]]]:
+    """Вернуть проверенные ссылки на модели HuggingFace и репозитории GitHub проекта."""
+    return {
+        "huggingface": [dict(x) for x in MODEL_SOURCE_LINKS["huggingface"]],
+        "github": [dict(x) for x in MODEL_SOURCE_LINKS["github"]],
+    }
 
 
 def _parse_custom_source(source: str) -> tuple[str, str, tuple[str, ...]] | None:
@@ -743,14 +800,14 @@ def _parse_custom_source(source: str) -> tuple[str, str, tuple[str, ...]] | None
     if parsed.scheme.lower() != "https":
         return None
     host = (parsed.hostname or "").lower()
-    if host not in _CUSTOM_ALLOWED_HOSTS:
+    if host not in _CUSTOM_ALLOWED_HOSTS and not any(host.endswith("." + h) for h in ("huggingface.co", "hf.co", "github.com", "githubusercontent.com")):
         return None
     fname = Path(unquote(parsed.path)).name
     if not fname or not fname.lower().endswith(".gguf") or fname.startswith("."):
         return None
     mirrors: tuple[str, ...] = ()
-    if host == "huggingface.co":
-        mirrors = (raw.replace("://huggingface.co/", "://hf-mirror.com/", 1),)
+    if host in ("huggingface.co", "www.huggingface.co", "hf.co"):
+        mirrors = (raw.replace(f"://{host}/", "://hf-mirror.com/", 1),)
     return fname, raw, mirrors
 
 
@@ -767,12 +824,13 @@ def install_custom(
     on_done=None,
     force: bool = False,
 ) -> Path:
-    """Скачать произвольную GGUF-модель (hf:owner/repo/file.gguf или https://huggingface.co/...)."""
+    """Скачать произвольную GGUF-модель (hf:owner/repo/file.gguf или HTTPS URL с HF/GitHub)."""
     parsed = _parse_custom_source(source)
     if parsed is None:
         raise ValueError(
-            "Поддерживаются только ссылки https://huggingface.co/.../*.gguf, "
-            "https://hf-mirror.com/.../*.gguf или hf:owner/repo/file.gguf"
+            "Поддерживаются ссылки https://huggingface.co/.../*.gguf, "
+            "https://hf.co/.../*.gguf, https://hf-mirror.com/.../*.gguf, "
+            "https://github.com/.../*.gguf или hf:owner/repo/file.gguf"
         )
     fname, url, mirrors = parsed
     if str(filename or "").strip():

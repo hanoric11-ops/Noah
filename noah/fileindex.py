@@ -106,7 +106,7 @@ def default_roots() -> list[Path]:
 # глубина рекурсии по умолчанию — не уходить в бесконечные деревья
 DEFAULT_DEPTH = 16
 MAX_DEPTH = 32
-SCAN_PAUSE_S = 0.01
+SCAN_PAUSE_S = 0.045
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
 
@@ -585,6 +585,9 @@ class FileIndex:
     def _loop(self) -> None:
         self._idle = threading.Event()
         self._idle.set()
+        if not os.environ.get("PYTEST_CURRENT_TEST") and not self._rebuild_pending:
+            self._rescan.wait(4.0)
+            self._rescan.clear()
         while not self._stop.is_set():
             self._idle.clear()
             self._scanning_now = True

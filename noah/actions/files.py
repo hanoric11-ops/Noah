@@ -8,6 +8,7 @@
 import fnmatch
 import os
 import platform
+import posixpath
 import shutil
 import string
 import subprocess
@@ -54,14 +55,24 @@ _SYSTEM_FILE_FORBIDDEN = (
 
 def _is_forbidden_write(p: Path) -> bool:
     """Проверить путь на принадлежность к критичным системным файлам."""
-    s = str(p).replace("\\", "/").lower()
-    for forbidden in _SYSTEM_FORBIDDEN:
-        f = forbidden.replace("\\", "/").lower()
-        if s == f or s.startswith(f + "/"):
-            return True
-    for forbidden in _SYSTEM_FILE_FORBIDDEN:
-        if s == forbidden.lower():
-            return True
+    candidates: list[str] = []
+    for raw in (str(p), os.path.abspath(str(p))):
+        slashed = raw.replace("\\", "/")
+        candidates.append(slashed.lower())
+        candidates.append(posixpath.normpath(slashed).lower())
+    try:
+        candidates.append(str(p.resolve()).replace("\\", "/").lower())
+    except OSError:
+        pass
+    for s in candidates:
+        for forbidden in _SYSTEM_FORBIDDEN:
+            f = forbidden.replace("\\", "/").lower()
+            if s == f or s.startswith(f + "/"):
+                return True
+        for forbidden in _SYSTEM_FILE_FORBIDDEN:
+            f = forbidden.replace("\\", "/").lower()
+            if s == f or s.startswith(f + "/"):
+                return True
     return False
 
 
@@ -288,16 +299,19 @@ def rename_file(path: str, new_name: str) -> str:
     p = _norm(path)
     if _is_forbidden_write(p):
         return f"Запрет: системная область не подлежит переименованию — {p}"
+    nn = str(new_name or "").strip()
+    if not nn or "/" in nn or "\\" in nn or nn in (".", "..") or "\x00" in nn:
+        return "Новое имя некорректно или содержит слэши (используйте move_file для перемещения)."
     if not p.exists():
         return f"Не найдено: {p}"
-    target = p.with_name(new_name)
-    if "/" in new_name or "\\" in new_name:
-        return "Новое имя не должно содержать слэшей (используйте move_file для перемещения)."
+    target = p.with_name(nn)
+    if _is_forbidden_write(target):
+        return f"Запрет: системная область не подлежит переименованию — {target}"
     err = _no_overwrite(target)
     if err:
         return err
     p.rename(target)
-    return f"Переименовано: {p.name} → {new_name}"
+    return f"Переименовано: {p.name} → {nn}"
 
 
 def write_text_file(path: str, content: str, append: bool = False) -> str:

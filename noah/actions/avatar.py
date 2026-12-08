@@ -28,7 +28,9 @@ def avatar_list() -> str:
             ready = "✓ готов (спрайты/портрет)"
         else:
             ready = "требует установки"
-        lines.append(f"  · {m['name']} ({style}) — {ready}")
+        src_url = str(m.get("source_url") or m.get("opensource_url") or m.get("page") or m.get("url") or "").strip()
+        src_note = f" [{src_url}]" if src_url else ""
+        lines.append(f"  · {m['name']} ({style}) — {ready}{src_note}")
     custom = alib.list_custom()
     if custom:
         lines.append("Свои модели:")
@@ -38,7 +40,7 @@ def avatar_list() -> str:
                 tag = "✓ готов (Web3D VRM)"
             elif info.get("ready"):
                 tag = "✓ готов"
-            elif fmt in ("glb", "gltf"):
+            elif fmt in ("glb", "gltf", "obj"):
                 tag = "готов для Web3D (для 2D-режима можно avatar_render)"
             else:
                 tag = "спрайты не готовы"
@@ -46,6 +48,11 @@ def avatar_list() -> str:
                          f"{info['size'] // 1024} КБ) — {tag}")
     else:
         lines.append("Свои модели: не добавлены (загрузите файл или укажите папку)")
+    sources = alib.get_3d_source_links()
+    if sources:
+        lines.append("\nПроверенные источники 3D-моделей проекта:")
+        for s in sources:
+            lines.append(f"  · {s['title']}: {s['url']} ({s['where']})")
     return "\n".join(lines)
 
 
@@ -57,7 +64,7 @@ def avatar_add_file(path: str) -> str:
     except RuntimeError as e:
         return f"Не удалось добавить модель: {e}"
     fmt = str(entry.get("format") or "").lower()
-    if fmt == "vrm":
+    if fmt == "vrm" or (fmt in ("glb", "gltf", "obj") and alib.is_valid_3d_geometry_file(entry.get("path"))):
         hint = "Модель готова для Web3D — активируйте через avatar_select."
     else:
         hint = "Сгенерируйте спрайты (avatar_render) и активируйте (avatar_select)."

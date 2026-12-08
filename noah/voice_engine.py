@@ -829,7 +829,7 @@ class BlueMouth:
             import blue_onnx as blt
         except ImportError:
             from noah import _blue_shim as blt
-            journal.log("bluetts", "blue_onnx не установлен — использую встроенный ONNX-адаптер")
+            journal.log("bluetts", "ONNX-тракт: встроенный адаптер")
         try:
             from noah._blue_shim import select_ort_providers, resolve_vector_estimator_path
             providers = select_ort_providers(self._device)
@@ -841,6 +841,10 @@ class BlueMouth:
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            try:
+                opts.log_severity_level = 3
+            except Exception:
+                pass
             n_threads = int(__import__("os").environ.get(
                 "ORT_NUM_THREADS", min(8, __import__("os").cpu_count() or 1)))
             opts.intra_op_num_threads = n_threads

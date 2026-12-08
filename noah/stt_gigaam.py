@@ -173,6 +173,10 @@ class GigaAMEars:
             so.intra_op_num_threads = self._threads or 4
             so.inter_op_num_threads = 1
             try:
+                so.log_severity_level = 3
+            except Exception:
+                pass
+            try:
                 from noah._blue_shim import select_ort_providers
                 provs = select_ort_providers(self._device)
             except Exception:
@@ -192,6 +196,10 @@ class GigaAMEars:
                         so_cpu = ort.SessionOptions()
                         so_cpu.intra_op_num_threads = self._threads or 4
                         so_cpu.inter_op_num_threads = 1
+                        try:
+                            so_cpu.log_severity_level = 3
+                        except Exception:
+                            pass
                         self._sess = ort.InferenceSession(
                             str(self._dir / self.MODEL_NAME), sess_options=so_cpu,
                             providers=["CPUExecutionProvider"])

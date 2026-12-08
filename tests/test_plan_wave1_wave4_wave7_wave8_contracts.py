@@ -46,7 +46,7 @@ def test_wave1_foundation_native_i18n_icons_and_mind_db(tmp_path, monkeypatch):
     # 2) Железо и лимит VRAM <= 8 ГБ
     prof = hardware.profile(force=True)
     assert isinstance(prof, dict) and "ram_gb" in prof
-    assert hardware.recommend_prismml_backend(prof) in ("cuda", "vulkan", "cpu", "metal")
+    assert hardware.recommend_prismml_backend(prof) in ("cuda", "cuda-12.4", "vulkan", "cpu", "metal")
     assert hardware.effective_vram_cap_gb(prof, 8.0) <= 8.0
 
     # 3) Native Core (C++ или Python fallback)

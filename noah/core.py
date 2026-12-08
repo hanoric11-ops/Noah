@@ -1257,8 +1257,8 @@ class NoahCore:
             keep.update({"telegram", "discord", "gateway_status", "gateway_dispatch", "a2a_send"})
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
-        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта")):
-            keep.update({"analyze_code", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
+        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот")):
+            keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
         if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
             keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
@@ -2718,6 +2718,29 @@ class NoahCore:
                 except Exception as exc:
                     result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
 
+            elif msg_type == "supervisor.set_allow_all_safe":
+                try:
+                    from noah.supervisor import (
+                        get_allowed_hosts,
+                        set_allow_all_safe_sites,
+                        verify_whitelist_integrity,
+                    )
+                    enabled = bool(message.get("enabled", False))
+                    r = set_allow_all_safe_sites(enabled, who=str(message.get("who") or "panel"))
+                    result = {
+                        "status": "ok" if r.get("ok") else "error",
+                        "message": (
+                            "Доступ ко всем безопасным сайтам включён (фишинг и опасные зоны по-прежнему блокируются)."
+                            if (enabled and r.get("ok"))
+                            else (r.get("error") or "Доступ ограничен белым списком и доверенными семействами.")
+                        ),
+                        "allow_all_safe_sites": bool(enabled and r.get("ok")),
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
             elif msg_type == "supervisor.assess_host":
                 try:
                     from noah.supervisor import assess_host_safety
@@ -4046,7 +4069,7 @@ _KNOWN_TYPES = frozenset((
     "files.rescan", "files.status", "clip.copied",
     "action.confirm_response",
     "supervisor.host_add", "supervisor.host_remove",
-    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.assess_host",
+    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.set_allow_all_safe", "supervisor.assess_host",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
     # Пул агентов, IPW-метрики, MCP-мост
@@ -5354,6 +5377,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 from noah.supervisor import (
                     get_allowed_hosts,
                     get_recent_whitelist_blocks,
+                    is_allow_all_safe_sites,
                     is_auto_adapt_enabled,
                     is_whitelist_locked,
                     verify_whitelist_integrity,
@@ -5364,6 +5388,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 _sup_txt = (
                     f"Надзиратель: whitelist {'ЗАБЛОКИРОВАН (строгий режим)' if is_whitelist_locked() else 'активен'}, "
                     f"автоадаптация={'ВКЛ' if is_auto_adapt_enabled() else 'ВЫКЛ'}, "
+                    f"свободный доступ к безопасным сайтам={'ВКЛ' if is_allow_all_safe_sites() else 'ВЫКЛ'}, "
                     f"доменов={len(_hosts)} (база={_wl.get('base_count')}, "
                     f"авто={_wl.get('auto_count')}, свои={_wl.get('extra_count')})."
                 )
@@ -5373,6 +5398,31 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         for b in _blocks
                     )
                 msg_out = _sup_txt + "\n\n" + sandbox_status()
+            elif act == "external_links":
+                from noah.supervisor import get_project_external_links
+                ext = get_project_external_links()
+                lines = [
+                    f"Внешние источники моделей и 3D-ассетов (всего: {ext['total']}, "
+                    f"все в белом списке: {'ДА' if ext['all_whitelisted'] else 'ЕСТЬ БЛОКИРОВКИ'}):",
+                    "",
+                    "── HuggingFace (LLM, Vision, речь и зеркала) ──",
+                ]
+                for it in ext.get("huggingface") or []:
+                    lines.append(f"  • {it['title']}: {it['url']}")
+                lines.append("")
+                lines.append("── GitHub (движки, код проекта и 3D-коллекции) ──")
+                for it in ext.get("github") or []:
+                    lines.append(f"  • {it['title']}: {it['url']}")
+                lines.append("")
+                lines.append("── 3D-модели и Web3D-каталоги (аватары и сцены) ──")
+                for it in ext.get("models_3d") or []:
+                    lines.append(f"  • {it['title']} — {it['url']} ({it.get('where', '')})")
+                if ext.get("blocked"):
+                    lines.append("\nЗаблокированные URL:")
+                    for bu in ext["blocked"]:
+                        lines.append(f"  ✖ {bu}")
+                msg_out = "\n".join(lines)
+                sec_extra["external_links"] = ext
             elif act in ("adapt_whitelist", "adapt"):
                 from noah.supervisor import adapt_whitelist_from_config, get_recent_whitelist_blocks
                 rep = adapt_whitelist_from_config(who="security_panel")
@@ -5389,7 +5439,35 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
-                msg_out = codebase_security_audit(path=str(message.get("path", ".") or "."))
+                target_p = str(message.get("path", ".") or ".")
+                msg_out = codebase_security_audit(path=target_p)
+                try:
+                    from noah.artifacts import build_security_audit_artifact
+                    art_p = build_security_audit_artifact({
+                        "title": f"Аудит безопасности ({target_p})",
+                        "summary": msg_out,
+                        "findings": [],
+                    })
+                    sec_extra["artifact_path"] = str(art_p)
+                except Exception:
+                    pass
+            elif act == "bug_hunters":
+                from noah.actions.code_review import run_bug_hunters_dict
+                target_p = str(message.get("path", ".") or ".")
+                count = int(message.get("count") or 3)
+                use_llm = bool(message.get("use_llm", False))
+                rep = run_bug_hunters_dict(
+                    path=target_p,
+                    code=str(message.get("code", "") or ""),
+                    diff=str(message.get("diff", "") or ""),
+                    count=count,
+                    use_llm=use_llm,
+                    export_artifact=True,
+                )
+                msg_out = str(rep.get("summary") or "")
+                if rep.get("artifact_path"):
+                    sec_extra["artifact_path"] = str(rep["artifact_path"])
+                sec_extra["findings_count"] = len(rep.get("findings") or [])
             elif act == "audit_url":
                 from noah.actions.security_audit import check_url
                 u = str(message.get("url", "") or "").strip()

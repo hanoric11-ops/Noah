@@ -29,6 +29,8 @@ import time
 import zipfile
 from pathlib import Path
 
+from noah.paths import safe_zip_write
+
 MARKER = "RESTORE_PENDING.json"          # пометка восстановления (в data/)
 VERSION_FILE = ".last_backup_version"    # какая версия уже забэкаплена
 BOOT_HEALTH_FILE = "boot_health.json"    # счётчик неудачных стартов для автоотката
@@ -139,9 +141,9 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
                         z.writestr(rel, json.dumps(_sanitize_config(cfg),
                                                    ensure_ascii=False, indent=2))
                     except Exception:
-                        z.write(p, rel)  # если конфиг нечитаем — как есть
+                        safe_zip_write(z, p, rel)  # если конфиг нечитаем — как есть
                 else:
-                    z.write(p, rel)
+                    safe_zip_write(z, p, rel)
         data = base / "data"
         if data.exists():
             for rel in SNAPSHOT_DATA:
@@ -149,7 +151,7 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
                 arc = f"data/{rel}"
                 if p.exists() and arc not in seen_arc:
                     seen_arc.add(arc)
-                    z.write(p, arc)
+                    safe_zip_write(z, p, arc)
             # Полный снимок пользовательских данных в data/ (mind, skills, profiles, …)
             for p in sorted(data.rglob("*")):
                 if not p.is_file():
@@ -170,7 +172,7 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
                 arc = f"data/{rel_p.as_posix()}"
                 if arc not in seen_arc:
                     seen_arc.add(arc)
-                    z.write(p, arc)
+                    safe_zip_write(z, p, arc)
         z.writestr("backup_info.txt",
                    f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
                    f"version: {v or '?'}\ntag: {tag or '-'}\n"

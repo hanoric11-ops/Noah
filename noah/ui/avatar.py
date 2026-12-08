@@ -48,7 +48,12 @@ except Exception:
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from noah import DATA_DIR
-from noah.avatar_effects import PettingTracker, compute_audio_beat, is_edge_docked
+from noah.avatar_effects import (
+    PettingTracker,
+    classify_reply_reaction,
+    compute_audio_beat,
+    is_edge_docked,
+)
 from noah.ui import avatar_lib as alib
 from noah.ui.avatar_lib import Web3DAssetServer
 
@@ -151,6 +156,7 @@ class Avatar(QWidget):
     cameraModeChanged = _sig(str)
     roamingChanged = _sig(bool)
     perchingChanged = _sig(bool)
+    archetypeDetected = _sig(dict)
 
     def __init__(self, size: int = 160, fps: int = 20, parent=None,
                  renderer: str | None = None, embedded: bool = False,
@@ -210,6 +216,10 @@ class Avatar(QWidget):
         self._action_until = 0.0
         self._beat_level = 0.0
         self._sleeping = False
+        self._sitting = False
+        self._perched = False
+        self._archetype_info: dict = {}
+        self._hovered = False
         self._pet_tracker = PettingTracker()
         self._idle_since_ts = self._t0
 
@@ -285,10 +295,10 @@ class Avatar(QWidget):
         self._timer_ms = self._desired_timer_interval()
         self._timer.start(self._timer_ms)
 
-        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~28 Гц)
+        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~15 Гц)
         self._cursor_timer = QTimer(self)
         self._cursor_timer.timeout.connect(self._tick_cursor_and_roam)
-        self._cursor_timer.start(35)
+        self._cursor_timer.start(65)
 
     def _desired_timer_interval(self) -> int:
         if self.renderer_mode() == "web3d":
@@ -320,7 +330,7 @@ class Avatar(QWidget):
             self._timer_ms = self._desired_timer_interval()
             self._timer.start(self._timer_ms)
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
-                self._cursor_timer.start(35)
+                self._cursor_timer.start(65)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
         )
@@ -330,7 +340,7 @@ class Avatar(QWidget):
         if alib.is_builtin(st):
             return True
         mp = alib.resolve_3d_model_path(st)
-        return bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+        return bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"))
 
     def renderer_mode(self) -> str:
         """Текущий активный режим отрисовки: 'web3d' или 'qpainter'."""
@@ -428,12 +438,69 @@ class Avatar(QWidget):
 
     def trigger_nod(self) -> None:
         """Дружелюбный кивок при взаимодействии."""
+        self._idle_since_ts = time.time()
         self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerNod();")
 
+    def trigger_shake(self) -> None:
+        """Выразительное покачивание головой (отказ/сомнение/ошибка)."""
+        self._idle_since_ts = time.time()
+        if self._sleeping:
+            self.set_sleep(False)
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.triggerShake();")
+        if self.renderer_mode() != "web3d":
+            self._tilt_deg = -7.5
+            self.update()
+
+    def react_to_reply(self, text: str, ok: bool = True) -> tuple[str, str | None, float]:
+        """Подстроиться эмоцией и мимикой/жестом под тон ответа ассистента."""
+        emotion, action, dur = classify_reply_reaction(text, ok=ok)
+        self._idle_since_ts = time.time()
+        if self._sleeping:
+            self.set_sleep(False)
+        self.set_emotion(emotion, duration_s=dur)
+        if action == "nod":
+            self.trigger_nod()
+        elif action == "shake":
+            self.trigger_shake()
+        elif action:
+            self.trigger_action(action, duration=min(2.2, dur))
+        return emotion, action, dur
+
+    def set_sitting(self, sitting: bool) -> None:
+        """Посадить или поднять аватара."""
+        flag = bool(sitting)
+        self._sitting = flag
+        if not flag:
+            self._perched = False
+        self._push_web3d_sitting()
+
+    def is_sitting(self) -> bool:
+        """Сидит ли сейчас аватар."""
+        return bool(getattr(self, "_sitting", False))
+
+    def archetype_info(self) -> dict:
+        """Текущая авто-классификация загруженной модели и её мимических возможностей."""
+        if self._archetype_info:
+            return dict(self._archetype_info)
+        mp = alib.resolve_3d_model_path(self._style)
+        return alib.inspect_model_metadata(mp, style_hint=self._style)
+
     def trigger_action(self, action: str, duration: float = 2.0) -> None:
-        """Выполнить разовую живую анимацию ('wave' | 'celebrate' | 'stretch' | 'think' | 'nod')."""
+        """Выполнить разовую живую анимацию или позу ('wave', 'sit', 'sit_toggle', 'bow', 'think', ...)."""
         act = str(action or "wave").strip().lower()
-        dur = max(0.6, min(6.0, float(duration or 2.0)))
+        if act == "sit_toggle":
+            self.set_sitting(not bool(getattr(self, "_sitting", False)))
+            return
+        if act in ("shake", "no"):
+            self.trigger_shake()
+            return
+        if act in ("stand", "stand_up"):
+            self.set_sitting(False)
+            return
+        if act == "sit" and duration <= 0:
+            self.set_sitting(True)
+            return
+        dur = max(0.6, min(8.0, float(duration or 2.0)))
         self._action_name = act
         self._action_until = time.time() + dur
         self._run_js(
@@ -454,6 +521,10 @@ class Avatar(QWidget):
         self._perch_enabled = bool(enabled) and (not self._embedded)
         if not self._perch_enabled:
             self._perch_window_title = ""
+            if getattr(self, "_perched", False):
+                self._perched = False
+                self._sitting = False
+                self._push_web3d_perched(False)
 
     def _tick_cursor_and_roam(self) -> None:
         if getattr(self, "_paused", False):
@@ -464,7 +535,7 @@ class Avatar(QWidget):
 
     def _poll_global_cursor(self, now: float | None = None) -> None:
         """Полноэкранное слежение взглядом и головой за курсором во всех мониторах."""
-        if _RawQCursor is None or not hasattr(self, "mapToGlobal"):
+        if _RawQCursor is None or not hasattr(self, "mapToGlobal") or getattr(self, "_sleeping", False):
             return
         try:
             if hasattr(self, "isVisible") and not self.isVisible():
@@ -672,6 +743,10 @@ class Avatar(QWidget):
                 self._roam_t0 = now
                 self._roam_px_per_sec = px_per_sec
                 self._roam_dur = max(2.0, min(9.5, dist / px_per_sec))
+                if getattr(self, "_sitting", False) or getattr(self, "_perched", False):
+                    self._sitting = False
+                    self._perched = False
+                    self._push_web3d_perched(False)
                 self._roam_active = True
             except Exception:
                 self._roam_next_t = now + 12.0
@@ -687,6 +762,10 @@ class Avatar(QWidget):
                 pass
             self._roam_active = False
             self._push_web3d_moving(0.0, 0.0, 0.0)
+            if bool(getattr(self, "_perch_window_title", "")):
+                self._perched = True
+                self._sitting = True
+                self._push_web3d_perched(True)
             self._roam_next_t = now + random.uniform(14.0, 24.0)
             return
         s = u * u * (3.0 - 2.0 * u)
@@ -878,7 +957,7 @@ class Avatar(QWidget):
                 )
                 mp = alib.resolve_3d_model_path(self._style)
                 mtag = ""
-                if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+                if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"):
                     murl = srv.model_url_for_path(mp)
                     if murl:
                         try:
@@ -936,12 +1015,37 @@ class Avatar(QWidget):
 
     def _cur_model_signature(self) -> tuple[str, str]:
         mp = alib.resolve_3d_model_path(self._style)
-        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"):
             try:
                 return str(mp), str(mp.stat().st_mtime_ns)
             except Exception:
                 return str(mp), ""
         return "", ""
+
+    def _query_web3d_archetype(self, retries_left: int = 3) -> None:
+        def _on_stats(stats) -> None:
+            if isinstance(stats, dict) and stats.get("archetype"):
+                self._archetype_info = {
+                    "archetype": str(stats.get("archetype") or ""),
+                    "subtype": str(stats.get("subtype") or ""),
+                    "archetypeLabelRu": str(stats.get("archetypeLabelRu") or ""),
+                    "archetypeConfidence": float(stats.get("archetypeConfidence") or 0.0),
+                    "mouthSource": str(stats.get("mouthSource") or ""),
+                    "faceCapabilities": stats.get("faceCapabilities") or {},
+                    "fingerCount": int(stats.get("fingerCount") or 0),
+                    "bonesCount": int(stats.get("bonesCount") or 0),
+                    "springCount": int(stats.get("springCount") or 0),
+                    "hasRoboArm": bool(stats.get("hasRoboArm")),
+                    "sitting": bool(stats.get("sitting")),
+                }
+                try:
+                    self.archetypeDetected.emit(dict(self._archetype_info))
+                except Exception:
+                    pass
+            elif retries_left > 0 and self._web_ready and not self._web_failed:
+                QTimer.singleShot(350, lambda: self._query_web3d_archetype(retries_left - 1))
+
+        self._run_js("window.NoahAvatarAPI ? window.NoahAvatarAPI.getStats() : null", _on_stats)
 
     def _probe_webgl_and_sync(self) -> None:
         def _after_probe(status) -> None:
@@ -963,7 +1067,10 @@ class Avatar(QWidget):
             self._push_web3d_state()
             self._push_web3d_emotion()
             self._push_web3d_speaking()
+            if getattr(self, "_sitting", False):
+                self._push_web3d_sitting()
             self._sync_timer_rate()
+            self._query_web3d_archetype()
             if getattr(self, "_paused", False):
                 self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused(true);")
             elif not self._embedded:
@@ -980,7 +1087,7 @@ class Avatar(QWidget):
         mp = alib.resolve_3d_model_path(self._style)
         murl = ""
         mtag = ""
-        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
+        if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"):
             murl = self._web_server.model_url_for_path(mp)
             if murl:
                 try:
@@ -990,9 +1097,44 @@ class Avatar(QWidget):
                     pass
         self._web_loaded_style = self._style
         self._web_loaded_model = f"{mp or ''}:{mtag}"
+        self._archetype_info = {}
         self._run_js(
             f"window.NoahAvatarAPI && (window.NoahAvatarAPI.setCameraMode({json.dumps(self._camera_mode)}), "
-            f"window.NoahAvatarAPI.setStyle({json.dumps(self._style)}, {json.dumps(murl)}));"
+            f"Promise.resolve(window.NoahAvatarAPI.setStyle({json.dumps(self._style)}, {json.dumps(murl)}))"
+            f".then(() => window.NoahAvatarAPI.getStats()));",
+            lambda st: self._handle_web3d_stats_cb(st),
+        )
+
+    def _handle_web3d_stats_cb(self, stats) -> None:
+        if isinstance(stats, dict) and stats.get("archetype"):
+            self._archetype_info = {
+                "archetype": str(stats.get("archetype") or ""),
+                "subtype": str(stats.get("subtype") or ""),
+                "archetypeLabelRu": str(stats.get("archetypeLabelRu") or ""),
+                "archetypeConfidence": float(stats.get("archetypeConfidence") or 0.0),
+                "mouthSource": str(stats.get("mouthSource") or ""),
+                "faceCapabilities": stats.get("faceCapabilities") or {},
+                "fingerCount": int(stats.get("fingerCount") or 0),
+                "bonesCount": int(stats.get("bonesCount") or 0),
+                "springCount": int(stats.get("springCount") or 0),
+                "hasRoboArm": bool(stats.get("hasRoboArm")),
+                "sitting": bool(stats.get("sitting")),
+            }
+            try:
+                self.archetypeDetected.emit(dict(self._archetype_info))
+            except Exception:
+                pass
+        else:
+            QTimer.singleShot(300, lambda: self._query_web3d_archetype(2))
+
+    def _push_web3d_sitting(self) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setSitting({'true' if self._sitting else 'false'});"
+        )
+
+    def _push_web3d_perched(self, perched: bool) -> None:
+        self._run_js(
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPerched({'true' if perched else 'false'});"
         )
 
     def _push_web3d_state(self) -> None:
@@ -1026,7 +1168,7 @@ class Avatar(QWidget):
         last_t = getattr(self, "_last_ptr_push_ts", 0.0)
         lnx = getattr(self, "_last_ptr_nx", 0.0)
         lny = getattr(self, "_last_ptr_ny", 0.0)
-        if (now - last_t) < 0.028 and abs(nx - lnx) < 0.025 and abs(ny - lny) < 0.025:
+        if (now - last_t) < 0.048 and abs(nx - lnx) < 0.025 and abs(ny - lny) < 0.025:
             return
         self._last_ptr_push_ts = now
         self._last_ptr_nx = float(nx)
@@ -1256,7 +1398,7 @@ class Avatar(QWidget):
                 except Exception:
                     self._portrait = None
         mp = alib.resolve_3d_model_path(style)
-        has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+        has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"))
         if not alib.is_builtin(style) and not self._sprites and self._portrait is None and not has_3d:
             try:
                 from noah import journal
@@ -1332,7 +1474,7 @@ class Avatar(QWidget):
                 except Exception:
                     self._portrait = None
         mp = alib.resolve_3d_model_path(style)
-        has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"))
+        has_3d = bool(mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf", ".obj"))
         if not self._sprites and self._portrait is None and not has_3d:
             self._style = "android"
             self._sync_web3d_backend()
@@ -1531,7 +1673,7 @@ class Avatar(QWidget):
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
                 c_act = self._cursor_timer.isActive() if hasattr(self._cursor_timer, "isActive") else False
                 if not c_act:
-                    self._cursor_timer.start(35)
+                    self._cursor_timer.start(65)
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)
@@ -1550,6 +1692,10 @@ class Avatar(QWidget):
             if self._roam_active:
                 self._roam_active = False
                 self._push_web3d_moving(0.0, 0.0)
+            if getattr(self, "_perched", False):
+                self._perched = False
+                self._sitting = False
+                self._push_web3d_perched(False)
             if self._embedded:
                 self._orbit_dragging = True
                 self._orbit_moved = False
@@ -1607,6 +1753,26 @@ class Avatar(QWidget):
         self._dragging = False
         self._moved = False
 
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setHovered && window.NoahAvatarAPI.setHovered(true);")
+        if self.renderer_mode() != "web3d":
+            self.update()
+        try:
+            super().enterEvent(event)
+        except Exception:
+            pass
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setHovered && window.NoahAvatarAPI.setHovered(false);")
+        if self.renderer_mode() != "web3d":
+            self.update()
+        try:
+            super().leaveEvent(event)
+        except Exception:
+            pass
+
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if self._embedded:
             self.reset_orbit()
@@ -1645,12 +1811,20 @@ class Avatar(QWidget):
         act_menu = menu.addMenu("Анимация / действие")
         for lbl, act_id in (
             ("Помахать рукой", "wave"),
-            ("Радостный жест", "celebrate"),
-            ("Потянуться", "stretch"),
+            ("Сесть / Встать", "sit_toggle"),
+            ("Поклон", "bow"),
             ("Задуматься", "think"),
+            ("Потянуться", "stretch"),
+            ("Танец", "dance"),
+            ("Осмотреться", "look_around"),
+            ("Презентация", "present"),
+            ("Радостный жест", "celebrate"),
             ("Кивнуть", "nod"),
+            ("Покачать головой", "shake"),
         ):
             act_menu.addAction(lbl, lambda _=False, a=act_id: self.trigger_action(a))
+        sleep_lbl = "Разбудить" if self._sleeping else "Режим сна"
+        menu.addAction(sleep_lbl, lambda: self.set_sleep(not self._sleeping))
         menu.addSeparator()
         cam_menu = menu.addMenu("Ракурс 3D")
         for lbl, mode in (("Портрет (крупно)", "portrait"),
@@ -1757,6 +1931,7 @@ class Avatar(QWidget):
             p.translate(-w / 2, -h / 2)
             p.drawPixmap(target, pm, QRectF(pm.rect()))
             self._draw_speech_bars(p, w, h, pad, t, speak_lvl)
+            self._draw_sleep_zzz(p, w, h, pad, t)
             p.restore()
         finally:
             if not hasattr(p, "isActive") or p.isActive():
@@ -1782,6 +1957,7 @@ class Avatar(QWidget):
             dy = self._gaze_y * (h * 0.010)
             target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
             rad = min(w, h) * 0.14
+            eff_blink = max(blink, 0.92) if self._sleeping else blink
 
             path = QPainterPath()
             path.addRoundedRect(target, rad, rad)
@@ -1792,21 +1968,50 @@ class Avatar(QWidget):
             p.translate(-w / 2, -h / 2)
             p.setClipPath(path)
             p.drawPixmap(target, pm, QRectF(pm.rect()))
-            if blink > 0.16:
+            if eff_blink > 0.16:
                 lid = QColor(14, 18, 36)
-                lid.setAlphaF(min(0.24, blink * 0.22))
+                lid.setAlphaF(min(0.24, eff_blink * 0.22))
                 p.setPen(Qt.NoPen)
                 p.setBrush(lid)
                 p.drawRoundedRect(
-                    QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.18 * blink),
+                    QRectF(pad, pad, w - 2 * pad, (h - 2 * pad) * 0.18 * eff_blink),
                     rad * 0.5, rad * 0.5,
+                )
+            if self._state != "idle" or self._hovered or self._speaking:
+                glow = QColor("#6366f1" if self._sleeping else STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
+                glow.setAlphaF(0.28 if (self._speaking or self._hovered) else 0.18)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(glow))
+                bar_h = max(3.0, h * 0.045)
+                p.drawRoundedRect(
+                    QRectF(pad + rad * 0.4, h - pad - bar_h - 2.0, max(6.0, w - 2 * pad - rad * 0.8), bar_h),
+                    bar_h * 0.5, bar_h * 0.5,
                 )
             p.setClipping(False)
             self._draw_speech_bars(p, w, h, pad, t, speak_lvl)
+            self._draw_sleep_zzz(p, w, h, pad, t)
             p.restore()
         finally:
             if not hasattr(p, "isActive") or p.isActive():
                 p.end()
+
+    def _draw_sleep_zzz(self, p: QPainter, w: int, h: int, pad: float, t: float) -> None:
+        if not self._sleeping:
+            return
+        p.save()
+        for idx, (glyph, sz_k, spd) in enumerate((("z", 0.08, 0.9), ("z", 0.10, 1.15), ("Z", 0.125, 1.4))):
+            phase = (t * spd + idx * 0.34) % 1.0
+            cx = w - pad * 1.4 - idx * (w * 0.065)
+            cy = pad + h * 0.18 - phase * (h * 0.11)
+            c = QColor("#a5b4fc")
+            c.setAlphaF(max(0.0, min(0.88, math.sin(phase * math.pi) * 0.88)))
+            p.setPen(c)
+            f = p.font()
+            f.setPixelSize(max(9, int(w * sz_k)))
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(QPointF(cx, cy), glyph)
+        p.restore()
 
     def _draw_speech_bars(self, p: QPainter, w: int, h: int, pad: float,
                           t: float, speak_lvl: float) -> None:

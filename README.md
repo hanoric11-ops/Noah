@@ -228,10 +228,26 @@ cd Noah
 <details>
 <summary><b>🧩 Документация, ключи API и структура проекта</b></summary>
 
-- **Конфигурация и ключи:** [`docs/API_KEYS.md`](docs/API_KEYS.md) — подключение локальных и облачных моделей, `Speaches`, мессенджеров, почты, `VirusTotal` и `Platega` (пользовательские данные хранятся в `data/` или `NOAH_DATA_DIR`).
+- **Документация и ключи:** [`docs/API_KEYS.md`](docs/API_KEYS.md) — подключение локальных и облачных моделей, `Speaches`, мессенджеров, почты, `VirusTotal` и `Platega` (пользовательские данные хранятся в `data/` или `NOAH_DATA_DIR`).
 - **3D-аватары:** [`docs/AVATARS.md`](docs/AVATARS.md) — загрузка и настройка собственных VRM/GLB/FBX-моделей.
 - **Каталог навыков:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — справочник из 402 навыков `SKILL.md`.
-- **Архитектура кода:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — 39 модулей / 146 действий, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
+- **Архитектура кода:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — 39 модулей / 166 действий, `i18n/`, `mind/`, `ui/` + `web3d/` + `tooltips.py`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
+
+</details>
+
+<details>
+<summary><b>🌐 Проверенные ссылки моделей (HuggingFace, GitHub, 3D-аватары)</b></summary>
+
+- **HuggingFace (GGUF / Vision / Речь):**
+  - Чат и код: [`Qwen/Qwen3-8B-GGUF`](https://huggingface.co/Qwen/Qwen3-8B-GGUF), [`bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF`](https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF), [`Qwen/Qwen3-14B-GGUF`](https://huggingface.co/Qwen/Qwen3-14B-GGUF), [`unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF`](https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF), [`Qwen/Qwen2.5-7B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF), [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)
+  - Зрение (Vision): [`ggml-org/Qwen2.5-VL-3B-Instruct-GGUF`](https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF), [`ggml-org/SmolVLM-500M-Instruct-GGUF`](https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF)
+  - Голос (TTS / STT): [`notmax123/BlueV3-onnx`](https://huggingface.co/notmax123/BlueV3-onnx), [`istupakov/gigaam-v3-onnx`](https://huggingface.co/istupakov/gigaam-v3-onnx), [`Qwen/Qwen3-TTS-12Hz-1.7B-Base`](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)
+  - Зеркало: [`hf-mirror.com`](https://hf-mirror.com)
+- **GitHub (движки, код и 3D-коллекции):**
+  - Проект Ной: [`hanoric11-ops/Noah`](https://github.com/hanoric11-ops/Noah)
+  - Локальный движок: [`PrismML-Eng/llama.cpp`](https://github.com/PrismML-Eng/llama.cpp), [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp)
+  - Web3D и 3D-аватары: [`mrdoob/three.js`](https://github.com/mrdoob/three.js), [`pixiv/three-vrm`](https://github.com/pixiv/three-vrm), [`madjin/vrm-samples`](https://github.com/madjin/vrm-samples), [`khhvmc5g6f-eng/prior-mindset-assets`](https://github.com/khhvmc5g6f-eng/prior-mindset-assets), [`KhronosGroup/glTF-Sample-Assets`](https://github.com/KhronosGroup/glTF-Sample-Assets)
+- **3D-каталоги и стандарты:** [`Grab3D.com`](https://grab3d.com), [`VRoid Hub`](https://hub.vroid.com), [`VRM.dev`](https://vrm.dev), [`Poly.pizza`](https://poly.pizza), [`Quaternius`](https://quaternius.com)
 
 </details>
 

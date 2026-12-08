@@ -28,7 +28,7 @@ import zipfile
 from pathlib import Path
 
 from noah.actions import Action, register
-from noah.paths import app_data_dir
+from noah.paths import app_data_dir, safe_zip_write
 
 
 def _temp_dirs() -> "list[str]":
@@ -477,6 +477,10 @@ _PROTECTED_VENDORS = frozenset({
     "programdata", "common files", "steam", "valve", "epic", "discord",
     "telegram", "jetbrains", "vscode", "code", "anthropic", "openai",
     "ollama", "docker", "flatpak", "snap",
+    "npm", "npm-cache", "pnpm", "yarn", "nvm", "volta", "bun", "deno",
+    "node", "nodejs", "node_modules", "cargo", "rustup", "go",
+    "composer", "scoop", "chocolatey", "pipx", "poetry", "conda",
+    "cursor", "windsurf", "claude", "qwen", "qwen-code",
 })
 
 
@@ -754,23 +758,77 @@ def cleanup_leftovers_clean(
             continue
 
         _files, sz, _newest = _folder_stats(target)
+        q_zip: Path | None = None
         if quarantine:
             safe_nm = re.sub(r"[^a-zA-Z0-9_\-]+", "_", target.name)[:40] or "leftover"
             q_zip = q_dir / f"leftover_{stamp}_{safe_nm}.zip"
-            with zipfile.ZipFile(q_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for r, dirs, fns in os.walk(target, followlinks=False):
-                    dirs[:] = [d for d in dirs if not Path(r, d).is_symlink()]
-                    for fn in fns:
-                        fp = Path(r) / fn
-                        if fp.is_symlink():
-                            continue
+            q_idx = 1
+            while q_zip.exists():
+                q_idx += 1
+                q_zip = q_dir / f"leftover_{stamp}_{safe_nm}_{q_idx}.zip"
+            try:
+                with zipfile.ZipFile(q_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for r, dirs, fns in os.walk(target, followlinks=False):
+                        dirs[:] = [d for d in dirs if not Path(r, d).is_symlink()]
+                        for fn in fns:
+                            fp = Path(r) / fn
+                            if fp.is_symlink():
+                                continue
+                            try:
+                                safe_zip_write(zf, fp, arcname=str(fp.relative_to(target.parent)))
+                            except (OSError, ValueError):
+                                continue
+            except (OSError, ValueError) as z_exc:
+                try:
+                    if q_zip.exists():
+                        q_zip.unlink()
+                except OSError:
+                    pass
+                skipped.append(f"{raw} (ошибка карантина: {z_exc})")
+                continue
+
+        busy_errors: list[str] = []
+        for r, dirs, fns in os.walk(target, topdown=False, followlinks=False):
+            for fn in fns:
+                fp = Path(r) / fn
+                try:
+                    if not fp.is_symlink():
                         try:
-                            zf.write(fp, arcname=str(fp.relative_to(target.parent)))
+                            os.chmod(fp, 0o666)
                         except OSError:
-                            continue
-        shutil.rmtree(target)
-        freed += sz
-        removed.append(target.name)
+                            pass
+                    fp.unlink()
+                except OSError as exc:
+                    busy_errors.append(f"{fp.name}: {exc}")
+            for d in dirs:
+                dp = Path(r) / d
+                try:
+                    if dp.is_symlink():
+                        dp.unlink()
+                    else:
+                        dp.rmdir()
+                except OSError as exc:
+                    busy_errors.append(f"{dp.name}: {exc}")
+        if target.exists():
+            try:
+                target.rmdir()
+            except OSError as exc:
+                busy_errors.append(str(exc))
+
+        if not target.exists():
+            freed += sz
+            removed.append(target.name)
+        else:
+            _rem_files, rem_sz, _rem_newest = _folder_stats(target)
+            delta = max(0, sz - rem_sz)
+            freed += delta
+            if delta == 0 and q_zip is not None and q_zip.exists():
+                try:
+                    q_zip.unlink()
+                except OSError:
+                    pass
+            reason = busy_errors[0] if busy_errors else "папка занята другим процессом"
+            skipped.append(f"{raw} (занята другим процессом: {reason})")
 
     parts = [f"Очищено хвостов: {len(removed)} (освобождено {_fmt(freed)})."]
     if removed:

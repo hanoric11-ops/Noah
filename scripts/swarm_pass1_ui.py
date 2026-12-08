@@ -301,6 +301,7 @@ def main() -> int:
                     QTest.mouseClick(win.send_btn, Qt.LeftButton)
                     ok_closed = _wait_until(app, lambda: len(NotificationBubble.bubbles()) == 0, 5.0)
                     assert ok_closed, "фраза «закрой это напоминание» не закрыла облачко"
+                    win.grab().save(str(art / "pass1_chat.png"))
 
                     # Диалог подтверждения опасного действия (action.confirm_request -> Разрешить)
                     confirm_seen = []
@@ -409,6 +410,31 @@ def main() -> int:
                     _pump(app, 80)
                     assert win.titlebar.popup.count() >= 1, "поиск в шапке не показал вариантов"
                     win.titlebar.popup.hide()
+
+                    # Студия 3D-аватаров (PAGE_AVATAR) + проверка состояний/действий/ракурса + скриншот
+                    win._switch_page(win.PAGE_AVATAR)
+                    _pump(app, 250)
+                    for _lbl in ("Ждёт ответа", "🪑 Сесть / Встать", "🙅 Нет", "😴 Сон", "↺ Сбросить ракурс 3D"):
+                        _b = next(
+                            (x for x in win.stack.currentWidget().findChildren(QPushButton) if x.text() == _lbl),
+                            None,
+                        )
+                        if _b is not None:
+                            QTest.mouseClick(_b, Qt.LeftButton)
+                            _pump(app, 60)
+                    win._avatar_test_state("idle")
+                    _pump(app, 120)
+                    win.grab().save(str(art / "pass1_avatar_studio.png"))
+
+                    # Безопасность, Студия и Appgen скриншоты
+                    for _pg_idx, _shot in (
+                        (win.PAGE_SECURITY, "pass1_security.png"),
+                        (win.PAGE_STUDIO, "pass1_studio.png"),
+                        (win.PAGE_APPGEN, "pass1_appgen.png"),
+                    ):
+                        win._switch_page(_pg_idx)
+                        _pump(app, 120)
+                        win.grab().save(str(art / _shot))
 
                     # Аватар
                     av = getattr(win, "avatar", None)
