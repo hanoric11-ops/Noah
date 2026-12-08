@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from noah.actions import Action, register
@@ -553,4 +554,466 @@ register(Action(
     },
     risk="safe",
     func=code_review_gate,
+))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Параллельные read-only охотники за багами (паттерн dev3-bug-hunter)
+# ─────────────────────────────────────────────────────────────────────────────
+
+BUG_HUNTER_AREAS: tuple[tuple[str, str], ...] = (
+    ("Валидация входа и парсинг", "границы данных, типы, десериализация, пустые/битые значения"),
+    ("Состояние и конкурентность", "гонки потоков, изменяемые значения по умолчанию, блокировки и таймеры"),
+    ("Файлы, ресурсы и пути", "незакрытые дескрипторы, обход пути, временные файлы и блокировки на Windows"),
+    ("Обработка ошибок и крайние случаи", "голые except/проглатывание ошибок, граничные индексы, None-ветки"),
+    ("Безопасность и инъекции", "shell=True, eval/exec, SQL/HTML-инъекции, секреты и отключение TLS"),
+    ("Контракты и поддерживаемость", "сложные функции, несогласованные возвращаемые типы, мёртвый код"),
+)
+
+BUG_HUNTER_STYLES: tuple[tuple[str, str], ...] = (
+    ("Сверхкритичный отладчик", "ищет конкретные сценарии падения с точкой отказа"),
+    ("Охотник за гонками", "проверяет порядок операций, параллелизм и неатомарные записи"),
+    ("Специалист по крайним случаям", "проверяет пустые строки, Unicode, pre-1980 даты, обрывы I/O"),
+    ("Аудитор безопасности и контрактов", "проверяет доверие к входу, секреты и утечки прав"),
+)
+
+_SQL_FSTRING_RE = re.compile(r"\b(?:execute|executemany)\s*\(\s*f[\"']", re.IGNORECASE)
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?:api_key|secret|password|passwd|token)\s*=\s*[\"'][A-Za-z0-9_\-]{12,}[\"']",
+    re.IGNORECASE,
+)
+
+
+def _static_bug_scan(source: str, filename: str, area_idx: int, style_idx: int) -> list[dict]:
+    """Локальный детерминированный поиск багов в заданной области и стиле (read-only)."""
+    findings: list[dict] = []
+    lines = source.splitlines()
+    hunter_tag = f"Охотник #{area_idx + 1} · {BUG_HUNTER_AREAS[area_idx][0]}"
+
+    def _add(sev: str, line: int, title: str, detail: str, category: str) -> None:
+        findings.append({
+            "severity": sev,
+            "file": filename,
+            "line": int(line),
+            "category": category,
+            "hunter": hunter_tag,
+            "title": title,
+            "detail": detail,
+        })
+
+    ext = Path(filename).suffix.lower() or ".py"
+    if ext == ".py":
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as e:
+            _add(
+                "critical",
+                int(e.lineno or 1),
+                f"Синтаксическая ошибка Python: {e.msg}",
+                "Модуль не компилируется до выполнения.",
+                "Синтаксис",
+            )
+            return findings
+
+        for node in ast.walk(tree):
+            if area_idx == 0:
+                if isinstance(node, ast.Call):
+                    cname = _call_name(node.func)
+                    if cname in ("pickle.loads", "pickle.load", "marshal.loads", "yaml.load"):
+                        _add(
+                            "high",
+                            node.lineno,
+                            f"Небезопасная десериализация `{cname}()`",
+                            "Недоверенные данные могут привести к выполнению кода; используйте safe_load/json.",
+                            "Парсинг",
+                        )
+                    elif cname in ("eval", "exec"):
+                        _add(
+                            "critical",
+                            node.lineno,
+                            f"Динамическое исполнение `{cname}()`",
+                            "Проверьте, не попадает ли в вызов пользовательский ввод.",
+                            "Валидация",
+                        )
+
+            elif area_idx == 1:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for d in list(node.args.defaults) + [x for x in node.args.kw_defaults if x is not None]:
+                        if isinstance(d, (ast.List, ast.Dict, ast.Set)):
+                            _add(
+                                "medium",
+                                node.lineno,
+                                f"Изменяемый аргумент по умолчанию в `{node.name}()`",
+                                "Список/словарь/множество в сигнатуре разделяется между всеми вызовами функции.",
+                                "Состояние",
+                            )
+                if isinstance(node, ast.Call):
+                    cname = _call_name(node.func)
+                    if cname == "time.sleep" and style_idx in (1, 2):
+                        _add(
+                            "low",
+                            node.lineno,
+                            "Блокирующий `time.sleep()`",
+                            "Убедитесь, что задержка не выполняется в GUI-потоке и учитывает остановку.",
+                            "Конкурентность",
+                        )
+
+            elif area_idx == 2:
+                if isinstance(node, ast.Call):
+                    cname = _call_name(node.func)
+                    if cname == "open":
+                        _add(
+                            "low",
+                            node.lineno,
+                            "Прямой вызов `open()`",
+                            "Предпочитайте `with open(...)` или `atomic_write_text`, чтобы не оставлять висячие дескрипторы на Windows.",
+                            "Ресурсы",
+                        )
+
+            elif area_idx == 3:
+                if isinstance(node, ast.ExceptHandler):
+                    if node.type is None:
+                        _add(
+                            "medium",
+                            node.lineno,
+                            "Голый `except:` перехватывает SystemExit/KeyboardInterrupt",
+                            "Замените на `except Exception:` с явной обработкой.",
+                            "Ошибки",
+                        )
+                    elif len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                        _add(
+                            "low",
+                            node.lineno,
+                            "Тихое проглатывание исключения (`except ...: pass`)",
+                            "Добавьте логирование или явный комментарий, почему сбой безопасно игнорировать.",
+                            "Ошибки",
+                        )
+
+            elif area_idx == 4:
+                if isinstance(node, ast.Call):
+                    cname = _call_name(node.func)
+                    for kw in node.keywords:
+                        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                            _add(
+                                "critical",
+                                node.lineno,
+                                f"Вызов `{cname}(..., shell=True)`",
+                                "Риск инъекции команд оболочки. Передавайте список аргументов с shell=False.",
+                                "Безопасность",
+                            )
+                        if kw.arg == "verify" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                            _add(
+                                "high",
+                                node.lineno,
+                                f"Отключена проверка TLS (`verify=False`) в `{cname}()`",
+                                "Уязвимость к MITM-атакам.",
+                                "Безопасность",
+                            )
+
+            elif area_idx == 5:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    branches = sum(
+                        1
+                        for sub in ast.walk(node)
+                        if isinstance(sub, (ast.If, ast.For, ast.While, ast.Try, ast.ExceptHandler, ast.With))
+                    )
+                    if branches >= 16:
+                        _add(
+                            "low",
+                            node.lineno,
+                            f"Высокая цикломатическая сложность `{node.name}()` ({branches} ветвлений)",
+                            "Разбейте функцию на меньшие чистые помощники.",
+                            "Сложность",
+                        )
+
+    # Межъязыковые построчные проверки по области
+    for lno, raw in enumerate(lines, 1):
+        if area_idx == 4:
+            if _SQL_FSTRING_RE.search(raw):
+                _add(
+                    "high",
+                    lno,
+                    "Форматирование SQL-запроса через f-string",
+                    "Используйте параметризованные запросы вместо интерполяции строк.",
+                    "Инъекция",
+                )
+            if _SECRET_ASSIGN_RE.search(raw):
+                _add(
+                    "high",
+                    lno,
+                    "Возможный захардкоженный секрет / токен",
+                    "Вынесите ключ в конфигурацию или переменные окружения.",
+                    "Секреты",
+                )
+        if area_idx == 2 and re.search(r'\.with_suffix\(["\']\.tmp["\']\)', raw):
+            _add(
+                "medium",
+                lno,
+                "Предсказуемый временный файл `.tmp`",
+                "Используйте `noah.atomic_io.atomic_write_text` с уникальным `tmp-<pid>-<seq>` и Windows-ретраями.",
+                "Файловая система",
+            )
+    return findings
+
+
+def _single_bug_hunter(
+    *,
+    seed: int,
+    source: str,
+    filename: str,
+    diff: str,
+    use_llm: bool,
+) -> dict:
+    area_idx = seed % len(BUG_HUNTER_AREAS)
+    style_idx = (seed + (seed // len(BUG_HUNTER_AREAS))) % len(BUG_HUNTER_STYLES)
+    area_name, area_desc = BUG_HUNTER_AREAS[area_idx]
+    style_name, style_desc = BUG_HUNTER_STYLES[style_idx]
+
+    found = _static_bug_scan(source, filename, area_idx, style_idx)
+    notes = f"Проверено по области «{area_name}» ({style_name}): находок {len(found)}."
+
+    if use_llm and source.strip():
+        try:
+            from noah.config import load as _load_cfg
+            from noah.brains import Router
+            cfg = _load_cfg() or {}
+            router = Router(cfg.get("brains", {}), cfg.get("privacy", {}))
+            slice_code = source[:4200] if not diff.strip() else f"DIFF:\n{diff[:2200]}\n\nCODE:\n{source[:2200]}"
+            prompt = (
+                f"Ты Bug Hunter #{seed + 1} (ТОЛЬКО ЧТЕНИЕ, ничего не редактируешь).\n"
+                f"Область фокуса: {area_name} ({area_desc}).\n"
+                f"Стиль анализа: {style_name} ({style_desc}).\n"
+                f"Файл: `{filename}`.\n"
+                f"Найди до 3 реальных потенциальных багов (без выдумок!). Формат строки:\n"
+                f"[HIGH|MEDIUM|LOW] <номер_строки или 0>: <суть проблемы> | <как исправить>\n\n"
+                f"```\n{slice_code}\n```"
+            )
+            ans, _tcs, _lbl = router.chat(
+                [
+                    {"role": "system", "content": "Ты независимый read-only охотник за багами."},
+                    {"role": "user", "content": prompt},
+                ],
+                tools=None,
+                role="main",
+                task_profile="code",
+            )
+            ans_s = str(ans or "").strip()
+            if ans_s:
+                notes += "\n" + ans_s[:800]
+                for m in re.finditer(
+                    r"^\[(CRITICAL|HIGH|MEDIUM|LOW)\]\s*(\d+)?\s*:\s*(.+)$",
+                    ans_s,
+                    re.IGNORECASE | re.MULTILINE,
+                ):
+                    sev = m.group(1).lower()
+                    lno = int(m.group(2) or 0)
+                    body = m.group(3).strip()
+                    parts = [p.strip() for p in body.split("|", 1)]
+                    found.append({
+                        "severity": sev,
+                        "file": filename,
+                        "line": lno,
+                        "category": area_name,
+                        "hunter": f"Охотник #{seed + 1} · LLM",
+                        "title": parts[0][:160],
+                        "detail": parts[1][:300] if len(parts) > 1 else "",
+                    })
+        except Exception:
+            pass
+
+    return {
+        "seed": seed + 1,
+        "area_index": area_idx,
+        "area_name": area_name,
+        "style_index": style_idx,
+        "style_name": style_name,
+        "findings_count": len(found),
+        "findings": found,
+        "notes": notes,
+    }
+
+
+def _collect_target_sources(path: str, code: str, max_files: int = 8) -> tuple[str, list[tuple[str, str]]]:
+    """Собрать список `(имя_файла, исходный_код)` для read-only сканирования."""
+    if str(code or "").strip():
+        fname = Path(path).name if str(path or "").strip() else "snippet.py"
+        return fname, [(fname, str(code))]
+    raw_p = str(path or ".").strip() or "."
+    p = Path(raw_p)
+    if p.is_file():
+        return p.name, [(str(p), p.read_text(encoding="utf-8", errors="replace")[:40_000])]
+    if p.is_dir():
+        collected: list[tuple[str, str]] = []
+        for f in sorted(p.rglob("*.py")):
+            sp = str(f)
+            if any(part in (".venv", "venv", ".git", "__pycache__", "node_modules") for part in f.parts):
+                continue
+            try:
+                rel = str(f.relative_to(p))
+            except Exception:
+                rel = sp
+            try:
+                collected.append((rel, f.read_text(encoding="utf-8", errors="replace")[:30_000]))
+            except Exception:
+                continue
+            if len(collected) >= max_files:
+                break
+        return str(p), collected
+    return raw_p, []
+
+
+def run_bug_hunters_dict(
+    *,
+    path: str = "",
+    code: str = "",
+    diff: str = "",
+    count: int = 3,
+    use_llm: bool = False,
+    export_artifact: bool = True,
+) -> dict:
+    """Запустить параллельный read-only поиск багов и сформировать сводный HTML-артефакт."""
+    n = max(1, min(6, int(count or 3)))
+    target_label, targets = _collect_target_sources(path=path, code=code)
+    if not targets:
+        return {
+            "ok": False,
+            "target": target_label,
+            "hunters_count": n,
+            "hunters": [],
+            "findings": [],
+            "artifact_path": "",
+            "summary": f"Файлы для анализа не найдены: {target_label}",
+        }
+
+    # Объединяем в компактный срез при нескольких файлах для параллельного прохода
+    jobs: list[tuple[int, str, str]] = []
+    for seed in range(n):
+        fname, src = targets[seed % len(targets)] if len(targets) > 1 else targets[0]
+        jobs.append((seed, fname, src))
+
+    hunters_out: list[dict] = []
+    with ThreadPoolExecutor(max_workers=min(n, 4)) as pool:
+        futs = [
+            pool.submit(
+                _single_bug_hunter,
+                seed=seed,
+                source=src,
+                filename=fname,
+                diff=diff,
+                use_llm=bool(use_llm),
+            )
+            for seed, fname, src in jobs
+        ]
+        for fut in futs:
+            hunters_out.append(fut.result())
+
+    # Кроме seeded-распределения для многофайловых папок прогоняем статический скан
+    # оставшихся файлов в первом проходе, чтобы ни один файл не остался без проверки
+    if len(targets) > 1:
+        for fname, src in targets:
+            for area_idx in range(len(BUG_HUNTER_AREAS)):
+                extra = _static_bug_scan(src, fname, area_idx, area_idx % len(BUG_HUNTER_STYLES))
+                hunters_out[0]["findings"].extend(extra)
+
+    # Дедупликация с подсчётом голосов (votes)
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    merged: dict[tuple[str, int, str], dict] = {}
+    for h in hunters_out:
+        for f in h.get("findings") or []:
+            key = (
+                str(f.get("file") or ""),
+                int(f.get("line") or 0),
+                str(f.get("title") or "").lower().strip(),
+            )
+            if key in merged:
+                merged[key]["votes"] = int(merged[key].get("votes", 1)) + 1
+            else:
+                item = dict(f)
+                item["votes"] = 1
+                merged[key] = item
+
+    findings = sorted(
+        merged.values(),
+        key=lambda x: (
+            sev_rank.get(str(x.get("severity") or "info").lower(), 9),
+            -int(x.get("votes") or 1),
+            str(x.get("file") or ""),
+            int(x.get("line") or 0),
+        ),
+    )
+
+    source_preview = targets[0][1] if len(targets) == 1 else ""
+    summary_line = f"Проверено целей: {len(targets)}, охотников: {n}, уникальных находок: {len(findings)}"
+    result: dict = {
+        "ok": True,
+        "target": target_label,
+        "hunters_count": n,
+        "hunters": [{k: v for k, v in h.items() if k != "findings"} for h in hunters_out],
+        "findings": findings,
+        "source_code": source_preview,
+        "summary_line": summary_line,
+        "artifact_path": "",
+    }
+
+    if export_artifact:
+        try:
+            from noah.artifacts import build_bug_hunters_artifact
+            art = build_bug_hunters_artifact(result)
+            result["artifact_path"] = str(art)
+        except Exception:
+            pass
+
+    lines = [f"🐞 Охота за багами ({target_label}): {summary_line}."]
+    for idx, f in enumerate(findings[:10], 1):
+        loc = f"{f.get('file')}:{f.get('line')}" if f.get("line") else str(f.get("file") or "—")
+        lines.append(
+            f"  {idx}. [{str(f.get('severity', 'info')).upper()}] {loc} — {f.get('title')} "
+            f"(голосов: {f.get('votes', 1)})"
+        )
+    if result["artifact_path"]:
+        lines.append(f"📊 Интерактивный HTML-отчёт: {result['artifact_path']}")
+    result["summary"] = "\n".join(lines)
+    return result
+
+
+def bug_hunters(
+    path: str = "",
+    code: str = "",
+    diff: str = "",
+    count: int = 3,
+    use_llm: bool = False,
+    export_artifact: bool = True,
+) -> str:
+    """Запустить параллельный read-only поиск багов в коде/проекте и собрать HTML-отчёт (safe)."""
+    res = run_bug_hunters_dict(
+        path=path,
+        code=code,
+        diff=diff,
+        count=count,
+        use_llm=use_llm,
+        export_artifact=export_artifact,
+    )
+    return str(res.get("summary") or "")
+
+
+register(Action(
+    name="bug_hunters",
+    description=(
+        "Параллельный read-only поиск багов несколькими независимыми охотниками с разными областями "
+        "фокуса и стилями анализа (безопасно, без изменения файлов) + генерация интерактивного HTML-артефакта."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Файл или папка проекта для проверки."},
+            "code": {"type": "string", "description": "Исходный код в памяти (если проверяется фрагмент)."},
+            "diff": {"type": "string", "description": "Необязательный дифф изменений."},
+            "count": {"type": "integer", "description": "Количество параллельных охотников (1..6).", "default": 3},
+            "use_llm": {"type": "boolean", "description": "Дополнять статику проходом LLM.", "default": False},
+            "export_artifact": {"type": "boolean", "description": "Сохранить интерактивный HTML-отчёт.", "default": True},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=bug_hunters,
 ))

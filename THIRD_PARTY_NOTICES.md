@@ -49,6 +49,10 @@
   Адаптированные алгоритмы и навыки (PII/Secret Shield, I/O Guardrails и Jailbreak Detection, Compass Trace Analyst, Evals SDK / Eval Author, Agent Hardener War-Game, Switchyard Routing, Prompt Master + GA Optimizer, Safe Synthesizer):  
   Расположение: `noah/helix/`, `noah/actions/helix.py`, `docs/skills/nemo-helix-*/SKILL.md`
 
+- **dev-3.0 (`h0x91b/dev-3.0`)** — Apache License 2.0  
+  Адаптированные архитектурные и UI-паттерны (атомарная запись с ретраями на Windows, координационная аренда файлов `FileLeaseTable`, параллельные read-only охотники за багами `bug_hunters`, самодостаточная HTML-оболочка артефактов, интерактивный просмотрщик с инлайн-комментариями и визуальной разметкой скриншотов `P/B/A`, шпаргалка клавиш `Ctrl+/` и режим подсказок по экрану `ScreenHelpController`):  
+  Расположение: `noah/atomic_io.py`, `noah/file_leases.py`, `noah/artifacts.py`, `noah/actions/code_review.py`, `noah/ui/artifact_viewer.py`
+
 ---
 
 ## 3. Среда выполнения и системные зависимости (`runtime/`, `requirements.txt`, `Noah.exe`)

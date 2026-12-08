@@ -338,6 +338,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "brain_ipw": {},
         "brain_route": {"task": "code", "apply": False},
         "browser_status": {},
+        "bug_hunters": {"path": str(fx["py"]), "count": 2, "use_llm": False, "export_artifact": True},
         "check_url": {"url": "https://github.com/hanoric11-ops/Noah", "online": False},
         "cleanup_disk_top": {"root": str(fx["fx"]), "top_n": 5},
         "cleanup_duplicates": {"root": str(fx["fx"]), "min_size_kb": 1, "max_files": 50},

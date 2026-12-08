@@ -910,6 +910,28 @@ class TitleBar(QFrame):
         self.guard_btn.setToolTip("Открыть раздел «Безопасность» и белые списки Стража")
         self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
         h.addWidget(self.guard_btn)
+
+        self.viewer_btn = QPushButton("👁")
+        self.viewer_btn.setObjectName("viewer_open_btn")
+        self.viewer_btn.setCursor(Qt.PointingHandCursor)
+        self.viewer_btn.setFixedSize(34, 30)
+        self.viewer_btn.setToolTip(
+            "Интерактивный просмотр отчётов, Diff и визуальная разметка скриншота (Ctrl+Shift+V)"
+        )
+        self.viewer_btn.clicked.connect(lambda: panel._open_review_viewer())
+        h.addWidget(self.viewer_btn)
+
+        self.help_btn = QPushButton("?")
+        self.help_btn.setObjectName("help_mode_btn")
+        self.help_btn.setCheckable(True)
+        self.help_btn.setCursor(Qt.PointingHandCursor)
+        self.help_btn.setFixedSize(32, 30)
+        self.help_btn.setToolTip(
+            "Режим подсказок по экрану: клик по любой кнопке объяснит её (Ctrl+Shift+/)"
+        )
+        self.help_btn.clicked.connect(panel._toggle_help_mode)
+        h.addWidget(self.help_btn)
+
         h.addStretch(1)
 
         for text, cb, name in (("—", panel.showMinimized, "wbtn"),
@@ -1300,6 +1322,9 @@ class Panel(QMainWindow):
         self._i18n_bindings: list[tuple[object, str, str]] = []
         self._sec_leftover_paths: list[str] = []
         self._sec_leftover_items: list[dict] = []
+        self._last_artifact_path = ""
+        self._help_controller = None
+        self._review_viewer = None
         self._archmap_svg_path = ""
         self._appgen_last_url = ""
         self._appgen_last_entry = ""
@@ -1409,6 +1434,12 @@ class Panel(QMainWindow):
             self._open_quick_palette)
         QShortcut(QKeySequence("Alt+Space"), self).activated.connect(
             self._open_quick_palette)
+        QShortcut(QKeySequence("Ctrl+/"), self).activated.connect(
+            self._open_shortcut_cheatsheet)
+        QShortcut(QKeySequence("Ctrl+Shift+/"), self).activated.connect(
+            self._toggle_help_mode)
+        QShortcut(QKeySequence("Ctrl+Shift+V"), self).activated.connect(
+            lambda: self._open_review_viewer())
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
@@ -4439,6 +4470,12 @@ class Panel(QMainWindow):
                 self._dictate_clicked("active_window")
             elif uc == "translate_screen":
                 self._translate_screen_clicked("ru")
+            elif uc == "open_viewer":
+                self._open_review_viewer()
+            elif uc == "shortcut_cheatsheet":
+                self._open_shortcut_cheatsheet()
+            elif uc == "help_mode":
+                self._toggle_help_mode()
             return
         if kind == "action":
             self.bus.send({
@@ -4462,6 +4499,65 @@ class Panel(QMainWindow):
                 elif hasattr(self, "chat_in"):
                     self.chat_in.setPlainText(qtxt)
                     self._send()
+
+    def _send_review_to_chat(self, text: str, attachments: list[str] | None = None) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        if attachments:
+            self._add_attachments([str(p) for p in attachments if p])
+        qtxt = str(text or "").strip()
+        if qtxt and hasattr(self, "input") and self.input is not None:
+            self.input.setText(qtxt)
+            self._send()
+        elif attachments:
+            self._send()
+
+    def _open_review_viewer(
+        self,
+        path: str | Path | None = None,
+        image_path: str | Path | None = None,
+    ) -> None:
+        try:
+            from noah.ui.artifact_viewer import InteractiveReviewViewer
+            target_path = path or (self._last_artifact_path or None)
+            dlg = InteractiveReviewViewer(
+                self,
+                initial_path=target_path,
+                initial_image=image_path,
+                on_send_to_chat=self._send_review_to_chat,
+            )
+            self._review_viewer = dlg
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+        except Exception as exc:
+            log.debug("review viewer open error: %s", exc)
+            self._toast("Просмотрщик", f"Не удалось открыть просмотрщик: {exc}", 4000)
+
+    def _open_shortcut_cheatsheet(self) -> None:
+        try:
+            from noah.ui.artifact_viewer import ShortcutCheatsheetDialog
+            dlg = ShortcutCheatsheetDialog(self)
+            dlg.exec()
+        except Exception as exc:
+            log.debug("shortcut cheatsheet error: %s", exc)
+
+    def _toggle_help_mode(self) -> None:
+        try:
+            from noah.ui.artifact_viewer import ScreenHelpController
+            if self._help_controller is None:
+                self._help_controller = ScreenHelpController(
+                    self,
+                    toggle_button=getattr(self.titlebar, "help_btn", None),
+                )
+            active = self._help_controller.toggle()
+            if active:
+                self._toast(
+                    "Режим подсказок",
+                    "Кликните по любому элементу окна, чтобы узнать зачем он (Esc — выход).",
+                    4500,
+                )
+        except Exception as exc:
+            log.debug("help mode error: %s", exc)
 
     @property
     def _ss_watching_val(self) -> bool:
@@ -6086,6 +6182,32 @@ class Panel(QMainWindow):
             "type": "game_coach.action", "action": "coach",
         }))
         r.addWidget(b_game_coach)
+
+        b_bug_hunters = QPushButton("🐞 Охотники за багами")
+        b_bug_hunters.setObjectName("ghost")
+        b_bug_hunters.setCursor(Qt.PointingHandCursor)
+        b_bug_hunters.setToolTip(
+            "Запустить 3 параллельных read-only охотников за багами и собрать HTML-отчёт."
+        )
+        b_bug_hunters.clicked.connect(lambda: self.bus.send({
+            "type": "security.action",
+            "action": "bug_hunters",
+            "path": self.ed_sec_audit_path.text().strip() or ".",
+            "count": 3,
+        }))
+        r.addWidget(b_bug_hunters)
+
+        self.btn_sec_open_artifact = QPushButton("📊 Открыть HTML-отчёт")
+        self.btn_sec_open_artifact.setObjectName("ghost")
+        self.btn_sec_open_artifact.setCursor(Qt.PointingHandCursor)
+        self.btn_sec_open_artifact.setEnabled(False)
+        self.btn_sec_open_artifact.setToolTip(
+            "Открыть последний HTML-отчёт в интерактивном просмотрщике с комментариями."
+        )
+        self.btn_sec_open_artifact.clicked.connect(
+            lambda: self._open_review_viewer(self._last_artifact_path or None)
+        )
+        r.addWidget(self.btn_sec_open_artifact)
         self.btn_sec_clean_leftovers = QPushButton("♻️ Убрать найденные в карантин")
         self.btn_sec_clean_leftovers.setObjectName("ghost")
         self.btn_sec_clean_leftovers.setCursor(Qt.PointingHandCursor)
@@ -12181,6 +12303,10 @@ class Panel(QMainWindow):
         elif mtype == "security.result":
             if hasattr(self, "security_out"):
                 self.security_out.setPlainText(str(msg.get("message") or ""))
+            if msg.get("artifact_path"):
+                self._last_artifact_path = str(msg.get("artifact_path"))
+                if hasattr(self, "btn_sec_open_artifact"):
+                    self.btn_sec_open_artifact.setEnabled(True)
             if msg.get("leftover_paths") is not None or msg.get("leftover_items") is not None:
                 raw_paths = [str(p) for p in (msg.get("leftover_paths") or []) if str(p)]
                 raw_items = msg.get("leftover_items")
@@ -14266,12 +14392,22 @@ class Panel(QMainWindow):
                 self._dictation_mgr.stop()
             except Exception:
                 pass
+        if getattr(self, "_help_controller", None) is not None:
+            try:
+                self._help_controller.deactivate()
+            except Exception:
+                pass
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._remember_geometry()
+        if getattr(self, "_help_controller", None) is not None:
+            try:
+                self._help_controller.deactivate()
+            except Exception:
+                pass
         if self._really_quit or not self.cb_tray.isChecked() or self.tray is None:
             try:
                 if getattr(self, "_ipc_raise", None) is not None:

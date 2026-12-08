@@ -1257,8 +1257,8 @@ class NoahCore:
             keep.update({"telegram", "discord", "gateway_status", "gateway_dispatch", "a2a_send"})
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
-        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта")):
-            keep.update({"analyze_code", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
+        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот")):
+            keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
         if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
             keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
         if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
@@ -5389,7 +5389,35 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = "\n".join(lines)
             elif act == "audit":
                 from noah.actions.security_audit import codebase_security_audit
-                msg_out = codebase_security_audit(path=str(message.get("path", ".") or "."))
+                target_p = str(message.get("path", ".") or ".")
+                msg_out = codebase_security_audit(path=target_p)
+                try:
+                    from noah.artifacts import build_security_audit_artifact
+                    art_p = build_security_audit_artifact({
+                        "title": f"Аудит безопасности ({target_p})",
+                        "summary": msg_out,
+                        "findings": [],
+                    })
+                    sec_extra["artifact_path"] = str(art_p)
+                except Exception:
+                    pass
+            elif act == "bug_hunters":
+                from noah.actions.code_review import run_bug_hunters_dict
+                target_p = str(message.get("path", ".") or ".")
+                count = int(message.get("count") or 3)
+                use_llm = bool(message.get("use_llm", False))
+                rep = run_bug_hunters_dict(
+                    path=target_p,
+                    code=str(message.get("code", "") or ""),
+                    diff=str(message.get("diff", "") or ""),
+                    count=count,
+                    use_llm=use_llm,
+                    export_artifact=True,
+                )
+                msg_out = str(rep.get("summary") or "")
+                if rep.get("artifact_path"):
+                    sec_extra["artifact_path"] = str(rep["artifact_path"])
+                sec_extra["findings_count"] = len(rep.get("findings") or [])
             elif act == "audit_url":
                 from noah.actions.security_audit import check_url
                 u = str(message.get("url", "") or "").strip()

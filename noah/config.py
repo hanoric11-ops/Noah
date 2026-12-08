@@ -633,14 +633,14 @@ def load() -> dict:
 
 def save(cfg: dict) -> None:
     payload = json.dumps(cfg, ensure_ascii=False, indent=2)
+    from noah.atomic_io import atomic_write_text
+
     with _LOCK:
         wpath = _resolve_write_path()
         try:
-            wpath.parent.mkdir(parents=True, exist_ok=True)
-            wpath.write_text(payload, encoding="utf-8")
+            atomic_write_text(wpath, payload, encoding="utf-8")
         except OSError:
             if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
                 raise
             fallback = Path(app_data_dir()) / "config.json"
-            fallback.parent.mkdir(parents=True, exist_ok=True)
-            fallback.write_text(payload, encoding="utf-8")
+            atomic_write_text(fallback, payload, encoding="utf-8")

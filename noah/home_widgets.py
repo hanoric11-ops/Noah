@@ -81,10 +81,10 @@ class HomeWidgetsStore:
         return {"version": 1, "tasks": tasks[:_MAX_TASKS], "notes": notes[:_MAX_NOTES], "parked": parked[:_MAX_PARKED]}
 
     def _save_unlocked(self, data: dict) -> None:
+        from noah.atomic_io import atomic_write_json
+
         self._dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self._path)
+        atomic_write_json(self._path, data, indent=2)
 
     @staticmethod
     def _build_snapshot(data: dict) -> dict:

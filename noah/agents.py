@@ -19,6 +19,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from noah.file_leases import FileLeaseTable, LeaseClaimResult
+
 SUBAGENT_ROLES: dict[str, str] = {
     "planner": "Декомпозиция цели и расстановка зависимостей",
     "researcher": "Поиск фактов в памяти, графе знаний и навыках",
@@ -296,6 +298,26 @@ class AgentPool:
         self._task_order: list[str] = []
         self._cancel_flags: dict[str, threading.Event] = {}
         self._max_history = max(0, int(max_history or 0))
+        self._leases = FileLeaseTable()
+
+    def claim_file(
+        self,
+        path: str,
+        task_id: str,
+        *,
+        label: str = "",
+        ttl_s: float | None = None,
+    ) -> LeaseClaimResult:
+        """Выдать задачу аренду на файл для защиты от гонок при работе в общем каталоге."""
+        return self._leases.claim(path, task_id, label=label, ttl_s=ttl_s)
+
+    def release_task_leases(self, task_id: str) -> int:
+        """Снять все файловые аренды, выданные задаче ``task_id``."""
+        return self._leases.release_task(task_id)
+
+    def active_file_leases(self) -> list[dict]:
+        """Вернуть снимок всех активных файловых аренд в пуле."""
+        return self._leases.list_leases()
 
     def bind(self, *, router=None, mind=None, mcp_bridge=None,
              code_executor=None, scoped_mem=None) -> None:
@@ -530,56 +552,60 @@ class AgentPool:
         waiting_confirm = False
 
         steps_list = task.steps[:b.max_steps] if (b.max_steps and b.max_steps > 0) else task.steps
-        for step in _topo_sort_steps(steps_list):
-            if cancel_evt is not None and cancel_evt.is_set():
-                task.status = "cancelled"
-                break
-            if b.max_wall_s and b.max_wall_s > 0 and (time.monotonic() - t0) > b.max_wall_s:
-                step.status = "error"
-                step.output = f"Превышен лимит времени пула ({b.max_wall_s} с)."
-                task.status = "error"
-                break
-            if any(dep not in done_ids for dep in step.depends_on):
-                step.status = "skipped"
-                step.output = "Пропущен: предыдущий зависимый шаг не завершён."
-                continue
+        try:
+            for step in _topo_sort_steps(steps_list):
+                if cancel_evt is not None and cancel_evt.is_set():
+                    task.status = "cancelled"
+                    break
+                if b.max_wall_s and b.max_wall_s > 0 and (time.monotonic() - t0) > b.max_wall_s:
+                    step.status = "error"
+                    step.output = f"Превышен лимит времени пула ({b.max_wall_s} с)."
+                    task.status = "error"
+                    break
+                if any(dep not in done_ids for dep in step.depends_on):
+                    step.status = "skipped"
+                    step.output = "Пропущен: предыдущий зависимый шаг не завершён."
+                    continue
 
-            s0 = time.monotonic()
-            step.status = "running"
-            task.updated_at = time.time()
-            if step.role == "researcher":
-                step.output = self._run_researcher(step, task)
-                step.status = "done"
-            elif step.role == "coder":
-                st, out = self._run_coder(step, task, b)
-                step.status = st
-                step.output = out
-            elif step.role == "executor":
-                st, out = self._run_executor(step, task, b)
-                step.status = st
-                step.output = out
-            elif step.role == "reviewer":
-                step.output = self._run_reviewer(step, task, outputs)
-                step.status = "done"
-            else:
-                step.output = f"Неизвестная роль под-агента: {step.role}"
-                step.status = "error"
+                s0 = time.monotonic()
+                step.status = "running"
+                task.updated_at = time.time()
+                if step.role == "researcher":
+                    step.output = self._run_researcher(step, task)
+                    step.status = "done"
+                elif step.role == "coder":
+                    st, out = self._run_coder(step, task, b)
+                    step.status = st
+                    step.output = out
+                elif step.role == "executor":
+                    st, out = self._run_executor(step, task, b)
+                    step.status = st
+                    step.output = out
+                elif step.role == "reviewer":
+                    step.output = self._run_reviewer(step, task, outputs)
+                    step.status = "done"
+                else:
+                    step.output = f"Неизвестная роль под-агента: {step.role}"
+                    step.status = "error"
 
-            step.elapsed_s = round(time.monotonic() - s0, 3)
-            task.updated_at = time.time()
-            if on_step is not None:
-                try:
-                    on_step(task, step)
-                except Exception:
-                    pass
+                step.elapsed_s = round(time.monotonic() - s0, 3)
+                task.updated_at = time.time()
+                if on_step is not None:
+                    try:
+                        on_step(task, step)
+                    except Exception:
+                        pass
 
-            if step.status == "done":
-                done_ids.add(step.step_id)
-                outputs.append((step.role, step.output))
-            elif step.status == "waiting_confirm":
-                waiting_confirm = True
-                outputs.append((step.role, step.output))
-                break
+                if step.status == "done":
+                    done_ids.add(step.step_id)
+                    outputs.append((step.role, step.output))
+                elif step.status == "waiting_confirm":
+                    waiting_confirm = True
+                    outputs.append((step.role, step.output))
+                    break
+        finally:
+            if not waiting_confirm:
+                self.release_task_leases(task.task_id)
 
         task.elapsed_s = round(time.monotonic() - t0, 3)
         if task.status != "cancelled":
@@ -620,6 +646,7 @@ class AgentPool:
                 "done": done,
             },
             "tasks": tasks,
+            "leases": self.active_file_leases(),
         }
 
 
