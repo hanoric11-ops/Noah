@@ -2718,6 +2718,29 @@ class NoahCore:
                 except Exception as exc:
                     result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
 
+            elif msg_type == "supervisor.set_allow_all_safe":
+                try:
+                    from noah.supervisor import (
+                        get_allowed_hosts,
+                        set_allow_all_safe_sites,
+                        verify_whitelist_integrity,
+                    )
+                    enabled = bool(message.get("enabled", False))
+                    r = set_allow_all_safe_sites(enabled, who=str(message.get("who") or "panel"))
+                    result = {
+                        "status": "ok" if r.get("ok") else "error",
+                        "message": (
+                            "Доступ ко всем безопасным сайтам включён (фишинг и опасные зоны по-прежнему блокируются)."
+                            if (enabled and r.get("ok"))
+                            else (r.get("error") or "Доступ ограничен белым списком и доверенными семействами.")
+                        ),
+                        "allow_all_safe_sites": bool(enabled and r.get("ok")),
+                        "hosts": get_allowed_hosts(),
+                        "integrity": verify_whitelist_integrity(),
+                    }
+                except Exception as exc:
+                    result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+
             elif msg_type == "supervisor.assess_host":
                 try:
                     from noah.supervisor import assess_host_safety
@@ -4046,7 +4069,7 @@ _KNOWN_TYPES = frozenset((
     "files.rescan", "files.status", "clip.copied",
     "action.confirm_response",
     "supervisor.host_add", "supervisor.host_remove",
-    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.assess_host",
+    "supervisor.adapt", "supervisor.set_auto_adapt", "supervisor.set_allow_all_safe", "supervisor.assess_host",
     # v0.33.13: панель «Разум» (память/идеи/модули)
     "mind.status", "mind.list", "mind.action",
     # Пул агентов, IPW-метрики, MCP-мост
@@ -5354,6 +5377,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 from noah.supervisor import (
                     get_allowed_hosts,
                     get_recent_whitelist_blocks,
+                    is_allow_all_safe_sites,
                     is_auto_adapt_enabled,
                     is_whitelist_locked,
                     verify_whitelist_integrity,
@@ -5364,6 +5388,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 _sup_txt = (
                     f"Надзиратель: whitelist {'ЗАБЛОКИРОВАН (строгий режим)' if is_whitelist_locked() else 'активен'}, "
                     f"автоадаптация={'ВКЛ' if is_auto_adapt_enabled() else 'ВЫКЛ'}, "
+                    f"свободный доступ к безопасным сайтам={'ВКЛ' if is_allow_all_safe_sites() else 'ВЫКЛ'}, "
                     f"доменов={len(_hosts)} (база={_wl.get('base_count')}, "
                     f"авто={_wl.get('auto_count')}, свои={_wl.get('extra_count')})."
                 )
@@ -5373,6 +5398,31 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         for b in _blocks
                     )
                 msg_out = _sup_txt + "\n\n" + sandbox_status()
+            elif act == "external_links":
+                from noah.supervisor import get_project_external_links
+                ext = get_project_external_links()
+                lines = [
+                    f"Внешние источники моделей и 3D-ассетов (всего: {ext['total']}, "
+                    f"все в белом списке: {'ДА' if ext['all_whitelisted'] else 'ЕСТЬ БЛОКИРОВКИ'}):",
+                    "",
+                    "── HuggingFace (LLM, Vision, речь и зеркала) ──",
+                ]
+                for it in ext.get("huggingface") or []:
+                    lines.append(f"  • {it['title']}: {it['url']}")
+                lines.append("")
+                lines.append("── GitHub (движки, код проекта и 3D-коллекции) ──")
+                for it in ext.get("github") or []:
+                    lines.append(f"  • {it['title']}: {it['url']}")
+                lines.append("")
+                lines.append("── 3D-модели и Web3D-каталоги (аватары и сцены) ──")
+                for it in ext.get("models_3d") or []:
+                    lines.append(f"  • {it['title']} — {it['url']} ({it.get('where', '')})")
+                if ext.get("blocked"):
+                    lines.append("\nЗаблокированные URL:")
+                    for bu in ext["blocked"]:
+                        lines.append(f"  ✖ {bu}")
+                msg_out = "\n".join(lines)
+                sec_extra["external_links"] = ext
             elif act in ("adapt_whitelist", "adapt"):
                 from noah.supervisor import adapt_whitelist_from_config, get_recent_whitelist_blocks
                 rep = adapt_whitelist_from_config(who="security_panel")

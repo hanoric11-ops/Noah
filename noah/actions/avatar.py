@@ -28,7 +28,9 @@ def avatar_list() -> str:
             ready = "✓ готов (спрайты/портрет)"
         else:
             ready = "требует установки"
-        lines.append(f"  · {m['name']} ({style}) — {ready}")
+        src_url = str(m.get("source_url") or m.get("opensource_url") or m.get("page") or m.get("url") or "").strip()
+        src_note = f" [{src_url}]" if src_url else ""
+        lines.append(f"  · {m['name']} ({style}) — {ready}{src_note}")
     custom = alib.list_custom()
     if custom:
         lines.append("Свои модели:")
@@ -46,6 +48,11 @@ def avatar_list() -> str:
                          f"{info['size'] // 1024} КБ) — {tag}")
     else:
         lines.append("Свои модели: не добавлены (загрузите файл или укажите папку)")
+    sources = alib.get_3d_source_links()
+    if sources:
+        lines.append("\nПроверенные источники 3D-моделей проекта:")
+        for s in sources:
+            lines.append(f"  · {s['title']}: {s['url']} ({s['where']})")
     return "\n".join(lines)
 
 

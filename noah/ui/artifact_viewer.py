@@ -203,6 +203,12 @@ def describe_widget_for_help(widget: QWidget | None) -> tuple[str, str, str]:
         if not title:
             title = str(cur.accessibleName() or "").strip()
         tip = str(cur.toolTip() or cur.whatsThis() or cur.statusTip() or "").strip()
+        if not tip:
+            try:
+                from noah.ui import tooltips as _ui_tips
+                tip = _ui_tips.describe_widget_tooltip(cur)
+            except Exception:
+                tip = ""
         if tip or (title and len(title) >= 2 and isinstance(cur, QPushButton)):
             clean_title = title.replace("\n", " ").strip() or oname or cur.__class__.__name__
             desc = tip or (
@@ -759,6 +765,11 @@ class InteractiveReviewViewer(QDialog):
         self._build_document_tab()
         self._build_image_tab()
         self._setup_shortcuts()
+        try:
+            from noah.ui import tooltips as _ui_tips
+            _ui_tips.apply_tooltips_to_tree(self, page_title="Просмотрщик отчётов")
+        except Exception:
+            pass
 
         if initial_path:
             self.load_file(initial_path)

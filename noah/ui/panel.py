@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 # Встроенные векторные SVG-иконки линейного стиля (без внешних ресурсов).
 # Возвращает QIcon или None.
 from noah.ui import icons as _icons
+from noah.ui import tooltips as ui_tooltips
 def _qicon(name: str):
     return _icons.qicon(name)
 
@@ -333,7 +334,7 @@ QMenu::item:selected { background: rgba(6, 182, 212, 0.32); }
 QMessageBox { background: @BG2@; }
 QMessageBox QLabel { color: @TEXT0@; }
 QToolTip { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-           padding: 6px 10px; border-radius: 9px; }
+           padding: 8px 12px; border-radius: 9px; font-size: 12px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
@@ -1810,6 +1811,10 @@ class Panel(QMainWindow):
             self._glow_timer2.timeout.connect(self._glow_follow_cursor)
             self._glow_timer2.start()
         self.setCentralWidget(central)
+        try:
+            ui_tooltips.apply_panel_tooltips(self)
+        except Exception:
+            pass
 
     def _glow_follow_cursor(self) -> None:
         g = self.glow
@@ -3375,6 +3380,13 @@ class Panel(QMainWindow):
             self._refresh_support_page()
         elif idx == self.PAGE_SETTINGS:
             self.bus.send({"type": "relay.status"})
+        try:
+            _ptitle = dict(getattr(self, "PAGE_LABELS", ()) or ()).get(idx, "")
+            ui_tooltips.apply_tooltips_to_tree(self.stack.widget(idx), page_title=str(_ptitle))
+            if getattr(self, "_subtab_bar", None) is not None:
+                ui_tooltips.apply_tooltips_to_tree(self._subtab_bar, page_title=str(_ptitle))
+        except Exception:
+            pass
 
     # ================================================================== ГЛАВНАЯ
     def _card(self) -> QFrame:
@@ -6077,6 +6089,13 @@ class Panel(QMainWindow):
             self.cb_sec_auto_adapt.setChecked(True)
         self.cb_sec_auto_adapt.toggled.connect(self._sec_auto_adapt_toggled)
         g_top.addWidget(self.cb_sec_auto_adapt)
+        self.cb_sec_allow_safe_sites = QCheckBox("Доступ ко всем безопасным сайтам (кроме фишинга и опасных зон)")
+        try:
+            self.cb_sec_allow_safe_sites.setChecked(supervisor_mod.is_allow_all_safe_sites())
+        except Exception:
+            self.cb_sec_allow_safe_sites.setChecked(False)
+        self.cb_sec_allow_safe_sites.toggled.connect(self._sec_allow_safe_toggled)
+        g_top.addWidget(self.cb_sec_allow_safe_sites)
         btn_adapt_now = QPushButton("⚡ Адаптировать сейчас")
         btn_adapt_now.setObjectName("ghost")
         btn_adapt_now.setCursor(Qt.PointingHandCursor)
@@ -6087,6 +6106,11 @@ class Panel(QMainWindow):
         btn_blocks.setCursor(Qt.PointingHandCursor)
         btn_blocks.clicked.connect(self._show_whitelist_blocks)
         g_top.addWidget(btn_blocks)
+        btn_ext_links = QPushButton("🔗 Ссылки (HF / GitHub / 3D)")
+        btn_ext_links.setObjectName("ghost")
+        btn_ext_links.setCursor(Qt.PointingHandCursor)
+        btn_ext_links.clicked.connect(self._show_external_links_clicked)
+        g_top.addWidget(btn_ext_links)
         gv.addLayout(g_top)
 
         g_cand = QHBoxLayout()
@@ -7075,7 +7099,12 @@ class Panel(QMainWindow):
         b_spr.setCursor(Qt.PointingHandCursor)
         b_spr.setToolTip("Создать PNG-спрайты из текущей GLB-модели через render_sprites (нужен trimesh)")
         b_spr.clicked.connect(self._avatar_render_sprites_cur)
-        for btn_x in (b_imp, b_scan, b_spr):
+        b_src_3d = QPushButton("🔗 Источники 3D")
+        b_src_3d.setObjectName("ghost")
+        b_src_3d.setCursor(Qt.PointingHandCursor)
+        b_src_3d.setToolTip("Показать проверенные ссылки на 3D-модели проекта (Grab3D, GitHub vrm-samples, Quaternius, Poly.pizza, VRoid Hub)")
+        b_src_3d.clicked.connect(self._show_3d_sources_dialog)
+        for btn_x in (b_imp, b_scan, b_spr, b_src_3d):
             imp_row.addWidget(btn_x)
         cv.addLayout(imp_row)
         cv.addStretch(1)
@@ -7419,6 +7448,19 @@ class Panel(QMainWindow):
             desc_lbl.setMinimumHeight(32)
             cl.addWidget(desc_lbl)
 
+            _src_url = str(m.get("source_url") or m.get("opensource_url") or m.get("page") or m.get("url") or "").strip()
+            _src_name = str(m.get("source") or "").strip()
+            if _src_url or _src_name:
+                _src_txt = f"{_src_name} · {_src_url}" if (_src_name and _src_url) else (_src_url or _src_name)
+                src_lbl = QLabel(_src_txt)
+                src_lbl.setStyleSheet("font-size: 10px; color: #7dd3fc;")
+                src_lbl.setWordWrap(True)
+                src_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                cl.addWidget(src_lbl)
+                card.setToolTip(f"{m.get('name', st)}\nИсточник: {_src_txt}\nЛицензия: {m.get('license', '—')}\n{m.get('desc', '')}")
+            else:
+                card.setToolTip(f"{m.get('name', st)}\n{m.get('desc', '')}")
+
             act_row = QHBoxLayout()
             act_row.setSpacing(6)
             if is_act:
@@ -7462,6 +7504,10 @@ class Panel(QMainWindow):
             cl.addLayout(act_row)
             self._avp_cards.append(card)
         self._relayout_avatar_gallery(force=True)
+        try:
+            ui_tooltips.apply_tooltips_to_tree(self._avp_grid_host, page_title="Персонаж и 3D-аватар")
+        except Exception:
+            pass
 
     def _select_avatar_style(self, style: str) -> None:
         alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
@@ -7675,6 +7721,16 @@ class Panel(QMainWindow):
 
         threading.Thread(target=_work, daemon=True, name="avatar-render-sprites").start()
         self._toast(APP_NAME, f"Генерирую спрайты для «{disp_name}» в фоне…", 5000)
+
+    def _show_3d_sources_dialog(self) -> None:
+        try:
+            sources = alib.get_3d_source_links()
+            lines = ["Проверенные источники 3D-моделей, используемых в проекте:", ""]
+            for s in sources:
+                lines.append(f"• {s['title']}\n  {s['url']} — {s['where']}")
+            QMessageBox.information(self, "Источники 3D-моделей Ноя", "\n".join(lines))
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось открыть список источников 3D: {exc}", 5000)
 
     # ============================================================== ПОДДЕРЖКА ПО
     def _support_page(self) -> QWidget:
@@ -8245,6 +8301,11 @@ class Panel(QMainWindow):
             row = QListWidgetItem(f"{title}\n   {a.get('description', '')}")
             row.setData(Qt.UserRole, name)
             row.setForeground(QColor(color))
+            row.setToolTip(
+                f"Действие: {name}\n"
+                f"Риск: {RISK_LABELS.get(risk, risk)} · Политика: {pol}\n"
+                f"Что делает: {desc_s or 'Встроенное умение Ноя.'}"
+            )
             self.actions_list.addItem(row)
             if name == cur_name:
                 reselect = row
@@ -8401,6 +8462,21 @@ class Panel(QMainWindow):
         self.local_model_hint.setObjectName("pageSub")
         self.local_model_hint.setWordWrap(True)
         fl.addRow(self.local_model_hint)
+        self.lbl_model_sources = QLabel(
+            "Источники моделей и движка: "
+            "HuggingFace (https://huggingface.co/Qwen · bartowski · prism-ml/Ternary-Bonsai-2.5-27B-GGUF · "
+            "notmax123/BlueV3-onnx · istupakov/gigaam-v3-onnx · https://hf-mirror.com) · "
+            "GitHub (https://github.com/PrismML-Eng/llama.cpp · https://github.com/ggml-org/llama.cpp · "
+            "https://github.com/hanoric11-ops/Noah)"
+        )
+        self.lbl_model_sources.setObjectName("pageSub")
+        self.lbl_model_sources.setWordWrap(True)
+        self.lbl_model_sources.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_model_sources.setToolTip(
+            "Прямые проверенные источники локальных моделей (HuggingFace + hf-mirror) и движков llama.cpp (GitHub). "
+            "Полная карта ссылок (HF / GitHub / 3D) также доступна в разделе «Безопасность»."
+        )
+        fl.addRow("Источники моделей:", self.lbl_model_sources)
 
         def _local_model_hint_update(text: str) -> None:
             t = str(text or "").lower()
@@ -8678,6 +8754,13 @@ class Panel(QMainWindow):
             _aa_def = True
         self.cb_auto_adapt.setChecked(_aa_def)
         flr.addRow(self.cb_auto_adapt)
+        self.cb_allow_safe_sites = QCheckBox("Доступ ко всем безопасным сайтам (кроме фишинга и опасных зон)")
+        try:
+            _as_def = bool((self.cfg.get("security") or {}).get("allow_all_safe_sites", supervisor_mod.is_allow_all_safe_sites()))
+        except Exception:
+            _as_def = False
+        self.cb_allow_safe_sites.setChecked(_as_def)
+        flr.addRow(self.cb_allow_safe_sites)
         _guard_simple_row = QHBoxLayout()
         self.lbl_guard_summary = QLabel("🛡 Страж активен")
         self.lbl_guard_summary.setObjectName("pageSub")
@@ -9646,7 +9729,7 @@ class Panel(QMainWindow):
         checks = [
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
             self.cb_email_on,
-            self.cb_confirm_all, self.cb_privacy, self.cb_auto_adapt, self.cb_ss_on, self.cb_vision_on,
+            self.cb_confirm_all, self.cb_privacy, self.cb_auto_adapt, self.cb_allow_safe_sites, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
             self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
@@ -12833,6 +12916,7 @@ class Panel(QMainWindow):
             _hosts = supervisor_mod.get_allowed_hosts()
             _wl = supervisor_mod.verify_whitelist_integrity()
             _auto_on = supervisor_mod.is_auto_adapt_enabled()
+            _safe_all = supervisor_mod.is_allow_all_safe_sites()
             _locked = supervisor_mod.is_whitelist_locked()
             _q = (self.ed_host_filter.text() if hasattr(self, "ed_host_filter") else "")
             self._filter_hosts_view(_q)
@@ -12845,12 +12929,14 @@ class Panel(QMainWindow):
             if hasattr(self, "lbl_guard_summary"):
                 self.lbl_guard_summary.setText(
                     f"🛡 {'Строгий режим' if _locked else 'Активен'} · "
-                    f"{len(_hosts)} доменов · автоадаптация {'ВКЛ' if _auto_on else 'ВЫКЛ'}"
+                    f"{len(_hosts)} доменов · автоадаптация {'ВКЛ' if _auto_on else 'ВЫКЛ'} · "
+                    f"безопасные сайты {'ВКЛ' if _safe_all else 'по списку'}"
                 )
             if hasattr(self, "lbl_sec_guard_status"):
                 self.lbl_sec_guard_status.setText(
                     f"Режим: {'ЗАБЛОКИРОВАН (строгий)' if _locked else 'Активен'} | "
                     f"Автоадаптация: {'ВКЛ' if _auto_on else 'ВЫКЛ'} | "
+                    f"Все безопасные сайты: {'ВКЛ' if _safe_all else 'ВЫКЛ'} | "
                     f"Доменов всего: {len(_hosts)} (база: {_wl.get('base_count', 0)}, "
                     f"авто: {_wl.get('auto_count', 0)}, свои: {_wl.get('extra_count', 0)})"
                 )
@@ -12859,6 +12945,11 @@ class Panel(QMainWindow):
                     _cb.blockSignals(True)
                     _cb.setChecked(_auto_on)
                     _cb.blockSignals(False)
+            for _cb2 in (getattr(self, "cb_allow_safe_sites", None), getattr(self, "cb_sec_allow_safe_sites", None)):
+                if _cb2 is not None:
+                    _cb2.blockSignals(True)
+                    _cb2.setChecked(_safe_all)
+                    _cb2.blockSignals(False)
             if hasattr(self, "titlebar") and hasattr(self.titlebar, "guard_btn"):
                 lang = getattr(self, "_ui_lang", "ru")
                 self.titlebar.guard_btn.setText(i18nmod.tr("guard.chip", lang, n=len(_hosts)))
@@ -12893,6 +12984,39 @@ class Panel(QMainWindow):
             self.bus.send({"type": "supervisor.set_auto_adapt", "enabled": bool(checked), "who": "security_panel"})
         except Exception as exc:
             self._toast(APP_NAME, f"Не удалось изменить автоадаптацию: {exc}", 4000)
+
+    def _sec_allow_safe_toggled(self, checked: bool) -> None:
+        try:
+            supervisor_mod.set_allow_all_safe_sites(bool(checked), who="security_panel")
+            self._refresh_hosts_ui()
+            self.bus.send({"type": "supervisor.set_allow_all_safe", "enabled": bool(checked), "who": "security_panel"})
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось изменить режим безопасных сайтов: {exc}", 4000)
+
+    def _show_external_links_clicked(self) -> None:
+        try:
+            ext = supervisor_mod.get_project_external_links()
+            lines = [
+                f"Проверенные источники моделей и 3D-ассетов (всего: {ext['total']}, "
+                f"все в белом списке: {'ДА' if ext['all_whitelisted'] else 'ЕСТЬ БЛОКИРОВКИ'}):",
+                "",
+                "── HuggingFace (LLM, Vision, речь и зеркала) ──",
+            ]
+            for it in ext.get("huggingface") or []:
+                lines.append(f"  • {it['title']}: {it['url']}")
+            lines.append("")
+            lines.append("── GitHub (движки, код проекта и 3D-коллекции) ──")
+            for it in ext.get("github") or []:
+                lines.append(f"  • {it['title']}: {it['url']}")
+            lines.append("")
+            lines.append("── 3D-модели и Web3D-каталоги (аватары и сцены) ──")
+            for it in ext.get("models_3d") or []:
+                lines.append(f"  • {it['title']} — {it['url']} ({it.get('where', '')})")
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText("\n".join(lines))
+            self.bus.send({"type": "security.action", "action": "external_links"})
+        except Exception as exc:
+            self._toast(APP_NAME, f"Не удалось собрать ссылки проекта: {exc}", 4000)
 
     def _sec_assess_host_clicked(self) -> None:
         target = (self.ed_sec_host.text() or "").strip() if hasattr(self, "ed_sec_host") else ""
@@ -13118,6 +13242,15 @@ class Panel(QMainWindow):
             if _aa_val != _prev_aa:
                 try:
                     supervisor_mod.set_auto_adapt_enabled(_aa_val, who="settings_save")
+                except Exception:
+                    pass
+        if hasattr(self, "cb_allow_safe_sites"):
+            _as_val = bool(self.cb_allow_safe_sites.isChecked())
+            _prev_as = bool(_sec.get("allow_all_safe_sites", False))
+            _sec["allow_all_safe_sites"] = _as_val
+            if _as_val != _prev_as:
+                try:
+                    supervisor_mod.set_allow_all_safe_sites(_as_val, who="settings_save")
                 except Exception:
                     pass
         try:
@@ -13644,6 +13777,10 @@ class Panel(QMainWindow):
                 self._set_status(self._last_status_state)
             except Exception:
                 pass
+        try:
+            ui_tooltips.apply_panel_tooltips(self)
+        except Exception:
+            pass
 
     def _update_avatar_lib_label(self) -> None:
         """Строка о библиотеке: сколько моделей, что у выбранной есть."""

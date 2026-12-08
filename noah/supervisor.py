@@ -72,21 +72,44 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     # запрос погоды (ложная тревога в отчёте стража).
     ("wttr.in", "погода wttr.in (резерв)"),
     ("www.wttr.in", "погода wttr.in (резерв)"),
-    # скачивание моделей голоса и весов (одноразовое, по явному включению)
-    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM и GGUF"),
+    # скачивание моделей голоса, LLM, Vision и весов (HuggingFace / GitHub / зеркала)
+    ("huggingface.co", "модели речи Blue TTS / Whisper / GigaAM, Vision и GGUF на HuggingFace"),
+    ("www.huggingface.co", "веб-интерфейс и страницы моделей HuggingFace"),
     ("hf.co", "короткий домен HuggingFace (модели)"),
+    ("cdn.huggingface.co", "CDN файлов моделей HuggingFace"),
     ("cdn-lfs.huggingface.co", "CDN весов моделей HuggingFace"),
     ("cdn-lfs-us-1.huggingface.co", "CDN весов моделей HuggingFace (US)"),
     ("cdn-lfs-eu-1.huggingface.co", "CDN весов моделей HuggingFace (EU)"),
+    ("cdn-lfs-ap-1.huggingface.co", "CDN весов моделей HuggingFace (AP)"),
     ("cas-bridge.xethub.hf.co", "Xet/LFS CDN моделей HuggingFace"),
-    ("hf-mirror.com", "зеркало моделей речи"),
-    ("github.com", "бинарник GigaAM / обновления"),
-    ("api.github.com", "API релизов GitHub (форк PrismML llama.cpp и обновления)"),
+    ("cas-server.xethub.hf.co", "Xet CAS-сервер моделей HuggingFace"),
+    ("transfer.xethub.hf.co", "Xet Transfer CDN моделей HuggingFace"),
+    ("xethub.hf.co", "Xet хранилище моделей HuggingFace"),
+    ("api-inference.huggingface.co", "HuggingFace Inference API"),
+    ("router.huggingface.co", "HuggingFace Router API"),
+    ("datasets-server.huggingface.co", "датасеты и метаданные HuggingFace"),
+    ("hf-mirror.com", "зеркало моделей речи и GGUF HuggingFace"),
+    ("modelscope.cn", "каталог открытых ИИ-моделей ModelScope"),
+    ("www.modelscope.cn", "веб-портал моделей ModelScope"),
+    ("ollama.com", "библиотека моделей Ollama"),
+    ("registry.ollama.ai", "реестр весов Ollama"),
+    ("lmstudio.ai", "портал локальных моделей LM Studio"),
+    ("ggml.ai", "проект и спецификация GGUF/GGML"),
+    ("github.com", "репозитории моделей, релизов и кода GitHub"),
+    ("www.github.com", "веб-портал GitHub"),
+    ("api.github.com", "API релизов GitHub (форк PrismML llama.cpp, Winhance и обновления)"),
+    ("gist.github.com", "фрагменты кода GitHub Gist"),
     ("objects.githubusercontent.com", "файлы релизов GitHub"),
     ("release-assets.githubusercontent.com", "файлы релизов GitHub"),
-    ("raw.githubusercontent.com", "прямые файлы и скрипты GitHub"),
+    ("raw.githubusercontent.com", "прямые файлы, 3D-аватары и скрипты GitHub"),
+    ("media.githubusercontent.com", "Git LFS веса, GGUF и 3D-модели на GitHub"),
     ("codeload.github.com", "архивы репозиториев GitHub"),
     ("gist.githubusercontent.com", "фрагменты кода GitHub Gist"),
+    ("avatars.githubusercontent.com", "изображения профилей GitHub"),
+    ("user-images.githubusercontent.com", "медиа-вложения GitHub"),
+    ("github.githubassets.com", "статические ресурсы GitHub"),
+    ("github.io", "страницы документации проектов GitHub Pages"),
+    ("fumiomatsuda.github.io", "документация научного навыка mfapy"),
     ("alphacephei.com", "модель распознавания Vosk"),
     ("models.silero.ai", "модели голоса Silero"),
     ("pypi.org", "реестр Python-пакетов PyPI (sci_packages)"),
@@ -103,8 +126,15 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("api.x.ai", "облачный API xAI (Grok)"),
     ("api.together.xyz", "облачный API Together AI"),
     ("api.cerebras.ai", "облачный API Cerebras"),
-    # английская Википедия
+    ("perplexity.ai", "поисковый ИИ Perplexity"),
+    ("api.perplexity.ai", "API Perplexity"),
+    ("cohere.com", "платформа моделей Cohere"),
+    ("api.cohere.com", "API Cohere"),
+    ("replicate.com", "облачный каталог и запуск моделей Replicate"),
+    # английская Википедия и Викимедиа
     ("en.wikipedia.org", "Википедия (EN)"),
+    ("wikimedia.org", "медиа-ресурсы Викимедиа"),
+    ("wiktionary.org", "Викисловарь"),
     # v0.32.0: VirusTotal — проверка файлов кода (analyze_code)
     ("www.virustotal.com", "VirusTotal — анализ кода"),
     ("virustotal.com", "VirusTotal — анализ кода"),
@@ -127,22 +157,162 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("imap.mail.ru", "Mail.ru IMAP (почта)"),
     ("smtp.mail.ru", "Mail.ru SMTP (почта)"),
     ("id.yandex.ru", "Яндекс ID (документация паролей приложений)"),
-    # v0.36.3: модель аватара «Самурай» (CC0). Раньше host не был разрешён,
-    # и страж честно блокировал загрузку: в журнале хозяина 30.11 —
-    # «соединение к 85.13.167.211:443 запрещено надзирателем», две попытки.
-    # Зеркало на GitHub-релизах — если прямой адрес недоступен.
-    # v0.36.4 «Библиотека аватаров»: на Grab3D под CC0 лежит весь каталог
-    # моделей (samurai, android, robot, cyborg, ninja, эльф, пират…), а не
-    # один самурай — хозяин выбирает аватар в настройках.
-    ("grab3d.com", "библиотека аватаров Grab3D (CC0)"),
-    ("cdn.jsdelivr.net", "зеркало файлов аватаров"),
-    # Документация, порталы API-ключей и SVG-пространство имён (v0.36.3)
+    # 3D-модели, аватары, VRM/VRoid, Poly.pizza, Quaternius и Web3D-стандарты
+    ("grab3d.com", "библиотека 3D-аватаров Grab3D (CC0)"),
+    ("www.grab3d.com", "веб-портал библиотеки 3D-аватаров Grab3D"),
+    ("cdn.grab3d.com", "CDN файлов 3D-моделей Grab3D"),
+    ("vrm.dev", "спецификация и лицензии 3D-аватаров VRM 0.x/1.0"),
+    ("hub.vroid.com", "каталог 3D VRM-аватаров VRoid Hub"),
+    ("vroid.com", "редактор и экосистема VRM-аватаров VRoid Studio"),
+    ("vroid-hub.pximg.net", "CDN превью и ассетов VRoid Hub"),
+    ("pixiv.net", "сообщество и ассеты Pixiv / VRoid"),
+    ("pixiv.dev", "портал разработчиков Pixiv / three-vrm"),
+    ("poly.pizza", "каталог открытых CC0 3D-моделей Poly.pizza"),
+    ("static.poly.pizza", "статические ресурсы 3D-моделей Poly.pizza"),
+    ("cdn.poly.pizza", "CDN 3D-моделей Poly.pizza"),
+    ("quaternius.com", "библиотека открытых CC0 3D-персонажей Quaternius"),
+    ("www.quaternius.com", "веб-портал 3D-персонажей Quaternius"),
+    ("kenney.nl", "открытые CC0 3D-ассеты Kenney"),
+    ("www.kenney.nl", "веб-портал 3D-ассетов Kenney"),
+    ("threejs.org", "документация и примеры Web3D-движка Three.js"),
+    ("www.khronos.org", "спецификация форматов glTF / WebGL (Khronos Group)"),
+    ("khronos.org", "портал стандартов 3D-графики Khronos"),
+    ("registry.khronos.org", "реестр спецификаций WebGL / glTF"),
+    ("modelviewer.dev", "предпросмотр и эталоны 3D glTF/GLB (ModelViewer)"),
+    ("sketchfab.com", "каталог 3D-моделей Sketchfab"),
+    ("media.sketchfab.com", "CDN медиа и превью Sketchfab"),
+    ("static.sketchfab.com", "CDN ресурсов Sketchfab"),
+    ("blender.org", "официальный сайт 3D-редактора Blender"),
+    ("download.blender.org", "загрузки 3D-редактора Blender"),
+    ("cdn.jsdelivr.net", "зеркало файлов аватаров и Web3D-библиотек"),
+    ("unpkg.com", "CDN открытых npm/Web3D-пакетов"),
+    ("esm.sh", "CDN ES-модулей (Three.js / VRM)"),
+    # Документация, порталы API-ключей, шрифты, научные ссылки проекта и W3C
     ("z.ai", "портал API-ключей GLM (Z.ai)"),
     ("console.groq.com", "консоль API-ключей Groq"),
     ("core.telegram.org", "документация Telegram Bot API"),
     ("developers.google.com", "документация Google / Gmail API"),
+    ("fonts.googleapis.com", "шрифты Google Fonts для UI-макетов"),
+    ("fonts.gstatic.com", "файлы шрифтов Google Fonts"),
+    ("fonts.google.com", "каталог шрифтов Google Fonts"),
+    ("design-tokens.org", "схема дизайн-токенов для ui-ux-pro-max"),
+    ("docs.scipy.org", "документация научных алгоритмов SciPy"),
+    ("scipy.org", "портал научных вычислений SciPy"),
+    ("numpy.org", "документация NumPy"),
+    ("pandas.pydata.org", "документация Pandas"),
+    ("matplotlib.org", "документация Matplotlib"),
+    ("scikit-learn.org", "документация scikit-learn"),
+    ("pytorch.org", "официальный портал и документация PyTorch"),
+    ("tensorflow.org", "документация TensorFlow"),
+    ("onnxruntime.ai", "документация и релизы ONNX Runtime"),
+    ("doi.org", "реестр научных публикаций DOI"),
+    ("arxiv.org", "архив научных препринтов arXiv"),
+    ("kaggle.com", "платформа датасетов и соревнований Kaggle"),
+    ("devs.adaptyvbio.com", "API научного навыка Adaptyv"),
+    ("foundry.adaptyvbio.com", "портал научного навыка Adaptyv"),
     ("n8n-io-n8n.mintlify.app", "документация n8n"),
     ("www.w3.org", "XML/SVG namespace и стандарты W3C"),
+    # Проверенные поисковики, порталы разработчиков и популярные публичные сайты
+    ("google.com", "поиск Google"),
+    ("www.google.com", "поиск Google"),
+    ("drive.google.com", "Google Диск"),
+    ("docs.google.com", "Google Документы"),
+    ("sheets.google.com", "Google Таблицы"),
+    ("mail.google.com", "Почта Gmail"),
+    ("maps.google.com", "Карты Google"),
+    ("translate.google.com", "Google Переводчик"),
+    ("ya.ru", "поиск и сервисы Яндекс"),
+    ("yandex.ru", "портал и сервисы Яндекс"),
+    ("disk.yandex.ru", "Яндекс Диск"),
+    ("translate.yandex.ru", "Яндекс Переводчик"),
+    ("stackoverflow.com", "вопросы и ответы разработчиков Stack Overflow"),
+    ("stackexchange.com", "сообщество экспертов Stack Exchange"),
+    ("serverfault.com", "сообщество администрирования Server Fault"),
+    ("superuser.com", "сообщество ПК-пользователей Super User"),
+    ("askubuntu.com", "сообщество Ubuntu / Linux"),
+    ("developer.mozilla.org", "документация веб-стандартов MDN"),
+    ("docs.python.org", "официальная документация Python"),
+    ("www.python.org", "официальный сайт Python"),
+    ("python.org", "портал Python"),
+    ("habr.com", "статьи и документация Хабр"),
+    ("dev.to", "сообщество разработчиков DEV"),
+    ("medium.com", "блоги и технические статьи Medium"),
+    ("reddit.com", "обсуждения и сообщества Reddit"),
+    ("www.reddit.com", "обсуждения и сообщества Reddit"),
+    ("news.ycombinator.com", "новости разработки Hacker News"),
+    ("gitlab.com", "репозитории GitLab"),
+    ("bitbucket.org", "репозитории Bitbucket"),
+    ("codeberg.org", "открытые репозитории Codeberg"),
+    ("sourceforge.net", "каталог открытых проектов SourceForge"),
+    ("archive.org", "Интернет-архив Archive.org"),
+    ("npmjs.com", "каталог пакетов npm"),
+    ("www.npmjs.com", "каталог пакетов npm"),
+    ("crates.io", "реестр пакетов Rust Crates.io"),
+    ("rust-lang.org", "официальный сайт Rust"),
+    ("go.dev", "официальный портал Go"),
+    ("pkg.go.dev", "реестр пакетов Go"),
+    ("docker.com", "платформа контейнеров Docker"),
+    ("hub.docker.com", "реестр образов Docker Hub"),
+    ("qt.io", "портал фреймворка Qt / PySide6"),
+    ("doc.qt.io", "документация Qt / PySide6"),
+    ("learn.microsoft.com", "документация Microsoft Learn"),
+    ("www.microsoft.com", "официальный сайт Microsoft"),
+    ("nvidia.com", "официальный сайт NVIDIA / CUDA"),
+    ("developer.nvidia.com", "портал разработчиков NVIDIA / CUDA"),
+    ("ngc.nvidia.com", "каталог моделей и контейнеров NVIDIA NGC"),
+    ("youtube.com", "видеохостинг YouTube"),
+    ("www.youtube.com", "видеохостинг YouTube"),
+    ("youtu.be", "короткие ссылки видео YouTube"),
+    ("rutube.ru", "видеохостинг Rutube"),
+    ("twitch.tv", "стриминг-сервис Twitch"),
+    ("vimeo.com", "видеохостинг Vimeo"),
+    ("steampowered.com", "игровой портал Steam"),
+    ("store.steampowered.com", "магазин игр Steam"),
+    ("steamcommunity.com", "сообщество Steam"),
+    ("epicgames.com", "портал Epic Games"),
+    ("modrinth.com", "каталог открытых модов Modrinth"),
+    ("curseforge.com", "каталог модов CurseForge"),
+    ("nexusmods.com", "каталог модов Nexus Mods"),
+    ("minecraft.net", "официальный сайт Minecraft"),
+    ("itch.io", "каталог инди-игр и ассетов itch.io"),
+    ("fandom.com", "игровые энциклопедии Fandom"),
+    ("gismeteo.ru", "прогноз погоды Gismeteo"),
+    ("accuweather.com", "прогноз погоды AccuWeather"),
+    ("weather.com", "прогноз погоды Weather.com"),
+    ("openstreetmap.org", "открытые карты OpenStreetMap"),
+    ("ozon.ru", "маркетплейс Ozon"),
+    ("wildberries.ru", "маркетплейс Wildberries"),
+    ("market.yandex.ru", "Яндекс Маркет"),
+    ("avito.ru", "объявления Авито"),
+    ("dns-shop.ru", "магазин электроники DNS"),
+    ("citilink.ru", "магазин электроники Ситилинк"),
+    ("amazon.com", "маркетплейс Amazon"),
+    ("aliexpress.com", "маркетплейс AliExpress"),
+    ("ebay.com", "маркетплейс eBay"),
+    ("gosuslugi.ru", "портал Госуслуги"),
+    ("cbr.ru", "Центральный банк РФ (курсы и справочники)"),
+    ("nalog.gov.ru", "ФНС России"),
+    ("bbc.com", "новости BBC"),
+    ("reuters.com", "новости Reuters"),
+    ("rbc.ru", "деловые новости РБК"),
+    ("kommersant.ru", "новости Коммерсантъ"),
+    ("ria.ru", "новости РИА Новости"),
+    ("tass.ru", "новости ТАСС"),
+    ("lenta.ru", "новости Лента.ру"),
+    ("notion.so", "рабочее пространство Notion"),
+    ("notion.site", "опубликованные страницы Notion"),
+    ("figma.com", "дизайн-инструмент Figma"),
+    ("trello.com", "доски задач Trello"),
+    ("miro.com", "онлайн-доски Miro"),
+    ("canva.com", "графический редактор Canva"),
+    ("dropbox.com", "облачное хранилище Dropbox"),
+    ("mega.nz", "облачное хранилище MEGA"),
+    ("cloudflare.com", "веб-инфраструктура Cloudflare"),
+    ("cdnjs.cloudflare.com", "CDN библиотек cdnjs"),
+    ("vercel.com", "платформа хостинга Vercel"),
+    ("netlify.com", "платформа хостинга Netlify"),
+    ("wolframalpha.com", "вычислительная база знаний WolframAlpha"),
+    ("mathworld.wolfram.com", "математическая энциклопедия Wolfram MathWorld"),
     # Порталы поиска вакансий для навыка ai-job-search
     ("hh.ru", "поиск вакансий HeadHunter"),
     ("api.hh.ru", "API вакансий HeadHunter"),
@@ -258,11 +428,35 @@ _TRUSTED_FAMILY_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("hf.co", "короткий домен HuggingFace"),
     ("xethub.hf.co", "Xet/LFS CDN моделей HuggingFace"),
     ("hf-mirror.com", "зеркало моделей HuggingFace"),
+    ("modelscope.cn", "каталог моделей ModelScope"),
+    ("ollama.com", "библиотека моделей Ollama"),
+    ("ollama.ai", "реестр моделей Ollama"),
+    ("lmstudio.ai", "портал моделей LM Studio"),
     ("github.com", "репозитории и релизы GitHub"),
     ("githubusercontent.com", "файлы и ассеты GitHub"),
+    ("github.io", "страницы проектов GitHub Pages"),
+    ("githubassets.com", "статические ресурсы GitHub"),
+    ("grab3d.com", "каталог 3D-аватаров Grab3D"),
+    ("vrm.dev", "стандарт 3D-аватаров VRM"),
+    ("vroid.com", "платформа 3D-аватаров VRoid"),
+    ("pximg.net", "CDN изображений и ассетов Pixiv/VRoid"),
+    ("poly.pizza", "каталог CC0 3D-моделей Poly.pizza"),
+    ("quaternius.com", "каталог CC0 3D-персонажей Quaternius"),
+    ("kenney.nl", "каталог CC0 3D-ассетов Kenney"),
+    ("khronos.org", "стандарты glTF / WebGL Khronos"),
+    ("threejs.org", "экосистема Web3D Three.js"),
+    ("sketchfab.com", "каталог 3D-моделей Sketchfab"),
+    ("modelviewer.dev", "предпросмотр 3D glTF/GLB"),
+    ("blender.org", "официальные ресурсы Blender"),
+    ("pixiv.net", "платформа Pixiv / VRoid"),
+    ("pixiv.dev", "документация разработчиков Pixiv"),
     ("pypi.org", "реестр Python-пакетов PyPI"),
     ("pythonhosted.org", "файлы Python-пакетов PyPI"),
+    ("python.org", "официальная документация и ресурсы Python"),
+    ("google.com", "сервисы и поиск Google"),
+    ("google.ru", "поиск Google (RU)"),
     ("googleapis.com", "официальные API Google"),
+    ("gstatic.com", "статические ресурсы Google и шрифтов"),
     ("openai.com", "API OpenAI"),
     ("anthropic.com", "API Anthropic"),
     ("mistral.ai", "API Mistral AI"),
@@ -271,21 +465,133 @@ _TRUSTED_FAMILY_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("z.ai", "API Z.ai (GLM)"),
     ("bigmodel.cn", "API BigModel (GLM)"),
     ("deepseek.com", "API DeepSeek"),
+    ("x.ai", "API xAI (Grok)"),
+    ("together.xyz", "API Together AI"),
+    ("cerebras.ai", "API Cerebras"),
+    ("perplexity.ai", "платформа Perplexity"),
+    ("cohere.com", "платформа Cohere"),
+    ("replicate.com", "платформа моделей Replicate"),
     ("hh.ru", "сервисы HeadHunter"),
-    ("yandex.ru", "почтовые и сервисные узлы Яндекс"),
-    ("mail.ru", "почтовые узлы Mail.ru"),
+    ("yandex.ru", "почтовые, поисковые и облачные сервисы Яндекс"),
+    ("ya.ru", "сервисы Яндекс"),
+    ("yandex.net", "CDN и инфраструктура Яндекс"),
+    ("mail.ru", "почтовые и облачные сервисы Mail.ru"),
+    ("vk.com", "сервисы VK"),
     ("telegram.org", "Telegram Bot API"),
+    ("t.me", "ссылки и каналы Telegram"),
     ("discord.com", "Discord API"),
     ("discordapp.com", "Discord API"),
     ("jsdelivr.net", "CDN открытых библиотек jsDelivr"),
+    ("unpkg.com", "CDN пакетов unpkg"),
+    ("esm.sh", "CDN модулей esm.sh"),
+    ("cloudflare.com", "инфраструктура и CDN Cloudflare"),
     ("open-meteo.com", "сервис погоды Open-Meteo"),
+    ("wttr.in", "сервис погоды wttr.in"),
+    ("bing.com", "поисковая система Bing"),
+    ("duckduckgo.com", "поисковая система DuckDuckGo"),
     ("platega.com", "платёжный шлюз Platega"),
     ("urlscan.io", "сервис проверки безопасности URL"),
     ("virustotal.com", "сервис проверки хэшей VirusTotal"),
     ("nodejs.org", "официальные сборки Node.js"),
-    ("grab3d.com", "каталог аватаров Grab3D"),
-    ("habr.com", "Хабр Карьера"),
+    ("npmjs.org", "реестр пакетов npm"),
+    ("npmjs.com", "портал пакетов npm"),
+    ("crates.io", "реестр пакетов Rust"),
+    ("rust-lang.org", "документация Rust"),
+    ("go.dev", "документация и пакеты Go"),
+    ("docker.com", "ресурсы и образы Docker"),
+    ("qt.io", "документация Qt / PySide6"),
+    ("microsoft.com", "документация и ресурсы Microsoft"),
+    ("nvidia.com", "документация и драйверы NVIDIA CUDA"),
+    ("pytorch.org", "документация и пакеты PyTorch"),
+    ("tensorflow.org", "документация TensorFlow"),
+    ("onnxruntime.ai", "документация ONNX Runtime"),
+    ("scipy.org", "документация SciPy"),
+    ("numpy.org", "документация NumPy"),
+    ("pydata.org", "документация Pandas / PyData"),
+    ("matplotlib.org", "документация Matplotlib"),
+    ("scikit-learn.org", "документация scikit-learn"),
+    ("arxiv.org", "научные препринты arXiv"),
+    ("kaggle.com", "датасеты и ноутбуки Kaggle"),
+    ("doi.org", "реестр научных публикаций DOI"),
+    ("wolfram.com", "энциклопедия и сервисы Wolfram"),
+    ("wolframalpha.com", "вычисления WolframAlpha"),
+    ("habr.com", "портал статей Хабр"),
     ("superjob.ru", "сервисы SuperJob"),
+    ("stackoverflow.com", "форум разработчиков Stack Overflow"),
+    ("stackexchange.com", "сообщества Stack Exchange"),
+    ("serverfault.com", "сообщество Server Fault"),
+    ("superuser.com", "сообщество Super User"),
+    ("askubuntu.com", "сообщество Ask Ubuntu"),
+    ("mozilla.org", "документация MDN и стандарты веба"),
+    ("readthedocs.io", "документация Read the Docs"),
+    ("gitlab.com", "репозитории GitLab"),
+    ("bitbucket.org", "репозитории Bitbucket"),
+    ("codeberg.org", "репозитории Codeberg"),
+    ("sourceforge.net", "проекты SourceForge"),
+    ("archive.org", "Интернет-архив Archive.org"),
+    ("dev.to", "сообщество разработчиков DEV"),
+    ("medium.com", "публикации Medium"),
+    ("reddit.com", "сообщества Reddit"),
+    ("ycombinator.com", "новости и обсуждения YCombinator"),
+    ("youtube.com", "видеосервис YouTube"),
+    ("youtu.be", "короткие ссылки YouTube"),
+    ("rutube.ru", "видеосервис Rutube"),
+    ("twitch.tv", "стриминг Twitch"),
+    ("vimeo.com", "видеохостинг Vimeo"),
+    ("steampowered.com", "платформа Steam"),
+    ("steamcommunity.com", "сообщество Steam"),
+    ("epicgames.com", "платформа Epic Games"),
+    ("modrinth.com", "каталог модов Modrinth"),
+    ("curseforge.com", "каталог модов CurseForge"),
+    ("nexusmods.com", "каталог модов Nexus Mods"),
+    ("minecraft.net", "официальные ресурсы Minecraft"),
+    ("itch.io", "инди-проекты и ассеты itch.io"),
+    ("fandom.com", "энциклопедии Fandom"),
+    ("openstreetmap.org", "открытые карты OpenStreetMap"),
+    ("gismeteo.ru", "прогноз погоды Gismeteo"),
+    ("accuweather.com", "прогноз погоды AccuWeather"),
+    ("weather.com", "прогноз погоды Weather.com"),
+    ("ozon.ru", "маркетплейс Ozon"),
+    ("wildberries.ru", "маркетплейс Wildberries"),
+    ("avito.ru", "сервис объявлений Авито"),
+    ("dns-shop.ru", "магазин DNS"),
+    ("citilink.ru", "магазин Ситилинк"),
+    ("amazon.com", "маркетплейс Amazon"),
+    ("aliexpress.com", "маркетплейс AliExpress"),
+    ("ebay.com", "маркетплейс eBay"),
+    ("gosuslugi.ru", "портал Госуслуги"),
+    ("cbr.ru", "Центральный банк РФ"),
+    ("nalog.gov.ru", "ФНС России"),
+    ("bbc.com", "новости BBC"),
+    ("reuters.com", "новости Reuters"),
+    ("rbc.ru", "новости РБК"),
+    ("kommersant.ru", "новости Коммерсантъ"),
+    ("ria.ru", "новости РИА Новости"),
+    ("tass.ru", "новости ТАСС"),
+    ("lenta.ru", "новости Лента.ру"),
+    ("notion.so", "рабочие пространства Notion"),
+    ("notion.site", "страницы Notion"),
+    ("figma.com", "дизайн-платформа Figma"),
+    ("trello.com", "доски задач Trello"),
+    ("miro.com", "онлайн-доски Miro"),
+    ("canva.com", "редактор Canva"),
+    ("dropbox.com", "облачное хранилище Dropbox"),
+    ("mega.nz", "облачное хранилище MEGA"),
+    ("vercel.com", "хостинг Vercel"),
+    ("netlify.com", "хостинг Netlify"),
+    ("boosty.to", "поддержка проектов Boosty"),
+    ("cloudtips.ru", "сервис поддержки CloudTips"),
+    ("spotify.com", "музыкальный сервис Spotify"),
+    ("soundcloud.com", "музыкальный сервис SoundCloud"),
+    ("w3.org", "стандарты веба W3C"),
+    ("gribuser.ru", "стандарты FictionBook 2.0"),
+    ("systeminformer.com", "компаньон System Informer"),
+    ("windows-internals.com", "документация System Informer"),
+    ("sillytavern.app", "компаньон SillyTavern"),
+    ("ouroboros-agent.ai", "компаньон Ouroboros"),
+    ("winhance.net", "компаньон Winhance"),
+    ("adaptyvbio.com", "научные инструменты Adaptyv"),
+    ("design-tokens.org", "спецификация дизайн-токенов"),
 )
 
 _TYPOSQUAT_TARGETS: tuple[str, ...] = (
@@ -562,6 +868,40 @@ def set_auto_adapt_enabled(enabled: bool, who: str = "user") -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+def is_allow_all_safe_sites(cfg: dict | None = None) -> bool:
+    """True, если разрешены все безопасные сайты (кроме фишинга, IP и опасных зон)."""
+    if is_whitelist_locked():
+        return False
+    try:
+        if cfg is None:
+            from noah.config import load as _load
+            cfg = _load() or {}
+        return bool((cfg.get("security") or {}).get("allow_all_safe_sites", False))
+    except Exception:
+        return False
+
+
+def set_allow_all_safe_sites(enabled: bool, who: str = "user") -> dict:
+    """Включить или выключить режим свободного доступа к безопасным сайтам."""
+    if is_whitelist_locked():
+        return {"ok": False, "error": "whitelist заблокирован политикой lock_whitelist"}
+    try:
+        from noah.config import load as _load, save as _save
+        cfg = _load() or {}
+        sec = dict(cfg.get("security", {}) or {})
+        new_val = bool(enabled)
+        old_val = bool(sec.get("allow_all_safe_sites", False))
+        if old_val == new_val:
+            return {"ok": True, "allow_all_safe_sites": new_val, "unchanged": True}
+        sec["allow_all_safe_sites"] = new_val
+        cfg["security"] = sec
+        _save(cfg)
+        _log_host_change(who, f"allow_all_safe_sites={new_val}", "safe_sites_toggle")
+        return {"ok": True, "allow_all_safe_sites": new_val}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 def _iter_auto_entries(sec: dict) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for item in (sec.get("allowed_hosts_auto") or []):
@@ -630,6 +970,7 @@ def verify_whitelist_integrity() -> dict:
     return {
         "locked": is_whitelist_locked(),
         "auto_adapt": is_auto_adapt_enabled(),
+        "allow_all_safe_sites": is_allow_all_safe_sites(),
         "base_count": len(ALLOWED_HOSTS),
         "auto_count": len(auto_raw),
         "extra_count": len(extra_raw),
@@ -853,6 +1194,15 @@ def _assess_host_safety_raw(host_or_url: str, *, cfg: dict | None = None, source
                 "category": "trusted_family", "auto_add": True,
                 "reason": f"{fam_desc} ({fam})",
             }
+
+    # Критерий 3: если включён свободный режим «все безопасные сайты»,
+    # пропускаем любые домены, уже прошедшие проверки на фишинг/омоглифы/TLD/IP.
+    if is_allow_all_safe_sites(cfg=cfg):
+        return {
+            "host": h, "allowed": True, "decision": "allow", "score": 80,
+            "category": "verified_safe_web", "auto_add": True,
+            "reason": "Доступ ко всем безопасным сайтам (прошёл проверку Надзирателя без признаков фишинга и опасных зон).",
+        }
 
     # Неизвестный внешний домен — безопасный по синтаксису, но не подтверждён автоматически
     return {
@@ -1689,3 +2039,37 @@ def guard_review_events(events: list[dict], router=None) -> dict:
         "summary": llm_summary,
         "source": source,
     }
+
+
+def get_project_external_links() -> dict:
+    """Сводная карта проверенных внешних ссылок проекта: HuggingFace, GitHub и 3D-модели."""
+    hf_links: list[dict] = []
+    gh_links: list[dict] = []
+    d3_links: list[dict] = []
+    try:
+        from noah.modelstore import get_external_model_links
+        ms = get_external_model_links()
+        hf_links = list(ms.get("huggingface") or [])
+        gh_links = list(ms.get("github") or [])
+    except Exception:
+        pass
+    try:
+        from noah.ui.avatar_lib import get_3d_source_links
+        d3_links = list(get_3d_source_links() or [])
+    except Exception:
+        pass
+    all_links = hf_links + gh_links + d3_links
+    blocked = [
+        item["url"]
+        for item in all_links
+        if item.get("url") and not is_host_allowed(item["url"])
+    ]
+    return {
+        "huggingface": hf_links,
+        "github": gh_links,
+        "models_3d": d3_links,
+        "total": len(all_links),
+        "blocked": blocked,
+        "all_whitelisted": len(blocked) == 0,
+    }
+

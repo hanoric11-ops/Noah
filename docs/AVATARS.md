@@ -11,9 +11,13 @@
 
 | Стиль | Что это | Источник | Примечание |
 |---|---|---|---|
-| `android` | Ной (Кибер-Андроид Core) | встроенный | полный 3D-гуманоид с визором, глазами, бровями, ртом-липсинком, руками и голографическим реактором |
-| `aria-3d` | Ария (Астральный Оракул) | встроенный | хрустальная девушка-оракул с диадемой, светящимися крыльями, платьем и выразительным лицом |
-| `samurai` и ещё 38 моделей | 3D-модели персонажей | Grab3D (CC0 1.0, Public Domain) | скачиваются по выбору (`download_model`), с авто-ригом / скелетом |
+| `android` | Ной (`RobotExpressive`, CC0) | [Three.js / Quaternius](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/RobotExpressive) | встроенный 3D-робот с 14 анимациями, мимикой и голографическим реактором |
+| `aria-3d` | Ария (Pixiv VRM 1.0) | [pixiv/three-vrm](https://github.com/pixiv/three-vrm) | встроенный VRM 1.0 персонаж с SpringBones, взглядом, морганием и липсинком |
+| `anime-girl` / `anime-boy` / `seed-san` | Мира, Кай и Сид (VRM) | [madjin/vrm-samples](https://github.com/madjin/vrm-samples) · [vrm.dev](https://vrm.dev) | встроенные VRM-модели и официальный Seed-san 1.0 |
+| `cat-cc0` / `dragon-cc0` + онлайн | Кот, Дракон, Динозавр, Кролик | [Poly.pizza](https://poly.pizza) · [Quaternius](https://quaternius.com) · [prior-mindset-assets](https://github.com/khhvmc5g6f-eng/prior-mindset-assets) | открытые CC0 3D-аватары (часть встроена локально, часть скачивается) |
+| `samurai` и ещё 38 моделей | 3D-модели персонажей | [Grab3D.com](https://grab3d.com) (CC0 1.0, Public Domain) | скачиваются по выбору (`download_model`), с авто-ригом / скелетом |
+
+Полный перечень проверенных источников 3D-моделей также доступен в коде (`noah.ui.avatar_lib.get_3d_source_links()`) и в UI: **«Персонаж → 🔗 Источники 3D»** и **«Безопасность → 🔗 Ссылки (HF / GitHub / 3D)»**. Импортировать дополнительные VRM-модели можно из [VRoid Hub](https://hub.vroid.com) и эталоны glTF 2.0 из [Khronos glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets).
 
 Выбранная модель скачивается в `data/avatars/<style>.glb` и сразу открывается в
 `Web3D`-сцене (с привязкой скелета, расслаблением T-позы, заземлением и 22-костным

@@ -442,6 +442,7 @@ DEFAULTS: dict = {
     "security": {
         "lock_whitelist": False,     # запретить чтение allowed_hosts_extra / auto из config.json
         "auto_adapt_whitelist": True,  # автоматическая адаптация белых списков (умный допуск)
+        "allow_all_safe_sites": False,  # пропускать любые безопасные сайты (кроме фишинга и опасных зон)
         "allowed_hosts_auto": [],    # домены, автоматически проверенные и добавленные Ноем
         "virustotal": {
             "api_key": "",

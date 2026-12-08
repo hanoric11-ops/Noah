@@ -251,6 +251,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "android.png",
         "name": "Ной (RobotExpressive · CC0)",
         "source": "Three.js / Quaternius + Don McCurdy",
+        "source_url": "https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/RobotExpressive",
         "license": "CC0 1.0 (Public Domain)",
         "ui_badge": "Встроенный 3D · CC0",
         "desc": "Дружелюбный 3D-робот из открытой библиотеки Three.js / Quaternius (CC0 1.0): 14 скелетных анимаций (ходьба, приветствие, танец, кивок) и живая мимика.",
@@ -260,6 +261,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "aria-3d.png",
         "name": "Ария (Pixiv VRM 1.0)",
         "source": "pixiv Inc. (@pixiv/three-vrm)",
+        "source_url": "https://github.com/pixiv/three-vrm",
         "license": "VRM Public License 1.0",
         "ui_badge": "Встроенный VRM 1.0",
         "desc": "Открытая 3D аниме-персонаж от pixiv Inc. (VRM 1.0, 54 кости, MToon): физика волос, отслеживание взгляда, моргание и липсинк.",
@@ -269,6 +271,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "anime-girl.png",
         "name": "Мира (VRoid Sample A)",
         "source": "pixiv VRoid Studio",
+        "source_url": "https://github.com/madjin/vrm-samples/tree/master/vroid/stable",
         "license": "VRoid Sample License (Free)",
         "ui_badge": "Встроенный VRM",
         "desc": "Девушка в стиле мягкого аниме от pixiv VRoid Studio (54 кости, 15 лицевых выражений, липсинк A/I/U/E/O, SpringBones).",
@@ -278,6 +281,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "anime-boy.png",
         "name": "Кай (VRoid Sample C)",
         "source": "pixiv VRoid Studio",
+        "source_url": "https://github.com/madjin/vrm-samples/tree/master/vroid/stable",
         "license": "VRoid Sample License (Free)",
         "ui_badge": "Встроенный VRM",
         "desc": "Аниме-персонаж от pixiv VRoid Studio (54 кости, 14 лицевых выражений, естественная пластика, липсинк и взгляд за курсором).",
@@ -287,6 +291,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "seed-san.png",
         "name": "Сид (Seed-san · VRM 1.0)",
         "source": "VirtualCast Inc. (VRM Consortium)",
+        "source_url": "https://vrm.dev",
         "license": "VRM Public License 1.0",
         "ui_badge": "Встроенный VRM 1.0",
         "desc": "Официальный открытый VRM 1.0 персонаж Seed-san (51 кость, 18 выражений, кибер-манипулятор, SpringBones).",
@@ -296,6 +301,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "cat-cc0.png",
         "name": "Кот (Quaternius · CC0)",
         "source": "Quaternius / Poly.pizza",
+        "source_url": "https://poly.pizza",
         "license": "CC0 1.0 (Public Domain)",
         "ui_badge": "Встроенный 3D · CC0",
         "desc": "Компактный чиби-кот из открытого набора Quaternius (CC0 1.0) с 9 встроенными анимациями (покой, прогулка, танец, прыжок).",
@@ -305,11 +311,30 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "preview": "dragon-cc0.png",
         "name": "Дракон (Quaternius · CC0)",
         "source": "Quaternius / Poly.pizza",
+        "source_url": "https://quaternius.com",
         "license": "CC0 1.0 (Public Domain)",
         "ui_badge": "Встроенный 3D · CC0",
         "desc": "Крылатый чиби-дракон из открытого набора Quaternius (CC0 1.0) с анимацией парения, быстрого полёта и реакции.",
     },
 }
+
+MODEL_3D_SOURCES: list[dict[str, str]] = [
+    {"title": "Grab3D (каталог 39 CC0 3D-аватаров GLB/FBX)", "url": "https://grab3d.com", "where": "Онлайн-каталог персонажей"},
+    {"title": "VRoid Sample VRM Collection (madjin/vrm-samples)", "url": "https://github.com/madjin/vrm-samples", "where": "Встроенные и онлайн VRM-персонажи"},
+    {"title": "Quaternius GLB Assets (prior-mindset-assets)", "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets", "where": "Онлайн GLB-аватары (Робот, Динозавр, Кролик)"},
+    {"title": "Three.js RobotExpressive (mrdoob/three.js)", "url": "https://github.com/mrdoob/three.js", "where": "Web3D-рендерер и встроенный робот Ной"},
+    {"title": "Pixiv three-vrm (pixiv/three-vrm)", "url": "https://github.com/pixiv/three-vrm", "where": "Загрузчик VRM, физика SpringBones и Ария"},
+    {"title": "VRM Consortium (vrm.dev)", "url": "https://vrm.dev", "where": "Стандарт VRM 1.0 и персонаж Seed-san"},
+    {"title": "VRoid Hub (hub.vroid.com)", "url": "https://hub.vroid.com", "where": "Каталог VRM-персонажей для импорта"},
+    {"title": "Poly.pizza (poly.pizza)", "url": "https://poly.pizza", "where": "Открытые CC0 3D-модели (Кот, Дракон)"},
+    {"title": "Quaternius (quaternius.com)", "url": "https://quaternius.com", "where": "Бесплатные анимированные CC0 3D-паки"},
+    {"title": "Khronos glTF 2.0 Sample Assets", "url": "https://github.com/KhronosGroup/glTF-Sample-Assets", "where": "Спецификация и эталоны GLB/glTF"},
+]
+
+
+def get_3d_source_links() -> list[dict[str, str]]:
+    """Вернуть проверенный перечень источников 3D-моделей, используемых в проекте."""
+    return [dict(x) for x in MODEL_3D_SOURCES]
 
 ONLINE_OPENSOURCE_MODELS: dict[str, dict] = {
     "vroid-b": {
@@ -414,6 +439,7 @@ for _bk, _bv in BUILTIN_MODEL_SPECS.items():
         "builtin_preview": _bv["preview"],
         "web3d_supported": True,
         "source": _bv["source"],
+        "source_url": _bv.get("source_url", ""),
         "license": _bv["license"],
         "ui_group": "builtin",
         "ui_badge": _bv["ui_badge"],
@@ -425,6 +451,7 @@ for _ok, _ov in ONLINE_OPENSOURCE_MODELS.items():
         "style": _ok,
         "builtin": False,
         "opensource_url": _ov["url"],
+        "source_url": _ov["url"],
         "opensource_ext": _ov["ext"],
         "web3d_supported": True,
         "source": _ov["source"],
