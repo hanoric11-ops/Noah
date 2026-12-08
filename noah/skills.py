@@ -262,8 +262,8 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "образован": ["image-prompt"],
     "раскраск": ["coloring-guide"],
     "иллюстрац": ["coloring-guide"],
-    # музыка
-    "музык": ["music-practice", "songwriting", "music-theory", "playlist-curation"],
+    # музыка (объединено с Блоком 2 без дубликата ключа)
+    "музык": ["music-services", "music-practice", "songwriting", "music-theory", "playlist-curation"],
     "музыка": ["music-practice", "songwriting", "music-theory", "playlist-curation"],
     "играть": ["music-practice"],
     "инструмент": ["music-practice"],
@@ -537,7 +537,7 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "гипотез": ["scientific-research"],
     "эксперимент": ["scientific-research"],
     "tdd": ["superpowers-workflow", "test-writing"],
-    "воркфлоу": ["superpowers-workflow"],
+    "воркфлоу": ["workflow-builder", "superpowers-workflow"],
     "план разработ": ["superpowers-workflow"],
     "диаграмм": ["archify-diagrams"],
     "mermaid": ["archify-diagrams"],
@@ -593,7 +593,6 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "evals": ["nemo-helix-evals"],
     "оценка агента": ["nemo-helix-evals"],
     # ===== Блок 2: Музыка, диктовка, экранный переводчик =====
-    "музык": ["music-services", "music-theory", "music-practice"],
     "трек": ["music-services"],
     "плеер": ["music-services"],
     "диктовк": ["voice-dictation"],
@@ -609,12 +608,16 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "присажива": ["window-perching"],
     "на окна": ["window-perching"],
     # ===== Блок 4: Workflow Builder, Folder RAG, Code-агент =====
-    "воркфлоу": ["workflow-builder"],
     "цепочк": ["workflow-builder"],
     "индекс папок": ["folder-rag"],
     "база знаний по папк": ["folder-rag"],
     "код-агент": ["code-agent-cli", "code-review"],
     "аудит проект": ["code-agent-cli"],
+    # ===== Блок 5: Игровой коуч и быстрая палитра команд =====
+    "игровой коуч": ["game-coach"],
+    "подсказка по игре": ["game-coach"],
+    "палитра команд": ["quick-palette"],
+    "быстрая команда": ["quick-palette"],
     "hardener": ["nemo-helix-hardener"],
     "редтим": ["nemo-helix-hardener"],
     "switchyard": ["nemo-helix-switchyard"],

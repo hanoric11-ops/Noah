@@ -160,4 +160,5 @@ from noah.actions import helix as _helix  # noqa: E402,F401  (NeMo Helix: Guardr
 from noah.actions import music as _music  # noqa: E402,F401  (Блок 2: музыка, диктовка, переводчик экрана)
 from noah.actions import companion as _companion  # noqa: E402,F401  (Блок 3: Companion Life и Граф знаний)
 from noah.actions import automation_pro as _automation_pro  # noqa: E402,F401  (Блок 4: Workflow Builder, Folder RAG, Code Agent)
+from noah.actions import game_coach as _game_coach  # noqa: E402,F401  (Блок 5: Игровой коуч и быстрая палитра команд)
 from noah import personas as _personas  # noqa: E402,F401  (карточки персонажей)

@@ -1,6 +1,6 @@
 # MANIFEST системных навыков Ноя (SKILL.md)
 
-> Сгенерировано из реестра навыков. Всего навыков: **411** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
+> Сгенерировано из реестра навыков. Всего навыков: **413** (включая 177 научных навыков K-Dense Inc., UI/UX Pro Max Skill, MIT, и 7 навыков NVIDIA NeMo Helix, Apache-2.0 — см. `THIRD_PARTY_NOTICES.md`).
 > Каталог для быстрого поиска. Подробная инструкция — в `docs/skills/<имя>/SKILL.md`.
 > Действие `list_skills` возвращает актуальный список; этот MANIFEST — стабильный каталог.
 
@@ -132,6 +132,7 @@
 - **folder-rag** — Локальный RAG по папкам и документам: Инкрементальная индексация целых папок с документами и кодом (PDF, DOCX, MD, TXT, Python/JS/TS) в SQLite с точным цитированием путей и строк.
 - **folklore-variant-evidence** — Retrieves ClinGen gene-disease validity assertions for a public gene or disease, and reviews source-linked public evidence and literature for one supported GRCh38 germline nuclear SNV or simple indel through Folklore Clinical Variant Interpretation MCP. Used when a scientific agent must branch deterministically on resolved, ambiguous, not-found, invalid, unsupported, or unavailable variant outcomes; chain a resolved public variant into related literature or publication details; or preserve evidence provenance without accepting patient, phenotype, family, segregation, or private case data.
 - **form-filling** — Заполнение анкет и форм: Помощь при заполнении официальных бланков, анкет и заявлений с проверкой корректности полей.
+- **game-coach** — Игровой Companion и Screen Coaching: Распознавание запущенной игры, тихий режим уведомлений на время игры, OCR-анализ экрана по запросу и честные тактические подсказки без читов.
 - **game-recommendation** — Подбор компьютерных игр: Рекомендация игр по любимому жанру, платформе, сложности и атмосфере.
 - **gardening-guide** — Садоводство и уход за участком: Советы по садоводству и огороду: подготовка почвы, полив, посадка и сезонный уход.
 - **generate-image** — Generates or edits images with AI models through the OpenRouter Image API (Gemini, Seedream, Recraft, GPT-Image, Riverflow). Use for photos, illustrations, artwork, concept art, visual assets, logos, and image editing or compositing from reference images. For flowcharts, circuits, pathways, and other technical diagrams, use the scientific-schematics skill instead.
@@ -316,6 +317,7 @@
 - **qiime2-amplicon** — Processes paired-end 16S amplicon reads into QIIME 2 ASVs and taxonomy with retained artifact provenance. Checks paired FASTQ manifests, primer orientation diagnostics, predicted post-trimming overlap, sample IDs, runtime versions and read retention, and guides selection of compatible taxonomic classifiers.
 - **qiskit** — Builds, simulates, transpiles, and executes quantum circuits with Qiskit and IBM Quantum Runtime. Use for Qiskit 2.x circuits and operators, V2 Sampler or Estimator primitives, target-aware transpilation, local or noisy simulation, IBM QPU execution, Runtime sessions or batches, error mitigation, and Qiskit ecosystem packages.
 - **quick-meal** — Быстрые блюда на скорую руку: Идеи вкусных и простых блюд из доступных продуктов за 10–20 минут.
+- **quick-palette** — Быстрая палитра команд (Spotlight / Ctrl+Shift+Space): Мгновенный поиск команд, переходов по разделам, безопасный AST-калькулятор (= 24*60) и отправка вопроса Ною из любого экрана.
 - **qutip** — Simulate and audit closed and open quantum-system models with QuTiP 5, including deterministic, trajectory, steady-state, spectral, and phase-space workflows. Use for local quantum-dynamics work where physical assumptions, dimensions, and numerical convergence must be explicit.
 - **rdkit** — Cheminformatics toolkit for fine-grained molecular control. SMILES/SDF parsing, descriptors (MW, LogP, TPSA), fingerprints, substructure search, 2D/3D generation, similarity, reactions. For standard workflows with simpler interface, use datamol (wrapper around RDKit). Use rdkit for advanced control, custom sanitization, specialized algorithms.
 - **reading-plan** — План чтения книг: Составление личного списка и ритма чтения с ведением заметок о прочитанном.

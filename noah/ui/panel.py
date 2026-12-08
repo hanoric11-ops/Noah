@@ -1243,6 +1243,7 @@ class Panel(QMainWindow):
         self.island = None
         self._dictation_mgr = None
         self._translator_popup = None
+        self._quick_palette = None
         self._home_widgets_cache: dict = {}
         self._home_widgets_mode = "tasks"
         self._really_quit = False
@@ -1914,6 +1915,14 @@ class Panel(QMainWindow):
         self._side_translate = tr_scr
         v.addWidget(tr_scr)
 
+        pal_btn = QPushButton(" ⌘ Палитра команд")
+        pal_btn.setObjectName("ghost")
+        pal_btn.setCursor(Qt.PointingHandCursor)
+        pal_btn.setToolTip("Быстрая палитра команд Ноя (Ctrl+Shift+Space / Alt+Space).")
+        pal_btn.clicked.connect(self._open_quick_palette)
+        self._side_palette = pal_btn
+        v.addWidget(pal_btn)
+
         # v0.9.0: переключатель «телефонного режима» — сворачивание сайдбара
         collapse = QPushButton("◂")
         collapse.setObjectName("miniGhost")
@@ -1980,7 +1989,7 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
-        for _sb_attr in ("_side_dictate", "_side_translate"):
+        for _sb_attr in ("_side_dictate", "_side_translate", "_side_palette"):
             _sb_w = getattr(self, _sb_attr, None)
             if _sb_w is not None:
                 _sb_w.setVisible(not collapsed)
@@ -4066,6 +4075,61 @@ class Panel(QMainWindow):
                 self._show_banner("Экранный переводчик", txt[:320], 9000)
             log.debug("translator popup fallback: %s", exc)
 
+    def _open_quick_palette(self) -> None:
+        try:
+            if getattr(self, "_quick_palette", None) is None:
+                from noah.quick_palette import create_quick_palette_widget
+                self._quick_palette = create_quick_palette_widget(self._execute_palette_cmd)
+            self._quick_palette.open_centered()
+        except Exception as exc:
+            log.debug("quick palette error: %s", exc)
+            self._focus_search()
+
+    def _execute_palette_cmd(self, cmd: dict) -> None:
+        cid = str(cmd.get("id") or "")
+        payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+        if cid and cid not in ("calc.result", "chat.ask"):
+            self.bus.send({"type": "palette.action", "action": "record", "command_id": cid})
+        kind = str(payload.get("kind") or "")
+        if kind == "copy":
+            txt = str(payload.get("text") or "")
+            if txt:
+                QApplication.clipboard().setText(txt)
+                self._toast("Палитра команд", f"Скопировано: {txt}", 3000)
+            return
+        if kind == "nav":
+            attr = str(payload.get("page") or "")
+            idx = getattr(self, attr, None)
+            if isinstance(idx, int):
+                self._switch_page(idx)
+            return
+        if kind == "ui":
+            uc = str(payload.get("cmd") or "")
+            if uc == "dictate":
+                self._dictate_clicked("active_window")
+            elif uc == "translate_screen":
+                self._translate_screen_clicked("ru")
+            return
+        if kind == "action":
+            self.bus.send({
+                "type": "quick.run",
+                "name": str(payload.get("name") or ""),
+                "args": dict(payload.get("args") or {}),
+            })
+            return
+        if kind == "bus":
+            bmsg = dict(payload.get("msg") or {})
+            if bmsg:
+                self.bus.send(bmsg)
+            return
+        if kind == "chat":
+            qtxt = str(payload.get("text") or "").strip()
+            if qtxt:
+                self._switch_page(self.PAGE_CHAT)
+                if hasattr(self, "chat_in"):
+                    self.chat_in.setPlainText(qtxt)
+                    self._send_chat()
+
     @property
     def _ss_watching_val(self) -> bool:
         return bool(getattr(self, "_ss_watching_v", False))
@@ -5543,6 +5607,14 @@ class Panel(QMainWindow):
                 "type": "security.action", "action": a,
             }))
             r.addWidget(b)
+        b_game_coach = QPushButton("🎯 Игровой коуч")
+        b_game_coach.setObjectName("ghost")
+        b_game_coach.setCursor(Qt.PointingHandCursor)
+        b_game_coach.setToolTip("Определить игру, снять экран и дать честную подсказку.")
+        b_game_coach.clicked.connect(lambda: self.bus.send({
+            "type": "game_coach.action", "action": "coach",
+        }))
+        r.addWidget(b_game_coach)
         self.btn_sec_clean_leftovers = QPushButton("♻️ Убрать найденные в карантин")
         self.btn_sec_clean_leftovers.setObjectName("ghost")
         self.btn_sec_clean_leftovers.setCursor(Qt.PointingHandCursor)
@@ -11147,6 +11219,16 @@ class Panel(QMainWindow):
             self._apply_home_widgets(msg)
         elif mtype == "translator.result":
             self._apply_translator_result(msg)
+        elif mtype == "game_coach.result":
+            advice = str(msg.get("advice") or "")
+            if not advice and msg.get("game"):
+                advice = f"🎮 Определена игра: {msg.get('game')} ({msg.get('genre') or '—'})"
+            if advice:
+                self._show_banner("🎮 Игровой коуч", advice[:320], 10000)
+                if hasattr(self, "security_out"):
+                    self.security_out.setPlainText(advice)
+                if getattr(self, "island", None) is not None and hasattr(self.island, "push_notification"):
+                    self.island.push_notification("🎮 Игровой коуч", advice[:120], ttl_sec=8)
         elif mtype == "dictation.result":
             if msg.get("message"):
                 self._toast("Диктовка", str(msg.get("message")), 4000)
@@ -12993,6 +13075,12 @@ class Panel(QMainWindow):
             except Exception:
                 pass
             self._translator_popup = None
+        if getattr(self, "_quick_palette", None) is not None:
+            try:
+                self._quick_palette.close()
+            except Exception:
+                pass
+            self._quick_palette = None
         if getattr(self, "_dictation_mgr", None) is not None:
             try:
                 self._dictation_mgr.stop()
