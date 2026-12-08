@@ -385,6 +385,13 @@ QFrame#chatTypingBar { background: rgba(6, 182, 212, 0.10);
                        border: 1px solid rgba(56, 189, 248, 0.28);
                        border-radius: 11px; }
 QLabel#chatTypingLabel { color: @ACCENT_TEXT@; font-size: 12px; font-weight: 600; }
+QFrame#proactiveCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                       stop:0 rgba(56, 189, 248, 0.14), stop:0.55 rgba(18, 28, 48, 0.94),
+                       stop:1 rgba(139, 92, 246, 0.18));
+                       border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 16px; }
+QFrame#chatFollowupsBar { background: rgba(15, 23, 42, 0.72);
+                          border: 1px solid rgba(56, 189, 248, 0.22);
+                          border-radius: 12px; }
 """
 
 
@@ -1325,6 +1332,8 @@ class Panel(QMainWindow):
         self._quick_palette = None
         self._home_widgets_cache: dict = {}
         self._home_widgets_mode = "tasks"
+        self._proactive_current_event: dict | None = None
+        self._mood_snapshot: dict = {}
         self._really_quit = False
         self._t0 = time.time()
         self._sessions: dict[str, dict] = {}
@@ -1483,6 +1492,7 @@ class Panel(QMainWindow):
         QTimer.singleShot(1100, lambda: self.bus.send({"type": "reminders.list"}))
         QTimer.singleShot(1200, lambda: self.bus.send({"type": "persona.list"}))
         QTimer.singleShot(1350, lambda: self.bus.send({"type": "home.action", "action": "snapshot"}))
+        QTimer.singleShot(1500, lambda: self.bus.send({"type": "companion_life.action", "action": "status"}))
         # v0.17.0: начальное состояние кнопки «Уши» — из config (ядро пришлёт
         # точное состояние voice.wake_state, если шина уже живая)
         self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
@@ -3533,6 +3543,60 @@ class Panel(QMainWindow):
         hero_box.addLayout(qflow)
         cv.addWidget(hero)
 
+        # Проактивная забота Ноя — живой пульс, настроение и 1-клик подсказки
+        pro_card = self._card()
+        pro_card.setObjectName("proactiveCard")
+        pv = QVBoxLayout(pro_card)
+        pv.setContentsMargins(18, 13, 18, 13)
+        pv.setSpacing(8)
+        phead = FlowLayout(margin=0, spacing=8)
+        phead.addWidget(self._card_title("Проактивный Ной"))
+        self.proactive_mood_chip = QLabel("настроение: спокойное · 82%")
+        self.proactive_mood_chip.setObjectName("chip")
+        self.proactive_mood_chip.setToolTip("Текущее настроение и уровень энергии компаньона Ноя")
+        phead.addWidget(self.proactive_mood_chip)
+        self.proactive_refresh_btn = QPushButton("✦ Предложить сейчас")
+        self.proactive_refresh_btn.setObjectName("miniGhost")
+        self.proactive_refresh_btn.setCursor(Qt.PointingHandCursor)
+        self.proactive_refresh_btn.setFixedHeight(28)
+        self.proactive_refresh_btn.setToolTip("Попросить Ноя оценить обстановку и предложить полезный шаг прямо сейчас")
+        self.proactive_refresh_btn.clicked.connect(
+            lambda: self.bus.send({"type": "companion_life.action", "action": "pulse_now", "force": True})
+        )
+        phead.addWidget(self.proactive_refresh_btn)
+        self.proactive_dnd_btn = QPushButton("🌙 Пауза 1ч")
+        self.proactive_dnd_btn.setObjectName("miniGhost")
+        self.proactive_dnd_btn.setCursor(Qt.PointingHandCursor)
+        self.proactive_dnd_btn.setFixedHeight(28)
+        self.proactive_dnd_btn.setToolTip("Включить бережный тихий режим (без фоновых подсказок) на 60 минут")
+        self.proactive_dnd_btn.clicked.connect(
+            lambda: self.bus.send({"type": "companion_life.action", "action": "set_dnd", "minutes": 60})
+        )
+        phead.addWidget(self.proactive_dnd_btn)
+        pv.addLayout(phead)
+
+        pbody = QHBoxLayout()
+        pbody.setContentsMargins(0, 0, 0, 0)
+        pbody.setSpacing(10)
+        pcol = QVBoxLayout()
+        pcol.setSpacing(2)
+        self.proactive_hint_title = QLabel("Наблюдаю за обстановкой")
+        self.proactive_hint_title.setStyleSheet("font-weight:700; color:#e0f2fe; font-size:13px;")
+        self.proactive_hint_lbl = QLabel("В фоне бережно слежу за нагрузкой ПК, задачами и временем отдыха — вне игр и тихих часов.")
+        self.proactive_hint_lbl.setObjectName("statLabel")
+        self.proactive_hint_lbl.setWordWrap(True)
+        pcol.addWidget(self.proactive_hint_title)
+        pcol.addWidget(self.proactive_hint_lbl)
+        pbody.addLayout(pcol, 1)
+        self.proactive_act_btn = QPushButton("✦ Выполнить")
+        self.proactive_act_btn.setObjectName("heroChipBtn")
+        self.proactive_act_btn.setCursor(Qt.PointingHandCursor)
+        self.proactive_act_btn.setVisible(False)
+        self.proactive_act_btn.clicked.connect(self._on_home_proactive_act_clicked)
+        pbody.addWidget(self.proactive_act_btn, 0)
+        pv.addLayout(pbody)
+        cv.addWidget(pro_card)
+
         # 4 карточки статистики (v0.9.2: перестраиваются 4-в-ряд / 2×2, не прячутся)
         self._stat_grid = QGridLayout()
         self._stat_grid.setSpacing(12)
@@ -4799,6 +4863,27 @@ class Panel(QMainWindow):
         ab_lay.addWidget(self.attach_clear_btn, 0)
         self.attach_bar.setVisible(False)
         cv.addWidget(self.attach_bar)
+
+        self.chat_followups_bar = QFrame()
+        self.chat_followups_bar.setObjectName("chatFollowupsBar")
+        cf_lay = QHBoxLayout(self.chat_followups_bar)
+        cf_lay.setContentsMargins(10, 6, 8, 6)
+        cf_lay.setSpacing(8)
+        cf_lbl = QLabel("✦ Дальше:")
+        cf_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none; background:transparent;")
+        cf_lay.addWidget(cf_lbl, 0)
+        self.chat_followups_flow = FlowLayout(margin=0, spacing=6)
+        cf_lay.addLayout(self.chat_followups_flow, 1)
+        self._followup_buttons: list[QPushButton] = []
+        cf_close = QPushButton("✕")
+        cf_close.setObjectName("ghost")
+        cf_close.setCursor(Qt.PointingHandCursor)
+        cf_close.setFixedSize(24, 24)
+        cf_close.setToolTip("Скрыть предложенные продолжения")
+        cf_close.clicked.connect(lambda: self.chat_followups_bar.setVisible(False))
+        cf_lay.addWidget(cf_close, 0)
+        self.chat_followups_bar.setVisible(False)
+        cv.addWidget(self.chat_followups_bar)
 
         self.chat_typing_bar = QFrame()
         self.chat_typing_bar.setObjectName("chatTypingBar")
@@ -9528,6 +9613,14 @@ class Panel(QMainWindow):
         self.cb_companion_life.setChecked(bool((self.cfg.get("companion_life") or {}).get("enabled", True)))
         self.cb_companion_life.setToolTip("Мягкие редкие уведомления (утро/вечер, отдых для глаз, перегруз ОЗУ/диска) строго вне игр и тихих часов.")
         flu.addRow(self.cb_companion_life)
+        self.cb_proactive_followups = QCheckBox("Проактивные подсказки следующего шага в чате")
+        self.cb_proactive_followups.setChecked(bool((self.cfg.get("companion_life") or {}).get("proactive_chat_followups", True)))
+        self.cb_proactive_followups.setToolTip("Показывать 2–3 контекстных чипа продолжения под ответом Ноя.")
+        flu.addRow(self.cb_proactive_followups)
+        self.cb_proactive_avatar = QCheckBox("Живая инициатива аватара в простое (маячок и лёгкие жесты)")
+        self.cb_proactive_avatar.setChecked(bool((self.cfg.get("companion_life") or {}).get("proactive_avatar_initiative", True)))
+        self.cb_proactive_avatar.setToolTip("Аватар мягко подсвечивает маячок при советах Ноя и делает редкие живые жесты в простое.")
+        flu.addRow(self.cb_proactive_avatar)
         self.cb_autostart = QCheckBox("Запускать Ной вместе с системой (скрыто, в трее)")
         try:
             from noah.actions.system import autostart_enabled
@@ -11402,6 +11495,7 @@ class Panel(QMainWindow):
         self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
+        self._set_chat_followups([])
 
     def _attach_files_clicked(self) -> None:
         try:
@@ -11453,6 +11547,7 @@ class Panel(QMainWindow):
             return
         self.input.clear()
         self._clear_attachments()
+        self._set_chat_followups([])
         self._last_user_prompt = text or ""
         self._regen_answers = []
         self._regen_variant_num = 1
@@ -11541,6 +11636,180 @@ class Panel(QMainWindow):
             self._toast(APP_NAME, "Последний ответ Ноя скопирован.", 2600)
         except Exception as exc:
             log.debug("copy_last_reply error: %s", exc)
+
+    def _set_chat_followups(self, items: list | None) -> None:
+        """Показать или скрыть контекстные проактивные кнопки продолжения диалога."""
+        if not hasattr(self, "chat_followups_bar") or not hasattr(self, "chat_followups_flow"):
+            return
+        for btn in getattr(self, "_followup_buttons", []) or []:
+            try:
+                btn.hide()
+                btn.deleteLater()
+            except Exception:
+                pass
+        self._followup_buttons = []
+        while self.chat_followups_flow.count():
+            it = self.chat_followups_flow.takeAt(0)
+            w = it.widget() if it is not None else None
+            if w is not None:
+                w.deleteLater()
+
+        allowed = bool(((self.cfg.get("companion_life") or {}).get("proactive_chat_followups", True)))
+        clean = [x for x in (items or []) if isinstance(x, dict) and x.get("label") and x.get("prompt")]
+        if not allowed or not clean:
+            self.chat_followups_bar.setVisible(False)
+            return
+
+        for entry in clean[:3]:
+            lbl = str(entry["label"])[:28]
+            pr = str(entry["prompt"])
+            b = QPushButton(lbl)
+            b.setObjectName("heroChipBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(pr[:180])
+            b.clicked.connect(lambda _=False, prompt=pr: self._quick_ask_prompt(prompt))
+            self.chat_followups_flow.addWidget(b)
+            self._followup_buttons.append(b)
+        self.chat_followups_bar.setVisible(True)
+
+    def _apply_mood_state(self, mood_state: dict | None) -> None:
+        """Синхронизировать живое настроение компаньона на Главной, Островке и Аватаре."""
+        if not isinstance(mood_state, dict) or not mood_state:
+            return
+        self._mood_snapshot = dict(mood_state)
+        mood = str(mood_state.get("mood") or "calm").strip().lower() or "calm"
+        energy = int(mood_state.get("energy", 82) or 82)
+        ru_mood = {
+            "calm": "спокойное",
+            "cheerful": "бодрое",
+            "focused": "собранное",
+            "empathetic": "бережное",
+            "tired": "уставшее",
+        }.get(mood, "спокойное")
+        if hasattr(self, "proactive_mood_chip"):
+            self.proactive_mood_chip.setText(f"настроение: {ru_mood} · {energy}%")
+        if self.avatar is not None and hasattr(self.avatar, "set_mood"):
+            try:
+                self.avatar.set_mood(mood)
+            except Exception:
+                pass
+        if self.island is not None and hasattr(self.island.model, "set_mood"):
+            try:
+                self.island.model.set_mood(mood)
+            except Exception:
+                pass
+
+    def _apply_proactive_event(self, ev: dict | None, status: dict | None = None) -> None:
+        """Обновить карточку «Проактивный Ной» на Главной по живому импульсу или статусу."""
+        if not hasattr(self, "proactive_hint_title"):
+            return
+        if isinstance(ev, dict) and (ev.get("title") or ev.get("text")):
+            self._proactive_current_event = dict(ev)
+            self.proactive_hint_title.setText(str(ev.get("title") or "Совет Ноя"))
+            self.proactive_hint_lbl.setText(str(ev.get("text") or ""))
+            sact = ev.get("suggested_action") if isinstance(ev.get("suggested_action"), dict) else None
+            if hasattr(self, "proactive_act_btn"):
+                if sact and sact.get("label"):
+                    self.proactive_act_btn.setText(f"✦ {str(sact['label'])[:22]}")
+                    self.proactive_act_btn.setVisible(True)
+                else:
+                    self.proactive_act_btn.setVisible(False)
+            return
+        if isinstance(status, dict):
+            if status.get("dnd_active"):
+                mins = int(status.get("dnd_remaining_min", 0) or 0)
+                self.proactive_hint_title.setText("Тихий режим активен")
+                self.proactive_hint_lbl.setText(f"Фоновые подсказки на паузе ещё ~{mins} мин. Можно нажать «Предложить сейчас» в любой момент.")
+            elif status.get("quiet_now"):
+                self.proactive_hint_title.setText("Ночные тихие часы")
+                self.proactive_hint_lbl.setText("Не беспокою вас лишний раз до утра, но всегда на связи в чате.")
+            elif isinstance(status.get("last_event"), dict) and status["last_event"].get("title"):
+                last_ev = dict(status["last_event"])
+                self._proactive_current_event = last_ev
+                self.proactive_hint_title.setText(str(last_ev.get("title") or "Совет Ноя"))
+                self.proactive_hint_lbl.setText(str(last_ev.get("text") or ""))
+                sact = last_ev.get("suggested_action") if isinstance(last_ev.get("suggested_action"), dict) else None
+                if hasattr(self, "proactive_act_btn"):
+                    if sact and sact.get("label"):
+                        self.proactive_act_btn.setText(f"✦ {str(sact['label'])[:22]}")
+                        self.proactive_act_btn.setVisible(True)
+                    else:
+                        self.proactive_act_btn.setVisible(False)
+
+    def _execute_proactive_action(self, action: dict | None) -> None:
+        """Выполнить 1-клик действие из проактивного импульса и отправить положительный фидбэк."""
+        if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
+            try:
+                self.avatar.clear_proactive_hint()
+            except Exception:
+                pass
+        if not isinstance(action, dict) or not action:
+            self._raise_panel()
+            return
+        kind = str(action.get("_kind") or (self._proactive_current_event or {}).get("kind") or "")
+        if kind:
+            try:
+                self.bus.send({"type": "companion_life.action", "action": "feedback", "kind": kind, "accepted": True})
+            except Exception:
+                pass
+        atype = str(action.get("action_type") or "").strip().lower()
+        payload = action.get("payload") if isinstance(action.get("payload"), dict) else {}
+        if atype == "chat_prompt" and payload.get("prompt"):
+            self._raise_panel()
+            self._quick_ask_prompt(str(payload["prompt"]))
+            return
+        if atype == "pomodoro_start":
+            mins = int(payload.get("minutes", 25) or 25)
+            lbl = str(payload.get("label") or "Фокус")
+            if self.island is not None:
+                self.island.model.start_pomodoro(minutes=mins, label=lbl)
+                self.island.refresh_display()
+            self._toast(APP_NAME, f"Фокус-таймер на {mins} мин запущен.", 3000)
+            return
+        if atype == "switch_page":
+            p_key = str(payload.get("page") or "").strip().lower()
+            page_map = {
+                "remind": getattr(self, "PAGE_REMIND", 3),
+                "chat": getattr(self, "PAGE_CHAT", 1),
+                "home": getattr(self, "PAGE_HOME", 0),
+                "settings": getattr(self, "PAGE_SETTINGS", 7),
+            }
+            self._raise_panel()
+            self._switch_page(int(page_map.get(p_key, getattr(self, "PAGE_HOME", 0))))
+            return
+        if atype == "home_action":
+            act_name = str(payload.get("action") or "snapshot")
+            self.bus.send({"type": "home.action", "action": act_name})
+            self._raise_panel()
+            self._switch_page(self.PAGE_HOME)
+            return
+        self._raise_panel()
+
+    def _on_home_proactive_act_clicked(self) -> None:
+        ev = getattr(self, "_proactive_current_event", None) or {}
+        act = dict(ev.get("suggested_action")) if isinstance(ev.get("suggested_action"), dict) else {}
+        if ev.get("kind"):
+            act.setdefault("_kind", str(ev["kind"]))
+        self._execute_proactive_action(act)
+
+    def _on_avatar_proactive_clicked(self) -> None:
+        hint = getattr(self.avatar, "_proactive_hint", None) if self.avatar is not None else None
+        act = dict(hint.get("action")) if isinstance(hint, dict) and isinstance(hint.get("action"), dict) else None
+        if act:
+            self._execute_proactive_action(act)
+        else:
+            if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
+                self.avatar.clear_proactive_hint()
+            self._raise_panel()
+
+    def _on_island_proactive_dismissed(self, kind: str) -> None:
+        if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
+            try:
+                self.avatar.clear_proactive_hint()
+            except Exception:
+                pass
+        if kind:
+            self.bus.send({"type": "companion_life.action", "action": "feedback", "kind": kind, "accepted": False})
 
     def _update_artifact_from_text(self, text: str) -> None:
         if not hasattr(self, "artifact_view"):
@@ -11774,6 +12043,12 @@ class Panel(QMainWindow):
                                cards=msg.get("cards"))
             self._update_artifact_from_text(final_text)
             self._set_status("idle")
+            if msg.get("mood_state"):
+                self._apply_mood_state(msg.get("mood_state"))
+            if msg.get("followups"):
+                self._set_chat_followups(msg.get("followups") or [])
+            else:
+                self._set_chat_followups([])
             if self.avatar is not None:
                 if hasattr(self.avatar, "react_to_reply"):
                     self.avatar.react_to_reply(final_text, ok=bool(msg.get("ok", True)))
@@ -12645,19 +12920,31 @@ class Panel(QMainWindow):
                 self._toast("Диктовка", str(msg.get("message")), 4000)
         elif mtype in ("companion_life.pulse", "companion_life.result"):
             ev = msg.get("event") if isinstance(msg.get("event"), dict) else None
+            st = msg.get("status") if isinstance(msg.get("status"), dict) else None
+            ms = msg.get("mood_state") if isinstance(msg.get("mood_state"), dict) else (st.get("mood_state") if st else None)
+            if ms:
+                self._apply_mood_state(ms)
+            self._apply_proactive_event(ev, st)
             if ev:
                 ttl = str(ev.get("title") or APP_NAME)
                 txt = str(ev.get("text") or "")
                 emo = str(ev.get("emotion") or "happy")
-                if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+                sact = ev.get("suggested_action") if isinstance(ev.get("suggested_action"), dict) else None
+                if self.avatar is not None:
                     try:
-                        self.avatar.set_emotion(emo, 6.0)
+                        if hasattr(self.avatar, "set_proactive_hint"):
+                            self.avatar.set_proactive_hint(ttl, txt, action=sact, emotion=emo, duration_s=18.0)
+                        elif hasattr(self.avatar, "set_emotion"):
+                            self.avatar.set_emotion(emo, 6.0)
                     except Exception:
                         pass
                 self._show_banner(ttl, txt, 9000)
-                if self.island is not None and hasattr(self.island, "show_notification"):
+                if self.island is not None:
                     try:
-                        self.island.show_notification(ttl, txt)
+                        if hasattr(self.island, "push_proactive"):
+                            self.island.push_proactive(ev, ttl_sec=20.0)
+                        elif hasattr(self.island, "show_notification"):
+                            self.island.show_notification(ttl, txt)
                     except Exception:
                         pass
 
@@ -12668,6 +12955,8 @@ class Panel(QMainWindow):
         self.val_actions.setText(str(msg.get("actions_count", 0)))
         self.val_mem_d.setText(str(msg.get("sessions", 0)))
         self.val_mem_m.setText(str(msg.get("messages", 0)))
+        if msg.get("mood_state"):
+            self._apply_mood_state(msg.get("mood_state"))
         self._stats_cache = dict(msg)
         if msg.get("profile"):
             self._set_profile(msg.get("profile"), msg.get("profiles_known"),
@@ -13429,6 +13718,13 @@ class Panel(QMainWindow):
             cfg["ui"]["home_weather_auto"] = self.cb_weather_auto.isChecked()
         if hasattr(self, "cb_companion_life"):
             cfg.setdefault("companion_life", {})["enabled"] = self.cb_companion_life.isChecked()
+        if hasattr(self, "cb_proactive_followups"):
+            cfg.setdefault("companion_life", {})["proactive_chat_followups"] = self.cb_proactive_followups.isChecked()
+        if hasattr(self, "cb_proactive_avatar"):
+            _pa = self.cb_proactive_avatar.isChecked()
+            cfg.setdefault("companion_life", {})["proactive_avatar_initiative"] = _pa
+            if self.avatar is not None and hasattr(self.avatar, "set_proactive_initiative"):
+                self.avatar.set_proactive_initiative(_pa)
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
@@ -14458,6 +14754,13 @@ class Panel(QMainWindow):
             self.avatar.roamingChanged.connect(self._on_avatar_roaming_toggled)
             if hasattr(self.avatar, "perchingChanged"):
                 self.avatar.perchingChanged.connect(self._on_avatar_perching_toggled)
+            if hasattr(self.avatar, "proactiveClicked"):
+                self.avatar.proactiveClicked.connect(self._on_avatar_proactive_clicked)
+            if hasattr(self.avatar, "set_proactive_initiative"):
+                _pa = bool((self.cfg.get("companion_life") or {}).get("proactive_avatar_initiative", True))
+                self.avatar.set_proactive_initiative(_pa)
+            if getattr(self, "_mood_snapshot", None) and hasattr(self.avatar, "set_mood"):
+                self.avatar.set_mood(str(self._mood_snapshot.get("mood") or "calm"))
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()
@@ -14491,6 +14794,12 @@ class Panel(QMainWindow):
                     lambda rid: self.bus.send({"type": "home.action", "action": "reminder_done", "id": int(rid)})
                 )
                 isl.hide_requested.connect(self._hide_island_from_widget)
+                if hasattr(isl, "proactive_action_requested"):
+                    isl.proactive_action_requested.connect(self._execute_proactive_action)
+                if hasattr(isl, "proactive_dismissed"):
+                    isl.proactive_dismissed.connect(self._on_island_proactive_dismissed)
+                if getattr(self, "_mood_snapshot", None) and hasattr(isl.model, "set_mood"):
+                    isl.model.set_mood(str(self._mood_snapshot.get("mood") or "calm"))
                 isl.files_dropped.connect(
                     lambda paths: self.bus.send({"type": "home.action", "action": "shelf_add", "paths": list(paths)})
                 )

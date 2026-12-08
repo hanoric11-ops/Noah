@@ -75,6 +75,9 @@ const state = {
   beatLevel: 0.0,
   petImpulse: 0.0,
   tapImpulse: 0.0,
+  proactivePulse: 0.0,
+  hasProactiveHint: false,
+  mood: 'calm',
   hovered: false,
   sleeping: false,
   sitting: false,
@@ -142,6 +145,7 @@ const proceduralTextures = [];
 const _tmpQ1 = new THREE.Quaternion();
 const _targetRimColor = new THREE.Color(STATE_HEX.idle);
 const _warmPetColor = new THREE.Color(0xfbbf24);
+const _proactiveHintColor = new THREE.Color(0x38bdf8);
 
 function buildStudioEnvMap(glRenderer) {
   try {
@@ -398,15 +402,21 @@ function stepAmbientAura(dt, nowS) {
   if (warmMix > 0.02) {
     _targetRimColor.lerp(_warmPetColor, warmMix);
   }
+  const proBeacon = state.hasProactiveHint
+    ? (0.48 + 0.32 * (0.5 + 0.5 * Math.sin(nowS * 3.2)))
+    : Math.min(0.85, state.proactivePulse || 0);
+  if (proBeacon > 0.04) {
+    _targetRimColor.lerp(_proactiveHintColor, Math.min(0.70, proBeacon));
+  }
   const k = Math.min(1.0, Math.max(0.05, (dt || 0.016) * 5.0));
   if (ambientAura.material.color && typeof ambientAura.material.color.lerp === 'function') {
     ambientAura.material.color.lerp(_targetRimColor, k);
   }
   const targetOp = state.sleeping
     ? 0.14
-    : Math.min(0.85, (isListen || isThink || isAct ? 0.56 : 0.34) + sp * 0.24 + excitement * 0.28 + (state.hovered ? 0.16 : 0.0));
+    : Math.min(0.90, (isListen || isThink || isAct ? 0.56 : 0.34) + sp * 0.24 + excitement * 0.28 + (state.hovered ? 0.16 : 0.0) + proBeacon * 0.25);
   ambientAura.material.opacity += (targetOp - ambientAura.material.opacity) * k;
-  const targetSize = (0.055 + sp * 0.026 + excitement * 0.032 + (state.hovered ? 0.014 : 0.0)) * Math.max(0.65, Math.min(1.35, baseR / 0.55));
+  const targetSize = (0.055 + sp * 0.026 + excitement * 0.032 + (state.hovered ? 0.014 : 0.0) + proBeacon * 0.020) * Math.max(0.65, Math.min(1.35, baseR / 0.55));
   ambientAura.material.size += (targetSize - ambientAura.material.size) * k;
 }
 
@@ -3225,6 +3235,7 @@ function stepLiveness(nowS, dt) {
   if (state.shakeImpulse > 0.001) state.shakeImpulse = Math.max(0.0, state.shakeImpulse - dt * 2.1);
   if (state.petImpulse > 0.001) state.petImpulse = Math.max(0.0, state.petImpulse - dt * 1.4);
   if (state.tapImpulse > 0.001) state.tapImpulse = Math.max(0.0, state.tapImpulse - dt * 1.9);
+  if (state.proactivePulse > 0.001) state.proactivePulse = Math.max(0.0, state.proactivePulse - dt * 0.55);
   state.beatLevel += (state.beatTarget - state.beatLevel) * Math.min(1.0, dt * 16.0);
   state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
   if (state.sleeping) state.blink = Math.max(state.blink, 0.94);
@@ -3441,6 +3452,8 @@ function _targetIdleFrameMs(nowMs) {
     || (state.shakeImpulse > 0.01)
     || (state.petImpulse > 0.01)
     || (state.tapImpulse > 0.01)
+    || (state.proactivePulse > 0.02)
+    || Boolean(state.hasProactiveHint)
     || (nowMs - lastActivityMs) < 1500;
   return activeMode ? 0 : 41;
 }
@@ -3603,6 +3616,26 @@ window.NoahAvatarAPI = {
     state.hovered = Boolean(hovered);
     _markActive();
   },
+  setMood(mood = 'calm') {
+    const m = String(mood || 'calm').trim().toLowerCase();
+    state.mood = m || 'calm';
+    _markActive();
+  },
+  triggerProactiveCue(kind = 'wave', holdHint = true) {
+    state.proactivePulse = 1.0;
+    state.hasProactiveHint = Boolean(holdHint);
+    state.sleeping = false;
+    _markActive();
+    const act = String(kind || 'wave').trim().toLowerCase();
+    if (act === 'nod' || act === 'wave' || act === 'celebrate') {
+      window.NoahAvatarAPI.triggerAction(act, 2.0);
+    }
+  },
+  clearProactiveHint() {
+    state.hasProactiveHint = false;
+    state.proactivePulse = 0.0;
+    _markActive();
+  },
   triggerAction(name, duration = 2.0) {
     const act = String(name || 'wave').trim().toLowerCase();
     if (act === 'nod') {
@@ -3686,6 +3719,9 @@ window.NoahAvatarAPI = {
       cameraMode: state.cameraMode,
       aiState: state.aiState,
       emotion: state.emotion,
+      mood: state.mood,
+      hasProactiveHint: Boolean(state.hasProactiveHint),
+      proactivePulse: Number((state.proactivePulse || 0).toFixed(3)),
       speaking: state.speaking,
       beatLevel: Number(state.beatLevel.toFixed(3)),
       sleeping: state.sleeping,

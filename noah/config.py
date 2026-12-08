@@ -498,6 +498,10 @@ DEFAULTS: dict = {
         "break_interval_min": 90,
         "daily_limit": 6,
         "allow_sound": False,
+        "proactive_chat_followups": True,
+        "proactive_avatar_initiative": True,
+        "proactive_screen_care": True,
+        "proactive_task_care": True,
     },
 }
 

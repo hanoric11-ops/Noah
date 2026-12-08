@@ -181,17 +181,58 @@ class PettingTracker:
 _IDLE_HABITS = ("calm", "shift_left", "attentive", "shift_right", "curious_tilt")
 
 
-def idle_micro_habit(elapsed_s: float, state: str = "idle") -> str:
-    """Выбрать естественную микро-привычку аватара для текущего момента времени."""
+def idle_micro_habit(elapsed_s: float, state: str = "idle", mood: str = "calm") -> str:
+    """Выбрать естественную микро-привычку аватара для текущего момента времени и настроения."""
     st = str(state or "idle").strip().lower()
+    m = str(mood or "calm").strip().lower()
     if st == "thinking":
         return "focus"
     if st in ("listening", "waiting_confirm"):
         return "attentive"
     if st != "idle":
         return "calm"
+    if m == "focused":
+        return "attentive" if int(max(0.0, float(elapsed_s)) // 12.0) % 2 == 0 else "focus"
     slot = int(max(0.0, float(elapsed_s)) // 9.5) % len(_IDLE_HABITS)
     return _IDLE_HABITS[slot]
+
+
+def compute_proactive_beacon(
+    elapsed_s: float,
+    idle_for_s: float,
+    *,
+    mood: str = "calm",
+    has_proactive_hint: bool = False,
+    initiative_enabled: bool = True,
+) -> dict[str, object]:
+    """Рассчитать проактивную инициативу и световой маячок аватара в простое."""
+    t = max(0.0, float(elapsed_s))
+    idle = max(0.0, float(idle_for_s))
+    m = str(mood or "calm").strip().lower()
+    if has_proactive_hint:
+        pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(t * 3.4))
+        return {
+            "beacon_active": True,
+            "cue_action": "wave" if int(t // 18) % 2 == 0 else "nod",
+            "pulse": round(pulse, 3),
+            "mood": m,
+        }
+    if initiative_enabled and idle >= 45.0:
+        cycle = int(t) % 36
+        cue = "look" if cycle == 0 else ("wave" if cycle == 18 and m == "cheerful" else "")
+        pulse = 0.25 + 0.15 * (0.5 + 0.5 * math.sin(t * 2.0))
+        return {
+            "beacon_active": False,
+            "cue_action": cue,
+            "pulse": round(pulse, 3),
+            "mood": m,
+        }
+    return {
+        "beacon_active": False,
+        "cue_action": "",
+        "pulse": 0.0,
+        "mood": m,
+    }
 
 
 def compute_tap_reaction(

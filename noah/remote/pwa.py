@@ -202,6 +202,33 @@ def execute_remote_deck_action(
         from noah.companion_life import CompanionLifeEngine
         eng = CompanionLifeEngine(ddir)
         act = str(body.get("action") or "status").strip().lower()
+        if act in ("pulse_now", "evaluate"):
+            metrics = None
+            open_tasks = 0
+            parked_title = ""
+            try:
+                from noah.home_widgets import HomeWidgetsStore, collect_system_metrics
+                metrics = collect_system_metrics(ddir)
+                hw = HomeWidgetsStore(ddir).snapshot()
+                open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
+                for pk in (hw.get("parked") or []):
+                    if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
+                        parked_title = str(pk.get("title") or "")
+                        break
+            except Exception:
+                pass
+            ev = eng.evaluate(
+                metrics=metrics,
+                open_tasks=open_tasks,
+                parked_title=parked_title,
+                force=bool(body.get("force", True)),
+            )
+            return 200, {"ok": True, "event": ev, "mood_state": eng.mood_snapshot(), "status": eng.status()}
+        if act == "feedback":
+            kind = str(body.get("kind") or "").strip()
+            accepted = bool(body.get("accepted", True))
+            st = eng.record_feedback(kind, accepted)
+            return 200, {"ok": True, "mood_state": eng.mood_snapshot(), "status": st}
         if act == "set_dnd":
             st = eng.set_dnd(int(body.get("minutes", 60) or 0))
             return 200, {"ok": True, "status": st}

@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""Тесты сквозной проактивности Ноя: фоновая забота, экран, привычки, чат, аватар, островок и PWA."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _import_qt():
+    try:
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt, QPointF
+        return QApplication, Qt, QPointF
+    except ImportError as exc:
+        pytest.skip(f"PySide6 QtWidgets unavailable in headless env: {exc}")
+
+
+def test_companion_life_defaults_have_proactive_flags():
+    from noah.config import DEFAULTS
+
+    cl = DEFAULTS.get("companion_life") or {}
+    assert cl.get("proactive_chat_followups") is True
+    assert cl.get("proactive_avatar_initiative") is True
+    assert cl.get("proactive_screen_care") is True
+    assert cl.get("proactive_task_care") is True
+
+
+def test_screensense_activity_profile_burst_and_stagnant(tmp_path):
+    from noah.screensense import ScreenWatcher
+
+    w = ScreenWatcher({}, tmp_path)
+    idle = w.activity_profile(now_ts=1000.0)
+    assert idle["state"] == "idle"
+    assert idle["watching"] is True
+
+    # Вспышка переключений (>= 12 изменений за 5 минут)
+    w._events = deque([1000.0 - i * 20.0 for i in range(13)], maxlen=60)
+    w._total_changes = 13
+    w._last_change_ts = 1000.0
+    burst = w.activity_profile(now_ts=1000.0)
+    assert burst["state"] == "burst"
+    assert burst["changes_last_5m"] >= 12
+
+    # Застой (>= 45 мин без заметных перемен)
+    w._events = deque([6400.0], maxlen=60)
+    w._total_changes = 1
+    w._last_change_ts = 6400.0
+    stagnant = w.activity_profile(now_ts=10000.0)
+    assert stagnant["state"] == "stagnant"
+    assert stagnant["stagnant_min"] >= 59
+
+
+def test_companion_life_proactive_triggers_and_48h_mute(tmp_path):
+    from noah.companion_life import CompanionLifeConfig, CompanionLifeEngine
+
+    cfg = CompanionLifeConfig(quiet_start_hour=2, quiet_end_hour=4, daily_limit=10, min_cooldown_min=0)
+    eng = CompanionLifeEngine(tmp_path, config=cfg)
+    eng._state["last_greeting_day"] = "2026-06-15"
+    eng._state["last_wrap_day"] = "2026-06-15"
+
+    # Полдень 13:00 (вне 8-11 утра, 19-22 вечера и вне тихих часов 2-4)
+    noon = time.mktime((2026, 6, 15, 13, 0, 0, 0, 0, -1))
+
+    # 1. Отложенный контекст (Park & Resume) -> suggested_action home_action resume_parked
+    ev_park = eng.evaluate(
+        now_ts=noon,
+        parked_title="Рефакторинг шины",
+        open_tasks=0,
+        force=True,
+    )
+    assert ev_park is not None
+    assert ev_park["kind"] == "parked_resume"
+    assert ev_park["suggested_action"]["action_type"] == "home_action"
+    assert ev_park["suggested_action"]["payload"]["action"] == "resume_parked"
+
+    # Два отказа (accepted=False) по parked_resume -> 48ч мут именно этого типа
+    eng.record_feedback("parked_resume", False, now_ts=noon + 10)
+    st = eng.record_feedback("parked_resume", False, now_ts=noon + 20)
+    assert st["feedback"]["parked_resume"]["dismissed_streak"] == 2
+    assert st["feedback"]["parked_resume"]["muted_until"] > noon + 40 * 3600
+
+    # Теперь с тем же parked_title должен сработать следующий триггер: reminders_pileup
+    ev_rem = eng.evaluate(
+        now_ts=noon + 60,
+        parked_title="Рефакторинг шины",
+        pending_reminders=4,
+        force=True,
+    )
+    assert ev_rem is not None
+    assert ev_rem["kind"] == "reminders_pileup"
+    assert ev_rem["suggested_action"]["action_type"] == "switch_page"
+    assert ev_rem["suggested_action"]["payload"]["page"] == "remind"
+
+    # Экранная активность (burst) при уважении флага proactive_screen_care
+    ev_scr = eng.evaluate(
+        now_ts=noon + 120,
+        screen_activity={"state": "burst", "changes_last_5m": 14, "stagnant_min": 0},
+        force=True,
+    )
+    assert ev_scr is not None
+    assert ev_scr["kind"] == "screen_focus_care"
+    assert ev_scr["suggested_action"]["action_type"] == "pomodoro_start"
+
+    # Отключаем экранную заботу -> переход к peak_hour_ritual
+    eng.update_config(CompanionLifeConfig(
+        quiet_start_hour=2,
+        quiet_end_hour=4,
+        daily_limit=10,
+        min_cooldown_min=0,
+        proactive_screen_care=False,
+    ))
+    ev_peak = eng.evaluate(
+        now_ts=noon + 180,
+        screen_activity={"state": "burst", "changes_last_5m": 14, "stagnant_min": 0},
+        peak_hour=13,
+        force=True,
+    )
+    assert ev_peak is not None
+    assert ev_peak["kind"] == "peak_hour_ritual"
+    assert ev_peak["suggested_action"]["action_type"] == "pomodoro_start"
+
+    # Без peak_hour и с >= 2 задач -> tasks_digest
+    ev_tasks = eng.evaluate(
+        now_ts=noon + 240,
+        open_tasks=5,
+        peak_hour=None,
+        force=True,
+    )
+    assert ev_tasks is not None
+    assert ev_tasks["kind"] == "tasks_digest"
+    assert ev_tasks["suggested_action"]["action_type"] == "chat_prompt"
+
+    # Проверяем status() обогащённый last_event, mood_state, feedback
+    full_st = eng.status(now_ts=noon + 250)
+    assert full_st["last_event"]["kind"] == "tasks_digest"
+    assert "mood" in full_st["mood_state"]
+    assert "parked_resume" in full_st["feedback"]
+
+
+def test_build_chat_followups_context_and_empty():
+    from noah.companion_life import build_chat_followups
+
+    code_items = build_chat_followups(
+        "Почини ошибку pytest в этом скрипте",
+        "Traceback (most recent call last): AssertionError в `tests/test_app.py`\n```python\nassert 1 == 2\n```",
+    )
+    assert 2 <= len(code_items) <= 3
+    assert all("label" in x and "prompt" in x for x in code_items)
+    assert any("тест" in x["label"].lower() or "риск" in x["label"].lower() for x in code_items)
+
+    task_items = build_chat_followups(
+        "Напомни сделать отчёт и список задач на завтра",
+        "Вот подробный план отчёта по кварталу и шаги для команды.",
+    )
+    assert 2 <= len(task_items) <= 3
+    assert any("задач" in x["label"].lower() or "напомин" in x["label"].lower() for x in task_items)
+
+    assert build_chat_followups("", "") == []
+
+
+def test_core_active_profile_and_proactive_context(tmp_path, monkeypatch):
+    import noah
+    from noah.core import NoahCore
+    from noah.home_widgets import HomeWidgetsStore
+
+    monkeypatch.setattr(noah, "DATA_DIR", tmp_path)
+    hw = HomeWidgetsStore(tmp_path, profile="work")
+    hw.add_task("Сделать сборку")
+    hw.park_task("Ветка v4", context="Тесты почти зелёные")
+
+    core = NoahCore.__new__(NoahCore)
+    core._config = {"companion_life": {"enabled": True}, "profiles": {"active": "work"}}
+    core._profile = "work"
+    core._memory = SimpleNamespace(stats=lambda: {"sessions": 1, "messages": 2})
+    core._reminders = SimpleNamespace(pending=lambda limit=1000: [{"id": 1}, {"id": 2}])
+    core._tools_schema = []
+    core._personal = None
+    core._fileindex = None
+    core._screenwatcher = None
+    core._syswatch = None
+    core._voice = None
+    core._gpu = None
+    core._chat_busy = False
+    core._llm_state_dict = lambda: {"ok": True}
+    core._screen_state_dict = lambda: {"watching": False}
+
+    assert core._active_profile() == "work"
+    ctx = core._collect_proactive_context()
+    assert ctx["open_tasks"] >= 1
+    assert ctx["pending_reminders"] == 2
+    assert ctx["parked_title"] == "Ветка v4"
+    assert ctx["user_busy"] is False
+
+    stats = core._stats_payload()
+    assert "mood_state" in stats
+    assert "mood" in stats["mood_state"]
+
+
+def test_avatar_effects_mood_and_proactive_beacon():
+    from noah.avatar_effects import compute_proactive_beacon, idle_micro_habit
+
+    assert idle_micro_habit(2.5, state="idle", mood="focused") == "attentive"
+    assert idle_micro_habit(15.0, state="idle", mood="focused") == "focus"
+    assert idle_micro_habit(2.5, state="thinking", mood="calm") == "focus"
+
+    off = compute_proactive_beacon(1.0, idle_for_s=5.0, has_proactive_hint=False, initiative_enabled=False)
+    assert off["beacon_active"] is False and off["pulse"] == 0.0 and off["cue_action"] == ""
+
+    on_hint = compute_proactive_beacon(1.2, idle_for_s=10.0, mood="cheerful", has_proactive_hint=True)
+    assert on_hint["beacon_active"] is True
+    assert on_hint["cue_action"] in ("wave", "nod")
+    assert 0.5 <= on_hint["pulse"] <= 1.0
+
+    on_idle = compute_proactive_beacon(0.0, idle_for_s=60.0, mood="cheerful", has_proactive_hint=False, initiative_enabled=True)
+    assert on_idle["beacon_active"] is False
+    assert on_idle["cue_action"] == "look"
+    assert on_idle["pulse"] > 0.0
+
+
+def test_web3d_scene_js_proactive_api_in_node():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not installed")
+
+    script = r"""
+import { registerHooks } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = __ROOT__;
+const vendorDir = path.join(root, 'noah/ui/web3d/vendor');
+const mapAlias = new Map([
+  ['three', path.join(vendorDir, 'three.module.js')],
+  ['three/addons/', path.join(vendorDir, 'jsm/')],
+  ['@pixiv/three-vrm', path.join(vendorDir, 'three-vrm.module.min.js')],
+]);
+registerHooks({
+  resolve(s, c, n) {
+    for (const [k, t] of mapAlias) {
+      if (s === k) return n(t, c);
+      if (k.endsWith('/') && s.startsWith(k)) return n(path.join(t, s.slice(k.length)), c);
+    }
+    return n(s, c);
+  }
+});
+
+const THREE = await import('three');
+const src = fs.readFileSync(path.join(root, 'noah/ui/web3d/scene.js'), 'utf8')
+  .replace(/^import .*$/gm, '');
+const fake2d = {
+  createRadialGradient() { return { addColorStop() {} }; },
+  fillRect() {},
+};
+const ctx = {
+  THREE,
+  GLTFLoader: function(){ this.register = () => {}; },
+  VRMLoaderPlugin: function(){},
+  VRMUtils: {},
+  console, Math, Number, String, Boolean, Array, Object, Map, Set, Float32Array, Uint16Array, Uint8Array,
+  URL, URLSearchParams, performance,
+  window: { innerWidth: 260, innerHeight: 260, devicePixelRatio: 1, location: { search: '' }, addEventListener: () => {} },
+  document: {
+    getElementById: () => ({ width: 260, height: 260, style: {}, getContext: () => ({}) }),
+    createElement: (t) => t === 'canvas'
+      ? { width: 64, height: 64, style: {}, getContext: (k) => (k === '2d' ? fake2d : {}) }
+      : { style: {}, getContext: () => null },
+  },
+  navigator: {}, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, setTimeout, clearTimeout,
+};
+ctx.window.window = ctx.window; ctx.window.THREE = THREE; ctx.self = ctx.window;
+vm.createContext(ctx);
+vm.runInContext(src + `
+;(() => {
+  ambientAura = createAmbientAura();
+  const idleMsBefore = _targetIdleFrameMs();
+  window.NoahAvatarAPI.setMood('cheerful');
+  window.NoahAvatarAPI.triggerProactiveCue(0.95);
+  stepAmbientAura(0.016, 4.0);
+  const stAfterCue = window.NoahAvatarAPI.getStats();
+  const idleMsDuring = _targetIdleFrameMs();
+  window.NoahAvatarAPI.clearProactiveHint();
+  const stAfterClear = window.NoahAvatarAPI.getStats();
+  globalThis.__RES = { idleMsBefore, idleMsDuring, stAfterCue, stAfterClear };
+})();
+`, ctx);
+console.log(JSON.stringify(ctx.__RES));
+""".replace("__ROOT__", json.dumps(str(ROOT)))
+
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["stAfterCue"]["mood"] == "cheerful"
+    assert out["stAfterCue"]["hasProactiveHint"] is True
+    assert out["stAfterCue"]["proactivePulse"] >= 0.8
+    assert out["idleMsDuring"] < out["idleMsBefore"]
+    assert out["stAfterClear"]["hasProactiveHint"] is False
+
+
+def test_island_model_proactive_priority_and_clear():
+    from noah.ui.island import IslandModel
+
+    m = IslandModel()
+    m.set_mood("cheerful")
+    m.set_proactive_event(
+        {
+            "kind": "tasks_digest",
+            "title": "3 задачи на сегодня",
+            "text": "Помогу расставить приоритеты",
+            "suggested_action": {"label": "Разобрать", "action_type": "chat_prompt", "payload": {"prompt": "Помоги"}},
+        },
+        ttl_sec=20.0,
+    )
+    d = m.compute_display()
+    assert d["mode"] == "proactive"
+    assert d["proactive_beacon"] is True
+    assert d["proactive_kind"] == "tasks_digest"
+    assert d["proactive_action"]["label"] == "Разобрать"
+
+    # Режим работы ядра перекрывает проактивный импульс
+    m.set_core_state("thinking", "Думаю…")
+    d2 = m.compute_display()
+    assert d2["mode"] == "working"
+
+    m.set_core_state("idle", "")
+    m.clear_proactive_event()
+    d3 = m.compute_display()
+    assert d3["mode"] == "idle"
+    assert not d3.get("proactive_beacon")
+
+
+def test_remote_pwa_proactive_endpoints_and_ui(tmp_path):
+    from noah.remote import _html_page
+    from noah.remote.pwa import execute_remote_deck_action
+
+    code1, res1 = execute_remote_deck_action(
+        "/api/companion_life",
+        {"action": "pulse_now", "force": True},
+        data_dir=tmp_path,
+    )
+    assert code1 == 200
+    assert res1["ok"] is True
+    assert "mood_state" in res1 and "status" in res1
+
+    code2, res2 = execute_remote_deck_action(
+        "/api/companion_life",
+        {"action": "feedback", "kind": "tasks_digest", "accepted": False},
+        data_dir=tmp_path,
+    )
+    assert code2 == 200
+    assert res2["status"]["feedback"]["tasks_digest"]["dismissed_streak"] == 1
+
+    html = _html_page("tok123")
+    assert "requestRemoteProactive" in html
+
+
+def test_panel_proactive_widgets_and_handlers_present():
+    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for needle in (
+        "proactiveCard",
+        "self.proactive_mood_chip",
+        "self.proactive_act_btn",
+        "self.chat_followups_bar",
+        "self.cb_proactive_followups",
+        "self.cb_proactive_avatar",
+        "def _set_chat_followups(",
+        "def _apply_mood_state(",
+        "def _execute_proactive_action(",
+        "proactiveClicked",
+        "proactive_action_requested",
+        "proactive_dismissed",
+    ):
+        assert needle in src, f"Missing {needle} in panel.py"
+
+
+def test_qt_avatar_and_island_proactive_widgets():
+    QApplication, Qt, QPointF = _import_qt()
+    from noah.ui.avatar import Avatar
+    from noah.ui.island import create_island_widget
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    av = Avatar(size=120, renderer="2d", style="android")
+    clicked = []
+    av.proactiveClicked.connect(lambda: clicked.append(True))
+    av.set_mood("cheerful")
+    av.set_proactive_hint("Совет", "Сделаем паузу?", action={"label": "Ок", "action_type": "home_action"})
+    snap = av.animation_snapshot()
+    assert snap["mood"] == "cheerful"
+    assert snap["has_proactive_hint"] is True
+    assert snap["proactive_beacon"] >= 0.0
+    av._pressed = True
+    av._dragged = False
+    av.mouseReleaseEvent(SimpleNamespace(button=lambda: Qt.LeftButton, globalPosition=lambda: QPointF(10, 10)))
+    assert clicked == [True]
+    av.close()
+
+    isl = create_island_widget()
+    acts = []
+    dismissed = []
+    isl.proactive_action_requested.connect(lambda a: acts.append(a))
+    isl.proactive_dismissed.connect(lambda k: dismissed.append(k))
+    isl.push_proactive(
+        {
+            "kind": "tasks_digest",
+            "title": "3 задачи",
+            "text": "Пора сверить план",
+            "suggested_action": {"label": "Сверить", "action_type": "chat_prompt", "payload": {"prompt": "Сверь"}},
+        }
+    )
+    assert not isl._btn_proactive.isHidden()
+    isl._btn_proactive.click()
+    assert len(acts) == 1 and acts[0]["_kind"] == "tasks_digest"
+
+    # Повторный push + кнопка X: бережно закрывает подсказку и шлёт dismissed, не скрывая Островок
+    isl.push_proactive({"kind": "break_reminder", "title": "Отдых", "text": "Разминка", "suggested_action": {"label": "Ок"}})
+    isl._on_hide_clicked()
+    assert dismissed == ["break_reminder"]
+    assert isl._user_hidden is False
+    isl.close()

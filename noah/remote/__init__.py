@@ -1061,6 +1061,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
     <div class="row">
       <button class="pill acc" onclick="runRemoteCoach('coach')">🎯 Подсказка по игре</button>
       <button class="pill" onclick="runRemoteCoach('translate_screen')">🌐 Перевести экран ПК</button>
+      <button class="pill" onclick="requestRemoteProactive()">✦ Совет Ноя</button>
       <button class="pill" onclick="toggleRemoteDnd(60)">🌙 Тишина 60 мин</button>
     </div>
     <div id="deckCoachOut" style="margin-top:8px;font-size:12.5px;white-space:pre-wrap;color:var(--muted)"></div>
@@ -2070,6 +2071,17 @@ async function toggleRemoteDnd(minutes) {{
   const r = await api('/api/companion_life', {{action: 'set_dnd', minutes}});
   const out = document.getElementById('deckCoachOut');
   if (out) out.textContent = r.ok ? ('🌙 Тихий режим включён на ' + minutes + ' мин.') : (r.error || 'Ошибка');
+}}
+
+async function requestRemoteProactive() {{
+  const out = document.getElementById('deckCoachOut');
+  if (out) out.textContent = 'Собираю обстановку…';
+  const r = await api('/api/companion_life', {{action: 'pulse_now', force: true}});
+  const ev = r && r.event;
+  if (out) {{
+    if (ev && ev.title) out.textContent = '✦ ' + ev.title + ': ' + (ev.text || '');
+    else out.textContent = (r && r.status && r.status.dnd_active) ? '🌙 Включён тихий режим.' : 'Ной на посту — всё штатно.';
+  }}
 }}
 
 // ---------- Устойчивый live-polling с exponential backoff ----------

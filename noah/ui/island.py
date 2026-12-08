@@ -36,6 +36,9 @@ class IslandModel:
     speaking: bool = False
     audio_level: float = 0.0
     system_hint: str = ""
+    mood: str = "calm"
+    proactive_event: dict = field(default_factory=dict)
+    proactive_expires_ts: float = 0.0
     media: dict = field(default_factory=dict)
     upcoming_reminder: dict | None = None
     alert_title: str = ""
@@ -82,6 +85,27 @@ class IslandModel:
 
     def set_system_hint(self, hint: str) -> None:
         self.system_hint = str(hint or "").strip()[:48]
+
+    def set_mood(self, mood: str) -> None:
+        self.mood = str(mood or "calm").strip().lower() or "calm"
+
+    def set_proactive_event(
+        self,
+        event: dict | None,
+        ttl_sec: float = 20.0,
+        now: float | None = None,
+    ) -> None:
+        if not isinstance(event, dict) or not (event.get("title") or event.get("text")):
+            self.proactive_event = {}
+            self.proactive_expires_ts = 0.0
+            return
+        cur = time.monotonic() if now is None else float(now)
+        self.proactive_event = dict(event)
+        self.proactive_expires_ts = cur + max(4.0, float(ttl_sec))
+
+    def clear_proactive_event(self) -> None:
+        self.proactive_event = {}
+        self.proactive_expires_ts = 0.0
 
     def set_media(self, media: dict | None) -> None:
         self.media = dict(media) if isinstance(media, dict) else {}
@@ -354,6 +378,32 @@ class IslandModel:
                 "visible": visible,
             }
 
+        # 3.5. Проактивный импульс заботы / подсказка Ноя
+        pro_active = bool(self.proactive_event) and cur < float(self.proactive_expires_ts or 0.0)
+        if pro_active:
+            pe = self.proactive_event
+            emo = str(pe.get("emotion") or "happy")
+            pro_accent = "#F59E0B" if emo == "alert" else ("#A78BFA" if emo == "curious" else "#38BDF8")
+            sact = pe.get("suggested_action") if isinstance(pe.get("suggested_action"), dict) else None
+            return {
+                "mode": "proactive",
+                "badge": "✦",
+                "title": str(pe.get("title") or "Совет Ноя")[:44],
+                "subtitle": str(pe.get("text") or "")[:92],
+                "accent": pro_accent,
+                "show_media_controls": False,
+                "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": True,
+                "proactive_beacon": True,
+                "proactive_kind": str(pe.get("kind") or ""),
+                "proactive_action": sact,
+                "visible": visible,
+            }
+
         # 4. Активный Pomodoro Фокус-таймер
         if pomo["active"]:
             mmss = _fmt_mmss(pomo["remaining_sec"])
@@ -473,6 +523,8 @@ def create_island_widget(parent=None):
         brightness_step_requested = Signal(int)
         pomodoro_toggle_requested = Signal()
         shelf_clear_requested = Signal()
+        proactive_action_requested = Signal(dict)
+        proactive_dismissed = Signal(str)
 
         _COMPACT_W = 264
         _COMPACT_H = 38
@@ -490,6 +542,9 @@ def create_island_widget(parent=None):
             self._audio_bars_on = False
             self._audio_level = 0.0
             self._shimmer_on = False
+            self._proactive_beacon = False
+            self._proactive_kind = ""
+            self._proactive_action: dict | None = None
             self._wave_phase = 0.0
             self._dragging = False
             self._moved = False
@@ -572,6 +627,19 @@ def create_island_widget(parent=None):
             self._sub_lbl = QLabel("")
             self._sub_lbl.setStyleSheet("color: #A5B0D6; font-size: 11px; background: transparent;")
 
+            self._btn_proactive = QPushButton("✦ Выполнить")
+            self._btn_proactive.setFixedHeight(22)
+            self._btn_proactive.setCursor(Qt.PointingHandCursor)
+            self._btn_proactive.setStyleSheet(
+                "QPushButton { background: rgba(56,189,248,0.24); color: #E0F2FE; "
+                "border: 1px solid rgba(56,189,248,0.55); border-radius: 10px; "
+                "font-size: 10px; font-weight: 700; padding: 0 8px; }"
+                "QPushButton:hover { background: rgba(6,182,212,0.48); color: #ffffff; }"
+            )
+            self._btn_proactive.setToolTip("Выполнить предложенное Ноем действие")
+            self._btn_proactive.clicked.connect(self._on_proactive_clicked)
+            self._btn_proactive.hide()
+
             self._btn_chat = QPushButton("💬")
             self._btn_pomo = QPushButton("🍅")
             self._btn_shelf_clear = QPushButton("🧹")
@@ -613,6 +681,7 @@ def create_island_widget(parent=None):
             self._btn_hide.clicked.connect(self._on_hide_clicked)
 
             extra.addWidget(self._sub_lbl, 1)
+            extra.addWidget(self._btn_proactive)
             extra.addWidget(self._btn_chat)
             extra.addWidget(self._btn_pomo)
             extra.addWidget(self._btn_shelf_clear)
@@ -659,7 +728,26 @@ def create_island_widget(parent=None):
             if self._current_rem_id is not None:
                 self.reminder_done_requested.emit(int(self._current_rem_id))
 
+        def _on_proactive_clicked(self) -> None:
+            act = dict(self._proactive_action) if isinstance(self._proactive_action, dict) else {}
+            if self._proactive_kind:
+                act.setdefault("_kind", self._proactive_kind)
+            self.model.clear_proactive_event()
+            self.refresh_display()
+            if act:
+                self.proactive_action_requested.emit(act)
+            else:
+                self.chat_focus_requested.emit()
+
         def _on_hide_clicked(self) -> None:
+            if self._proactive_beacon:
+                kind = str(self._proactive_kind or "")
+                self.model.clear_proactive_event()
+                self._set_expanded(False)
+                self.refresh_display()
+                if kind:
+                    self.proactive_dismissed.emit(kind)
+                return
             self._user_hidden = True
             self.hide_requested.emit()
 
@@ -668,6 +756,13 @@ def create_island_widget(parent=None):
             if not hidden:
                 self._suppressed_hidden = False
                 self.show()
+
+        def push_proactive(self, event: dict, ttl_sec: float = 20.0) -> None:
+            """Мягко показать проактивный импульс Ноя с кнопкой 1-клик действия."""
+            self.model.set_proactive_event(event, ttl_sec=ttl_sec)
+            self.refresh_display()
+            if not self._user_hidden and self.model.compute_display().get("visible", True):
+                self._set_expanded(True)
 
         def push_notification(self, title: str, text: str, ttl_sec: float = 10.0) -> None:
             """Совместимый метод вызова уведомления из UI-панели."""
@@ -695,7 +790,7 @@ def create_island_widget(parent=None):
                 or abs(self._cur_accent.green() - QColor(self._accent).green()) > 2
                 or abs(self._cur_accent.blue() - QColor(self._accent).blue()) > 2
             )
-            need_anim = in_transition or color_moving or self._audio_bars_on or self._shimmer_on
+            need_anim = in_transition or color_moving or self._audio_bars_on or self._shimmer_on or self._proactive_beacon
             if need_anim and not self._anim_timer.isActive():
                 self._anim_timer.start()
             elif not need_anim and self._anim_timer.isActive():
@@ -804,6 +899,9 @@ def create_island_widget(parent=None):
             self._audio_bars_on = bool(d.get("audio_bars"))
             self._audio_level = float(d.get("audio_level") or 0.0)
             self._shimmer_on = bool(d.get("shimmer"))
+            self._proactive_beacon = bool(d.get("proactive_beacon"))
+            self._proactive_kind = str(d.get("proactive_kind") or "")
+            self._proactive_action = d.get("proactive_action") if isinstance(d.get("proactive_action"), dict) else None
             self._current_rem_id = d.get("reminder_id")
             self._badge_lbl.setText(str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
@@ -811,12 +909,20 @@ def create_island_widget(parent=None):
             self._sub_lbl.setText(str(d.get("subtitle") or ""))
             self._eq_spacer.setVisible(self._audio_bars_on)
 
-            show_media = bool(d.get("show_media_controls")) or self._expanded
+            if self._proactive_beacon and isinstance(self._proactive_action, dict):
+                act_lbl = str(self._proactive_action.get("label") or "Выполнить")[:20]
+                self._btn_proactive.setText(f"✦ {act_lbl}")
+                self._btn_proactive.setVisible(True)
+            else:
+                self._btn_proactive.setVisible(False)
+
+            show_media = bool(d.get("show_media_controls")) or (self._expanded and not self._proactive_beacon)
             self._btn_prev.setVisible(show_media)
             self._btn_play.setVisible(show_media)
             self._btn_next.setVisible(show_media)
             self._btn_done.setVisible(self._current_rem_id is not None)
             self._btn_shelf_clear.setVisible(int(d.get("shelf_count") or 0) > 0)
+            self._btn_hide.setToolTip("Закрыть подсказку" if self._proactive_beacon else "Скрыть Островок")
             self._btn_mic.setStyleSheet(
                 "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
                 "border: 1px solid rgba(16,185,129,0.55); border-radius: 10px; font-size: 11px; }"
@@ -1028,6 +1134,15 @@ def create_island_widget(parent=None):
                 p.setPen(Qt.NoPen)
                 p.setBrush(ring_col)
                 p.drawRoundedRect(bar_rect, 1.3, 1.3)
+            elif self._proactive_beacon:
+                bg_geo = self._badge_lbl.geometry()
+                pulse = 0.5 + 0.5 * math.sin(self._wave_phase * 0.9)
+                ring_rect = QRectF(bg_geo).adjusted(-2.0 - pulse * 1.6, -2.0 - pulse * 1.6, 2.0 + pulse * 1.6, 2.0 + pulse * 1.6)
+                ring_col = QColor(ac)
+                ring_col.setAlpha(int(120 + 120 * pulse))
+                p.setPen(QPen(ring_col, 1.8))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(ring_rect)
 
             # 4-полосный живой аудио-эквалайзер (при речи, слушании или музыке)
             if self._audio_bars_on and self._eq_spacer.isVisible():

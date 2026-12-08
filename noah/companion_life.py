@@ -102,6 +102,10 @@ class CompanionLifeConfig:
     break_interval_min: int = 90
     daily_limit: int = 6
     allow_sound: bool = False
+    proactive_chat_followups: bool = True
+    proactive_avatar_initiative: bool = True
+    proactive_screen_care: bool = True
+    proactive_task_care: bool = True
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> "CompanionLifeConfig":
@@ -114,6 +118,10 @@ class CompanionLifeConfig:
             break_interval_min=max(15, min(480, int(d.get("break_interval_min", 90) or 90))),
             daily_limit=max(1, min(30, int(d.get("daily_limit", 6) or 6))),
             allow_sound=bool(d.get("allow_sound", False)),
+            proactive_chat_followups=bool(d.get("proactive_chat_followups", True)),
+            proactive_avatar_initiative=bool(d.get("proactive_avatar_initiative", True)),
+            proactive_screen_care=bool(d.get("proactive_screen_care", True)),
+            proactive_task_care=bool(d.get("proactive_task_care", True)),
         )
 
 
@@ -164,6 +172,7 @@ class CompanionLifeEngine:
             "last_break_ts": ts,
             "dnd_until_ts": 0.0,
             "history": [],
+            "feedback": {},
             "mood_state": asdict(MoodState()),
         }
 
@@ -178,6 +187,8 @@ class CompanionLifeEngine:
                         base["done_today"] = []
                     if not isinstance(base.get("history"), list):
                         base["history"] = []
+                    if not isinstance(base.get("feedback"), dict):
+                        base["feedback"] = {}
                     return base
         except Exception:
             pass
@@ -241,6 +252,9 @@ class CompanionLifeEngine:
         with self._lock:
             self._rollover_if_needed(ts)
             dnd_until = float(self._state.get("dnd_until_ts", 0.0) or 0.0)
+            hist = list(self._state.get("history") or [])[-10:]
+            last_ev = dict(hist[-1]) if hist else None
+            ms = MoodState.from_dict(self._state.get("mood_state"))
             return {
                 "enabled": bool(self._config.enabled),
                 "quiet_now": is_quiet_hour(
@@ -254,9 +268,54 @@ class CompanionLifeEngine:
                 "break_interval_min": int(self._config.break_interval_min),
                 "last_kind": str(self._state.get("last_kind") or ""),
                 "last_event_ts": float(self._state.get("last_event_ts", 0.0) or 0.0),
-                "history": list(self._state.get("history") or [])[-10:],
+                "last_event": last_ev,
+                "history": hist,
+                "mood_state": asdict(ms),
+                "feedback": dict(self._state.get("feedback") or {}),
                 "config": asdict(self._config),
             }
+
+    def record_feedback(
+        self,
+        kind: str,
+        accepted: bool,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Зафиксировать реакцию пользователя на проактивное предложение для адаптации частоты."""
+        k = str(kind or "").strip()
+        ts = float(now_ts if now_ts is not None else time.time())
+        if not k:
+            return self.status(now_ts=ts)
+        with self._lock:
+            fb = dict(self._state.get("feedback") or {})
+            entry = dict(fb.get(k) or {"accepted": 0, "dismissed": 0, "last_ts": 0.0})
+            if accepted:
+                entry["accepted"] = int(entry.get("accepted", 0) or 0) + 1
+                entry["dismissed_streak"] = 0
+                entry["muted_until"] = 0.0
+            else:
+                entry["dismissed"] = int(entry.get("dismissed", 0) or 0) + 1
+                entry["dismissed_streak"] = int(entry.get("dismissed_streak", 0) or 0) + 1
+                if entry["dismissed_streak"] >= 2:
+                    entry["muted_until"] = ts + 48.0 * 3600.0
+            entry["last_ts"] = ts
+            fb[k] = entry
+            self._state["feedback"] = fb
+            self._save_state()
+        return self.status(now_ts=ts)
+
+    def _is_kind_muted_unlocked(self, kind: str, ts: float) -> bool:
+        fb = self._state.get("feedback") or {}
+        entry = fb.get(kind) if isinstance(fb, dict) else None
+        if not isinstance(entry, dict):
+            return False
+        muted_until = float(entry.get("muted_until", 0.0) or 0.0)
+        if muted_until > ts:
+            return True
+        streak = int(entry.get("dismissed_streak", 0) or 0)
+        last_ts = float(entry.get("last_ts", 0.0) or 0.0)
+        # Если пользователь дважды подряд отклонил необязательный тип, ставим паузу на 48ч
+        return streak >= 2 and (ts - last_ts) < 48.0 * 3600.0
 
     def evaluate(
         self,
@@ -268,6 +327,10 @@ class CompanionLifeEngine:
         game_active: bool = False,
         pending_reminders: int = 0,
         user_busy: bool = False,
+        open_tasks: int = 0,
+        parked_title: str = "",
+        screen_activity: dict[str, Any] | None = None,
+        peak_hour: int | None = None,
         force: bool = False,
     ) -> dict[str, Any] | None:
         """Оценить текущий контекст и при уместности вернуть проактивное событие."""
@@ -312,6 +375,11 @@ class CompanionLifeEngine:
                     "title": "Мало места на диске",
                     "text": f"Свободно всего {float(disk_free_gb):.1f} ГБ — могу проверить временные файлы и загрузки.",
                     "emotion": "alert",
+                    "suggested_action": {
+                        "label": "Проверить очистку",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Проверь временные файлы и подскажи, что можно безопасно очистить на диске."},
+                    },
                 }
             elif ram_pct is not None and float(ram_pct) >= 92.0 and last_kind != "ram_high":
                 candidate = {
@@ -319,6 +387,11 @@ class CompanionLifeEngine:
                     "title": "Высокая загрузка памяти",
                     "text": f"Оперативная память занята на {float(ram_pct):.0f}% — при желании подскажу, что нагружает систему.",
                     "emotion": "curious",
+                    "suggested_action": {
+                        "label": "Топ процессов",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Покажи топ процессов по потреблению ОЗУ и CPU прямо сейчас."},
+                    },
                 }
             elif cpu_pct is not None and float(cpu_pct) >= 95.0 and last_kind != "cpu_high":
                 candidate = {
@@ -326,6 +399,11 @@ class CompanionLifeEngine:
                     "title": "Пиковая нагрузка процессора",
                     "text": f"Процессор загружен на {float(cpu_pct):.0f}%. Если это не фоновая сборка, могу посмотреть процессы.",
                     "emotion": "focused",
+                    "suggested_action": {
+                        "label": "Кто грузит ЦП?",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Какие процессы сейчас сильнее всего нагружают процессор?"},
+                    },
                 }
 
             # 2. Утреннее приветствие (один раз в день)
@@ -335,12 +413,22 @@ class CompanionLifeEngine:
                     if int(pending_reminders or 0) > 0
                     else " День свободен, готов помогать по первому слову."
                 )
+                task_note = (
+                    f" В списке дел сейчас задач: {int(open_tasks)}."
+                    if int(open_tasks or 0) > 0
+                    else ""
+                )
                 candidate = {
                     "kind": "morning_greeting",
                     "title": "Доброе утро!",
-                    "text": f"Я на посту и готов к работе.{rem_note}",
+                    "text": f"Я на посту и готов к работе.{rem_note}{task_note}",
                     "emotion": "happy",
                     "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Сводка дня",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Сделай краткую утреннюю сводку моих задач, напоминаний и приоритетов на сегодня."},
+                    },
                 }
 
             # 3. Перерыв для глаз/разминки при долгой непрерывной сессии
@@ -360,6 +448,11 @@ class CompanionLifeEngine:
                     "title": "Короткая передышка",
                     "text": f"Вы за компьютером уже около {mins} мин — самое время сделать глоток воды и отвести взгляд от экрана.",
                     "emotion": "happy",
+                    "suggested_action": {
+                        "label": "Таймер 5 мин",
+                        "action_type": "pomodoro_start",
+                        "payload": {"minutes": 5, "label": "Перерыв"},
+                    },
                 }
                 self._state["last_break_ts"] = ts
 
@@ -370,21 +463,160 @@ class CompanionLifeEngine:
                     if int(pending_reminders or 0) > 0
                     else " Открытых напоминаний на вечер не осталось."
                 )
+                task_part = (
+                    f" Незавершённых задач: {int(open_tasks)}."
+                    if int(open_tasks or 0) > 0
+                    else ""
+                )
                 candidate = {
                     "kind": "evening_wrap",
                     "title": "Вечерняя сводка",
-                    "text": f"Рабочий день подходит к концу.{rem_part}",
+                    "text": f"Рабочий день подходит к концу.{rem_part}{task_part}",
                     "emotion": "happy",
                     "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Итоги дня",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Помоги подвести итоги дня и перенести незавершённые дела на завтра."},
+                    },
                 }
 
-            # 5. Принудительный мягкий check-in (например, по ручному запросу «как дела/проверь обстановку»)
+            # 5. Расширенная проактивная забота: отложенные задачи, напоминания, экран, привычки
+            clean_parked = str(parked_title or "").strip()
+            if (
+                candidate is None
+                and self._config.proactive_task_care
+                and clean_parked
+                and "parked_resume" not in done_today
+                and last_kind != "parked_resume"
+                and not self._is_kind_muted_unlocked("parked_resume", ts)
+            ):
+                candidate = {
+                    "kind": "parked_resume",
+                    "title": "Отложенная задача ждёт",
+                    "text": f"Вы отложили задачу «{clean_parked}» — можем быстро вернуться к ней с того же места.",
+                    "emotion": "curious",
+                    "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Вернуться к задаче",
+                        "action_type": "home_action",
+                        "payload": {"action": "resume_parked"},
+                    },
+                }
+
+            if (
+                candidate is None
+                and self._config.proactive_task_care
+                and int(pending_reminders or 0) >= 3
+                and "reminders_pileup" not in done_today
+                and not self._is_kind_muted_unlocked("reminders_pileup", ts)
+            ):
+                candidate = {
+                    "kind": "reminders_pileup",
+                    "title": f"Накопилось напоминаний ({int(pending_reminders)})",
+                    "text": "Могу помочь разобрать открытые напоминания по важности или перенести неактуальные.",
+                    "emotion": "focused",
+                    "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Открыть напоминания",
+                        "action_type": "switch_page",
+                        "payload": {"page": "remind"},
+                    },
+                }
+
+            sa = screen_activity if isinstance(screen_activity, dict) else {}
+            sa_state = str(sa.get("state") or "")
+            if (
+                candidate is None
+                and self._config.proactive_screen_care
+                and sa_state in ("stagnant", "burst")
+                and last_kind != "screen_focus_care"
+                and not self._is_kind_muted_unlocked("screen_focus_care", ts)
+            ):
+                if sa_state == "burst":
+                    candidate = {
+                        "kind": "screen_focus_care",
+                        "title": "Много переключений на экране",
+                        "text": "Заметил частую смену окон — подсказать, что на экране, или включить фокус-таймер на 25 минут?",
+                        "emotion": "curious",
+                        "suggested_action": {
+                            "label": "Фокус 25 мин",
+                            "action_type": "pomodoro_start",
+                            "payload": {"minutes": 25, "label": "Глубокий фокус"},
+                        },
+                    }
+                else:
+                    mins_stag = int(sa.get("stagnant_min") or 45)
+                    candidate = {
+                        "kind": "screen_focus_care",
+                        "title": "Долгое чтение с экрана",
+                        "text": f"Экран почти не менялся около {mins_stag} мин — могу кратко пересказать страницу или напомнить про отдых для глаз.",
+                        "emotion": "happy",
+                        "suggested_action": {
+                            "label": "Что на экране?",
+                            "action_type": "chat_prompt",
+                            "payload": {"prompt": "Посмотри на экран и кратко резюмируй самое важное."},
+                        },
+                    }
+
+            if (
+                candidate is None
+                and peak_hour is not None
+                and hour == (int(peak_hour) % 24)
+                and "peak_hour_ritual" not in done_today
+                and not self._is_kind_muted_unlocked("peak_hour_ritual", ts)
+            ):
+                candidate = {
+                    "kind": "peak_hour_ritual",
+                    "title": "Ваш продуктивный час",
+                    "text": f"По вашим привычкам около {hour:02d}:00 вы активнее всего — отличный момент закрыть главную задачу.",
+                    "emotion": "happy",
+                    "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Старт Pomodoro",
+                        "action_type": "pomodoro_start",
+                        "payload": {"minutes": 25, "label": "Пик фокуса"},
+                    },
+                }
+
+            if (
+                candidate is None
+                and self._config.proactive_task_care
+                and int(open_tasks or 0) >= 2
+                and "tasks_digest" not in done_today
+                and not self._is_kind_muted_unlocked("tasks_digest", ts)
+            ):
+                candidate = {
+                    "kind": "tasks_digest",
+                    "title": f"В плане дел: {int(open_tasks)}",
+                    "text": "Хотите, я расставлю открытые задачи по срочности и предложу первый шаг?",
+                    "emotion": "curious",
+                    "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Приоритеты задач",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Помоги расставить мои текущие задачи по приоритетам и предложи, с чего начать."},
+                    },
+                }
+
+            # 6. Принудительный мягкий check-in (например, по ручному запросу «что предложишь сейчас?»)
             if candidate is None and force:
+                extra = []
+                if int(open_tasks or 0) > 0:
+                    extra.append(f"открытых задач: {int(open_tasks)}")
+                if int(pending_reminders or 0) > 0:
+                    extra.append(f"напоминаний: {int(pending_reminders)}")
+                tail = (" Сейчас у нас " + ", ".join(extra) + ".") if extra else ""
                 candidate = {
                     "kind": "gentle_checkin",
                     "title": "Ной рядом",
-                    "text": "Всё работает штатно. Могу помочь с заметками, музыкой, переводом с экрана или системными задачами.",
+                    "text": f"Всё работает штатно.{tail} Могу помочь с планом, файлами, экраном или фокус-сессией.",
                     "emotion": "happy",
+                    "suggested_action": {
+                        "label": "План на сейчас",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Подскажи, чем сейчас полезнее всего заняться с учётом моих задач и времени суток."},
+                    },
                 }
 
             if candidate is None:
@@ -409,6 +641,8 @@ class CompanionLifeEngine:
                 "kind": kind,
                 "title": event["title"],
                 "text": event["text"],
+                "emotion": event.get("emotion", "happy"),
+                "suggested_action": event.get("suggested_action"),
                 "ts": ts,
             })
             self._state["history"] = hist[-30:]
@@ -475,4 +709,72 @@ class CompanionLifeEngine:
         if ms.get("mood") == "focused":
             return "Отвечай кратко, по делу и структурированно."
         return ""
+
+
+def build_chat_followups(
+    user_text: str,
+    assistant_text: str = "",
+    *,
+    max_items: int = 3,
+) -> list[dict[str, str]]:
+    """Подобрать 2–3 умных проактивных следующих шага по теме диалога (без вызова LLM)."""
+    ut = str(user_text or "").strip()
+    at = str(assistant_text or "").strip()
+    if not ut and not at:
+        return []
+    combined = f"{ut}\n{at}".lower().replace("ё", "е")
+
+    items: list[dict[str, str]] = []
+
+    def _add(label: str, prompt: str) -> None:
+        if any(x["label"] == label for x in items):
+            return
+        items.append({"label": label, "prompt": prompt})
+
+    has_code = (
+        "```" in at
+        or any(k in combined for k in (
+            "python", "javascript", "typescript", "sql", "bash", "код",
+            "функц", "скрипт", "ошибк", "traceback", "класс", "баг", "тест",
+        ))
+    )
+    has_sys = any(k in combined for k in (
+        "процесс", "память", "озу", "ram", "cpu", "диск", "gpu", "видеокарт", "система", "тормоз",
+    ))
+    has_tasks = any(k in combined for k in (
+        "задач", "план", "список", "напомин", "дедлайн", "срок", "приоритет", "будильник",
+    ))
+    has_screen = any(k in combined for k in (
+        "экран", "окно", "скрин", "переведи", "на экране",
+    ))
+    has_research = len(at) >= 380 or any(k in combined for k in (
+        "сравн", "объясн", "анализ", "исслед", "источн", "обзор", "документ",
+    ))
+
+    if has_code:
+        _add("🧪 Написать тесты", "Напиши для этого чистые автотесты и проверь граничные случаи.")
+        _add("🔍 Проверить риски", "Проверь этот код на скрытые баги, уязвимости и крайние случаи.")
+        _add("✨ Упростить", "Покажи более короткий и понятный вариант реализации.")
+    elif has_sys:
+        _add("📊 Топ процессов", "Покажи, какие процессы сейчас больше всего нагружают CPU и память.")
+        _add("🧹 Проверить очистку", "Проверь временные файлы и скажи, что можно безопасно очистить.")
+        _add("🛡 Отчёт Надзирателя", "Покажи краткую сводку безопасности и стабильности системы.")
+    elif has_tasks:
+        _add("📝 В список задач", "Добавь ключевые пункты из этого ответа в мой список задач на Главной.")
+        _add("⏰ Поставить напоминание", "Поставь напоминание по самому важному шагу на ближайшее удобное время.")
+        _add("🎯 Первый шаг", "Выдели самый простой и быстрый первый шаг прямо на 10 минут.")
+    elif has_screen:
+        _add("🌐 Перевести текст", "Переведи ключевой текст с экрана на русский язык.")
+        _add("📌 Выписать главное", "Собери короткие тезисы из того, что сейчас на экране.")
+    elif has_research:
+        _add("⚡ Кратко в 3 пунктах", "Сожми ответ до 3 главных тезисов для быстрого чтения.")
+        _add("📋 План действий", "Преврати это в пошаговый чеклист действий.")
+        _add("🔎 Примеры", "Приведи 2–3 практических примера по этой теме.")
+    else:
+        _add("💡 Продолжи глубже", "Развей эту мысль подробнее и предложи конкретные варианты.")
+        _add("⚡ Кратко тезисами", "Сформулируй это максимально коротко в виде 3 пунктов.")
+        _add("📋 Превратить в план", "Составь краткий план следующих шагов по этому вопросу.")
+
+    return items[:max(1, int(max_items or 3))]
+
 
