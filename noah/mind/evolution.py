@@ -161,6 +161,17 @@ class EvolutionEngine:
                     hb.read_text(encoding="utf-8")).get("beats")
         except Exception:
             pass
+        # NeMo Compass: диагностика повторяющихся сбоев трейсов
+        try:
+            from noah.helix.traces import run_compass_analysis
+            comp = run_compass_analysis(data_dir=self.dir.parent, persist=False, limit=120)
+            if comp.get("traces_analyzed", 0) > 0:
+                facts["compass"] = {
+                    "traces": comp.get("traces_analyzed", 0),
+                    "insights": [i.get("title", "") for i in (comp.get("insights") or [])[:4]],
+                }
+        except Exception:
+            pass
         return facts
 
     def _facts_text(self, facts: dict, lessons: list[str]) -> str:
@@ -193,6 +204,14 @@ class EvolutionEngine:
             )
         if "heartbeat" in facts:
             lines.append(f"- Циклов пульса системы: {facts['heartbeat']}")
+        if isinstance(facts.get("compass"), dict):
+            cp = facts["compass"]
+            ins = cp.get("insights") or []
+            lines.append(
+                f"- NeMo Compass: трейсов={cp.get('traces', 0)}, "
+                f"устойчивых инсайтов={len(ins)}"
+                + (f" ({'; '.join(ins)})" if ins else "")
+            )
         if lessons:
             lines.append("Последние уроки из памяти:")
             lines += [f"- {l}" for l in lessons[:8]]

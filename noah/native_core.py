@@ -1,0 +1,237 @@
+"""Python-обёртка C++20 Native Core со строгим 100% Python fallback.
+
+Пытается загрузить скомпилированные библиотеки из ``native/build/``:
+  • ``noah_native_io.{dll,so}`` — быстрый VAD (RMS int16), AEC subtract, сигнатура хоткеев;
+  • ``noah_native_index.{dll,so}`` — рекурсивный подсчёт файлов и FNV-1a;
+  • ``noah_game_layer.{dll,so}`` — сглаживание координат оверлея/аватара и зажим к экрану.
+
+Если бинарники ещё не собраны или выставлен ``NOAH_DISABLE_NATIVE=1``,
+каждая функция автоматически выполняется на чистом Python без потери точности.
+"""
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_ROOT = Path(__file__).resolve().parent.parent
+_NATIVE_BUILD = _ROOT / "native" / "build"
+_IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "build", "dist"}
+
+
+def _ext() -> str:
+    if sys.platform.startswith("win"):
+        return ".dll"
+    if sys.platform == "darwin":
+        return ".dylib"
+    return ".so"
+
+
+def _load_lib(stem: str) -> ctypes.CDLL | None:
+    if os.environ.get("NOAH_DISABLE_NATIVE", "").strip() in ("1", "true", "yes"):
+        return None
+    ext = _ext()
+    for cand in (
+        _NATIVE_BUILD / f"{stem}{ext}",
+        _NATIVE_BUILD / "Release" / f"{stem}{ext}",
+        _NATIVE_BUILD / f"lib{stem}{ext}",
+    ):
+        if cand.is_file():
+            try:
+                return ctypes.CDLL(str(cand))
+            except OSError:
+                return None
+    return None
+
+
+class _NativeRegistry:
+    def __init__(self) -> None:
+        self.io = None
+        self.index = None
+        self.game = None
+        self.reload()
+
+    def reload(self) -> None:
+        self.io = _load_lib("noah_native_io")
+        if self.io is not None:
+            self.io.noah_io_abi_version.restype = ctypes.c_int32
+            self.io.noah_io_rms_i16.argtypes = [ctypes.POINTER(ctypes.c_int16), ctypes.c_int32]
+            self.io.noah_io_rms_i16.restype = ctypes.c_double
+            self.io.noah_io_vad_active_i16.argtypes = [
+                ctypes.POINTER(ctypes.c_int16), ctypes.c_int32, ctypes.c_double,
+            ]
+            self.io.noah_io_vad_active_i16.restype = ctypes.c_int32
+            self.io.noah_io_aec_subtract_i16.argtypes = [
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.c_int32,
+                ctypes.c_double,
+            ]
+            self.io.noah_io_aec_subtract_i16.restype = None
+            self.io.noah_io_hotkey_signature.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+            self.io.noah_io_hotkey_signature.restype = ctypes.c_uint64
+
+        self.index = _load_lib("noah_native_index")
+        if self.index is not None:
+            self.index.noah_index_abi_version.restype = ctypes.c_int32
+            self.index.noah_index_fast_fnv1a.argtypes = [ctypes.c_char_p, ctypes.c_int32]
+            self.index.noah_index_fast_fnv1a.restype = ctypes.c_uint64
+            self.index.noah_index_count_files.argtypes = [ctypes.c_char_p, ctypes.c_int32]
+            self.index.noah_index_count_files.restype = ctypes.c_int64
+
+        self.game = _load_lib("noah_game_layer")
+        if self.game is not None:
+            self.game.noah_game_abi_version.restype = ctypes.c_int32
+            self.game.noah_game_layer_probe.restype = ctypes.c_int32
+            self.game.noah_game_smooth_pos.argtypes = [
+                ctypes.c_double, ctypes.c_double,
+                ctypes.c_double, ctypes.c_double,
+                ctypes.c_double,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            self.game.noah_game_smooth_pos.restype = None
+            self.game.noah_game_clamp_frame.argtypes = [
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            self.game.noah_game_clamp_frame.restype = None
+
+
+_NAT = _NativeRegistry()
+
+
+def reload_native() -> dict[str, bool]:
+    _NAT.reload()
+    return native_status()
+
+
+def native_status() -> dict[str, Any]:
+    return {
+        "io_loaded": _NAT.io is not None,
+        "index_loaded": _NAT.index is not None,
+        "game_loaded": _NAT.game is not None,
+        "build_dir": str(_NATIVE_BUILD),
+    }
+
+
+def rms_i16(samples: list[int] | tuple[int, ...]) -> float:
+    n = len(samples)
+    if n == 0:
+        return 0.0
+    if _NAT.io is not None:
+        arr = (ctypes.c_int16 * n)(*[int(x) for x in samples])
+        return float(_NAT.io.noah_io_rms_i16(arr, n))
+    acc = sum(float(int(x)) * float(int(x)) for x in samples)
+    return math.sqrt(acc / n)
+
+
+def vad_active_i16(samples: list[int] | tuple[int, ...], threshold_rms: float = 350.0) -> bool:
+    if not samples:
+        return False
+    if _NAT.io is not None:
+        n = len(samples)
+        arr = (ctypes.c_int16 * n)(*[int(x) for x in samples])
+        return bool(_NAT.io.noah_io_vad_active_i16(arr, n, float(threshold_rms)))
+    return rms_i16(samples) >= float(threshold_rms)
+
+
+def aec_subtract_i16(
+    mic: list[int] | tuple[int, ...],
+    ref: list[int] | tuple[int, ...],
+    gain: float = 0.85,
+) -> list[int]:
+    n = min(len(mic), len(ref))
+    if n <= 0:
+        return []
+    g = max(0.0, min(2.0, float(gain)))
+    if _NAT.io is not None:
+        a_m = (ctypes.c_int16 * n)(*[int(mic[i]) for i in range(n)])
+        a_r = (ctypes.c_int16 * n)(*[int(ref[i]) for i in range(n)])
+        a_o = (ctypes.c_int16 * n)()
+        _NAT.io.noah_io_aec_subtract_i16(a_m, a_r, a_o, n, g)
+        return [int(a_o[i]) for i in range(n)]
+    out: list[int] = []
+    for i in range(n):
+        v = int(round(max(-32768.0, min(32767.0, float(mic[i]) - g * float(ref[i])))))
+        out.append(v)
+    return out
+
+
+def fast_fnv1a(data: bytes | str) -> int:
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    if _NAT.index is not None:
+        return int(_NAT.index.noah_index_fast_fnv1a(raw, len(raw)))
+    h = 14695981039346656037
+    for b in raw:
+        h ^= b
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
+    p = Path(root)
+    if not p.is_dir():
+        return -1
+    if _NAT.index is not None:
+        res = int(_NAT.index.noah_index_count_files(str(p).encode("utf-8"), int(max_depth)))
+        if res >= 0:
+            return res
+    total = 0
+    base_depth = len(p.resolve().parts)
+    for cur_root, dirs, files in os.walk(p):
+        cur_depth = len(Path(cur_root).resolve().parts) - base_depth
+        if max_depth > 0 and cur_depth >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]
+        total += len(files)
+    return total
+
+
+def smooth_pos(
+    cur_x: float,
+    cur_y: float,
+    target_x: float,
+    target_y: float,
+    alpha: float = 0.25,
+) -> tuple[float, float]:
+    a = max(0.0, min(1.0, float(alpha)))
+    if _NAT.game is not None:
+        ox = ctypes.c_double()
+        oy = ctypes.c_double()
+        _NAT.game.noah_game_smooth_pos(
+            float(cur_x), float(cur_y),
+            float(target_x), float(target_y),
+            a, ctypes.byref(ox), ctypes.byref(oy),
+        )
+        return float(ox.value), float(oy.value)
+    return cur_x + (target_x - cur_x) * a, cur_y + (target_y - cur_y) * a
+
+
+def clamp_frame(
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    scr_w: int,
+    scr_h: int,
+) -> tuple[int, int]:
+    if _NAT.game is not None:
+        ox = ctypes.c_int32()
+        oy = ctypes.c_int32()
+        _NAT.game.noah_game_clamp_frame(
+            int(x), int(y), int(w), int(h), int(scr_w), int(scr_h),
+            ctypes.byref(ox), ctypes.byref(oy),
+        )
+        return int(ox.value), int(oy.value)
+    mx = max(0, int(scr_w) - int(w))
+    my = max(0, int(scr_h) - int(h))
+    return max(0, min(mx, int(x))), max(0, min(my, int(y)))

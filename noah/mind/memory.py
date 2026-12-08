@@ -657,3 +657,74 @@ class MemoryConsolidator:
             "summary": summary,
         }
 
+    def build_daily_digest(
+        self,
+        knowledge: KnowledgeStore,
+        *,
+        parked_tasks: list[dict] | None = None,
+        reminders: list[dict] | None = None,
+        hours: int = 24,
+        now_ts: float | None = None,
+    ) -> dict:
+        """Собрать структурированный дневной/ночной дайджест без галлюцинаций."""
+        cur = float(now_ts if now_ts is not None else time.time())
+        cutoff = cur - max(1, int(hours)) * 3600.0
+        notes = knowledge.notes(limit=250) or []
+        recent_notes = [
+            n for n in notes
+            if float(n.get("updated") or n.get("created") or 0.0) >= cutoff
+        ]
+        important_notes = [
+            n for n in notes if int(n.get("importance") or 1) >= 2
+        ][:6]
+        refs = (knowledge.reflections(limit=8) or [])[:4]
+        parked_open = [
+            p for p in (parked_tasks or [])
+            if isinstance(p, dict) and p.get("status", "parked") == "parked"
+        ]
+        rems_open = [r for r in (reminders or []) if isinstance(r, dict)]
+
+        lines: list[str] = [
+            f"Дайджест за последние {int(hours)} ч:",
+            f"• Заметок в памяти: {len(notes)} (обновлено за сутки: {len(recent_notes)})",
+        ]
+        if recent_notes:
+            lines.append("\nНовые и обновлённые факты:")
+            for n in recent_notes[:6]:
+                topic = f"[{n['topic']}] " if n.get("topic") else ""
+                lines.append(f"  - {topic}{str(n.get('content') or '')[:140]}")
+        elif important_notes:
+            lines.append("\nКлючевые опорные факты:")
+            for n in important_notes[:5]:
+                lines.append(f"  - {str(n.get('content') or '')[:140]}")
+
+        if parked_open:
+            lines.append(f"\nОтложенные задачи (Park & Resume, {len(parked_open)}):")
+            for p in parked_open[:5]:
+                lines.append(f"  - 🅿 {p.get('title')}")
+
+        if rems_open:
+            lines.append(f"\nБлижайшие напоминания ({len(rems_open)}):")
+            for r in rems_open[:5]:
+                lines.append(f"  - ⏰ {str(r.get('text') or '')[:120]}")
+
+        if refs:
+            lines.append("\nПоследние записи летописи:")
+            for rf in refs[:3]:
+                lines.append(f"  - {rf.get('title')}: {str(rf.get('body') or '')[:110]}")
+
+        md = "\n".join(lines)
+        return {
+            "status": "ok",
+            "title": "Итоги дня и памяти Ноя",
+            "markdown": md,
+            "stats": {
+                "total_notes": len(notes),
+                "recent_notes": len(recent_notes),
+                "parked_open": len(parked_open),
+                "pending_reminders": len(rems_open),
+                "reflections": len(refs),
+            },
+        }
+
+

@@ -1,0 +1,138 @@
+"""Чистые алгоритмы живости аватара (clean-room, Блок 10, без зависимости от Qt).
+
+• compute_audio_beat(samples_i16) -> 0.0..1.0 через C++20 native_core.rms_i16 (или Python fallback)
+• PettingTracker — детектор поглаживания курсором по верхней части аватара
+• is_edge_docked — проверка прилипания оверлей-аватара к боковому краю экрана (для Edge-Sleep)
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+
+from noah import native_core
+
+
+def compute_audio_beat(
+    samples_i16: list[int] | tuple[int, ...] | bytes,
+    *,
+    noise_floor: float = 0.018,
+    gain: float = 3.2,
+) -> float:
+    """Рассчитать нормализованный бит/энергию (0.0..1.0) для танца аватара."""
+    if not samples_i16:
+        return 0.0
+    if isinstance(samples_i16, (bytes, bytearray)):
+        import array
+        arr = array.array("h")
+        even_len = len(samples_i16) - (len(samples_i16) % 2)
+        if even_len <= 0:
+            return 0.0
+        arr.frombytes(samples_i16[:even_len])
+        seq = list(arr)
+    else:
+        seq = list(samples_i16)
+    if not seq:
+        return 0.0
+    rms = float(native_core.rms_i16(seq))
+    if rms <= noise_floor:
+        return 0.0
+    norm = (rms - noise_floor) * gain
+    return round(max(0.0, min(1.0, norm)), 4)
+
+
+def is_edge_docked(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    avail_left: int,
+    avail_top: int,
+    avail_right: int,
+    avail_bottom: int,
+    *,
+    margin_px: int = 18,
+) -> bool:
+    """Проверить, прижат ли аватар к боковому или нижнему краю экрана (Edge-Sleep)."""
+    near_left = (x - avail_left) <= margin_px
+    near_right = (avail_right - (x + width)) <= margin_px
+    near_bottom = (avail_bottom - (y + height)) <= margin_px
+    return bool(near_left or near_right or near_bottom)
+
+
+@dataclass
+class PettingTracker:
+    """Распознаёт быстрые мягкие движения курсора по голове/верхней зоне аватара."""
+
+    threshold_px: float = 95.0
+    window_sec: float = 1.6
+    cooldown_sec: float = 3.0
+    head_ratio_y: float = 0.58
+
+    _accum_px: float = 0.0
+    _prev_x: float | None = None
+    _prev_y: float | None = None
+    _window_start: float = 0.0
+    _last_trigger: float = 0.0
+    _dir_switches: int = 0
+    _last_dx: float = 0.0
+    pet_count: int = 0
+
+    def reset(self) -> None:
+        self._accum_px = 0.0
+        self._prev_x = None
+        self._prev_y = None
+        self._dir_switches = 0
+        self._last_dx = 0.0
+
+    def record(
+        self,
+        local_x: float,
+        local_y: float,
+        *,
+        width: float = 160.0,
+        height: float = 160.0,
+        now_ts: float | None = None,
+    ) -> bool:
+        """Зафиксировать движение курсора. Возвращает True при срабатывании поглаживания."""
+        ts = float(now_ts if now_ts is not None else time.monotonic())
+        if (ts - self._last_trigger) < self.cooldown_sec and self._last_trigger > 0.0:
+            self._prev_x, self._prev_y = local_x, local_y
+            return False
+
+        # Учитываем только верхнюю часть виджета (зона головы/макушки)
+        if local_y > (max(1.0, height) * self.head_ratio_y) or local_x < 0 or local_x > width or local_y < 0:
+            self.reset()
+            return False
+
+        if self._prev_x is None or self._prev_y is None or (ts - self._window_start) > self.window_sec:
+            self._window_start = ts
+            self._accum_px = 0.0
+            self._dir_switches = 0
+            self._last_dx = 0.0
+            self._prev_x = local_x
+            self._prev_y = local_y
+            return False
+
+        dx = local_x - self._prev_x
+        dy = local_y - self._prev_y
+        step = math.hypot(dx, dy)
+        self._prev_x = local_x
+        self._prev_y = local_y
+
+        # Игнорируем резкие скачки при влете курсора
+        if step < 1.0 or step > max(width, height) * 0.65:
+            return False
+
+        if abs(dx) > 2.0:
+            if self._last_dx != 0.0 and (dx > 0) != (self._last_dx > 0):
+                self._dir_switches += 1
+            self._last_dx = dx
+
+        self._accum_px += step
+        if self._accum_px >= self.threshold_px and self._dir_switches >= 1:
+            self._last_trigger = ts
+            self.pet_count += 1
+            self.reset()
+            return True
+        return False

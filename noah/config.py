@@ -241,8 +241,11 @@ DEFAULTS: dict = {
         "avatar_renderer": "auto",   # auto (WebEngine 3D + QPainter откат) | web3d | qpainter
         "avatar_camera": "portrait", # ракурс 3D-камеры: portrait | bust | full
         "avatar_roaming": True,      # живое перемещение аватара по экрану (можно отключить)
+        "avatar_perch": True,        # присаживаться на верхние кромки открытых окон (Window Perching)
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
+        "island_enabled": True,      # плавающий Островок Ноя сверху экрана
+        "home_weather_auto": False,  # авто-запрос погоды на Главной (по умолчанию по кнопке ↻)
         "avatar_size": 150,
         "avatar_fps": 20,            # кадров/с анимации аватара (меньше — экономнее)
         "close_to_tray": True,       # закрытие панели прячет её в трей, а не выключает
@@ -467,6 +470,34 @@ DEFAULTS: dict = {
         "include_hardware": True,
         "sender_contact": "",
     },
+    # Интеграция NVIDIA NeMo Helix: Guardrails, Switchyard, Compass, Evals, Hardener
+    "helix": {
+        "enabled": True,
+        "guardrails_mode": "standard",     # off | standard | strict
+        "block_jailbreaks": True,
+        "sanitize_pii_in_logs": True,
+        "trace_enabled": True,
+        "compass_min_cases": 3,
+        "closed_book_eval": True,
+        "switchyard": {
+            "enabled": False,
+            "strategy": "capability_router",  # capability_router | stage_router | random_routing
+            "strong_probability": 0.8,
+            "confidence_threshold": 0.65,
+            "capable_model": "",
+            "efficient_model": "",
+        },
+    },
+    # Блок 3: Companion Life — бережная фоновая забота с тихими часами и анти-спам бюджетом
+    "companion_life": {
+        "enabled": True,
+        "quiet_start_hour": 23,
+        "quiet_end_hour": 8,
+        "min_cooldown_min": 45,
+        "break_interval_min": 90,
+        "daily_limit": 6,
+        "allow_sound": False,
+    },
 }
 
 _LOCK = threading.Lock()
@@ -558,6 +589,10 @@ def load() -> dict:
     # по умолчанию (файл config.json не перезаписывается молча).
     try:
         cfg.setdefault("mind", deep_merge(DEFAULTS["mind"], {}))
+    except Exception:
+        pass
+    try:
+        cfg["helix"] = deep_merge(DEFAULTS["helix"], cfg.get("helix") if isinstance(cfg.get("helix"), dict) else {})
     except Exception:
         pass
     # v0.36.4 «Кокоро полностью убери»: при старом конфиге здесь оставались

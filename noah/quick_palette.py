@@ -1,0 +1,435 @@
+"""Быстрая командная палитра Ноя (Spotlight / Alt+Space / Ctrl+Shift+Space) — clean-room.
+
+Предоставляет:
+  • чистую логику ранжирования команд ``search_palette_commands(query)``:
+    - быстрые системные команды и действия Ноя;
+    - переход по разделам панели;
+    - безопасный AST-калькулятор для выражений вида ``= 24 * 60``;
+    - прямой переход к вопросу в чат (``Ask Noah: ...``);
+  • учёт недавних команд (``data/palette_recent.json``);
+  • ленивый Qt-виджет парящей палитры ``create_quick_palette_widget(on_execute)``.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import operator
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+
+@dataclass(frozen=True)
+class PaletteCommand:
+    id: str
+    title: str
+    subtitle: str
+    category: str       # command | nav | action | calc | chat
+    icon: str
+    keywords: tuple[str, ...] = ()
+    payload: dict[str, Any] | None = None
+
+
+BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
+    PaletteCommand(
+        id="dictate.toggle",
+        title="Голосовая диктовка в активное окно",
+        subtitle="Включить/остановить надиктовку текста с пунктуацией (Ctrl+Shift+D)",
+        category="command",
+        icon="🎙",
+        keywords=("диктовка", "голос", "dictation", "ввод", "микрофон"),
+        payload={"kind": "ui", "cmd": "dictate"},
+    ),
+    PaletteCommand(
+        id="screen.translate",
+        title="Перевести экран (OCR + перевод)",
+        subtitle="Сделать снимок, распознать текст и перевести на русский (Ctrl+Shift+T)",
+        category="command",
+        icon="🌐",
+        keywords=("перевод", "экран", "ocr", "translate", "скрин"),
+        payload={"kind": "ui", "cmd": "translate_screen"},
+    ),
+    PaletteCommand(
+        id="music.toggle",
+        title="Музыка: Пауза / Продолжить",
+        subtitle="Системное управление плеером (Play/Pause)",
+        category="command",
+        icon="🎵",
+        keywords=("музыка", "пауза", "плеер", "трек", "play", "pause"),
+        payload={"kind": "action", "name": "music_control", "args": {"command": "play_pause"}},
+    ),
+    PaletteCommand(
+        id="music.next",
+        title="Музыка: Следующий трек",
+        subtitle="Переключить на следующую композицию",
+        category="command",
+        icon="⏭",
+        keywords=("следующий", "трек", "музыка", "next"),
+        payload={"kind": "action", "name": "music_control", "args": {"command": "next"}},
+    ),
+    PaletteCommand(
+        id="game.coach",
+        title="Игровой коуч: анализ экрана",
+        subtitle="Определить игру и подсказать тактику по экрану",
+        category="command",
+        icon="🎮",
+        keywords=("игра", "коуч", "подсказка", "game", "coach"),
+        payload={"kind": "bus", "msg": {"type": "game_coach.action", "action": "coach"}},
+    ),
+    PaletteCommand(
+        id="graph.sync",
+        title="Синхронизировать Граф знаний",
+        subtitle="Обновить связи из памяти, проектов и предпочтений",
+        category="command",
+        icon="🕸",
+        keywords=("граф", "память", "синхронизация", "knowledge", "graph"),
+        payload={"kind": "bus", "msg": {"type": "mind.action", "action": "graph_sync"}},
+    ),
+    PaletteCommand(
+        id="life.dnd60",
+        title="Companion Life: Не беспокоить (60 мин)",
+        subtitle="Приостановить фоновые уведомления на час",
+        category="command",
+        icon="🌙",
+        keywords=("не беспокоить", "пауза", "тишина", "dnd", "companion"),
+        payload={"kind": "bus", "msg": {"type": "companion_life.action", "action": "set_dnd", "minutes": 60}},
+    ),
+    PaletteCommand(
+        id="teach.start",
+        title="Teach Me: Пошаговая подсказка на экране",
+        subtitle="Включить оверлей-подсветку шагов настройки в окне Ноя",
+        category="command",
+        icon="🎓",
+        keywords=("teach", "обучение", "гид", "подсказка", "подсветка"),
+        payload={"kind": "bus", "msg": {"type": "teach.action", "action": "start", "topic": "local_model"}},
+    ),
+    PaletteCommand(
+        id="digest.today",
+        title="Дневной дайджест и припаркованные задачи",
+        subtitle="Показать сводку фактов памяти, отложенных задач и напоминаний",
+        category="command",
+        icon="📋",
+        keywords=("дайджест", "итоги", "park", "отложено", "сводка"),
+        payload={"kind": "action", "name": "daily_digest", "args": {}},
+    ),
+    PaletteCommand(
+        id="nav.home",
+        title="Открыть: Главная (Командный центр)",
+        subtitle="Системные виджеты, музыка, заметки и быстрые действия",
+        category="nav",
+        icon="🏠",
+        keywords=("главная", "дом", "home", "виджеты"),
+        payload={"kind": "nav", "page": "PAGE_HOME"},
+    ),
+    PaletteCommand(
+        id="nav.chat",
+        title="Открыть: Чат с Ноем",
+        subtitle="Диалог, голосовой ввод и инструменты",
+        category="nav",
+        icon="💬",
+        keywords=("чат", "диалог", "chat"),
+        payload={"kind": "nav", "page": "PAGE_CHAT"},
+    ),
+    PaletteCommand(
+        id="nav.mind",
+        title="Открыть: Разум и Граф знаний",
+        subtitle="Память, идеи, самоанализ и карта связей",
+        category="nav",
+        icon="🧠",
+        keywords=("разум", "память", "граф", "mind"),
+        payload={"kind": "nav", "page": "PAGE_MIND"},
+    ),
+    PaletteCommand(
+        id="nav.automation",
+        title="Открыть: Автоматизация, Workflow Builder и Канбан",
+        subtitle="Конструктор многошаговых сценариев, Канбан-доска и n8n",
+        category="nav",
+        icon="⚡",
+        keywords=("автоматизация", "воркфлоу", "сценарии", "n8n", "канбан", "kanban"),
+        payload={"kind": "nav", "page": "PAGE_AUTOMATION"},
+    ),
+    PaletteCommand(
+        id="nav.search_agents",
+        title="Открыть: Поиск, Folder RAG и Code-агент",
+        subtitle="FTS5, RAG по папкам и CLI-инструменты",
+        category="nav",
+        icon="🔎",
+        keywords=("поиск", "rag", "папки", "код", "агент"),
+        payload={"kind": "nav", "page": "PAGE_SEARCH_AGENTS"},
+    ),
+    PaletteCommand(
+        id="nav.avatar",
+        title="Открыть: Персонажи и 3D-аватар",
+        subtitle="Галерея VRM/GLB, Window Perching и ракурсы",
+        category="nav",
+        icon="🤖",
+        keywords=("аватар", "3d", "vrm", "окна", "персонаж"),
+        payload={"kind": "nav", "page": "PAGE_AVATAR"},
+    ),
+    PaletteCommand(
+        id="nav.settings",
+        title="Открыть: Настройки Ноя",
+        subtitle="Модели, голос, Островок, Companion Life и безопасность",
+        category="nav",
+        icon="⚙",
+        keywords=("настройки", "конфиг", "settings"),
+        payload={"kind": "nav", "page": "PAGE_SETTINGS"},
+    ),
+)
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def safe_calc_expression(expr: str) -> str | None:
+    """Безопасный AST-калькулятор (только арифметика, без вызовов и переменных)."""
+    raw = str(expr or "").strip()
+    if raw.startswith("="):
+        raw = raw[1:].strip()
+    if not raw or len(raw) > 80:
+        return None
+    try:
+        tree = ast.parse(raw, mode="eval")
+    except SyntaxError:
+        return None
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+            return _SAFE_OPS[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 100:
+                raise ValueError("exponent too large")
+            return _SAFE_OPS[type(node.op)](left, right)
+        raise ValueError("unsupported syntax")
+
+    try:
+        val = _eval(tree)
+    except Exception:
+        return None
+    if val == int(val):
+        return str(int(val))
+    return f"{val:.6f}".rstrip("0").rstrip(".")
+
+
+class RecentPaletteStore:
+    def __init__(self, data_dir: str | Path) -> None:
+        self._path = Path(data_dir) / "palette_recent.json"
+        self._lock = threading.Lock()
+
+    def load(self) -> list[str]:
+        try:
+            if self._path.is_file():
+                d = json.loads(self._path.read_text(encoding="utf-8"))
+                if isinstance(d, list):
+                    return [str(x) for x in d[:25]]
+        except Exception:
+            pass
+        return []
+
+    def record(self, cmd_id: str) -> None:
+        cid = str(cmd_id or "").strip()
+        if not cid:
+            return
+        with self._lock:
+            cur = [x for x in self.load() if x != cid]
+            cur.insert(0, cid)
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(json.dumps(cur[:25], ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+
+def search_palette_commands(
+    query: str = "",
+    *,
+    recent_ids: list[str] | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Поиск и ранжирование команд палитры + калькулятор + 'Спросить Ноя'."""
+    q = str(query or "").strip()
+    q_low = q.lower().replace("ё", "е")
+    recent_rank = {cid: idx for idx, cid in enumerate(recent_ids or [])}
+    results: list[tuple[float, dict[str, Any]]] = []
+
+    # 1. Быстрый AST-калькулятор, если введено выражение (= 2+2 или 1920*1080)
+    calc_res = safe_calc_expression(q)
+    if calc_res is not None:
+        results.append((
+            200.0,
+            {
+                "id": "calc.result",
+                "title": f"= {calc_res}",
+                "subtitle": f"Вычислено локально: {q.lstrip('= ')} — Enter, чтобы скопировать",
+                "category": "calc",
+                "icon": "🧮",
+                "payload": {"kind": "copy", "text": calc_res},
+            },
+        ))
+
+    # 2. Встроенные команды и навигация
+    q_words = [w for w in q_low.lstrip(">@# ").split() if w]
+    for cmd in BUILTIN_PALETTE_COMMANDS:
+        hay = " ".join([cmd.title, cmd.subtitle, *cmd.keywords]).lower().replace("ё", "е")
+        if not q_words:
+            score = 50.0 - recent_rank.get(cmd.id, 30)
+        else:
+            hits = sum(1 for w in q_words if w in hay)
+            if hits == 0:
+                continue
+            score = hits * 30.0
+            if cmd.title.lower().startswith(q_low):
+                score += 25.0
+            if cmd.id in recent_rank:
+                score += max(0.0, 12.0 - recent_rank[cmd.id])
+        d = asdict(cmd)
+        d.pop("keywords", None)
+        results.append((score, d))
+
+    results.sort(key=lambda it: it[0], reverse=True)
+    out = [item[1] for item in results[:max(1, int(limit))]]
+
+    # 3. Всегда предлагаем отправить произвольный текст прямо в чат Ноя
+    if q and not q.startswith("="):
+        clean_q = q.lstrip(">@#").strip() or q
+        out.append({
+            "id": "chat.ask",
+            "title": f"Спросить Ноя: «{clean_q[:48]}»",
+            "subtitle": "Отправить вопрос в чат Ноя прямо сейчас",
+            "category": "chat",
+            "icon": "✨",
+            "payload": {"kind": "chat", "text": clean_q, "ts": time.time()},
+        })
+
+    return out[:limit]
+
+
+def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], parent=None):
+    """Ленивый плавающий виджет быстрой палитры команд (Alt+Space / Ctrl+Shift+Space)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (
+        QFrame,
+        QLabel,
+        QLineEdit,
+        QListWidget,
+        QListWidgetItem,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    class QuickPaletteWidget(QWidget):
+        def __init__(self, cb: Callable[[dict[str, Any]], None], p=None) -> None:
+            super().__init__(p)
+            self._cb = cb
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setFixedWidth(560)
+
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(8, 8, 8, 8)
+            frame = QFrame(self)
+            frame.setStyleSheet(
+                "QFrame { background:#131126; border:1px solid #6d59d8; border-radius:14px; }"
+            )
+            fv = QVBoxLayout(frame)
+            fv.setContentsMargins(14, 12, 14, 12)
+            fv.setSpacing(8)
+
+            hdr = QLabel("⌘ Палитра команд Ноя · Esc — закрыть")
+            hdr.setStyleSheet("color:#9c94c8; font-size:11px; border:none;")
+            fv.addWidget(hdr)
+
+            self.input = QLineEdit()
+            self.input.setPlaceholderText("Команда, страница, вычисление (= 24*60) или вопрос Ною…")
+            self.input.setStyleSheet(
+                "QLineEdit { background:#1b1834; color:#f8f7ff; border:1px solid #3c346e; "
+                "border-radius:9px; padding:9px 12px; font-size:14px; }"
+            )
+            self.input.textChanged.connect(self._refresh)
+            self.input.returnPressed.connect(self._run_selected)
+            fv.addWidget(self.input)
+
+            self.list_w = QListWidget()
+            self.list_w.setMaximumHeight(290)
+            self.list_w.setStyleSheet(
+                "QListWidget { background:#100e20; color:#ebe9fb; border:1px solid #2b2550; "
+                "border-radius:9px; padding:4px; } "
+                "QListWidget::item { padding:7px 10px; border-radius:6px; } "
+                "QListWidget::item:selected { background:#5b21b6; color:#ffffff; }"
+            )
+            self.list_w.itemActivated.connect(lambda _it: self._run_selected())
+            fv.addWidget(self.list_w)
+            outer.addWidget(frame)
+            self._items: list[dict[str, Any]] = []
+            self._refresh("")
+
+        def open_centered(self) -> None:
+            from PySide6.QtWidgets import QApplication
+            scr = QApplication.primaryScreen()
+            if scr is not None:
+                geo = scr.availableGeometry()
+                self.adjustSize()
+                self.move(
+                    geo.left() + max(20, (geo.width() - self.width()) // 2),
+                    geo.top() + max(40, geo.height() // 5),
+                )
+            self.input.clear()
+            self._refresh("")
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            self.input.setFocus()
+
+        def keyPressEvent(self, event) -> None:  # noqa: N802
+            if event.key() == Qt.Key_Escape:
+                self.hide()
+                return
+            if event.key() == Qt.Key_Down and self.list_w.count() > 0:
+                r = min(self.list_w.count() - 1, self.list_w.currentRow() + 1)
+                self.list_w.setCurrentRow(r)
+                return
+            if event.key() == Qt.Key_Up and self.list_w.count() > 0:
+                r = max(0, self.list_w.currentRow() - 1)
+                self.list_w.setCurrentRow(r)
+                return
+            super().keyPressEvent(event)
+
+        def _refresh(self, text: str) -> None:
+            self._items = search_palette_commands(text)
+            self.list_w.clear()
+            for cmd in self._items:
+                lbl = f"{cmd.get('icon', '⚡')}  {cmd.get('title', '')}  —  {cmd.get('subtitle', '')}"
+                it = QListWidgetItem(lbl)
+                it.setData(Qt.UserRole, cmd)
+                self.list_w.addItem(it)
+            if self.list_w.count() > 0:
+                self.list_w.setCurrentRow(0)
+            self.adjustSize()
+
+        def _run_selected(self) -> None:
+            it = self.list_w.currentItem()
+            if it is None:
+                return
+            cmd = it.data(Qt.UserRole)
+            self.hide()
+            if isinstance(cmd, dict) and self._cb:
+                self._cb(cmd)
+
+    return QuickPaletteWidget(on_execute, parent)

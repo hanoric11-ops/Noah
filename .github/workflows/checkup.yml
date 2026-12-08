@@ -69,6 +69,24 @@ jobs:
         shell: bash
         run: python check_voice.py --no-mic
 
+      - name: 7. Swarm passes (UI clicker + Chat/Fuzz/Integrations/Contracts)
+        shell: bash
+        env:
+          QTWEBENGINE_DISABLE_SANDBOX: "1"
+          QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-software-rasterizer"
+          VERIFY_ARTIFACTS_DIR: "ci_artifacts"
+        run: |
+          mkdir -p ci_artifacts
+          for p in swarm_pass1_ui.py swarm_pass2_chat.py swarm_pass3_fuzz.py swarm_pass4_integrations.py swarm_pass5_contracts.py; do
+            echo "=== Running $p ==="
+            python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"
+            rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::$p failed with exit code $rc"
+              exit "$rc"
+            fi
+          done
+
       - name: Write GitHub Step Summary
         if: always()
         shell: bash
@@ -88,6 +106,14 @@ jobs:
               tail -n 15 noah_report.txt
               echo '```'
             fi
+            for f in ci_artifacts/swarm_pass*.md; do
+              if [ -f "$f" ]; then
+                echo "### $f"
+                echo '```'
+                cat "$f"
+                echo '```'
+              fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload checkup reports
@@ -100,6 +126,7 @@ jobs:
             pyflakes.log
             noah_report.txt
             voice_report.txt
+            ci_artifacts/
           if-no-files-found: ignore
 
       - name: Post failure details to commit
@@ -119,6 +146,15 @@ jobs:
               const idx = lines.findIndex(l => /^=+\s*(ERRORS|FAILURES)\s*=+/.test(l));
               const snippet = idx >= 0 ? lines.slice(idx).join('\n').slice(0, 20000) : lines.slice(-80).join('\n');
               parts.push('```\n' + snippet + '\n```');
+            }
+            if (fs.existsSync('ci_artifacts')) {
+              for (const fname of fs.readdirSync('ci_artifacts').sort()) {
+                if (fname.endsWith('.log') || fname.endsWith('.md')) {
+                  const txt = fs.readFileSync('ci_artifacts/' + fname, 'utf8');
+                  const tail = txt.split(/\r?\n/).slice(-40).join('\n');
+                  parts.push(`#### ${fname}\n\`\`\`\n${tail}\n\`\`\``);
+                }
+              }
             }
             await github.rest.repos.createCommitComment({
               owner: context.repo.owner,

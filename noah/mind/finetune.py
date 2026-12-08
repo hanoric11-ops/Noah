@@ -99,11 +99,23 @@ def sanitize_training_pair(user_text: str, assistant_text: str) -> tuple[bool, s
         dlp_ok, why = inspect_outgoing_text(chunk)
         if not dlp_ok:
             return False, f"dlp:{why}", "", ""
+        try:
+            from noah.helix.pii_shield import scan_text as _helix_scan
+            if _helix_scan(chunk, source="<finetune>").has_secrets():
+                return False, "secret_token", "", ""
+        except Exception:
+            pass
 
     u_clean = redact_sensitive_text(u_raw)
     a_clean = redact_sensitive_text(a_raw)
     if "[СКРЫТО]" in u_clean or "[СКРЫТО]" in a_clean:
         return False, "secret_token", "", ""
+    try:
+        from noah.helix.pii_shield import anonymize_text as _helix_anon
+        u_clean, _, _ = _helix_anon(u_clean, reversible=False)
+        a_clean, _, _ = _helix_anon(a_clean, reversible=False)
+    except Exception:
+        pass
 
     return True, "ok", u_clean, a_clean
 

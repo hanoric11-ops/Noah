@@ -68,6 +68,10 @@ const state = {
   orbitHoldUntil: 0.0,
   baseRootRotY: 0.0,
   nodImpulse: 0.0,
+  beatTarget: 0.0,
+  beatLevel: 0.0,
+  petImpulse: 0.0,
+  sleeping: false,
   actionName: '',
   actionUntil: 0.0,
   actionDuration: 1.8,
@@ -92,6 +96,7 @@ let mixer = null;
 let builtinRig = null;
 let glbRig = null;
 let vrmRig = null;
+let vrmLookTarget = null;
 let groundShadow = null;
 let rimLight = null;
 let keyLight = null;
@@ -307,6 +312,10 @@ function clearModel() {
   builtinRig = null;
   glbRig = null;
   vrmRig = null;
+  if (vrmLookTarget && scene) {
+    try { scene.remove(vrmLookTarget); } catch (_e) {}
+  }
+  vrmLookTarget = null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2397,6 +2406,16 @@ async function loadExternalModel(url, _kindHint = 'auto') {
       state.mode = 'vrm';
       normalizeExternalRoot(activeRoot);
       vrmRig = bindVrmBones(vrm);
+      if (vrm.lookAt) {
+        try {
+          vrmLookTarget = new THREE.Object3D();
+          vrmLookTarget.position.set(0, 1.48, 1.8);
+          scene.add(vrmLookTarget);
+          vrm.lookAt.target = vrmLookTarget;
+        } catch (_e) {
+          vrmLookTarget = null;
+        }
+      }
     } else {
       activeRoot = gltf.scene;
       state.mode = 'glb';
@@ -2903,6 +2922,14 @@ function stepLiveness(nowS, dt) {
   if (state.nodImpulse > 0.001) {
     state.nodImpulse = Math.max(0.0, state.nodImpulse - dt * 2.8);
   }
+  if (state.petImpulse > 0.001) {
+    state.petImpulse = Math.max(0.0, state.petImpulse - dt * 1.4);
+  }
+  state.beatLevel += (state.beatTarget - state.beatLevel) * Math.min(1.0, dt * 16.0);
+  state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
+  if (state.sleeping) {
+    state.blink = Math.max(state.blink, 0.90);
+  }
 
   if (nowS >= state.orbitHoldUntil) {
     const decay = Math.max(0.0, 1.0 - dt * 3.0);
@@ -2929,9 +2956,14 @@ function stepLiveness(nowS, dt) {
     : 0.5;
   state.mouthWidth += (targetWidth - state.mouthWidth) * Math.min(1.0, dt * 14.0);
 
-  const breathCycle = Math.sin(nowS * 1.65) * 0.72 + Math.sin(nowS * 0.67) * 0.28;
-  const torsoTurnY = Math.sin(nowS * 0.47) * 0.032 + state.lookX * (pointerActive ? 0.065 : 0.020);
-  const torsoTiltZ = Math.sin(nowS * 0.37) * 0.018;
+  const breathCycle = Math.sin(nowS * (state.sleeping ? 0.95 : 1.65)) * 0.72 + Math.sin(nowS * 0.67) * 0.28;
+  const beatDance = state.beatLevel > 0.03 ? state.beatLevel : 0.0;
+  const beatBob = beatDance * Math.sin(nowS * 9.8) * 0.085;
+  const beatRoll = beatDance * Math.sin(nowS * 4.9) * 0.075;
+  const petTilt = state.petImpulse * Math.sin(nowS * 6.5) * 0.10;
+  const sleepTilt = state.sleeping ? 0.14 : 0.0;
+  const torsoTurnY = Math.sin(nowS * 0.47) * 0.032 + state.lookX * (pointerActive ? 0.065 : 0.020) + beatRoll * 0.6;
+  const torsoTiltZ = Math.sin(nowS * 0.37) * 0.018 + beatRoll + petTilt * 0.4;
 
   const speakNod = state.speaking
     ? (Math.sin(nowS * 5.2) * 0.028 + Math.cos(nowS * 2.9) * 0.016) * state.speakLevel
@@ -2941,9 +2973,9 @@ function stepLiveness(nowS, dt) {
   // swayY (yaw вокруг +Y): +lookX поворачивает лицо вправо к курсору
   // swayX (pitch вокруг +X): МИНУС от +lookY (курсор вверху => отрицательный rx => лицо поднимается ВВЕРХ!)
   const swayY = (Math.sin(nowS * 0.63) * 0.042 + Math.cos(nowS * 1.07) * 0.016)
-    + state.lookX * (pointerActive ? 0.28 : 0.09);
+    + state.lookX * (pointerActive ? 0.28 : 0.09) + beatRoll * 0.8;
   const swayX = (Math.sin(nowS * 1.03) * 0.016 + Math.cos(nowS * 0.49) * 0.008)
-    - state.lookY * (pointerActive ? 0.22 : 0.06) + speakNod + nodAngle;
+    - state.lookY * (pointerActive ? 0.22 : 0.06) + speakNod + nodAngle + beatBob + sleepTilt;
 
   const actInfo = activeActionEnvelope(nowS);
 
@@ -2993,6 +3025,13 @@ function stepLiveness(nowS, dt) {
       em.setValue('relaxed', (state.emoWeights.focused || 0) * 0.42);
       em.setValue('angry', 0.0);
       em.setValue('sad', 0.0);
+    }
+    if (vrmLookTarget && currentVrm.lookAt) {
+      vrmLookTarget.position.set(
+        THREE.MathUtils.clamp(state.lookX * 0.95, -1.2, 1.2),
+        1.44 + THREE.MathUtils.clamp(-state.lookY * 0.65, -0.7, 0.7),
+        1.8,
+      );
     }
     if (vrmRig && vrmRig.hasBones) {
       stepHumanoidBones(vrmRig.bones, nowS, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo);
@@ -3114,6 +3153,21 @@ window.NoahAvatarAPI = {
     state.speaking = Boolean(speaking);
     state.speakLevel = state.speaking ? Math.max(0.18, Math.min(1.0, Number(level) || 0.68)) : 0.0;
   },
+  setBeat(level = 0.0) {
+    state.beatTarget = Math.max(0.0, Math.min(1.0, Number(level) || 0.0));
+  },
+  triggerPet() {
+    state.petImpulse = 1.0;
+    state.emotion = 'happy';
+    state.sleeping = false;
+    applyAccentColor();
+  },
+  setSleeping(sleeping = false) {
+    state.sleeping = Boolean(sleeping);
+    if (!state.sleeping && state.blink > 0.8) {
+      state.blink = 0.0;
+    }
+  },
   setPointer(nx, ny) {
     state.pointerX = Math.max(-1.0, Math.min(1.0, Number(nx) || 0.0));
     state.pointerY = Math.max(-1.0, Math.min(1.0, Number(ny) || 0.0));
@@ -3188,6 +3242,8 @@ window.NoahAvatarAPI = {
       aiState: state.aiState,
       emotion: state.emotion,
       speaking: state.speaking,
+      beatLevel: Number(state.beatLevel.toFixed(3)),
+      sleeping: state.sleeping,
       mouth: Number(state.mouth.toFixed(3)),
       fps: state.fps,
       triangles: state.triangles,

@@ -1164,6 +1164,8 @@ class Panel(QMainWindow):
     avatar_install_done = Signal(object)      # (style, name, portrait_ok, model_ok, sprites_ok, last_err)
     autoprovision_done = Signal(object)       # итог фонового автоподбора/загрузки моделей
     raise_requested = Signal()                # IPC single-instance: поднять главное окно
+    dictation_ready = Signal(object)          # итог голосовой диктовки
+    dictation_error = Signal(str)             # ошибка диктовки
 
     def __init__(self, port: int):
         super().__init__()
@@ -1217,6 +1219,8 @@ class Panel(QMainWindow):
         self.hw_status_ready.connect(self._apply_hw_status)
         self.engine_setup_ready.connect(self._on_engine_setup_ready)
         self.voice_mouth_busy.connect(self._on_mouth_busy)
+        self.dictation_ready.connect(self._on_dictation_ready)
+        self.dictation_error.connect(self._on_dictation_error)
         self.voice_avatar_emotion.connect(self._on_avatar_emotion_gui)
         self.avatar_install_done.connect(self._avatar_install_done_ui)
         self.autoprovision_done.connect(self._on_autoprovision_done)
@@ -1236,6 +1240,12 @@ class Panel(QMainWindow):
         self.bus.start()
 
         self.avatar: Avatar | None = None
+        self.island = None
+        self._dictation_mgr = None
+        self._translator_popup = None
+        self._quick_palette = None
+        self._home_widgets_cache: dict = {}
+        self._home_widgets_mode = "tasks"
         self._really_quit = False
         self._t0 = time.time()
         self._sessions: dict[str, dict] = {}
@@ -1246,6 +1256,8 @@ class Panel(QMainWindow):
         self._screen_changes_hour = 0
         # v0.8.0: стриминг ответа и плавающий баннер уведомлений
         self._bubbles: list[str] = []        # html-пузыри текущего диалога
+        self._chat_records: list[dict] = []  # структурированные записи для перерисовки trace/cards
+        self._expanded_traces: set[str] = set()
         self._stream_text: str | None = None # печатаемый сейчас ответ
         self._await_stream = False           # ждём ли стриминг после отправки
         self._voice_stream_active = False    # потоковая озвучка по предложениям
@@ -1336,6 +1348,13 @@ class Panel(QMainWindow):
 
         if self.cfg.get("ui", {}).get("show_avatar", True):
             self._show_avatar(True)
+        if self.cfg.get("ui", {}).get("island_enabled", True):
+            self._show_island(True)
+
+        self._island_media_timer = QTimer(self)
+        self._island_media_timer.setInterval(12000)
+        self._island_media_timer.timeout.connect(self._island_media_tick)
+        self._island_media_timer.start()
 
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
@@ -1349,6 +1368,14 @@ class Panel(QMainWindow):
             lambda: self._switch_page(self.PAGE_SETTINGS))
         QShortcut(QKeySequence("Ctrl+Shift+M"), self).activated.connect(
             self._speak_clicked)
+        QShortcut(QKeySequence("Ctrl+Shift+D"), self).activated.connect(
+            lambda: self._dictate_clicked("active_window"))
+        QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(
+            lambda: self._translate_screen_clicked("ru"))
+        QShortcut(QKeySequence("Ctrl+Shift+Space"), self).activated.connect(
+            self._open_quick_palette)
+        QShortcut(QKeySequence("Alt+Space"), self).activated.connect(
+            self._open_quick_palette)
         # v0.30.1: стартовый бар загрузки — показываем, пока поднимаются
         # данные ядра. Четыре этапа: stats → sessions → actions → reminders.
         # Решётка таймера: если ядро не ответило за 15 с — закрываем бар
@@ -1366,6 +1393,7 @@ class Panel(QMainWindow):
         QTimer.singleShot(900, lambda: self.bus.send({"type": "actions.list"}))
         QTimer.singleShot(1100, lambda: self.bus.send({"type": "reminders.list"}))
         QTimer.singleShot(1200, lambda: self.bus.send({"type": "persona.list"}))
+        QTimer.singleShot(1350, lambda: self.bus.send({"type": "home.action", "action": "snapshot"}))
         # v0.17.0: начальное состояние кнопки «Уши» — из config (ядро пришлёт
         # точное состояние voice.wake_state, если шина уже живая)
         self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))
@@ -1659,6 +1687,12 @@ class Panel(QMainWindow):
         row2_need = sum(minw(c) for c in self._row2_cards) + 12 + 8
         self._grid_set_cols(self._row2_grid, self._row2_cards,
                             2 if est >= row2_need else 1)
+        # --- живые виджеты Командного центра (Медиа / Задачи / Погода)
+        hw_cards = getattr(self, "_home_widgets_cards", [])
+        if hw_cards and hasattr(self, "_home_widgets_grid"):
+            hw_need3 = sum(minw(c) for c in hw_cards) + 2 * 12 + 8
+            self._grid_set_cols(self._home_widgets_grid, hw_cards,
+                                3 if est >= hw_need3 else 1)
         # --- нижняя сетка (col0 = диалоги+действия, col1 = напоминания+карта)
         g2 = self._grid2_cards
         g2_need = (max(minw(g2[0]) + minw(g2[2]),
@@ -1871,6 +1905,30 @@ class Panel(QMainWindow):
         self._side_ears = ears
         v.addWidget(ears)
 
+        dictate = QPushButton(" 📝 Диктовка")
+        dictate.setObjectName("ghost")
+        dictate.setCursor(Qt.PointingHandCursor)
+        dictate.setToolTip("Голосовой ввод (Ctrl+Shift+D): нажал → продиктовал → нажал снова, и текст вставится в активное окно.")
+        dictate.clicked.connect(lambda: self._dictate_clicked("active_window"))
+        self._side_dictate = dictate
+        v.addWidget(dictate)
+
+        tr_scr = QPushButton(" 🌐 Перевод экрана")
+        tr_scr.setObjectName("ghost")
+        tr_scr.setCursor(Qt.PointingHandCursor)
+        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
+        tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
+        self._side_translate = tr_scr
+        v.addWidget(tr_scr)
+
+        pal_btn = QPushButton(" ⌘ Палитра команд")
+        pal_btn.setObjectName("ghost")
+        pal_btn.setCursor(Qt.PointingHandCursor)
+        pal_btn.setToolTip("Быстрая палитра команд Ноя (Ctrl+Shift+Space / Alt+Space).")
+        pal_btn.clicked.connect(self._open_quick_palette)
+        self._side_palette = pal_btn
+        v.addWidget(pal_btn)
+
         # v0.9.0: переключатель «телефонного режима» — сворачивание сайдбара
         collapse = QPushButton("◂")
         collapse.setObjectName("miniGhost")
@@ -1937,6 +1995,10 @@ class Panel(QMainWindow):
         ears = getattr(self, "_side_ears", None)
         if ears is not None:
             ears.setVisible(not collapsed)
+        for _sb_attr in ("_side_dictate", "_side_translate", "_side_palette"):
+            _sb_w = getattr(self, _sb_attr, None)
+            if _sb_w is not None:
+                _sb_w.setVisible(not collapsed)
         _lang_cur = getattr(self, "_ui_lang", "ru")
         _prof_tip = i18nmod.tr("btn.profile_prefix", _lang_cur, profile=self._profile_v)
         if collapsed:
@@ -2005,6 +2067,101 @@ class Panel(QMainWindow):
         if btn is not None:
             lang = getattr(self, "_ui_lang", "ru")
             btn.setText(i18nmod.tr("btn.ears_on" if enabled else "btn.ears_off", lang))
+
+    def _ensure_dictation_mgr(self):
+        if getattr(self, "_dictation_mgr", None) is None:
+            from noah.dictation import DictationManager
+            self._dictation_mgr = DictationManager(
+                on_result=lambda res: self.dictation_ready.emit(res),
+                on_error=lambda err: self.dictation_error.emit(str(err)),
+                input_device=self.cfg.get("ui", {}).get("audio_input_device"),
+            )
+        return self._dictation_mgr
+
+    def _dictate_clicked(self, target: str = "active_window") -> None:
+        """Переключить голосовой ввод текста (диктовка в активное окно или чат)."""
+        mgr = self._ensure_dictation_mgr()
+        if mgr.active:
+            res = mgr.stop()
+            if hasattr(self, "_side_dictate"):
+                self._side_dictate.setText(" 📝 Диктовка")
+            if hasattr(self, "dictate_chat_btn"):
+                self.dictate_chat_btn.setText("📝")
+            if self.island is not None:
+                try:
+                    self.island.model.set_core_state("idle")
+                    self.island.refresh_display()
+                except Exception:
+                    pass
+            self._toast(APP_NAME, str(res.get("message") or "Распознаю диктовку…"), 3000)
+            return
+
+        def _prep_and_start() -> None:
+            try:
+                ve.ENGINE.build(self.cfg)
+                st = mgr.start(target=target, input_device=self.cfg.get("ui", {}).get("audio_input_device"))
+                if not st.get("ok"):
+                    self.dictation_error.emit(str(st.get("error") or "Микрофон недоступен."))
+            except Exception as exc:
+                self.dictation_error.emit(f"Ошибка старта диктовки: {exc}")
+
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" ⏹ Стоп диктовку")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("⏹")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("listening", "Диктовка текста…")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        threading.Thread(target=_prep_and_start, daemon=True, name="noah-dictation-start").start()
+
+    def _on_dictation_ready(self, res: dict) -> None:
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" 📝 Диктовка")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("📝")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("idle")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        txt = str((res or {}).get("text") or "").strip()
+        if not txt:
+            return
+        if (res or {}).get("target") == "chat" and hasattr(self, "input"):
+            cur = self.input.text().strip()
+            self.input.setText(f"{cur} {txt}".strip() if cur else txt)
+            self.input.setFocus()
+            self._switch_page(self.PAGE_CHAT)
+            return
+        msg = str((res or {}).get("message") or "Текст продиктован.")
+        self._toast("Диктовка", f"{msg}\n{txt[:140]}", 5000)
+
+    def _on_dictation_error(self, err: str) -> None:
+        if hasattr(self, "_side_dictate"):
+            self._side_dictate.setText(" 📝 Диктовка")
+        if hasattr(self, "dictate_chat_btn"):
+            self.dictate_chat_btn.setText("📝")
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state("idle")
+                self.island.refresh_display()
+            except Exception:
+                pass
+        if err:
+            self._toast("Диктовка", err, 5000)
+
+    def _translate_screen_clicked(self, target_lang: str = "ru") -> None:
+        """Снять экран, распознать текст (OCR) и перевести на выбранный язык."""
+        self._show_banner("Экранный переводчик", "Снимаю экран и распознаю текст…", 3500)
+        self.bus.send({
+            "type": "translator.action",
+            "action": "capture_translate",
+            "target_lang": str(target_lang or "ru"),
+        })
 
     def _voice_setup(self) -> None:
         """Подготовка ушей в фоне: наш движок faster-whisper → старт слушания.
@@ -2930,6 +3087,7 @@ class Panel(QMainWindow):
             prev.set_paused(idx != self.PAGE_AVATAR)
         if idx == self.PAGE_HOME:
             self.bus.send({"type": "stats.get"})
+            self.bus.send({"type": "home.action", "action": "snapshot"})
             self._refresh_home()
             self._reflow_home_outer()
             self._reflow_home_grids()
@@ -3160,6 +3318,32 @@ class Panel(QMainWindow):
         self.sys_ram_lab.setObjectName("statLabel")
         self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         sv.addWidget(self.sys_ram_lab)
+        self.sys_gpu_lab = QLabel("GPU: проверяю…")
+        self.sys_gpu_lab.setObjectName("statLabel")
+        self.sys_gpu_lab.setWordWrap(True)
+        sv.addWidget(self.sys_gpu_lab)
+        self.sys_disk_lab = QLabel("Диск: проверяю…")
+        self.sys_disk_lab.setObjectName("statLabel")
+        sv.addWidget(self.sys_disk_lab)
+        self.sys_mood_lab = QLabel("Система работает ровно — ресурсов с запасом.")
+        self.sys_mood_lab.setObjectName("sysLine")
+        self.sys_mood_lab.setWordWrap(True)
+        sv.addWidget(self.sys_mood_lab)
+        scl_row = QHBoxLayout()
+        scl_row.setContentsMargins(0, 2, 0, 0)
+        scl_row.setSpacing(6)
+        self.sys_cleanup_lab = QLabel("Временные: не проверялись")
+        self.sys_cleanup_lab.setObjectName("statLabel")
+        self.sys_cleanup_lab.setWordWrap(True)
+        self.btn_home_cleanup = QPushButton("Проверить")
+        self.btn_home_cleanup.setObjectName("miniGhost")
+        self.btn_home_cleanup.setCursor(Qt.PointingHandCursor)
+        self.btn_home_cleanup.setFixedHeight(26)
+        self.btn_home_cleanup.setToolTip("Подсчитать размер временных файлов и crash-логов (ничего не удаляет)")
+        self.btn_home_cleanup.clicked.connect(self._home_cleanup_clicked)
+        scl_row.addWidget(self.sys_cleanup_lab, 1)
+        scl_row.addWidget(self.btn_home_cleanup)
+        sv.addLayout(scl_row)
         row2.addWidget(sys_card, 0, 1)
         self._row2_cards = [mem_card, sys_card]
         cv.addLayout(row2)
@@ -3219,6 +3403,155 @@ class Panel(QMainWindow):
         kv.addLayout(self.know_chips)
         cv.addWidget(know_card)
 
+        # Блок 1: живые виджеты Командного центра (Медиа / Задачи & Заметки / Погода)
+        hw_grid = QGridLayout()
+        hw_grid.setSpacing(12)
+        hw_grid.setProperty("cols", 3)
+        self._home_widgets_grid = hw_grid
+
+        media_card = self._card()
+        mdv = QVBoxLayout(media_card)
+        mdv.setContentsMargins(16, 14, 16, 14)
+        mdv.setSpacing(6)
+        mhead = QHBoxLayout()
+        mhead.addWidget(self._card_title("Сейчас играет"))
+        mhead.addStretch(1)
+        self.btn_home_media_refresh = QPushButton("↻")
+        self.btn_home_media_refresh.setObjectName("miniGhost")
+        self.btn_home_media_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_home_media_refresh.setFixedSize(28, 26)
+        self.btn_home_media_refresh.setToolTip("Обновить статус плеера")
+        self.btn_home_media_refresh.clicked.connect(
+            lambda: self.bus.send({"type": "home.action", "action": "media", "force": True}))
+        mhead.addWidget(self.btn_home_media_refresh)
+        mdv.addLayout(mhead)
+        self.home_media_title = QLabel("Сейчас ничего не играет")
+        self.home_media_title.setObjectName("sysLine")
+        self.home_media_title.setWordWrap(True)
+        self.home_media_title.setStyleSheet("font-weight:700; color:#f4f6ff;")
+        mdv.addWidget(self.home_media_title)
+        self.home_media_meta = QLabel("Системный медиа-контроль готов")
+        self.home_media_meta.setObjectName("statLabel")
+        self.home_media_meta.setWordWrap(True)
+        mdv.addWidget(self.home_media_meta, 1)
+        mctrl = QHBoxLayout()
+        mctrl.setSpacing(6)
+        self.btn_home_media_prev = QPushButton("⏮")
+        self.btn_home_media_play = QPushButton("⏯ Пауза / Старт")
+        self.btn_home_media_next = QPushButton("⏭")
+        for mb, cmd in (
+            (self.btn_home_media_prev, "prev"),
+            (self.btn_home_media_play, "play_pause"),
+            (self.btn_home_media_next, "next"),
+        ):
+            mb.setObjectName("miniGhost")
+            mb.setCursor(Qt.PointingHandCursor)
+            mb.setFixedHeight(28)
+            mb.clicked.connect(
+                lambda _chk=False, c=cmd: self.bus.send({"type": "home.action", "action": "media", "command": c}))
+        mctrl.addWidget(self.btn_home_media_prev)
+        mctrl.addWidget(self.btn_home_media_play, 1)
+        mctrl.addWidget(self.btn_home_media_next)
+        mdv.addLayout(mctrl)
+        hw_grid.addWidget(media_card, 0, 0)
+
+        tasks_card = self._card()
+        tkv = QVBoxLayout(tasks_card)
+        tkv.setContentsMargins(16, 14, 16, 14)
+        tkv.setSpacing(6)
+        thead = QHBoxLayout()
+        thead.setSpacing(6)
+        thead.addWidget(self._card_title("Задачи"))
+        self.home_tasks_badge = QLabel("0 из 0")
+        self.home_tasks_badge.setObjectName("chip")
+        thead.addWidget(self.home_tasks_badge)
+        thead.addStretch(1)
+        self.btn_hw_tab_tasks = QPushButton("Список")
+        self.btn_hw_tab_notes = QPushButton("Заметки")
+        self.btn_hw_tab_parked = QPushButton("Отложено")
+        for tb, mode_k in (
+            (self.btn_hw_tab_tasks, "tasks"),
+            (self.btn_hw_tab_notes, "notes"),
+            (self.btn_hw_tab_parked, "parked"),
+        ):
+            tb.setObjectName("miniGhost")
+            tb.setCheckable(True)
+            tb.setCursor(Qt.PointingHandCursor)
+            tb.setFixedHeight(26)
+            tb.clicked.connect(lambda _chk=False, mk=mode_k: self._home_widgets_switch_mode(mk))
+            thead.addWidget(tb)
+        self.btn_hw_tab_tasks.setChecked(True)
+        tkv.addLayout(thead)
+
+        tinp = QHBoxLayout()
+        tinp.setSpacing(6)
+        self.home_task_input = QLineEdit()
+        self.home_task_input.setMinimumWidth(0)
+        self.home_task_input.setPlaceholderText("Новая задача…")
+        self.home_task_input.returnPressed.connect(self._home_widgets_submit)
+        self.btn_home_task_add = QPushButton("＋")
+        self.btn_home_task_add.setObjectName("miniGhost")
+        self.btn_home_task_add.setCursor(Qt.PointingHandCursor)
+        self.btn_home_task_add.setFixedSize(30, 28)
+        self.btn_home_task_add.clicked.connect(self._home_widgets_submit)
+        self.btn_home_task_clear = QPushButton("Очист.")
+        self.btn_home_task_clear.setObjectName("miniGhost")
+        self.btn_home_task_clear.setCursor(Qt.PointingHandCursor)
+        self.btn_home_task_clear.setFixedHeight(28)
+        self.btn_home_task_clear.setToolTip("Убрать выполненные задачи")
+        self.btn_home_task_clear.clicked.connect(self._home_widgets_clear_done)
+        tinp.addWidget(self.home_task_input, 1)
+        tinp.addWidget(self.btn_home_task_add)
+        tinp.addWidget(self.btn_home_task_clear)
+        tkv.addLayout(tinp)
+
+        self.home_widgets_list_layout = QVBoxLayout()
+        self.home_widgets_list_layout.setContentsMargins(0, 2, 0, 0)
+        self.home_widgets_list_layout.setSpacing(4)
+        self.home_widgets_empty_lab = QLabel("Пока пусто — добавьте задачу или заметку.")
+        self.home_widgets_empty_lab.setObjectName("statLabel")
+        self.home_widgets_empty_lab.setWordWrap(True)
+        self.home_widgets_list_layout.addWidget(self.home_widgets_empty_lab)
+        tkv.addLayout(self.home_widgets_list_layout)
+        tkv.addStretch(1)
+        hw_grid.addWidget(tasks_card, 0, 1)
+
+        weather_card = self._card()
+        wv = QVBoxLayout(weather_card)
+        wv.setContentsMargins(16, 14, 16, 14)
+        wv.setSpacing(6)
+        whead = QHBoxLayout()
+        whead.addWidget(self._card_title("Погода"))
+        whead.addStretch(1)
+        self.btn_home_weather_refresh = QPushButton("↻")
+        self.btn_home_weather_refresh.setObjectName("miniGhost")
+        self.btn_home_weather_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_home_weather_refresh.setFixedSize(28, 26)
+        self.btn_home_weather_refresh.setToolTip("Запросить погоду для выбранного города")
+        self.btn_home_weather_refresh.clicked.connect(self._home_weather_refresh)
+        whead.addWidget(self.btn_home_weather_refresh)
+        wv.addLayout(whead)
+        self.home_weather_city = QLineEdit()
+        self.home_weather_city.setMinimumWidth(0)
+        self.home_weather_city.setPlaceholderText("Город (например, Москва)")
+        _w_prof = self.cfg.get("profiles", {}) or {}
+        _w_act = str(_w_prof.get("active") or "default")
+        _w_city = str(((_w_prof.get("data") or {}).get(_w_act, {}) or {}).get("user_city")
+                      or self.cfg.get("user_city") or "").strip()
+        if _w_city:
+            self.home_weather_city.setText(_w_city)
+        self.home_weather_city.returnPressed.connect(self._home_weather_refresh)
+        wv.addWidget(self.home_weather_city)
+        self.home_weather_lab = QLabel("Укажите город или нажмите ↻ для прогноза.")
+        self.home_weather_lab.setObjectName("sysLine")
+        self.home_weather_lab.setWordWrap(True)
+        self.home_weather_lab.setAlignment(Qt.AlignTop)
+        wv.addWidget(self.home_weather_lab, 1)
+        hw_grid.addWidget(weather_card, 0, 2)
+
+        self._home_widgets_cards = [media_card, tasks_card, weather_card]
+        cv.addLayout(hw_grid)
+
         # 2х2: диалоги / напоминания / действия / дорожная карта
         # (v0.9.3: перестраивается 2×2 ↔ стопка по свободному месту)
         grid2 = QGridLayout()
@@ -3248,7 +3581,18 @@ class Panel(QMainWindow):
         rv2 = QVBoxLayout(r_card)
         rv2.setContentsMargins(16, 14, 16, 14)
         rv2.setSpacing(6)
-        rv2.addWidget(self._card_title("Напоминания"))
+        rhead = QHBoxLayout()
+        rhead.addWidget(self._card_title("Напоминания"))
+        rhead.addStretch(1)
+        self.btn_home_rem_done = QPushButton("✓ Выполнено")
+        self.btn_home_rem_done.setObjectName("miniGhost")
+        self.btn_home_rem_done.setCursor(Qt.PointingHandCursor)
+        self.btn_home_rem_done.setFixedHeight(26)
+        self.btn_home_rem_done.setToolTip("Отметить ближайшее напоминание выполненным")
+        self.btn_home_rem_done.clicked.connect(self._home_reminder_done_clicked)
+        self.btn_home_rem_done.hide()
+        rhead.addWidget(self.btn_home_rem_done)
+        rv2.addLayout(rhead)
         self.home_remind = QLabel("Пока ничего не запланировано.")
         self.home_remind.setObjectName("sysLine")
         self.home_remind.setWordWrap(True)
@@ -3365,7 +3709,9 @@ class Panel(QMainWindow):
                  ("refresh", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})),
                  ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
                  ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
-                 ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)))
+                 ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)),
+                 ("globe", "Перевод экрана", lambda: self._translate_screen_clicked("ru")),
+                 ("zap", "Диктовка", lambda: self._dictate_clicked("active_window")))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
             b.setObjectName("chipBtn")
@@ -3500,6 +3846,15 @@ class Panel(QMainWindow):
             self.sys_cpu.setText(f"{cpu:.0f}%")
             self.sys_ram_lab.setText(f"{mem.used // (2**30)}/{mem.total // (2**30)} ГБ")
             try:
+                import shutil as _sh
+                du = _sh.disk_usage(os.path.abspath(os.sep))
+                if hasattr(self, "sys_disk_lab"):
+                    free_g = du.free / (1024 ** 3)
+                    tot_g = du.total / (1024 ** 3)
+                    self.sys_disk_lab.setText(f"Диск: свободно {free_g:.0f} из {tot_g:.0f} ГБ")
+            except Exception:
+                pass
+            try:
                 up = time.time() - psutil.boot_time()
                 self.sys_uptime.setText(f"{up / 3600:.1f} ч")
             except Exception:
@@ -3538,6 +3893,340 @@ class Panel(QMainWindow):
         if not self.isVisible() or self.stack.currentIndex() != self.PAGE_HOME:
             return
         self.bus.send({"type": "stats.get"})
+        self.bus.send({"type": "home.action", "action": "snapshot"})
+
+    def _home_widgets_switch_mode(self, mode: str) -> None:
+        self._home_widgets_mode = mode if mode in ("tasks", "notes", "parked") else "tasks"
+        if hasattr(self, "btn_hw_tab_tasks"):
+            self.btn_hw_tab_tasks.setChecked(self._home_widgets_mode == "tasks")
+        if hasattr(self, "btn_hw_tab_notes"):
+            self.btn_hw_tab_notes.setChecked(self._home_widgets_mode == "notes")
+        if hasattr(self, "btn_hw_tab_parked"):
+            self.btn_hw_tab_parked.setChecked(self._home_widgets_mode == "parked")
+        if hasattr(self, "home_task_input"):
+            _phs = {
+                "tasks": "Новая задача…",
+                "notes": "Новая заметка или покупка…",
+                "parked": "Отложить задачу (Park & Resume)…",
+            }
+            self.home_task_input.setPlaceholderText(_phs[self._home_widgets_mode])
+        if hasattr(self, "btn_home_task_clear"):
+            self.btn_home_task_clear.setVisible(self._home_widgets_mode == "tasks")
+        self._render_home_widgets_list()
+
+    def _home_widgets_submit(self) -> None:
+        if not hasattr(self, "home_task_input"):
+            return
+        txt = self.home_task_input.text().strip()
+        if not txt:
+            return
+        self.home_task_input.clear()
+        if self._home_widgets_mode == "notes":
+            self.bus.send({"type": "home.action", "action": "note_add", "text": txt})
+        elif self._home_widgets_mode == "parked":
+            self.bus.send({"type": "home.action", "action": "park_task", "title": txt})
+        else:
+            self.bus.send({"type": "home.action", "action": "task_add", "title": txt})
+
+    def _home_widgets_clear_done(self) -> None:
+        self.bus.send({"type": "home.action", "action": "tasks_clear_done"})
+
+    def _home_weather_refresh(self) -> None:
+        city = self.home_weather_city.text().strip() if hasattr(self, "home_weather_city") else ""
+        if hasattr(self, "home_weather_lab"):
+            self.home_weather_lab.setText("Обновляю погоду…")
+        self.bus.send({"type": "home.action", "action": "weather", "city": city, "force": True})
+
+    def _home_cleanup_clicked(self) -> None:
+        if hasattr(self, "sys_cleanup_lab"):
+            self.sys_cleanup_lab.setText("Проверяю временные папки…")
+        self.bus.send({"type": "home.action", "action": "cleanup_scan"})
+
+    def _home_reminder_done_clicked(self) -> None:
+        items = sorted(self._reminders_cache or [], key=lambda r: float(r.get("due_ts") or 0.0))
+        if not items:
+            return
+        rid = items[0].get("id")
+        if rid is not None:
+            self.bus.send({"type": "home.action", "action": "reminder_done", "id": int(rid)})
+
+    def _render_home_widgets_list(self) -> None:
+        lay = getattr(self, "home_widgets_list_layout", None)
+        if lay is None:
+            return
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        cache = getattr(self, "_home_widgets_cache", {}) or {}
+        if hasattr(self, "home_tasks_badge"):
+            self.home_tasks_badge.setText(str(cache.get("tasks_summary") or "0 из 0"))
+
+        mode = getattr(self, "_home_widgets_mode", "tasks")
+        if mode == "parked":
+            items = list(cache.get("parked") or [])
+            if not items:
+                lbl = QLabel("Отложенных задач пока нет — добавьте выше (Park & Resume).")
+                lbl.setObjectName("statLabel")
+                lbl.setWordWrap(True)
+                lay.addWidget(lbl)
+                return
+            for entry in items[:6]:
+                eid = str(entry.get("id") or "")
+                title = str(entry.get("title") or "")
+                st = str(entry.get("status") or "parked")
+                row_w = QWidget()
+                rh = QHBoxLayout(row_w)
+                rh.setContentsMargins(0, 0, 0, 0)
+                rh.setSpacing(6)
+                lbl = QLabel(("✓ " if st == "resumed" else "⏸ ") + title)
+                lbl.setObjectName("sysLine")
+                if st == "resumed":
+                    lbl.setStyleSheet("color: #34d399;")
+                lbl.setToolTip(str(entry.get("context") or entry.get("note") or title))
+                btn_res = QPushButton("▶")
+                btn_res.setObjectName("miniGhost")
+                btn_res.setCursor(Qt.PointingHandCursor)
+                btn_res.setFixedSize(24, 22)
+                btn_res.setToolTip("Возобновить задачу (Resume)")
+                btn_res.clicked.connect(
+                    lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "resume_task", "id": item_id})
+                )
+                btn_del = QPushButton("×")
+                btn_del.setObjectName("miniGhost")
+                btn_del.setCursor(Qt.PointingHandCursor)
+                btn_del.setFixedSize(22, 22)
+                btn_del.setToolTip("Удалить")
+                btn_del.clicked.connect(
+                    lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "delete_parked", "id": item_id})
+                )
+                rh.addWidget(lbl, 1)
+                rh.addWidget(btn_res)
+                rh.addWidget(btn_del)
+                lay.addWidget(row_w)
+            return
+
+        items = list(cache.get("notes" if mode == "notes" else "tasks") or [])
+        if not items:
+            lbl = QLabel("Заметок пока нет." if mode == "notes" else "Задач пока нет — добавьте выше.")
+            lbl.setObjectName("statLabel")
+            lbl.setWordWrap(True)
+            lay.addWidget(lbl)
+            return
+
+        for entry in items[:6]:
+            eid = str(entry.get("id") or "")
+            label = str(entry.get("text" if mode == "notes" else "title") or "")
+            done = bool(entry.get("done"))
+            row_w = QWidget()
+            rh = QHBoxLayout(row_w)
+            rh.setContentsMargins(0, 0, 0, 0)
+            rh.setSpacing(6)
+            cb = QCheckBox(label)
+            cb.setChecked(done)
+            if done:
+                cb.setStyleSheet("color: #7e88ad; text-decoration: line-through;")
+            toggle_act = "note_toggle" if mode == "notes" else "task_toggle"
+            del_act = "note_delete" if mode == "notes" else "task_delete"
+            cb.toggled.connect(
+                lambda _c=False, act=toggle_act, item_id=eid: self.bus.send({"type": "home.action", "action": act, "id": item_id})
+            )
+            btn_del = QPushButton("×")
+            btn_del.setObjectName("miniGhost")
+            btn_del.setCursor(Qt.PointingHandCursor)
+            btn_del.setFixedSize(22, 22)
+            btn_del.setToolTip("Удалить")
+            btn_del.clicked.connect(
+                lambda _c=False, act=del_act, item_id=eid: self.bus.send({"type": "home.action", "action": act, "id": item_id})
+            )
+            rh.addWidget(cb, 1)
+            rh.addWidget(btn_del)
+            lay.addWidget(row_w)
+
+    def _apply_home_widgets(self, msg: dict) -> None:
+        cache = dict(getattr(self, "_home_widgets_cache", {}) or {})
+        for k in ("tasks", "notes", "parked", "tasks_done", "tasks_total", "tasks_summary", "notes_total", "parked_total"):
+            if k in msg:
+                cache[k] = msg[k]
+        if isinstance(msg.get("media"), dict):
+            cache["media"] = dict(msg["media"])
+        if isinstance(msg.get("weather"), dict):
+            cache["weather"] = dict(msg["weather"])
+        if isinstance(msg.get("system"), dict):
+            cache["system"] = dict(msg["system"])
+        if isinstance(msg.get("cleanup"), dict):
+            cache["cleanup"] = dict(msg["cleanup"])
+        self._home_widgets_cache = cache
+
+        if msg.get("action") == "resume_task" and msg.get("ok") and msg.get("summary"):
+            try:
+                self._toast("Park & Resume", str(msg["summary"]), 5000)
+            except Exception:
+                pass
+
+        if any(k in msg for k in ("tasks", "notes", "parked", "tasks_summary")):
+            self._render_home_widgets_list()
+
+        media = cache.get("media")
+        if isinstance(media, dict):
+            if hasattr(self, "home_media_title"):
+                title = str(media.get("title") or "").strip()
+                artist = str(media.get("artist") or "").strip()
+                if title and artist:
+                    self.home_media_title.setText(f"{artist} — {title}")
+                elif title:
+                    self.home_media_title.setText(title)
+                else:
+                    self.home_media_title.setText(str(media.get("status_text") or "Сейчас ничего не играет"))
+            if hasattr(self, "home_media_meta"):
+                app_s = str(media.get("source_app") or "").strip()
+                st_word = "Играет" if media.get("playing") else ("На паузе" if media.get("title") else "Ожидание")
+                meta = f"{st_word}" + (f" · {app_s}" if app_s else "")
+                self.home_media_meta.setText(meta)
+            if self.island is not None:
+                try:
+                    self.island.model.set_media(media)
+                    self.island.refresh_display()
+                except Exception:
+                    pass
+
+        if self.island is not None:
+            try:
+                act_name = str(msg.get("action") or "")
+                if act_name == "volume_step" and msg.get("level") is not None:
+                    self.island.model.push_hud(
+                        "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
+                        ttl_sec=2.0, accent="#38BDF8",
+                    )
+                    self.island.refresh_display()
+                elif act_name == "brightness_step" and msg.get("level") is not None:
+                    self.island.model.push_hud(
+                        "☀", f"Яркость {int(msg['level'])}%", "Колесо справа / Shift+колесо",
+                        ttl_sec=2.0, accent="#FBBF24",
+                    )
+                    self.island.refresh_display()
+                if isinstance(msg.get("shelf"), list):
+                    self.island.model.set_shelf_items(msg["shelf"])
+                    self.island.refresh_display()
+                if isinstance(msg.get("hud"), dict):
+                    hd = msg["hud"]
+                    self.island.model.push_hud(
+                        str(hd.get("badge") or "✦"),
+                        str(hd.get("title") or "Ной"),
+                        str(hd.get("text") or ""),
+                        ttl_sec=float(hd.get("ttl_sec") or 2.4),
+                        accent=str(hd.get("accent") or "#38BDF8"),
+                    )
+                    self.island.refresh_display()
+            except Exception:
+                pass
+
+        weather = cache.get("weather")
+        if isinstance(weather, dict) and hasattr(self, "home_weather_lab"):
+            self.home_weather_lab.setText(str(weather.get("summary") or "Укажите город или нажмите ↻."))
+            w_city = str(weather.get("city") or "").strip()
+            if w_city and hasattr(self, "home_weather_city") and not self.home_weather_city.text().strip():
+                self.home_weather_city.setText(w_city)
+
+        sys_m = cache.get("system")
+        if isinstance(sys_m, dict):
+            if hasattr(self, "sys_gpu_lab"):
+                gname = sys_m.get("gpu_name")
+                gutil = sys_m.get("gpu_util_pct")
+                vused = sys_m.get("gpu_vram_used_gb")
+                vtot = sys_m.get("gpu_vram_total_gb")
+                if gname:
+                    util_txt = f" · {gutil:.0f}%" if gutil is not None else ""
+                    vram_txt = f" · VRAM {vused:.1f}/{vtot:.1f} ГБ" if (vused is not None and vtot) else ""
+                    self.sys_gpu_lab.setText(f"GPU: {gname}{util_txt}{vram_txt}")
+                else:
+                    self.sys_gpu_lab.setText("GPU: встроенная графика / режим CPU")
+            if hasattr(self, "sys_disk_lab") and sys_m.get("disk_free_gb") is not None:
+                self.sys_disk_lab.setText(
+                    f"Диск: свободно {sys_m.get('disk_free_gb'):.0f} из {sys_m.get('disk_total_gb'):.0f} ГБ"
+                )
+            if hasattr(self, "sys_mood_lab") and sys_m.get("mood_line"):
+                self.sys_mood_lab.setText(str(sys_m.get("mood_line")))
+
+        cleanup = cache.get("cleanup")
+        if isinstance(cleanup, dict) and hasattr(self, "sys_cleanup_lab"):
+            self.sys_cleanup_lab.setText(str(cleanup.get("summary") or ""))
+
+    def _apply_translator_result(self, msg: dict) -> None:
+        try:
+            if getattr(self, "_translator_popup", None) is None:
+                from noah.screen_translator import create_translation_popup
+                pop = create_translation_popup()
+                pop.refresh_requested.connect(self._translate_screen_clicked)
+                pop.speak_requested.connect(
+                    lambda t: self.speaker.say(t, force=True) if (self.speaker is not None and t) else None
+                )
+                self._translator_popup = pop
+            self._translator_popup.set_result(msg)
+        except Exception as exc:
+            txt = str(msg.get("translated_text") or msg.get("source_text") or msg.get("error") or "")
+            if txt:
+                self._show_banner("Экранный переводчик", txt[:320], 9000)
+            log.debug("translator popup fallback: %s", exc)
+
+    def _open_quick_palette(self) -> None:
+        try:
+            if getattr(self, "_quick_palette", None) is None:
+                from noah.quick_palette import create_quick_palette_widget
+                self._quick_palette = create_quick_palette_widget(self._execute_palette_cmd)
+            self._quick_palette.open_centered()
+        except Exception as exc:
+            log.debug("quick palette error: %s", exc)
+            self._focus_search()
+
+    def _execute_palette_cmd(self, cmd: dict) -> None:
+        cid = str(cmd.get("id") or "")
+        payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+        if cid and cid not in ("calc.result", "chat.ask"):
+            self.bus.send({"type": "palette.action", "action": "record", "command_id": cid})
+        kind = str(payload.get("kind") or "")
+        if kind == "copy":
+            txt = str(payload.get("text") or "")
+            if txt:
+                QApplication.clipboard().setText(txt)
+                self._toast("Палитра команд", f"Скопировано: {txt}", 3000)
+            return
+        if kind == "nav":
+            attr = str(payload.get("page") or "")
+            idx = getattr(self, attr, None)
+            if isinstance(idx, int):
+                self._switch_page(idx)
+            return
+        if kind == "ui":
+            uc = str(payload.get("cmd") or "")
+            if uc == "dictate":
+                self._dictate_clicked("active_window")
+            elif uc == "translate_screen":
+                self._translate_screen_clicked("ru")
+            return
+        if kind == "action":
+            self.bus.send({
+                "type": "quick.run",
+                "name": str(payload.get("name") or ""),
+                "args": dict(payload.get("args") or {}),
+            })
+            return
+        if kind == "bus":
+            bmsg = dict(payload.get("msg") or {})
+            if bmsg:
+                self.bus.send(bmsg)
+            return
+        if kind == "chat":
+            qtxt = str(payload.get("text") or "").strip()
+            if qtxt:
+                self._switch_page(self.PAGE_CHAT)
+                if hasattr(self, "chat_in"):
+                    self.chat_in.setPlainText(qtxt)
+                    self._send_chat()
 
     @property
     def _ss_watching_val(self) -> bool:
@@ -3638,6 +4327,8 @@ class Panel(QMainWindow):
         chat_split = QSplitter(Qt.Horizontal)
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
+        self.chat_view.setOpenLinks(False)
+        self.chat_view.anchorClicked.connect(self._on_chat_anchor_clicked)
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
         self.chat_view.setStyleSheet(
@@ -3698,6 +4389,13 @@ class Panel(QMainWindow):
         self.attach_btn.setStyleSheet("padding: 0px; font-size: 16px;")
         self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
         self.attach_btn.clicked.connect(self._attach_files_clicked)
+        self.dictate_chat_btn = QPushButton("📝")
+        self.dictate_chat_btn.setObjectName("ghost")
+        self.dictate_chat_btn.setCursor(Qt.PointingHandCursor)
+        self.dictate_chat_btn.setFixedSize(44, 42)
+        self.dictate_chat_btn.setStyleSheet("padding: 0px; font-size: 16px;")
+        self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
+        self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
         self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V / 📎) — Enter отправит")
         self.input.setFixedHeight(42)
@@ -3728,6 +4426,7 @@ class Panel(QMainWindow):
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
         row.addWidget(self.attach_btn)
+        row.addWidget(self.dictate_chat_btn)
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
@@ -3865,12 +4564,20 @@ class Panel(QMainWindow):
                 self.remind_list.addItem(row)
             self.remind_result.setText(f"Активных напоминаний: {len(items)}.")
         near = sorted(items, key=lambda r: r.get("due_ts", 0))[:3]
+        if hasattr(self, "btn_home_rem_done"):
+            self.btn_home_rem_done.setVisible(bool(near))
         if near:
             lines = [f"{time.strftime('%d.%m %H:%M', time.localtime(r.get('due_ts', 0)))} — {r.get('text', '')}"
                      for r in near]
             self.home_remind.setText("\n".join(lines))
         else:
             self.home_remind.setText("Пока ничего не запланировано.")
+        if self.island is not None:
+            try:
+                self.island.model.set_reminders(items)
+                self.island.refresh_display()
+            except Exception:
+                pass
 
     def _fill_notifications(self, items: list[dict]) -> None:
         """Архив уведомлений — общий для всех профилей (v0.8.0)."""
@@ -3962,6 +4669,52 @@ class Panel(QMainWindow):
         prow.addWidget(b_pref_del)
         pv.addLayout(prow)
         v.addWidget(prefs_card)
+
+        # ---- Блок 9: Единый редактор фактов памяти «Что Ной знает» + Ночной дайджест ----
+        facts_card = self._card()
+        fv = QVBoxLayout(facts_card)
+        fv.setContentsMargins(16, 14, 16, 14)
+        fv.setSpacing(8)
+        fhead = FlowLayout(margin=0, spacing=8)
+        fhead.addWidget(self._card_title("Факты памяти и Ночной дайджест"))
+        self.btn_mem_digest = QPushButton("🌙 Собрать дайджест")
+        self.btn_mem_digest.setObjectName("ghost")
+        self.btn_mem_digest.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_digest.clicked.connect(
+            lambda: self.bus.send({"type": "mind.action", "action": "daily_digest", "hours": 24})
+        )
+        self.btn_mem_facts_refresh = QPushButton("↻ Обновить факты")
+        self.btn_mem_facts_refresh.setObjectName("ghost")
+        self.btn_mem_facts_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_facts_refresh.clicked.connect(
+            lambda: self.bus.send({"type": "mind.action", "action": "what_i_know"})
+        )
+        self.btn_mem_fact_edit = QPushButton("✎ Править")
+        self.btn_mem_fact_edit.setObjectName("ghost")
+        self.btn_mem_fact_edit.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_fact_edit.clicked.connect(self._mem_fact_edit_clicked)
+        self.btn_mem_fact_del = QPushButton("✕ Забыть")
+        self.btn_mem_fact_del.setObjectName("danger")
+        self.btn_mem_fact_del.setCursor(Qt.PointingHandCursor)
+        self.btn_mem_fact_del.clicked.connect(self._mem_fact_del_clicked)
+        fhead.addWidget(self.btn_mem_digest)
+        fhead.addWidget(self.btn_mem_facts_refresh)
+        fhead.addWidget(self.btn_mem_fact_edit)
+        fhead.addWidget(self.btn_mem_fact_del)
+        fv.addLayout(fhead)
+
+        self.mem_facts_list = QListWidget()
+        self.mem_facts_list.setMaximumHeight(165)
+        fv.addWidget(self.mem_facts_list)
+
+        self.mem_digest_lab = QLabel(
+            "Нажмите «Собрать дайджест», чтобы увидеть сводку новых фактов, "
+            "отложенных задач (Park & Resume) и напоминаний за последние 24 часа."
+        )
+        self.mem_digest_lab.setObjectName("pageSub")
+        self.mem_digest_lab.setWordWrap(True)
+        fv.addWidget(self.mem_digest_lab)
+        v.addWidget(facts_card)
 
         self.clear_btn = QPushButton(f"Стереть диалоги профиля «{self._profile_v}»")
         self.clear_btn.setObjectName("danger")
@@ -4070,6 +4823,43 @@ class Panel(QMainWindow):
             return
         idx = rows.index(val)
         self.bus.send({"type": "prefs.delete", "id": self._prefs_cache[idx]["id"]})
+
+    def _mem_fill_facts(self, items: list[dict]) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        if lst is None:
+            return
+        lst.clear()
+        self._mem_facts_cache = list(items or [])
+        for it in self._mem_facts_cache[:80]:
+            nid = it.get("id")
+            topic = f"[{it['topic']}] " if it.get("topic") else ""
+            txt = str(it.get("content") or "").strip()
+            row = QListWidgetItem(f"#{nid} · {topic}{txt[:140]}")
+            row.setData(Qt.UserRole, nid)
+            row.setData(Qt.UserRole + 1, txt)
+            lst.addItem(row)
+
+    def _mem_fact_edit_clicked(self) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        item = lst.currentItem() if lst is not None else None
+        if item is None:
+            return
+        nid = item.data(Qt.UserRole)
+        cur_txt = str(item.data(Qt.UserRole + 1) or "")
+        new_txt, ok = QInputDialog.getText(
+            self, "Редактировать факт памяти", f"Факт #{nid}:", text=cur_txt
+        )
+        if ok and new_txt.strip() and nid is not None:
+            self.bus.send({"type": "mind.action", "action": "edit", "id": int(nid), "content": new_txt.strip()})
+
+    def _mem_fact_del_clicked(self) -> None:
+        lst = getattr(self, "mem_facts_list", None)
+        item = lst.currentItem() if lst is not None else None
+        if item is None:
+            return
+        nid = item.data(Qt.UserRole)
+        if nid is not None:
+            self.bus.send({"type": "mind.action", "action": "forget", "id": int(nid)})
 
     def _clear_memory(self) -> None:
         box = QMessageBox(self)
@@ -4255,7 +5045,7 @@ class Panel(QMainWindow):
         odv.addWidget(self.mind_mod_result)
         v.addWidget(mod_card)
 
-        # ---------------- граф знаний (v0.33.27)
+        # ---------------- граф знаний (v0.33.27 + Блок 3 интерактивный холст)
         gr_card = self._card()
         gv = QVBoxLayout(gr_card)
         gv.setContentsMargins(16, 14, 16, 14)
@@ -4263,6 +5053,11 @@ class Panel(QMainWindow):
         ghead = QHBoxLayout()
         ghead.addWidget(self._card_title("Граф знаний — связи между сущностями"))
         ghead.addStretch(1)
+        b_gsync = QPushButton("↻ Синхронизировать из памяти")
+        b_gsync.setObjectName("ghost")
+        b_gsync.setCursor(Qt.PointingHandCursor)
+        b_gsync.clicked.connect(self._mind_graph_sync)
+        ghead.addWidget(b_gsync)
         b_gstat = QPushButton("Статистика")
         b_gstat.setObjectName("ghost")
         b_gstat.setCursor(Qt.PointingHandCursor)
@@ -4281,6 +5076,13 @@ class Panel(QMainWindow):
         grow.addWidget(b_gfind)
         grow.addStretch(1)
         gv.addLayout(grow)
+        try:
+            from noah.knowledge_graph_view import create_knowledge_graph_canvas
+            self.mind_graph_canvas = create_knowledge_graph_canvas(gr_card)
+            self.mind_graph_canvas.nodeSelected.connect(self._on_graph_node_selected)
+            gv.addWidget(self.mind_graph_canvas)
+        except Exception:
+            self.mind_graph_canvas = None
         self.mind_graph_v = QLabel("Граф знаний: вызовите статистику или поищите сущность.")
         self.mind_graph_v.setObjectName("pageSub")
         self.mind_graph_v.setWordWrap(True)
@@ -4345,6 +5147,7 @@ class Panel(QMainWindow):
         self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
         self.bus.send({"type": "mind.list", "kind": "modules"})
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
         self.bus.send({"type": "agents.status"})
 
     def _refresh_agents_pool(self) -> None:
@@ -4987,6 +5790,14 @@ class Panel(QMainWindow):
                 "type": "security.action", "action": a,
             }))
             r.addWidget(b)
+        b_game_coach = QPushButton("🎯 Игровой коуч")
+        b_game_coach.setObjectName("ghost")
+        b_game_coach.setCursor(Qt.PointingHandCursor)
+        b_game_coach.setToolTip("Определить игру, снять экран и дать честную подсказку.")
+        b_game_coach.clicked.connect(lambda: self.bus.send({
+            "type": "game_coach.action", "action": "coach",
+        }))
+        r.addWidget(b_game_coach)
         self.btn_sec_clean_leftovers = QPushButton("♻️ Убрать найденные в карантин")
         self.btn_sec_clean_leftovers.setObjectName("ghost")
         self.btn_sec_clean_leftovers.setCursor(Qt.PointingHandCursor)
@@ -5019,6 +5830,40 @@ class Panel(QMainWindow):
         )
         cv.addWidget(self.security_out)
         v.addWidget(c)
+
+        hx_card = self._card()
+        hxv = QVBoxLayout(hx_card)
+        hxv.setContentsMargins(16, 14, 16, 14)
+        hxv.setSpacing(8)
+        hxv.addWidget(self._card_title("🧬 NeMo Helix: Guardrails, Agent Hardener, Compass & Evals"))
+        self.ed_helix_input = QLineEdit()
+        self.ed_helix_input.setPlaceholderText("Текст/промпт для проверки Guardrails, PII-скана или Prompt Master…")
+        hxv.addWidget(self.ed_helix_input)
+        hx_row = FlowLayout(margin=0, spacing=8)
+        for lbl, act in (
+            ("🧬 Статус Helix", "status"),
+            ("⚔ Hardener (War-Game)", "harden"),
+            ("🧭 Compass (Трейсы)", "compass"),
+            ("📊 Evals (Closed-Book)", "eval"),
+            ("✍ Eval Author", "author_eval"),
+            ("🔍 PII/Secret Скан", "pii_scan"),
+            ("🛡 Проверить Guardrail", "guardrail"),
+            ("✨ Prompt Master", "prompt_master"),
+        ):
+            bhx = QPushButton(lbl)
+            bhx.setObjectName("ghost")
+            bhx.setCursor(Qt.PointingHandCursor)
+            bhx.clicked.connect(lambda _=False, a=act: self.bus.send({
+                "type": "helix.action",
+                "action": a,
+                "text": self.ed_helix_input.text().strip(),
+                "prompt": self.ed_helix_input.text().strip(),
+                "target": self.ed_helix_input.text().strip(),
+            }))
+            hx_row.addWidget(bhx)
+        hxv.addLayout(hx_row)
+        v.addWidget(hx_card)
+
         v.addStretch(1)
         return w
 
@@ -5100,11 +5945,155 @@ class Panel(QMainWindow):
         cv.addLayout(r)
         self.automation_out = QPlainTextEdit()
         self.automation_out.setReadOnly(True)
-        self.automation_out.setMinimumHeight(220)
+        self.automation_out.setMinimumHeight(200)
         cv.addWidget(self.automation_out)
         v.addWidget(c)
+
+        # Блок 4: Визуальный конструктор многошаговых сценариев (Workflow Builder)
+        wf_card = self._card()
+        wfv = QVBoxLayout(wf_card)
+        wfv.setContentsMargins(16, 14, 16, 14)
+        wfv.setSpacing(8)
+        wfv.addWidget(self._card_title("Визуальный конструктор сценариев (Workflow Builder)"))
+        wf_row = QHBoxLayout()
+        self.wf_tpl_cmb = QComboBox()
+        self.wf_tpl_cmb.addItem("Шаблон: Контроль здоровья ПК", "system_health_watch")
+        self.wf_tpl_cmb.addItem("Шаблон: Сводка дня и Companion Life", "companion_pulse")
+        self.wf_tpl_cmb.addItem("Шаблон: Быстрый аудит проекта", "dev_quick_audit")
+        _no_wheel(self.wf_tpl_cmb)
+        wf_row.addWidget(self.wf_tpl_cmb, 1)
+        for lbl, wact in (
+            ("➕ Из шаблона", "wf_create_template"),
+            ("➕ Добавить шаг", "wf_add_step"),
+            ("▶ Запустить цепочку", "wf_run"),
+            ("↻ Список", "wf_list"),
+            ("📤 Экспорт в n8n", "wf_export_n8n"),
+        ):
+            wb = QPushButton(lbl)
+            wb.setObjectName("ghost")
+            wb.setCursor(Qt.PointingHandCursor)
+            wb.clicked.connect(lambda _=False, a=wact: self.bus.send({
+                "type": "automation.action",
+                "action": a,
+                "name": self.auto_rule_name.text().strip(),
+                "template_id": str(self.wf_tpl_cmb.currentData() or "system_health_watch"),
+                "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
+                "step_title": self.auto_rule_act.text().strip() or "Шаг",
+            }))
+            wf_row.addWidget(wb)
+        wfv.addLayout(wf_row)
+        try:
+            from noah.workflow_builder import create_workflow_canvas
+            self.wf_canvas = create_workflow_canvas(wf_card)
+            wfv.addWidget(self.wf_canvas)
+        except Exception:
+            self.wf_canvas = None
+        v.addWidget(wf_card)
+
+        # ---- Блок 11: Канбан-доска идей и сценариев (workflows.json) ----
+        kb_card = self._card()
+        kbv = QVBoxLayout(kb_card)
+        kbv.setContentsMargins(16, 14, 16, 14)
+        kbv.setSpacing(8)
+        kbv.addWidget(self._card_title("Канбан-доска: Идея → План → В работе → Готово"))
+        kb_ctrl = FlowLayout(margin=0, spacing=8)
+        self.kb_title_ed = QLineEdit()
+        self.kb_title_ed.setPlaceholderText("Новая идея или задача для доски…")
+        self.kb_title_ed.setMinimumWidth(220)
+        self.kb_col_cmb = QComboBox()
+        for col_k, col_lbl in (("idea", "Идея"), ("plan", "План"), ("doing", "В работе"), ("done", "Готово")):
+            self.kb_col_cmb.addItem(col_lbl, col_k)
+        _no_wheel(self.kb_col_cmb)
+        btn_kb_add = QPushButton("＋ Карточка")
+        btn_kb_add.setObjectName("primary")
+        btn_kb_add.setCursor(Qt.PointingHandCursor)
+        btn_kb_add.clicked.connect(self._kanban_add_clicked)
+        btn_kb_move = QPushButton("↪ Перенести в колонку")
+        btn_kb_move.setObjectName("ghost")
+        btn_kb_move.setCursor(Qt.PointingHandCursor)
+        btn_kb_move.clicked.connect(self._kanban_move_clicked)
+        btn_kb_del = QPushButton("✕ Удалить")
+        btn_kb_del.setObjectName("danger")
+        btn_kb_del.setCursor(Qt.PointingHandCursor)
+        btn_kb_del.clicked.connect(self._kanban_del_clicked)
+        btn_kb_ref = QPushButton("↻ Обновить")
+        btn_kb_ref.setObjectName("ghost")
+        btn_kb_ref.setCursor(Qt.PointingHandCursor)
+        btn_kb_ref.clicked.connect(lambda: self.bus.send({"type": "automation.action", "action": "wf_kanban_board"}))
+        kb_ctrl.addWidget(self.kb_title_ed)
+        kb_ctrl.addWidget(self.kb_col_cmb)
+        kb_ctrl.addWidget(btn_kb_add)
+        kb_ctrl.addWidget(btn_kb_move)
+        kb_ctrl.addWidget(btn_kb_del)
+        kb_ctrl.addWidget(btn_kb_ref)
+        kbv.addLayout(kb_ctrl)
+
+        kb_cols_row = QHBoxLayout()
+        kb_cols_row.setSpacing(8)
+        self._kanban_lists: dict[str, QListWidget] = {}
+        for col_k, col_lbl in (("idea", "💡 Идея"), ("plan", "🗺 План"), ("doing", "⚙ В работе"), ("done", "✅ Готово")):
+            col_box = QVBoxLayout()
+            col_box.setSpacing(4)
+            col_box.addWidget(QLabel(col_lbl))
+            lst = QListWidget()
+            lst.setMaximumHeight(130)
+            lst.itemClicked.connect(lambda _it, ck=col_k: self._kanban_select_col(ck))
+            self._kanban_lists[col_k] = lst
+            col_box.addWidget(lst)
+            kb_cols_row.addLayout(col_box, 1)
+        kbv.addLayout(kb_cols_row)
+        self._kanban_active_col = "idea"
+        v.addWidget(kb_card)
         v.addStretch(1)
         return w
+
+    def _kanban_select_col(self, col_k: str) -> None:
+        self._kanban_active_col = str(col_k or "idea")
+
+    def _kanban_selected_card_id(self) -> str:
+        lists = getattr(self, "_kanban_lists", {}) or {}
+        act_col = getattr(self, "_kanban_active_col", "idea")
+        ordered = [act_col] + [k for k in lists if k != act_col]
+        for ck in ordered:
+            lst = lists.get(ck)
+            if lst is not None and lst.currentItem() is not None:
+                cid = str(lst.currentItem().data(Qt.UserRole) or "")
+                if cid:
+                    return cid
+        return ""
+
+    def _kanban_add_clicked(self) -> None:
+        ttl = self.kb_title_ed.text().strip() if hasattr(self, "kb_title_ed") else ""
+        if not ttl:
+            return
+        col = str(self.kb_col_cmb.currentData() or "idea")
+        self.kb_title_ed.clear()
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_add", "title": ttl, "column": col})
+
+    def _kanban_move_clicked(self) -> None:
+        cid = self._kanban_selected_card_id()
+        if not cid:
+            return
+        col = str(self.kb_col_cmb.currentData() or "plan")
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_move", "card_id": cid, "column": col})
+
+    def _kanban_del_clicked(self) -> None:
+        cid = self._kanban_selected_card_id()
+        if not cid:
+            return
+        self.bus.send({"type": "automation.action", "action": "wf_kanban_delete", "card_id": cid})
+
+    def _fill_kanban_board(self, kb: dict) -> None:
+        lists = getattr(self, "_kanban_lists", {}) or {}
+        cols = kb.get("columns") if isinstance(kb, dict) else {}
+        if not isinstance(cols, dict):
+            return
+        for ck, lst in lists.items():
+            lst.clear()
+            for card in (cols.get(ck) or [])[:30]:
+                it = QListWidgetItem(str(card.get("title") or ""))
+                it.setData(Qt.UserRole, str(card.get("id") or ""))
+                lst.addItem(it)
 
     def _search_agents_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
@@ -5126,7 +6115,7 @@ class Panel(QMainWindow):
         self.sa_doc_path = QLineEdit()
         self.sa_doc_path.setPlaceholderText("Путь к документу (.md, .txt, .docx, .pdf) для DeepDoc RAG…")
         self._reg_i18n(self.sa_doc_path, "search_agents.doc_ph", "placeholder")
-        b_sa_browse = QPushButton("📄 Обзор…")
+        b_sa_browse = QPushButton("📄 Файл…")
         b_sa_browse.setObjectName("ghost")
         b_sa_browse.setCursor(Qt.PointingHandCursor)
         self._reg_i18n(b_sa_browse, "btn.browse", "text")
@@ -5134,13 +6123,26 @@ class Panel(QMainWindow):
             self.sa_doc_path, mode="file", caption="Документ для индексации",
             filt="Documents (*.md *.txt *.docx *.pdf *.py);;All Files (*)",
         ))
+        b_sa_folder = QPushButton("📁 Папка…")
+        b_sa_folder.setObjectName("ghost")
+        b_sa_folder.setCursor(Qt.PointingHandCursor)
+        b_sa_folder.clicked.connect(lambda: self._browse_into(
+            self.sa_doc_path, mode="dir", caption="Папка проекта или документов для RAG / Code-агента",
+        ))
         doc_row.addWidget(self.sa_doc_path, 1)
         doc_row.addWidget(b_sa_browse)
+        doc_row.addWidget(b_sa_folder)
         cv.addLayout(doc_row)
         r = FlowLayout(margin=0, spacing=8)
         for lbl, key, act in (
             ("🔎 FTS5 поиск", "search_agents.fts", "fts_search"),
             ("📑 В RAG (DeepDoc)", "search_agents.ingest", "ingest_doc"),
+            ("📁 Добавить папку в RAG", "search_agents.rag_add", "rag_add_folder"),
+            ("↻ Обновить папки RAG", "search_agents.rag_sync", "rag_sync"),
+            ("📚 Поиск по папкам RAG", "search_agents.rag_query", "rag_query"),
+            ("🧭 Code-агент: обзор", "search_agents.code_inspect", "code_inspect"),
+            ("📝 Code-агент: план", "search_agents.code_plan", "code_plan"),
+            ("🧪 Code-агент: проверки", "search_agents.code_check", "code_check"),
             ("🚀 Запустить в браузере", "search_agents.browser_run", "browser_search"),
             ("🌐 Browser статус", "search_agents.browser", "browser_status"),
             ("⬇ Установить Browser-use", "search_agents.browser_install", "browser_install"),
@@ -5391,12 +6393,17 @@ class Panel(QMainWindow):
         self.avp_cb_roam = QCheckBox("Гулять по экрану")
         self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
         self.avp_cb_roam.toggled.connect(self._on_avatar_roaming_toggled)
+        self.avp_cb_perch = QCheckBox("Садиться на окна")
+        self.avp_cb_perch.setChecked(bool(self.cfg.get("ui", {}).get("avatar_perch", True)))
+        self.avp_cb_perch.setToolTip("Во время прогулки аватар может присаживаться на верхнюю кромку открытых окон.")
+        self.avp_cb_perch.toggled.connect(self._on_avatar_perching_toggled)
         btn_reset_pos = QPushButton("⌖ Сбросить место")
         btn_reset_pos.setObjectName("miniGhost")
         btn_reset_pos.setCursor(Qt.PointingHandCursor)
         btn_reset_pos.clicked.connect(self._avatar_reset_position)
         vis_row.addWidget(self.avp_cb_show)
         vis_row.addWidget(self.avp_cb_roam)
+        vis_row.addWidget(self.avp_cb_perch)
         vis_row.addWidget(btn_reset_pos)
         form.addRow("Оверлей:", vis_row)
         cv.addLayout(form)
@@ -5592,6 +6599,10 @@ class Panel(QMainWindow):
             self.avp_cb_roam.blockSignals(True)
             self.avp_cb_roam.setChecked(bool(self.cfg.get("ui", {}).get("avatar_roaming", True)))
             self.avp_cb_roam.blockSignals(False)
+        if hasattr(self, "avp_cb_perch"):
+            self.avp_cb_perch.blockSignals(True)
+            self.avp_cb_perch.setChecked(bool(self.cfg.get("ui", {}).get("avatar_perch", True)))
+            self.avp_cb_perch.blockSignals(False)
         self._relayout_avatar_page()
         self._rebuild_avatar_gallery()
 
@@ -5904,6 +6915,22 @@ class Panel(QMainWindow):
         try:
             fresh = cfgmod.load()
             fresh.setdefault("ui", {})["avatar_roaming"] = val
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _on_avatar_perching_toggled(self, checked: bool) -> None:
+        val = bool(checked)
+        self.cfg.setdefault("ui", {})["avatar_perch"] = val
+        if self.avatar is not None and hasattr(self.avatar, "set_perching"):
+            self.avatar.set_perching(val)
+        if hasattr(self, "avp_cb_perch"):
+            self.avp_cb_perch.blockSignals(True)
+            self.avp_cb_perch.setChecked(val)
+            self.avp_cb_perch.blockSignals(False)
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["avatar_perch"] = val
             cfgmod.save(fresh)
         except Exception:
             pass
@@ -6285,13 +7312,30 @@ class Panel(QMainWindow):
 
     def _mind_graph_stats(self) -> None:
         self.bus.send({"type": "mind.action", "action": "graph_stats"})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
+
+    def _mind_graph_sync(self) -> None:
+        self.mind_graph_v.setText("Синхронизирую память, проекты и предпочтения в граф…")
+        self.bus.send({"type": "mind.action", "action": "graph_sync"})
+
+    def _on_graph_node_selected(self, name: str) -> None:
+        nm = str(name or "").strip()
+        if not nm:
+            return
+        if hasattr(self, "mind_graph_text"):
+            self.mind_graph_text.setText(nm)
+        self.bus.send({"type": "mind.action", "action": "graph_query", "name": nm})
 
     def _mind_graph_find(self) -> None:
         name = self.mind_graph_text.text().strip()
         if not name:
+            self.bus.send({"type": "mind.action", "action": "graph_snapshot"})
             return
+        if getattr(self, "mind_graph_canvas", None) is not None:
+            self.mind_graph_canvas.set_selected(name)
         self.bus.send({"type": "mind.action", "action": "graph_query",
                        "name": name})
+        self.bus.send({"type": "mind.action", "action": "graph_snapshot", "query": name})
 
     def _fill_mind_notes(self, items: list) -> None:
         self.mind_notes_list.clear()
@@ -6916,6 +7960,32 @@ class Panel(QMainWindow):
         self.cmb_route.setCurrentText(self.cfg["brains"].get("route_mode", "local_first"))
         _no_wheel(self.cmb_route)
         flr.addRow("Режим:", self.cmb_route)
+        _hx_cfg = self.cfg.get("helix", {}) or {}
+        _hx_sw = _hx_cfg.get("switchyard", {}) or {}
+        self.cmb_helix_guardrails = QComboBox()
+        for _glbl, _gval in (
+            ("Стандартный (блокировка инъекций в каналах и гостях)", "standard"),
+            ("Строгий (строгая фильтрация jailbreak и PII)", "strict"),
+            ("Выкл (только базовый Надзиратель)", "off"),
+        ):
+            self.cmb_helix_guardrails.addItem(_glbl, _gval)
+        _gidx = self.cmb_helix_guardrails.findData(str(_hx_cfg.get("guardrails_mode", "standard")))
+        self.cmb_helix_guardrails.setCurrentIndex(_gidx if _gidx >= 0 else 0)
+        _no_wheel(self.cmb_helix_guardrails)
+        flr.addRow("NeMo Guardrails:", self.cmb_helix_guardrails)
+        self.cmb_helix_switchyard = QComboBox()
+        for _slbl, _sval in (
+            ("Выкл (классический роутер Ноя)", "off"),
+            ("capability_router (сложное → сильная, простое → быстрая)", "capability_router"),
+            ("stage_router (сначала быстрая → эскалация по уверенности)", "stage_router"),
+            ("random_routing (A/B распределение 80/20)", "random_routing"),
+        ):
+            self.cmb_helix_switchyard.addItem(_slbl, _sval)
+        _cur_sw = str(_hx_sw.get("strategy", "capability_router")) if _hx_sw.get("enabled") else "off"
+        _sidx = self.cmb_helix_switchyard.findData(_cur_sw)
+        self.cmb_helix_switchyard.setCurrentIndex(_sidx if _sidx >= 0 else 0)
+        _no_wheel(self.cmb_helix_switchyard)
+        flr.addRow("NeMo Switchyard:", self.cmb_helix_switchyard)
         self.cb_confirm_all = QCheckBox("Подтверждать ВСЕ действия (включая чтение)")
         self.cb_confirm_all.setChecked(bool(self.cfg.get("actions", {}).get("confirm_all")))
         flr.addRow(self.cb_confirm_all)
@@ -7554,6 +8624,17 @@ class Panel(QMainWindow):
         self.cb_tray = QCheckBox("Сворачивать в трей при закрытии панели (Ной продолжает работать)")
         self.cb_tray.setChecked(bool(self.cfg.get("ui", {}).get("close_to_tray", True)))
         flu.addRow(self.cb_tray)
+        self.cb_island = QCheckBox("Показывать плавающий Островок Ноя сверху экрана")
+        self.cb_island.setChecked(bool(self.cfg.get("ui", {}).get("island_enabled", True)))
+        self.cb_island.setToolTip("Компактная капсула поверх окон: статус голоса и мозга, медиа-кнопки и напоминания.")
+        flu.addRow(self.cb_island)
+        self.cb_weather_auto = QCheckBox("Загружать погоду на Главной автоматически при запуске")
+        self.cb_weather_auto.setChecked(bool(self.cfg.get("ui", {}).get("home_weather_auto", False)))
+        flu.addRow(self.cb_weather_auto)
+        self.cb_companion_life = QCheckBox("Companion Life — бережная фоновая забота (тихие часы, пауза в играх)")
+        self.cb_companion_life.setChecked(bool((self.cfg.get("companion_life") or {}).get("enabled", True)))
+        self.cb_companion_life.setToolTip("Мягкие редкие уведомления (утро/вечер, отдых для глаз, перегруз ОЗУ/диска) строго вне игр и тихих часов.")
+        flu.addRow(self.cb_companion_life)
         self.cb_autostart = QCheckBox("Запускать Ной вместе с системой (скрыто, в трее)")
         try:
             from noah.actions.system import autostart_enabled
@@ -7807,7 +8888,7 @@ class Panel(QMainWindow):
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
             self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
-            self.cb_tray, self.cb_autostart, self.cb_index,
+            self.cb_tray, self.cb_island, self.cb_weather_auto, self.cb_autostart, self.cb_index,
         ]
         for w in self._spec_widgets.values():
             checks.append(w["enabled"])
@@ -7817,6 +8898,7 @@ class Panel(QMainWindow):
         combos = [
             self.cmb_local_provider, self.cmb_local_flavor,
             self.cb_model, self.cmb_num_gpu, self.cmb_provider, self.cmb_route,
+            self.cmb_helix_guardrails, self.cmb_helix_switchyard,
             self.cmb_selfdev_mode, self.cmb_email_preset,
             self.cb_vision_model, self.cmb_stt_model,
             self.cmb_stt_device, self.cmb_tts_device, self.cmb_ui_lang, self.cmb_scale,
@@ -9104,6 +10186,10 @@ class Panel(QMainWindow):
         self.act_avatar.setCheckable(True)
         self.act_avatar.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
         self.act_avatar.toggled.connect(self._toggle_avatar_from_tray)
+        self.act_island = menu.addAction("Островок сверху: показывать")
+        self.act_island.setCheckable(True)
+        self.act_island.setChecked(bool(self.cfg.get("ui", {}).get("island_enabled", True)))
+        self.act_island.toggled.connect(self._toggle_island_from_tray)
         menu.addSeparator()
         act_quit = menu.addAction("Выход")
         act_quit.triggered.connect(self._quit_app)
@@ -9117,6 +10203,12 @@ class Panel(QMainWindow):
 
     def _toggle_avatar_from_tray(self, show: bool) -> None:
         self.cb_avatar.setChecked(show)
+
+    def _toggle_island_from_tray(self, show: bool) -> None:
+        if hasattr(self, "cb_island"):
+            self.cb_island.setChecked(show)
+        else:
+            self._show_island(bool(show))
 
     def _on_clip(self) -> None:
         """Новое копирование (Ctrl+C) — событие, не опрос. Шлём ядру в локальный журнал."""
@@ -9216,7 +10308,8 @@ class Panel(QMainWindow):
         return time.strftime("%H:%M", time.localtime(t))
 
     def _bubble_html(self, who: str, text: str, brain: str = "",
-                     ts: float | None = None) -> str:
+                     ts: float | None = None, trace: dict | None = None,
+                     trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
         if who == "user":
             meta = f'<span style="color:#ddd6fe;font-size:11px;font-weight:700;">Вы · {t}</span>'
@@ -9236,15 +10329,104 @@ class Panel(QMainWindow):
         else:
             meta_extra = f" · {html.escape(brain)}" if brain else ""
             meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            trace_html = ""
+            cards_html = ""
+            try:
+                from noah.chat_cards import (
+                    build_thought_timeline,
+                    extract_smart_cards,
+                    render_smart_cards_html,
+                    render_thought_timeline_html,
+                )
+                if trace_id and isinstance(trace, dict):
+                    tl = build_thought_timeline(trace, trace_id)
+                    if tl:
+                        expanded = trace_id in getattr(self, "_expanded_traces", set())
+                        trace_html = render_thought_timeline_html(tl, expanded=expanded)
+                use_cards = cards if cards is not None else extract_smart_cards(text, trace)
+                if use_cards:
+                    cards_html = render_smart_cards_html(use_cards)
+            except Exception:
+                pass
             body = (f'<div style="margin:6px 88px 6px 4px; padding:11px 16px; '
                     f'background-color:#151428; '
                     f'border:1px solid rgba(139,92,246,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px;">'
-                    f'{meta}<br>{self._esc(text)}</div>')
+                    f'{meta}<br>{self._esc(text)}{trace_html}{cards_html}</div>')
         return body
 
-    def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None) -> None:
-        self._bubbles.append(self._bubble_html(who, text, brain, ts))
+    def _rebuild_chat_bubbles(self) -> None:
+        self._bubbles = [
+            self._bubble_html(
+                rec["who"],
+                rec["text"],
+                rec.get("brain", ""),
+                rec.get("ts"),
+                trace=rec.get("trace"),
+                trace_id=rec.get("trace_id", ""),
+                cards=rec.get("cards"),
+            )
+            for rec in getattr(self, "_chat_records", [])
+        ]
+
+    def _on_chat_anchor_clicked(self, url: QUrl) -> None:
+        try:
+            scheme = str(url.scheme() or "").lower()
+            host = str(url.host() or "").lower()
+            path = str(url.path() or "").lstrip("/")
+            if scheme == "noah":
+                if host == "trace" and path:
+                    exp = getattr(self, "_expanded_traces", set())
+                    if path in exp:
+                        exp.remove(path)
+                    else:
+                        exp.add(path)
+                    self._expanded_traces = exp
+                    self._rebuild_chat_bubbles()
+                    self._flush_chat()
+                    return
+                if host == "nav":
+                    page_map = {
+                        "home": getattr(self, "PAGE_HOME", 0),
+                        "chat": getattr(self, "PAGE_CHAT", 1),
+                        "memory": getattr(self, "PAGE_MEMORY", 5),
+                        "mind": getattr(self, "PAGE_MIND", 6),
+                        "automation": getattr(self, "PAGE_AUTOMATION", 17),
+                    }
+                    if path in page_map and hasattr(self, "_nav"):
+                        self._nav(int(page_map[path]))
+                    return
+                if host == "open" and path:
+                    from urllib.parse import unquote as _unq
+                    raw_p = _unq(path)
+                    cand = Path(raw_p).expanduser()
+                    if not cand.is_absolute():
+                        from noah.paths import app_data_dir
+                        cand = (BASE_DIR / raw_p) if (BASE_DIR / raw_p).exists() else (app_data_dir() / raw_p)
+                    if cand.exists():
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(str(cand.resolve())))
+                    return
+        except Exception as exc:
+            log.debug("chat anchor click error: %s", exc)
+
+    def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None,
+                       trace: dict | None = None, cards: list[dict] | None = None) -> None:
+        if not hasattr(self, "_chat_records"):
+            self._chat_records = []
+        trace_id = f"tr-{len(self._chat_records) + 1}-{int((ts or time.time()) * 100) % 100000}" if trace else ""
+        rec = {
+            "who": who,
+            "text": text,
+            "brain": brain,
+            "ts": ts,
+            "trace": trace,
+            "trace_id": trace_id,
+            "cards": cards,
+        }
+        self._chat_records.append(rec)
+        self._bubbles.append(
+            self._bubble_html(who, text, brain, ts, trace=trace, trace_id=trace_id, cards=cards)
+        )
         self._flush_chat()
 
     def _flush_chat(self) -> None:
@@ -9267,6 +10449,8 @@ class Panel(QMainWindow):
 
     def _clear_chat(self) -> None:
         self._bubbles = []
+        self._chat_records = []
+        self._expanded_traces = set()
         self._stream_text = None
         self._await_stream = False
         self._voice_stream_active = False
@@ -9616,7 +10800,8 @@ class Panel(QMainWindow):
                 self._regen_answers = [final_text.strip()] if final_text.strip() else []
                 brain_lbl = str(msg.get("brain", "") or "")
             self._append_bubble("noah", final_text, brain_lbl,
-                               ts=msg.get("ts"))
+                               ts=msg.get("ts"), trace=msg.get("trace"),
+                               cards=msg.get("cards"))
             self._update_artifact_from_text(final_text)
             self._set_status("idle")
             if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
@@ -9663,12 +10848,24 @@ class Panel(QMainWindow):
                 self.cfg.setdefault("voice", {})["wake_enabled"] = enabled
             except Exception:
                 pass
+            if self.island is not None:
+                try:
+                    self.island.model.wake_enabled = enabled
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         elif mtype == "voice.partial":
             # живой текст команды: хозяин видит, ЧТО Ной расслышал
             pt = str(msg.get("text", "") or "")
             self.input.setPlaceholderText(f"🎤 {pt}" if pt else "Спросите что угодно…")
             if self.avatar is not None and pt:
                 self.avatar.set_state("listening")
+            if self.island is not None:
+                try:
+                    self.island.model.set_voice_partial(pt)
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         elif mtype == "voice.speak":
             # прямая реплика Ной голосом (подтверждения будилки)
             if self.speaker is not None:
@@ -9734,13 +10931,31 @@ class Panel(QMainWindow):
         elif mtype == "action.confirm_request":
             if not self.isVisible() and self.tray is not None:
                 self._toast("Ной ждёт подтверждения", str(msg.get("title", "")), 5000)
+            if self.island is not None:
+                try:
+                    self.island.model.set_core_state("waiting_confirm", str(msg.get("title") or ""))
+                    self.island.refresh_display()
+                except Exception:
+                    pass
             self._confirm_dialog(msg)
+            if self.island is not None:
+                try:
+                    self.island.model.set_core_state(getattr(self, "_last_status_state", "idle"))
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         elif mtype == "notify.show":
             text = str(msg.get("text", ""))
             title = str(msg.get("title", "Ной"))
             self._show_banner(title, text)          # плашка в окне — точно видна
             if self.tray is not None:
                 self._toast(title, text)             # и в трее тоже
+            if self.island is not None:
+                try:
+                    self.island.model.push_alert(title, text, ttl_sec=12.0)
+                    self.island.refresh_display()
+                except Exception:
+                    pass
             # v0.9.2: облачко у аватара — висит до закрытия, работает даже
             # когда панель свёрнута в трей (просьба хозяина)
             if bool(self.cfg.get("ui", {}).get("notify_bubble", True)):
@@ -9759,6 +10974,12 @@ class Panel(QMainWindow):
             # v0.9.4: «закрой (это) напоминание» — голосом или в чате;
             # ядро поняло само, без мозга — убираем облачка с экрана
             NotificationBubble.close_all()
+            if self.island is not None:
+                try:
+                    self.island.model.clear_alert()
+                    self.island.refresh_display()
+                except Exception:
+                    pass
         elif mtype == "notifications.list":
             self._fill_notifications(msg.get("items") or [])
         elif mtype == "action.executed":
@@ -10048,6 +11269,7 @@ class Panel(QMainWindow):
             items = msg.get("items") or []
             if kind in ("notes", "memory"):
                 self._fill_mind_notes(items)
+                self._mem_fill_facts(items)
             elif kind == "ideas":
                 self._fill_mind_ideas(items)
             elif kind == "modules":
@@ -10065,9 +11287,16 @@ class Panel(QMainWindow):
                 self.bus.send({"type": "mind.status"})
                 self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
-            elif action in ("forget", "approve_idea", "done_idea", "reject_idea"):
+            elif action in ("forget", "edit", "approve_idea", "done_idea", "reject_idea"):
                 self.bus.send({"type": "mind.list", "kind": "notes", "limit": 100})
                 self.bus.send({"type": "mind.list", "kind": "ideas", "limit": 50})
+            elif action == "what_i_know":
+                self._mem_fill_facts(result.get("notes") or [])
+            elif action == "daily_digest":
+                md = str(result.get("markdown") or note or "Дайджест собран.")
+                if hasattr(self, "mem_digest_lab"):
+                    self.mem_digest_lab.setText(md)
+                self._show_banner("Ночной дайджест Ноя", md[:240], 7000)
             elif action == "review_now":
                 txt = str(result.get("text") or note or "Обзор разума завершён.")
                 try:
@@ -10106,13 +11335,36 @@ class Panel(QMainWindow):
                 else:
                     self.mind_graph_v.setText(
                         f"Граф знаний: вершин {n_nodes}, связей {n_edges}.")
+            elif action in ("graph_snapshot", "graph_sync"):
+                snap = result.get("snapshot") or {}
+                if getattr(self, "mind_graph_canvas", None) is not None:
+                    self.mind_graph_canvas.set_graph(snap)
+                st_g = snap.get("stats") or {}
+                synced = snap.get("synced") or {}
+                n_all = int(st_g.get("total_nodes", 0) or 0)
+                e_all = int(st_g.get("total_edges", 0) or 0)
+                n_sh = int(st_g.get("shown_nodes", 0) or 0)
+                e_sh = int(st_g.get("shown_edges", 0) or 0)
+                add_e = int(synced.get("added_edges", 0) or 0)
+                if n_all == 0:
+                    self.mind_graph_v.setText(
+                        "Граф знаний пока пуст — расскажите о себе или нажмите «↻ Синхронизировать из памяти»."
+                    )
+                else:
+                    suffix = f" (+новых связей: {add_e})" if action == "graph_sync" and add_e > 0 else ""
+                    self.mind_graph_v.setText(
+                        f"Граф знаний: вершин {n_all}, связей {e_all} (показано {n_sh}/{e_sh}){suffix}. Клик по узлу покажет детали."
+                    )
             elif action == "graph_query":
                 node = result.get("node") or {}
+                nm_sel = str(node.get("name") or "")
+                if nm_sel and getattr(self, "mind_graph_canvas", None) is not None:
+                    self.mind_graph_canvas.set_selected(nm_sel)
                 links = [f"{l.get('relation', '?')} → {l.get('to', '?')}"
                          for l in node.get("links", [])]
                 inbound = [f"{l.get('from', '?')} → {l.get('relation', '?')}"
                            for l in node.get("inbound", [])]
-                lines = [f"Сущность «{node.get('name', '')}»:"]
+                lines = [f"Сущность «{nm_sel}»:"]
                 lines += ["· " + l for l in links]
                 lines += ["· " + l for l in inbound]
                 self.mind_graph_v.setText("\n".join(lines))
@@ -10265,9 +11517,21 @@ class Panel(QMainWindow):
                 self._sec_leftover_paths = []
                 if hasattr(self, "btn_sec_clean_leftovers"):
                     self.btn_sec_clean_leftovers.setEnabled(False)
+        elif mtype == "helix.result":
+            if hasattr(self, "security_out"):
+                self.security_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
+            if getattr(self, "wf_canvas", None) is not None and (
+                msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_")
+            ):
+                awf = msg.get("active_workflow")
+                if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
+                    awf = msg["workflows"][0]
+                self.wf_canvas.set_workflow(awf, msg.get("last_run"))
+            if isinstance(msg.get("kanban"), dict):
+                self._fill_kanban_board(msg["kanban"])
             if msg.get("office_url"):
                 self._auto_office_url = str(msg.get("office_url"))
                 if msg.get("action") == "office_url":
@@ -10340,6 +11604,49 @@ class Panel(QMainWindow):
             self._apply_support_status(msg)
             if info_txt:
                 self._toast(APP_NAME, info_txt, 5000)
+        elif mtype == "home.widgets":
+            self._apply_home_widgets(msg)
+        elif mtype == "translator.result":
+            self._apply_translator_result(msg)
+        elif mtype == "game_coach.result":
+            advice = str(msg.get("advice") or "")
+            if not advice and msg.get("game"):
+                advice = f"🎮 Определена игра: {msg.get('game')} ({msg.get('genre') or '—'})"
+            if advice:
+                self._show_banner("🎮 Игровой коуч", advice[:320], 6000)
+                if hasattr(self, "security_out"):
+                    self.security_out.setPlainText(advice)
+                if getattr(self, "island", None) is not None and hasattr(self.island, "push_notification"):
+                    hud = msg.get("hud") if isinstance(msg.get("hud"), dict) else {}
+                    hud_title = str(hud.get("title") or "🎮 Игровой коуч")
+                    hud_text = str(hud.get("text") or advice[:96])
+                    hud_ttl = float(hud.get("ttl_sec") or 5.0)
+                    self.island.push_notification(hud_title, hud_text, ttl_sec=hud_ttl)
+        elif mtype == "teach.state":
+            self._apply_teach_state(msg)
+        elif mtype == "audio.beat":
+            if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
+                self.avatar.set_audio_beat(float(msg.get("level") or 0.0))
+        elif mtype == "dictation.result":
+            if msg.get("message"):
+                self._toast("Диктовка", str(msg.get("message")), 4000)
+        elif mtype in ("companion_life.pulse", "companion_life.result"):
+            ev = msg.get("event") if isinstance(msg.get("event"), dict) else None
+            if ev:
+                ttl = str(ev.get("title") or APP_NAME)
+                txt = str(ev.get("text") or "")
+                emo = str(ev.get("emotion") or "happy")
+                if self.avatar is not None and hasattr(self.avatar, "set_emotion"):
+                    try:
+                        self.avatar.set_emotion(emo, 6.0)
+                    except Exception:
+                        pass
+                self._show_banner(ttl, txt, 9000)
+                if self.island is not None and hasattr(self.island, "show_notification"):
+                    try:
+                        self.island.show_notification(ttl, txt)
+                    except Exception:
+                        pass
 
     def _apply_stats(self, msg: dict) -> None:
         self.val_dialogs.setText(str(msg.get("sessions", 0)))
@@ -10404,6 +11711,12 @@ class Panel(QMainWindow):
             self.status_label.setToolTip(detail)
         if self.avatar:
             self.avatar.set_state(state)
+        if self.island is not None:
+            try:
+                self.island.model.set_core_state(state, detail)
+                self.island.refresh_display()
+            except Exception:
+                pass
 
     def _confirm_dialog(self, msg: dict) -> None:
         details = "\n".join(str(d) for d in msg.get("details", []))
@@ -10884,6 +12197,19 @@ class Panel(QMainWindow):
         cfg["brains"]["cloud"]["api_key"] = self.ed_api_key.text().strip()
         cfg["brains"]["cloud"]["model"] = self.ed_cloud_model.text().strip()
         cfg["brains"]["route_mode"] = self.cmb_route.currentText()
+        _hx = cfg.setdefault("helix", {})
+        if hasattr(self, "cmb_helix_guardrails"):
+            _gval = str(self.cmb_helix_guardrails.currentData() or "standard")
+            _hx["guardrails_mode"] = _gval
+            _hx["block_jailbreaks"] = (_gval != "off")
+        if hasattr(self, "cmb_helix_switchyard"):
+            _sval = str(self.cmb_helix_switchyard.currentData() or "off")
+            _sw = _hx.setdefault("switchyard", {})
+            if _sval == "off":
+                _sw["enabled"] = False
+            else:
+                _sw["enabled"] = True
+                _sw["strategy"] = _sval
         cfg["brains"]["specialists"] = {
             role: {
                 "enabled": w["enabled"].isChecked(),
@@ -10987,6 +12313,12 @@ class Panel(QMainWindow):
         _entry["avatar_style"] = _sel_avatar
         _entry["language"] = _sel_lang
         cfg["ui"]["close_to_tray"] = self.cb_tray.isChecked()
+        if hasattr(self, "cb_island"):
+            cfg["ui"]["island_enabled"] = self.cb_island.isChecked()
+        if hasattr(self, "cb_weather_auto"):
+            cfg["ui"]["home_weather_auto"] = self.cb_weather_auto.isChecked()
+        if hasattr(self, "cb_companion_life"):
+            cfg.setdefault("companion_life", {})["enabled"] = self.cb_companion_life.isChecked()
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
@@ -11171,6 +12503,12 @@ class Panel(QMainWindow):
                 self.glow.hide()
                 self.glow.deleteLater()
                 self.glow = None
+        except Exception:
+            pass
+
+        try:
+            if hasattr(self, "cb_island"):
+                self._show_island(bool(cfg.get("ui", {}).get("island_enabled", True)))
         except Exception:
             pass
 
@@ -11851,6 +13189,28 @@ class Panel(QMainWindow):
     def _on_mouth_busy(self, busy: bool) -> None:
         if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
             self.avatar.set_speaking(bool(busy))
+        if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
+            self.avatar.set_audio_beat(0.55 if busy else 0.0)
+
+    def _apply_teach_state(self, msg: dict) -> None:
+        """Показать или обновить оверлей пошагового обучения Teach Me."""
+        try:
+            active = bool(msg.get("active"))
+            ov = getattr(self, "_teach_overlay", None)
+            if not active:
+                if ov is not None:
+                    ov.apply_state(msg)
+                return
+            if ov is None:
+                from noah.teach_overlay import create_spotlight_overlay
+                ov = create_spotlight_overlay()
+                ov.next_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "next"}))
+                ov.prev_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "prev"}))
+                ov.close_requested.connect(lambda: self.bus.send({"type": "teach.action", "action": "stop"}))
+                self._teach_overlay = ov
+            ov.apply_state(msg)
+        except Exception as exc:
+            log.debug("teach overlay error: %s", exc)
 
     def _speaker_emotion(self, emotion: str) -> None:
         try:
@@ -11933,7 +13293,15 @@ class Panel(QMainWindow):
             rend = str(self.cfg.get("ui", {}).get("avatar_renderer", "auto") or "auto")
             cam = str(self.cfg.get("ui", {}).get("avatar_camera", "portrait") or "portrait")
             roam = bool(self.cfg.get("ui", {}).get("avatar_roaming", True))
-            self.avatar = Avatar(size=size, fps=fps, renderer=rend, camera_mode=cam, roaming=roam)
+            perch = bool(self.cfg.get("ui", {}).get("avatar_perch", True))
+            self.avatar = Avatar(
+                size=size,
+                fps=fps,
+                renderer=rend,
+                camera_mode=cam,
+                roaming=roam,
+                perching=perch,
+            )
             # v0.32.0 + Stage 5.1: стиль из профиля/конфига (avatar_style)
             _cfg_style = alib.profile_avatar_style(self.cfg, getattr(self, "_profile_v", None))
             if not alib.is_builtin(_cfg_style) or _cfg_style != "android":
@@ -11953,6 +13321,8 @@ class Panel(QMainWindow):
             self.avatar.sizeChanged.connect(self._on_avatar_size_changed)
             self.avatar.cameraModeChanged.connect(self._on_avatar_camera_changed)
             self.avatar.roamingChanged.connect(self._on_avatar_roaming_toggled)
+            if hasattr(self.avatar, "perchingChanged"):
+                self.avatar.perchingChanged.connect(self._on_avatar_perching_toggled)
             self.avatar.hideRequested.connect(self.avatar.hide)
             self.avatar.quitRequested.connect(self._quit_app)
             self.avatar.place_default()
@@ -11968,6 +13338,83 @@ class Panel(QMainWindow):
             self.avp_cb_show.blockSignals(True)
             self.avp_cb_show.setChecked(bool(show))
             self.avp_cb_show.blockSignals(False)
+
+    def _show_island(self, show: bool) -> None:
+        """Показать или скрыть плавающий Островок Ноя сверху экрана."""
+        try:
+            if show and self.island is None:
+                from noah.ui.island import create_island_widget
+                isl = create_island_widget()
+                isl.open_panel_requested.connect(self._raise_panel)
+                isl.mic_toggle_requested.connect(self._toggle_ears_clicked)
+                isl.media_command_requested.connect(
+                    lambda cmd: self.bus.send({"type": "home.action", "action": "media", "command": cmd})
+                )
+                isl.reminder_done_requested.connect(
+                    lambda rid: self.bus.send({"type": "home.action", "action": "reminder_done", "id": int(rid)})
+                )
+                isl.hide_requested.connect(self._hide_island_from_widget)
+                isl.files_dropped.connect(
+                    lambda paths: self.bus.send({"type": "home.action", "action": "shelf_add", "paths": list(paths)})
+                )
+                isl.volume_step_requested.connect(
+                    lambda step: self.bus.send({"type": "home.action", "action": "volume_step", "delta": int(step)})
+                )
+                isl.brightness_step_requested.connect(
+                    lambda step: self.bus.send({"type": "home.action", "action": "brightness_step", "delta": int(step)})
+                )
+                isl.pomodoro_toggle_requested.connect(self._toggle_island_pomodoro)
+                isl.shelf_clear_requested.connect(
+                    lambda: self.bus.send({"type": "home.action", "action": "shelf_clear"})
+                )
+                isl.model.wake_enabled = bool(self.cfg.get("voice", {}).get("wake_enabled", True))
+                if self._reminders_cache:
+                    isl.model.set_reminders(self._reminders_cache)
+                if isinstance(getattr(self, "_home_widgets_cache", None), dict) and self._home_widgets_cache.get("media"):
+                    isl.model.set_media(self._home_widgets_cache["media"])
+                isl.refresh_display()
+                isl.show()
+                self.island = isl
+                self.bus.send({"type": "home.action", "action": "shelf_list"})
+            elif not show and self.island is not None:
+                try:
+                    self.island.close()
+                except Exception:
+                    pass
+                self.island = None
+        except Exception as exc:
+            log.debug("island toggle error: %s", exc)
+            self.island = None
+        if hasattr(self, "act_island"):
+            self.act_island.blockSignals(True)
+            self.act_island.setChecked(bool(show))
+            self.act_island.blockSignals(False)
+
+    def _toggle_island_pomodoro(self) -> None:
+        if self.island is None:
+            return
+        snap = self.island.model.pomodoro_snapshot()
+        if not snap.get("active"):
+            self.island.model.start_pomodoro(minutes=25, label="Фокус")
+        elif snap.get("paused"):
+            self.island.model.resume_pomodoro()
+        else:
+            self.island.model.pause_pomodoro()
+        self.island.refresh_display()
+
+    def _hide_island_from_widget(self) -> None:
+        if hasattr(self, "cb_island"):
+            self.cb_island.setChecked(False)
+        else:
+            self._show_island(False)
+
+    def _island_media_tick(self) -> None:
+        """Редкий тихий опрос статуса плеера, пока Островок видим на экране."""
+        try:
+            if self.island is not None and self.island.isVisible():
+                self.bus.send({"type": "home.action", "action": "media", "force": True})
+        except Exception:
+            pass
 
     def _set_idle_timers_active(self, active: bool) -> None:
         """При свёрнутом/скрытом окне останавливать высокочастотные таймеры экономии ради."""
@@ -12062,6 +13509,29 @@ class Panel(QMainWindow):
                 pass
             self.avatar.close()
             self.avatar = None
+        if self.island:
+            try:
+                self.island.close()
+            except Exception:
+                pass
+            self.island = None
+        if getattr(self, "_translator_popup", None) is not None:
+            try:
+                self._translator_popup.close()
+            except Exception:
+                pass
+            self._translator_popup = None
+        if getattr(self, "_quick_palette", None) is not None:
+            try:
+                self._quick_palette.close()
+            except Exception:
+                pass
+            self._quick_palette = None
+        if getattr(self, "_dictation_mgr", None) is not None:
+            try:
+                self._dictation_mgr.stop()
+            except Exception:
+                pass
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -12096,6 +13566,23 @@ class Panel(QMainWindow):
                 except Exception:
                     pass
                 self.avatar.close()
+            if self.island:
+                try:
+                    self.island.close()
+                except Exception:
+                    pass
+                self.island = None
+            if getattr(self, "_translator_popup", None) is not None:
+                try:
+                    self._translator_popup.close()
+                except Exception:
+                    pass
+                self._translator_popup = None
+            if getattr(self, "_dictation_mgr", None) is not None:
+                try:
+                    self._dictation_mgr.stop()
+                except Exception:
+                    pass
             super().closeEvent(event)
             return
         event.ignore()

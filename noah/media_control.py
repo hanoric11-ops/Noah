@@ -1,0 +1,687 @@
+"""Системный медиа-контроллер Ноя (clean-room).
+
+Читает состояние воспроизведения ("Сейчас играет") и управляет плеерами
+на Windows (WinRT GSMTC + виртуальные медиа-клавиши) и Linux (playerctl / MPRIS)
+без привязки к закрытым сторонним библиотекам.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass
+
+_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE: dict[str, object] = {"ts": 0.0, "data": None}
+
+_CMD_ALIASES: dict[str, str] = {
+    "play_pause": "play_pause",
+    "playpause": "play_pause",
+    "toggle": "play_pause",
+    "play": "play_pause",
+    "pause": "play_pause",
+    "пауза": "play_pause",
+    "продолжить": "play_pause",
+    "играть": "play_pause",
+    "next": "next",
+    "skip": "next",
+    "forward": "next",
+    "следующий": "next",
+    "дальше": "next",
+    "prev": "prev",
+    "previous": "prev",
+    "back": "prev",
+    "предыдущий": "prev",
+    "назад": "prev",
+    "stop": "stop",
+    "стоп": "stop",
+}
+
+_WIN_MEDIA_VK = {
+    "next": 0xB0,       # VK_MEDIA_NEXT_TRACK
+    "prev": 0xB1,       # VK_MEDIA_PREV_TRACK
+    "stop": 0xB2,       # VK_MEDIA_STOP
+    "play_pause": 0xB3, # VK_MEDIA_PLAY_PAUSE
+}
+
+_PLAYERCTL_CMD = {
+    "play_pause": "play-pause",
+    "next": "next",
+    "prev": "previous",
+    "stop": "stop",
+}
+
+_WIN_GSMTC_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+    $netTask.Wait(1500) | Out-Null
+    return $netTask.Result
+}
+$mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$sess = $mgr.GetCurrentSession()
+if ($null -eq $sess) {
+    @{ ok = $true; available = $true; playing = $false; status = 'idle'; title = ''; artist = ''; album = ''; source_app = '' } | ConvertTo-Json -Compress
+    exit 0
+}
+$pb = $sess.GetPlaybackInfo()
+$status = if ($null -ne $pb) { [string]$pb.PlaybackStatus } else { 'Unknown' }
+$props = Await ($sess.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+@{
+    ok = $true
+    available = $true
+    playing = ($status -eq 'Playing')
+    status = $status.ToLowerInvariant()
+    title = [string]($props.Title)
+    artist = [string]($props.Artist)
+    album = [string]($props.AlbumTitle)
+    source_app = [string]($sess.SourceAppUserModelId)
+} | ConvertTo-Json -Compress
+""".strip()
+
+
+@dataclass
+class MediaSnapshot:
+    ok: bool = True
+    available: bool = False
+    playing: bool = False
+    status: str = "idle"
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    source_app: str = ""
+    backend: str = "none"
+    status_text: str = "Сейчас тишина"
+    error: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def normalize_media_command(command: str) -> str | None:
+    key = str(command or "").strip().lower().replace("-", "_")
+    return _CMD_ALIASES.get(key)
+
+
+def invalidate_media_cache() -> None:
+    with _CACHE_LOCK:
+        _STATUS_CACHE["ts"] = 0.0
+        _STATUS_CACHE["data"] = None
+
+
+def _format_status_text(snap: MediaSnapshot) -> str:
+    if snap.title and snap.artist:
+        track = f"{snap.artist} — {snap.title}"
+    elif snap.title:
+        track = snap.title
+    elif snap.playing:
+        track = "Воспроизведение"
+    else:
+        return "Сейчас ничего не играет"
+    prefix = "Играет: " if snap.playing else "На паузе: "
+    return prefix + track
+
+
+def _probe_linux_playerctl(timeout_s: float) -> MediaSnapshot:
+    exe = shutil.which("playerctl")
+    if not exe:
+        return MediaSnapshot(
+            ok=True,
+            available=False,
+            backend="linux:none",
+            status_text="Плеер не подключён (установите playerctl для MPRIS)",
+        )
+    try:
+        res = subprocess.run(
+            [
+                exe,
+                "metadata",
+                "--format",
+                "{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{playerName}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except Exception as exc:
+        return MediaSnapshot(
+            ok=False,
+            available=True,
+            backend="linux:playerctl",
+            status_text="Не удалось опросить плеер",
+            error=str(exc),
+        )
+    out = (res.stdout or "").strip()
+    if res.returncode != 0 or not out:
+        return MediaSnapshot(
+            ok=True,
+            available=True,
+            playing=False,
+            status="idle",
+            backend="linux:playerctl",
+            status_text="Сейчас ничего не играет",
+        )
+    parts = (out.splitlines()[0] + "\t\t\t\t").split("\t")
+    st_raw = parts[0].strip().lower()
+    snap = MediaSnapshot(
+        ok=True,
+        available=True,
+        playing=(st_raw == "playing"),
+        status=st_raw or "idle",
+        title=parts[1].strip(),
+        artist=parts[2].strip(),
+        album=parts[3].strip(),
+        source_app=parts[4].strip(),
+        backend="linux:playerctl",
+    )
+    snap.status_text = _format_status_text(snap)
+    return snap
+
+
+def _probe_windows_gsmtc(timeout_s: float) -> MediaSnapshot:
+    ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
+    kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": max(0.8, timeout_s),
+        "check": False,
+    }
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    try:
+        res = subprocess.run(
+            [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-Command", _WIN_GSMTC_PS],
+            **kw,
+        )
+    except Exception as exc:
+        return MediaSnapshot(
+            ok=False,
+            available=True,
+            backend="windows:gsmtc",
+            status_text="Медиа-клавиши готовы (статус GSMTC недоступен)",
+            error=str(exc),
+        )
+    raw = (res.stdout or "").strip()
+    if res.returncode != 0 or not raw:
+        return MediaSnapshot(
+            ok=True,
+            available=True,
+            playing=False,
+            status="idle",
+            backend="windows:gsmtc",
+            status_text="Сейчас ничего не играет",
+        )
+    try:
+        # Берём последнюю строку на случай лишних предупреждений в stdout.
+        data = json.loads(raw.splitlines()[-1])
+    except Exception as exc:
+        return MediaSnapshot(
+            ok=False,
+            available=True,
+            backend="windows:gsmtc",
+            status_text="Медиа-клавиши готовы",
+            error=str(exc),
+        )
+    snap = MediaSnapshot(
+        ok=bool(data.get("ok", True)),
+        available=bool(data.get("available", True)),
+        playing=bool(data.get("playing", False)),
+        status=str(data.get("status", "idle") or "idle"),
+        title=str(data.get("title", "") or "").strip(),
+        artist=str(data.get("artist", "") or "").strip(),
+        album=str(data.get("album", "") or "").strip(),
+        source_app=str(data.get("source_app", "") or "").strip(),
+        backend="windows:gsmtc",
+    )
+    snap.status_text = _format_status_text(snap)
+    return snap
+
+
+def get_media_status(timeout_s: float = 2.0, cache_ttl: float = 3.0, force: bool = False) -> dict:
+    """Получить текущий статус системного медиаплеера с коротким TTL-кэшем."""
+    now = time.monotonic()
+    if not force and cache_ttl > 0:
+        with _CACHE_LOCK:
+            cached = _STATUS_CACHE.get("data")
+            ts = float(_STATUS_CACHE.get("ts") or 0.0)
+            if isinstance(cached, dict) and (now - ts) < cache_ttl:
+                return dict(cached)
+
+    if sys.platform.startswith("win"):
+        snap = _probe_windows_gsmtc(timeout_s)
+    elif sys.platform.startswith("linux"):
+        snap = _probe_linux_playerctl(timeout_s)
+    else:
+        snap = MediaSnapshot(
+            ok=True,
+            available=False,
+            backend=f"other:{sys.platform}",
+            status_text="Управление медиа доступно на Windows и Linux",
+        )
+
+    out = snap.to_dict()
+    with _CACHE_LOCK:
+        _STATUS_CACHE["ts"] = time.monotonic()
+        _STATUS_CACHE["data"] = dict(out)
+    return out
+
+
+def send_media_command(command: str, timeout_s: float = 2.0) -> dict:
+    """Отправить команду системному плееру: play_pause | next | prev | stop."""
+    norm = normalize_media_command(command)
+    if norm is None:
+        return {
+            "ok": False,
+            "command": str(command or ""),
+            "error": "Неизвестная медиа-команда. Используйте play_pause, next, prev или stop.",
+        }
+
+    invalidate_media_cache()
+
+    if sys.platform.startswith("win"):
+        vk = _WIN_MEDIA_VK[norm]
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, 2, 0)
+            time.sleep(0.08)
+            status = get_media_status(timeout_s=timeout_s, force=True)
+            return {"ok": True, "command": norm, "backend": "windows:vk", "media": status}
+        except Exception as exc:
+            return {"ok": False, "command": norm, "backend": "windows:vk", "error": str(exc)}
+
+    if sys.platform.startswith("linux"):
+        exe = shutil.which("playerctl")
+        if not exe:
+            return {
+                "ok": False,
+                "command": norm,
+                "backend": "linux:playerctl",
+                "error": "Для управления плеером в Linux требуется утилита playerctl.",
+            }
+        try:
+            res = subprocess.run(
+                [exe, _PLAYERCTL_CMD[norm]],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or "Нет активного плеера").strip()
+                return {
+                    "ok": False,
+                    "command": norm,
+                    "backend": "linux:playerctl",
+                    "error": err,
+                }
+            time.sleep(0.05)
+            status = get_media_status(timeout_s=timeout_s, force=True)
+            return {"ok": True, "command": norm, "backend": "linux:playerctl", "media": status}
+        except Exception as exc:
+            return {"ok": False, "command": norm, "backend": "linux:playerctl", "error": str(exc)}
+
+    return {
+        "ok": False,
+        "command": norm,
+        "backend": f"other:{sys.platform}",
+        "error": f"Платформа {sys.platform} пока не поддерживает системные медиа-клавиши.",
+    }
+
+
+def _clamp_pct(val: int | float) -> int:
+    return max(0, min(100, int(round(float(val)))))
+
+
+def get_volume_level(timeout_s: float = 1.5) -> dict:
+    """Прочитать текущий уровень мастер-громкости (0..100) и флаг mute."""
+    if sys.platform.startswith("win"):
+        try:
+            from ctypes import POINTER, cast
+            from comtypes import CLSCTX_ALL
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+            device = AudioUtilities.GetSpeakers()
+            iface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            vol = cast(iface, POINTER(IAudioEndpointVolume))
+            level = _clamp_pct(vol.GetMasterVolumeLevelScalar() * 100.0)
+            muted = bool(vol.GetMute())
+            return {"ok": True, "level": level, "muted": muted, "backend": "windows:pycaw"}
+        except Exception as exc:
+            return {"ok": False, "level": 50, "muted": False, "backend": "windows:pycaw", "error": str(exc)}
+
+    if sys.platform.startswith("linux"):
+        wpctl = shutil.which("wpctl")
+        if wpctl:
+            try:
+                res = subprocess.run(
+                    [wpctl, "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                    capture_output=True, text=True, timeout=timeout_s, check=False,
+                )
+                out = (res.stdout or "").strip()
+                if res.returncode == 0 and out:
+                    parts = out.split()
+                    for token in parts:
+                        try:
+                            fval = float(token)
+                            return {
+                                "ok": True,
+                                "level": _clamp_pct(fval * 100.0),
+                                "muted": "[MUTED]" in out.upper(),
+                                "backend": "linux:wpctl",
+                            }
+                        except ValueError:
+                            continue
+            except Exception:
+                pass
+        pactl = shutil.which("pactl")
+        if pactl:
+            try:
+                res = subprocess.run(
+                    [pactl, "get-sink-volume", "@DEFAULT_SINK@"],
+                    capture_output=True, text=True, timeout=timeout_s, check=False,
+                )
+                import re as _re
+                m = _re.search(r"(\d{1,3})%", res.stdout or "")
+                if res.returncode == 0 and m:
+                    m_res = subprocess.run(
+                        [pactl, "get-sink-mute", "@DEFAULT_SINK@"],
+                        capture_output=True, text=True, timeout=timeout_s, check=False,
+                    )
+                    muted = "yes" in (m_res.stdout or "").lower()
+                    return {
+                        "ok": True,
+                        "level": _clamp_pct(int(m.group(1))),
+                        "muted": muted,
+                        "backend": "linux:pactl",
+                    }
+            except Exception:
+                pass
+        amixer = shutil.which("amixer")
+        if amixer:
+            try:
+                res = subprocess.run(
+                    [amixer, "get", "Master"],
+                    capture_output=True, text=True, timeout=timeout_s, check=False,
+                )
+                import re as _re
+                m = _re.search(r"\[(\d{1,3})%\]", res.stdout or "")
+                if res.returncode == 0 and m:
+                    return {
+                        "ok": True,
+                        "level": _clamp_pct(int(m.group(1))),
+                        "muted": "[off]" in (res.stdout or "").lower(),
+                        "backend": "linux:amixer",
+                    }
+            except Exception:
+                pass
+        return {"ok": False, "level": 50, "muted": False, "backend": "linux:none", "error": "Нет wpctl/pactl/amixer"}
+
+    return {"ok": False, "level": 50, "muted": False, "backend": f"other:{sys.platform}", "error": "Не поддерживается"}
+
+
+def adjust_volume(delta_pct: int) -> dict:
+    """Изменить мастер-громкость относительно текущего уровня на delta_pct."""
+    cur = get_volume_level()
+    base = int(cur.get("level", 50))
+    target = _clamp_pct(base + int(delta_pct))
+    try:
+        from noah.actions.system import set_volume
+        msg = set_volume(target)
+        ok = not msg.lower().startswith(("ошибка", "не удалось"))
+        return {"ok": ok, "level": target, "delta": int(delta_pct), "message": msg}
+    except Exception as exc:
+        return {"ok": False, "level": base, "delta": int(delta_pct), "error": str(exc)}
+
+
+def get_brightness(timeout_s: float = 1.5) -> dict:
+    """Прочитать яркость экрана (0..100), где доступно (ноутбуки / ACPI / DDC)."""
+    if sys.platform.startswith("win"):
+        ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
+        kw: dict = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout_s, "check": False}
+        if os.name == "nt":
+            kw["creationflags"] = 0x08000000
+        try:
+            res = subprocess.run(
+                [ps, "-NoProfile", "-NonInteractive", "-Command",
+                 "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1 -ExpandProperty CurrentBrightness)"],
+                **kw,
+            )
+            raw = (res.stdout or "").strip()
+            if res.returncode == 0 and raw.isdigit():
+                return {"ok": True, "level": _clamp_pct(int(raw)), "backend": "windows:wmi"}
+        except Exception as exc:
+            return {"ok": False, "level": 75, "backend": "windows:wmi", "error": str(exc)}
+        return {"ok": False, "level": 75, "backend": "windows:wmi", "error": "Монитор не поддерживает WMI brightness"}
+
+    if sys.platform.startswith("linux"):
+        bctl = shutil.which("brightnessctl")
+        if bctl:
+            try:
+                cur = subprocess.run([bctl, "get"], capture_output=True, text=True, timeout=timeout_s, check=False)
+                mx = subprocess.run([bctl, "max"], capture_output=True, text=True, timeout=timeout_s, check=False)
+                if cur.returncode == 0 and mx.returncode == 0:
+                    c_v = float(cur.stdout.strip())
+                    m_v = max(1.0, float(mx.stdout.strip()))
+                    return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": "linux:brightnessctl"}
+            except Exception:
+                pass
+        from pathlib import Path as _Path
+        bl_root = _Path("/sys/class/backlight")
+        if bl_root.is_dir():
+            for dev in sorted(bl_root.iterdir()):
+                try:
+                    c_v = float((dev / "brightness").read_text().strip())
+                    m_v = max(1.0, float((dev / "max_brightness").read_text().strip()))
+                    return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": f"linux:sysfs:{dev.name}"}
+                except Exception:
+                    continue
+        return {"ok": False, "level": 75, "backend": "linux:none", "error": "Яркость недоступна"}
+
+    return {"ok": False, "level": 75, "backend": f"other:{sys.platform}", "error": "Не поддерживается"}
+
+
+def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
+    """Установить яркость экрана (0..100)."""
+    target = _clamp_pct(level)
+    if sys.platform.startswith("win"):
+        ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
+        kw: dict = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout_s, "check": False}
+        if os.name == "nt":
+            kw["creationflags"] = 0x08000000
+        try:
+            res = subprocess.run(
+                [ps, "-NoProfile", "-NonInteractive", "-Command",
+                 f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1).WmiSetBrightness(1, {target})"],
+                **kw,
+            )
+            if res.returncode == 0:
+                return {"ok": True, "level": target, "backend": "windows:wmi", "message": f"Яркость установлена на {target}%."}
+            return {"ok": False, "level": target, "backend": "windows:wmi", "error": (res.stderr or "WMI error").strip()}
+        except Exception as exc:
+            return {"ok": False, "level": target, "backend": "windows:wmi", "error": str(exc)}
+
+    if sys.platform.startswith("linux"):
+        bctl = shutil.which("brightnessctl")
+        if bctl:
+            try:
+                res = subprocess.run([bctl, "set", f"{max(5, target)}%"], capture_output=True, text=True, timeout=timeout_s, check=False)
+                if res.returncode == 0:
+                    return {"ok": True, "level": max(5, target), "backend": "linux:brightnessctl", "message": f"Яркость установлена на {max(5, target)}%."}
+            except Exception as exc:
+                return {"ok": False, "level": target, "backend": "linux:brightnessctl", "error": str(exc)}
+        return {"ok": False, "level": target, "backend": "linux:none", "error": "Установите brightnessctl для управления яркостью на Linux."}
+
+    return {"ok": False, "level": target, "backend": f"other:{sys.platform}", "error": "Не поддерживается"}
+
+
+def adjust_brightness(delta_pct: int) -> dict:
+    """Изменить яркость экрана относительно текущего значения на delta_pct."""
+    cur = get_brightness()
+    base = int(cur.get("level", 75))
+    target = max(5, min(100, base + int(delta_pct)))
+    res = set_brightness(target)
+    res["delta"] = int(delta_pct)
+    return res
+
+
+def _parse_pactl_sink_inputs(raw: str) -> list[dict]:
+    """Разобрать вывод `pactl list sink-inputs` в чистый список аудиопотоков приложений."""
+    import re as _re
+    sessions: list[dict] = []
+    cur: dict | None = None
+    for raw_line in str(raw or "").splitlines():
+        line = raw_line.strip()
+        m_id = _re.match(r"^Sink Input #(\d+)", line)
+        if m_id:
+            if cur is not None:
+                sessions.append(cur)
+            cur = {"id": int(m_id.group(1)), "name": f"stream-{m_id.group(1)}", "pid": 0, "volume_pct": 100, "muted": False}
+            continue
+        if cur is None:
+            continue
+        if line.startswith("Mute:"):
+            cur["muted"] = "yes" in line.lower()
+        elif line.startswith("Volume:"):
+            m_v = _re.search(r"(\d{1,3})%", line)
+            if m_v:
+                cur["volume_pct"] = _clamp_pct(int(m_v.group(1)))
+        elif line.startswith("application.name ="):
+            cur["name"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("application.process.binary =") and cur["name"].startswith("stream-"):
+            cur["name"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("application.process.id ="):
+            try:
+                cur["pid"] = int(line.split("=", 1)[1].strip().strip('"'))
+            except ValueError:
+                pass
+    if cur is not None:
+        sessions.append(cur)
+    return sessions
+
+
+def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
+    """Список активных аудио-сессий приложений (микшер по программам)."""
+    if sys.platform.startswith("win"):
+        try:
+            from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+            out: list[dict] = []
+            for sess in AudioUtilities.GetAllSessions() or []:
+                proc = getattr(sess, "Process", None)
+                if proc is None:
+                    continue
+                try:
+                    name = str(proc.name() or "").strip()
+                    pid = int(proc.pid)
+                except Exception:
+                    continue
+                if not name:
+                    continue
+                try:
+                    sv = sess._ctl.QueryInterface(ISimpleAudioVolume)
+                    vol_pct = _clamp_pct(sv.GetMasterVolume() * 100.0)
+                    muted = bool(sv.GetMute())
+                except Exception:
+                    vol_pct = 100
+                    muted = False
+                out.append({"id": pid, "pid": pid, "name": name, "volume_pct": vol_pct, "muted": muted})
+            return out
+        except Exception:
+            return []
+
+    if sys.platform.startswith("linux"):
+        pactl = shutil.which("pactl")
+        if not pactl:
+            return []
+        try:
+            res = subprocess.run([pactl, "list", "sink-inputs"], capture_output=True, text=True, timeout=timeout_s, check=False)
+            if res.returncode == 0:
+                return _parse_pactl_sink_inputs(res.stdout or "")
+        except Exception:
+            pass
+        return []
+
+    return []
+
+
+def set_app_volume(
+    app_name: str,
+    level_pct: int | None = None,
+    muted: bool | None = None,
+    timeout_s: float = 2.0,
+) -> dict:
+    """Установить громкость или mute конкретного приложения в микшере."""
+    needle = str(app_name or "").strip().lower()
+    if not needle:
+        return {"ok": False, "error": "Укажите имя приложения для микшера."}
+
+    if sys.platform.startswith("win"):
+        try:
+            from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+            matched: list[str] = []
+            for sess in AudioUtilities.GetAllSessions() or []:
+                proc = getattr(sess, "Process", None)
+                if proc is None:
+                    continue
+                try:
+                    pname = str(proc.name() or "").strip()
+                except Exception:
+                    continue
+                if needle not in pname.lower():
+                    continue
+                sv = sess._ctl.QueryInterface(ISimpleAudioVolume)
+                if level_pct is not None:
+                    sv.SetMasterVolume(_clamp_pct(level_pct) / 100.0, None)
+                if muted is not None:
+                    sv.SetMute(1 if muted else 0, None)
+                matched.append(pname)
+            if not matched:
+                return {"ok": False, "error": f"Приложение «{app_name}» не найдено среди активных аудиопотоков."}
+            return {
+                "ok": True,
+                "matched": matched,
+                "level": _clamp_pct(level_pct) if level_pct is not None else None,
+                "muted": muted,
+                "backend": "windows:pycaw",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"Ошибка микшера Windows: {exc}"}
+
+    if sys.platform.startswith("linux"):
+        pactl = shutil.which("pactl")
+        if not pactl:
+            return {"ok": False, "error": "Для по-приложенческого микшера на Linux требуется pactl (PulseAudio/PipeWire)."}
+        sessions = list_app_audio_sessions(timeout_s=timeout_s)
+        matched_ids = [s for s in sessions if needle in str(s.get("name") or "").lower()]
+        if not matched_ids:
+            return {"ok": False, "error": f"Поток приложения «{app_name}» не найден."}
+        for s in matched_ids:
+            sid = str(s["id"])
+            if level_pct is not None:
+                subprocess.run([pactl, "set-sink-input-volume", sid, f"{_clamp_pct(level_pct)}%"], capture_output=True, timeout=timeout_s, check=False)
+            if muted is not None:
+                subprocess.run([pactl, "set-sink-input-mute", sid, "1" if muted else "0"], capture_output=True, timeout=timeout_s, check=False)
+        return {
+            "ok": True,
+            "matched": [s["name"] for s in matched_ids],
+            "level": _clamp_pct(level_pct) if level_pct is not None else None,
+            "muted": muted,
+            "backend": "linux:pactl",
+        }
+
+    return {"ok": False, "error": f"Платформа {sys.platform} не поддерживает по-приложенческий микшер."}
+

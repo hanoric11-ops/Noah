@@ -167,6 +167,12 @@ ALLOWED_HOSTS: tuple[tuple[str, str], ...] = (
     ("docs.sillytavern.app", "документация SillyTavern"),
     ("ouroboros-agent.ai", "портал и документация Ouroboros"),
     ("winhance.net", "портал утилиты настройки Windows Winhance"),
+    # Музыкальные сервисы для music_search_play (открытие в браузере)
+    ("music.yandex.ru", "Яндекс.Музыка (поиск и воспроизведение)"),
+    ("music.youtube.com", "YouTube Music (поиск и воспроизведение)"),
+    ("open.spotify.com", "Spotify (поиск и воспроизведение)"),
+    ("vk.com", "VK Музыка (поиск и воспроизведение)"),
+    ("soundcloud.com", "SoundCloud (поиск и воспроизведение)"),
 )
 
 # Сканируем INTERVAL_S секунды; резолв адресов обновляем RESOLVE_EVERY_S.
@@ -1344,6 +1350,12 @@ def inspect_outgoing_text(text: str) -> tuple[bool, str]:
         return False, "похоже на номер паспорта — наружу не отправляю"
     if _SECRET_RE.search(t):
         return False, "похоже на секретный API-ключ — наружу не отправляю"
+    try:
+        from noah.helix.pii_shield import scan_text as _helix_scan
+        if _helix_scan(t, source="<outgoing>").has_secrets():
+            return False, "похоже на секретный токен/ключ (NeMo PII Shield) — наружу не отправляю"
+    except Exception:
+        pass
     if _find_high_entropy_secrets(t):
         return False, "похоже на высокоэнтропийный секрет/токен — наружу не отправляю"
     if _CODE_MARK_RE.search(t) or len(_CODE_LINES_RE.findall(t)) >= 3:

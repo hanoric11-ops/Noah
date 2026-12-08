@@ -1,0 +1,56 @@
+// noah_native_io.cpp — Clean-room C++20 I/O & Audio DSP (VAD, AEC subtract, hotkey hash).
+#include <cmath>
+#include <cstdint>
+#include <algorithm>
+
+#ifdef _WIN32
+  #define NOAH_EXPORT extern "C" __declspec(dllexport)
+#else
+  #define NOAH_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+NOAH_EXPORT std::int32_t noah_io_abi_version() noexcept {
+    return 20260701;
+}
+
+NOAH_EXPORT double noah_io_rms_i16(const std::int16_t* samples, std::int32_t count) noexcept {
+    if (!samples || count <= 0) return 0.0;
+    double acc = 0.0;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const double v = static_cast<double>(samples[i]);
+        acc += v * v;
+    }
+    return std::sqrt(acc / static_cast<double>(count));
+}
+
+NOAH_EXPORT std::int32_t noah_io_vad_active_i16(
+    const std::int16_t* samples,
+    std::int32_t count,
+    double threshold_rms
+) noexcept {
+    const double rms = noah_io_rms_i16(samples, count);
+    return rms >= threshold_rms ? 1 : 0;
+}
+
+NOAH_EXPORT void noah_io_aec_subtract_i16(
+    const std::int16_t* mic,
+    const std::int16_t* ref,
+    std::int16_t* out,
+    std::int32_t count,
+    double gain
+) noexcept {
+    if (!mic || !ref || !out || count <= 0) return;
+    const double g = std::clamp(gain, 0.0, 2.0);
+    for (std::int32_t i = 0; i < count; ++i) {
+        const double cleaned = static_cast<double>(mic[i]) - g * static_cast<double>(ref[i]);
+        const double clamped = std::clamp(cleaned, -32768.0, 32767.0);
+        out[i] = static_cast<std::int16_t>(std::llround(clamped));
+    }
+}
+
+NOAH_EXPORT std::uint64_t noah_io_hotkey_signature(
+    std::uint32_t modifiers,
+    std::uint32_t vk_code
+) noexcept {
+    return (static_cast<std::uint64_t>(modifiers) << 32) | static_cast<std::uint64_t>(vk_code);
+}

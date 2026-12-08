@@ -1,0 +1,215 @@
+"""PWA-оболочка и мобильный Пульт управления Блоками 1–5 (Медиа, Виджеты, Сценарии, Коуч)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from noah import __version__
+from noah.paths import app_data_dir
+
+PWA_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#8b5cf6"/>'
+    '<stop offset="100%" stop-color="#38bdf8"/>'
+    '</linearGradient></defs>'
+    '<rect width="128" height="128" rx="28" fill="#090812"/>'
+    '<circle cx="64" cy="64" r="44" fill="url(#g)" opacity="0.22"/>'
+    '<path d="M40 88V40l48 48V40" fill="none" stroke="url(#g)" '
+    'stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>'
+    '</svg>'
+)
+
+
+def build_pwa_manifest(start_url: str = "/") -> dict[str, Any]:
+    """Сформировать Web App Manifest (PWA) для установки Ноя на экран телефона/ПК."""
+    return {
+        "name": "Ассистент Ной — Мобильный пульт",
+        "short_name": "Ной",
+        "description": "Локальный ИИ-помощник: чат, голос, медиа-пульт, виджеты, сценарии и PairDrop.",
+        "start_url": start_url or "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "portrait-primary",
+        "theme_color": "#090812",
+        "background_color": "#090812",
+        "icons": [
+            {
+                "src": "/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+    }
+
+
+def build_service_worker_js() -> str:
+    """Service Worker с безопасным кэшированием статики (без кэширования приватных /api/*)."""
+    ver = str(__version__ or "1.0").replace('"', "")
+    return f"""const CACHE_NAME = "noah-pwa-{ver}";
+const STATIC_URLS = ["/manifest.webmanifest", "/icon.svg"];
+
+self.addEventListener("install", (event) => {{
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_URLS)).catch(() => null)
+  );
+  self.skipWaiting();
+}});
+
+self.addEventListener("activate", (event) => {{
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+}});
+
+self.addEventListener("fetch", (event) => {{
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {{
+    return;
+  }}
+  if (STATIC_URLS.includes(url.pathname)) {{
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {{
+          if (resp && resp.ok) {{
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => null);
+          }}
+          return resp;
+        }})
+        .catch(() => caches.match(req))
+    );
+  }}
+}});
+"""
+
+
+def build_remote_deck_snapshot(data_dir: str | Path | None = None) -> dict[str, Any]:
+    """Единый срез Блоков 1–5 для вкладки «Пульт» на телефоне и в PWA."""
+    ddir = Path(data_dir) if data_dir else Path(app_data_dir())
+
+    media_info: dict[str, Any] = {"ok": False, "title": "", "artist": "", "status": "idle"}
+    try:
+        from noah.media_control import get_now_playing
+        np_d = get_now_playing()
+        if isinstance(np_d, dict):
+            media_info = np_d
+    except Exception:
+        pass
+
+    home_info: dict[str, Any] = {"tasks": [], "notes": [], "tasks_summary": "0 из 0"}
+    try:
+        from noah.home_widgets import HomeWidgetsStore
+        home_info = HomeWidgetsStore(ddir).snapshot()
+    except Exception:
+        pass
+
+    workflows: list[dict[str, Any]] = []
+    try:
+        from noah.workflow_builder import WorkflowEngine
+        workflows = WorkflowEngine(ddir).list_workflows()
+    except Exception:
+        pass
+
+    life_info: dict[str, Any] = {}
+    try:
+        from noah.companion_life import CompanionLifeEngine
+        life_info = CompanionLifeEngine(ddir).status()
+    except Exception:
+        pass
+
+    game_info: dict[str, Any] = {}
+    try:
+        from noah.game_coach import GameCoachEngine
+        game_info = GameCoachEngine(ddir).session_summary()
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "media": media_info,
+        "home": home_info,
+        "workflows": workflows,
+        "companion_life": life_info,
+        "game": game_info,
+    }
+
+
+def execute_remote_deck_action(
+    path: str,
+    body: dict[str, Any],
+    *,
+    data_dir: str | Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Выполнить POST-команду мобильного пульта (медиа, виджеты, workflow, коуч, тишина)."""
+    ddir = Path(data_dir) if data_dir else Path(app_data_dir())
+
+    if path == "/api/media":
+        from noah.media_control import control_media, get_now_playing
+        cmd = str(body.get("command") or "play_pause").strip().lower()
+        ok, msg = control_media(cmd)
+        return (200 if ok else 400), {"ok": ok, "message": msg, "media": get_now_playing()}
+
+    if path == "/api/home":
+        from noah.home_widgets import HomeWidgetsStore
+        store = HomeWidgetsStore(ddir)
+        act = str(body.get("action") or "snapshot").strip().lower()
+        if act == "task_add":
+            r = store.add_task(str(body.get("title") or ""))
+            return (200 if r.get("ok") else 400), {**r, "home": store.snapshot()}
+        if act == "task_toggle":
+            r = store.toggle_task(str(body.get("id") or ""))
+            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+        if act == "note_add":
+            r = store.add_note(str(body.get("text") or ""))
+            return (200 if r.get("ok") else 400), {**r, "home": store.snapshot()}
+        if act == "note_toggle":
+            r = store.toggle_note(str(body.get("id") or ""))
+            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+        return 200, {"ok": True, "home": store.snapshot()}
+
+    if path == "/api/workflows/run":
+        from noah.workflow_builder import WorkflowEngine
+        wf_id = str(body.get("id") or "").strip()
+        if not wf_id:
+            return 400, {"ok": False, "error": "Укажите id сценария."}
+        res = WorkflowEngine(ddir).run_workflow(wf_id)
+        return (200 if res.get("ok") else 404), res
+
+    if path == "/api/coach":
+        mode = str(body.get("mode") or "coach").strip().lower()
+        if mode == "translate_screen":
+            from noah.screen_translator import translate_screen
+            tr = translate_screen(target_lang=str(body.get("target_lang") or "ru"), data_dir=ddir)
+            return 200, {"ok": bool(tr.get("ok", True)), "mode": mode, **tr}
+        from noah.game_coach import GameCoachEngine
+        eng = GameCoachEngine(ddir)
+        res = eng.coach_from_screen(
+            question=str(body.get("question") or ""),
+            game_hint=str(body.get("game_hint") or ""),
+            ocr_text=body.get("ocr_text"),
+        )
+        return 200, {"ok": True, "mode": "coach", **res}
+
+    if path == "/api/companion_life":
+        from noah.companion_life import CompanionLifeEngine
+        eng = CompanionLifeEngine(ddir)
+        act = str(body.get("action") or "status").strip().lower()
+        if act == "set_dnd":
+            st = eng.set_dnd(int(body.get("minutes", 60) or 0))
+            return 200, {"ok": True, "status": st}
+        if act in ("enable", "disable", "toggle"):
+            cur = bool(eng.status().get("enabled", True))
+            nxt = True if act == "enable" else (False if act == "disable" else (not cur))
+            st = eng.set_enabled(nxt)
+            return 200, {"ok": True, "status": st}
+        return 200, {"ok": True, "status": eng.status()}
+
+    return 404, {"ok": False, "error": f"Неизвестная команда пульта: {json.dumps(path)}"}

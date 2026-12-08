@@ -37,6 +37,11 @@
   Copyright (c) 2024 Next Level Builder (`nextlevelbuilder/ui-ux-pro-max-skill`)  
   Текст лицензии: `docs/skills/ui-ux-pro-max/LICENSE`
 
+- **NVIDIA NeMo Helix (`NVIDIA-NeMo/nemo-helix`)** — Apache License 2.0  
+  Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES  
+  Адаптированные алгоритмы и навыки (PII/Secret Shield, I/O Guardrails и Jailbreak Detection, Compass Trace Analyst, Evals SDK / Eval Author, Agent Hardener War-Game, Switchyard Routing, Prompt Master + GA Optimizer, Safe Synthesizer):  
+  Расположение: `noah/helix/`, `noah/actions/helix.py`, `docs/skills/nemo-helix-*/SKILL.md`
+
 ---
 
 ## 3. Среда выполнения и системные зависимости (`runtime/`, `requirements.txt`, `Noah.exe`)

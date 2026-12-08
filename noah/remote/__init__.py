@@ -228,6 +228,67 @@ def list_shared_files() -> list[dict]:
     return items
 
 
+_FORBIDDEN_STAGE_NAMES = frozenset({
+    "noah.token", "config.json", "secrets.json", ".env", "credentials.json",
+    "supervisor_ipc.json", "access.json",
+})
+_FORBIDDEN_STAGE_EXTS = frozenset({
+    ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",
+})
+
+
+def stage_file_to_share(src_path: str | Path) -> dict:
+    """Безопасно положить локальный файл на полку PairDrop (data/share/)."""
+    import shutil as _shutil
+
+    try:
+        src = Path(str(src_path)).expanduser().resolve()
+    except Exception:
+        return {"ok": False, "error": "Некорректный путь к файлу."}
+    if not src.is_file():
+        return {"ok": False, "error": f"Файл не найден: {src.name}"}
+    if src.name.lower() in _FORBIDDEN_STAGE_NAMES or src.suffix.lower() in _FORBIDDEN_STAGE_EXTS:
+        return {"ok": False, "error": f"Файл «{src.name}» защищён политикой безопасности."}
+    ok_name, clean_name, err = _safe_share_name(src.name)
+    if not ok_name:
+        return {"ok": False, "error": err}
+    try:
+        sz = int(src.stat().st_size)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    if sz > MAX_SHARE_BYTES:
+        return {"ok": False, "error": f"Файл «{src.name}» больше лимита {MAX_SHARE_BYTES // (1024 * 1024)} МБ."}
+
+    sdir = _share_dir()
+    existing = [p for p in sdir.iterdir() if p.is_file() and not p.name.startswith(".")]
+    if len(existing) >= MAX_SHARE_FILES:
+        return {"ok": False, "error": f"Полка обмена заполнена (лимит {MAX_SHARE_FILES} файлов)."}
+
+    dest = sdir / clean_name
+    try:
+        if src != dest.resolve():
+            _shutil.copy2(str(src), str(dest))
+    except Exception as exc:
+        return {"ok": False, "error": f"Не удалось поместить файл на полку: {exc}"}
+    return {"ok": True, "name": clean_name, "path": str(dest), "size": sz}
+
+
+def remove_shared_file(raw_name: str) -> dict:
+    """Удалить файл с полки обмена data/share/."""
+    ok_name, clean_name, err = _safe_share_name(raw_name)
+    if not ok_name:
+        return {"ok": False, "error": err}
+    dest = _share_dir() / clean_name
+    if not dest.is_file():
+        return {"ok": False, "error": f"Файл «{clean_name}» не найден на полке."}
+    try:
+        dest.unlink()
+        return {"ok": True, "name": clean_name}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+
 # ---------------------------------------------------------------- авто-спаривание NoahMobile
 def lan_ip_candidates() -> list[str]:
     """Определить локальные IPv4-адреса ПК в домашней сети (без внешнего трафика)."""
@@ -617,6 +678,11 @@ def _html_page(token: str) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#090812">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <title>Ассистент Ной</title>
 <style>
 :root{{--bg:#090812;--bg2:#121022;--fg:#f2f0fb;--muted:#9d9ab8;--acc:#8b5cf6;--acc2:#a78bfa;--cyan:#38bdf8;--card:rgba(20,18,38,.86);--border:rgba(139,92,246,.24);--ok:#34d399;--warn:#fbbf24;--bad:#f87171}}
@@ -677,6 +743,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 <div class="topbar">
   <h1 id="hdrTitle">🧠 Ассистент Ной</h1>
   <div class="hdrTools">
+    <button id="pwaInstallBtn" class="pill acc hidden" onclick="installPwaApp()">📲 PWA</button>
     <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
     <button id="langToggle" class="pill" onclick="toggleRemoteLang()">RU / EN</button>
     <button id="androidCfgBtn" class="pill hidden" onclick="window.NoahAndroid && window.NoahAndroid.openSettings()" title="Настройки подключения">⚙</button>
@@ -687,6 +754,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 
 <div class="tabs">
   <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
+  <button id="tab-btn-deck" onclick="showTab('deck-tab', this)">🎛 Пульт</button>
   <button id="tab-btn-heavy" onclick="showTab('heavy-tab', this)">Тяжёлые фичи</button>
   <button id="tab-btn-sync" onclick="showTab('sync-tab', this)">Синхронизация ПК</button>
   <button id="tab-btn-guard" onclick="showTab('guard-tab', this)">🛡 Страж и Сеть</button>
@@ -913,6 +981,48 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   </div>
 </div>
 
+<div id="deck-tab" class="hidden">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>🎵 Медиа-пульт ПК</b>
+      <button class="pill" onclick="loadRemoteDeck()">↻ Обновить</button>
+    </div>
+    <div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div>
+    <div class="row">
+      <button class="pill" onclick="sendMediaCmd('prev')">⏮ Пред</button>
+      <button class="pill acc" onclick="sendMediaCmd('play_pause')">⏯ Пауза / Пуск</button>
+      <button class="pill" onclick="sendMediaCmd('next')">⏭ След</button>
+      <button class="pill" onclick="sendMediaCmd('volume_down')">🔉 -</button>
+      <button class="pill" onclick="sendMediaCmd('volume_up')">🔊 +</button>
+      <button class="pill" onclick="sendMediaCmd('mute')">🔇 Mute</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>✅ Командный центр · Задачи</b>
+    <div class="row">
+      <input id="deckTaskInput" type="text" placeholder="Новая задача в Командный центр…" style="flex:1">
+      <button class="pill acc" onclick="deckAddTask()">+ Задача</button>
+    </div>
+    <div id="deckTasksList" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <b>⚡ Сценарии Workflow Builder</b>
+    <div id="deckWorkflowsList" style="margin-top:8px"><span style="opacity:.7">Нет сценариев…</span></div>
+  </div>
+
+  <div class="card">
+    <b>🎮 Игровой коуч · Перевод экрана · Тихие часы</b>
+    <div class="row">
+      <button class="pill acc" onclick="runRemoteCoach('coach')">🎯 Подсказка по игре</button>
+      <button class="pill" onclick="runRemoteCoach('translate_screen')">🌐 Перевести экран ПК</button>
+      <button class="pill" onclick="toggleRemoteDnd(60)">🌙 Тишина 60 мин</button>
+    </div>
+    <div id="deckCoachOut" style="margin-top:8px;font-size:12.5px;white-space:pre-wrap;color:var(--muted)"></div>
+  </div>
+</div>
+
 <script>
 const TOKEN = {json.dumps(token)};
 const _qs = new URLSearchParams(location.search);
@@ -932,12 +1042,13 @@ let _curSession = '';
 let _lastEvTs = 0;
 
 function showTab(tabId, btn) {{
-  ['chat-tab', 'heavy-tab', 'sync-tab', 'guard-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
+  ['chat-tab', 'deck-tab', 'heavy-tab', 'sync-tab', 'guard-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (tabId === 'deck-tab') loadRemoteDeck();
   if (tabId === 'heavy-tab') loadHeavyJobs();
   if (tabId === 'sync-tab') loadSyncSnapshot();
   if (tabId === 'guard-tab') loadWhitelist();
@@ -1789,7 +1900,135 @@ if (window.NoahAndroid && typeof window.NoahAndroid.openSettings === 'function')
   const cfgBtn = document.getElementById('androidCfgBtn');
   if (cfgBtn) cfgBtn.classList.remove('hidden');
 }}
-setInterval(async () => {{
+
+// ---------- PWA установка и Service Worker ----------
+let _pwaPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {{
+  e.preventDefault();
+  _pwaPrompt = e;
+  const btn = document.getElementById('pwaInstallBtn');
+  if (btn) btn.classList.remove('hidden');
+}});
+async function installPwaApp() {{
+  if (!_pwaPrompt) return;
+  _pwaPrompt.prompt();
+  try {{ await _pwaPrompt.userChoice; }} catch (e) {{}}
+  _pwaPrompt = null;
+  const btn = document.getElementById('pwaInstallBtn');
+  if (btn) btn.classList.add('hidden');
+}}
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {{
+  navigator.serviceWorker.register('/sw.js').catch(() => {{}});
+}}
+
+// ---------- Мобильный пульт (Медиа, Задачи, Сценарии, Коуч) ----------
+async function loadRemoteDeck() {{
+  try {{
+    const d = await apiGet('/api/deck');
+    if (!d || !d.ok) return;
+    const m = d.media || {{}};
+    const mEl = document.getElementById('deckMediaTrack');
+    if (mEl) {{
+      const ttl = (m.title || '').trim();
+      const art = (m.artist || '').trim();
+      mEl.textContent = ttl ? (art ? (art + ' — ' + ttl) : ttl) + ' [' + (m.status || 'playing') + ']' : 'Нет активного трека';
+    }}
+    const tBox = document.getElementById('deckTasksList');
+    if (tBox) {{
+      const tasks = (d.home && d.home.tasks) || [];
+      tBox.innerHTML = '';
+      if (!tasks.length) {{
+        tBox.innerHTML = '<span style="opacity:.7">Задач пока нет.</span>';
+      }} else {{
+        tasks.slice(0, 8).forEach(it => {{
+          const row = document.createElement('div');
+          row.className = 'act';
+          const lbl = document.createElement('span');
+          lbl.textContent = (it.done ? '✅ ' : '⬜ ') + (it.title || '');
+          const btn = document.createElement('button');
+          btn.textContent = it.done ? 'Вернуть' : 'Готово';
+          btn.onclick = () => deckToggleTask(it.id);
+          row.appendChild(lbl);
+          row.appendChild(btn);
+          tBox.appendChild(row);
+        }});
+      }}
+    }}
+    const wBox = document.getElementById('deckWorkflowsList');
+    if (wBox) {{
+      const wfs = d.workflows || [];
+      wBox.innerHTML = '';
+      if (!wfs.length) {{
+        wBox.innerHTML = '<span style="opacity:.7">Сценариев Workflow пока нет.</span>';
+      }} else {{
+        wfs.forEach(wf => {{
+          const row = document.createElement('div');
+          row.className = 'act';
+          const info = document.createElement('div');
+          const b = document.createElement('b');
+          b.textContent = wf.name || wf.id;
+          const sp = document.createElement('div');
+          sp.innerHTML = '<span>' + ((wf.steps || []).length) + ' шагов · ' + (wf.trigger || 'manual') + '</span>';
+          info.appendChild(b);
+          info.appendChild(sp);
+          const btn = document.createElement('button');
+          btn.textContent = '▶ Запустить';
+          btn.onclick = () => runRemoteWorkflow(wf.id);
+          row.appendChild(info);
+          row.appendChild(btn);
+          wBox.appendChild(row);
+        }});
+      }}
+    }}
+  }} catch (e) {{}}
+}}
+
+async function sendMediaCmd(command) {{
+  const r = await api('/api/media', {{command}});
+  const m = r.media || {{}};
+  const mEl = document.getElementById('deckMediaTrack');
+  if (mEl) {{
+    const ttl = (m.title || '').trim();
+    mEl.textContent = ttl ? ttl + ' [' + (m.status || 'ok') + ']' : (r.message || 'Выполнено');
+  }}
+}}
+
+async function deckAddTask() {{
+  const inp = document.getElementById('deckTaskInput');
+  const title = (inp && inp.value || '').trim();
+  if (!title) return;
+  inp.value = '';
+  await api('/api/home', {{action: 'task_add', title}});
+  await loadRemoteDeck();
+}}
+
+async function deckToggleTask(id) {{
+  await api('/api/home', {{action: 'task_toggle', id}});
+  await loadRemoteDeck();
+}}
+
+async function runRemoteWorkflow(id) {{
+  const r = await api('/api/workflows/run', {{id}});
+  const out = document.getElementById('deckCoachOut');
+  if (out) out.textContent = r.summary || r.error || JSON.stringify(r);
+}}
+
+async function runRemoteCoach(mode) {{
+  const out = document.getElementById('deckCoachOut');
+  if (out) out.textContent = 'Анализирую экран ПК…';
+  const r = await api('/api/coach', {{mode}});
+  if (out) out.textContent = r.advice || r.translated_text || r.error || JSON.stringify(r);
+}}
+
+async function toggleRemoteDnd(minutes) {{
+  const r = await api('/api/companion_life', {{action: 'set_dnd', minutes}});
+  const out = document.getElementById('deckCoachOut');
+  if (out) out.textContent = r.ok ? ('🌙 Тихий режим включён на ' + minutes + ' мин.') : (r.error || 'Ошибка');
+}}
+
+// ---------- Устойчивый live-polling с exponential backoff ----------
+let _pollBackoffMs = 4000;
+async function pollEventsLoop() {{
   try {{
     const c = await apiGet('/api/confirms');
     renderConfirms(c.items || []);
@@ -1799,8 +2038,17 @@ setInterval(async () => {{
       if (it.type === 'notify.show') addLog('🔔 ' + it.title + ': ' + it.text, 'sys');
       if (it.type === 'heavy.done') loadHeavyJobs();
     }});
-  }} catch (e) {{}}
-}}, 4000);
+    _pollBackoffMs = 4000;
+    const dot = document.querySelector('.dot');
+    if (dot) dot.style.background = 'var(--ok)';
+  }} catch (e) {{
+    _pollBackoffMs = Math.min(16000, _pollBackoffMs * 2);
+    const dot = document.querySelector('.dot');
+    if (dot) dot.style.background = 'var(--warn)';
+  }}
+  setTimeout(pollEventsLoop, _pollBackoffMs);
+}}
+setTimeout(pollEventsLoop, 2500);
 </script>
 </body>
 </html>
@@ -1866,6 +2114,41 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path == "/manifest.webmanifest":
+            from noah.remote.pwa import build_pwa_manifest
+            raw = json.dumps(build_pwa_manifest(), ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/sw.js":
+            from noah.remote.pwa import build_service_worker_js
+            raw = build_service_worker_js().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/icon.svg":
+            from noah.remote.pwa import PWA_ICON_SVG
+            raw = PWA_ICON_SVG.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/api/deck":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            from noah.remote.pwa import build_remote_deck_snapshot
+            self._json(200, build_remote_deck_snapshot())
+            return
         if parsed.path == "/":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен обязателен"})
@@ -2273,6 +2556,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "плохой JSON"})
             return
 
+        if parsed.path in ("/api/media", "/api/home", "/api/workflows/run", "/api/coach", "/api/companion_life"):
+            from noah.remote.pwa import execute_remote_deck_action
+            code, payload = execute_remote_deck_action(parsed.path, body)
+            self._json(code, payload)
+            return
         if parsed.path == "/api/relay/reconnect":
             from noah.config import load as load_cfg
             rc = ((load_cfg() or {}).get("remote") or {}).get("relay") or {}
