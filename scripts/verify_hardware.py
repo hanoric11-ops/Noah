@@ -1134,13 +1134,8 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                 app.processEvents()
                 time.sleep(0.03)
 
-            av_ext.set_style("aria-3d")
-            av_ext._push_web3d_orbit(42.0, -14.0)
-            for _ in range(10):
-                app.processEvents()
-                time.sleep(0.04)
-            av_ext.grab().save(str(art_dir / "avatar_web3d_orbit.png"))
-            av_ext.reset_orbit()
+            aria_path = alib.resolve_3d_model_path("aria-3d")
+            aria_url = av_ext._web_server.model_url_for_path(aria_path) if (av_ext._web_server and aria_path) else ""
 
             def _run_web3d_probe(js_body: str, key: str = "__noahProbeRes") -> dict:
                 if av_ext._web_view is None or av_ext._web_failed or api_st != "ready":
@@ -1180,14 +1175,27 @@ def check_extended_pc_and_portable(lines: list[str], data_dir: Path, art_dir: Pa
                     time.sleep(0.05)
                 return {}
 
+            _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('aria-3d', {json.dumps(aria_url)});"
+                "const st = window.NoahAvatarAPI.getStats();"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode});"
+            )
+            av_ext._push_web3d_orbit(42.0, -14.0)
+            for _ in range(10):
+                app.processEvents()
+                time.sleep(0.04)
+            av_ext.grab().save(str(art_dir / "avatar_web3d_orbit.png"))
+            av_ext.reset_orbit()
+
             # 7c.1: Aria perch + shake + sleep
             aria_stats = _run_web3d_probe(
+                f"const r = await window.NoahAvatarAPI.setStyle('aria-3d', {json.dumps(aria_url)});"
                 "window.NoahAvatarAPI.setPerched(true);"
                 "window.NoahAvatarAPI.triggerShake(0.85);"
                 "window.NoahAvatarAPI.setSleeping(true);"
                 "window.NoahAvatarAPI.setHovered(true);"
                 "const st = window.NoahAvatarAPI.getStats();"
-                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:true, mode:st.mode, springCount:st.springCount, arch:st.archetypeDetected});"
+                "window.__noahProbeRes = JSON.stringify({done:true, loadOk:Boolean(r&&r.ok), mode:st.mode, springCount:st.springCount, arch:st.archetypeDetected});"
             )
             for _ in range(8):
                 app.processEvents()

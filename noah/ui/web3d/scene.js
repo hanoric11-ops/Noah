@@ -593,7 +593,7 @@ function classifyLoadedModel(root, ctx = {}) {
         if (yn >= 0.85) headXs.push(Math.abs(x));
         else if (yn >= 0.66 && yn <= 0.82) shXs.push(Math.abs(x));
         else if (yn >= 0.44 && yn <= 0.58) waistXs.push(Math.abs(x));
-        else if (yn >= 0.05 && yn <= 0.36) {
+        else if (yn <= 0.42) {
           if (x < -0.02 * sx) legL.push(x);
           else if (x > 0.02 * sx) legR.push(x);
         }
@@ -631,7 +631,7 @@ function classifyLoadedModel(root, ctx = {}) {
   const robotTok = hasAny(['robot', 'android', 'cyborg', 'mech', 'mecha', 'bot', 'робот', 'андроид', 'киборг']);
   const vehicleTok = hasAny(['car', 'truck', 'ship', 'spaceship', 'plane', 'drone', 'tank', 'bike', 'boat', 'машина', 'дрон', 'корабль']);
   const propTok = hasAny(['chair', 'table', 'cup', 'mug', 'sword', 'weapon', 'gun', 'book', 'crystal', 'gem', 'box', 'cube', 'monitor', 'laptop', 'lamp', 'tree', 'flower', 'rock', 'totem', 'prop', 'furniture', 'bottle', 'vase', 'телефон', 'кристалл', 'меч', 'предмет', 'кружка', 'лампа']);
-  const humanTok = hasAny(['human', 'man', 'woman', 'girl', 'boy', 'person', 'character', 'samurai', 'knight', 'ninja', 'pirate', 'soldier', 'hero', 'astronaut', 'avatar', 'anime', 'vroid', 'человек', 'девушка', 'парень']);
+  const humanTok = hasAny(['human', 'humanoid', 'biped', 'man', 'woman', 'girl', 'boy', 'person', 'character', 'samurai', 'knight', 'ninja', 'pirate', 'soldier', 'hero', 'astronaut', 'avatar', 'anime', 'vroid', 'человек', 'гуманоид', 'девушка', 'парень']);
 
   const isHumanoidRig = Boolean(vrm || humanoidRoles.size >= 5);
   const hasWings = wingBoneCount >= 2 || hasSub(/wing|крыл/);

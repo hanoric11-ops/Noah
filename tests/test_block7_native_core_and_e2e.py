@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 
 def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch):
+    import pytest
     # Собираем C++20 библиотеки (CMake с --parallel на Windows/Linux или Makefile с g++)
     build_dir = ROOT / "native" / "build"
     if shutil.which("cmake"):
@@ -29,14 +30,20 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
             text=True,
             timeout=120,
         )
-    else:
+        assert res.returncode == 0, f"native build failed:\n{res.stdout}\n{res.stderr}"
+    elif shutil.which("make"):
         res = subprocess.run(
             ["make", "-j4", "-C", str(ROOT / "native")],
             capture_output=True,
             text=True,
             timeout=60,
         )
-    assert res.returncode == 0, f"native build failed:\n{res.stdout}\n{res.stderr}"
+        assert res.returncode == 0, f"native build failed:\n{res.stdout}\n{res.stderr}"
+    else:
+        import noah.native_core as _nc_chk
+        st_pre = _nc_chk.reload_native()
+        if not (st_pre.get("io_loaded") and st_pre.get("index_loaded") and st_pre.get("game_loaded")):
+            pytest.skip("cmake/make не установлены и предсобранные native-библиотеки отсутствуют")
 
     import noah.native_core as nc
 

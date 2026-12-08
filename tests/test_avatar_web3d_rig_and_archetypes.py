@@ -827,3 +827,79 @@ def test_avatar_effects_reply_reaction_and_avatar_round2(tmp_path):
             if v is not None:
                 sys.modules[k] = v
 
+
+def test_lowpoly_silhouette_humanoid_autorig_without_name_hint():
+    node = _node_bin()
+    if not node:
+        pytest.skip("Node.js не установлен в среде теста")
+
+    script = r"""
+import { registerHooks } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = __ROOT__;
+const vendorDir = path.join(root, 'noah/ui/web3d/vendor');
+const mapAlias = new Map([
+  ['three', path.join(vendorDir, 'three.module.js')],
+  ['three/addons/', path.join(vendorDir, 'jsm/')],
+  ['@pixiv/three-vrm', path.join(vendorDir, 'three-vrm.module.min.js')],
+]);
+registerHooks({
+  resolve(s, c, n) {
+    for (const [k, t] of mapAlias) {
+      if (s === k) return n(t, c);
+      if (k.endsWith('/') && s.startsWith(k)) return n(path.join(t, s.slice(k.length)), c);
+    }
+    return n(s, c);
+  }
+});
+
+const THREE = await import('three');
+const src = fs.readFileSync(path.join(root, 'noah/ui/web3d/scene.js'), 'utf8')
+  .replace(/^import .*$/gm, '');
+const ctx = {
+  THREE,
+  GLTFLoader: function(){ this.register = () => {}; },
+  VRMLoaderPlugin: function(){},
+  VRMUtils: {},
+  console, Math, Number, String, Boolean, Array, Object, Map, Set, Float32Array, Uint16Array, Uint8Array,
+  URL, URLSearchParams, performance,
+  window: { innerWidth: 320, innerHeight: 320, devicePixelRatio: 1, location: { search: '' }, addEventListener: () => {} },
+  document: { getElementById: () => null, createElement: () => ({ getContext: () => null, style: {} }) },
+  navigator: {}, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, setTimeout, clearTimeout,
+};
+ctx.window.window = ctx.window; ctx.window.THREE = THREE; ctx.self = ctx.window;
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+
+const grp = new THREE.Group();
+grp.name = 'UnnamedMeshGroup_01';
+const addBox = (cx, cy, cz, sx, sy, sz) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz));
+  m.position.set(cx, cy, cz);
+  grp.add(m);
+};
+addBox(0, 1.56, 0, 0.22, 0.24, 0.22);
+addBox(0, 1.40, 0, 0.09, 0.10, 0.09);
+addBox(0, 1.12, 0, 0.34, 0.48, 0.20);
+addBox(0.29, 1.06, 0.02, 0.12, 0.50, 0.12);
+addBox(-0.29, 1.06, 0.02, 0.12, 0.50, 0.12);
+addBox(0.11, 0.44, 0, 0.14, 0.84, 0.16);
+addBox(-0.11, 0.44, 0, 0.14, 0.84, 0.16);
+
+const cls = ctx.classifyLoadedModel(grp, { url: 'http://127.0.0.1/custom.glb', styleHint: 'custom' });
+if (cls.archetype !== 'humanoid' || !cls.shouldAutoRigHumanoid) {
+  throw new Error('Expected humanoid + shouldAutoRigHumanoid, got: ' + JSON.stringify(cls));
+}
+const rigOk = ctx.autoRigStaticHumanoid(grp);
+if (!rigOk) throw new Error('autoRigStaticHumanoid failed');
+console.log(JSON.stringify({ ok: true, cls: cls.archetype, rigOk }));
+""".replace("__ROOT__", json.dumps(str(ROOT)))
+
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert '"ok":true' in proc.stdout or '"ok": true' in proc.stdout
+
+
