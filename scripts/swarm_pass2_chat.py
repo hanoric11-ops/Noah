@@ -54,8 +54,26 @@ def main() -> int:
     llm_port = None
     if ggufs and run_gpu:
         gguf = ggufs[0]
-        llm_port = free_port()
-        ls.start(gguf, port=llm_port, ctx=8192, n_gpu_layers="auto", flash_attn=True)
+        last_err: Exception | None = None
+        for _attempt in range(4):
+            cand_port = free_port()
+            try:
+                ls.start(gguf, port=cand_port, ctx=8192, n_gpu_layers="auto", flash_attn=True)
+                llm_port = cand_port
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                if "couldn't bind" in str(exc).lower() or "bind" in str(exc).lower():
+                    try:
+                        ls.stop_port(cand_port)
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
         deadline = time.time() + 120.0
         while time.time() < deadline:
             try:
