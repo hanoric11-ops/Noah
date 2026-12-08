@@ -3468,7 +3468,12 @@ class Panel(QMainWindow):
         thead.addStretch(1)
         self.btn_hw_tab_tasks = QPushButton("Список")
         self.btn_hw_tab_notes = QPushButton("Заметки")
-        for tb, mode_k in ((self.btn_hw_tab_tasks, "tasks"), (self.btn_hw_tab_notes, "notes")):
+        self.btn_hw_tab_parked = QPushButton("Отложено")
+        for tb, mode_k in (
+            (self.btn_hw_tab_tasks, "tasks"),
+            (self.btn_hw_tab_notes, "notes"),
+            (self.btn_hw_tab_parked, "parked"),
+        ):
             tb.setObjectName("miniGhost")
             tb.setCheckable(True)
             tb.setCursor(Qt.PointingHandCursor)
@@ -3891,15 +3896,20 @@ class Panel(QMainWindow):
         self.bus.send({"type": "home.action", "action": "snapshot"})
 
     def _home_widgets_switch_mode(self, mode: str) -> None:
-        self._home_widgets_mode = "notes" if mode == "notes" else "tasks"
+        self._home_widgets_mode = mode if mode in ("tasks", "notes", "parked") else "tasks"
         if hasattr(self, "btn_hw_tab_tasks"):
             self.btn_hw_tab_tasks.setChecked(self._home_widgets_mode == "tasks")
         if hasattr(self, "btn_hw_tab_notes"):
             self.btn_hw_tab_notes.setChecked(self._home_widgets_mode == "notes")
+        if hasattr(self, "btn_hw_tab_parked"):
+            self.btn_hw_tab_parked.setChecked(self._home_widgets_mode == "parked")
         if hasattr(self, "home_task_input"):
-            self.home_task_input.setPlaceholderText(
-                "Новая заметка или покупка…" if self._home_widgets_mode == "notes" else "Новая задача…"
-            )
+            _phs = {
+                "tasks": "Новая задача…",
+                "notes": "Новая заметка или покупка…",
+                "parked": "Отложить задачу (Park & Resume)…",
+            }
+            self.home_task_input.setPlaceholderText(_phs[self._home_widgets_mode])
         if hasattr(self, "btn_home_task_clear"):
             self.btn_home_task_clear.setVisible(self._home_widgets_mode == "tasks")
         self._render_home_widgets_list()
@@ -3913,6 +3923,8 @@ class Panel(QMainWindow):
         self.home_task_input.clear()
         if self._home_widgets_mode == "notes":
             self.bus.send({"type": "home.action", "action": "note_add", "text": txt})
+        elif self._home_widgets_mode == "parked":
+            self.bus.send({"type": "home.action", "action": "park_task", "title": txt})
         else:
             self.bus.send({"type": "home.action", "action": "task_add", "title": txt})
 
@@ -3955,6 +3967,49 @@ class Panel(QMainWindow):
             self.home_tasks_badge.setText(str(cache.get("tasks_summary") or "0 из 0"))
 
         mode = getattr(self, "_home_widgets_mode", "tasks")
+        if mode == "parked":
+            items = list(cache.get("parked") or [])
+            if not items:
+                lbl = QLabel("Отложенных задач пока нет — добавьте выше (Park & Resume).")
+                lbl.setObjectName("statLabel")
+                lbl.setWordWrap(True)
+                lay.addWidget(lbl)
+                return
+            for entry in items[:6]:
+                eid = str(entry.get("id") or "")
+                title = str(entry.get("title") or "")
+                st = str(entry.get("status") or "parked")
+                row_w = QWidget()
+                rh = QHBoxLayout(row_w)
+                rh.setContentsMargins(0, 0, 0, 0)
+                rh.setSpacing(6)
+                lbl = QLabel(("✓ " if st == "resumed" else "⏸ ") + title)
+                lbl.setObjectName("sysLine")
+                if st == "resumed":
+                    lbl.setStyleSheet("color: #34d399;")
+                lbl.setToolTip(str(entry.get("context") or entry.get("note") or title))
+                btn_res = QPushButton("▶")
+                btn_res.setObjectName("miniGhost")
+                btn_res.setCursor(Qt.PointingHandCursor)
+                btn_res.setFixedSize(24, 22)
+                btn_res.setToolTip("Возобновить задачу (Resume)")
+                btn_res.clicked.connect(
+                    lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "resume_task", "id": item_id})
+                )
+                btn_del = QPushButton("×")
+                btn_del.setObjectName("miniGhost")
+                btn_del.setCursor(Qt.PointingHandCursor)
+                btn_del.setFixedSize(22, 22)
+                btn_del.setToolTip("Удалить")
+                btn_del.clicked.connect(
+                    lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "delete_parked", "id": item_id})
+                )
+                rh.addWidget(lbl, 1)
+                rh.addWidget(btn_res)
+                rh.addWidget(btn_del)
+                lay.addWidget(row_w)
+            return
+
         items = list(cache.get("notes" if mode == "notes" else "tasks") or [])
         if not items:
             lbl = QLabel("Заметок пока нет." if mode == "notes" else "Задач пока нет — добавьте выше.")
@@ -3994,7 +4049,7 @@ class Panel(QMainWindow):
 
     def _apply_home_widgets(self, msg: dict) -> None:
         cache = dict(getattr(self, "_home_widgets_cache", {}) or {})
-        for k in ("tasks", "notes", "tasks_done", "tasks_total", "tasks_summary", "notes_total"):
+        for k in ("tasks", "notes", "parked", "tasks_done", "tasks_total", "tasks_summary", "notes_total", "parked_total"):
             if k in msg:
                 cache[k] = msg[k]
         if isinstance(msg.get("media"), dict):
@@ -4007,7 +4062,13 @@ class Panel(QMainWindow):
             cache["cleanup"] = dict(msg["cleanup"])
         self._home_widgets_cache = cache
 
-        if any(k in msg for k in ("tasks", "notes", "tasks_summary")):
+        if msg.get("action") == "resume_task" and msg.get("ok") and msg.get("summary"):
+            try:
+                self._toast("Park & Resume", str(msg["summary"]), 5000)
+            except Exception:
+                pass
+
+        if any(k in msg for k in ("tasks", "notes", "parked", "tasks_summary")):
             self._render_home_widgets_list()
 
         media = cache.get("media")

@@ -165,3 +165,10 @@ def test_registry_and_core_offline_short_circuit(tmp_path, monkeypatch):
     ans = NoahCore._do_chat(core, [{"role": "user", "content": "который час"}])
     assert isinstance(ans, dict)
     assert "Сейчас " in ans["content"]
+
+    from pathlib import Path
+    panel_src = (Path(__file__).resolve().parents[1] / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "btn_hw_tab_parked" in panel_src
+    assert '"action": "park_task"' in panel_src
+    assert '"action": "resume_task"' in panel_src
+    assert '"action": "delete_parked"' in panel_src
