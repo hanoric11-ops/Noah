@@ -20,90 +20,103 @@ def test_web3d_scene_geometry_and_api_with_node():
         pytest.skip("Node.js не установлен в среде теста")
 
     script = r"""
+import { registerHooks } from 'node:module';
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
-import * as THREE from './noah/ui/web3d/vendor/three.module.js';
+import { pathToFileURL } from 'node:url';
 
-const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
-  .replace(/import \* as THREE from .*?;/, '')
-  .replace(/import \{ GLTFLoader \} from .*?;/, '')
-  .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, '');
-
-const makeFakeCtx = () => ({
-  fillStyle: '', strokeStyle: '', lineWidth: 1,
-  save: () => {}, restore: () => {}, translate: () => {}, scale: () => {},
-  createLinearGradient: () => ({ addColorStop: () => {} }),
-  createRadialGradient: () => ({ addColorStop: () => {} }),
-  fillRect: () => {}, beginPath: () => {}, arc: () => {},
-  fill: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {},
+const root = path.resolve('./noah/ui/web3d');
+const vendor = path.join(root, 'vendor');
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'three') return { url: pathToFileURL(path.join(vendor, 'three.module.js')).href, shortCircuit: true };
+    if (specifier.startsWith('three/addons/')) return { url: pathToFileURL(path.join(vendor, 'jsm', specifier.slice('three/addons/'.length))).href, shortCircuit: true };
+    if (specifier === '@pixiv/three-vrm') return { url: pathToFileURL(path.join(vendor, 'three-vrm.module.min.js')).href, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
 });
 
-class MockWebGLRenderer {
-  constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {}
-}
-const MockTHREE = Object.create(THREE);
-MockTHREE.WebGLRenderer = MockWebGLRenderer;
-MockTHREE.PMREMGenerator = class {
-  compileEquirectangularShader() {}
-  fromScene() { return { texture: new THREE.Texture() }; }
-  dispose() {}
+const THREE = await import('three');
+const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+const ThreeVRM = await import('@pixiv/three-vrm');
+
+const fake2d = {
+  createRadialGradient() { return { addColorStop() {} }; },
+  createLinearGradient() { return { addColorStop() {} }; },
+  fillRect() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {},
+};
+const fakeCanvas = {
+  width: 320, height: 320, style: {}, clientWidth: 320, clientHeight: 320,
+  addEventListener() {},
+  getContext(k) { return k === '2d' ? fake2d : {}; },
+  toDataURL() { return 'data:image/png;base64,AA=='; },
+};
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.location = { search: '?style=android' };
+globalThis.document = {
+  body: { classList: { add() {} }, appendChild() {}, style: {} },
+  getElementById: () => fakeCanvas,
+  createElement: (t) => t === 'canvas' ? { ...fakeCanvas, style: {} } : { style: {}, classList: { add() {} }, addEventListener() {}, appendChild() {} },
+};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.innerWidth = 320; globalThis.innerHeight = 320; globalThis.devicePixelRatio = 1;
+globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
+globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
+
+globalThis.__THREE__ = {
+  ...THREE,
+  WebGLRenderer: class {
+    constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
+    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+  },
+  PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
+};
+globalThis.__ADDONS__ = { GLTFLoader };
+globalThis.__THREE_VRM__ = ThreeVRM;
+
+GLTFLoader.prototype.loadAsync = async function(url) {
+  let u = String(url);
+  if (u.startsWith('/builtin-models/')) u = 'models/' + u.slice('/builtin-models/'.length);
+  else u = u.replace(/^\.?\//, '');
+  const fp = path.join(root, u);
+  const buf = fs.readFileSync(fp);
+  return await this.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), path.dirname(fp) + '/');
 };
 
-const ctx = vm.createContext({
-  THREE: MockTHREE,
-  GLTFLoader: class { register() {} },
-  VRMLoaderPlugin: class {},
-  VRMUtils: { deepDispose() {}, removeUnnecessaryVertices() {}, removeUnnecessaryJoints() {}, rotateVRM0() {} },
-  document: {
-    getElementById: () => ({ width: 320, height: 320, style: {} }),
-    createElement: () => ({ width: 256, height: 256, getContext: makeFakeCtx }),
-  },
-  window: {
-    devicePixelRatio: 1, innerWidth: 320, innerHeight: 320,
-    location: { search: '?style=android' },
-    addEventListener: () => {},
-  },
-  performance: { now: () => 0 },
-  requestAnimationFrame: () => {},
-  URLSearchParams, console, Math, Number, String, Boolean, Object, Array,
-});
-vm.runInContext(src, ctx, { filename: 'scene.js' });
+const src = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
+  .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
+  .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
+  .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
+  + '\nglobalThis.__SCENE_PROBE__ = () => ({ camera, stepLiveness });\n';
+
+vm.runInThisContext(src, { filename: 'scene.js' });
+const api = globalThis.window.NoahAvatarAPI;
+const probe = globalThis.__SCENE_PROBE__();
 
 const report = {};
-for (const style of ['android', 'aria-3d']) {
-  vm.runInContext(`
-    window.NoahAvatarAPI.setStyle('${style}');
-    window.NoahAvatarAPI.setState('thinking');
-    window.NoahAvatarAPI.setEmotion('happy');
-    window.NoahAvatarAPI.setSpeaking(true, 0.75);
-    window.NoahAvatarAPI.setPointer(0.6, -0.2);
-    window.NoahAvatarAPI.triggerNod();
-    window.NoahAvatarAPI.setCameraMode('bust');
-    window.NoahAvatarAPI.setCameraMode('full');
-    window.NoahAvatarAPI.setCameraMode('portrait');
-    stepLiveness(0.8, 0.016);
-  `, ctx);
-  const stats = vm.runInContext(`(() => {
-    let meshes = 0, tris = 0;
-    activeRoot.traverse((o) => {
-      if (o.isMesh && o.geometry) {
-        meshes += 1;
-        tris += o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
-      }
-    });
-    activeRoot.updateMatrixWorld(true);
-    return {
-      meshes, tris,
-      isSphere: Boolean(builtinRig && builtinRig.isSphere),
-      astralPreset: Boolean(builtinRig && builtinRig.astralPreset),
-      eqBarsCount: builtinRig && builtinRig.eqBars ? builtinRig.eqBars.length : 0,
-      hasPlasmaShader: Boolean(builtinRig && builtinRig.plasmaUniforms && builtinRig.plasmaUniforms.uSpeak),
-      hasParticles: Boolean(builtinRig && builtinRig.particleCloud && builtinRig.particleCloud.isPoints),
-      camZ: Number(camera.position.z.toFixed(3)),
-    };
-  })()`, ctx);
-  report[style] = stats;
+for (const style of ['android', 'aria-3d', 'anime-girl', 'anime-boy', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
+  await api.setStyle(style);
+  api.setState('thinking');
+  api.setEmotion('happy');
+  api.setSpeaking(true, 0.75);
+  api.setPointer(0.6, -0.2);
+  api.triggerNod();
+  api.setCameraMode('bust');
+  api.setCameraMode('full');
+  api.setCameraMode('portrait');
+  probe.stepLiveness(0.8, 0.016);
+  const s = api.getStats();
+  report[style] = {
+    mode: s.mode,
+    tris: s.triangles,
+    hasBones: s.hasBones,
+    bonesCount: s.bonesCount,
+    camZ: Number(probe.camera.position.z.toFixed(3)),
+    hasCapture: typeof api.captureFrame === 'function',
+  };
 }
 console.log(JSON.stringify(report));
 """
@@ -111,17 +124,11 @@ console.log(JSON.stringify(report));
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, f"Node probe failed: {r.stderr}"
     rep = json.loads(r.stdout.strip().splitlines()[-1])
-    for style in ("android", "aria-3d"):
-        st = rep[style]
-        assert st["isSphere"] is True
-        assert st["meshes"] >= 30
-        assert st["tris"] >= 10_000
-        assert st["eqBarsCount"] == 48
-        assert st["hasPlasmaShader"] is True
-        assert st["hasParticles"] is True
-        assert st["camZ"] > 2.0
-    assert rep["android"]["astralPreset"] is False
-    assert rep["aria-3d"]["astralPreset"] is True
+    assert rep["android"]["mode"] == "glb" and rep["android"]["tris"] >= 3000 and rep["android"]["bonesCount"] >= 20
+    assert rep["aria-3d"]["mode"] == "vrm" and rep["aria-3d"]["tris"] >= 20000 and rep["aria-3d"]["hasBones"] is True
+    assert rep["anime-girl"]["mode"] == "vrm" and rep["anime-boy"]["mode"] == "vrm"
+    assert rep["seed-san"]["mode"] == "vrm" and rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"
+    assert all(st["hasCapture"] and st["camZ"] > 0.3 for st in rep.values())
 
 
 def test_web3d_humanoid_autorig_and_skeletal_motion_with_node():
@@ -140,8 +147,8 @@ const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, '');
 
 class MockWebGLRenderer {
-  constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {}
+  constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; this.shadowMap = {}; this.domElement = { toDataURL: () => '' }; }
+  setPixelRatio() {} setSize() {} setClearColor() {} render() {} getContext() { return {}; }
 }
 const MockTHREE = Object.create(THREE);
 MockTHREE.WebGLRenderer = MockWebGLRenderer;
@@ -155,7 +162,7 @@ const ctx = vm.createContext({
   THREE: MockTHREE,
   GLTFLoader: class { register() {} },
   VRMLoaderPlugin: class {},
-  VRMUtils: { deepDispose() {}, removeUnnecessaryVertices() {}, removeUnnecessaryJoints() {}, rotateVRM0() {} },
+  VRMUtils: { deepDispose() {}, removeUnnecessaryVertices() {}, removeUnnecessaryJoints() {}, combineSkeletons() {}, rotateVRM0() {} },
   document: {
     body: { classList: { add: () => {} } },
     getElementById: () => ({ width: 320, height: 320, style: {} }),
@@ -240,9 +247,18 @@ const out = vm.runInContext(`(() => {
   const afterY = Number(activeRoot.position.y.toFixed(4));
   const groundBox = new THREE.Box3().setFromObject(activeRoot);
 
-  // Б. Проверка фильтра клипов: walk/run не подменяет idle и не замораживает скелет
-  const walkOnly = pickEmbeddedIdleClip([{ name: 'Walk', duration: 1.2 }, { name: 'Run', duration: 0.8 }]);
-  const hasIdle = pickEmbeddedIdleClip([{ name: 'Walk', duration: 1.2 }, { name: 'Idle_Standing', duration: 2.0 }]);
+  // Б. Проверка buildClipController: статичные/Death клипы отсеиваются
+  const staticClip = new THREE.AnimationClip('Idle_Broken', 1.0, [
+    new THREE.QuaternionKeyframeTrack('.quaternion', [0, 1], [0,0,0,1, 0,0,0,1]),
+  ]);
+  const realWalk = new THREE.AnimationClip('Walk', 1.2, [
+    new THREE.QuaternionKeyframeTrack('.quaternion', [0, 1.2], [0,0,0,1, 0,0.4,0,0.916]),
+  ]);
+  const realIdle = new THREE.AnimationClip('Idle_Standing', 2.0, [
+    new THREE.QuaternionKeyframeTrack('.quaternion', [0, 2.0], [0,0,0,1, 0,0.2,0,0.979]),
+  ]);
+  const mx = new THREE.AnimationMixer(activeRoot);
+  const ctrl = buildClipController([staticClip, realWalk, realIdle], mx);
 
   return {
     autoOk,
@@ -256,8 +272,8 @@ const out = vm.runInContext(`(() => {
     thinkHandRZ: Number(thinkHandR.z.toFixed(3)),
     rootStationaryY: Math.abs(afterY - beforeY) < 1e-6,
     worldMinY: Number(groundBox.min.y.toFixed(3)),
-    walkOnlyPicked: Boolean(walkOnly),
-    idlePicked: hasIdle ? hasIdle.name : '',
+    ctrlIdleName: ctrl && ctrl.actions.idle ? ctrl.actions.idle.getClip().name : '',
+    ctrlWalkName: ctrl && ctrl.actions.walk ? ctrl.actions.walk.getClip().name : '',
   };
 })()`, ctx);
 console.log(JSON.stringify(out));
@@ -275,8 +291,8 @@ console.log(JSON.stringify(out));
     assert res["thinkHandRY"] > 1.15 and res["thinkHandRZ"] > 0.15
     assert res["rootStationaryY"] is True
     assert abs(res["worldMinY"]) < 0.05
-    assert res["walkOnlyPicked"] is False
-    assert res["idlePicked"] == "Idle_Standing"
+    assert res["ctrlIdleName"] == "Idle_Standing"
+    assert res["ctrlWalkName"] == "Walk"
 
 
 def test_avatar_lib_glb_skeleton_detection_and_rigged_upgrade(monkeypatch, tmp_path):
@@ -332,9 +348,11 @@ def test_avatar_widget_transparency_size_camera_and_aria_2d():
             FramelessWindowHint = 1
             WindowStaysOnTopHint = 2
             Tool = 4
+            NoDropShadowWindowHint = 8192
             WA_TranslucentBackground = 8
             WA_NoSystemBackground = 16
             WA_OpaquePaintEvent = 32
+            WA_TransparentForMouseEvents = 16384
             NoPen = 64
             Antialiasing = 128
             SmoothPixmapTransform = 256
@@ -452,7 +470,9 @@ def test_avatar_widget_transparency_size_camera_and_aria_2d():
         assert av.animation_snapshot()["camera_mode"] == "full"
         assert av.set_style("aria-3d") is True
         av.trigger_nod()
-        assert hasattr(av, "_paint_aria_2d")
+        assert hasattr(av, "_draw_portrait_2d")
+        assert hasattr(av, "_draw_minimal_badge")
+        assert hasattr(av_mod, "_enable_mouse_passthrough")
     finally:
         sys.modules.pop("noah.ui.avatar", None)
         for k in list(sys.modules):

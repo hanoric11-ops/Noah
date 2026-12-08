@@ -16,6 +16,13 @@
   Copyright (c) 2019–2026 pixiv Inc.  
   Расположение: `noah/ui/web3d/vendor/` · текст лицензии: `noah/ui/web3d/vendor/LICENSES.txt`
 
+- **Встроенные открытые 3D-модели персонажей (`noah/ui/web3d/models/`)**:
+  - `robot-expressive.glb` (**RobotExpressive**) — **CC0 1.0 Universal (Public Domain)**, Tomás Laulhé / Quaternius, выражения Don McCurdy (`mrdoob/three.js`)
+  - `avatar-cat.glb`, `avatar-dragon.glb` — **CC0 1.0 Universal (Public Domain)**, Quaternius / Poly.pizza
+  - `aria-vrm1.vrm` (`VRM1_Constraint_Twist_Sample.vrm`) — **VRM Public License 1.0**, pixiv Inc.
+  - `seed-san.vrm` (**Seed-san**) — **VRM Public License 1.0**, VirtualCast, Inc.
+  - `sample-a.vrm`, `sample-c.vrm` (**VRoid AvatarSample_A / C**) — **VRoid Studio Sample Model License** (pixiv Inc., свободное использование и распространение с соблюдением условий лицензии)
+
 ---
 
 ## 2. Встроенные наборы навыков и вспомогательных материалов (`docs/skills/`)

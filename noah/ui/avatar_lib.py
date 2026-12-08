@@ -139,7 +139,7 @@ GRAB3D_MODELS: dict[str, dict] = {
             "desc": "Борода, оливковая куртка-бомбер, кроссовки."},
 }
 
-# Встроенный аватар — рисуется QPainter, файлов не требует.
+# Встроенный 2D fallback (портрет/сфера), если файл модели удалён.
 BUILTIN = "android_qpainter"
 
 
@@ -147,6 +147,7 @@ BUILTIN = "android_qpainter"
 GALLERY_CATEGORIES = (
     ("all", "Все"),
     ("builtin", "Встроенные 3D"),
+    ("vrm", "Аниме VRM"),
     ("scifi", "Кибер / Sci-Fi"),
     ("fantasy", "Фэнтези"),
     ("professions", "Профессии"),
@@ -161,8 +162,18 @@ _STYLE_GROUP_MAP = {
     "astronaut-in-spacesuit": "scifi",
     "alien-grey": "scifi",
     "steampunk-inventor": "scifi",
-    "android": "scifi",
+    "android": "builtin",
     "grab3d-android": "scifi",
+    "quaternius-robot": "scifi",
+    "orion-cc0": "scifi",
+    "vroid-b": "vrm",
+    "vroid-vita": "vrm",
+    "vroid-vivi": "vrm",
+    "vroid-victoria": "vrm",
+    "vroid-shino": "vrm",
+    "vroid-fumiriya": "vrm",
+    "quaternius-dino": "fantasy",
+    "quaternius-bunny": "casual",
     "samurai": "fantasy",
     "ninja": "fantasy",
     "elf": "fantasy",
@@ -234,44 +245,194 @@ def is_grab3d_style(style: str) -> bool:
     return bool(_resolve_grab3d_slug(style))
 
 
-MODELS: dict[str, dict] = {
+BUILTIN_MODEL_SPECS: dict[str, dict] = {
     "android": {
-        "name": "Ной (Квантовая Сфера Core)",
-        "style": "android",
-        "builtin": True,
-        "web3d_supported": True,
-        "ui_group": "builtin",
-        "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Модернизированная квантовая сфера в стиле Джарвиса: плазменное ядро и кристалл, стеклянная Fresnel-оболочка, 48-лучевой голосовой эквалайзер, 480 нейрочастиц и 5 прецизионных гиро-колец.",
+        "filename": "robot-expressive.glb",
+        "preview": "android.png",
+        "name": "Ной (RobotExpressive · CC0)",
+        "source": "Three.js / Quaternius + Don McCurdy",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_badge": "Встроенный 3D · CC0",
+        "desc": "Дружелюбный 3D-робот из открытой библиотеки Three.js / Quaternius (CC0 1.0): 14 скелетных анимаций (ходьба, приветствие, танец, кивок) и живая мимика.",
     },
     "aria-3d": {
-        "name": "Ария (Астральный Оракул)",
-        "style": "aria-3d",
-        "builtin": True,
-        "web3d_supported": True,
-        "ui_group": "builtin",
-        "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Парящая крылатая сущность с короной и 4 сочленёнными крыльями, выразительным 3D-лицом, живыми глазами/губами, 4 HUD-орбитами и 420 частицами.",
+        "filename": "aria-vrm1.vrm",
+        "preview": "aria-3d.png",
+        "name": "Ария (Pixiv VRM 1.0)",
+        "source": "pixiv Inc. (@pixiv/three-vrm)",
+        "license": "VRM Public License 1.0",
+        "ui_badge": "Встроенный VRM 1.0",
+        "desc": "Открытая 3D аниме-персонаж от pixiv Inc. (VRM 1.0, 54 кости, MToon): физика волос, отслеживание взгляда, моргание и липсинк.",
     },
     "anime-girl": {
-        "name": "Мира (Аниме-девушка)",
-        "style": "anime-girl",
-        "builtin": True,
-        "web3d_supported": True,
-        "ui_group": "builtin",
-        "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Оригинальная 3D аниме-девушка в духе Stella/Astra: большие блестящие глаза, румянец, липсинк, два хвостика и юбка с пружинной физикой, живая пластика тела и рук.",
+        "filename": "sample-a.vrm",
+        "preview": "anime-girl.png",
+        "name": "Мира (VRoid Sample A)",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_badge": "Встроенный VRM",
+        "desc": "Девушка в стиле мягкого аниме от pixiv VRoid Studio (54 кости, 15 лицевых выражений, липсинк A/I/U/E/O, SpringBones).",
     },
     "anime-boy": {
-        "name": "Кай (Аниме-парень)",
-        "style": "anime-boy",
-        "builtin": True,
-        "web3d_supported": True,
-        "ui_group": "builtin",
-        "ui_badge": "Встроенный 3D + 2D",
-        "desc": "Оригинальный 3D аниме-парень в духе Stella/Astra: выразительные глаза, липсинк, многослойная причёска и шарф с пружинной физикой, стильный бомбер и живая пластика.",
+        "filename": "sample-c.vrm",
+        "preview": "anime-boy.png",
+        "name": "Кай (VRoid Sample C)",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_badge": "Встроенный VRM",
+        "desc": "Аниме-персонаж от pixiv VRoid Studio (54 кости, 14 лицевых выражений, естественная пластика, липсинк и взгляд за курсором).",
+    },
+    "seed-san": {
+        "filename": "seed-san.vrm",
+        "preview": "seed-san.png",
+        "name": "Сид (Seed-san · VRM 1.0)",
+        "source": "VirtualCast Inc. (VRM Consortium)",
+        "license": "VRM Public License 1.0",
+        "ui_badge": "Встроенный VRM 1.0",
+        "desc": "Официальный открытый VRM 1.0 персонаж Seed-san (51 кость, 18 выражений, кибер-манипулятор, SpringBones).",
+    },
+    "cat-cc0": {
+        "filename": "avatar-cat.glb",
+        "preview": "cat-cc0.png",
+        "name": "Кот (Quaternius · CC0)",
+        "source": "Quaternius / Poly.pizza",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_badge": "Встроенный 3D · CC0",
+        "desc": "Компактный чиби-кот из открытого набора Quaternius (CC0 1.0) с 9 встроенными анимациями (покой, прогулка, танец, прыжок).",
+    },
+    "dragon-cc0": {
+        "filename": "avatar-dragon.glb",
+        "preview": "dragon-cc0.png",
+        "name": "Дракон (Quaternius · CC0)",
+        "source": "Quaternius / Poly.pizza",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_badge": "Встроенный 3D · CC0",
+        "desc": "Крылатый чиби-дракон из открытого набора Quaternius (CC0 1.0) с анимацией парения, быстрого полёта и реакции.",
     },
 }
+
+ONLINE_OPENSOURCE_MODELS: dict[str, dict] = {
+    "vroid-b": {
+        "name": "Нова (VRoid Sample B)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/stable/AvatarSample_B.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Неоновая аниме-девушка VRoid Sample B (54 кости, липсинк, мимика и SpringBones).",
+    },
+    "vroid-vita": {
+        "name": "Вита (VRoid Vita)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/beta/Vita.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Аниме-персонаж Vita из открытой коллекции VRoid Samples.",
+    },
+    "vroid-vivi": {
+        "name": "Виви (VRoid Vivi)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/beta/Vivi.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Стильная аниме-модель Vivi из открытой коллекции VRoid Samples.",
+    },
+    "vroid-victoria": {
+        "name": "Виктория (VRoid Victoria)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/beta/Victoria_Rubin.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Персонаж Victoria Rubin из открытой коллекции VRoid Samples.",
+    },
+    "vroid-shino": {
+        "name": "Шино (VRoid Shino)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/beta/Sendagaya_Shino.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Модель Sendagaya Shino из открытой коллекции VRoid Samples.",
+    },
+    "vroid-fumiriya": {
+        "name": "Фумирия (VRoid Fumiriya)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/beta/Sakurada_Fumiriya.vrm",
+        "source": "pixiv VRoid Studio",
+        "license": "VRoid Sample License (Free)",
+        "ui_group": "vrm",
+        "ui_badge": "Open VRM",
+        "desc": "Аниме-персонаж Sakurada Fumiriya из открытой коллекции VRoid Samples.",
+    },
+    "quaternius-robot": {
+        "name": "Ретро-робот (Quaternius CC0)",
+        "ext": "glb",
+        "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets/raw/main/avatar-robot.glb",
+        "source": "Quaternius / Poly.pizza",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_group": "scifi",
+        "ui_badge": "CC0 GLB",
+        "desc": "Открытый 3D-робот Quaternius (CC0 1.0) из коллекции Poly.pizza.",
+    },
+    "quaternius-dino": {
+        "name": "Динозавр (Quaternius CC0)",
+        "ext": "glb",
+        "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets/raw/main/avatar-dino.glb",
+        "source": "Quaternius / Poly.pizza",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_group": "fantasy",
+        "ui_badge": "CC0 GLB",
+        "desc": "Дружелюбный чиби-динозавр со скелетными анимациями (CC0 1.0).",
+    },
+    "quaternius-bunny": {
+        "name": "Кролик (Quaternius CC0)",
+        "ext": "glb",
+        "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets/raw/main/avatar-bunny.glb",
+        "source": "Quaternius / Poly.pizza",
+        "license": "CC0 1.0 (Public Domain)",
+        "ui_group": "casual",
+        "ui_badge": "CC0 GLB",
+        "desc": "Компактный анимированный чиби-кролик Quaternius (CC0 1.0).",
+    },
+}
+
+MODELS: dict[str, dict] = {}
+for _bk, _bv in BUILTIN_MODEL_SPECS.items():
+    MODELS[_bk] = {
+        "name": _bv["name"],
+        "style": _bk,
+        "builtin": True,
+        "builtin_file": _bv["filename"],
+        "builtin_preview": _bv["preview"],
+        "web3d_supported": True,
+        "source": _bv["source"],
+        "license": _bv["license"],
+        "ui_group": "builtin",
+        "ui_badge": _bv["ui_badge"],
+        "desc": _bv["desc"],
+    }
+for _ok, _ov in ONLINE_OPENSOURCE_MODELS.items():
+    MODELS[_ok] = {
+        "name": _ov["name"],
+        "style": _ok,
+        "builtin": False,
+        "opensource_url": _ov["url"],
+        "opensource_ext": _ov["ext"],
+        "web3d_supported": True,
+        "source": _ov["source"],
+        "license": _ov["license"],
+        "ui_group": _ov["ui_group"],
+        "ui_badge": _ov["ui_badge"],
+        "desc": _ov["desc"],
+    }
 for _slug in GRAB3D_MODELS:
     if _slug not in MODELS:
         MODELS[_slug] = _model_entry(_slug)
@@ -282,8 +443,26 @@ for _slug in GRAB3D_MODELS:
 
 
 def is_builtin(style: str) -> bool:
-    """Встроенный аватар, который работает локально без скачивания файлов."""
-    return str(style or "").strip() in ("android", "aria-3d", "anime-girl", "anime-boy")
+    """Встроенный open-source 3D-аватар, работающий локально без скачивания."""
+    return str(style or "").strip() in BUILTIN_MODEL_SPECS
+
+
+def builtin_model_path(style: str) -> Path | None:
+    """Путь к встроенной open-source .glb/.vrm модели в noah/ui/web3d/models/."""
+    spec = BUILTIN_MODEL_SPECS.get(str(style or "").strip())
+    if not spec:
+        return None
+    p = web3d_dir() / "models" / spec["filename"]
+    return p if p.is_file() and p.stat().st_size > 1000 else None
+
+
+def builtin_preview_path(style: str) -> Path | None:
+    """Путь к локальной PNG-превьюшке встроенного open-source аватара."""
+    spec = BUILTIN_MODEL_SPECS.get(str(style or "").strip())
+    if not spec:
+        return None
+    p = web3d_dir() / "models" / "previews" / spec["preview"]
+    return p if p.is_file() and p.stat().st_size > 200 else None
 
 
 def web3d_dir() -> Path:
@@ -640,7 +819,10 @@ def portrait_ready(style: str) -> bool:
 
 
 def portrait_path(style: str) -> Path | None:
-    """Путь к готовому портрету или None."""
+    """Путь к готовому портрету (превью встроенной/каталожной модели) или None."""
+    bp = builtin_preview_path(style)
+    if bp is not None:
+        return bp
     for name in ("portrait.webp", "portrait.png", "portrait.jpg"):
         p = AVATARS_DIR / style / name
         if p.exists() and p.stat().st_size > 500:
@@ -659,9 +841,9 @@ def style_ready(style: str) -> bool:
 
 
 def model_ready(style: str) -> bool:
-    """Есть ли скачанная каталожная 3D-модель (.vrm/.glb/.gltf/.fbx) для стиля."""
+    """Есть ли локальная 3D-модель (.vrm/.glb/.gltf/.fbx) для стиля."""
     if is_builtin(style):
-        return True
+        return builtin_model_path(style) is not None
     return model_path(style) is not None
 
 
@@ -677,9 +859,10 @@ def model_path(style: str) -> Path | None:
 
 
 def resolve_3d_model_path(style: str) -> Path | None:
-    """Путь к любой 3D-модели (.vrm/.glb/.gltf) — каталожной или импортированной в custom/."""
-    if is_builtin(style):
-        return None
+    """Путь к любой 3D-модели (.vrm/.glb/.gltf) — встроенной, каталожной или импортированной."""
+    bm = builtin_model_path(style)
+    if bm is not None:
+        return bm
     mp = model_path(style)
     if mp is not None and mp.suffix.lower() in (".vrm", ".glb", ".gltf"):
         return mp
@@ -847,22 +1030,33 @@ class Web3DAssetServer:
         return f"http://127.0.0.1:{self._port}" if self._port else ""
 
     def model_url_for_path(self, model_path_arg: Path | str) -> str:
-        """Собрать локальный URL /models/... для файла модели внутри models_root."""
+        """Собрать локальный URL /models/... или /builtin-models/... для 3D-модели."""
         if not self._port:
             return ""
         p = Path(model_path_arg).resolve()
         try:
             rel = p.relative_to(self._models_root)
+            parts = "/".join(quote(part) for part in rel.parts)
+            return f"{self.base_url()}/models/{parts}"
+        except ValueError:
+            pass
+        builtin_root = (self._static_root / "models").resolve()
+        try:
+            rel = p.relative_to(builtin_root)
+            parts = "/".join(quote(part) for part in rel.parts)
+            return f"{self.base_url()}/builtin-models/{parts}"
         except ValueError:
             return ""
-        parts = "/".join(quote(part) for part in rel.parts)
-        return f"{self.base_url()}/models/{parts}"
 
     def _resolve_target(self, raw_path: str) -> Path | None:
         clean = unquote(urlparse(raw_path).path or "/")
         if "\x00" in clean:
             return None
-        if clean.startswith("/models/"):
+        if clean.startswith("/builtin-models/"):
+            rel_str = clean[len("/builtin-models/"):].lstrip("/")
+            base = (self._static_root / "models").resolve()
+            allowed_exts = _WEB3D_MODEL_EXTS
+        elif clean.startswith("/models/"):
             rel_str = clean[len("/models/"):].lstrip("/")
             base = self._models_root
             allowed_exts = _WEB3D_MODEL_EXTS
@@ -958,25 +1152,92 @@ class Web3DAssetServer:
 # Скачивание модели и портрета через dlman
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _extract_vrm_thumbnail(vrm_path: Path, slug: str) -> Path | None:
+    """Извлечь встроенную миниатюру из заголовка .vrm (VRM0/VRM1) в portrait.png."""
+    try:
+        import struct
+        data = vrm_path.read_bytes()
+        if len(data) < 20 or data[:4] != b"glTF":
+            return None
+        pos = 12
+        gltf = None
+        blob = b""
+        while pos + 8 <= len(data):
+            clen, ctype = struct.unpack_from("<II", data, pos)
+            pos += 8
+            if pos + clen > len(data):
+                break
+            chunk = data[pos:pos + clen]
+            pos += clen
+            if ctype == 0x4E4F534A:
+                gltf = json.loads(chunk.decode("utf-8", errors="ignore"))
+            elif ctype == 0x004E4942:
+                blob = chunk
+        if not isinstance(gltf, dict) or not blob:
+            return None
+        ext = gltf.get("extensions") or {}
+        img_idx = None
+        vrm0 = ext.get("VRM") or {}
+        tex_idx = (vrm0.get("meta") or {}).get("texture")
+        textures = gltf.get("textures") or []
+        if isinstance(tex_idx, int) and 0 <= tex_idx < len(textures):
+            img_idx = textures[tex_idx].get("source")
+        if img_idx is None:
+            vrm1 = ext.get("VRMC_vrm") or {}
+            ti = (vrm1.get("meta") or {}).get("thumbnailImage")
+            if isinstance(ti, int):
+                img_idx = ti
+        images = gltf.get("images") or []
+        if not isinstance(img_idx, int) or not (0 <= img_idx < len(images)):
+            return None
+        bv_idx = images[img_idx].get("bufferView")
+        bvs = gltf.get("bufferViews") or []
+        if not isinstance(bv_idx, int) or not (0 <= bv_idx < len(bvs)):
+            return None
+        bv = bvs[bv_idx]
+        off = int(bv.get("byteOffset", 0) or 0)
+        ln = int(bv.get("byteLength", 0) or 0)
+        if ln <= 500 or off + ln > len(blob):
+            return None
+        dst = AVATARS_DIR / slug / "portrait.png"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(blob[off:off + ln])
+        return dst if dst.stat().st_size > 500 else None
+    except Exception:
+        return None
+
+
 def download_model(slug: str, variant: str = "glb", progress=None,
                    on_done=None, force: bool = False,
                    only_variant: bool = False) -> Path:
-    """Скачать GLB-модель выбранного аватара с Grab3D (атомарно, с fallback).
-
-    variant: "full"/"glb" (полная), "light" (1K-текстуры), "rigged" (со скелетом)
-    или "auto" (rigged -> light -> full).
-    """
+    """Скачать открытую 3D-модель (VRoid/Quaternius Open-Source или Grab3D CC0)."""
     from noah.dlman import download
+    dl_kw = {"force": True} if force else {}
+
+    os_spec = ONLINE_OPENSOURCE_MODELS.get(slug)
+    if os_spec is not None:
+        ext = str(os_spec.get("ext") or "vrm")
+        dst = model_file(slug, ext)
+        path = download(
+            f"avatar.{slug}.{ext}", os_spec["url"], dst, min_size=10_000,
+            progress=progress, on_done=on_done,
+            note_done=f"модель «{os_spec['name']}» уже скачана",
+            **dl_kw,
+        )
+        if ext == "vrm":
+            _extract_vrm_thumbnail(path, slug)
+        return path
+
     remote_slug = _resolve_grab3d_slug(slug)
     if not remote_slug:
-        raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
+        raise ValueError(f"модель «{slug}» не найдена в открытом каталоге")
     v = str(variant or "glb").strip().lower()
     if only_variant:
         cand_key = "full" if v == "glb" else v
         order = [cand_key] if cand_key in ("full", "light", "rigged") else ["rigged"]
     elif v in ("glb", "full"):
         order = ["full", "light", "rigged"]
-    elif v == "light":
+    elif v in ("light",):
         order = ["light", "full", "rigged"]
     elif v in ("rigged", "auto"):
         order = ["rigged", "light", "full"]
@@ -986,7 +1247,6 @@ def download_model(slug: str, variant: str = "glb", progress=None,
     urls = glb_urls(remote_slug)
     dst = model_file(slug, "glb")
     model_name = str((MODELS.get(slug) or GRAB3D_MODELS.get(remote_slug) or {}).get("name", slug))
-    dl_kw = {"force": True} if force else {}
     last_err: Exception | None = None
     for cand in order:
         url = urls.get(cand)
@@ -1008,15 +1268,24 @@ def download_model(slug: str, variant: str = "glb", progress=None,
 
 
 def download_portrait(slug: str, progress=None, on_done=None) -> Path:
-    """Скачать портрет модели (превью Grab3D, ~30 КБ) — мгновенный аватар.
-
-    Работает без trimesh и Pillow: Qt показывает webp сам. Если превью
-    недоступно — честная ошибка dlman, аватар остаётся прежним.
-    """
+    """Получить портрет модели (встроенный preview, VRM thumbnail или превью Grab3D)."""
+    bp = builtin_preview_path(slug)
+    if bp is not None:
+        return bp
+    if slug in ONLINE_OPENSOURCE_MODELS:
+        mp = model_path(slug)
+        if mp is not None and mp.suffix.lower() == ".vrm":
+            extracted = _extract_vrm_thumbnail(mp, slug)
+            if extracted is not None:
+                return extracted
+        pp = portrait_path(slug)
+        if pp is not None:
+            return pp
+        raise ValueError(f"у open-source модели «{slug}» портрет извлекается при загрузке 3D-файла")
     from noah.dlman import download
     remote_slug = _resolve_grab3d_slug(slug)
     if not remote_slug:
-        raise ValueError(f"модель «{slug}» не из библиотеки Grab3D")
+        raise ValueError(f"модель «{slug}» не найдена в открытом каталоге")
     dst = portrait_file(slug)
     dst.parent.mkdir(parents=True, exist_ok=True)
     model_name = str((MODELS.get(slug) or GRAB3D_MODELS.get(remote_slug) or {}).get("name", slug))

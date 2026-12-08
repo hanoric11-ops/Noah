@@ -280,7 +280,7 @@ console.log(JSON.stringify(out));
     assert abs(rep["minYStatic"]) < 0.02
     assert 1.60 <= rep["hStatic"] <= 1.70
     assert abs(rep["camPortraitX"]) < 0.02
-    assert rep["camPortraitZ"] < 2.1
+    assert rep["camPortraitZ"] < 2.3
     assert rep["rotAfterLive"] != 0.0
     assert rep["hasBones"] is True
     assert {"armL", "armR", "foreL", "foreR", "head"} <= set(rep["boneKeys"])

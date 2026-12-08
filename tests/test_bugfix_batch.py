@@ -248,7 +248,8 @@ def test_avatar_ui_and_build_config_markers():
     scene_js = Path("noah/ui/web3d/scene.js").read_text(encoding="utf-8")
     assert "haloRing" not in scene_js
     assert "bindGlbSkeleton" in scene_js
-    assert "buildBuiltinSphere" in scene_js
+    assert "BUILTIN_MODEL_URLS" in scene_js
+    assert "buildClipController" in scene_js
     assert "autoRigStaticHumanoid" in scene_js
 
     avatar_py = Path("noah/ui/avatar.py").read_text(encoding="utf-8")

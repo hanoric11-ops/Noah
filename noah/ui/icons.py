@@ -163,7 +163,7 @@ def _render(name: str, size: int, color: str):
         return None
 
 
-def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
+def qicon(name: str, size: int = 22, color: str = "#cde7f5"):
     """Сконструировать QIcon из встроенной SVG.
 
     Возвращает None, если PySide6/QtSvg недоступны (тест-окружение) или
@@ -179,7 +179,7 @@ def qicon(name: str, size: int = 22, color: str = "#cfd2ff"):
         return None
 
 
-def qpixmap(name: str, size: int = 22, color: str = "#cfd2ff"):
+def qpixmap(name: str, size: int = 22, color: str = "#cde7f5"):
     """QPixmap из встроенной SVG (None без PySide6)."""
     return _render(name, size, color)
 
@@ -193,7 +193,7 @@ def qss_icon_paths() -> tuple[str, str]:
     try:
         import tempfile
         from pathlib import Path
-        d = Path(tempfile.gettempdir()) / "noah_qss_icons_v1"
+        d = Path(tempfile.gettempdir()) / "noah_qss_icons_v2"
         d.mkdir(parents=True, exist_ok=True)
         chk = d / "check.svg"
         chv = d / "chevron-down.svg"
@@ -206,7 +206,7 @@ def qss_icon_paths() -> tuple[str, str]:
         chv_svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
             'viewBox="0 0 24 24" fill="none">'
-            '<path d="m6 9 6 6 6-6" stroke="#c4b5fd" stroke-width="2.2" '
+            '<path d="m6 9 6 6 6-6" stroke="#67e8f9" stroke-width="2.2" '
             'stroke-linecap="round" stroke-linejoin="round"/></svg>'
         )
         if not chk.exists() or chk.read_text(encoding="utf-8", errors="ignore") != chk_svg:
