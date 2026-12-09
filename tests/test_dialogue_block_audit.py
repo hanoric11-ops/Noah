@@ -234,6 +234,12 @@ def test_model_switch_auto_and_session_lifecycle_and_profile_reset(tmp_path, mon
     _process_bus_message(core, bus, {"type": "memory.clear"})
     assert core._memory.session != sid_before_clear
 
+    # mind_pro.action unlimited_toggle тоже шлёт core.info для синхронизации UI
+    sent.clear()
+    core._config["brains"]["unlimited_heavy_mode"] = True
+    _process_bus_message(core, bus, {"type": "mind_pro.action", "action": "unlimited_toggle", "unlimited": True})
+    assert any(m.get("type") == "core.info" for m in sent)
+
     # _reopen_stores при смене профиля создаёт новую сессию нового профиля
     sid_default = core._memory.session
     core._reopen_stores("bob")
@@ -685,6 +691,8 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
 
         # 5) core.info синхронизирует список моделей и чекбоксы безлимита
         stub.cb_model = _FakeCombo()
+        stub.cb_model.addItems(["auto", "qwen3:8b", "llama3:8b"])
+        stub.cb_model.setCurrentText("qwen3:8b")
         stub.chat_model_cb = _FakeCombo()
         stub.chat_model_cb.addItem("auto")
         stub.chat_unlimited_cb = _FakeCheck()
@@ -702,7 +710,39 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
             "route_mode": "local_first",
             "unlimited_heavy_mode": True,
         })
+        assert stub.cb_model.currentText() == "llama3:8b"
         assert stub.chat_model_cb.count() == 3
         assert stub.chat_model_cb.currentText() == "llama3:8b"
         assert stub.chat_unlimited_cb.isChecked() is True
         assert stub.mp_unlimited.isChecked() is True
+
+        # _on_mp_unlimited_toggled синхронизирует chat_unlimited_cb обратно
+        mp_sent: list[dict] = []
+        stub.bus = SimpleNamespace(send=lambda m: mp_sent.append(m))
+        stub._on_mp_unlimited_toggled(False)
+        assert stub.chat_unlimited_cb.isChecked() is False
+        assert mp_sent and mp_sent[-1]["action"] == "unlimited_toggle" and mp_sent[-1]["unlimited"] is False
+
+        # 6) profile.changed очищает _current_session вместе с окном чата
+        stub._current_session = "sess-old-profile"
+        stub._profile_v = "alice"
+        stub._profiles_known = ["default", "alice"]
+        stub.chat_view = SimpleNamespace(clear=lambda: None)
+        stub.cb_profile = _FakeCombo()
+        stub.ed_user_name = SimpleNamespace(blockSignals=lambda *a: None, setText=lambda *a: None)
+        stub.cmb_ui_lang = SimpleNamespace(findData=lambda *a: -1)
+        stub.cmb_voice = _FakeCombo()
+        stub.cmb_avatar_style = SimpleNamespace(findData=lambda *a: -1)
+        stub.home_weather_city = SimpleNamespace(setText=lambda *a: None)
+        stub._apply_ui_language = lambda *a: None
+        stub._sync_avatar_preview = lambda *a: None
+        stub._rebuild_avatar_gallery = lambda *a: None
+        stub._update_avatar_lib_label = lambda *a: None
+        stub._refresh_users = lambda *a: None
+        old_cfg_load = pmod.cfgmod.load
+        try:
+            pmod.cfgmod.load = lambda: {"profiles": {"active": "alice", "data": {"alice": {}}}}
+            stub._on_bus({"type": "profile.changed", "profile": "alice", "known": ["default", "alice"]})
+        finally:
+            pmod.cfgmod.load = old_cfg_load
+        assert stub._current_session == ""

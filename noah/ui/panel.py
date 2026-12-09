@@ -7141,9 +7141,7 @@ class Panel(QMainWindow):
         self.mp_unlimited = QCheckBox("Безлимитный режим тяжёлых операций (unlimited_heavy_mode)")
         self.mp_unlimited.setChecked(bool(((self.cfg.get("brains") or {}).get("unlimited_heavy_mode", False))))
         self._reg_i18n(self.mp_unlimited, "mind_pro.unlimited", "text")
-        self.mp_unlimited.toggled.connect(lambda val: self.bus.send({
-            "type": "mind_pro.action", "action": "unlimited_toggle", "unlimited": bool(val),
-        }))
+        self.mp_unlimited.toggled.connect(self._on_mp_unlimited_toggled)
         top_flags.addWidget(self.mp_unlimited)
         self.mp_review_use_llm = QCheckBox("LLM-глубина Code Review")
         self._reg_i18n(self.mp_review_use_llm, "mind_pro.use_llm", "text")
@@ -11906,6 +11904,13 @@ class Panel(QMainWindow):
             self.mp_unlimited.setChecked(bool(val))
             self.mp_unlimited.blockSignals(False)
 
+    def _on_mp_unlimited_toggled(self, val: bool) -> None:
+        self.bus.send({"type": "mind_pro.action", "action": "unlimited_toggle", "unlimited": bool(val)})
+        if hasattr(self, "chat_unlimited_cb") and self.chat_unlimited_cb.isChecked() != bool(val):
+            self.chat_unlimited_cb.blockSignals(True)
+            self.chat_unlimited_cb.setChecked(bool(val))
+            self.chat_unlimited_cb.blockSignals(False)
+
     def _regen_last_prompt(self) -> None:
         q = str(getattr(self, "_last_user_prompt", "") or "").strip()
         if not q:
@@ -12769,10 +12774,10 @@ class Panel(QMainWindow):
                 self.cb_model.blockSignals(True)
                 self.cb_model.clear()
                 self.cb_model.addItems(models)
-                if cur in models:
-                    self.cb_model.setCurrentText(cur)
-                elif lm and lm in models:
+                if lm and lm in models:
                     self.cb_model.setCurrentText(lm)
+                elif cur in models:
+                    self.cb_model.setCurrentText(cur)
                 self.cb_model.blockSignals(False)
             elif lm and hasattr(self, "cb_model"):
                 self.cb_model.blockSignals(True)
@@ -12892,6 +12897,7 @@ class Panel(QMainWindow):
             # v0.8.0 «конфиденциальность»: чужой диалог не остаётся на экране —
             # при смене профиля чат очищается, у каждого свои сообщения
             self._clear_chat()
+            self._current_session = ""
             self._append_bubble(
                 "noah",
                 f"Профиль «{msg.get('profile')}» активен. Это его личный диалог: сообщения, "

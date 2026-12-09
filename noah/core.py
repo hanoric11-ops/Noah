@@ -6381,6 +6381,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 cfg.setdefault("brains", {})["unlimited_heavy_mode"] = val
                 _csave(cfg)
                 core.reload_runtime_config()
+                try:
+                    bus.send(_core_info_payload(core))
+                except Exception:
+                    pass
                 msg_out = f"Безлимитный режим тяжёлых операций: {'ВКЛ' if val else 'ВЫКЛ'}."
             elif act == "finetune_prepare":
                 from noah.mind.finetune import export_sft_dataset
