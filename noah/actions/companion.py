@@ -122,6 +122,16 @@ def knowledge_graph(
                 pass
 
 
+def _active_profile() -> str:
+    try:
+        from noah import config as cfgmod
+        cfg = cfgmod.load() or {}
+        prof = str((cfg.get("profiles") or {}).get("active") or "").strip()
+        return prof or "default"
+    except Exception:
+        return "default"
+
+
 def park_resume(
     action: str = "list",
     title: str = "",
@@ -132,7 +142,7 @@ def park_resume(
     """Управление отложенными задачами (Park & Resume): park | resume | list | delete."""
     from noah.home_widgets import HomeWidgetsStore
 
-    store = HomeWidgetsStore(data_dir=DATA_DIR)
+    store = HomeWidgetsStore(data_dir=DATA_DIR, profile=_active_profile())
     act = str(action or "list").strip().lower()
     if act == "park":
         res = store.park_task(title, context=context, note=note)
@@ -165,7 +175,7 @@ def companion_mood(action: str = "status", text: str = "") -> str:
     from noah import config as cfgmod
 
     cfg = cfgmod.load()
-    engine = CompanionLifeEngine(DATA_DIR, config=cfg.get("companion_life"))
+    engine = CompanionLifeEngine(DATA_DIR, profile=_active_profile(), config=cfg.get("companion_life"))
     act = str(action or "status").strip().lower()
     if act == "detect" and text.strip():
         res = engine.update_mood_from_interaction(text)
@@ -179,21 +189,35 @@ def daily_digest(hours: int = 24) -> str:
     """Собрать дневной/ночной дайджест фактов памяти, отложенных задач и напоминаний."""
     from noah.mind.memory import KnowledgeStore, MemoryConsolidator
     from noah.home_widgets import HomeWidgetsStore
+    from noah.reminders import ReminderStore
 
+    prof = _active_profile()
     db_path = DATA_DIR / "mind" / "memory.db"
     if not db_path.is_file() and (DATA_DIR / "mind" / "knowledge.db").is_file():
         db_path = DATA_DIR / "mind" / "knowledge.db"
-    ks = KnowledgeStore(db_path)
+    ks = KnowledgeStore(db_path, profile=prof)
+    rem_store: ReminderStore | None = None
     try:
-        hw = HomeWidgetsStore(data_dir=DATA_DIR)
+        hw = HomeWidgetsStore(data_dir=DATA_DIR, profile=prof)
+        rems: list[dict] = []
+        rem_db = DATA_DIR / "reminders.db"
+        if rem_db.is_file():
+            rem_store = ReminderStore(rem_db, profile=prof)
+            rems = rem_store.pending(limit=10)
         cons = MemoryConsolidator()
         res = cons.build_daily_digest(
             ks,
             parked_tasks=hw.list_parked(),
+            reminders=rems,
             hours=max(1, min(168, int(hours or 24))),
         )
         return str(res.get("markdown") or "Дайджест пуст.")
     finally:
+        if rem_store is not None:
+            try:
+                rem_store.close()
+            except Exception:
+                pass
         try:
             ks.close()
         except Exception:

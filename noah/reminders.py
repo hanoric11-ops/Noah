@@ -204,10 +204,13 @@ def parse_reminder_input(text: str) -> tuple[str, str | None]:
             else:
                 hh = int(m.group(3))
                 word = body[m.start(3):m.end(3) + 12].lower()
-                if "вечера" in word or "дня" in word:
+                if "ночи" in word and hh == 12:
+                    hh = 0
+                elif "вечера" in word or "дня" in word:
                     if hh < 12:
                         hh += 12
-                time_part = f"{hh:02d}:00"
+                if 0 <= hh < 24:
+                    time_part = f"{hh:02d}:00"
         # «послезавтра в 14:00» — день и время вместе; «завтра» — просто день
         if day_m:
             due = day_m.group(1).lower() + (f" {time_part}" if time_part else "")

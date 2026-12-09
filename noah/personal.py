@@ -297,12 +297,24 @@ class PersonalStore:
                  "note": r[4], "ts": r[5]} for r in rows]
 
     def contacts_add(self, name: str, phone: str = "", email: str = "",
-                     note: str = "", profile: str | None = None) -> int:
+                     note: str = "", profile: str | None = None,
+                     item_id: int | None = None) -> int:
         prof = profile or self.profile
         name = str(name or "").strip()[:80]
         if not name:
             return 0
+        clean_phone = str(phone or "").strip()[:40]
+        clean_email = str(email or "").strip()[:80]
+        clean_note = str(note or "").strip()[:200]
         with self._lock:
+            if item_id is not None and int(item_id or 0) > 0:
+                cur = self._conn.execute(
+                    "UPDATE contacts SET name = ?, phone = ?, email = ?, note = ? "
+                    "WHERE id = ? AND profile = ?",
+                    (name, clean_phone, clean_email, clean_note, int(item_id), prof))
+                if cur.rowcount:
+                    self._conn.commit()
+                    return int(item_id)
             # SQLite lower() не умеет кириллицу — сравниваем в Python
             rows = self._conn.execute(
                 "SELECT id, name FROM contacts WHERE profile = ?", (prof,)).fetchall()
@@ -310,15 +322,13 @@ class PersonalStore:
             if dup:      # обновляем существующий контакт
                 self._conn.execute(
                     "UPDATE contacts SET phone = ?, email = ?, note = ? WHERE id = ?",
-                    (str(phone or "").strip()[:40], str(email or "").strip()[:80],
-                     str(note or "").strip()[:200], int(dup[0])))
+                    (clean_phone, clean_email, clean_note, int(dup[0])))
                 self._conn.commit()
                 return int(dup[0])
             cur = self._conn.execute(
                 "INSERT INTO contacts (profile, name, phone, email, note, ts) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (prof, name, str(phone or "").strip()[:40], str(email or "").strip()[:80],
-                 str(note or "").strip()[:200], _now()))
+                (prof, name, clean_phone, clean_email, clean_note, _now()))
             self._conn.commit()
             return int(cur.lastrowid or 0)
 
@@ -355,21 +365,41 @@ class PersonalStore:
         return out
 
     # -------------------------------------------------- пересылка на устройства
+    @staticmethod
+    def _vcf_escape(val: object) -> str:
+        s = str(val or "").replace("\r\n", "\n").replace("\r", "\n")
+        return s.replace("\\", "\\\\").replace("\n", "\\n")
+
+    @staticmethod
+    def _vcf_unescape(val: str) -> str:
+        return (
+            str(val or "")
+            .replace("\\n", "\n")
+            .replace("\\N", "\n")
+            .replace("\\,", ",")
+            .replace("\\;", ";")
+            .replace("\\\\", "\\")
+            .strip()
+        )
+
     def contacts_export_vcf(self, path: str | Path, profile: str | None = None) -> tuple[int, Path]:
         """vCard 3.0 — читается Android/iPhone/Outlook: пересылка на телефон."""
         prof = profile or self.profile
         items = self.contacts_list(prof)
         out: list[str] = []
         for it in items:
+            nm = " ".join(str(it.get("name") or "").splitlines()).strip()
             out += ["BEGIN:VCARD", "VERSION:3.0"]
-            out.append(f"FN:{it['name']}")
-            out.append(f"N:{it['name']};;;;")
+            out.append(f"FN:{nm}")
+            out.append(f"N:{nm};;;;")
             if it.get("phone"):
-                out.append(f"TEL;TYPE=CELL:{it['phone']}")
+                ph = " ".join(str(it["phone"]).splitlines()).strip()
+                out.append(f"TEL;TYPE=CELL:{ph}")
             if it.get("email"):
-                out.append(f"EMAIL:{it['email']}")
+                em = " ".join(str(it["email"]).splitlines()).strip()
+                out.append(f"EMAIL:{em}")
             if it.get("note"):
-                out.append(f"NOTE:{it['note']}")
+                out.append(f"NOTE:{self._vcf_escape(it['note'])}")
             out.append("END:VCARD")
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -391,26 +421,39 @@ class PersonalStore:
             raw = Path(path).read_text(encoding="utf-8", errors="ignore")
         except Exception:
             return 0
+        # Разворачиваем folded lines по RFC 2426 (CRLF + пробел/таб)
+        unfolded_lines: list[str] = []
+        for raw_ln in raw.splitlines():
+            if raw_ln[:1] in (" ", "\t") and unfolded_lines:
+                unfolded_lines[-1] += raw_ln[1:]
+            else:
+                unfolded_lines.append(raw_ln)
         n = 0
         in_card = False
-        fn, tel, mail, note = "", "", "", ""
-        for line in raw.splitlines():
+        fn, n_fallback, tel, mail, note = "", "", "", "", ""
+        for line in unfolded_lines:
             key, _, val = line.strip().partition(":")
             key_l = key.lower()
-            if key_l == "begin" and val.lower() == "vcard":
-                in_card, fn, tel, mail, note = True, "", "", "", ""
-            elif key_l == "fn" and in_card:
-                fn = val.strip()
-            elif key_l.startswith("tel") and in_card:
+            key_base = key_l.split(";", 1)[0].split(".")[-1]
+            if key_base == "begin" and val.strip().lower() == "vcard":
+                in_card, fn, n_fallback, tel, mail, note = True, "", "", "", "", ""
+            elif key_base == "fn" and in_card:
+                fn = self._vcf_unescape(val)
+            elif key_base == "n" and in_card and not n_fallback:
+                parts = [p.strip() for p in val.split(";") if p.strip()]
+                if parts:
+                    n_fallback = " ".join(parts[:2])
+            elif key_base == "tel" and in_card:
                 tel = tel or val.strip()
-            elif key_l.startswith("email") and in_card:
+            elif key_base == "email" and in_card:
                 mail = mail or val.strip()
-            elif key_l == "note" and in_card:
-                note = note or val.strip()
-            elif key_l == "end" and val.lower() == "vcard" and in_card:
+            elif key_base == "note" and in_card:
+                note = note or self._vcf_unescape(val)
+            elif key_base == "end" and val.strip().lower() == "vcard" and in_card:
                 in_card = False
-                if fn:
-                    self.contacts_add(fn, tel, mail, note, prof)
+                name_final = fn or n_fallback
+                if name_final:
+                    self.contacts_add(name_final, tel, mail, note, prof)
                     n += 1
         return n
 

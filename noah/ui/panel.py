@@ -3397,6 +3397,8 @@ class Panel(QMainWindow):
             self.bus.send({"type": "personal.list", "kind": "projects"})
         elif idx == self.PAGE_MEMORY:
             self.bus.send({"type": "personal.list", "kind": "prefs"})
+            self.bus.send({"type": "mind.action", "action": "what_i_know"})
+            self.bus.send({"type": "stats.get"})
             self._reflow_memory_grids()
         elif idx == self.PAGE_FILES:
             self.bus.send({"type": "files.status"})
@@ -5171,6 +5173,7 @@ class Panel(QMainWindow):
             "Одной строкой: напомни через 5 мин выпить таблетки · маме позвонить в 18:30 · завтра полить цветы")
         self._reg_i18n(self.rem_text, "remind.ph", "placeholder")
         self.rem_text.setFixedHeight(38)
+        self.rem_text.returnPressed.connect(self._add_reminder_clicked)
         add_btn = QPushButton("Добавить")
         add_btn.setCursor(Qt.PointingHandCursor)
         add_btn.clicked.connect(self._add_reminder_clicked)
@@ -10475,8 +10478,8 @@ class Panel(QMainWindow):
         row.setSpacing(8)
         # v0.9.3: короткие подписи (полные — в подсказках) — иначе ряд
         # требовал ~520px и обрезался на узком окне
-        b_add = QPushButton("Добавить")
-        b_add.setToolTip("Добавить контакт; если имя совпадает — контакт обновится")
+        b_add = QPushButton("Добавить / сохранить")
+        b_add.setToolTip("Добавить контакт; при правке или совпадении имени — контакт обновится")
         b_add.setCursor(Qt.PointingHandCursor)
         b_add.clicked.connect(self._contact_add_clicked)
         b_edit = QPushButton("Изменить")
@@ -10549,10 +10552,18 @@ class Panel(QMainWindow):
         if not name:
             self.contacts_result.setText("Введите хотя бы имя контакта.")
             return
-        self.bus.send({"type": "contacts.add", "name": name,
-                       "phone": self.ct_phone.text().strip(),
-                       "email": self.ct_email.text().strip(),
-                       "note": self.ct_note.text().strip()})
+        payload: dict = {
+            "type": "contacts.add",
+            "name": name,
+            "phone": self.ct_phone.text().strip(),
+            "email": self.ct_email.text().strip(),
+            "note": self.ct_note.text().strip(),
+        }
+        edit_id = getattr(self, "_editing_contact_id", None)
+        if edit_id:
+            payload["id"] = int(edit_id)
+        self.bus.send(payload)
+        self._editing_contact_id = None
         for e in (self.ct_name, self.ct_phone, self.ct_email, self.ct_note):
             e.clear()
 
@@ -10568,19 +10579,25 @@ class Panel(QMainWindow):
         if not c:
             self.contacts_result.setText("Выберите контакт в списке.")
             return
+        self._editing_contact_id = int(c.get("id") or 0) or None
         self.ct_name.setText(c.get("name", ""))
         self.ct_phone.setText(c.get("phone", ""))
         self.ct_email.setText(c.get("email", ""))
         self.ct_note.setText(c.get("note", ""))
         self.contacts_result.setText(
-            "Данные контакта — в форме ниже. Нажмите «Добавить / обновить», "
-            "чтобы сохранить изменения (имя совпадает — контакт обновится).")
+            "Данные контакта — в форме ниже. Нажмите «Добавить / сохранить», "
+            "чтобы сохранить изменения (в том числе при смене имени).")
 
     def _contact_delete(self) -> None:
         c = self._contact_current()
         if not c:
             return
-        self.bus.send({"type": "contacts.delete", "id": c.get("id")})
+        cid = c.get("id")
+        if getattr(self, "_editing_contact_id", None) == cid:
+            self._editing_contact_id = None
+            for e in (self.ct_name, self.ct_phone, self.ct_email, self.ct_note):
+                e.clear()
+        self.bus.send({"type": "contacts.delete", "id": cid})
 
     def _contact_import(self) -> None:
         path, _f = QFileDialog.getOpenFileName(
@@ -12955,10 +12972,17 @@ class Panel(QMainWindow):
             self.bus.send({"type": "reminders.list"})
             self.bus.send({"type": "notifications.list"})
             # v0.9.0: личные данные другого профиля — обновляем все разделы
+            self._editing_contact_id = None
+            if hasattr(self, "mem_facts_list"):
+                self.mem_facts_list.clear()
+            self._mem_facts_cache = []
+            if hasattr(self, "mem_digest_lab"):
+                self.mem_digest_lab.setText("Дайджест ещё не собирался. Нажмите «🌙 Дайджест дня».")
             self.bus.send({"type": "personal.list", "kind": "prefs"})
             self.bus.send({"type": "personal.list", "kind": "contacts"})
             self.bus.send({"type": "personal.list", "kind": "skills"})
             self.bus.send({"type": "personal.list", "kind": "projects"})
+            self.bus.send({"type": "mind.action", "action": "what_i_know"})
             self._wizard_shown = False
             QTimer.singleShot(700, self._maybe_offer_wizard)
 
@@ -13023,7 +13047,8 @@ class Panel(QMainWindow):
             if msg.get("known"):
                 self._profiles_known = [str(k) for k in msg["known"]]
             if msg.get("active"):
-                self._set_profile(msg.get("active"), self._profiles_known)
+                self._set_profile(msg.get("active"), self._profiles_known,
+                                  msg.get("user_name") or "")
             if hasattr(self, "cb_profile"):
                 self.cb_profile.blockSignals(True)
                 self.cb_profile.clear()
@@ -13032,6 +13057,26 @@ class Panel(QMainWindow):
                 self.cb_profile.blockSignals(False)
             self._refresh_users()
             if ok:
+                if msg.get("was_active"):
+                    self._editing_contact_id = None
+                    self._clear_chat()
+                    self._current_session = ""
+                    if hasattr(self, "mem_facts_list"):
+                        self.mem_facts_list.clear()
+                    self._mem_facts_cache = []
+                    if hasattr(self, "mem_digest_lab"):
+                        self.mem_digest_lab.setText(
+                            "Дайджест ещё не собирался. Нажмите «🌙 Дайджест дня».")
+                    self._sessions_refresh.start()
+                    self.bus.send({"type": "stats.get"})
+                    self.bus.send({"type": "home.action", "action": "snapshot"})
+                    self.bus.send({"type": "reminders.list"})
+                    self.bus.send({"type": "notifications.list"})
+                    self.bus.send({"type": "personal.list", "kind": "prefs"})
+                    self.bus.send({"type": "personal.list", "kind": "contacts"})
+                    self.bus.send({"type": "personal.list", "kind": "skills"})
+                    self.bus.send({"type": "personal.list", "kind": "projects"})
+                    self.bus.send({"type": "mind.action", "action": "what_i_know"})
                 self._toast(APP_NAME, str(msg.get("message", "Профиль удалён")), 6000)
             else:
                 self.users_result.setText(str(msg.get("message", "")))

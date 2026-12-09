@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-_KINDS = ("факт", "урок", "предпочтение", "размышление")
+_KINDS = ("факт", "урок", "предпочтение", "привычка", "размышление")
 
 # лёгкая догадка темы по словам (как prefs_category_guess в personal.py)
 _TOPIC_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (

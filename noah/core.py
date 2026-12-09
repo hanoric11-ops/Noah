@@ -3376,13 +3376,19 @@ class NoahCore:
                         "message": "Предпочтение удалено." if ok
                                    else "Не удалось удалить."}
             if action == "contacts.add":
-                self._personal.contacts_add(str(message.get("name", "")),
-                                            str(message.get("phone", "")),
-                                            str(message.get("email", "")),
-                                            str(message.get("note", "")),
-                                            profile=self._profile)
-                return {"ok": True, "kind": "contacts",
-                        "message": "Контакт добавлен."}
+                raw_cid = message.get("id")
+                cid = int(raw_cid) if raw_cid else None
+                saved_id = self._personal.contacts_add(
+                    str(message.get("name", "")),
+                    str(message.get("phone", "")),
+                    str(message.get("email", "")),
+                    str(message.get("note", "")),
+                    profile=self._profile,
+                    item_id=cid,
+                )
+                return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id,
+                        "message": ("Контакт обновлён." if cid else "Контакт добавлен.")
+                        if saved_id > 0 else "Укажите имя контакта."}
             if action == "contacts.delete":
                 ok = self._personal.contacts_delete(int(message.get("id", 0)),
                                                     profile=self._profile)
@@ -3390,8 +3396,11 @@ class NoahCore:
                         "message": "Контакт удалён." if ok
                                    else "Не удалось удалить."}
             if action == "contacts.import":
-                n = self._personal.contacts_import_vcf(
-                    str(message.get("path", "")), profile=self._profile)
+                imp_path = str(message.get("path", "") or "").strip()
+                if imp_path.lower().endswith(".json"):
+                    n = self._personal.contacts_import_json(imp_path, profile=self._profile)
+                else:
+                    n = self._personal.contacts_import_vcf(imp_path, profile=self._profile)
                 return {"ok": n > 0, "kind": "contacts",
                         "message": f"Импортировано контактов: {n}."}
             if action == "contacts.export":
@@ -4091,6 +4100,11 @@ class NoahCore:
                                             profile=self._profile)
         except Exception:
             pass
+        try:
+            from noah.actions import reminders as _act_rem
+            _act_rem.set_active_profile(self._profile)
+        except Exception:
+            pass
         if self._mind is not None:
             try:
                 if hasattr(self._mind, "set_profile"):
@@ -4168,6 +4182,19 @@ class NoahCore:
                     self._reminders.rename_profile(old, new)
                 except Exception:
                     pass
+            if getattr(self, "_mind", None) is not None and old != new:
+                try:
+                    self._mind.knowledge.rename_profile(old, new)
+                except Exception:
+                    pass
+            if old != new:
+                try:
+                    from noah.home_widgets import HomeWidgetsStore
+                    HomeWidgetsStore.rename_profile(
+                        getattr(self, "_home_widgets_dir", None), old, new
+                    )
+                except Exception:
+                    pass
             if is_active and old != new:
                 self._reopen_stores(new)
             return {"ok": True, "known": self._profiles_known(),
@@ -4194,10 +4221,15 @@ class NoahCore:
             known.remove(name)
             data = prof.setdefault("data", {})
             data.pop(name, None)
-            if str(prof.get("active", "")) == name:
-                prof["active"] = known[0] if known else "default"
-            from noah.config import save as _save
-            _save(self._config)
+            if not known:
+                known.append("default")
+            was_active = (str(prof.get("active", "")) == name)
+            if was_active:
+                new_active = known[0] if known else "default"
+                prof["active"] = new_active
+                data.setdefault(new_active, {})
+            else:
+                new_active = str(prof.get("active", "") or (known[0] if known else "default"))
             if self._memory is not None:
                 try:
                     self._memory.delete_profile(name)
@@ -4213,8 +4245,29 @@ class NoahCore:
                     self._reminders.delete_profile(name)
                 except Exception:
                     pass
+            if getattr(self, "_mind", None) is not None:
+                try:
+                    self._mind.knowledge.delete_profile(name)
+                except Exception:
+                    pass
+            try:
+                from noah.home_widgets import HomeWidgetsStore
+                HomeWidgetsStore.delete_profile(
+                    getattr(self, "_home_widgets_dir", None), name
+                )
+            except Exception:
+                pass
+            bindings: dict = {}
+            if was_active:
+                self._reopen_stores(new_active)
+                bindings = self._apply_profile_bindings(new_active)
+            from noah.config import save as _save
+            _save(self._config)
             return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", "default"),
+                    "active": prof.get("active", new_active),
+                    "was_active": was_active,
+                    "user_name": self._profile_user_name(),
+                    **bindings,
                     "message": f"Профиль «{name}» удалён."}
         except Exception as exc:
             journal_log("ядро", "profile_delete_error",
@@ -5850,7 +5903,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 _r = core._mind.mind_action(action, **kw)
                 # Сразу освежаем состояние, заметки и идеи для панели Разума
                 # (до mind.result, чтобы последним сообщением шины всегда был mind.result)
-                if action in ("remember", "forget", "idea_add", "approve_idea",
+                if action in ("remember", "edit", "forget", "idea_add", "approve_idea",
                               "done_idea", "reject_idea", "evolve_on", "evolve_off",
                               "review_now", "run_module"):
                     try:

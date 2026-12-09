@@ -45,8 +45,16 @@ def _clean_text_field(raw: object, max_len: int = _MAX_TITLE_LEN) -> str:
 
 
 def _sanitize_profile(profile: str | None) -> str:
-    s = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(profile or "default")).strip("_")
-    return s or "default"
+    txt = str(profile or "").strip()
+    if not txt:
+        return "default"
+    ascii_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", txt).strip("_")
+    if txt.isascii() and ascii_part:
+        return ascii_part[:48]
+    import hashlib
+    h = hashlib.sha1(txt.encode("utf-8")).hexdigest()[:8]
+    prefix = (ascii_part[:20] + "_") if ascii_part else "p_"
+    return f"{prefix}{h}"[:48]
 
 
 def _fmt_bytes(n: int) -> str:
@@ -307,6 +315,39 @@ class HomeWidgetsStore:
     def list_parked(self) -> list[dict]:
         with self._lock:
             return list(self._load_unlocked().get("parked") or [])
+
+    @staticmethod
+    def profile_path(data_dir: Path | str | None, profile: str) -> Path:
+        root = Path(data_dir) if data_dir is not None else app_data_dir()
+        prof = _sanitize_profile(profile)
+        fname = "home_widgets.json" if prof == "default" else f"home_widgets_{prof}.json"
+        return root / fname
+
+    @classmethod
+    def rename_profile(cls, data_dir: Path | str | None, old: str, new: str) -> bool:
+        src = cls.profile_path(data_dir, old)
+        dst = cls.profile_path(data_dir, new)
+        if src == dst or not src.is_file():
+            return False
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_file():
+                dst.unlink()
+            src.replace(dst)
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def delete_profile(cls, data_dir: Path | str | None, name: str) -> bool:
+        p = cls.profile_path(data_dir, name)
+        if not p.is_file():
+            return False
+        try:
+            p.unlink()
+            return True
+        except Exception:
+            return False
 
 
 def _safe_metric_float(val: object, default: float | None = 0.0) -> float | None:
