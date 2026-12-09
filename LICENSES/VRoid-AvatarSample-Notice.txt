@@ -1,0 +1,20 @@
+VRoid Studio Sample Models License Notice (AvatarSample_A / AvatarSample_C)
+
+The following built-in VRM 0.x avatar models in noah/ui/web3d/models/ are
+official sample models distributed by pixiv Inc.:
+
+- sample-a.vrm (AvatarSample_A / VRoidPreset_A)
+- sample-c.vrm (AvatarSample_C / VRoidPreset_C)
+
+Source mirror: https://github.com/madjin/vrm-samples/tree/master/vroid/stable
+Official terms: https://vroid.pixiv.help/hc/en-us/articles/4402394424089
+                https://vroid.pixiv.help/hc/en-us/articles/4402614652569
+
+Summary of pixiv Inc. VRoid Sample Model Terms:
+- Free personal and commercial use as avatar models, modification/alteration,
+  and free (no-charge) redistribution are permitted by pixiv Inc.
+- These models are NOT CC0 / Public Domain; copyright remains with pixiv Inc.
+- Relabeling as CC0, paid/fee-based standalone redistribution of the model
+  data, and diversion into character-creation services are prohibited.
+- Noah distributes these sample files free of charge as built-in 3D avatar
+  models in compliance with pixiv Inc.'s sample model license.

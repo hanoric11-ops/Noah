@@ -715,6 +715,44 @@ class _RemoteState:
             return f"Ошибка выполнения «{name}»: {e}"
 
 
+def _derive_app_preview_token(token: str) -> str:
+    """Узкий токен превью /app/, не дающий доступа к /api/* и мастер-токену."""
+    import hashlib
+    import hmac
+
+    if not token:
+        return ""
+    return hmac.new(
+        str(token).encode("utf-8"),
+        b"noah-app-preview-v1",
+        hashlib.sha256,
+    ).hexdigest()[:32]
+
+
+def _inject_ptok_into_app_html(raw_html: str, ptok: str) -> str:
+    """Пробросить ?ptok=... в относительные href/src при показе в sandboxed iframe."""
+    qtok = quote(ptok, safe="")
+
+    def _repl(m: re.Match) -> str:
+        attr, qch, val = m.group(1), m.group(2), m.group(3)
+        low = val.strip().lower()
+        if (
+            not val
+            or low.startswith(("http://", "https://", "//", "data:", "blob:", "javascript:", "mailto:", "#"))
+            or val.startswith("/")
+        ):
+            return m.group(0)
+        sep = "&" if "?" in val else "?"
+        if "#" in val:
+            base, frag = val.split("#", 1)
+            new_val = f"{base}{sep}ptok={qtok}#{frag}"
+        else:
+            new_val = f"{val}{sep}ptok={qtok}"
+        return f"{attr}={qch}{new_val}{qch}"
+
+    return re.sub(r"""\b(href|src)\s*=\s*(["'])([^"']+)\2""", _repl, raw_html, flags=re.IGNORECASE)
+
+
 def _html_page(token: str) -> str:
     """Полностью автономный мобильный клиент (работает по LAN, через VPS и внутри NoahMobile.apk)."""
     return f"""<!DOCTYPE html>
@@ -1001,7 +1039,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
       <button class="pill" onclick="styleAppTheme('dark')">Тёмная</button>
     </div>
     <div id="appNote" style="font-size:12px;opacity:.75;margin-top:6px">Выберите сгенерированное веб-приложение для предпросмотра.</div>
-    <iframe id="appFrame" class="preview hidden" title="Appgen Live Preview"></iframe>
+    <iframe id="appFrame" class="preview hidden" sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" title="Appgen Live Preview"></iframe>
   </div>
 </div>
 
@@ -1070,6 +1108,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 
 <script>
 const TOKEN = {json.dumps(token)};
+const APP_TOKEN = {json.dumps(_derive_app_preview_token(token))};
 const _qs = new URLSearchParams(location.search);
 const RELAY_KEY = _qs.get('relay_key') || '';
 const NODE_ID = _qs.get('node') || '';
@@ -1651,7 +1690,7 @@ function openAppPreview() {{
   const fr = document.getElementById('appFrame');
   const note = document.getElementById('appNote');
   if (!slug) {{ fr.classList.add('hidden'); note.textContent = 'Выберите приложение из списка.'; return; }}
-  let url = '/app/' + encodeURIComponent(slug) + '/index.html?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
+  let url = '/app/' + encodeURIComponent(slug) + '/index.html?ptok=' + encodeURIComponent(APP_TOKEN) + '&t=' + Date.now();
   if (RELAY_KEY) url += '&relay_key=' + encodeURIComponent(RELAY_KEY);
   if (NODE_ID) url += '&node=' + encodeURIComponent(NODE_ID);
   if (DEVICE_ID) url += '&device_id=' + encodeURIComponent(DEVICE_ID);
@@ -2117,7 +2156,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "NoahRemote/" + __version__
     state: _RemoteState = None  # type: ignore[assignment]
 
-    def _token_ok(self, parsed, *, allow_app_cookie: bool = False) -> bool:
+    def _token_ok(self, parsed, *, allow_app_cookie: bool = False, allow_app_ptok: bool = False) -> bool:
         import hmac
         tok = self.headers.get("X-Noah-Token") or ""
         if tok:
@@ -2131,6 +2170,11 @@ class _Handler(BaseHTTPRequestHandler):
         qtok = q.get("token", [""])[0]
         if qtok:
             return hmac.compare_digest(qtok, self.state._token)
+        if allow_app_ptok:
+            ptok = q.get("ptok", [""])[0]
+            expected_ptok = _derive_app_preview_token(self.state._token)
+            if ptok and expected_ptok and hmac.compare_digest(ptok, expected_ptok):
+                return True
         if allow_app_cookie:
             raw_cookie = self.headers.get("Cookie") or ""
             for part in raw_cookie.split(";"):
@@ -2143,6 +2187,7 @@ class _Handler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -2151,6 +2196,8 @@ class _Handler(BaseHTTPRequestHandler):
         data = html.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -2519,7 +2566,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": False, "apps": [], "error": str(exc)})
             return
         if parsed.path.startswith("/app/"):
-            if not self._token_ok(parsed, allow_app_cookie=True):
+            if not self._token_ok(parsed, allow_app_cookie=True, allow_app_ptok=True):
                 self._json(401, {"error": "токен"})
                 return
             from noah.actions.appgen import _apps_dir, _safe_app_file, _slug
@@ -2541,9 +2588,23 @@ class _Handler(BaseHTTPRequestHandler):
                 ".json": "application/json; charset=utf-8",
             }.get(ext, "text/plain; charset=utf-8")
             raw_bytes = Path(target).read_bytes()
+            q = parse_qs(parsed.query)
+            used_ptok = bool(q.get("ptok", [""])[0] and not q.get("token", [""])[0])
+            if ext == ".html" and used_ptok:
+                ptok_val = _derive_app_preview_token(self.state._token)
+                raw_bytes = _inject_ptok_into_app_html(
+                    raw_bytes.decode("utf-8", errors="replace"),
+                    ptok_val,
+                ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            if rel == "index.html":
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'self'",
+            )
+            if rel == "index.html" and not used_ptok:
                 self.send_header("Set-Cookie", f"noah_tok={self.state._token}; HttpOnly; SameSite=Strict; Path=/app/")
             self.send_header("Content-Length", str(len(raw_bytes)))
             self.end_headers()

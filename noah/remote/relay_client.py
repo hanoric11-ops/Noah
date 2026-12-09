@@ -121,6 +121,17 @@ def build_auth_frame(
     }
 
 
+def derive_app_preview_token(local_token: str) -> str:
+    """Узкий токен только для песочницы превью /app/ (не даёт доступ к /api/*)."""
+    if not local_token:
+        return ""
+    return hmac.new(
+        str(local_token).encode("utf-8"),
+        b"noah-app-preview-v1",
+        hashlib.sha256,
+    ).hexdigest()[:32]
+
+
 def verify_tunnel_client_auth(
     *,
     path: str,
@@ -138,9 +149,11 @@ def verify_tunnel_client_auth(
         auth = norm_hdrs.get("authorization", "").strip()
         if auth.lower().startswith("bearer "):
             tok = auth[7:].strip()
+    ptok = ""
     if not tok and query:
         q = urllib.parse.parse_qs(query)
         tok = str((q.get("token") or [""])[0]).strip()
+        ptok = str((q.get("ptok") or [""])[0]).strip()
     if not tok and str(path or "").startswith("/app/"):
         raw_cookie = norm_hdrs.get("cookie", "")
         for part in raw_cookie.split(";"):
@@ -149,7 +162,16 @@ def verify_tunnel_client_auth(
                 tok = v.strip()
                 break
 
-    if not tok or not hmac.compare_digest(tok, local_token):
+    ok_master = bool(tok and hmac.compare_digest(tok, local_token))
+    expected_ptok = derive_app_preview_token(local_token)
+    ok_app_preview = bool(
+        not ok_master
+        and str(path or "").startswith("/app/")
+        and ptok
+        and expected_ptok
+        and hmac.compare_digest(ptok, expected_ptok)
+    )
+    if not ok_master and not ok_app_preview:
         return False, 401, "Неверный или отсутствующий токен устройства (X-Noah-Token)"
 
     allowed_devs = [str(d).strip() for d in (trusted_devices or ()) if str(d).strip()]

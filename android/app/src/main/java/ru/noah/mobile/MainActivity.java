@@ -3,12 +3,10 @@ package ru.noah.mobile;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -731,7 +729,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         web.setBackgroundColor(Color.parseColor("#0B0A14"));
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
-        web.getSettings().setAllowFileAccess(true);
+        web.getSettings().setAllowFileAccess(false);
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         web.addJavascriptInterface(new NoahJsBridge(), "NoahAndroid");
 
@@ -767,35 +765,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
             @Override
             public void onReceivedSslError(WebView view, final SslErrorHandler handler, SslError error) {
+                handler.cancel();
                 if (isFinishing() || isDestroyed()) {
-                    handler.cancel();
                     return;
                 }
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (isFinishing() || isDestroyed()) {
-                            handler.cancel();
-                            return;
+                        if (!isFinishing() && !isDestroyed()) {
+                            showSetup("Недоверенный SSL-сертификат у VPS-релея — подключение отклонено.");
                         }
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("Проверка SSL-сертификата")
-                                .setMessage("Сертификат сервера не подтверждён системным центром. Прервать подключение ради безопасности?")
-                                .setCancelable(false)
-                                .setPositiveButton("Прервать", new DialogInterface.OnClickListener() {
-                                    @Override
-                                    public void onClick(DialogInterface dialog, int which) {
-                                        handler.cancel();
-                                        showSetup("Недоверенный SSL-сертификат у VPS-релея.");
-                                    }
-                                })
-                                .setNegativeButton("Продолжить", new DialogInterface.OnClickListener() {
-                                    @Override
-                                    public void onClick(DialogInterface dialog, int which) {
-                                        handler.proceed();
-                                    }
-                                })
-                                .show();
                     }
                 });
             }

@@ -1,0 +1,15 @@
+NVIDIA NeMo Helix (adapted algorithms and skill patterns)
+Licensed under the Apache License, Version 2.0
+
+Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Source: https://github.com/NVIDIA-NeMo/nemo-helix
+
+Files in Noah incorporating adapted patterns or documentation:
+- noah/helix/__init__.py
+- noah/helix/guardrails.py
+- noah/actions/helix.py
+- docs/skills/nemo-helix-*/SKILL.md
+
+Licensed under the Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt).
+You may obtain a copy of the License at:
+    http://www.apache.org/licenses/LICENSE-2.0
