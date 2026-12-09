@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -200,9 +201,27 @@ def execute_remote_deck_action(
 
     if path == "/api/coach":
         mode = str(body.get("mode") or "coach").strip().lower()
+        router = None
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from noah import config as cfgmod
+                from noah.brains import Router
+                cfg = cfgmod.load() or {}
+                brains_cfg = cfg.get("brains") if isinstance(cfg, dict) else None
+                if isinstance(brains_cfg, dict) and brains_cfg:
+                    router = Router(
+                        brains_cfg=brains_cfg,
+                        privacy_cfg=cfg.get("privacy") if isinstance(cfg, dict) else None,
+                    )
+            except Exception:
+                router = None
         if mode == "translate_screen":
             from noah.screen_translator import translate_screen
-            tr = translate_screen(target_lang=str(body.get("target_lang") or "ru"), data_dir=ddir)
+            tr = translate_screen(
+                target_lang=str(body.get("target_lang") or "ru"),
+                router=router,
+                data_dir=ddir,
+            )
             return 200, {"ok": bool(tr.get("ok", True)), "mode": mode, **tr}
         from noah.game_coach import GameCoachEngine
         eng = GameCoachEngine(ddir)
@@ -210,8 +229,9 @@ def execute_remote_deck_action(
             question=str(body.get("question") or ""),
             game_hint=str(body.get("game_hint") or ""),
             ocr_text=body.get("ocr_text"),
+            router=router,
         )
-        return 200, {"ok": True, "mode": "coach", **res}
+        return 200, {"ok": bool(res.get("ok", True)), "mode": "coach", **res}
 
     if path == "/api/companion_life":
         from noah.companion_life import CompanionLifeEngine
@@ -263,9 +283,19 @@ def execute_remote_deck_action(
             st = eng.record_feedback(kind, accepted)
             return 200, {"ok": True, "mood_state": eng.mood_snapshot(), "status": st}
         if act == "set_dnd":
+            raw_mins = body.get("minutes", 60)
+            if isinstance(raw_mins, bool):
+                return 400, {"ok": False, "error": "Некорректное значение minutes."}
             try:
-                mins = int(body.get("minutes", 60) or 0)
-            except (TypeError, ValueError):
+                import math as _math
+                if raw_mins is None:
+                    mins = 0
+                else:
+                    f_mins = float(raw_mins)
+                    if not _math.isfinite(f_mins):
+                        return 400, {"ok": False, "error": "Некорректное значение minutes."}
+                    mins = int(round(f_mins))
+            except (TypeError, ValueError, OverflowError):
                 return 400, {"ok": False, "error": "Некорректное значение minutes."}
             st = eng.set_dnd(mins)
             return 200, {"ok": True, "status": st}

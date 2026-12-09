@@ -6387,7 +6387,16 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 tr = translate_text(str(message.get("text") or ""), target_lang=target_lang, router=getattr(core, "_router", None))
                 bus.send({"type": "translator.result", "action": act, **tr})
                 return
-            region = message.get("region") if isinstance(message.get("region"), (list, tuple)) else None
+            raw_region = message.get("region")
+            region = None
+            if isinstance(raw_region, (list, tuple)) and len(raw_region) == 4 and not any(isinstance(x, bool) for x in raw_region):
+                try:
+                    import math as _math
+                    nums = [float(x) for x in raw_region]
+                    if all(_math.isfinite(x) for x in nums) and nums[2] > 0 and nums[3] > 0:
+                        region = [int(round(x)) for x in nums]
+                except (TypeError, ValueError, OverflowError):
+                    region = None
             res = translate_screen(
                 target_lang=target_lang,
                 region=region,

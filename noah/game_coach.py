@@ -271,7 +271,9 @@ class GameCoachEngine:
             if not shot_path:
                 try:
                     from noah.screen_translator import capture_screen_region
-                    shot_path = capture_screen_region(data_dir=self._dir) or ""
+                    cap_res = capture_screen_region(out_dir=self._dir / "screen")
+                    cap_p = cap_res[0] if isinstance(cap_res, tuple) else cap_res
+                    shot_path = str(cap_p or "")
                 except Exception:
                     shot_path = ""
             if shot_path and os.path.isfile(shot_path):

@@ -2360,7 +2360,7 @@ class Panel(QMainWindow):
                     msg["region"] = list(region)
                 self.bus.send(msg)
                 if was_vis:
-                    self.setWindowOpacity(1.0)
+                    QTimer.singleShot(450, lambda: self.setWindowOpacity(1.0))
                 self._show_banner("Экранный переводчик", "Распознаю текст и перевожу…", 3500)
 
             QTimer.singleShot(140, _do_grab)
@@ -4278,7 +4278,7 @@ class Panel(QMainWindow):
                 self.sys_uptime.setText(f"{up / 3600:.1f} ч")
             except Exception:
                 pass
-            if self.island is not None:
+            if self.island is not None and not getattr(self.island, "_user_hidden", False):
                 try:
                     self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
                     try:
@@ -4624,9 +4624,12 @@ class Panel(QMainWindow):
                 else:
                     self.sys_gpu_lab.setText("GPU: встроенная графика / режим CPU")
             if hasattr(self, "sys_disk_lab") and sys_m.get("disk_free_gb") is not None:
-                self.sys_disk_lab.setText(
-                    f"Диск: свободно {sys_m.get('disk_free_gb'):.0f} из {sys_m.get('disk_total_gb'):.0f} ГБ"
-                )
+                d_free = float(sys_m.get("disk_free_gb") or 0.0)
+                d_tot = sys_m.get("disk_total_gb")
+                if d_tot is not None:
+                    self.sys_disk_lab.setText(f"Диск: свободно {d_free:.0f} из {float(d_tot):.0f} ГБ")
+                else:
+                    self.sys_disk_lab.setText(f"Диск: свободно {d_free:.0f} ГБ")
             if hasattr(self, "sys_mood_lab") and sys_m.get("mood_line"):
                 self.sys_mood_lab.setText(str(sys_m.get("mood_line")))
 
@@ -4672,8 +4675,10 @@ class Panel(QMainWindow):
         if kind == "copy":
             txt = str(payload.get("text") or "")
             if txt:
-                QApplication.clipboard().setText(txt)
-                self._toast("Палитра команд", f"Скопировано: {txt}", 3000)
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(txt)
+                    self._toast("Палитра команд", f"Скопировано: {txt}", 3000)
             return
         if kind == "nav":
             attr = str(payload.get("page") or "")
@@ -13347,8 +13352,9 @@ class Panel(QMainWindow):
             if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
                 self.avatar.set_audio_beat(float(msg.get("level") or 0.0))
         elif mtype == "dictation.result":
-            if msg.get("message"):
-                self._toast("Диктовка", str(msg.get("message")), 4000)
+            _dmsg = str(msg.get("message") or msg.get("error") or "").strip()
+            if _dmsg:
+                self._toast("Диктовка", _dmsg, 4000)
         elif mtype in ("companion_life.pulse", "companion_life.result"):
             ev = msg.get("event") if isinstance(msg.get("event"), dict) else None
             st = msg.get("status") if isinstance(msg.get("status"), dict) else None

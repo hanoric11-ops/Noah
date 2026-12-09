@@ -560,3 +560,73 @@ def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: py
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
     assert "st.close()" in core_src
 
+
+def test_command_center_audit_round4_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Регрессионные тесты 4-го раунда аудита Companion Life, Music actions, PWA и Panel."""
+    from noah.actions import music as music_act
+    from noah.companion_life import CompanionLifeConfig, CompanionLifeEngine, MoodState
+    from noah.core import NoahCore, _process_bus_message
+    from noah.remote.pwa import execute_remote_deck_action
+
+    # 1. CompanionLife устойчив к None / NaN / строкам в конфиге, метриках, напоминаниях и DND
+    ms = MoodState.from_dict({"energy": None, "warmth": float("nan"), "focus": "bad"})
+    assert (ms.energy, ms.warmth, ms.focus) == (82, 78, 76)
+    cfg = CompanionLifeConfig.from_dict({"quiet_start_hour": "nan", "daily_limit": None})
+    assert cfg.quiet_start_hour == 23 and cfg.daily_limit == 6
+
+    eng = CompanionLifeEngine(tmp_path)
+    st_dnd = eng.set_dnd(True)
+    assert st_dnd["dnd_active"] is False
+    ev = eng.evaluate(
+        metrics={"cpu_pct": float("nan"), "ram_pct": "bad", "disk_free_gb": 2.0},
+        upcoming_reminder={"id": "r1", "text": "Созвон", "due_ts": "bad"},
+        peak_hour="bad",
+        force=True,
+    )
+    assert ev is not None and ev["kind"] == "disk_low"
+    mood_out = eng.update_mood_from_interaction("норм", metrics={"cpu_pct": float("nan"), "ram_pct": None})
+    assert 0 <= mood_out["energy"] <= 100
+
+    # 2. music_control / set_brightness_action не падают на volume_only без volume и некорректных числах
+    assert "Укажите уровень" in music_act.music_control(command="volume_only", volume=None)
+    assert "Некорректная громкость" in music_act.music_control(command="volume_only", volume="bad")
+    assert "Некорректная громкость" in music_act.music_control(command="volume_only", volume=float("nan"))
+    assert "Некорректный уровень" in music_act.set_brightness_action(level="bad")
+    assert "Некорректное смещение" in music_act.set_brightness_action(delta=float("nan"))
+
+    # 3. PWA set_dnd отклоняет boolean minutes=true (400), а core translator.action отбрасывает битый region
+    c_bool, r_bool = execute_remote_deck_action("/api/companion_life", {"action": "set_dnd", "minutes": True}, data_dir=tmp_path)
+    assert c_bool == 400 and r_bool["ok"] is False
+
+    seen_regions: list = []
+    from noah import screen_translator as st_mod
+    monkeypatch.setattr(
+        st_mod,
+        "translate_screen",
+        lambda **kw: (seen_regions.append(kw.get("region")), {"ok": False, "error": "ocr empty", "source_text": "", "translated_text": ""})[1],
+    )
+    core = NoahCore.__new__(NoahCore)
+    core._config = {}
+    core._router = None
+    sent_msgs: list[dict] = []
+    bus = type("_B", (), {"send": lambda _s, m: sent_msgs.append(dict(m))})()
+    _process_bus_message(
+        core,
+        bus,
+        {"type": "translator.action", "action": "capture_translate", "region": ["bad", 0, 100, 100]},
+    )
+    assert seen_regions == [None] and sent_msgs[-1]["type"] == "translator.result"
+
+    # 4. Контракты panel.py и remote/__init__.py
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for marker in (
+        'QTimer.singleShot(450, lambda: self.setWindowOpacity(1.0))',
+        'not getattr(self.island, "_user_hidden", False)',
+        '_dmsg = str(msg.get("message") or msg.get("error") or "").strip()',
+        'd_tot = sys_m.get("disk_total_gb")',
+    ):
+        assert marker in panel_src
+    rem_src = (ROOT / "noah" / "remote" / "__init__.py").read_text(encoding="utf-8")
+    assert "Тихий режим выключен" in rem_src and "r.ok === false" in rem_src
+
+

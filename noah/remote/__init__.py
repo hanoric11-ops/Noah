@@ -2074,6 +2074,10 @@ async function sendMediaCmd(command) {{
   const m = r.media || {{}};
   const mEl = document.getElementById('deckMediaTrack');
   if (mEl) {{
+    if (r.ok === false) {{
+      mEl.textContent = r.message || r.error || 'Не удалось выполнить команду';
+      return;
+    }}
     const ttl = (m.title || '').trim();
     mEl.textContent = ttl ? ttl + ' [' + (m.status || 'ok') + ']' : (r.message || 'Выполнено');
   }}
@@ -2109,7 +2113,15 @@ async function runRemoteCoach(mode) {{
 async function toggleRemoteDnd(minutes) {{
   const r = await api('/api/companion_life', {{action: 'set_dnd', minutes}});
   const out = document.getElementById('deckCoachOut');
-  if (out) out.textContent = r.ok ? ('🌙 Тихий режим включён на ' + minutes + ' мин.') : (r.error || 'Ошибка');
+  if (out) {{
+    if (!r.ok) {{
+      out.textContent = r.error || 'Ошибка';
+    }} else if (!minutes || !(r.status && r.status.dnd_active)) {{
+      out.textContent = '☀ Тихий режим выключен.';
+    }} else {{
+      out.textContent = '🌙 Тихий режим включён на ' + minutes + ' мин.';
+    }}
+  }}
 }}
 
 async function requestRemoteProactive() {{

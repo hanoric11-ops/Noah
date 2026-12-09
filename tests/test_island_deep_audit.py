@@ -23,6 +23,8 @@ import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -1222,4 +1224,60 @@ def test_island_audit_round3_regressions(tmp_path: Path, monkeypatch):
         'if msg.get("ok", True):',
     ):
         assert marker in panel_src
+
+
+def test_island_audit_round4_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Регрессионные тесты 4-го раунда аудита Game Coach, Window Perch, Screen Translator и Dictation."""
+    from noah import dictation as dct
+    from noah import game_coach as gc
+    from noah import screen_translator as st
+    from noah.ui import window_perch as wp
+
+    # 1. GameCoachEngine.coach_from_screen вызывает capture_screen_region(out_dir=...) и распаковывает (Path, str)
+    cap_calls: list[dict] = []
+    fake_shot = tmp_path / "shot.png"
+    fake_shot.write_bytes(b"PNG")
+    monkeypatch.setattr(
+        st,
+        "capture_screen_region",
+        lambda **kw: (cap_calls.append(kw), (fake_shot, ""))[1],
+    )
+    monkeypatch.setattr(st, "extract_ocr_text", lambda p, **_kw: "HP 15/100 Low Ammo")
+    eng = gc.GameCoachEngine(tmp_path)
+    coach_res = eng.coach_from_screen(question="Что делать?", game_hint="cs2")
+    assert cap_calls and "out_dir" in cap_calls[0] and "data_dir" not in cap_calls[0]
+    assert coach_res["image_path"] == str(fake_shot)
+    assert "HP" in coach_res["ocr_excerpt"]
+
+    # 2. _enumerate_windows_linux правильно отрезает hostname в wmctrl -lpG (9 полей), а is_fullscreen_app_active работает без xdotool
+    monkeypatch.setattr(wp.shutil, "which", lambda cmd: "/usr/bin/wmctrl" if cmd == "wmctrl" else None)
+
+    def _fake_check_output(cmd, **_kw):
+        if "wmctrl" in cmd[0] and any("-l" in a for a in cmd):
+            return (
+                "0x02000001  0 1001 0 0 1920 1080 NoahHost Chromium Browser\n"
+                "0x02000002  0 1002 100 100 800 600 mypc Terminal\n"
+            )
+        raise RuntimeError("unexpected cmd")
+
+    monkeypatch.setattr(wp.subprocess, "check_output", _fake_check_output)
+    wins = wp._enumerate_windows_linux(set(), ("terminal",), 100, 100)
+    assert len(wins) == 1 and wins[0].title == "Chromium Browser"
+    wins_all = wp._enumerate_windows_linux(set(), (), 100, 100)
+    assert len(wins_all) == 2 and all(not w.is_foreground for w in wins_all)
+    assert wp.is_fullscreen_app_active(wins_all, screen=wp.ScreenBounds(0, 0, 1920, 1080)) is True
+
+    # 3. capture_screen_region устойчив к некорректному region
+    bad_p, _err = st.capture_screen_region(region=["bad", 0, 10, 10], out_dir=tmp_path)
+    assert bad_p is None or Path(bad_p).is_file()
+
+    # 4. set_clipboard_text проверяет clipboard() is not None и не падает в фоновом потоке
+    fake_app_cls = type("_FakeQApp", (), {
+        "instance": staticmethod(lambda: type("_Inst", (), {"clipboard": staticmethod(lambda: None)})()),
+    })
+    monkeypatch.setitem(sys.modules, "PySide6.QtWidgets", type("_QW", (), {"QApplication": fake_app_cls})())
+    monkeypatch.setattr(dct.sys, "platform", "linux")
+    monkeypatch.setattr(dct.shutil, "which", lambda _c: None)
+    assert dct.set_clipboard_text("hello") is False
+
 

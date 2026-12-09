@@ -130,9 +130,11 @@ def set_clipboard_text(text: str) -> bool:
     try:
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
-        if app is not None:
-            app.clipboard().setText(val)
-            return True
+        if app is not None and threading.current_thread() is threading.main_thread():
+            cb = app.clipboard()
+            if cb is not None:
+                cb.setText(val)
+                return True
     except Exception:
         pass
     return False
