@@ -606,6 +606,18 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
             {"action": "list"},
             {"action": "delete", "workflow_id": wf_id},
         ),
+        "vault_secrets": (
+            {"action": "list", "env": "dev"},
+            {"action": "set", "env": "dev", "key": "WAVE3_KEY", "value": "wave3_secret_val"},
+        ),
+        "design_unslop": (
+            {"action": "profiles"},
+            {"action": "fix", "path": str(fx["fx"] / "missing_ui.html"), "style_profile": "native-desktop"},
+        ),
+        "cad_model_3d": (
+            {"action": "presets"},
+            {"action": "build", "preset": "flange", "name": "wave3_flange"},
+        ),
     }
 
     # --- Проверка полноты матрицы ---

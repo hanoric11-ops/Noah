@@ -361,4 +361,56 @@ def match_and_execute_offline(
             hud={"badge": "⏱", "title": f"Таймер {mins} мин", "text": str(tm.get("label") or "Островок")},
         )
 
+    # ── 9. Сейф секретов, 3D CAD пресеты и поиск навыков ────────────────
+    if norm in ("секреты", "список секретов", "среды сейфа", "покажи сейф", "ключи в сейфе", "vault list"):
+        try:
+            from noah.secrets_vault import get_vault
+            v = get_vault()
+            env_rows = v.list_envs()
+            envs = [str(e.get("env") or "") for e in env_rows]
+            total = sum(int(e.get("count") or 0) for e in env_rows)
+            return OfflineCommandResult(
+                matched=True,
+                reply=f"Среды сейфа: {', '.join(envs)}. Сохранено секретов: {total}.",
+                action="offline_vault_list",
+                hud={"badge": "🔐", "title": f"Сейф: {total} ключей", "text": f"Среды: {', '.join(envs[:4])}"},
+            )
+        except Exception as exc:
+            return OfflineCommandResult(matched=True, reply=f"Ошибка сейфа: {exc}", action="offline_vault_list", ok=False)
+
+    if norm in ("3d пресеты", "3d модели", "cad пресеты", "пресеты 3d"):
+        from noah.cad3d import CAD_PRESETS
+        names = ", ".join(sorted(CAD_PRESETS.keys()))
+        return OfflineCommandResult(
+            matched=True,
+            reply=f"Доступны встроенные 3D CAD-пресеты (STL/OBJ/GLB/SVG): {names}.",
+            action="offline_cad_presets",
+            hud={"badge": "🧊", "title": f"3D CAD ({len(CAD_PRESETS)})", "text": names[:48]},
+        )
+
+    m_fskill = re.fullmatch(r"(?:найди|подбери|поищи) навык(?:и)? (?:для |под )?(.{2,80})", norm)
+    if m_fskill:
+        q_task = m_fskill.group(1).strip()
+        try:
+            from noah.skill_finder import find_skills_for_task
+            res = find_skills_for_task(q_task, top_k=4)
+            bps = res.get("blueprints") or []
+            inst = res.get("installed") or []
+            parts: list[str] = []
+            for m in inst[:2]:
+                parts.append(f"{m['name']} (встроенный)")
+            for m in bps[:2]:
+                parts.append(f"{m['slug']} (к установке)")
+            if parts:
+                top_s = "; ".join(parts)
+                return OfflineCommandResult(
+                    matched=True,
+                    reply=f"Подобрал навыки под «{q_task}»: {top_s}.",
+                    action="offline_find_skills",
+                    hud={"badge": "🧩", "title": "Навыки найдены", "text": top_s[:48]},
+                )
+            return OfflineCommandResult(matched=True, reply=f"Готовые навыки под «{q_task}» не нашлись — могу создать через skill_forge.", action="offline_find_skills")
+        except Exception as exc:
+            return OfflineCommandResult(matched=True, reply=f"Ошибка поиска навыков: {exc}", action="offline_find_skills", ok=False)
+
     return None

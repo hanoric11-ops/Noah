@@ -647,6 +647,17 @@ _RU_KEYWORDS: dict[str, list[str]] = {
     "switchyard": ["nemo-helix-switchyard"],
     "оптимизация промпта": ["nemo-helix-prompt-master"],
     "синтетический датасет": ["nemo-helix-safe-synth"],
+    "найди навык": ["find-skills"],
+    "подбери навык": ["find-skills"],
+    "установи навык": ["find-skills"],
+    "секреты": ["secrets-vault", "security-audit"],
+    "сейф секретов": ["secrets-vault"],
+    "утечка ключей": ["secrets-vault", "security-audit"],
+    "анти-слоп": ["unslop-design"],
+    "улучши дизайн": ["unslop-design"],
+    "ии-дизайн": ["unslop-design"],
+    "3d модель": ["3d-modeling"],
+    "сгенерируй 3d": ["3d-modeling"],
 }
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:

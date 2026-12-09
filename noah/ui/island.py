@@ -40,6 +40,121 @@ ISLAND_TABS: tuple[tuple[str, str, str], ...] = (
 _TAB_IDS = tuple(t[0] for t in ISLAND_TABS)
 
 
+def build_pet_grid(state: str = "idle", frame: int = 0) -> tuple[str, tuple[str, ...]]:
+    """Оригинальный векторно-пиксельный мини-компаньон Ноя «Микро-Ной» (10x8, clean-room).
+
+    Символы сетки: ``.`` — прозрачно, ``#`` — корпус, ``E`` — светящийся визор/глаза,
+    ``!`` — акцентный маячок (подтверждение/успех/ошибка).
+    """
+    st = str(state or "idle").strip().lower()
+    f = int(frame) & 3
+
+    if st in ("waiting_confirm", "needs_confirm"):
+        # Внимательный янтарный страж с поднятой антенной '!'
+        rows = (
+            "....!!....",
+            "....##....",
+            ".########.",
+            "##E####E##",
+            "##########",
+            ".########.",
+            "..##..##.." if (f % 2 == 0) else ".##....##.",
+            "..........",
+        )
+        return ("#F59E0B", rows)
+
+    if st in ("thinking", "acting", "working", "speaking"):
+        # Активно работает — бегущий глаз по визору + шаг
+        if f == 0:
+            visor = "#EE######"
+        elif f == 1:
+            visor = "##EE#####"
+        elif f == 2:
+            visor = "#####EE##"
+        else:
+            visor = "######EE#"
+        rows = (
+            "..#....#..",
+            "..######..",
+            ".########.",
+            f"#{visor}#"[0:10],
+            "##########",
+            ".########.",
+            "..##..##.." if (f % 2 == 0) else ".##....##.",
+            "..........",
+        )
+        return ("#38BDF8" if st != "speaking" else "#2DD4BF", rows)
+
+    if st == "listening":
+        # Навострённые антенны при слушании
+        rows = (
+            "!........!",
+            ".#......#.",
+            ".########.",
+            "##EE##EE##",
+            "##########",
+            ".########.",
+            "..##..##..",
+            "..........",
+        )
+        return ("#10B981", rows)
+
+    if st == "done":
+        # Радостный прыжок
+        rows = (
+            "....!!....",
+            "..######..",
+            ".##E##E##.",
+            ".########.",
+            "..######..",
+            "..##..##..",
+            "..........",
+            "..........",
+        )
+        return ("#22C55E", rows)
+
+    if st == "error":
+        rows = (
+            "..!....!..",
+            ".########.",
+            "##!####!##",
+            "##########",
+            ".########.",
+            "..##..##..",
+            "..........",
+            "..........",
+        )
+        return ("#EF4444", rows)
+
+    if st == "sleeping":
+        # Дремлет с прикрытыми глазами
+        rows = (
+            "........!.",
+            "......!...",
+            ".########.",
+            "##..##..##",
+            "##########",
+            ".########.",
+            "..######..",
+            "..........",
+        )
+        return ("#64748B", rows)
+
+    # idle: мягкое дыхание и моргание раз в 4 такта
+    eyes = "##..##..##" if f == 3 else "##E####E##"
+    rows = (
+        "..#....#..",
+        ".########.",
+        f"{eyes}",
+        "##########",
+        "##########",
+        ".########.",
+        "..##..##..",
+        "..........",
+    )
+    return ("#06B6D4", rows)
+
+
 @dataclass
 class IslandModel:
     """Приоритизатор отображаемого состояния Островка (без зависимости от Qt)."""
@@ -95,14 +210,37 @@ class IslandModel:
     audio_sessions: list[dict] = field(default_factory=list)
     clipboard_items: list[dict] = field(default_factory=list)
     last_color: dict = field(default_factory=dict)
+    pet_enabled: bool = True
+    confirm_pending: dict | None = None
+    last_activity_ts: float = field(default_factory=time.monotonic)
     _timer_mgr: TimerManager = field(default_factory=TimerManager, repr=False)
 
     def set_core_state(self, state: str, detail: str = "") -> None:
         self.core_state = str(state or "idle").strip().lower() or "idle"
         self.detail = str(detail or "").strip()
+        self.last_activity_ts = time.monotonic()
         if self.core_state == "idle":
             self.voice_partial = ""
             self.tool_name = ""
+
+    def set_pet_enabled(self, enabled: bool) -> None:
+        self.pet_enabled = bool(enabled)
+
+    def set_confirm_pending(self, req: dict | None) -> None:
+        if isinstance(req, dict) and req.get("id"):
+            self.confirm_pending = {
+                "id": str(req["id"]),
+                "action": str(req.get("action") or ""),
+                "title": str(req.get("title") or "Разрешить действие?"),
+                "ts": float(req.get("ts") or time.monotonic()),
+            }
+            self.last_activity_ts = time.monotonic()
+        else:
+            self.confirm_pending = None
+
+    def clear_confirm_pending(self, req_id: str | None = None) -> None:
+        if req_id is None or (isinstance(self.confirm_pending, dict) and self.confirm_pending.get("id") == req_id):
+            self.confirm_pending = None
 
     def set_voice_partial(self, text: str) -> None:
         self.voice_partial = str(text or "").strip()
@@ -469,6 +607,13 @@ class IslandModel:
         )
         visible = not (self.auto_hide_fullscreen and self.fullscreen_suppressed and not urgent)
 
+        pet_state = self.core_state
+        if pet_state == "idle":
+            if self.speaking:
+                pet_state = "speaking"
+            elif (cur - float(self.last_activity_ts or cur)) >= 90.0:
+                pet_state = "sleeping"
+
         common_tail = {
             "active_tab": self.active_tab,
             "pinned": bool(self.pinned),
@@ -487,6 +632,9 @@ class IslandModel:
             "clipboard_count": len(self.clipboard_items),
             "media_progress": round(media_progress, 3),
             "media_time_str": media_time_str,
+            "pet_enabled": bool(self.pet_enabled),
+            "pet_state": pet_state,
+            "confirm_pending": dict(self.confirm_pending) if isinstance(self.confirm_pending, dict) else None,
             "media_album": media_album,
             "media_app": media_app,
         }
@@ -900,6 +1048,7 @@ def create_island_widget(parent=None):
         shelf_remove_requested = Signal(str)
         lock_screen_requested = Signal()
         open_palette_requested = Signal()
+        confirm_decision_requested = Signal(str, bool)
         settings_changed = Signal(dict)
 
         _COMPACT_W = 274
@@ -926,6 +1075,11 @@ def create_island_widget(parent=None):
             self._privacy_mic = False
             self._privacy_cam = False
             self._meeting_url = ""
+            self._pet_enabled = True
+            self._pet_state = "idle"
+            self._pet_frame = 0
+            self._confirm_id = ""
+            self._confirm_unlock_ts = 0.0
             self._wave_phase = 0.0
             self._dragging = False
             self._moved = False
@@ -1146,6 +1300,38 @@ def create_island_widget(parent=None):
             top_home.addWidget(self._btn_meeting)
             top_home.addWidget(self._btn_done)
             hv.addLayout(top_home)
+
+            # Быстрое подтверждение опасного действия прямо в Островке (с 400ms защитой)
+            self._confirm_bar = QFrame()
+            self._confirm_bar.setStyleSheet(
+                "QFrame { background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.55); border-radius: 9px; }"
+            )
+            cb_l = QHBoxLayout(self._confirm_bar)
+            cb_l.setContentsMargins(8, 4, 8, 4)
+            cb_l.setSpacing(6)
+            self._confirm_lbl = QLabel("Подтвердить действие?")
+            self._confirm_lbl.setStyleSheet("color: #FEF3C7; font-size: 11px; font-weight: 700; border: none; background: transparent;")
+            self._btn_confirm_yes = QPushButton("✓ Разрешить")
+            self._btn_confirm_no = QPushButton("✕ Отклонить")
+            self._btn_confirm_yes.setFixedHeight(22)
+            self._btn_confirm_no.setFixedHeight(22)
+            self._btn_confirm_yes.setCursor(Qt.PointingHandCursor)
+            self._btn_confirm_no.setCursor(Qt.PointingHandCursor)
+            self._btn_confirm_yes.setStyleSheet(
+                "QPushButton { background: rgba(16,185,129,0.34); color: #ECFDF5; border: 1px solid rgba(16,185,129,0.7); border-radius: 8px; font-size: 10px; font-weight: 700; padding: 0 8px; }"
+                "QPushButton:hover { background: rgba(16,185,129,0.58); color: #fff; }"
+            )
+            self._btn_confirm_no.setStyleSheet(
+                "QPushButton { background: rgba(239,68,68,0.28); color: #FEE2E2; border: 1px solid rgba(239,68,68,0.6); border-radius: 8px; font-size: 10px; font-weight: 700; padding: 0 8px; }"
+                "QPushButton:hover { background: rgba(239,68,68,0.52); color: #fff; }"
+            )
+            self._btn_confirm_yes.clicked.connect(lambda: self._emit_confirm_decision(True))
+            self._btn_confirm_no.clicked.connect(lambda: self._emit_confirm_decision(False))
+            cb_l.addWidget(self._confirm_lbl, 1)
+            cb_l.addWidget(self._btn_confirm_yes)
+            cb_l.addWidget(self._btn_confirm_no)
+            self._confirm_bar.hide()
+            hv.addWidget(self._confirm_bar)
 
             # Медиа-карточка и быстрые команды
             media_card = QFrame()
@@ -1466,6 +1652,18 @@ def create_island_widget(parent=None):
                 self.model.push_hud("📹", "Открываю созвон", self._meeting_url[:56], ttl_sec=2.5, accent="#10B981")
                 self.refresh_display()
 
+        def _emit_confirm_decision(self, approved: bool) -> None:
+            if not self._confirm_id:
+                return
+            if approved and time.monotonic() < float(self._confirm_unlock_ts or 0.0):
+                # Защита от случайного клика в первые 400 мс после появления запроса
+                return
+            rid = self._confirm_id
+            self.model.clear_confirm_pending(rid)
+            self._confirm_id = ""
+            self.confirm_decision_requested.emit(rid, bool(approved))
+            self.refresh_display()
+
         def _pick_shelf_files(self) -> None:
             paths, _ = QFileDialog.getOpenFileNames(self, "Добавить файлы на Полку Ноя")
             if paths:
@@ -1641,6 +1839,7 @@ def create_island_widget(parent=None):
                 or self._shimmer_on
                 or self._proactive_beacon
                 or self._privacy_mic
+                or (self._pet_enabled and self._pet_state in ("thinking", "acting", "listening", "waiting_confirm", "done"))
             )
             if need_anim and not self._anim_timer.isActive():
                 self._anim_timer.start()
@@ -1670,6 +1869,7 @@ def create_island_widget(parent=None):
                 int(round(self._cur_accent.blue() + (tc.blue() - self._cur_accent.blue()) * 0.22)),
             )
             self._wave_phase = (self._wave_phase + 0.24) % 62.83
+            self._pet_frame = int(self._wave_phase * 1.4) & 3
             self.update()
             self._sync_anim_timer()
 
@@ -1888,8 +2088,25 @@ def create_island_widget(parent=None):
             self._privacy_cam = bool(d.get("privacy_cam"))
             self._meeting_url = str(d.get("meeting_url") or "")
             self._current_rem_id = d.get("reminder_id")
+            self._pet_enabled = bool(d.get("pet_enabled", True))
+            self._pet_state = str(d.get("pet_state") or "idle")
+            if not self._anim_timer.isActive():
+                self._pet_frame = int(time.monotonic()) & 3
 
-            self._badge_lbl.setText(str(d.get("badge") or "✦"))
+            conf = d.get("confirm_pending") if isinstance(d.get("confirm_pending"), dict) else None
+            if conf and conf.get("id"):
+                new_cid = str(conf["id"])
+                if new_cid != self._confirm_id:
+                    self._confirm_id = new_cid
+                    self._confirm_unlock_ts = time.monotonic() + 0.40
+                self._confirm_lbl.setText(str(conf.get("title") or "Разрешить действие?")[:54])
+                self._confirm_bar.setVisible(True)
+            else:
+                self._confirm_id = ""
+                self._confirm_bar.setVisible(False)
+
+            use_pet_glyph = self._pet_enabled and self._pomo_progress <= 0.0 and d.get("mode") in ("idle", "working", "listening", "confirm")
+            self._badge_lbl.setText("" if use_pet_glyph else str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
             self._title_lbl.setText(str(d.get("title") or "Ной"))
             self._sub_lbl.setText(str(d.get("subtitle") or ""))
@@ -1975,6 +2192,14 @@ def create_island_widget(parent=None):
             act_min.triggered.connect(lambda chk: (
                 self.model.set_minimal_mode(bool(chk)),
                 self.settings_changed.emit({"island_minimal": bool(chk)}),
+                self.refresh_display(),
+            ))
+            act_pet = menu.addAction("🤖 Питомец «Микро-Ной» в капсуле")
+            act_pet.setCheckable(True)
+            act_pet.setChecked(self.model.pet_enabled)
+            act_pet.triggered.connect(lambda chk: (
+                self.model.set_pet_enabled(bool(chk)),
+                self.settings_changed.emit({"island_pet": bool(chk)}),
                 self.refresh_display(),
             ))
             scr_menu = menu.addMenu("🖥 Экран Островка")
@@ -2200,6 +2425,24 @@ def create_island_widget(parent=None):
             border_c.setAlpha(175 if self._expanded else 145)
             p.setPen(QPen(border_c, 1.25))
             p.drawPath(path)
+
+            # Питомец «Микро-Ной» в левом слоте бейджа (10x8 оригинальная сетка)
+            if self._pet_enabled and self._badge_lbl.text() == "":
+                pet_col_hex, grid = build_pet_grid(self._pet_state, self._pet_frame)
+                bg_geo = self._badge_lbl.geometry()
+                px_sz = 2.0
+                ox = bg_geo.center().x() - (len(grid[0]) * px_sz) * 0.5
+                oy = bg_geo.center().y() - (len(grid) * px_sz) * 0.5
+                c_body = QColor(pet_col_hex)
+                c_eye = QColor("#F8FAFC")
+                c_acc = QColor("#FBBF24" if self._pet_state != "error" else "#F87171")
+                p.setPen(Qt.NoPen)
+                for ry, row_s in enumerate(grid):
+                    for rx, ch in enumerate(row_s):
+                        if ch == ".":
+                            continue
+                        p.setBrush(c_eye if ch == "E" else (c_acc if ch == "!" else c_body))
+                        p.drawRect(QRectF(ox + rx * px_sz, oy + ry * px_sz, px_sz, px_sz))
 
             # Живой индикатор приватности (микрофон / камера) у бейджа
             if self._privacy_mic or self._privacy_cam:

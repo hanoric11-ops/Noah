@@ -40,6 +40,7 @@ import ast
 from html.parser import HTMLParser
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import time
@@ -858,6 +859,14 @@ def appgen_inspect(slug: str) -> str:
             lines.append(f"  • {sel}{txt}")
     else:
         lines.append("index.html не найден (не web-приложение).")
+    try:
+        from noah.design_doctor import audit_bundle
+        diag = audit_bundle(app_dir)
+        lines.append(f"Дизайн-доктор (Анти-слоп): оценка {diag['score']}/100 ({diag['diagnosis']}, замечаний: {diag['findings_count']})")
+        for h in diag.get("summary_hints", [])[:5]:
+            lines.append("  " + h)
+    except Exception:
+        pass
     return "\n".join(lines)
 
 
@@ -1237,10 +1246,13 @@ def _try_llm_generate(slug: str, name: str, description: str, kind: str,
             if kind == "fullstack" else
             ("main.py" if kind == "python" else "index.html, style.css, app.js")
         )
+        from noah.design_doctor import build_clean_ui_directive
+        directive = build_clean_ui_directive("native-desktop")
         prompt = (
             f"Создай аккуратное {kind}-приложение «{name}».\n"
             f"Описание: {description}\n"
             f"Нужны файлы: {want_files}.\n"
+            f"Дизайн-требования: {directive}\n"
             "Верни строго JSON-объект вида {\"files\": {\"index.html\": \"...\", ...}} "
             "без лишних пояснений. Без внешних CDN, всё локально и безопасно."
         )
@@ -1657,5 +1669,90 @@ register(Action(
     },
     risk="safe",
     func=ui_ux_design,
+))
+
+
+def design_unslop(
+    action: str = "audit",
+    slug: str = "",
+    path: str = "",
+    style_profile: str = "native-desktop",
+) -> str:
+    """Анти-слоп Дизайн-Доктор: аудит интерфейса на шаблонный ИИ-дизайн и безопасное лечение."""
+    from noah.design_doctor import STYLE_PROFILES, audit_bundle, autofix_bundle
+
+    act = str(action or "audit").strip().lower()
+    if act == "profiles":
+        return json.dumps({"ok": True, "profiles": STYLE_PROFILES}, ensure_ascii=False, indent=2)
+
+    target_dir = ""
+    if slug:
+        cand = _path(_slug(slug))
+        if os.path.isdir(cand):
+            target_dir = cand
+    elif path:
+        if os.path.exists(path):
+            target_dir = os.path.abspath(path)
+    if not target_dir:
+        return "Укажите slug существующего приложения appgen или path к папке/файлу интерфейса."
+
+    if act == "audit":
+        return json.dumps(audit_bundle(target_dir), ensure_ascii=False, indent=2)
+
+    if act == "fix":
+        # Собираем UI-файлы и лечим со снапшотом если это папка appgen
+        if slug and os.path.isdir(target_dir):
+            _snapshot(target_dir, note="before design_unslop fix")
+        p_root = Path(target_dir)
+        bundle: dict[str, str] = {}
+        if p_root.is_file():
+            bundle[p_root.name] = p_root.read_text(encoding="utf-8", errors="ignore")
+        else:
+            for fp in sorted(p_root.rglob("*")):
+                if any(part in {".git", ".venv", "node_modules", "__pycache__", ".history"} for part in fp.parts):
+                    continue
+                if fp.is_file() and fp.suffix.lower() in (".html", ".htm", ".css", ".scss", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"):
+                    bundle[str(fp.relative_to(p_root)).replace("\\", "/")] = fp.read_text(encoding="utf-8", errors="ignore")
+        before = audit_bundle(bundle)
+        fixed, changes = autofix_bundle(bundle, style_profile=style_profile)
+        if p_root.is_file():
+            p_root.write_text(fixed[p_root.name], encoding="utf-8")
+        else:
+            for rel, content in fixed.items():
+                (p_root / rel).write_text(content, encoding="utf-8")
+        after = audit_bundle(fixed)
+        return json.dumps({
+            "ok": True,
+            "target": target_dir,
+            "score_before": before["score"],
+            "score_after": after["score"],
+            "diagnosis_after": after["diagnosis"],
+            "changes": changes,
+            "remaining_findings": after["findings_count"],
+        }, ensure_ascii=False, indent=2)
+
+    return f"Неизвестное под-действие design_unslop: «{act}». Доступно: profiles, audit, fix."
+
+
+register(Action(
+    name="design_unslop",
+    description=(
+        "Анти-слоп Дизайн-Доктор (clean-room): проверяет веб/десктоп-интерфейс на шаблонный "
+        "ИИ-дизайн (градиенты-штампы, фейковые KPI, эмодзи-кнопки, отсутствие фокуса/ошибок) "
+        "и выполняет безопасную чистку со снапшотом."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["audit", "fix", "profiles"], "default": "audit"},
+            "slug": {"type": "string", "default": "", "description": "Slug приложения из appgen."},
+            "path": {"type": "string", "default": "", "description": "Путь к папке или файлу интерфейса."},
+            "style_profile": {"type": "string", "default": "native-desktop", "description": "Профиль стиля: native-desktop, editorial, monochrome, warm-craft."},
+        },
+        "required": [],
+    },
+    risk=lambda a: "safe" if str((a or {}).get("action") or "audit").strip().lower() in ("audit", "profiles") else "confirm",
+    func=design_unslop,
+    details_fn=lambda a: [f"Дизайн-доктор ({a.get('action', 'audit')}): {a.get('slug') or a.get('path') or '?'}"],
 ))
 

@@ -4649,6 +4649,14 @@ class Panel(QMainWindow):
                     self.island.model.set_minimal_mode(nxt)
                     self._on_island_settings_changed({"island_minimal": nxt})
                     self.island.refresh_display()
+            elif uc == "island_pet":
+                if self.island is None:
+                    self._show_island(True)
+                if self.island is not None:
+                    nxt = not bool(self.island.model.pet_enabled)
+                    self.island.model.set_pet_enabled(nxt)
+                    self._on_island_settings_changed({"island_pet": nxt})
+                    self.island.refresh_display()
             elif uc == "color_picker":
                 self._island_pick_color()
             return
@@ -9610,6 +9618,10 @@ class Panel(QMainWindow):
         self.cb_island_minimal.setChecked(bool(self.cfg.get("ui", {}).get("island_minimal", False)))
         fit.addRow(self.cb_island_minimal)
 
+        self.cb_island_pet = QCheckBox("Питомец «Микро-Ной» в Островке (реагирует на работу и подтверждения)")
+        self.cb_island_pet.setChecked(bool(self.cfg.get("ui", {}).get("island_pet", True)))
+        fit.addRow(self.cb_island_pet)
+
         self.cb_island_fs_hide = QCheckBox("Автоскрывать Островок в полноэкранных играх и видео")
         self.cb_island_fs_hide.setChecked(bool(self.cfg.get("ui", {}).get("island_auto_hide_fs", True)))
         fit.addRow(self.cb_island_fs_hide)
@@ -12335,12 +12347,18 @@ class Panel(QMainWindow):
             if self.island is not None:
                 try:
                     self.island.model.set_core_state("waiting_confirm", str(msg.get("title") or ""))
+                    self.island.model.set_confirm_pending({
+                        "id": str(msg.get("id") or ""),
+                        "action": str(msg.get("action") or ""),
+                        "title": str(msg.get("title") or "Разрешить действие?"),
+                    })
                     self.island.refresh_display()
                 except Exception:
                     pass
             self._confirm_dialog(msg)
             if self.island is not None:
                 try:
+                    self.island.model.clear_confirm_pending(str(msg.get("id") or ""))
                     self.island.model.set_core_state(getattr(self, "_last_status_state", "idle"))
                     self.island.refresh_display()
                 except Exception:
@@ -13198,8 +13216,26 @@ class Panel(QMainWindow):
             except Exception:
                 pass
 
+    def _on_island_confirm_decision(self, req_id: str, approved: bool) -> None:
+        if not hasattr(self, "_island_confirm_decisions"):
+            self._island_confirm_decisions = {}
+        self._island_confirm_decisions[str(req_id)] = bool(approved)
+        self.bus.send({
+            "type": "action.confirm_response",
+            "id": req_id,
+            "approved": bool(approved),
+            "remember": False,
+        })
+        ab = getattr(self, "_active_confirm_box", None)
+        if ab and ab[0] == str(req_id) and ab[1] is not None:
+            try:
+                ab[1].done(1 if approved else 0)
+            except Exception:
+                pass
+
     def _confirm_dialog(self, msg: dict) -> None:
         details = "\n".join(str(d) for d in msg.get("details", []))
+        req_id = str(msg.get("id") or "")
         if self.avatar is not None and hasattr(self.avatar, "set_state"):
             self.avatar.set_state("waiting_confirm")
             if hasattr(self.avatar, "set_emotion"):
@@ -13213,11 +13249,17 @@ class Panel(QMainWindow):
         box.setCheckBox(cb_rem)
         yes = box.addButton("Разрешить", QMessageBox.YesRole)
         box.addButton("Запретить", QMessageBox.NoRole)
+        self._active_confirm_box = (req_id, box)
         try:
             box.exec()
         finally:
+            self._active_confirm_box = None
             if self.avatar is not None and hasattr(self.avatar, "set_state"):
                 self.avatar.set_state("idle")
+        decided = getattr(self, "_island_confirm_decisions", {})
+        if req_id in decided:
+            decided.pop(req_id, None)
+            return
         self.bus.send({
             "type": "action.confirm_response",
             "id": msg.get("id"),
@@ -13871,6 +13913,11 @@ class Panel(QMainWindow):
             cfg["ui"]["island_enabled"] = self.cb_island.isChecked()
         if hasattr(self, "cb_island_minimal"):
             cfg["ui"]["island_minimal"] = self.cb_island_minimal.isChecked()
+        if hasattr(self, "cb_island_pet"):
+            cfg["ui"]["island_pet"] = self.cb_island_pet.isChecked()
+            if self.island is not None:
+                self.island.model.set_pet_enabled(bool(cfg["ui"]["island_pet"]))
+                self.island.refresh_display()
         if hasattr(self, "cb_island_fs_hide"):
             cfg["ui"]["island_auto_hide_fs"] = self.cb_island_fs_hide.isChecked()
         if hasattr(self, "cmb_island_screen"):
@@ -15061,12 +15108,15 @@ class Panel(QMainWindow):
                     )
                 if hasattr(isl, "open_palette_requested"):
                     isl.open_palette_requested.connect(self._open_quick_palette)
+                if hasattr(isl, "confirm_decision_requested"):
+                    isl.confirm_decision_requested.connect(self._on_island_confirm_decision)
                 if hasattr(isl, "settings_changed"):
                     isl.settings_changed.connect(self._on_island_settings_changed)
 
                 ui_cfg = self.cfg.get("ui") or {}
                 isl.model.wake_enabled = bool(self.cfg.get("voice", {}).get("wake_enabled", True))
                 isl.model.set_minimal_mode(bool(ui_cfg.get("island_minimal", False)))
+                isl.model.set_pet_enabled(bool(ui_cfg.get("island_pet", True)))
                 isl.model.auto_hide_fullscreen = bool(ui_cfg.get("island_auto_hide_fs", True))
                 isl.model.set_screen_mode(str(ui_cfg.get("island_screen_mode") or "primary"))
                 isl.model.set_pinned(bool(ui_cfg.get("island_pinned", False)))
@@ -15168,6 +15218,10 @@ class Panel(QMainWindow):
                 self.cb_island_minimal.blockSignals(True)
                 self.cb_island_minimal.setChecked(bool(patch["island_minimal"]))
                 self.cb_island_minimal.blockSignals(False)
+            if "island_pet" in patch and hasattr(self, "cb_island_pet"):
+                self.cb_island_pet.blockSignals(True)
+                self.cb_island_pet.setChecked(bool(patch["island_pet"]))
+                self.cb_island_pet.blockSignals(False)
             if "island_auto_hide_fs" in patch and hasattr(self, "cb_island_fs_hide"):
                 self.cb_island_fs_hide.blockSignals(True)
                 self.cb_island_fs_hide.setChecked(bool(patch["island_auto_hide_fs"]))
