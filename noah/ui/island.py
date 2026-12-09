@@ -21,7 +21,6 @@ from __future__ import annotations
 import math
 import os
 import time
-import uuid
 from dataclasses import dataclass, field
 
 from noah.island_tools import TIMER_PRESETS, TIMER_PRESET_KEYS, TimerManager, detect_meeting_url, fmt_bytes, fmt_duration
@@ -156,6 +155,21 @@ _ISLAND_I18N: dict[str, dict] = {
             "rem_soon": "скоро",
             "rem_s": "Напоминание: {text}",
             "pro_def": "Совет Ноя",
+            "clip_copied": "Скопировано в буфер",
+            "meeting_open": "Открываю созвон",
+            "confirm_def": "Разрешить действие?",
+            "sh_add_title": "Добавить файлы на Полку Ноя",
+            "pomo_done_t": "🍅 Фокус завершён",
+            "pomo_done_s": "Сессия «{label}» окончена — пора сделать перерыв!",
+            "tmr_done_t": "⏱ Таймер завершён",
+            "tmr_done_s": "«{label}» — время вышло!",
+            "caps_on": "Caps Lock ВКЛ",
+            "caps_off": "Caps Lock ВЫКЛ",
+            "caps_sub": "Состояние регистра клавиатуры",
+            "batt_t": "Заряд {pct}%",
+            "batt_s": "Рекомендуется подключить питание",
+            "shelf_item_tip": "Потяните мышкой наружу (Drag-out) или кликните дважды для открытия",
+            "timer_item_tip": "Клик — пауза/продолжить · Двойной клик — удалить",
         },
         "menu": {
             "ask": "Спросить Ноя",
@@ -300,6 +314,21 @@ _ISLAND_I18N: dict[str, dict] = {
             "rem_soon": "soon",
             "rem_s": "Reminder: {text}",
             "pro_def": "Noah Tip",
+            "clip_copied": "Copied to clipboard",
+            "meeting_open": "Opening meeting",
+            "confirm_def": "Allow action?",
+            "sh_add_title": "Add files to Noah Shelf",
+            "pomo_done_t": "🍅 Focus complete",
+            "pomo_done_s": "Session «{label}» finished — time for a break!",
+            "tmr_done_t": "⏱ Timer finished",
+            "tmr_done_s": "«{label}» — time is up!",
+            "caps_on": "Caps Lock ON",
+            "caps_off": "Caps Lock OFF",
+            "caps_sub": "Keyboard case state",
+            "batt_t": "Battery {pct}%",
+            "batt_s": "Plug in charger recommended",
+            "shelf_item_tip": "Drag out to share with apps or double-click to open",
+            "timer_item_tip": "Click — pause/resume · Double-click — delete",
         },
         "menu": {
             "ask": "Ask Noah",
@@ -381,6 +410,13 @@ _ISLAND_I18N: dict[str, dict] = {
             "paused_tag": " (Pause)", "pomo_sub": "Fokus-Session · {pct}%", "tmr_sub": "Aktive Timer: {cnt} · {pct}%",
             "music_def": "Musik", "media_sub": "Läuft gerade", "shelf_t": "Ablage: {cnt} Datei(en)",
             "shelf_s": "Zuletzt: {name} · Bereit zum Teilen", "rem_soon": "bald", "rem_s": "Erinnerung: {text}", "pro_def": "Noah-Tipp",
+            "clip_copied": "In Zwischenablage kopiert", "meeting_open": "Meeting wird geöffnet", "confirm_def": "Aktion erlauben?",
+            "sh_add_title": "Dateien zur Ablage hinzufügen", "pomo_done_t": "🍅 Fokus abgeschlossen",
+            "pomo_done_s": "Sitzung «{label}» beendet — Zeit für eine Pause!", "tmr_done_t": "⏱ Timer abgelaufen",
+            "tmr_done_s": "«{label}» — Zeit ist um!", "caps_on": "Caps Lock EIN", "caps_off": "Caps Lock AUS",
+            "caps_sub": "Umschaltstatus", "batt_t": "Akku {pct}%", "batt_s": "Ladegerät anschließen empfohlen",
+            "shelf_item_tip": "Nach außen ziehen (Drag-out) oder doppelklicken zum Öffnen",
+            "timer_item_tip": "Klick — Pause/Fortsetzen · Doppelklick — Löschen",
         },
         "menu": {"ask": "Noah fragen", "panel": "Noah-Panel öffnen", "palette": "Befehlspalette", "ears_off": "Ohren aus", "ears_on": "Ohren ein", "unpin": "Insel lösen", "pin": "Insel anheften", "minimal": "Minimalmodus", "pet": "Micro-Noah Haustier", "screen": "Insel-Monitor", "scr_primary": "Hauptmonitor", "scr_cursor": "Mauszeiger folgen", "fs_hide": "In Vollbild/Spielen ausblenden", "awake_off": "Wach-Modus aus", "awake_on": "Kaffee: PC wach halten", "color": "Farbpipette (HEX)", "translate": "Bildschirm übersetzen", "dictate": "Sprachdiktat", "pomo_menu": "Fokus & Timer", "focus_25": "Fokus 25 Min", "sprint_45": "Sprint 45 Min", "break_5": "Pause 5 Min", "tmr_5": "Timer 5 Min", "tmr_15": "Timer 15 Min", "resume": "Fortsetzen", "pause": "Pause", "reset_pomo": "Pomodoro zurücksetzen", "clear_shelf": "Ablage leeren", "hide": "Insel ausblenden", "focus_lbl": "Fokus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Kurz"},
     },
@@ -428,6 +464,13 @@ _ISLAND_I18N: dict[str, dict] = {
             "paused_tag": " (pause)", "pomo_sub": "Session focus · {pct}%", "tmr_sub": "Minuteurs actifs : {cnt} · {pct}%",
             "music_def": "Musique", "media_sub": "Lecture en cours", "shelf_t": "Étagère : {cnt} fichier(s)",
             "shelf_s": "Dernier : {name} · Prêt à partager", "rem_soon": "bientôt", "rem_s": "Rappel : {text}", "pro_def": "Conseil Noah",
+            "clip_copied": "Copié dans le presse-papiers", "meeting_open": "Ouverture de la réunion", "confirm_def": "Autoriser l'action ?",
+            "sh_add_title": "Ajouter des fichiers à l'Étagère", "pomo_done_t": "🍅 Focus terminé",
+            "pomo_done_s": "Session «{label}» terminée — place à la pause !", "tmr_done_t": "⏱ Minuteur terminé",
+            "tmr_done_s": "«{label}» — temps écoulé !", "caps_on": "Verr. Maj ACTIF", "caps_off": "Verr. Maj INACTIF",
+            "caps_sub": "État du clavier", "batt_t": "Batterie {pct}%", "batt_s": "Branchement recommandé",
+            "shelf_item_tip": "Glisser vers l'extérieur ou double-cliquer pour ouvrir",
+            "timer_item_tip": "Clic — pause/reprise · Double-clic — supprimer",
         },
         "menu": {"ask": "Demander à Noah", "panel": "Ouvrir le panneau Noah", "palette": "Palette rapide", "ears_off": "Couper le micro", "ears_on": "Activer le micro", "unpin": "Détacher l'îlot", "pin": "Épingler ouvert", "minimal": "Mode minimal", "pet": "Compagnon Micro-Noah", "screen": "Écran de l'îlot", "scr_primary": "Écran principal", "scr_cursor": "Suivre le curseur", "fs_hide": "Masquer en plein écran / jeu", "awake_off": "Désactiver Rester éveillé", "awake_on": "Café : Garder PC éveillé", "color": "Pipette couleur (HEX)", "translate": "Traduire l'écran (OCR)", "dictate": "Dictée vocale", "pomo_menu": "Focus & Minuteurs", "focus_25": "Focus 25 min", "sprint_45": "Sprint 45 min", "break_5": "Pause 5 min", "tmr_5": "Minuteur 5 min", "tmr_15": "Minuteur 15 min", "resume": "Reprendre", "pause": "Pause", "reset_pomo": "Réinitialiser Pomodoro", "clear_shelf": "Vider l'étagère", "hide": "Masquer l'îlot", "focus_lbl": "Focus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Court"},
     },
@@ -475,6 +518,13 @@ _ISLAND_I18N: dict[str, dict] = {
             "paused_tag": " (pausa)", "pomo_sub": "Sesión de foco · {pct}%", "tmr_sub": "Temporizadores activos: {cnt} · {pct}%",
             "music_def": "Música", "media_sub": "Reproduciendo", "shelf_t": "Estante: {cnt} archivo(s)",
             "shelf_s": "Último: {name} · Listo para enviar", "rem_soon": "pronto", "rem_s": "Recordatorio: {text}", "pro_def": "Consejo Noah",
+            "clip_copied": "Copiado al portapapeles", "meeting_open": "Abriendo reunión", "confirm_def": "¿Permitir acción?",
+            "sh_add_title": "Añadir archivos al Estante", "pomo_done_t": "🍅 Foco completado",
+            "pomo_done_s": "Sesión «{label}» finalizada — ¡toca descanso!", "tmr_done_t": "⏱ Temporizador listo",
+            "tmr_done_s": "«{label}» — ¡tiempo terminado!", "caps_on": "Bloq Mayús ON", "caps_off": "Bloq Mayús OFF",
+            "caps_sub": "Estado del teclado", "batt_t": "Batería {pct}%", "batt_s": "Se recomienda conectar cargador",
+            "shelf_item_tip": "Arrastra fuera o haz doble clic para abrir",
+            "timer_item_tip": "Clic — pausar/reanudar · Doble clic — eliminar",
         },
         "menu": {"ask": "Preguntar a Noah", "panel": "Abrir panel de Noah", "palette": "Paleta rápida", "ears_off": "Apagar oídos", "ears_on": "Encender oídos", "unpin": "Soltar Isla", "pin": "Fijar expandida", "minimal": "Modo mínimo", "pet": "Mascota Micro-Noah", "screen": "Pantalla de Isla", "scr_primary": "Monitor principal", "scr_cursor": "Seguir al cursor", "fs_hide": "Auto-ocultar en juegos", "awake_off": "Desactivar No suspender", "awake_on": "Café: No suspender PC", "color": "Cuentagotas (HEX)", "translate": "Traducir pantalla (OCR)", "dictate": "Dictado por voz", "pomo_menu": "Foco y Temporizadores", "focus_25": "Foco 25 min", "sprint_45": "Sprint 45 min", "break_5": "Descanso 5 min", "tmr_5": "Temporizador 5 min", "tmr_15": "Temporizador 15 min", "resume": "Reanudar", "pause": "Pausa", "reset_pomo": "Reiniciar Pomodoro", "clear_shelf": "Vaciar estante", "hide": "Ocultar Isla", "focus_lbl": "Foco", "sprint_lbl": "Sprint", "break_lbl": "Descanso", "short_lbl": "Corto"},
     },
@@ -522,6 +572,13 @@ _ISLAND_I18N: dict[str, dict] = {
             "paused_tag": " (пауза)", "pomo_sub": "Фокус-сесія · {pct}%", "tmr_sub": "Активних таймерів: {cnt} · {pct}%",
             "music_def": "Музика", "media_sub": "Зараз грає", "shelf_t": "Полиця: {cnt} файл(ів)",
             "shelf_s": "Останній: {name} · Готово до надсилання", "rem_soon": "скоро", "rem_s": "Нагадування: {text}", "pro_def": "Порада Ноя",
+            "clip_copied": "Скопійовано в буфер", "meeting_open": "Відкриваю дзвінок", "confirm_def": "Дозволити дію?",
+            "sh_add_title": "Додати файли на Полицю Ноя", "pomo_done_t": "🍅 Фокус завершено",
+            "pomo_done_s": "Сесія «{label}» закінчена — час зробити перерву!", "tmr_done_t": "⏱ Таймер завершено",
+            "tmr_done_s": "«{label}» — час вийшов!", "caps_on": "Caps Lock УВІМК", "caps_off": "Caps Lock ВИМК",
+            "caps_sub": "Стан регістру клавіатури", "batt_t": "Заряд {pct}%", "batt_s": "Рекомендується підключити живлення",
+            "shelf_item_tip": "Потягніть назовні (Drag-out) або двічі клікніть для відкриття",
+            "timer_item_tip": "Клік — пауза/далі · Подвійний клік — видалити",
         },
         "menu": {"ask": "Спитати Ноя", "panel": "Відкрити панель Ноя", "palette": "Швидка палітра команд", "ears_off": "Вимкнути вуха", "ears_on": "Увімкнути вуха", "unpin": "Відкріпити Острівець", "pin": "Закріпити розкритим", "minimal": "Мінімалістичний режим", "pet": "Улюбленець «Мікро-Ной»", "screen": "Екран Острівця", "scr_primary": "Основний монітор", "scr_cursor": "Слідувати за курсором", "fs_hide": "Автоприховування в іграх", "awake_off": "Вимкнути «Не спати»", "awake_on": "Кава: Не засинати", "color": "Піпетка кольору (HEX)", "translate": "Перекласти екран (OCR)", "dictate": "Голосове диктування", "pomo_menu": "Фокус і Таймери", "focus_25": "Фокус 25 хв", "sprint_45": "Спринт 45 хв", "break_5": "Перерва 5 хв", "tmr_5": "Швидкий таймер 5 хв", "tmr_15": "Швидкий таймер 15 хв", "resume": "Продовжити", "pause": "Пауза", "reset_pomo": "Скинути Pomodoro", "clear_shelf": "Очистити полицю файлів", "hide": "Сховати Острівець", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Перерва", "short_lbl": "Короткий"},
     },
@@ -569,6 +626,13 @@ _ISLAND_I18N: dict[str, dict] = {
             "paused_tag": " (кідіріс)", "pomo_sub": "Фокус-сессия · {pct}%", "tmr_sub": "Белсенді таймер: {cnt} · {pct}%",
             "music_def": "Музыка", "media_sub": "Ойнап тұр", "shelf_t": "Сөре: {cnt} файл",
             "shelf_s": "Соңғысы: {name} · Жіберуге дайын", "rem_soon": "жақында", "rem_s": "Еске салу: {text}", "pro_def": "Ной кеңесі",
+            "clip_copied": "Буферге көшірілді", "meeting_open": "Қоңырауды ашу", "confirm_def": "Әрекетке рұқсат беру?",
+            "sh_add_title": "Ной сөресіне файл қосу", "pomo_done_t": "🍅 Фокус аяқталды",
+            "pomo_done_s": "«{label}» сессиясы бітті — үзіліс жасаңыз!", "tmr_done_t": "⏱ Таймер аяқталды",
+            "tmr_done_s": "«{label}» — уақыт бітті!", "caps_on": "Caps Lock ҚОСУЛЫ", "caps_off": "Caps Lock ӨШІРУЛІ",
+            "caps_sub": "Пернетақта регистрі", "batt_t": "Қуат {pct}%", "batt_s": "Қуат көзіне қосу ұсынылады",
+            "shelf_item_tip": "Сыртқа сүйреңіз (Drag-out) не ашу үшін қос басыңыз",
+            "timer_item_tip": "Басу — кідірту/жалғастыру · Қос басу — өшіру",
         },
         "menu": {"ask": "Нойдан сұрау", "panel": "Ной панелін ашу", "palette": "Жылдам пәрмендер", "ears_off": "Құлақты өшіру", "ears_on": "Құлақты қосу", "unpin": "Аралшаны босату", "pin": "Ашық күйде бекіту", "minimal": "Минимал режим", "pet": "Микро-Ной серігі", "screen": "Аралша экраны", "scr_primary": "Негізгі монитор", "scr_cursor": "Меңзер соңынан жүру", "fs_hide": "Ойында жасыру", "awake_off": "«Ұйықтатпау» өшіру", "awake_on": "Кофе: ДК ұйықтатпау", "color": "Түс тамшуыры (HEX)", "translate": "Экранды аудару (OCR)", "dictate": "Дауыспен теру", "pomo_menu": "Фокус және Таймер", "focus_25": "Фокус 25 мин", "sprint_45": "Спринт 45 мин", "break_5": "Үзіліс 5 мин", "tmr_5": "Жылдам таймер 5 мин", "tmr_15": "Жылдам таймер 15 мин", "resume": "Жалғастыру", "pause": "Кідірту", "reset_pomo": "Pomodoro нөлдеу", "clear_shelf": "Файл сөресін тазарту", "hide": "Аралшаны жасыру", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Үзіліс", "short_lbl": "Қысқа"},
     },
@@ -769,6 +833,7 @@ class IslandModel:
     lang: str = "ru"
     last_activity_ts: float = field(default_factory=time.monotonic)
     _timer_mgr: TimerManager = field(default_factory=TimerManager, repr=False)
+    _alerted_timer_ids: set[str] = field(default_factory=set, repr=False)
 
     def set_language(self, lang: str) -> None:
         code = str(lang or "ru").strip().lower()[:2] or "ru"
@@ -1100,7 +1165,13 @@ class IslandModel:
         if finished:
             self.pomodoro["active"] = False
             self.pomodoro["remaining_sec"] = 0.0
-            self.push_alert("🍅 Фокус завершён", f"Сессия «{p.get('label', 'Фокус')}» окончена — пора сделать перерыв!", ttl_sec=14.0, now=cur)
+            ptxt = _island_pack(self.lang)["txt"]
+            self.push_alert(
+                ptxt["pomo_done_t"],
+                ptxt["pomo_done_s"].format(label=p.get("label", "Фокус")),
+                ttl_sec=14.0,
+                now=cur,
+            )
             return {"active": False, "paused": False, "label": p.get("label", "Фокус"), "remaining_sec": 0, "progress": 1.0, "finished": True}
         progress = max(0.0, min(1.0, (dur - rem) / dur))
         return {
@@ -1129,15 +1200,63 @@ class IslandModel:
     def remove_timer(self, timer_id: str) -> bool:
         return self._timer_mgr.remove_timer(timer_id)
 
-    def sync_timers(self, items: list[dict] | None, *, now: float | None = None) -> list[dict]:
+    def _push_timer_finished_alert(self, fin: dict, cur: float) -> None:
+        tid = str(fin.get("id") or "").strip()
+        if tid and tid in self._alerted_timer_ids:
+            return
+        if tid:
+            if len(self._alerted_timer_ids) >= 64:
+                self._alerted_timer_ids.clear()
+            self._alerted_timer_ids.add(tid)
+        ptxt = _island_pack(self.lang)["txt"]
+        self.push_alert(
+            ptxt["tmr_done_t"],
+            ptxt["tmr_done_s"].format(label=fin.get("label", "Таймер")),
+            ttl_sec=14.0,
+            now=cur,
+        )
+
+    def notify_finished_timers(self, finished: list[dict] | None, *, now: float | None = None) -> None:
         cur = time.monotonic() if now is None else float(now)
+        for fin in finished or []:
+            if isinstance(fin, dict):
+                self._push_timer_finished_alert(fin, cur)
+
+    def sync_timers(
+        self,
+        items: list[dict] | None,
+        *,
+        finished: list[dict] | None = None,
+        now: float | None = None,
+    ) -> list[dict]:
+        cur = time.monotonic() if now is None else float(now)
+        prev_active, prev_finished = self._timer_mgr.snapshot(now=cur)
+        incoming_ids = {
+            str(it.get("id") or "").strip()
+            for it in (items or [])
+            if isinstance(it, dict) and it.get("id")
+        }
+        for fin in prev_finished:
+            self._push_timer_finished_alert(fin, cur)
+        for fin in (finished or []):
+            if isinstance(fin, dict):
+                self._push_timer_finished_alert(fin, cur)
+        for pt in prev_active:
+            pid = str(pt.get("id") or "")
+            if pid and pid not in incoming_ids and not pt.get("paused"):
+                try:
+                    rem_s = float(pt.get("remaining_sec") or 0.0)
+                except (TypeError, ValueError):
+                    rem_s = 0.0
+                if rem_s <= 2.5:
+                    self._push_timer_finished_alert(pt, cur)
         return self._timer_mgr.sync_from_snapshot(items, now=cur)
 
     def timers_snapshot(self, now: float | None = None) -> list[dict]:
         cur = time.monotonic() if now is None else float(now)
         active, finished = self._timer_mgr.snapshot(now=cur)
         for fin in finished:
-            self.push_alert("⏱ Таймер завершён", f"«{fin.get('label', 'Таймер')}» — время вышло!", ttl_sec=14.0, now=cur)
+            self._push_timer_finished_alert(fin, cur)
         return active
 
     def start_stopwatch(self, now: float | None = None) -> dict:
@@ -1477,17 +1596,17 @@ class IslandModel:
             }
 
         # 8. Спокойный режим
-        mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
+        brand = "Ной" if self.lang in ("ru", "uk", "kk") else "Noah"
         hint = str(self.system_hint or "").strip()
         if self.minimal_mode:
-            idle_title = ("Noah" if self.lang != "ru" else "Ной") + (f" · {hint.split('·')[0].strip()}" if hint else "")
+            idle_title = brand + (f" · {hint.split('·')[0].strip()}" if hint else "")
         else:
-            idle_title = (f"{'Noah' if self.lang != 'ru' else 'Ной'} · {hint}") if hint else ptxt["ready_title"]
+            idle_title = f"{brand} · {hint}" if hint else ptxt["ready_title"]
         return {
             "mode": "idle",
             "badge": "✦",
             "title": idle_title[:42],
-            "subtitle": ptxt["ready_sub_on"] if self.wake_enabled else (ptxt["ready_sub_off"] if self.lang != "ru" else f"{mic_label} · Кинь файл, крути колесо или раскрой вкладки хаба"),
+            "subtitle": ptxt["ready_sub_on"] if self.wake_enabled else ptxt["ready_sub_off"],
             "accent": "#06B6D4",
             "show_media_controls": False,
             "reminder_id": None,
@@ -2527,7 +2646,8 @@ def create_island_widget(parent=None):
         def _on_meeting_join_clicked(self) -> None:
             if self._meeting_url:
                 QDesktopServices.openUrl(QUrl(self._meeting_url))
-                self.model.push_hud("📹", "Открываю созвон", self._meeting_url[:56], ttl_sec=2.5, accent="#10B981")
+                ptxt = _island_pack(self.model.lang)["txt"]
+                self.model.push_hud("📹", ptxt["meeting_open"], self._meeting_url[:56], ttl_sec=2.5, accent="#10B981")
                 self.refresh_display()
 
         def _emit_confirm_decision(self, approved: bool) -> None:
@@ -2543,7 +2663,8 @@ def create_island_widget(parent=None):
             self.refresh_display()
 
         def _pick_shelf_files(self) -> None:
-            paths, _ = QFileDialog.getOpenFileNames(self, "Добавить файлы на Полку Ноя")
+            ptxt = _island_pack(self.model.lang)["txt"]
+            paths, _ = QFileDialog.getOpenFileNames(self, ptxt["sh_add_title"])
             if paths:
                 self.model.add_shelf_files(paths)
                 self.files_dropped.emit(paths)
@@ -2635,7 +2756,8 @@ def create_island_widget(parent=None):
                 if cb is not None:
                     cb.setText(txt)
                 self.clipboard_copy_requested.emit(txt)
-                self.model.push_hud("📋", "Скопировано в буфер", txt.replace("\n", " ")[:48], ttl_sec=2.0, accent="#10B981")
+                ptxt = _island_pack(self.model.lang)["txt"]
+                self.model.push_hud("📋", ptxt["clip_copied"], txt.replace("\n", " ")[:48], ttl_sec=2.0, accent="#10B981")
                 self.refresh_display()
 
         def _on_done_clicked(self) -> None:
@@ -2660,8 +2782,7 @@ def create_island_widget(parent=None):
                 if not self.model.pinned:
                     self._set_expanded(False)
                 self.refresh_display()
-                if kind:
-                    self.proactive_dismissed.emit(kind)
+                self.proactive_dismissed.emit(kind)
                 return
             self._user_hidden = True
             self.hide_requested.emit()
@@ -2674,6 +2795,7 @@ def create_island_widget(parent=None):
 
         def push_proactive(self, event: dict, ttl_sec: float = 20.0) -> None:
             """Мягко показать проактивный импульс Ноя с кнопкой 1-клик действия."""
+            self.model.clear_hud()
             self.model.set_proactive_event(event, ttl_sec=ttl_sec)
             self.set_active_tab("home")
             self.refresh_display()
@@ -2801,10 +2923,11 @@ def create_island_widget(parent=None):
                     import ctypes
                     caps = bool(ctypes.windll.user32.GetKeyState(0x14) & 1)
                     if self._last_caps is not None and caps != self._last_caps:
+                        ptxt = _island_pack(self.model.lang)["txt"]
                         self.model.push_hud(
                             "⇪",
-                            "Caps Lock ВКЛ" if caps else "Caps Lock ВЫКЛ",
-                            "Состояние регистра клавиатуры",
+                            ptxt["caps_on"] if caps else ptxt["caps_off"],
+                            ptxt["caps_sub"],
                             ttl_sec=1.8,
                             accent="#F59E0B" if caps else "#64748B",
                         )
@@ -2818,7 +2941,8 @@ def create_island_widget(parent=None):
                 if batt is not None and not batt.power_plugged:
                     pct = int(batt.percent)
                     if pct <= 15 and (self._last_batt_bucket is None or self._last_batt_bucket > 15):
-                        self.model.push_hud("🪫", f"Заряд {pct}%", "Рекомендуется подключить питание", ttl_sec=4.0, accent="#EF4444")
+                        ptxt = _island_pack(self.model.lang)["txt"]
+                        self.model.push_hud("🪫", ptxt["batt_t"].format(pct=pct), ptxt["batt_s"], ttl_sec=4.0, accent="#EF4444")
                     self._last_batt_bucket = pct
                 elif batt is not None and batt.power_plugged:
                     self._last_batt_bucket = 100
@@ -2889,7 +3013,7 @@ def create_island_widget(parent=None):
                         row_it = QListWidgetItem(f"{it['name']} · {sz}")
                         row_it.setData(Qt.UserRole, str(it.get("path") or ""))
                         row_it.setData(Qt.UserRole + 1, str(it.get("name") or ""))
-                        row_it.setToolTip("Потяните мышкой наружу (Drag-out) или кликните дважды для открытия")
+                        row_it.setToolTip(ptxt["shelf_item_tip"])
                         self._shelf_list.addItem(row_it)
 
             # Таймеры и секундомер
@@ -2907,7 +3031,7 @@ def create_island_widget(parent=None):
                         icon_s = "⏸" if t["paused"] else "⏱"
                         item_t = QListWidgetItem(f"{icon_s} {t['remaining_str']} · {t['label']} ({int(t['progress'] * 100)}%)")
                         item_t.setData(Qt.UserRole, t["id"])
-                        item_t.setToolTip("Клик — пауза/продолжить · Двойной клик — удалить")
+                        item_t.setToolTip(ptxt["timer_item_tip"])
                         self._timers_list.addItem(item_t)
             sw = d.get("stopwatch") or {}
             self._sw_lbl.setText(ptxt["sw_lbl"].format(t=sw.get("elapsed_str", "00:00")) + (ptxt["sw_run"] if sw.get("running") else ""))
@@ -3010,7 +3134,7 @@ def create_island_widget(parent=None):
                 if new_cid != self._confirm_id:
                     self._confirm_id = new_cid
                     self._confirm_unlock_ts = time.monotonic() + 0.40
-                self._confirm_lbl.setText(str(conf.get("title") or "Разрешить действие?")[:54])
+                self._confirm_lbl.setText(str(conf.get("title") or _island_pack(self.model.lang)["txt"]["confirm_def"])[:54])
                 self._confirm_bar.setVisible(True)
             else:
                 self._confirm_id = ""
@@ -3080,8 +3204,9 @@ def create_island_widget(parent=None):
             )
             self._set_btn_svg(self._btn_mic, "mic", "#34D399" if self.model.wake_enabled else "#9CA3AF", 13, fallback="Mic")
 
-            # Если свернут и изменён минимальный режим — обновить базовый размер
+            # Если свернут и изменён минимальный режим — обновить базовый размер и скрыть панель вкладок
             if not self._expanded and self._anim_t <= 0.02:
+                self._extra_row.hide()
                 cw, ch = self._compact_size()
                 if self.width() != cw or self.height() != ch:
                     self.setFixedSize(cw, ch)
@@ -3198,9 +3323,10 @@ def create_island_widget(parent=None):
             if md and md.hasUrls():
                 paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
                 if paths:
+                    ptxt = _island_pack(self.model.lang)["txt"]
                     self.model.add_shelf_files(paths)
                     self.set_active_tab("shelf")
-                    self.model.push_hud("🗂", f"На полке: {len(self.model.shelf_items)}", os.path.basename(paths[-1]), ttl_sec=2.8, accent="#60A5FA")
+                    self.model.push_hud("🗂", ptxt["shelf_t"].format(cnt=len(self.model.shelf_items)), os.path.basename(paths[-1]), ttl_sec=2.8, accent="#60A5FA")
                     self.refresh_display()
                     self.files_dropped.emit(paths)
                     event.acceptProposedAction()

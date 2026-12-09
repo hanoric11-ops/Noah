@@ -3614,9 +3614,13 @@ class NoahCore:
             from noah.island_tools import get_timer_manager
             tmgr = get_timer_manager()
             if act == "timer_start":
+                import math as _math
                 try:
-                    mins_f = float(message.get("minutes") or 5)
+                    raw_min = message.get("minutes")
+                    mins_f = 5.0 if raw_min is None else float(raw_min)
                 except (TypeError, ValueError):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
+                if not _math.isfinite(mins_f):
                     return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
                 if mins_f <= 0:
                     mins_f = 1.0

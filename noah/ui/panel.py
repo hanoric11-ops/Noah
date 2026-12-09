@@ -4548,14 +4548,22 @@ class Panel(QMainWindow):
                         str(msg.get("remaining_str") or ""),
                     )
                 elif act_name in ("offline_keep_awake_on", "offline_keep_awake_off"):
-                    self.island.model.set_keep_awake(act_name == "offline_keep_awake_on")
+                    self.island.model.set_keep_awake(
+                        act_name == "offline_keep_awake_on",
+                        str(msg.get("remaining_str") or ""),
+                    )
                 elif act_name == "app_mixer_set" and msg.get("ok"):
                     self.bus.send({"type": "home.action", "action": "app_mixer_list"})
 
                 if isinstance(msg.get("shelf"), list):
                     self.island.model.set_shelf_items(msg["shelf"])
                 if isinstance(msg.get("timers"), list):
-                    self.island.model.sync_timers(msg["timers"])
+                    self.island.model.sync_timers(
+                        msg["timers"],
+                        finished=msg.get("finished") if isinstance(msg.get("finished"), list) else None,
+                    )
+                elif isinstance(msg.get("finished"), list):
+                    self.island.model.notify_finished_timers(msg["finished"])
                 if isinstance(msg.get("telemetry"), dict):
                     self.island.model.set_telemetry(msg["telemetry"])
                 if isinstance(msg.get("sessions"), list):
@@ -13411,6 +13419,8 @@ class Panel(QMainWindow):
             if hasattr(self.avatar, "set_emotion"):
                 self.avatar.set_emotion("curious", duration_s=8.0)
         box = QMessageBox(self)
+        if hasattr(box, "setWindowModality") and hasattr(Qt, "WindowModal"):
+            box.setWindowModality(Qt.WindowModal)
         box.setWindowTitle("Ной просит подтверждение")
         box.setIcon(QMessageBox.Question)
         box.setText(str(msg.get("title", "Разрешить действие?")))

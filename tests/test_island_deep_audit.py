@@ -23,8 +23,6 @@ import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -56,7 +54,7 @@ def test_island_tools_stress_nan_bad_inputs_and_concurrency():
 
     t_custom = mgr.start_timer(minutes=5, label="Один", timer_id="tmr_fixed_1")
     t_custom_2 = mgr.start_timer(minutes=10, label="Два", timer_id="tmr_fixed_1")
-    assert t_custom_2["id"] == "tmr_fixed_1"
+    assert t_custom["id"] == "tmr_fixed_1" and t_custom_2["id"] == "tmr_fixed_1"
     active, _ = mgr.snapshot()
     assert sum(1 for x in active if x["id"] == "tmr_fixed_1") == 1
 
@@ -177,6 +175,33 @@ def test_island_model_7lang_i18n_parity_shelf_paths_and_edge_cases():
 
     m.start_pomodoro(minutes=float("nan"), label="Pomo")  # type: ignore[arg-type]
     assert m.pomodoro_snapshot(now=100.0)["active"] is True
+
+    # Локализованные ответы idle (без русского хардкода при wake_enabled=False) и finish alert
+    for lg in ("en", "de", "fr", "es", "uk", "kk"):
+        m.set_language(lg)
+        m.wake_enabled = False
+        m.reset_pomodoro()
+        m.clear_alert()
+        d_idle = m.compute_display(now=100.0)
+        assert "Уши выключены" not in d_idle["subtitle"]
+
+    m.set_language("en")
+    m.start_pomodoro(minutes=1, label="Focus", now=100.0)
+    assert m.pomodoro_snapshot(now=200.0)["finished"] is True
+    assert "Focus complete" in m.alert_title
+
+    # sync_timers не теряет алерт, если таймер пропал на границе окончания или пришёл в finished
+    m.clear_alert()
+    m._timer_mgr.start_timer(seconds=2, label="Tea", now=300.0, timer_id="t_race")
+    m.sync_timers([], now=301.0)
+    assert "Timer finished" in m.alert_title and "Tea" in m.alert_text
+
+    m.clear_alert()
+    m.notify_finished_timers([{"id": "t_race", "label": "Tea"}], now=302.0)
+    assert m.alert_title == ""  # дедуплицировано по timer id
+
+    m.notify_finished_timers([{"id": "t_core_1", "label": "CoreTimer"}], now=302.0)
+    assert "Timer finished" in m.alert_title and "CoreTimer" in m.alert_text
 
 
 def test_island_widget_and_teach_overlay_with_qt_stub(tmp_path: Path):
@@ -509,8 +534,29 @@ def test_island_widget_and_teach_overlay_with_qt_stub(tmp_path: Path):
             assert isl._tmr_min_spin.suffix() == expected_suf
             assert isl._preset_btns[0][0].text() == f"5{expected_suf}"
 
+        isl.set_language("en")
         isl.push_proactive({"kind": "break", "title": "Break", "text": "Take 5", "suggested_action": {"label": "Go"}})
-        assert "Dismiss" in isl._btn_hide.toolTip() or "Скрыть" in isl._btn_hide.toolTip() or "Закрыть" in isl._btn_hide.toolTip()
+        assert isl._btn_hide.toolTip() == "Dismiss suggestion"
+
+        # 5b. Закрытие проактивной подсказки с пустым kind всё равно эмитит proactive_dismissed("")
+        dis_ev = []
+        isl.proactive_dismissed.connect(lambda k: dis_ev.append(k))
+        isl.push_proactive({"title": "NoKindTip", "text": "Hello"})
+        isl._on_hide_clicked()
+        assert dis_ev == [""] and isl._user_hidden is False
+
+        # 5c. Сворачивание гарантирует скрытие _extra_row даже без тиков анимации и локализует копирование буфера
+        isl._set_expanded(True)
+        isl._anim_t = 0.0
+        isl._set_expanded(False)
+        isl.refresh_display()
+        assert isl._extra_row.isVisible() is False
+
+        isl.set_language("en")
+        clip_it = _ListItem("secret text")
+        clip_it.setData(_Qt.UserRole, "secret text")
+        isl._copy_clicked_clip(clip_it)
+        assert isl.model.hud_title == "Copied to clipboard"
 
         # 6. _poll_system_hud на вкладке stats собирает телеметрию даже при свёрнутой панели
         isl._set_expanded(True)
@@ -746,6 +792,12 @@ def test_core_live_island_shelf_timers_teach_and_chat_tools(tmp_path: Path):
                 lambda e: e.get("action") == "timer_delete",
             )
             assert tm_del["ok"] and tm_del["timers"] == []
+            tm_bad, _ = wait_ev(
+                {"type": "home.action", "action": "timer_start", "minutes": float("nan"), "label": "NaN"},
+                "home.widgets",
+                lambda e: e.get("action") == "timer_start",
+            )
+            assert tm_bad["ok"] is False
 
             # 3. Единый get_teach_engine: вызов action teach_me_guide виден через teach.action status
             teach_me_guide(action="start", recipe="first_run")
