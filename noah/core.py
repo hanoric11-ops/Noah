@@ -6220,6 +6220,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     kind=str(message.get("kind", "web") or "web"),
                     template=str(message.get("template", "default") or "default"),
                     design_query=str(message.get("design_query", "") or ""),
+                    theme=str(message.get("theme", "") or ""),
                     progress_cb=_prog,
                 )
                 res_ok = not ("уже существует" in msg_out.lower() or "ошибка" in msg_out.lower() or "не удалось" in msg_out.lower())
@@ -6230,6 +6231,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 if os.path.isfile(idx_file):
                     extra["entry_file"] = idx_file
                 extra["apps"] = _collect_apps()
+            elif act in ("files", "start", "stop", "logs", "autofix", "branch", "style") and not slug:
+                res_ok = False
+                msg_out = "Выберите приложение из списка или введите его имя."
             elif act == "files":
                 msg_out = appgen_files(slug)
             elif act == "start":
@@ -6335,9 +6339,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = archmap_status()
             from noah.actions.archmap import _out_dir
             out_dir = _out_dir()
+            arch_ok = not ("ошибка" in msg_out.lower())
             bus.send({
                 "type": "archmap.result",
-                "ok": True,
+                "ok": arch_ok,
                 "action": act,
                 "message": msg_out,
                 "svg_path": os.path.join(out_dir, "archmap.svg"),
@@ -6611,6 +6616,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     msg_out = json.dumps(wfs, ensure_ascii=False, indent=2)
             elif act == "status":
                 msg_out = format_n8n_status()
+                try:
+                    _eng_st = WorkflowEngine(_data_dir)
+                    _wfs_st = _eng_st.list_workflows()
+                    auto_extra["workflows"] = _wfs_st
+                    auto_extra["active_workflow"] = _wfs_st[0] if _wfs_st else None
+                    auto_extra["kanban"] = _eng_st.kanban_board()
+                except Exception:
+                    pass
             elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
                     action=act,
@@ -6628,27 +6641,56 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 port = int(((core._config.get("remote") or {}).get("port")) or DEFAULT_PORT)
                 url = f"http://127.0.0.1:{port}/office"
                 auto_extra["office_url"] = url
-                msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+                _rem_srv = getattr(core, "_remote_server", None)
+                _port_open = bool(_rem_srv is not None)
+                if not _port_open:
+                    import socket as _sock
+                    try:
+                        with _sock.create_connection(("127.0.0.1", port), timeout=0.2):
+                            _port_open = True
+                    except Exception:
+                        _port_open = False
+                auto_extra["office_ready"] = _port_open
+                if _port_open:
+                    msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+                else:
+                    msg_out = (
+                        f"Веб-офис Univer ({url}) сейчас не запущен: включите "
+                        "«Удалённый пульт / Веб-офис» в Настройках и повторите."
+                    )
             bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
             return
 
         if msg_type == "search_agents.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             msg_out = ""
+            res_ok = True
             if act == "fts_search":
-                idx = core._get_fileindex()
-                items = idx.search_content(str(message.get("query", "") or ""), limit=15)
-                msg_out = (
-                    f"FTS5-поиск ({len(items)}):\n" + "\n".join(
-                        f"• {it.get('name')} — {it.get('path')}"
-                        + (f"\n  {it.get('snippet')}" if it.get("snippet") else "")
-                        for it in items
-                    )
-                ) if items else "Совпадений не найдено."
+                q_fts = str(message.get("query", "") or "").strip()
+                if not q_fts:
+                    res_ok = False
+                    msg_out = "Введите поисковый запрос для полнотекстового поиска (FTS5)."
+                else:
+                    idx = core._get_fileindex()
+                    items = idx.search_content(q_fts, limit=15)
+                    msg_out = (
+                        f"FTS5-поиск ({len(items)}):\n" + "\n".join(
+                            f"• {it.get('name')} — {it.get('path')}"
+                            + (f"\n  {it.get('snippet')}" if it.get("snippet") else "")
+                            for it in items
+                        )
+                    ) if items else "Совпадений не найдено."
             elif act == "ingest_doc":
                 p = str(message.get("path", "") or "").strip()
-                if core._mind is None or not p:
+                if not p:
+                    res_ok = False
                     msg_out = "Укажите путь к документу (.md/.txt/.docx/.pdf)."
+                elif not os.path.isfile(p):
+                    res_ok = False
+                    msg_out = f"Файл не найден: {p}"
+                elif core._mind is None:
+                    res_ok = False
+                    msg_out = "Мозг/память Ноя сейчас не инициализирована."
                 else:
                     res = core._mind.mind_action("ingest_doc", path=p)
                     msg_out = f"Индексация документа: {json.dumps(res, ensure_ascii=False)}"
@@ -6698,15 +6740,21 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     rag.close()
             elif act in ("code_inspect", "code_plan", "code_check"):
                 from noah.code_agent import inspect_workspace, plan_coding_task, run_workspace_checks
-                root_p = str(message.get("path", "") or ".").strip() or "."
+                raw_p = str(message.get("path", "") or ".").strip() or "."
                 q_task = str(message.get("query", "") or "").strip()
+                if os.path.isfile(raw_p):
+                    root_p = os.path.dirname(os.path.abspath(raw_p)) or "."
+                    if act == "code_plan" and os.path.basename(raw_p) not in q_task:
+                        q_task = (f"Файл {os.path.basename(raw_p)}: {q_task}".strip(": "))
+                else:
+                    root_p = raw_p
                 if act == "code_plan":
                     msg_out = json.dumps(plan_coding_task(root_p, q_task), ensure_ascii=False, indent=2)
                 elif act == "code_check":
                     msg_out = json.dumps(run_workspace_checks(root_p, checks=("git_status", "git_diff")), ensure_ascii=False, indent=2)
                 else:
                     msg_out = json.dumps(inspect_workspace(root_p), ensure_ascii=False, indent=2)
-            bus.send({"type": "search_agents.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "search_agents.result", "ok": res_ok, "action": act, "message": msg_out})
             return
 
         if msg_type == "mind_pro.action":
@@ -6719,6 +6767,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             )
             from noah.actions.code_review import code_review_gate
             msg_out = ""
+            mp_ok = True
             mp_extra: dict = {}
             if act == "status":
                 msg_out = brain_adaptive_status() + "\n\n" + brain_finetune_check()
@@ -6757,18 +6806,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     script_path=str(message.get("script_path", "") or ""),
                     dry_run=bool(message.get("dry_run", False)),
                 )
+                mp_ok = not any(w in msg_out.lower() for w in ("не найден", "ошибка", "не удалось"))
             elif act == "code_review":
                 p = str(message.get("path", "") or "").strip()
                 use_llm = bool(message.get("use_llm", False))
-                msg_out = code_review_gate(path=p, use_llm=use_llm) if p else "Укажите путь к файлу для проверки."
+                if not p:
+                    mp_ok = False
+                    msg_out = "Укажите путь к файлу для проверки."
+                else:
+                    msg_out = code_review_gate(path=p, use_llm=use_llm)
+                    mp_ok = not any(w in msg_out.lower() for w in ("не найден", "ошибка"))
             elif act == "consolidate":
                 if core._mind is None:
+                    mp_ok = False
                     msg_out = "Разум недоступен."
                 else:
                     res = core._mind.mind_action("consolidate", use_brain=bool(message.get("use_brain", False)))
                     msg_out = str(res.get("summary") or json.dumps(res, ensure_ascii=False, indent=2))
             elif act == "checkpoints":
                 if core._mind is None:
+                    mp_ok = False
                     msg_out = "Разум недоступен."
                 else:
                     cps = core._mind.evolution.list_checkpoints(limit=15)
@@ -6782,7 +6839,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                             f"last_recovered={rec.get('last_recovered_from') or 'нет'}"
                         )
                     msg_out = "\n".join(lines)
-            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out, **mp_extra})
+            bus.send({"type": "mind_pro.result", "ok": mp_ok, "action": act, "message": msg_out, **mp_extra})
             return
 
         if msg_type in (

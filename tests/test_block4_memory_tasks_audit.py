@@ -294,22 +294,23 @@ def test_panel_memory_remind_contacts_handlers_headless():
         PAGE_REMIND = 2
         PAGE_MEMORY = 3
         PAGE_ACTIONS = 4
-        PAGE_FILES = 5
-        PAGE_SETTINGS = 6
+        PAGE_SETTINGS = 5
+        PAGE_LOG = 6
         PAGE_USERS = 7
         PAGE_CONTACTS = 8
         PAGE_SKILLS = 9
         PAGE_PROJECTS = 10
-        PAGE_MIND = 11
-        PAGE_STUDIO = 12
-        PAGE_APPGEN = 13
-        PAGE_ARCHMAP = 14
-        PAGE_SECURITY = 15
-        PAGE_AUTOMATION = 16
-        PAGE_SEARCH_AGENTS = 17
-        PAGE_MIND_PRO = 18
-        PAGE_AVATAR = 19
-        PAGE_SUPPORT = 20
+        PAGE_FILES = 11
+        PAGE_MIND = 12
+        PAGE_STUDIO = 13
+        PAGE_APPGEN = 14
+        PAGE_ARCHMAP = 15
+        PAGE_SECURITY = 16
+        PAGE_AUTOMATION = 17
+        PAGE_SEARCH_AGENTS = 18
+        PAGE_MIND_PRO = 19
+        PAGE_AVATAR = 20
+        PAGE_SUPPORT = 21
         PAGE_LABELS = ()
 
         def __init__(self) -> None:

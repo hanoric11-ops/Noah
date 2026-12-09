@@ -3383,6 +3383,9 @@ class Panel(QMainWindow):
             self.bus.send({"type": "notifications.list"})
         elif idx == self.PAGE_ACTIONS:
             self.bus.send({"type": "actions.list"})
+        elif idx == self.PAGE_LOG:
+            if hasattr(self, "log_view") and not self.log_view.toPlainText().strip():
+                self._load_journal_into_view()
         elif idx == self.PAGE_CHAT:
             self._sessions_refresh.start()
         elif idx == self.PAGE_USERS:
@@ -6114,7 +6117,9 @@ class Panel(QMainWindow):
             txt = it.text()
             if "(" in txt and txt.endswith(")"):
                 p = txt.rsplit("(", 1)[-1][:-1].strip()
-        if p and Path(p).exists():
+        if p and p.startswith(("http://", "https://")):
+            QDesktopServices.openUrl(QUrl(p))
+        elif p and Path(p).exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(p))
         elif p:
             self.bus.send({"type": "studio.action", "action": "open", "path": p})
@@ -6259,6 +6264,8 @@ class Panel(QMainWindow):
                     self.appgen_open_url_btn.setEnabled(True)
             else:
                 self._appgen_last_entry = ""
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(False)
         except Exception:
             pass
 
@@ -6294,6 +6301,10 @@ class Panel(QMainWindow):
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
+        if action in ("start", "stop", "logs", "autofix", "style", "branch", "files") and not slug:
+            if hasattr(self, "appgen_out"):
+                self.appgen_out.setPlainText("Сначала выберите приложение из списка или введите его имя.")
+            return
         if hasattr(self, "appgen_prog") and action == "generate":
             self.appgen_prog.setValue(5)
         if hasattr(self, "appgen_out") and action not in ("list", "logs"):
@@ -6901,7 +6912,9 @@ class Panel(QMainWindow):
             ("➕ Добавить шаг", "wf_add_step"),
             ("▶ Запустить цепочку", "wf_run"),
             ("↻ Список", "wf_list"),
+            ("📜 История", "wf_history"),
             ("📤 Экспорт в n8n", "wf_export_n8n"),
+            ("🗑 Удалить сценарий", "wf_delete"),
         ):
             wb = QPushButton(lbl)
             wb.setObjectName("ghost")
@@ -6910,7 +6923,14 @@ class Panel(QMainWindow):
             wb.clicked.connect(lambda _=False, a=wact: self.bus.send({
                 "type": "automation.action",
                 "action": a,
-                "name": self.auto_rule_name.text().strip(),
+                "name": (
+                    self.auto_rule_name.text().strip()
+                    or (
+                        getattr(self, "_active_wf_name", "")
+                        if a in ("wf_add_step", "wf_run", "wf_export_n8n", "wf_delete")
+                        else ""
+                    )
+                ),
                 "template_id": str(self.wf_tpl_cmb.currentData() or "system_health_watch"),
                 "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
                 "step_title": self.auto_rule_act.text().strip() or "Шаг",
@@ -7074,6 +7094,8 @@ class Panel(QMainWindow):
             ("📑 В RAG (DeepDoc)", "search_agents.ingest", "ingest_doc"),
             ("📁 Добавить папку в RAG", "search_agents.rag_add", "rag_add_folder"),
             ("↻ Обновить папки RAG", "search_agents.rag_sync", "rag_sync"),
+            ("📋 Папки RAG", "search_agents.rag_list", "rag_list"),
+            ("🗑 Убрать папку RAG", "search_agents.rag_remove", "rag_remove"),
             ("📚 Поиск по папкам RAG", "search_agents.rag_query", "rag_query"),
             ("🧭 Code-агент: обзор", "search_agents.code_inspect", "code_inspect"),
             ("📝 Code-агент: план", "search_agents.code_plan", "code_plan"),
@@ -7129,13 +7151,19 @@ class Panel(QMainWindow):
                 self.search_agents_out.setPlainText(
                     "⏳ Запускаю автономный браузер (browser-use) и выполняю задачу..."
                 )
-            elif act == "browser_status":
+        elif act == "browser_status":
                 self.search_agents_out.setPlainText("⏳ Проверяю статус browser-use...")
+        doc_path = self.sa_doc_path.text().strip()
+        q_txt = self.sa_query.text().strip()
+        if act in ("rag_query", "rag_add_folder", "rag_remove"):
+            resolved_path = doc_path
+        else:
+            resolved_path = doc_path or q_txt
         self.bus.send({
             "type": "search_agents.action",
             "action": act,
-            "query": self.sa_query.text().strip(),
-            "path": (self.sa_doc_path.text().strip() or self.sa_query.text().strip()),
+            "query": q_txt,
+            "path": resolved_path,
         })
 
     def _mind_pro_page(self) -> QWidget:
@@ -7196,7 +7224,14 @@ class Panel(QMainWindow):
                 "path": self.mp_review_path.text().strip(),
                 "script_path": (
                     self.mp_review_path.text().strip()
-                    if self.mp_review_path.text().strip().endswith(".py")
+                    if (
+                        self.mp_review_path.text().strip().endswith(".py")
+                        and (
+                            any(tok in Path(self.mp_review_path.text().strip()).name.lower()
+                                for tok in ("train", "qlora", "unsloth", "finetune"))
+                            or not getattr(self, "_mp_script_path", "")
+                        )
+                    )
                     else str(getattr(self, "_mp_script_path", "") or "")
                 ),
                 "dry_run": dr,
@@ -7887,6 +7922,7 @@ class Panel(QMainWindow):
                 self._select_avatar_style("android")
             else:
                 self._refresh_avatar_combo()
+                self._sync_avatar_preview()
                 self._rebuild_avatar_gallery()
 
     def _on_avatar_size_changed(self, size: int) -> None:
@@ -13339,6 +13375,16 @@ class Panel(QMainWindow):
                 self.appgen_prog.setValue(100 if msg.get("ok", True) else 0)
             if msg.get("action") in ("generate", "stop") and not msg.get("url"):
                 self._appgen_last_url = ""
+                if msg.get("action") == "stop" and hasattr(self, "appgen_open_url_btn"):
+                    _has_idx = bool(
+                        getattr(self, "_appgen_last_entry", "")
+                        and Path(str(getattr(self, "_appgen_last_entry", ""))).is_file()
+                    )
+                    self.appgen_open_url_btn.setEnabled(_has_idx)
+            if msg.get("action") == "start" and not msg.get("ok", True) and not msg.get("url"):
+                self._appgen_last_url = ""
+                if hasattr(self, "appgen_open_url_btn"):
+                    self.appgen_open_url_btn.setEnabled(False)
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText(str(msg.get("message") or ""))
             if msg.get("slug") and hasattr(self, "appgen_name") and msg.get("action") == "generate":
@@ -13419,18 +13465,21 @@ class Panel(QMainWindow):
         elif mtype == "automation.result":
             if hasattr(self, "automation_out"):
                 self.automation_out.setPlainText(str(msg.get("message") or ""))
-            if getattr(self, "wf_canvas", None) is not None and (
-                msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_")
-            ):
+            if msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_"):
                 awf = msg.get("active_workflow")
                 if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
                     awf = msg["workflows"][0]
-                self.wf_canvas.set_workflow(awf, msg.get("last_run"))
+                if isinstance(awf, dict) and awf.get("name"):
+                    self._active_wf_name = str(awf.get("name") or "")
+                elif msg.get("action") == "wf_delete":
+                    self._active_wf_name = ""
+                if getattr(self, "wf_canvas", None) is not None:
+                    self.wf_canvas.set_workflow(awf, msg.get("last_run"))
             if isinstance(msg.get("kanban"), dict):
                 self._fill_kanban_board(msg["kanban"])
             if msg.get("office_url"):
                 self._auto_office_url = str(msg.get("office_url"))
-                if msg.get("action") == "office_url":
+                if msg.get("action") == "office_url" and msg.get("office_ready", True):
                     QDesktopServices.openUrl(QUrl(self._auto_office_url))
             if str(msg.get("action") or "") == "wf_trigger" and msg.get("message"):
                 wf_msg = str(msg.get("message") or "")
@@ -13516,6 +13565,8 @@ class Panel(QMainWindow):
             advice = str(msg.get("advice") or "")
             if not advice and msg.get("game"):
                 advice = f"🎮 Определена игра: {msg.get('game')} ({msg.get('genre') or '—'})"
+            if not advice:
+                advice = str(msg.get("message") or msg.get("error") or "")
             if advice:
                 self._show_banner("🎮 Игровой коуч", advice[:320], 6000)
                 if hasattr(self, "security_out"):
@@ -15111,11 +15162,12 @@ class Panel(QMainWindow):
         try:
             fresh_cfg = cfgmod.load()
             fresh_cfg.setdefault("ui", {})["avatar_style"] = style
+            alib.bind_profile_avatar(fresh_cfg, getattr(self, "_profile_v", None), style)
             cfgmod.save(fresh_cfg)
             self.cfg = fresh_cfg
         except Exception:
             self.cfg.setdefault("ui", {})["avatar_style"] = style
-        alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
+            alib.bind_profile_avatar(self.cfg, getattr(self, "_profile_v", None), style)
         self._refresh_avatar_combo(select_style=style)
         if self.avatar is not None:
             self.avatar.set_style(style)
