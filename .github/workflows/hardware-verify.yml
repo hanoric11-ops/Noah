@@ -61,20 +61,9 @@ jobs:
         with:
           clean: true
 
-      - name: Setup Python 3.12 (Windows fallback)
-        id: setup_py
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v5
-        continue-on-error: true
-        with:
-          python-version: '3.12'
-
       - name: Prepare Python & dependencies (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell
-        env:
-          PY_FROM_SETUP: "${{ steps.setup_py.outputs.python-path }}"
-          PY_LOCATION: "${{ env.pythonLocation }}"
         run: |
           $ErrorActionPreference = "Continue"
           $utf8NoBom = New-Object System.Text.UTF8Encoding $false
@@ -192,18 +181,47 @@ jobs:
                 $probeDiag += "FAIL(rc=$rcProbe): $resolvedExe -> $($ver -join ' | ')"
               }
             }
+            $portablePy = Join-Path $cacheRoot "py312\tools\python.exe"
+            if (-not $venvOk -and -not $sysPy) {
+              if (-not (Test-Path $portablePy)) {
+                Write-Host "System Python unavailable under runner account; bootstrapping portable Python 3.12.8 from NuGet into $cacheRoot\py312"
+                $nupkgZip = Join-Path $tmpDir "python.3.12.8.zip"
+                $pyDir = Join-Path $cacheRoot "py312"
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -UseBasicParsing -Uri "https://www.nuget.org/api/v2/package/python/3.12.8" -OutFile $nupkgZip
+                if (Test-Path $pyDir) { Remove-Item -Recurse -Force $pyDir -ErrorAction SilentlyContinue }
+                Expand-Archive -Path $nupkgZip -DestinationPath $pyDir -Force
+                Remove-Item -Force $nupkgZip -ErrorAction SilentlyContinue
+              }
+              if (Test-Path $portablePy) {
+                $global:LASTEXITCODE = 0
+                & $portablePy -c "import sys; print(sys.executable)" | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                  $sysPy = $portablePy
+                  Write-Host "Portable Python ready: $sysPy"
+                }
+              }
+            }
             $global:LASTEXITCODE = 0
 
             $pkgs = @("PySide6", "PySide6-Addons", "pytest", "pyflakes", "psutil", "requests", "Pillow", "mss", "websockets", "send2trash", "numpy", "sounddevice", "pycaw", "comtypes", "python-docx", "openpyxl", "python-pptx", "pypdf", "fpdf2")
 
             if ($venvOk -or $sysPy) {
               $pyExe = $venvPy
+              $useVenv = $true
               if (-not $venvOk) {
-                Write-Host "Selected system Python: $sysPy"
+                Write-Host "Selected Python: $sysPy"
                 if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir -ErrorAction SilentlyContinue }
                 Write-Host "Creating CI venv in $venvDir"
+                $global:LASTEXITCODE = 0
                 & $sysPy -m venv $venvDir
-                if ($LASTEXITCODE -ne 0) { throw "venv creation failed (exit $LASTEXITCODE)" }
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pyExe)) {
+                  Write-Host "venv unavailable in portable Python; falling back to direct portable Python with ensurepip"
+                  $useVenv = $false
+                  $pyExe = $sysPy
+                  $global:LASTEXITCODE = 0
+                  & $pyExe -m ensurepip --upgrade
+                }
               } else {
                 Write-Host "Using existing CI venv Python: $pyExe"
               }
@@ -218,11 +236,11 @@ jobs:
               if ($needInstall) {
                 & $pyExe -m pip install --upgrade pip
                 & $pyExe -m pip install --upgrade @pkgs
-                if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed (exit $LASTEXITCODE)" }
+                if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
                 [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
               }
               & $pyExe -c "import PySide6, PySide6.QtWebEngineWidgets, pytest, pyflakes, requests, psutil; print('ENV_OK', PySide6.__file__)"
-              if ($LASTEXITCODE -ne 0) { throw "Final venv import check failed (exit $LASTEXITCODE)" }
+              if ($LASTEXITCODE -ne 0) { throw "Final Python import check failed (exit $LASTEXITCODE)" }
             } else {
               $rtPy = Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe"
               if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner ($rtPy missing)" }
