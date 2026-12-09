@@ -312,10 +312,10 @@ class Avatar(QWidget):
         self._timer_ms = self._desired_timer_interval()
         self._timer.start(self._timer_ms)
 
-        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~15 Гц)
+        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~30 Гц)
         self._cursor_timer = QTimer(self)
         self._cursor_timer.timeout.connect(self._tick_cursor_and_roam)
-        self._cursor_timer.start(65)
+        self._cursor_timer.start(33)
 
     def _desired_timer_interval(self) -> int:
         if self.renderer_mode() == "web3d":
@@ -347,7 +347,7 @@ class Avatar(QWidget):
             self._timer_ms = self._desired_timer_interval()
             self._timer.start(self._timer_ms)
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
-                self._cursor_timer.start(65)
+                self._cursor_timer.start(33)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
         )
@@ -911,12 +911,18 @@ class Avatar(QWidget):
         self._web_blit_active = True
         self._web_blit_inflight = False
         self._apply_web_view_surface()
+        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setBlitMode && window.NoahAvatarAPI.setBlitMode(true);")
         if self._web_blit_timer is None:
             try:
                 t = QTimer(self)
                 t.timeout.connect(self._tick_web_blit)
-                t.start(34)
+                t.start(33)
                 self._web_blit_timer = t
+            except Exception:
+                pass
+        elif hasattr(self._web_blit_timer, "start"):
+            try:
+                self._web_blit_timer.start(33)
             except Exception:
                 pass
         self._tick_web_blit()
@@ -932,6 +938,7 @@ class Avatar(QWidget):
             except Exception:
                 pass
         if was_active and not self._web_failed and self.renderer_mode() == "web3d":
+            self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setBlitMode && window.NoahAvatarAPI.setBlitMode(false);")
             self._apply_web_view_surface()
 
     def _tick_web_blit(self) -> None:
@@ -950,6 +957,10 @@ class Avatar(QWidget):
                 raw = base64.b64decode(b64)
                 img = _RawQImage.fromData(raw)
                 if img is not None and not img.isNull():
+                    fmt_premul = getattr(_RawQImage, "Format_ARGB32_Premultiplied", None)
+                    if fmt_premul is not None and hasattr(img, "format") and hasattr(img, "convertToFormat"):
+                        if img.format() != fmt_premul:
+                            img = img.convertToFormat(fmt_premul)
                     self._web_frame = img
                     self.update()
             except Exception:
@@ -1044,6 +1055,8 @@ class Avatar(QWidget):
                         return
                     self._web_ready = True
                     _enable_mouse_passthrough(view)
+                    if getattr(self, "_web_blit_active", False):
+                        self._run_js("window.NoahAvatarAPI && window.NoahAvatarAPI.setBlitMode && window.NoahAvatarAPI.setBlitMode(true);")
                     self._probe_webgl_and_sync()
 
                 def _on_crashed(*_a) -> None:
@@ -2064,16 +2077,17 @@ class Avatar(QWidget):
 
     # ------------------------------------------------------------ отрисовка 2D / WebGL Blit
     def paintEvent(self, _event) -> None:  # noqa: N802
-        # Режим композитинга WebGL-кадра на Windows при прозрачном DWM-окне
+        # Режим композитинга WebGL-кадра на Windows при прозрачном DWM-окне (один атомарный проход без мерцания)
         if getattr(self, "_web_blit_active", False):
             p = QPainter(self)
             try:
                 p.setCompositionMode(QPainter.CompositionMode_Source)
-                p.fillRect(self.rect(), Qt.transparent)
-                if getattr(self, "_web_frame", None) is not None:
-                    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                frame = getattr(self, "_web_frame", None)
+                if frame is not None:
                     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-                    p.drawImage(self.rect(), self._web_frame)
+                    p.drawImage(self.rect(), frame)
+                else:
+                    p.fillRect(self.rect(), Qt.transparent)
             finally:
                 if not hasattr(p, "isActive") or p.isActive():
                     p.end()

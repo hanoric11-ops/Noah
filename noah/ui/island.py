@@ -38,6 +38,283 @@ ISLAND_TABS: tuple[tuple[str, str, str], ...] = (
     ("clipboard", "📋", "Буфер"),
 )
 _TAB_IDS = tuple(t[0] for t in ISLAND_TABS)
+_TAB_ICON_NAMES: dict[str, str] = {
+    "home": "sparkle",
+    "shelf": "shelf",
+    "timers": "timer",
+    "stats": "chart",
+    "clipboard": "clipboard",
+}
+
+_ISLAND_I18N: dict[str, dict] = {
+    "ru": {
+        "tabs": {"home": "Обзор", "shelf": "Полка", "timers": "Таймеры", "stats": "ПК", "clipboard": "Буфер"},
+        "hint_idle": "Наведите на иконку для подсказки · Колесо: громкость / справа — яркость / Ctrl — вкладки",
+        "tips": {
+            "pin": "Закрепить / открепить Островок раскрытым (Pin)",
+            "mic": "Включить или выключить голосовой микрофон («Уши»)",
+            "open": "Открыть главное окно Ноя",
+            "tab_home": "Вкладка «Обзор»: состояние Ноя, медиаплеер и быстрые действия",
+            "tab_shelf": "Вкладка «Полка»: перетаскивание файлов сюда, наружу и на телефон (PairDrop)",
+            "tab_timers": "Вкладка «Таймеры»: пресеты 5/15/25/45 мин, свои таймеры и секундомер",
+            "tab_stats": "Вкладка «ПК и Микшер»: графики CPU/RAM/GPU, яркость и громкость программ",
+            "tab_clipboard": "Вкладка «Буфер»: локальная история скопированных фрагментов",
+            "chat": "Быстро написать Ною — открыть диалог с фокусом на ввод",
+            "pomo": "Pomodoro — запустить / поставить на паузу фокус-сессию 25 мин",
+            "awake": "Кофе-режим — не давать экрану и компьютеру уснуть",
+            "color": "Пипетка — захватить HEX/RGB цвет пикселя под курсором",
+            "dictate": "Диктовка — надиктовать текст голосом в активное окно",
+            "translate": "Перевод экрана — распознать (OCR) и перевести текст с экрана",
+            "help": "Показать или скрыть шпаргалку по всем иконкам Островка",
+            "hide": "Скрыть Островок (или закрыть активную подсказку)",
+            "prev": "Предыдущий трек",
+            "play": "Пауза / воспроизвести медиа",
+            "next": "Следующий трек",
+            "stop": "Остановить медиаплеер",
+            "park": "Запарковать текущее окно и контекст в Park & Resume",
+            "palette": "Открыть быструю палитру команд (Ctrl+K)",
+            "pairdrop": "Открыть мобильный пульт и обмен файлами PairDrop (QR)",
+            "vol_dn": "Уменьшить системную громкость на 5%",
+            "vol_up": "Увеличить системную громкость на 5%",
+            "sh_add": "Выбрать файлы с диска на Полку Ноя",
+            "sh_pair": "Открыть мобильный пульт PairDrop",
+            "sh_clear": "Очистить все файлы с Полки",
+            "tmr_add": "Запустить свой таймер на указанное число минут",
+            "sw_tog": "Старт / пауза секундомера",
+            "sw_rst": "Сбросить секундомер в 00:00",
+            "lock": "Заблокировать экран ПК",
+            "bri_dn": "Уменьшить яркость экрана на 5%",
+            "bri_up": "Увеличить яркость экрана на 5%",
+            "mix_ref": "Обновить список программ в аудиомикшере",
+            "clip_ref": "Обновить историю буфера обмена",
+            "done": "Отметить напоминание выполненным",
+            "proactive": "Выполнить предложенное Ноем действие",
+            "meeting": "Открыть ссылку видеозвонка в 1 клик",
+        },
+        "legend": [
+            ("mic", "Уши"), ("chat", "Чат"), ("pomodoro", "Pomodoro"), ("coffee", "Кофе"),
+            ("pipette", "Пипетка"), ("dictate", "Диктовка"), ("translate", "Перевод"), ("pin", "Закрепить"),
+            ("park", "Парковка"), ("command", "Палитра"), ("phone", "PairDrop"), ("close", "Скрыть"),
+        ],
+        "txt": {
+            "media_idle": "Медиаплеер готов · крутите колесо для громкости",
+            "shelf_hint": "Перетащите файл сюда или потяните строку из списка наружу:",
+            "shelf_empty": "Полка пуста — бросьте сюда файл или нажмите «Файл»",
+            "timers_empty": "Нет активных таймеров — выберите пресет 5м / 15м / 25м / 45м",
+            "tmr_ph": "Название…",
+            "sw_lbl": "Секундомер: {t}",
+            "sw_run": " (идёт)",
+            "mixer_empty": "Нажмите обновить, чтобы загрузить аудиопотоки программ",
+            "clip_hint": "Локальная история буфера (клик — скопировать обратно):",
+            "clip_empty": "История буфера пуста — скопируйте текст (Ctrl+C)",
+            "park_btn": "Запарковать",
+            "palette_btn": "Палитра",
+            "pairdrop_btn": "PairDrop",
+            "sh_add_btn": "Файл",
+            "sh_pair_btn": "Пульт",
+            "clip_ref_btn": "Обновить",
+            "meeting_btn": "Войти",
+            "proactive_btn": "Выполнить",
+            "confirm_yes": "Разрешить",
+            "confirm_no": "Отклонить",
+            "ready_title": "Ной · Готов",
+            "ready_sub_on": "Уши включены · Кинь файл, крути колесо или раскрой вкладки хаба",
+            "ready_sub_off": "Уши выключены · Кинь файл, крути колесо или раскрой вкладки хаба",
+        },
+        "menu": {
+            "ask": "Спросить Ноя",
+            "panel": "Открыть панель Ноя",
+            "palette": "Быстрая палитра команд",
+            "ears_off": "Выключить уши",
+            "ears_on": "Включить уши",
+            "unpin": "Открепить Островок",
+            "pin": "Закрепить раскрытым",
+            "minimal": "Минималистичный режим",
+            "pet": "Питомец «Микро-Ной» в капсуле",
+            "screen": "Экран Островка",
+            "scr_primary": "Основной монитор",
+            "scr_cursor": "Следовать за курсором",
+            "fs_hide": "Автоскрытие в играх / видео",
+            "awake_off": "Выключить «Не спать»",
+            "awake_on": "Кофе: Не усыплять ПК",
+            "color": "Пипетка цвета (HEX)",
+            "translate": "Перевести экран (OCR)",
+            "dictate": "Голосовая диктовка",
+            "pomo_menu": "Фокус и Таймеры",
+            "focus_25": "Фокус 25 мин",
+            "sprint_45": "Спринт 45 мин",
+            "break_5": "Перерыв 5 мин",
+            "tmr_5": "Быстрый таймер 5 мин",
+            "tmr_15": "Быстрый таймер 15 мин",
+            "resume": "Продолжить",
+            "pause": "Пауза",
+            "reset_pomo": "Сбросить Pomodoro",
+            "clear_shelf": "Очистить полку файлов",
+            "hide": "Скрыть Островок",
+            "focus_lbl": "Фокус",
+            "sprint_lbl": "Спринт",
+            "break_lbl": "Перерыв",
+            "short_lbl": "Короткий",
+        },
+    },
+    "en": {
+        "tabs": {"home": "Home", "shelf": "Shelf", "timers": "Timers", "stats": "PC", "clipboard": "Clip"},
+        "hint_idle": "Hover any icon for details · Wheel: volume / right side — brightness / Ctrl — tabs",
+        "tips": {
+            "pin": "Pin / unpin Island expanded",
+            "mic": "Toggle microphone listening (Ears)",
+            "open": "Open main Noah window",
+            "tab_home": "Home tab: live status, media player, and quick actions",
+            "tab_shelf": "Shelf tab: drop files in, drag out to apps, or send via PairDrop",
+            "tab_timers": "Timers tab: 5/15/25/45m presets, custom timers & stopwatch",
+            "tab_stats": "PC & Mixer tab: CPU/RAM/GPU graphs, brightness & per-app volume",
+            "tab_clipboard": "Clipboard tab: local clipboard history (click to copy)",
+            "chat": "Quick chat — open Noah dialog focused on input",
+            "pomo": "Pomodoro — start / pause 25m focus timer",
+            "awake": "Keep Awake (Coffee mode) — prevent screen & PC sleep",
+            "color": "Eyedropper — pick HEX/RGB pixel color under cursor",
+            "dictate": "Voice dictation into active window",
+            "translate": "Screen translator — OCR & translate text on screen",
+            "help": "Show or hide icon legend inside the Island",
+            "hide": "Hide Island (or dismiss active hint)",
+            "prev": "Previous track",
+            "play": "Play / Pause media",
+            "next": "Next track",
+            "stop": "Stop media playback",
+            "park": "Park current window & context in Park & Resume",
+            "palette": "Open Quick Command Palette (Ctrl+K)",
+            "pairdrop": "Open Mobile Remote & PairDrop file share (QR)",
+            "vol_dn": "Decrease system volume by 5%",
+            "vol_up": "Increase system volume by 5%",
+            "sh_add": "Pick files onto the Noah Shelf",
+            "sh_pair": "Open PairDrop mobile remote",
+            "sh_clear": "Clear all files from Shelf",
+            "tmr_add": "Start custom countdown timer",
+            "sw_tog": "Start / pause stopwatch",
+            "sw_rst": "Reset stopwatch to 00:00",
+            "lock": "Lock screen",
+            "bri_dn": "Decrease brightness by 5%",
+            "bri_up": "Increase brightness by 5%",
+            "mix_ref": "Refresh per-app audio mixer",
+            "clip_ref": "Refresh clipboard history",
+            "done": "Mark reminder done",
+            "proactive": "Run Noah's suggested action",
+            "meeting": "Join meeting URL in 1 click",
+        },
+        "legend": [
+            ("mic", "Ears"), ("chat", "Chat"), ("pomodoro", "Pomodoro"), ("coffee", "Awake"),
+            ("pipette", "Color"), ("dictate", "Dictate"), ("translate", "Translate"), ("pin", "Pin"),
+            ("park", "Park"), ("command", "Palette"), ("phone", "PairDrop"), ("close", "Hide"),
+        ],
+        "txt": {
+            "media_idle": "Media player ready · scroll wheel for volume",
+            "shelf_hint": "Drop files here or drag any item out to another app:",
+            "shelf_empty": "Shelf is empty — drop a file here or click File",
+            "timers_empty": "No active timers — pick 5m / 15m / 25m / 45m preset",
+            "tmr_ph": "Label…",
+            "sw_lbl": "Stopwatch: {t}",
+            "sw_run": " (running)",
+            "mixer_empty": "Click refresh to load active app audio sessions",
+            "clip_hint": "Local clipboard history (click to copy back):",
+            "clip_empty": "Clipboard history is empty — copy text (Ctrl+C)",
+            "park_btn": "Park Window",
+            "palette_btn": "Palette",
+            "pairdrop_btn": "PairDrop",
+            "sh_add_btn": "File",
+            "sh_pair_btn": "Remote",
+            "clip_ref_btn": "Refresh",
+            "meeting_btn": "Join",
+            "proactive_btn": "Run",
+            "confirm_yes": "Allow",
+            "confirm_no": "Deny",
+            "ready_title": "Noah · Ready",
+            "ready_sub_on": "Ears ON · Drop a file, scroll wheel, or switch hub tabs",
+            "ready_sub_off": "Ears OFF · Drop a file, scroll wheel, or switch hub tabs",
+        },
+        "menu": {
+            "ask": "Ask Noah",
+            "panel": "Open Noah Panel",
+            "palette": "Quick Command Palette",
+            "ears_off": "Turn Ears Off",
+            "ears_on": "Turn Ears On",
+            "unpin": "Unpin Island",
+            "pin": "Pin Expanded",
+            "minimal": "Minimal Mode",
+            "pet": "Micro-Noah Pet",
+            "screen": "Island Display",
+            "scr_primary": "Primary Monitor",
+            "scr_cursor": "Follow Cursor Monitor",
+            "fs_hide": "Auto-hide in Games / Fullscreen",
+            "awake_off": "Disable Keep Awake",
+            "awake_on": "Coffee: Keep PC Awake",
+            "color": "Color Picker (HEX)",
+            "translate": "Translate Screen (OCR)",
+            "dictate": "Voice Dictation",
+            "pomo_menu": "Focus & Timers",
+            "focus_25": "Focus 25 min",
+            "sprint_45": "Sprint 45 min",
+            "break_5": "Break 5 min",
+            "tmr_5": "Quick Timer 5 min",
+            "tmr_15": "Quick Timer 15 min",
+            "resume": "Resume",
+            "pause": "Pause",
+            "reset_pomo": "Reset Pomodoro",
+            "clear_shelf": "Clear File Shelf",
+            "hide": "Hide Island",
+            "focus_lbl": "Focus",
+            "sprint_lbl": "Sprint",
+            "break_lbl": "Break",
+            "short_lbl": "Short",
+        },
+    },
+    "de": {
+        "tabs": {"home": "Start", "shelf": "Ablage", "timers": "Timer", "stats": "PC", "clipboard": "Ablage+"},
+        "hint_idle": "Symbol berühren für Hinweise · Mausrad: Lautstärke / rechts — Helligkeit / Strg — Tabs",
+        "tips": {"pin": "Insel anheften / lösen", "mic": "Mikrofon umschalten", "open": "Noah öffnen", "chat": "Schnellchat", "pomo": "Pomodoro 25 Min", "awake": "Wach-Modus", "color": "Farbpipette", "dictate": "Diktat", "translate": "Bildschirm übersetzen", "help": "Symbollegende zeigen/verbergen", "hide": "Insel ausblenden"},
+        "legend": [("mic", "Ohren"), ("chat", "Chat"), ("pomodoro", "Fokus"), ("coffee", "Wach"), ("pipette", "Farbe"), ("dictate", "Diktat"), ("translate", "Übers."), ("pin", "Pin"), ("park", "Parken"), ("command", "Palette"), ("phone", "Mobil"), ("close", "Schl.")],
+        "txt": {"media_idle": "Mediaplayer bereit · Mausrad für Lautstärke", "shelf_hint": "Dateien ablegen oder in Programme ziehen:", "shelf_empty": "Ablage leer — Datei hierher ziehen", "timers_empty": "Keine aktiven Timer", "tmr_ph": "Name…", "sw_lbl": "Stoppuhr: {t}", "sw_run": " (läuft)", "mixer_empty": "Aktualisieren für Audio-Mixer", "clip_hint": "Lokale Zwischenablage (Klick kopiert):", "clip_empty": "Zwischenablage leer", "park_btn": "Parken", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Datei", "sh_pair_btn": "Mobil", "clip_ref_btn": "Aktualis.", "meeting_btn": "Beitreten", "proactive_btn": "Start", "confirm_yes": "Erlauben", "confirm_no": "Ablehnen", "ready_title": "Noah · Bereit", "ready_sub_on": "Ohren EIN · Datei ablegen oder Tabs öffnen", "ready_sub_off": "Ohren AUS · Datei ablegen oder Tabs öffnen"},
+        "menu": {"ask": "Noah fragen", "panel": "Noah-Panel öffnen", "palette": "Befehlspalette", "ears_off": "Ohren aus", "ears_on": "Ohren ein", "unpin": "Insel lösen", "pin": "Insel anheften", "minimal": "Minimalmodus", "pet": "Micro-Noah Haustier", "screen": "Insel-Monitor", "scr_primary": "Hauptmonitor", "scr_cursor": "Mauszeiger folgen", "fs_hide": "In Vollbild/Spielen ausblenden", "awake_off": "Wach-Modus aus", "awake_on": "Kaffee: PC wach halten", "color": "Farbpipette (HEX)", "translate": "Bildschirm übersetzen", "dictate": "Sprachdiktat", "pomo_menu": "Fokus & Timer", "focus_25": "Fokus 25 Min", "sprint_45": "Sprint 45 Min", "break_5": "Pause 5 Min", "tmr_5": "Timer 5 Min", "tmr_15": "Timer 15 Min", "resume": "Fortsetzen", "pause": "Pause", "reset_pomo": "Pomodoro zurücksetzen", "clear_shelf": "Ablage leeren", "hide": "Insel ausblenden", "focus_lbl": "Fokus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Kurz"},
+    },
+    "fr": {
+        "tabs": {"home": "Accueil", "shelf": "Étagère", "timers": "Chrono", "stats": "PC", "clipboard": "Presse"},
+        "hint_idle": "Survolez une icône pour l'aide · Molette : volume / droite : luminosité / Ctrl : onglets",
+        "tips": {"pin": "Épingler / détacher l'îlot", "mic": "Activer / couper le micro", "open": "Ouvrir Noah", "chat": "Chat rapide", "pomo": "Pomodoro 25 min", "awake": "Mode café (Rester éveillé)", "color": "Pipette couleur", "dictate": "Dictée vocale", "translate": "Traduire l'écran", "help": "Afficher la légende des icônes", "hide": "Masquer l'îlot"},
+        "legend": [("mic", "Oreilles"), ("chat", "Chat"), ("pomodoro", "Focus"), ("coffee", "Café"), ("pipette", "Couleur"), ("dictate", "Dictée"), ("translate", "Trad."), ("pin", "Épingle"), ("park", "Parquer"), ("command", "Palette"), ("phone", "Mobile"), ("close", "Fermer")],
+        "txt": {"media_idle": "Lecteur prêt · molette pour le volume", "shelf_hint": "Déposez un fichier ou glissez-le vers une app :", "shelf_empty": "Étagère vide — déposez un fichier", "timers_empty": "Aucun minuteur actif", "tmr_ph": "Nom…", "sw_lbl": "Chrono : {t}", "sw_run": " (en cours)", "mixer_empty": "Actualiser pour charger le mixeur audio", "clip_hint": "Historique presse-papiers (clic pour copier) :", "clip_empty": "Historique vide", "park_btn": "Parquer", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Fichier", "sh_pair_btn": "Mobile", "clip_ref_btn": "Actualiser", "meeting_btn": "Rejoindre", "proactive_btn": "Lancer", "confirm_yes": "Autoriser", "confirm_no": "Refuser", "ready_title": "Noah · Prêt", "ready_sub_on": "Oreilles ON · Déposez un fichier ou explorez les onglets", "ready_sub_off": "Oreilles OFF · Déposez un fichier ou explorez les onglets"},
+        "menu": {"ask": "Demander à Noah", "panel": "Ouvrir le panneau Noah", "palette": "Palette rapide", "ears_off": "Couper le micro", "ears_on": "Activer le micro", "unpin": "Détacher l'îlot", "pin": "Épingler ouvert", "minimal": "Mode minimal", "pet": "Compagnon Micro-Noah", "screen": "Écran de l'îlot", "scr_primary": "Écran principal", "scr_cursor": "Suivre le curseur", "fs_hide": "Masquer en plein écran / jeu", "awake_off": "Désactiver Rester éveillé", "awake_on": "Café : Garder PC éveillé", "color": "Pipette couleur (HEX)", "translate": "Traduire l'écran (OCR)", "dictate": "Dictée vocale", "pomo_menu": "Focus & Minuteurs", "focus_25": "Focus 25 min", "sprint_45": "Sprint 45 min", "break_5": "Pause 5 min", "tmr_5": "Minuteur 5 min", "tmr_15": "Minuteur 15 min", "resume": "Reprendre", "pause": "Pause", "reset_pomo": "Réinitialiser Pomodoro", "clear_shelf": "Vider l'étagère", "hide": "Masquer l'îlot", "focus_lbl": "Focus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Court"},
+    },
+    "es": {
+        "tabs": {"home": "Inicio", "shelf": "Estante", "timers": "Reloj", "stats": "PC", "clipboard": "Porta"},
+        "hint_idle": "Pasa el cursor por un icono · Rueda: volumen / derecha: brillo / Ctrl: pestañas",
+        "tips": {"pin": "Fijar o soltar la Isla", "mic": "Activar o silenciar micrófono", "open": "Abrir ventana de Noah", "chat": "Chat rápido", "pomo": "Pomodoro 25 min", "awake": "Modo café (No suspender)", "color": "Cuentagotas", "dictate": "Dictado por voz", "translate": "Traducir pantalla", "help": "Mostrar guía de iconos", "hide": "Ocultar Isla"},
+        "legend": [("mic", "Oídos"), ("chat", "Chat"), ("pomodoro", "Foco"), ("coffee", "Café"), ("pipette", "Color"), ("dictate", "Dictado"), ("translate", "Trad."), ("pin", "Fijar"), ("park", "Aparcar"), ("command", "Paleta"), ("phone", "Móvil"), ("close", "Cerrar")],
+        "txt": {"media_idle": "Reproductor listo · rueda para volumen", "shelf_hint": "Suelta un archivo o arrástralo fuera:", "shelf_empty": "Estante vacío — suelta un archivo", "timers_empty": "Sin temporizadores activos", "tmr_ph": "Nombre…", "sw_lbl": "Cronómetro: {t}", "sw_run": " (activo)", "mixer_empty": "Pulsa actualizar para ver apps", "clip_hint": "Historial del portapapeles (clic para copiar):", "clip_empty": "Historial vacío", "park_btn": "Aparcar", "palette_btn": "Paleta", "pairdrop_btn": "PairDrop", "sh_add_btn": "Archivo", "sh_pair_btn": "Móvil", "clip_ref_btn": "Actualizar", "meeting_btn": "Unirse", "proactive_btn": "Ejecutar", "confirm_yes": "Permitir", "confirm_no": "Denegar", "ready_title": "Noah · Listo", "ready_sub_on": "Oídos ON · Suelta un archivo o explora las pestañas", "ready_sub_off": "Oídos OFF · Suelta un archivo o explora las pestañas"},
+        "menu": {"ask": "Preguntar a Noah", "panel": "Abrir panel de Noah", "palette": "Paleta rápida", "ears_off": "Apagar oídos", "ears_on": "Encender oídos", "unpin": "Soltar Isla", "pin": "Fijar expandida", "minimal": "Modo mínimo", "pet": "Mascota Micro-Noah", "screen": "Pantalla de Isla", "scr_primary": "Monitor principal", "scr_cursor": "Seguir al cursor", "fs_hide": "Auto-ocultar en juegos", "awake_off": "Desactivar No suspender", "awake_on": "Café: No suspender PC", "color": "Cuentagotas (HEX)", "translate": "Traducir pantalla (OCR)", "dictate": "Dictado por voz", "pomo_menu": "Foco y Temporizadores", "focus_25": "Foco 25 min", "sprint_45": "Sprint 45 min", "break_5": "Descanso 5 min", "tmr_5": "Temporizador 5 min", "tmr_15": "Temporizador 15 min", "resume": "Reanudar", "pause": "Pausa", "reset_pomo": "Reiniciar Pomodoro", "clear_shelf": "Vaciar estante", "hide": "Ocultar Isla", "focus_lbl": "Foco", "sprint_lbl": "Sprint", "break_lbl": "Descanso", "short_lbl": "Corto"},
+    },
+    "uk": {
+        "tabs": {"home": "Огляд", "shelf": "Полиця", "timers": "Таймери", "stats": "ПК", "clipboard": "Буфер"},
+        "hint_idle": "Наведіть на іконку для підказки · Колесо: гучність / справа — яскравість / Ctrl — вкладки",
+        "tips": {"pin": "Закріпити / відкріпити Острівець", "mic": "Увімкнути або вимкнути мікрофон", "open": "Відкрити головне вікно Ноя", "chat": "Швидкий чат з Ноєм", "pomo": "Pomodoro фокус-таймер 25 хв", "awake": "Кава-режим (не засинати)", "color": "Піпетка кольору екрана", "dictate": "Голосове диктування", "translate": "Перекласти текст з екрана", "help": "Показати підказку по іконках", "hide": "Сховати Острівець"},
+        "legend": [("mic", "Вуха"), ("chat", "Чат"), ("pomodoro", "Фокус"), ("coffee", "Кава"), ("pipette", "Піпетка"), ("dictate", "Дикт."), ("translate", "Перекл."), ("pin", "Закріп."), ("park", "Парк."), ("command", "Палітра"), ("phone", "Пульт"), ("close", "Схов.")],
+        "txt": {"media_idle": "Медіаплеєр готовий · крутіть колесо для гучності", "shelf_hint": "Перетягніть файл сюди або назовні:", "shelf_empty": "Полиця порожня — киньте файл сюди", "timers_empty": "Немає активних таймерів", "tmr_ph": "Назва…", "sw_lbl": "Секундомір: {t}", "sw_run": " (іде)", "mixer_empty": "Натисніть оновити для мікшера", "clip_hint": "Локальна історія буфера (клік — копіювати):", "clip_empty": "Історія буфера порожня", "park_btn": "Запаркувати", "palette_btn": "Палітра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл", "sh_pair_btn": "Пульт", "clip_ref_btn": "Оновити", "meeting_btn": "Увійти", "proactive_btn": "Виконати", "confirm_yes": "Дозволити", "confirm_no": "Відхилити", "ready_title": "Ной · Готовий", "ready_sub_on": "Вуха увімкнено · Киньте файл чи відкрийте вкладки", "ready_sub_off": "Вуха вимкнено · Киньте файл чи відкрийте вкладки"},
+        "menu": {"ask": "Спитати Ноя", "panel": "Відкрити панель Ноя", "palette": "Швидка палітра команд", "ears_off": "Вимкнути вуха", "ears_on": "Увімкнути вуха", "unpin": "Відкріпити Острівець", "pin": "Закріпити розкритим", "minimal": "Мінімалістичний режим", "pet": "Улюбленець «Мікро-Ной»", "screen": "Екран Острівця", "scr_primary": "Основний монітор", "scr_cursor": "Слідувати за курсором", "fs_hide": "Автоприховування в іграх", "awake_off": "Вимкнути «Не спати»", "awake_on": "Кава: Не засинати", "color": "Піпетка кольору (HEX)", "translate": "Перекласти екран (OCR)", "dictate": "Голосове диктування", "pomo_menu": "Фокус і Таймери", "focus_25": "Фокус 25 хв", "sprint_45": "Спринт 45 хв", "break_5": "Перерва 5 хв", "tmr_5": "Швидкий таймер 5 хв", "tmr_15": "Швидкий таймер 15 хв", "resume": "Продовжити", "pause": "Пауза", "reset_pomo": "Скинути Pomodoro", "clear_shelf": "Очистити полицю файлів", "hide": "Сховати Острівець", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Перерва", "short_lbl": "Короткий"},
+    },
+    "kk": {
+        "tabs": {"home": "Шолу", "shelf": "Сөре", "timers": "Таймер", "stats": "ДК", "clipboard": "Буфер"},
+        "hint_idle": "Белгішеге тінтуір апарыңыз · Дөңгелек: дыбыс / оң жақ — жарық / Ctrl — қойындылар",
+        "tips": {"pin": "Аралшаны бекіту / босату", "mic": "Микрофонды қосу / өшіру", "open": "Ной терезесін ашу", "chat": "Жылдам чат", "pomo": "Pomodoro 25 мин таймер", "awake": "Кофе-режим (ұйықтатпау)", "color": "Түс тамшуыры", "dictate": "Дауыспен теру", "translate": "Экранды аудару", "help": "Белгішелер анықтамасы", "hide": "Аралшаны жасыру"},
+        "legend": [("mic", "Құлақ"), ("chat", "Чат"), ("pomodoro", "Фокус"), ("coffee", "Кофе"), ("pipette", "Түс"), ("dictate", "Теру"), ("translate", "Аудару"), ("pin", "Бекіту"), ("park", "Сақтау"), ("command", "Палитра"), ("phone", "Пульт"), ("close", "Жабу")],
+        "txt": {"media_idle": "Медиаплеер дайын · дыбыс үшін дөңгелекті айналдырыңыз", "shelf_hint": "Файлды осында тастаңыз немесе сыртқа сүйреңіз:", "shelf_empty": "Сөре бос — файл тастаңыз", "timers_empty": "Белсенді таймер жоқ", "tmr_ph": "Атауы…", "sw_lbl": "Секундомер: {t}", "sw_run": " (жүріп тұр)", "mixer_empty": "Аудио микшерді жүктеу үшін жаңартыңыз", "clip_hint": "Буфер тарихы (көшіру үшін басыңыз):", "clip_empty": "Буфер тарихы бос", "park_btn": "Сақтау", "palette_btn": "Палитра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл", "sh_pair_btn": "Пульт", "clip_ref_btn": "Жаңарту", "meeting_btn": "Кіру", "proactive_btn": "Орындау", "confirm_yes": "Рұқсат ету", "confirm_no": "Бас тарту", "ready_title": "Ной · Дайын", "ready_sub_on": "Құлақ қосулы · Файл тастаңыз не қойындыларды ашыңыз", "ready_sub_off": "Құлақ өшірулі · Файл тастаңыз не қойындыларды ашыңыз"},
+        "menu": {"ask": "Нойдан сұрау", "panel": "Ной панелін ашу", "palette": "Жылдам пәрмендер", "ears_off": "Құлақты өшіру", "ears_on": "Құлақты қосу", "unpin": "Аралшаны босату", "pin": "Ашық күйде бекіту", "minimal": "Минимал режим", "pet": "Микро-Ной серігі", "screen": "Аралша экраны", "scr_primary": "Негізгі монитор", "scr_cursor": "Меңзер соңынан жүру", "fs_hide": "Ойында жасыру", "awake_off": "«Ұйықтатпау» өшіру", "awake_on": "Кофе: ДК ұйықтатпау", "color": "Түс тамшуыры (HEX)", "translate": "Экранды аудару (OCR)", "dictate": "Дауыспен теру", "pomo_menu": "Фокус және Таймер", "focus_25": "Фокус 25 мин", "sprint_45": "Спринт 45 мин", "break_5": "Үзіліс 5 мин", "tmr_5": "Жылдам таймер 5 мин", "tmr_15": "Жылдам таймер 15 мин", "resume": "Жалғастыру", "pause": "Кідірту", "reset_pomo": "Pomodoro нөлдеу", "clear_shelf": "Файл сөресін тазарту", "hide": "Аралшаны жасыру", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Үзіліс", "short_lbl": "Қысқа"},
+    },
+}
+
+
+def _island_pack(lang: str) -> dict:
+    code = str(lang or "ru").strip().lower()[:2] or "ru"
+    if code not in _ISLAND_I18N:
+        code = "ru"
+    return _ISLAND_I18N[code]
 
 
 def build_pet_grid(state: str = "idle", frame: int = 0) -> tuple[str, tuple[str, ...]]:
@@ -212,8 +489,13 @@ class IslandModel:
     last_color: dict = field(default_factory=dict)
     pet_enabled: bool = True
     confirm_pending: dict | None = None
+    lang: str = "ru"
     last_activity_ts: float = field(default_factory=time.monotonic)
     _timer_mgr: TimerManager = field(default_factory=TimerManager, repr=False)
+
+    def set_language(self, lang: str) -> None:
+        code = str(lang or "ru").strip().lower()[:2] or "ru"
+        self.lang = code if code in _ISLAND_I18N else "ru"
 
     def set_core_state(self, state: str, detail: str = "") -> None:
         self.core_state = str(state or "idle").strip().lower() or "idle"
@@ -865,17 +1147,19 @@ class IslandModel:
             }
 
         # 8. Спокойный режим
+        pack = _island_pack(self.lang)
+        ptxt = pack["txt"]
         mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
         hint = str(self.system_hint or "").strip()
         if self.minimal_mode:
-            idle_title = "Ной" + (f" · {hint.split('·')[0].strip()}" if hint else "")
+            idle_title = ("Noah" if self.lang != "ru" else "Ной") + (f" · {hint.split('·')[0].strip()}" if hint else "")
         else:
-            idle_title = f"Ной · {hint}" if hint else "Ной · Готов"
+            idle_title = (f"{'Noah' if self.lang != 'ru' else 'Ной'} · {hint}") if hint else ptxt["ready_title"]
         return {
             "mode": "idle",
             "badge": "✦",
             "title": idle_title[:42],
-            "subtitle": f"{mic_label} · Кинь файл, крути колесо или раскрой вкладки хаба",
+            "subtitle": ptxt["ready_sub_on"] if self.wake_enabled else (ptxt["ready_sub_off"] if self.lang != "ru" else f"{mic_label} · Кинь файл, крути колесо или раскрой вкладки хаба"),
             "accent": "#06B6D4",
             "show_media_controls": False,
             "reminder_id": None,
@@ -892,7 +1176,11 @@ class IslandModel:
 def create_island_widget(parent=None):
     """Создать PySide6-виджет плавающего Островка (ленивый импорт Qt)."""
     import math
+    import PySide6.QtCore as _qtcore
     from PySide6.QtCore import QMimeData, QPoint, QRectF, Qt, QTimer, QUrl, Signal
+    _QEvent = getattr(_qtcore, "QEvent", None)
+    _QSize = getattr(_qtcore, "QSize", None)
+    from noah.ui import icons as _icons_mod
     from PySide6.QtGui import (
         QColor,
         QCursor,
@@ -1055,13 +1343,15 @@ def create_island_widget(parent=None):
         _COMPACT_H = 38
         _MINIMAL_W = 216
         _MINIMAL_H = 34
-        _EXPANDED_W = 504
-        _EXPANDED_H = 224
+        _EXPANDED_W = 548
+        _EXPANDED_H = 250
+        _LEGEND_H = 294
 
         def __init__(self, p=None) -> None:
             super().__init__(p)
             self.model = IslandModel()
             self._expanded = False
+            self._legend_open = False
             self._anim_t = 0.0
             self._accent = "#06B6D4"
             self._cur_accent = QColor("#06B6D4")
@@ -1094,6 +1384,8 @@ def create_island_widget(parent=None):
             self._last_clip_sig: tuple = ()
             self._last_mixer_sig: tuple = ()
             self._last_timers_sig: tuple = ()
+            self._hover_keys: dict[int, str] = {}
+            self._legend_chips: list[tuple[QLabel, QLabel, str]] = []
 
             self.setWindowTitle("NoahIsland")
             self.setWindowFlags(
@@ -1144,27 +1436,30 @@ def create_island_widget(parent=None):
             self._eq_spacer.setStyleSheet("background: transparent;")
             self._eq_spacer.hide()
 
-            self._btn_pin = QPushButton("📌")
+            self._btn_pin = QPushButton("")
             self._btn_pin.setFixedSize(22, 22)
             self._btn_pin.setCursor(Qt.PointingHandCursor)
-            self._btn_pin.setToolTip("Закрепить Островок раскрытым (Pin)")
             self._btn_pin.clicked.connect(self._toggle_pin)
 
-            self._btn_mic = QPushButton("🎤")
+            self._btn_mic = QPushButton("")
             self._btn_mic.setFixedSize(24, 22)
             self._btn_mic.setCursor(Qt.PointingHandCursor)
-            self._btn_mic.setToolTip("Включить / выключить микрофон (Уши)")
             self._btn_mic.clicked.connect(self.mic_toggle_requested.emit)
 
-            self._btn_open = QPushButton("⌘")
+            self._btn_open = QPushButton("")
             self._btn_open.setFixedSize(24, 22)
             self._btn_open.setCursor(Qt.PointingHandCursor)
-            self._btn_open.setToolTip("Открыть окно Ноя (или двойной клик — быстрый чат)")
             self._btn_open.clicked.connect(self.open_panel_requested.emit)
 
             self._btn_style_small(self._btn_pin)
             self._btn_style_small(self._btn_mic)
             self._btn_style_small(self._btn_open)
+            self._set_btn_svg(self._btn_pin, "pin", "#94A3B8", 13, fallback="Pin")
+            self._set_btn_svg(self._btn_mic, "mic", "#34D399", 13, fallback="Mic")
+            self._set_btn_svg(self._btn_open, "command", "#E2E8F0", 13, fallback="Cmd")
+            self._bind_hint(self._btn_pin, "pin")
+            self._bind_hint(self._btn_mic, "mic")
+            self._bind_hint(self._btn_open, "open")
             self._btn_pin.hide()
 
             top_row.addWidget(self._badge_lbl)
@@ -1180,7 +1475,7 @@ def create_island_widget(parent=None):
             self._extra_row = QWidget(self)
             extra_v = QVBoxLayout(self._extra_row)
             extra_v.setContentsMargins(0, 2, 0, 0)
-            extra_v.setSpacing(6)
+            extra_v.setSpacing(5)
 
             # Полоса вкладок и быстрых утилит
             nav_row = QHBoxLayout()
@@ -1189,42 +1484,40 @@ def create_island_widget(parent=None):
 
             self._tab_buttons: dict[str, QPushButton] = {}
             for tid, icon_ch, label_txt in ISLAND_TABS:
-                tb = QPushButton(f"{icon_ch} {label_txt}")
+                tb = QPushButton(label_txt)
                 tb.setFixedHeight(22)
                 tb.setCursor(Qt.PointingHandCursor)
+                self._set_btn_svg(tb, _TAB_ICON_NAMES.get(tid, "sparkle"), "#CBD5E1", 12, label=label_txt, fallback=icon_ch)
                 tb.clicked.connect(lambda _c=False, t=tid: self.set_active_tab(t))
                 self._tab_buttons[tid] = tb
+                self._bind_hint(tb, f"tab_{tid}")
                 nav_row.addWidget(tb)
 
             nav_row.addStretch(1)
 
-            self._btn_chat = QPushButton("💬")
-            self._btn_pomo = QPushButton("🍅")
-            self._btn_awake = QPushButton("☕")
-            self._btn_color = QPushButton("🎨")
-            self._btn_dictate = QPushButton("🎙")
-            self._btn_translate = QPushButton("🌐")
-            self._btn_hide = QPushButton("✕")
-            for b in (
-                self._btn_chat,
-                self._btn_pomo,
-                self._btn_awake,
-                self._btn_color,
-                self._btn_dictate,
-                self._btn_translate,
-                self._btn_hide,
+            self._btn_chat = QPushButton("")
+            self._btn_pomo = QPushButton("")
+            self._btn_awake = QPushButton("")
+            self._btn_color = QPushButton("")
+            self._btn_dictate = QPushButton("")
+            self._btn_translate = QPushButton("")
+            self._btn_help = QPushButton("")
+            self._btn_hide = QPushButton("")
+            for b, iname, fb, hkey in (
+                (self._btn_chat, "chat", "Chat", "chat"),
+                (self._btn_pomo, "pomodoro", "25m", "pomo"),
+                (self._btn_awake, "coffee", "Awake", "awake"),
+                (self._btn_color, "pipette", "HEX", "color"),
+                (self._btn_dictate, "dictate", "Rec", "dictate"),
+                (self._btn_translate, "translate", "OCR", "translate"),
+                (self._btn_help, "help", "?", "help"),
+                (self._btn_hide, "close", "X", "hide"),
             ):
                 b.setFixedSize(24, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
-
-            self._btn_chat.setToolTip("Быстро написать Ною (открыть диалог с фокусом на ввод)")
-            self._btn_pomo.setToolTip("Pomodoro Фокус-таймер (25 мин / пауза)")
-            self._btn_awake.setToolTip("Кофе-режим: не давать экрану и ПК уснуть")
-            self._btn_color.setToolTip("Пипетка: взять HEX/RGB цвета пикселя под курсором")
-            self._btn_dictate.setToolTip("Голосовая диктовка в активное окно")
-            self._btn_translate.setToolTip("Перевести текст с экрана (OCR)")
-            self._btn_hide.setToolTip("Скрыть Островок")
+                self._set_btn_svg(b, iname, "#E2E8F0", 13, fallback=fb)
+                self._bind_hint(b, hkey)
 
             self._btn_chat.clicked.connect(self.chat_focus_requested.emit)
             self._btn_pomo.clicked.connect(self.pomodoro_toggle_requested.emit)
@@ -1232,6 +1525,7 @@ def create_island_widget(parent=None):
             self._btn_color.clicked.connect(self.color_pick_requested.emit)
             self._btn_dictate.clicked.connect(self.dictation_toggle_requested.emit)
             self._btn_translate.clicked.connect(self.screen_translate_requested.emit)
+            self._btn_help.clicked.connect(self._toggle_legend)
             self._btn_hide.clicked.connect(self._on_hide_clicked)
 
             for b in (
@@ -1241,6 +1535,7 @@ def create_island_widget(parent=None):
                 self._btn_color,
                 self._btn_dictate,
                 self._btn_translate,
+                self._btn_help,
                 self._btn_hide,
             ):
                 nav_row.addWidget(b)
@@ -1262,7 +1557,7 @@ def create_island_widget(parent=None):
             self._sub_lbl.setWordWrap(True)
             self._sub_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; background: transparent;")
 
-            self._btn_proactive = QPushButton("✦ Выполнить")
+            self._btn_proactive = QPushButton("Выполнить")
             self._btn_proactive.setFixedHeight(22)
             self._btn_proactive.setCursor(Qt.PointingHandCursor)
             self._btn_proactive.setStyleSheet(
@@ -1271,11 +1566,12 @@ def create_island_widget(parent=None):
                 "font-size: 10px; font-weight: 700; padding: 0 8px; }"
                 "QPushButton:hover { background: rgba(6,182,212,0.48); color: #ffffff; }"
             )
-            self._btn_proactive.setToolTip("Выполнить предложенное Ноем действие")
+            self._set_btn_svg(self._btn_proactive, "sparkle", "#E0F2FE", 12, label="Выполнить", fallback="Выполнить")
+            self._bind_hint(self._btn_proactive, "proactive")
             self._btn_proactive.clicked.connect(self._on_proactive_clicked)
             self._btn_proactive.hide()
 
-            self._btn_meeting = QPushButton("📹 Войти")
+            self._btn_meeting = QPushButton("Войти")
             self._btn_meeting.setFixedHeight(22)
             self._btn_meeting.setCursor(Qt.PointingHandCursor)
             self._btn_meeting.setStyleSheet(
@@ -1284,15 +1580,17 @@ def create_island_widget(parent=None):
                 "font-size: 10px; font-weight: 700; padding: 0 8px; }"
                 "QPushButton:hover { background: rgba(16,185,129,0.52); color: #ffffff; }"
             )
-            self._btn_meeting.setToolTip("Открыть ссылку видеозвонка из напоминания в 1 клик")
+            self._set_btn_svg(self._btn_meeting, "video", "#ECFDF5", 12, label="Войти", fallback="Войти")
+            self._bind_hint(self._btn_meeting, "meeting")
             self._btn_meeting.clicked.connect(self._on_meeting_join_clicked)
             self._btn_meeting.hide()
 
-            self._btn_done = QPushButton("✓")
+            self._btn_done = QPushButton("")
             self._btn_done.setFixedSize(24, 22)
             self._btn_done.setCursor(Qt.PointingHandCursor)
             self._btn_style_small(self._btn_done)
-            self._btn_done.setToolTip("Отметить напоминание выполненным")
+            self._set_btn_svg(self._btn_done, "check", "#34D399", 13, fallback="OK")
+            self._bind_hint(self._btn_done, "done")
             self._btn_done.clicked.connect(self._on_done_clicked)
 
             top_home.addWidget(self._sub_lbl, 1)
@@ -1311,8 +1609,8 @@ def create_island_widget(parent=None):
             cb_l.setSpacing(6)
             self._confirm_lbl = QLabel("Подтвердить действие?")
             self._confirm_lbl.setStyleSheet("color: #FEF3C7; font-size: 11px; font-weight: 700; border: none; background: transparent;")
-            self._btn_confirm_yes = QPushButton("✓ Разрешить")
-            self._btn_confirm_no = QPushButton("✕ Отклонить")
+            self._btn_confirm_yes = QPushButton("Разрешить")
+            self._btn_confirm_no = QPushButton("Отклонить")
             self._btn_confirm_yes.setFixedHeight(22)
             self._btn_confirm_no.setFixedHeight(22)
             self._btn_confirm_yes.setCursor(Qt.PointingHandCursor)
@@ -1325,6 +1623,8 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(239,68,68,0.28); color: #FEE2E2; border: 1px solid rgba(239,68,68,0.6); border-radius: 8px; font-size: 10px; font-weight: 700; padding: 0 8px; }"
                 "QPushButton:hover { background: rgba(239,68,68,0.52); color: #fff; }"
             )
+            self._set_btn_svg(self._btn_confirm_yes, "check", "#ECFDF5", 11, label="Разрешить", fallback="OK")
+            self._set_btn_svg(self._btn_confirm_no, "close", "#FEE2E2", 11, label="Отклонить", fallback="No")
             self._btn_confirm_yes.clicked.connect(lambda: self._emit_confirm_decision(True))
             self._btn_confirm_no.clicked.connect(lambda: self._emit_confirm_decision(False))
             cb_l.addWidget(self._confirm_lbl, 1)
@@ -1344,18 +1644,21 @@ def create_island_widget(parent=None):
 
             self._media_info_lbl = QLabel("Медиаплеер готов · крутите колесо для громкости")
             self._media_info_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
-            self._btn_prev = QPushButton("⏮")
-            self._btn_play = QPushButton("⏯")
-            self._btn_next = QPushButton("⏭")
-            self._btn_stop = QPushButton("⏹")
-            for b in (self._btn_prev, self._btn_play, self._btn_next, self._btn_stop):
+            self._btn_prev = QPushButton("")
+            self._btn_play = QPushButton("")
+            self._btn_next = QPushButton("")
+            self._btn_stop = QPushButton("")
+            for b, iname, fb, hkey in (
+                (self._btn_prev, "skip-back", "<", "prev"),
+                (self._btn_play, "play-pause", ">", "play"),
+                (self._btn_next, "skip-next", ">|", "next"),
+                (self._btn_stop, "stop", "[]", "stop"),
+            ):
                 b.setFixedSize(24, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
-            self._btn_prev.setToolTip("Предыдущий трек")
-            self._btn_play.setToolTip("Пауза / продолжить")
-            self._btn_next.setToolTip("Следующий трек")
-            self._btn_stop.setToolTip("Остановить воспроизведение")
+                self._set_btn_svg(b, iname, "#E2E8F0", 12, fallback=fb)
+                self._bind_hint(b, hkey)
             self._btn_prev.clicked.connect(lambda: self.media_command_requested.emit("prev"))
             self._btn_play.clicked.connect(lambda: self.media_command_requested.emit("play_pause"))
             self._btn_next.clicked.connect(lambda: self.media_command_requested.emit("next"))
@@ -1370,18 +1673,23 @@ def create_island_widget(parent=None):
 
             quick_row = QHBoxLayout()
             quick_row.setSpacing(5)
-            self._btn_park_now = QPushButton("📌 Запарковать окно")
-            self._btn_palette = QPushButton("⌘ Палитра")
-            self._btn_pairdrop_quick = QPushButton("📱 PairDrop")
-            self._btn_vol_dn = QPushButton("🔉 -")
-            self._btn_vol_up = QPushButton("🔊 +")
-            for b in (self._btn_park_now, self._btn_palette, self._btn_pairdrop_quick, self._btn_vol_dn, self._btn_vol_up):
+            self._btn_park_now = QPushButton("Запарковать")
+            self._btn_palette = QPushButton("Палитра")
+            self._btn_pairdrop_quick = QPushButton("PairDrop")
+            self._btn_vol_dn = QPushButton("-")
+            self._btn_vol_up = QPushButton("+")
+            for b, iname, lbl, fb, hkey in (
+                (self._btn_park_now, "park", "Запарковать", "Park", "park"),
+                (self._btn_palette, "command", "Палитра", "Cmd", "palette"),
+                (self._btn_pairdrop_quick, "phone", "PairDrop", "PairDrop", "pairdrop"),
+                (self._btn_vol_dn, "volume-down", "-", "-", "vol_dn"),
+                (self._btn_vol_up, "volume-up", "+", "+", "vol_up"),
+            ):
                 b.setFixedHeight(22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
-            self._btn_park_now.setToolTip("Сохранить текущее окно и контекст в Park & Resume")
-            self._btn_palette.setToolTip("Открыть быструю командную палитру Ноя")
-            self._btn_pairdrop_quick.setToolTip("Открыть мобильный пульт и обмен файлами PairDrop")
+                self._set_btn_svg(b, iname, "#E2E8F0", 12, label=lbl, fallback=fb)
+                self._bind_hint(b, hkey)
             self._btn_park_now.clicked.connect(self.park_current_requested.emit)
             self._btn_palette.clicked.connect(self.open_palette_requested.emit)
             self._btn_pairdrop_quick.clicked.connect(self.open_pairdrop_requested.emit)
@@ -1407,23 +1715,26 @@ def create_island_widget(parent=None):
             sh_bar.setSpacing(5)
             self._shelf_hint = QLabel("Перетащите файл сюда или потяните строку из списка наружу:")
             self._shelf_hint.setStyleSheet("color: #94A3B8; font-size: 10px; background: transparent;")
-            btn_sh_add = QPushButton("＋ Файл")
-            btn_sh_pair = QPushButton("📱 Пульт")
-            self._btn_shelf_clear = QPushButton("🧹")
-            for b in (btn_sh_add, btn_sh_pair, self._btn_shelf_clear):
+            self._btn_sh_add = QPushButton("Файл")
+            self._btn_sh_pair = QPushButton("Пульт")
+            self._btn_shelf_clear = QPushButton("")
+            for b, iname, lbl, fb, hkey in (
+                (self._btn_sh_add, "plus", "Файл", "+ File", "sh_add"),
+                (self._btn_sh_pair, "phone", "Пульт", "PairDrop", "sh_pair"),
+                (self._btn_shelf_clear, "broom", "", "Clr", "sh_clear"),
+            ):
                 b.setFixedHeight(22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
+                self._set_btn_svg(b, iname, "#E2E8F0", 12, label=lbl, fallback=fb)
+                self._bind_hint(b, hkey)
             self._btn_shelf_clear.setFixedWidth(26)
-            self._btn_shelf_clear.setToolTip("Очистить полку файлов PairDrop")
-            btn_sh_add.setToolTip("Выбрать файлы на Полку")
-            btn_sh_pair.setToolTip("Открыть мобильный пульт PairDrop")
-            btn_sh_add.clicked.connect(self._pick_shelf_files)
-            btn_sh_pair.clicked.connect(self.open_pairdrop_requested.emit)
+            self._btn_sh_add.clicked.connect(self._pick_shelf_files)
+            self._btn_sh_pair.clicked.connect(self.open_pairdrop_requested.emit)
             self._btn_shelf_clear.clicked.connect(self.shelf_clear_requested.emit)
             sh_bar.addWidget(self._shelf_hint, 1)
-            sh_bar.addWidget(btn_sh_add)
-            sh_bar.addWidget(btn_sh_pair)
+            sh_bar.addWidget(self._btn_sh_add)
+            sh_bar.addWidget(self._btn_sh_pair)
             sh_bar.addWidget(self._btn_shelf_clear)
             sv.addLayout(sh_bar)
 
@@ -1473,16 +1784,17 @@ def create_island_widget(parent=None):
                 "QSpinBox { background: rgba(15,24,42,0.9); color: #F1F5F9; "
                 "border: 1px solid rgba(56,189,248,0.25); border-radius: 7px; padding: 0 4px; font-size: 11px; }"
             )
-            btn_tmr_add = QPushButton("＋")
-            btn_tmr_add.setFixedSize(26, 22)
-            btn_tmr_add.setCursor(Qt.PointingHandCursor)
-            self._btn_style_small(btn_tmr_add)
-            btn_tmr_add.setToolTip("Запустить свой таймер")
-            btn_tmr_add.clicked.connect(self._start_custom_timer)
+            self._btn_tmr_add = QPushButton("")
+            self._btn_tmr_add.setFixedSize(26, 22)
+            self._btn_tmr_add.setCursor(Qt.PointingHandCursor)
+            self._btn_style_small(self._btn_tmr_add)
+            self._set_btn_svg(self._btn_tmr_add, "plus", "#E2E8F0", 12, fallback="+")
+            self._bind_hint(self._btn_tmr_add, "tmr_add")
+            self._btn_tmr_add.clicked.connect(self._start_custom_timer)
 
             preset_row.addWidget(self._tmr_label_in, 1)
             preset_row.addWidget(self._tmr_min_spin)
-            preset_row.addWidget(btn_tmr_add)
+            preset_row.addWidget(self._btn_tmr_add)
             tv.addLayout(preset_row)
 
             self._timers_list = QListWidget()
@@ -1496,19 +1808,24 @@ def create_island_widget(parent=None):
 
             sw_row = QHBoxLayout()
             sw_row.setSpacing(5)
-            self._sw_lbl = QLabel("⏱ Секундомер: 00:00")
+            self._sw_lbl = QLabel("Секундомер: 00:00")
             self._sw_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; background: transparent;")
-            btn_sw_tog = QPushButton("▶ / ⏸")
-            btn_sw_rst = QPushButton("↺")
-            for b in (btn_sw_tog, btn_sw_rst):
-                b.setFixedHeight(22)
+            self._btn_sw_tog = QPushButton("")
+            self._btn_sw_rst = QPushButton("")
+            for b, iname, fb, hkey in (
+                (self._btn_sw_tog, "play-pause", ">", "sw_tog"),
+                (self._btn_sw_rst, "reset", "0", "sw_rst"),
+            ):
+                b.setFixedSize(26, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
-            btn_sw_tog.clicked.connect(self._toggle_stopwatch)
-            btn_sw_rst.clicked.connect(self._reset_stopwatch)
+                self._set_btn_svg(b, iname, "#E2E8F0", 12, fallback=fb)
+                self._bind_hint(b, hkey)
+            self._btn_sw_tog.clicked.connect(self._toggle_stopwatch)
+            self._btn_sw_rst.clicked.connect(self._reset_stopwatch)
             sw_row.addWidget(self._sw_lbl, 1)
-            sw_row.addWidget(btn_sw_tog)
-            sw_row.addWidget(btn_sw_rst)
+            sw_row.addWidget(self._btn_sw_tog)
+            sw_row.addWidget(self._btn_sw_rst)
             tv.addLayout(sw_row)
             self._tabs_stack.addWidget(pg_timers)
 
@@ -1522,27 +1839,30 @@ def create_island_widget(parent=None):
             stat_top.setSpacing(6)
             self._stats_lbl = QLabel("CPU — · RAM — · Сеть —")
             self._stats_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; background: transparent;")
-            btn_lock = QPushButton("🔒")
-            btn_bri_dn = QPushButton("☀-")
-            btn_bri_up = QPushButton("☀+")
-            btn_mix_ref = QPushButton("↻")
-            for b in (btn_lock, btn_bri_dn, btn_bri_up, btn_mix_ref):
-                b.setFixedHeight(22)
+            self._btn_lock = QPushButton("")
+            self._btn_bri_dn = QPushButton("")
+            self._btn_bri_up = QPushButton("")
+            self._btn_mix_ref = QPushButton("")
+            for b, iname, fb, hkey in (
+                (self._btn_lock, "lock", "Lock", "lock"),
+                (self._btn_bri_dn, "sun-down", "B-", "bri_dn"),
+                (self._btn_bri_up, "sun-up", "B+", "bri_up"),
+                (self._btn_mix_ref, "refresh", "Ref", "mix_ref"),
+            ):
+                b.setFixedSize(26, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
-            btn_lock.setToolTip("Заблокировать экран")
-            btn_bri_dn.setToolTip("Уменьшить яркость экрана")
-            btn_bri_up.setToolTip("Увеличить яркость экрана")
-            btn_mix_ref.setToolTip("Обновить список программ в аудиомикшере")
-            btn_lock.clicked.connect(self.lock_screen_requested.emit)
-            btn_bri_dn.clicked.connect(lambda: self.brightness_step_requested.emit(-5))
-            btn_bri_up.clicked.connect(lambda: self.brightness_step_requested.emit(5))
-            btn_mix_ref.clicked.connect(self.app_mixer_refresh_requested.emit)
+                self._set_btn_svg(b, iname, "#E2E8F0", 12, fallback=fb)
+                self._bind_hint(b, hkey)
+            self._btn_lock.clicked.connect(self.lock_screen_requested.emit)
+            self._btn_bri_dn.clicked.connect(lambda: self.brightness_step_requested.emit(-5))
+            self._btn_bri_up.clicked.connect(lambda: self.brightness_step_requested.emit(5))
+            self._btn_mix_ref.clicked.connect(self.app_mixer_refresh_requested.emit)
             stat_top.addWidget(self._stats_lbl, 1)
-            stat_top.addWidget(btn_bri_dn)
-            stat_top.addWidget(btn_bri_up)
-            stat_top.addWidget(btn_lock)
-            stat_top.addWidget(btn_mix_ref)
+            stat_top.addWidget(self._btn_bri_dn)
+            stat_top.addWidget(self._btn_bri_up)
+            stat_top.addWidget(self._btn_lock)
+            stat_top.addWidget(self._btn_mix_ref)
             stv.addLayout(stat_top)
 
             self._sparkline = _SparklineWidget()
@@ -1567,15 +1887,17 @@ def create_island_widget(parent=None):
 
             clip_bar = QHBoxLayout()
             clip_bar.setSpacing(6)
-            clip_hint = QLabel("Локальная история буфера (клик — скопировать обратно):")
-            clip_hint.setStyleSheet("color: #94A3B8; font-size: 10px; background: transparent;")
-            btn_clip_ref = QPushButton("↻ Обновить")
-            btn_clip_ref.setFixedHeight(22)
-            btn_clip_ref.setCursor(Qt.PointingHandCursor)
-            self._btn_style_small(btn_clip_ref)
-            btn_clip_ref.clicked.connect(self.clipboard_refresh_requested.emit)
-            clip_bar.addWidget(clip_hint, 1)
-            clip_bar.addWidget(btn_clip_ref)
+            self._clip_hint = QLabel("Локальная история буфера (клик — скопировать обратно):")
+            self._clip_hint.setStyleSheet("color: #94A3B8; font-size: 10px; background: transparent;")
+            self._btn_clip_ref = QPushButton("Обновить")
+            self._btn_clip_ref.setFixedHeight(22)
+            self._btn_clip_ref.setCursor(Qt.PointingHandCursor)
+            self._btn_style_small(self._btn_clip_ref)
+            self._set_btn_svg(self._btn_clip_ref, "refresh", "#E2E8F0", 12, label="Обновить", fallback="Ref")
+            self._bind_hint(self._btn_clip_ref, "clip_ref")
+            self._btn_clip_ref.clicked.connect(self.clipboard_refresh_requested.emit)
+            clip_bar.addWidget(self._clip_hint, 1)
+            clip_bar.addWidget(self._btn_clip_ref)
             cv.addLayout(clip_bar)
 
             self._clip_list = QListWidget()
@@ -1590,6 +1912,58 @@ def create_island_widget(parent=None):
             self._tabs_stack.addWidget(pg_clip)
 
             extra_v.addWidget(self._tabs_stack, 1)
+
+            # ── Строка живой подсказки при наведении на любую иконку ─────
+            self._hover_hint_lbl = QLabel(_island_pack(self.model.lang)["hint_idle"])
+            self._hover_hint_lbl.setStyleSheet(
+                "QLabel { background: rgba(15,24,42,0.72); color: #93C5FD; "
+                "border: 1px solid rgba(56,189,248,0.18); border-radius: 7px; "
+                "font-size: 10px; padding: 2px 7px; }"
+            )
+            extra_v.addWidget(self._hover_hint_lbl)
+
+            # ── Раскрываемая по «?» легенда иконок ────────────────────────
+            self._legend_frame = QFrame(self._extra_row)
+            self._legend_frame.setStyleSheet(
+                "QFrame { background: rgba(10,17,32,0.88); "
+                "border: 1px solid rgba(56,189,248,0.24); border-radius: 8px; }"
+            )
+            leg_v = QVBoxLayout(self._legend_frame)
+            leg_v.setContentsMargins(6, 4, 6, 4)
+            leg_v.setSpacing(2)
+            r1 = QHBoxLayout()
+            r2 = QHBoxLayout()
+            r1.setSpacing(6)
+            r2.setSpacing(6)
+            for idx_lg, (lg_icon, lg_lbl_txt) in enumerate(_island_pack(self.model.lang)["legend"]):
+                cell = QHBoxLayout()
+                cell.setSpacing(3)
+                ic_l = QLabel("")
+                ic_l.setFixedSize(13, 13)
+                ic_l.setStyleSheet("border: none; background: transparent;")
+                pm = None
+                try:
+                    pm = _icons_mod.qpixmap(lg_icon, size=12, color="#93C5FD")
+                except Exception:
+                    pm = None
+                if pm is not None and hasattr(ic_l, "setPixmap"):
+                    ic_l.setPixmap(pm)
+                tx_l = QLabel(lg_lbl_txt)
+                tx_l.setStyleSheet("color: #CBD5E1; font-size: 9.5px; border: none; background: transparent;")
+                cell.addWidget(ic_l)
+                cell.addWidget(tx_l)
+                self._legend_chips.append((ic_l, tx_l, lg_icon))
+                if idx_lg < 6:
+                    r1.addLayout(cell)
+                else:
+                    r2.addLayout(cell)
+            r1.addStretch(1)
+            r2.addStretch(1)
+            leg_v.addLayout(r1)
+            leg_v.addLayout(r2)
+            self._legend_frame.hide()
+            extra_v.addWidget(self._legend_frame)
+
             self._extra_row.hide()
             root.addWidget(self._extra_row, 1)
 
@@ -1613,8 +1987,149 @@ def create_island_widget(parent=None):
             except Exception:
                 pass
 
+            self.set_language(self.model.lang)
             self.place_default()
             self.refresh_display()
+
+        def _set_btn_svg(self, btn: QPushButton, icon_name: str, color: str = "#E2E8F0", size: int = 14, *, label: str = "", fallback: str = "") -> None:
+            ic = None
+            try:
+                ic = _icons_mod.qicon(icon_name, size=size, color=color)
+            except Exception:
+                ic = None
+            if ic is not None and hasattr(btn, "setIcon"):
+                btn.setIcon(ic)
+                if _QSize is not None and hasattr(btn, "setIconSize"):
+                    btn.setIconSize(_QSize(size, size))
+                btn.setText(label)
+            else:
+                btn.setText(f"{fallback} {label}".strip() if label else fallback)
+
+        def _bind_hint(self, wdg, key: str) -> None:
+            self._hover_keys[id(wdg)] = key
+            if hasattr(wdg, "installEventFilter"):
+                try:
+                    wdg.installEventFilter(self)
+                except Exception:
+                    pass
+
+        def _toggle_legend(self) -> None:
+            self._legend_open = not self._legend_open
+            self._legend_frame.setVisible(self._legend_open)
+            self._set_btn_svg(
+                self._btn_help,
+                "help",
+                "#38BDF8" if self._legend_open else "#E2E8F0",
+                13,
+                fallback="?",
+            )
+            if self._expanded:
+                self.setFixedSize(self._EXPANDED_W, self._target_expanded_h())
+                self.place_default()
+            self._sync_anim_timer()
+
+        def _target_expanded_h(self) -> int:
+            return self._LEGEND_H if self._legend_open else self._EXPANDED_H
+
+        def set_language(self, lang: str) -> None:
+            self.model.set_language(lang)
+            pack = _island_pack(self.model.lang)
+            tips = pack["tips"]
+            ptxt = pack["txt"]
+            tab_labels = pack["tabs"]
+            for tid, btn in self._tab_buttons.items():
+                lbl = tab_labels.get(tid, tid)
+                col = "#FFFFFF" if tid == self.model.active_tab else "#CBD5E1"
+                self._set_btn_svg(btn, _TAB_ICON_NAMES.get(tid, "sparkle"), col, 12, label=lbl, fallback=lbl[:3])
+
+            all_map = (
+                (self._btn_pin, "pin"),
+                (self._btn_mic, "mic"),
+                (self._btn_open, "open"),
+                (self._btn_chat, "chat"),
+                (self._btn_pomo, "pomo"),
+                (self._btn_awake, "awake"),
+                (self._btn_color, "color"),
+                (self._btn_dictate, "dictate"),
+                (self._btn_translate, "translate"),
+                (self._btn_help, "help"),
+                (self._btn_hide, "hide"),
+                (self._btn_prev, "prev"),
+                (self._btn_play, "play"),
+                (self._btn_next, "next"),
+                (self._btn_stop, "stop"),
+                (self._btn_park_now, "park"),
+                (self._btn_palette, "palette"),
+                (self._btn_pairdrop_quick, "pairdrop"),
+                (self._btn_vol_dn, "vol_dn"),
+                (self._btn_vol_up, "vol_up"),
+                (self._btn_sh_add, "sh_add"),
+                (self._btn_sh_pair, "sh_pair"),
+                (self._btn_shelf_clear, "sh_clear"),
+                (self._btn_tmr_add, "tmr_add"),
+                (self._btn_sw_tog, "sw_tog"),
+                (self._btn_sw_rst, "sw_rst"),
+                (self._btn_lock, "lock"),
+                (self._btn_bri_dn, "bri_dn"),
+                (self._btn_bri_up, "bri_up"),
+                (self._btn_mix_ref, "mix_ref"),
+                (self._btn_clip_ref, "clip_ref"),
+                (self._btn_done, "done"),
+                (self._btn_proactive, "proactive"),
+                (self._btn_meeting, "meeting"),
+            )
+            ru_tips = _ISLAND_I18N["en"]["tips"] if self.model.lang != "ru" else _ISLAND_I18N["ru"]["tips"]
+            for wdg, k in all_map:
+                t = tips.get(k) or ru_tips.get(k, "")
+                if t and hasattr(wdg, "setToolTip"):
+                    wdg.setToolTip(t)
+                    if hasattr(wdg, "setToolTipDuration"):
+                        wdg.setToolTipDuration(12000)
+            for tid, btn in self._tab_buttons.items():
+                tk = f"tab_{tid}"
+                t = tips.get(tk) or ru_tips.get(tk, "")
+                if t and hasattr(btn, "setToolTip"):
+                    btn.setToolTip(t)
+
+            self._set_btn_svg(self._btn_park_now, "park", "#E2E8F0", 12, label=ptxt["park_btn"], fallback=ptxt["park_btn"])
+            self._set_btn_svg(self._btn_palette, "command", "#E2E8F0", 12, label=ptxt["palette_btn"], fallback=ptxt["palette_btn"])
+            self._set_btn_svg(self._btn_pairdrop_quick, "phone", "#E2E8F0", 12, label=ptxt["pairdrop_btn"], fallback=ptxt["pairdrop_btn"])
+            self._set_btn_svg(self._btn_sh_add, "plus", "#E2E8F0", 12, label=ptxt["sh_add_btn"], fallback=ptxt["sh_add_btn"])
+            self._set_btn_svg(self._btn_sh_pair, "phone", "#E2E8F0", 12, label=ptxt["sh_pair_btn"], fallback=ptxt["sh_pair_btn"])
+            self._set_btn_svg(self._btn_clip_ref, "refresh", "#E2E8F0", 12, label=ptxt["clip_ref_btn"], fallback=ptxt["clip_ref_btn"])
+            self._set_btn_svg(self._btn_meeting, "video", "#ECFDF5", 12, label=ptxt["meeting_btn"], fallback=ptxt["meeting_btn"])
+            self._set_btn_svg(self._btn_confirm_yes, "check", "#ECFDF5", 11, label=ptxt["confirm_yes"], fallback=ptxt["confirm_yes"])
+            self._set_btn_svg(self._btn_confirm_no, "close", "#FEE2E2", 11, label=ptxt["confirm_no"], fallback=ptxt["confirm_no"])
+            self._shelf_hint.setText(ptxt["shelf_hint"])
+            self._tmr_label_in.setPlaceholderText(ptxt["tmr_ph"])
+            self._clip_hint.setText(ptxt["clip_hint"])
+            self._hover_hint_lbl.setText(pack["hint_idle"])
+
+            for (_ic_l, tx_l, _iname), (_li, ltxt) in zip(self._legend_chips, pack["legend"]):
+                tx_l.setText(ltxt)
+
+            self._last_shelf_sig = ()
+            self._last_timers_sig = ()
+            self._last_mixer_sig = ()
+            self._last_clip_sig = ()
+            self.refresh_display()
+
+        def eventFilter(self, obj, event):  # noqa: N802
+            if _QEvent is not None and event is not None:
+                et = event.type()
+                key = self._hover_keys.get(id(obj))
+                if key:
+                    if et in (_QEvent.Enter, getattr(_QEvent, "HoverEnter", _QEvent.Enter)):
+                        pack = _island_pack(self.model.lang)
+                        fallback_tips = _ISLAND_I18N["en"]["tips"] if self.model.lang != "ru" else _ISLAND_I18N["ru"]["tips"]
+                        hint_txt = pack["tips"].get(key) or fallback_tips.get(key) or pack["hint_idle"]
+                        self._hover_hint_lbl.setText(hint_txt)
+                    elif et in (_QEvent.Leave, getattr(_QEvent, "HoverLeave", _QEvent.Leave)):
+                        self._hover_hint_lbl.setText(_island_pack(self.model.lang)["hint_idle"])
+            try:
+                return super().eventFilter(obj, event)
+            except AttributeError:
+                return False
 
         @staticmethod
         def _btn_style_small(btn: QPushButton) -> None:
@@ -1856,7 +2371,7 @@ def create_island_widget(parent=None):
             eased = 1.0 - pow(1.0 - self._anim_t, 3) if self._expanded else pow(self._anim_t, 2)
             cw, ch = self._compact_size()
             w = int(round(cw + (self._EXPANDED_W - cw) * eased))
-            h = int(round(ch + (self._EXPANDED_H - ch) * eased))
+            h = int(round(ch + (self._target_expanded_h() - ch) * eased))
             if self.width() != w or self.height() != h:
                 self.setFixedSize(w, h)
                 self.place_default()
@@ -1944,18 +2459,23 @@ def create_island_widget(parent=None):
             self.refresh_display()
 
         def _refresh_subwidgets(self, d: dict) -> None:
+            pack = _island_pack(self.model.lang)
+            ptxt = pack["txt"]
+            tab_labels = pack["tabs"]
             # Стили вкладок
             cur_tab = str(d.get("active_tab") or "home")
             idx = _TAB_IDS.index(cur_tab) if cur_tab in _TAB_IDS else 0
             if self._tabs_stack.currentIndex() != idx:
                 self._tabs_stack.setCurrentIndex(idx)
             for tid, btn in self._tab_buttons.items():
+                lbl = tab_labels.get(tid, tid)
                 if tid == cur_tab:
                     btn.setStyleSheet(
                         "QPushButton { background: rgba(56,189,248,0.28); color: #ffffff; "
                         "border: 1px solid rgba(56,189,248,0.65); border-radius: 9px; "
                         "font-size: 10px; font-weight: 700; padding: 0 7px; }"
                     )
+                    self._set_btn_svg(btn, _TAB_ICON_NAMES.get(tid, "sparkle"), "#FFFFFF", 12, label=lbl, fallback=lbl[:3])
                 else:
                     btn.setStyleSheet(
                         "QPushButton { background: rgba(23,34,53,0.65); color: #94A3B8; "
@@ -1963,6 +2483,7 @@ def create_island_widget(parent=None):
                         "font-size: 10px; padding: 0 7px; }"
                         "QPushButton:hover { color: #F1F5F9; background: rgba(56,189,248,0.18); }"
                     )
+                    self._set_btn_svg(btn, _TAB_ICON_NAMES.get(tid, "sparkle"), "#CBD5E1", 12, label=lbl, fallback=lbl[:3])
 
             # Медиа-инфо на вкладке Обзор
             if self.model.media.get("title"):
@@ -1973,7 +2494,7 @@ def create_island_widget(parent=None):
                 st_txt = "▶" if self.model.media.get("playing") else "⏸"
                 self._media_info_lbl.setText(f"{st_txt} {track_txt[:36]}" + (f" · {tstr}" if tstr else ""))
             else:
-                self._media_info_lbl.setText("Медиаплеер готов · крутите колесо для громкости")
+                self._media_info_lbl.setText(ptxt["media_idle"])
 
             # Полка (обновляем список только при изменении)
             shelf_sig = tuple((it.get("name"), it.get("size"), it.get("path")) for it in self.model.shelf_items)
@@ -1981,13 +2502,13 @@ def create_island_widget(parent=None):
                 self._last_shelf_sig = shelf_sig
                 self._shelf_list.clear()
                 if not self.model.shelf_items:
-                    ph = QListWidgetItem("Полка пуста — бросьте сюда любой файл или нажмите «＋ Файл»")
+                    ph = QListWidgetItem(ptxt["shelf_empty"])
                     ph.setFlags(Qt.NoItemFlags)
                     self._shelf_list.addItem(ph)
                 else:
                     for it in self.model.shelf_items:
                         sz = fmt_bytes(it.get("size") or 0)
-                        row_it = QListWidgetItem(f"📄 {it['name']} · {sz}")
+                        row_it = QListWidgetItem(f"{it['name']} · {sz}")
                         row_it.setData(Qt.UserRole, str(it.get("path") or ""))
                         row_it.setData(Qt.UserRole + 1, str(it.get("name") or ""))
                         row_it.setToolTip("Потяните мышкой наружу (Drag-out) или кликните дважды для открытия")
@@ -2000,7 +2521,7 @@ def create_island_widget(parent=None):
                 self._last_timers_sig = timers_sig
                 self._timers_list.clear()
                 if not timers_list:
-                    ph_t = QListWidgetItem("Нет активных таймеров — выберите пресет 5м / 15м / 25м / 45м")
+                    ph_t = QListWidgetItem(ptxt["timers_empty"])
                     ph_t.setFlags(Qt.NoItemFlags)
                     self._timers_list.addItem(ph_t)
                 else:
@@ -2011,7 +2532,7 @@ def create_island_widget(parent=None):
                         item_t.setToolTip("Клик — пауза/продолжить · Двойной клик — удалить")
                         self._timers_list.addItem(item_t)
             sw = d.get("stopwatch") or {}
-            self._sw_lbl.setText(f"⏱ Секундомер: {sw.get('elapsed_str', '00:00')}" + (" (идёт)" if sw.get("running") else ""))
+            self._sw_lbl.setText(ptxt["sw_lbl"].format(t=sw.get("elapsed_str", "00:00")) + (ptxt["sw_run"] if sw.get("running") else ""))
 
             # Телеметрия & Микшер приложений
             tel = d.get("telemetry") or {}
@@ -2022,7 +2543,7 @@ def create_island_widget(parent=None):
                 gpu_s = f" · GPU {float(gpu_v):.0f}%" if gpu_v is not None else ""
                 net_s = f" · ↓{float(tel.get('net_rx_kbps', 0.0)):.0f} ↑{float(tel.get('net_tx_kbps', 0.0)):.0f} КБ/с"
                 bp = tel.get("battery_pct")
-                bat_s = f" · 🔋{int(bp)}%" if bp is not None else ""
+                bat_s = f" · BAT {int(bp)}%" if bp is not None else ""
                 self._stats_lbl.setText(f"CPU {cpu_s} · RAM {ram_s}{gpu_s}{net_s}{bat_s}")
                 self._sparkline.set_series(
                     tel.get("cpu_history") or [],
@@ -2035,13 +2556,13 @@ def create_island_widget(parent=None):
                 self._last_mixer_sig = mix_sig
                 self._mixer_list.clear()
                 if not self.model.audio_sessions:
-                    ph_m = QListWidgetItem("Нажмите ↻ чтобы загрузить активные аудиопотоки программ")
+                    ph_m = QListWidgetItem(ptxt["mixer_empty"])
                     ph_m.setFlags(Qt.NoItemFlags)
                     self._mixer_list.addItem(ph_m)
                 else:
                     for s in self.model.audio_sessions:
-                        mu = "🔇" if s.get("muted") else "🔊"
-                        row_m = QListWidgetItem(f"{mu} {s['name']} · {int(s.get('volume_pct', 100))}%")
+                        mu = "MUTE" if s.get("muted") else "VOL"
+                        row_m = QListWidgetItem(f"[{mu}] {s['name']} · {int(s.get('volume_pct', 100))}%")
                         row_m.setData(Qt.UserRole, str(s["name"]))
                         row_m.setData(Qt.UserRole + 1, int(s.get("volume_pct", 100)))
                         row_m.setData(Qt.UserRole + 2, bool(s.get("muted", False)))
@@ -2053,7 +2574,7 @@ def create_island_widget(parent=None):
                 self._last_clip_sig = clip_sig
                 self._clip_list.clear()
                 if not self.model.clipboard_items:
-                    ph_c = QListWidgetItem("История буфера пуста — скопируйте текст (Ctrl+C)")
+                    ph_c = QListWidgetItem(ptxt["clip_empty"])
                     ph_c.setFlags(Qt.NoItemFlags)
                     self._clip_list.addItem(ph_c)
                 else:
@@ -2061,7 +2582,7 @@ def create_island_widget(parent=None):
                         preview = str(it.get("text") or "").replace("\n", " ⏎ ").strip()
                         if len(preview) > 58:
                             preview = preview[:57] + "…"
-                        row_c = QListWidgetItem(f"📋 {preview}")
+                        row_c = QListWidgetItem(preview)
                         row_c.setData(Qt.UserRole, str(it.get("text") or ""))
                         self._clip_list.addItem(row_c)
 
@@ -2117,8 +2638,8 @@ def create_island_widget(parent=None):
             self._eq_spacer.setVisible(self._audio_bars_on)
 
             if self._proactive_beacon and isinstance(self._proactive_action, dict):
-                act_lbl = str(self._proactive_action.get("label") or "Выполнить")[:20]
-                self._btn_proactive.setText(f"✦ {act_lbl}")
+                act_lbl = str(self._proactive_action.get("label") or _island_pack(self.model.lang)["txt"]["proactive_btn"])[:20]
+                self._set_btn_svg(self._btn_proactive, "sparkle", "#E0F2FE", 12, label=act_lbl, fallback=act_lbl)
                 self._btn_proactive.setVisible(True)
             else:
                 self._btn_proactive.setVisible(False)
@@ -2139,6 +2660,7 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(23,34,53,0.75); color: #94A3B8; "
                 "border: 1px solid rgba(56,189,248,0.2); border-radius: 10px; font-size: 11px; }"
             )
+            self._set_btn_svg(self._btn_pin, "pin", "#FFFFFF" if self.model.pinned else "#94A3B8", 13, fallback="Pin")
             self._btn_awake.setStyleSheet(
                 "QPushButton { background: rgba(245,158,11,0.32); color: #FEF3C7; "
                 "border: 1px solid rgba(245,158,11,0.7); border-radius: 10px; font-size: 11px; }"
@@ -2146,7 +2668,8 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(23,34,53,0.88); color: #f1f5f9; "
                 "border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; font-size: 11px; }"
             )
-            self._btn_hide.setToolTip("Закрыть подсказку" if self._proactive_beacon else "Скрыть Островок")
+            self._set_btn_svg(self._btn_awake, "coffee", "#FDE68A" if self.model.keep_awake else "#E2E8F0", 13, fallback="Awake")
+            self._btn_hide.setToolTip(_island_pack(self.model.lang)["tips"].get("hide", "Скрыть Островок"))
             self._btn_mic.setStyleSheet(
                 "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
                 "border: 1px solid rgba(16,185,129,0.55); border-radius: 10px; font-size: 11px; }"
@@ -2154,6 +2677,7 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(255,255,255,0.08); color: #9CA3AF; "
                 "border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 11px; }"
             )
+            self._set_btn_svg(self._btn_mic, "mic", "#34D399" if self.model.wake_enabled else "#9CA3AF", 13, fallback="Mic")
 
             # Если свернут и изменён минимальный режим — обновить базовый размер
             if not self._expanded and self._anim_t <= 0.02:
@@ -2167,6 +2691,7 @@ def create_island_widget(parent=None):
             self.update()
 
         def contextMenuEvent(self, event) -> None:  # noqa: N802
+            m = _island_pack(self.model.lang).get("menu", _ISLAND_I18N["ru"]["menu"])
             menu = QMenu(self)
             menu.setStyleSheet(
                 "QMenu { background:#0b111d; color:#f1f5f9; border:1px solid rgba(56,189,248,0.34); "
@@ -2174,19 +2699,19 @@ def create_island_widget(parent=None):
                 "QMenu::item { padding:6px 14px; border-radius:6px; } "
                 "QMenu::item:selected { background:#0284c7; color:#ffffff; }"
             )
-            menu.addAction("💬 Спросить Ноя", self.chat_focus_requested.emit)
-            menu.addAction("⌘ Открыть панель Ноя", self.open_panel_requested.emit)
-            menu.addAction("⚡ Быстрая палитра команд", self.open_palette_requested.emit)
+            menu.addAction(f"💬 {m['ask']}", self.chat_focus_requested.emit)
+            menu.addAction(f"⌘ {m['panel']}", self.open_panel_requested.emit)
+            menu.addAction(f"⚡ {m['palette']}", self.open_palette_requested.emit)
             menu.addAction(
-                "🎤 Выключить уши" if self.model.wake_enabled else "🎤 Включить уши",
+                f"🎤 {m['ears_off']}" if self.model.wake_enabled else f"🎤 {m['ears_on']}",
                 self.mic_toggle_requested.emit,
             )
             menu.addSeparator()
             menu.addAction(
-                "📌 Открепить Островок" if self.model.pinned else "📌 Закрепить раскрытым",
+                f"📌 {m['unpin']}" if self.model.pinned else f"📌 {m['pin']}",
                 self._toggle_pin,
             )
-            act_min = menu.addAction("▫️ Минималистичный режим")
+            act_min = menu.addAction(f"▫️ {m['minimal']}")
             act_min.setCheckable(True)
             act_min.setChecked(self.model.minimal_mode)
             act_min.triggered.connect(lambda chk: (
@@ -2194,7 +2719,7 @@ def create_island_widget(parent=None):
                 self.settings_changed.emit({"island_minimal": bool(chk)}),
                 self.refresh_display(),
             ))
-            act_pet = menu.addAction("🤖 Питомец «Микро-Ной» в капсуле")
+            act_pet = menu.addAction(f"🤖 {m['pet']}")
             act_pet.setCheckable(True)
             act_pet.setChecked(self.model.pet_enabled)
             act_pet.triggered.connect(lambda chk: (
@@ -2202,8 +2727,8 @@ def create_island_widget(parent=None):
                 self.settings_changed.emit({"island_pet": bool(chk)}),
                 self.refresh_display(),
             ))
-            scr_menu = menu.addMenu("🖥 Экран Островка")
-            a_prim = scr_menu.addAction("Основной монитор")
+            scr_menu = menu.addMenu(f"🖥 {m['screen']}")
+            a_prim = scr_menu.addAction(m["scr_primary"])
             a_prim.setCheckable(True)
             a_prim.setChecked(self.model.screen_mode == "primary")
             a_prim.triggered.connect(lambda: (
@@ -2211,7 +2736,7 @@ def create_island_widget(parent=None):
                 self.settings_changed.emit({"island_screen_mode": "primary"}),
                 self.place_default(),
             ))
-            a_cur = scr_menu.addAction("Следовать за курсором")
+            a_cur = scr_menu.addAction(m["scr_cursor"])
             a_cur.setCheckable(True)
             a_cur.setChecked(self.model.screen_mode == "cursor")
             a_cur.triggered.connect(lambda: (
@@ -2219,7 +2744,7 @@ def create_island_widget(parent=None):
                 self.settings_changed.emit({"island_screen_mode": "cursor"}),
                 self.place_default(),
             ))
-            act_fs = menu.addAction("🎮 Автоскрытие в играх / видео")
+            act_fs = menu.addAction(f"🎮 {m['fs_hide']}")
             act_fs.setCheckable(True)
             act_fs.setChecked(self.model.auto_hide_fullscreen)
             act_fs.triggered.connect(lambda chk: (
@@ -2229,30 +2754,30 @@ def create_island_widget(parent=None):
             ))
             menu.addSeparator()
             menu.addAction(
-                "☕ Выключить «Не спать»" if self.model.keep_awake else "☕ Кофе: Не усыплять ПК",
+                f"☕ {m['awake_off']}" if self.model.keep_awake else f"☕ {m['awake_on']}",
                 self._on_keep_awake_clicked,
             )
-            menu.addAction("🎨 Пипетка цвета (HEX)", self.color_pick_requested.emit)
-            menu.addAction("🌐 Перевести экран (OCR)", self.screen_translate_requested.emit)
-            menu.addAction("🎙 Голосовая диктовка", self.dictation_toggle_requested.emit)
-            pomo_menu = menu.addMenu("🍅 Фокус и Таймеры")
-            pomo_menu.addAction("Фокус 25 мин", lambda: (self.model.start_pomodoro(25, "Фокус"), self.refresh_display()))
-            pomo_menu.addAction("Спринт 45 мин", lambda: (self.model.start_pomodoro(45, "Спринт"), self.refresh_display()))
-            pomo_menu.addAction("Перерыв 5 мин", lambda: (self.model.start_pomodoro(5, "Перерыв"), self.refresh_display()))
+            menu.addAction(f"🎨 {m['color']}", self.color_pick_requested.emit)
+            menu.addAction(f"🌐 {m['translate']}", self.screen_translate_requested.emit)
+            menu.addAction(f"🎙 {m['dictate']}", self.dictation_toggle_requested.emit)
+            pomo_menu = menu.addMenu(f"🍅 {m['pomo_menu']}")
+            pomo_menu.addAction(m["focus_25"], lambda: (self.model.start_pomodoro(25, m["focus_lbl"]), self.refresh_display()))
+            pomo_menu.addAction(m["sprint_45"], lambda: (self.model.start_pomodoro(45, m["sprint_lbl"]), self.refresh_display()))
+            pomo_menu.addAction(m["break_5"], lambda: (self.model.start_pomodoro(5, m["break_lbl"]), self.refresh_display()))
             pomo_menu.addSeparator()
-            pomo_menu.addAction("⏱ Быстрый таймер 5 мин", lambda: self._start_quick_timer(5, "Перерыв"))
-            pomo_menu.addAction("⏱ Быстрый таймер 15 мин", lambda: self._start_quick_timer(15, "Короткий"))
+            pomo_menu.addAction(f"⏱ {m['tmr_5']}", lambda: self._start_quick_timer(5, m["break_lbl"]))
+            pomo_menu.addAction(f"⏱ {m['tmr_15']}", lambda: self._start_quick_timer(15, m["short_lbl"]))
             snap = self.model.pomodoro_snapshot()
             if snap.get("active"):
                 pomo_menu.addAction(
-                    "▶ Продолжить" if snap.get("paused") else "⏸ Пауза",
+                    f"▶ {m['resume']}" if snap.get("paused") else f"⏸ {m['pause']}",
                     self.pomodoro_toggle_requested.emit,
                 )
-                pomo_menu.addAction("↺ Сбросить Pomodoro", lambda: (self.model.reset_pomodoro(), self.refresh_display()))
+                pomo_menu.addAction(f"↺ {m['reset_pomo']}", lambda: (self.model.reset_pomodoro(), self.refresh_display()))
             if self.model.shelf_items:
-                menu.addAction("🧹 Очистить полку файлов", self.shelf_clear_requested.emit)
+                menu.addAction(f"🧹 {m['clear_shelf']}", self.shelf_clear_requested.emit)
             menu.addSeparator()
-            menu.addAction("Скрыть Островок", self._on_hide_clicked)
+            menu.addAction(m["hide"], self._on_hide_clicked)
             menu.exec(event.globalPos())
 
         def dragEnterEvent(self, event) -> None:  # noqa: N802

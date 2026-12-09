@@ -6444,12 +6444,18 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 eng = TeachGuideEngine()
                 core._teach_engine = eng
             act = str(message.get("action") or "status").strip().lower()
+            _cfg_obj = getattr(core, "_config", None)
+            _ui_lang = str(
+                message.get("lang")
+                or ((_cfg_obj.get("ui") or {}).get("language") if isinstance(_cfg_obj, dict) else "ru")
+                or "ru"
+            ).strip().lower()
             if act == "list":
-                bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(), **eng.snapshot()})
+                bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(lang=_ui_lang), **eng.snapshot()})
                 return
             if act == "start":
                 payload = message.get("steps") or str(message.get("recipe") or "first_run")
-                st = eng.start_guide(payload, title=str(message.get("title") or ""))
+                st = eng.start_guide(payload, title=str(message.get("title") or ""), lang=_ui_lang)
                 bus.send({"type": "teach.state", "action": act, **st})
                 return
             if act == "next":

@@ -42,6 +42,8 @@ const state = {
   webgl: false,
   error: '',
   paused: false,
+  blitMode: false,
+  vrmHeadY: 1.44,
   mode: 'vrm',            // vrm | glb | fallback
   style: 'android',
   cameraMode: 'portrait', // portrait | bust | full
@@ -127,9 +129,11 @@ let fallbackRig = null;
 let vrmLookTarget = null;
 let groundShadow = null;
 let ambientAura = null;
+let hemiLight = null;
 let rimLight = null;
 let keyLight = null;
 let fillLight = null;
+let auraFrameCounter = 0;
 let loadNonce = 0;
 let loadedModelUrl = '';
 let pendingModelUrl = '';
@@ -202,13 +206,13 @@ function initThree() {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const maxDpr = (window.innerWidth || 200) <= 280 ? 1.5 : 2.0;
+    const maxDpr = (window.innerWidth || 200) <= 280 ? 1.25 : 1.5;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(window.innerWidth || 200, window.innerHeight || 200, false);
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 0.94;
 
     scene = new THREE.Scene();
     scene.background = null;
@@ -226,24 +230,24 @@ function initThree() {
     camera.position.set(0, 1.44, 2.25);
     camera.lookAt(0, 1.44, 0);
 
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 1.50);
-    scene.add(hemi);
+    hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x334155, 0.88);
+    scene.add(hemiLight);
 
-    keyLight = new THREE.DirectionalLight(0xfff8f0, 2.05);
+    keyLight = new THREE.DirectionalLight(0xfff7ed, 1.38);
     keyLight.position.set(1.25, 2.15, 2.35);
     scene.add(keyLight);
 
-    fillLight = new THREE.DirectionalLight(0xbae6fd, 0.96);
+    fillLight = new THREE.DirectionalLight(0xbae6fd, 0.56);
     fillLight.position.set(-1.7, 1.35, 1.45);
     scene.add(fillLight);
 
-    rimLight = new THREE.PointLight(STATE_HEX.idle, 1.95, 5.5);
+    rimLight = new THREE.PointLight(STATE_HEX.idle, 1.25, 5.5);
     rimLight.position.set(0.25, 1.56, -0.82);
     scene.add(rimLight);
 
     ambientAura = createAmbientAura();
     if (ambientAura) {
-      hemi.add(ambientAura);
+      hemiLight.add(ambientAura);
     }
 
     state.webgl = true;
@@ -381,18 +385,22 @@ function stepAmbientAura(dt, nowS) {
   const baseR = Number(state.auraRadius) || 0.55;
   const arr = posAttr.array;
 
-  for (let i = 0; i < seeds.length; i += 1) {
-    const s = seeds[i];
-    const t = nowS * s.speed * speedMul + s.phase;
-    const radPulse = 1.0 + Math.sin(nowS * 2.1 + s.phase) * 0.10 + sp * 0.14 + (state.beatLevel || 0) * 0.18 - (state.hovered ? 0.12 : 0.0);
-    const orbitR = baseR * (0.78 + (s.rad - 0.42) * 1.35) * radPulse;
-    const rise = ((state.petImpulse || 0) + (state.tapImpulse || 0)) * 0.14 * ((i % 3) * 0.4 + 0.5);
-    const yLift = isThink ? 0.24 : (state.sleeping ? -0.18 : 0.0);
-    arr[i * 3] = Math.cos(t) * orbitR;
-    arr[i * 3 + 1] = baseCY + s.yOff * (baseR * 1.45) + yLift + Math.sin(nowS * s.bobFreq + s.phase) * 0.075 + rise;
-    arr[i * 3 + 2] = Math.sin(t) * orbitR - 0.08;
+  auraFrameCounter = (auraFrameCounter + 1) & 1;
+  const highActivity = state.speaking || state.hovered || state.beatLevel > 0.02 || isAct || isThink;
+  if (highActivity || auraFrameCounter === 0) {
+    for (let i = 0; i < seeds.length; i += 1) {
+      const s = seeds[i];
+      const t = nowS * s.speed * speedMul + s.phase;
+      const radPulse = 1.0 + Math.sin(nowS * 2.1 + s.phase) * 0.10 + sp * 0.14 + (state.beatLevel || 0) * 0.18 - (state.hovered ? 0.12 : 0.0);
+      const orbitR = baseR * (0.78 + (s.rad - 0.42) * 1.35) * radPulse;
+      const rise = ((state.petImpulse || 0) + (state.tapImpulse || 0)) * 0.14 * ((i % 3) * 0.4 + 0.5);
+      const yLift = isThink ? 0.24 : (state.sleeping ? -0.18 : 0.0);
+      arr[i * 3] = Math.cos(t) * orbitR;
+      arr[i * 3 + 1] = baseCY + s.yOff * (baseR * 1.45) + yLift + Math.sin(nowS * s.bobFreq + s.phase) * 0.075 + rise;
+      arr[i * 3 + 2] = Math.sin(t) * orbitR - 0.08;
+    }
+    posAttr.needsUpdate = true;
   }
-  posAttr.needsUpdate = true;
 
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
   _targetRimColor.setHex(hex);
@@ -931,7 +939,7 @@ function buildFaceRig(root, vrmObj, bones, _archInfo) {
   let morphEmotionCount = 0;
   let jawMeshNode = null;
 
-  if (root) {
+  if (root && !(vrmObj && vrmObj.expressionManager && hasVrmMouth)) {
     root.traverse((obj) => {
       if (!obj.isMesh) return;
       const mn = String(obj.name || '').toLowerCase();
@@ -966,16 +974,14 @@ function buildFaceRig(root, vrmObj, bones, _archInfo) {
         };
         for (const [k, idx] of Object.entries(dict)) {
           const kl = String(k || '').toLowerCase();
-          if (/(mouth_?open|mouse_?open|jaw_?open|jawopen|open_?mouth|jaw_?drop|viseme_aa|v_aa|mth_a|fcl_mth_a|fcl_mth_large|lip_a|mouth_a|^aa$|^ah$|рот|челюст|あ)/.test(kl)) {
+          if (/(mouth_?open|mouse_?open|jaw_?open|jawopen|open_?mouth|jaw_?drop|viseme_aa|v_aa|mth_a|fcl_mth_a|lip_a|mouth_a|^aa$|^ah$|рот|челюст|あ)/.test(kl)) {
             entry.mouthOpenIdx.push(idx);
           } else if (/(viseme_ih|viseme_ee|v_ih|v_e|mth_i|mth_e|fcl_mth_i|fcl_mth_e|lip_i|lip_e|mouth_wide|^ih$|^ee$|い|え)/.test(kl)) {
             entry.mouthWideIdx.push(idx);
           } else if (/(viseme_ou|viseme_oh|viseme_oo|v_ou|v_oh|mth_u|mth_o|fcl_mth_u|fcl_mth_o|lip_u|lip_o|mouthfunnel|mouthpucker|mouth_funnel|mouth_pucker|^ou$|^oh$|う|お)/.test(kl)) {
             entry.mouthRoundIdx.push(idx);
-          } else if (/(viseme_pp|viseme_ff|viseme_th|viseme_dd|viseme_kk|viseme_ch|viseme_ss|viseme_nn|viseme_rr|mouthlowerdown|mouthupperup|jawforward)/.test(kl)) {
+          } else if (/(viseme_pp|viseme_ff|viseme_th|viseme_dd|viseme_kk|viseme_ch|viseme_ss|viseme_nn|viseme_rr)/.test(kl)) {
             entry.mouthConsIdx.push(idx);
-          } else if (/fcl_mth_up|fcl_mth_down|lip_up|lip_down/.test(kl)) {
-            entry.mouthOpenIdx.push(idx);
           }
 
           if (/(eyeblink|eye_?close|fcl_eye_close|blink)/.test(kl)) {
@@ -984,15 +990,15 @@ function buildFaceRig(root, vrmObj, bones, _archInfo) {
             else entry.blinkIdx.push(idx);
           }
           if (/eyewide|eye_?open/.test(kl)) entry.eyeWideIdx.push(idx);
-          if (/eyesquint|eye_?smile|fcl_eye_joy/.test(kl)) entry.eyeSquintIdx.push(idx);
+          if (/eyesquint|eye_?smile/.test(kl)) entry.eyeSquintIdx.push(idx);
           if (/brow.*up|fcl_brw_fun|fcl_brw_surprised/.test(kl)) entry.browUpIdx.push(idx);
           else if (/brow.*down|frown|squint|fcl_brw_angry|fcl_brw_sorrow/.test(kl)) entry.browDownIdx.push(idx);
-          if (/(smile|happy|mouthsmile|fcl_all_joy|fcl_mth_joy|face_happy|^joy$|улыб)/.test(kl)) entry.smileIdx.push(idx);
+          if (/(^smile$|mouthsmile|fcl_all_joy|face_happy|^joy$|улыб)/.test(kl)) entry.smileIdx.push(idx);
           if (/(mouthfrown|fcl_mth_sorrow|fcl_all_sorrow)/.test(kl)) entry.frownIdx.push(idx);
-          if (/cheek/.test(kl)) entry.cheekIdx.push(idx);
-          if (/(surprise|shock|fcl_all_surprised|face_surprise)/.test(kl)) entry.surpriseIdx.push(idx);
-          if (/angry|fcl_all_angry|face_angry/.test(kl)) entry.angryIdx.push(idx);
-          if (/sad|sorrow|face_sad/.test(kl)) entry.sadIdx.push(idx);
+          if (/^cheek/.test(kl)) entry.cheekIdx.push(idx);
+          if (/(^surprise|shock|fcl_all_surprised|face_surprise)/.test(kl)) entry.surpriseIdx.push(idx);
+          if (/(^angry|fcl_all_angry|face_angry)/.test(kl)) entry.angryIdx.push(idx);
+          if (/(^sad|sorrow|face_sad)/.test(kl)) entry.sadIdx.push(idx);
         }
         const mCnt = entry.mouthOpenIdx.length + entry.mouthWideIdx.length + entry.mouthRoundIdx.length + entry.mouthConsIdx.length;
         const bCnt = entry.blinkIdx.length + entry.blinkLIdx.length + entry.blinkRIdx.length;
@@ -2381,18 +2387,23 @@ async function loadExternalModel(url, kindHint = 'auto') {
         const vrm = gltf.userData && gltf.userData.vrm ? gltf.userData.vrm : null;
         if (vrm) {
           try {
-            VRMUtils.removeUnnecessaryVertices(gltf.scene);
-            if (typeof VRMUtils.combineSkeletons === 'function') {
-              VRMUtils.combineSkeletons(gltf.scene);
-            } else if (typeof VRMUtils.removeUnnecessaryJoints === 'function') {
-              VRMUtils.removeUnnecessaryJoints(gltf.scene);
-            }
             VRMUtils.rotateVRM0(vrm);
           } catch (_e) {}
           currentVrm = vrm;
           activeRoot = vrm.scene;
           state.mode = 'vrm';
           normalizeExternalRoot(activeRoot);
+          // Калибровка envMapIntensity на VRM MToon, чтобы кожа, глаза и светлая одежда не выгорали в белый
+          activeRoot.traverse((obj) => {
+            if (!obj.isMesh || !obj.material) return;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              if (typeof mat.envMapIntensity === 'number') {
+                mat.envMapIntensity = Math.min(mat.envMapIntensity, 0.22);
+              }
+            }
+          });
           modelArchetype = classifyLoadedModel(activeRoot, { url: normUrl, vrm, animations: gltf.animations || [], styleHint: kindHint });
           state.archetype = modelArchetype.archetype;
           state.subtype = modelArchetype.subtype;
@@ -2400,6 +2411,8 @@ async function loadExternalModel(url, kindHint = 'auto') {
           state.archetypeConfidence = modelArchetype.confidence;
 
           vrmRig = bindVrmBones(vrm);
+          const fp = findExternalFocusPoint(activeRoot);
+          state.vrmHeadY = (fp && fp.headPos) ? Number(fp.headPos.y) || 1.44 : 1.44;
           if (modelArchetype.hasWings || modelArchetype.hasTail || modelArchetype.hasEars) {
             creatureRig = bindCreatureRig(activeRoot, vrmRig ? vrmRig.bones : null, modelArchetype);
           }
@@ -2415,7 +2428,7 @@ async function loadExternalModel(url, kindHint = 'auto') {
           if (vrm.lookAt) {
             try {
               vrmLookTarget = new THREE.Object3D();
-              vrmLookTarget.position.set(0, 1.48, 1.8);
+              vrmLookTarget.position.set(0, state.vrmHeadY, 1.8);
               scene.add(vrmLookTarget);
               vrm.lookAt.target = vrmLookTarget;
             } catch (_e) {
@@ -2494,6 +2507,9 @@ async function loadExternalModel(url, kindHint = 'auto') {
       scene.add(groundShadow);
 
       fitCameraToObject(activeRoot);
+      if (renderer) {
+        renderer.toneMappingExposure = currentVrm ? 0.88 : 0.96;
+      }
       updateTriangleCount();
       return {
         ok: true,
@@ -2629,22 +2645,33 @@ function stepDynamicLighting(dt, nowS) {
   const k = Math.min(1.0, Math.max(0.05, (dt || 0.016) * 6.0));
   rimLight.color.lerp(_targetRimColor, k);
 
-  const pulse = (state.speaking ? state.mouth * 0.55 : 0.0)
-    + state.beatLevel * 0.85
-    + (state.hovered ? 0.32 : 0.0)
-    + state.petImpulse * 0.45
-    + (state.tapImpulse || 0) * 0.55
-    + proPulse * 0.48;
-  const breathLight = Math.sin(nowS * 1.4 * moodP.breathSpeed) * 0.08;
+  const isVrmModel = Boolean(currentVrm);
+  const keyScale = isVrmModel ? 0.62 : 0.86;
+  const rimScale = isVrmModel ? 0.68 : 0.88;
+  const pulse = (state.speaking ? state.mouth * 0.35 : 0.0)
+    + state.beatLevel * 0.55
+    + (state.hovered ? 0.22 : 0.0)
+    + state.petImpulse * 0.32
+    + (state.tapImpulse || 0) * 0.38
+    + proPulse * 0.34;
+  const breathLight = Math.sin(nowS * 1.4 * moodP.breathSpeed) * 0.06;
   const tiredScale = state.mood === 'tired' ? 0.86 : 1.0;
-  const targetRimInt = state.sleeping
-    ? 1.15 + breathLight * 0.5
-    : Math.min(3.4, (1.85 + pulse + breathLight) * tiredScale);
+  const targetRimInt = (state.sleeping
+    ? 0.90 + breathLight * 0.4
+    : Math.min(2.3, (1.28 + pulse + breathLight) * tiredScale)) * rimScale;
   rimLight.intensity += (targetRimInt - rimLight.intensity) * k;
 
   if (keyLight) {
-    const targetKey = state.sleeping ? 1.28 : ((state.hovered || state.hasProactiveHint ? 2.18 : 2.05) * (state.mood === 'tired' ? 0.92 : 1.0));
+    const targetKey = (state.sleeping ? 0.92 : ((state.hovered || state.hasProactiveHint ? 1.56 : 1.44) * (state.mood === 'tired' ? 0.92 : 1.0))) * keyScale;
     keyLight.intensity += (targetKey - keyLight.intensity) * k;
+  }
+  if (hemiLight) {
+    const targetHemi = (isVrmModel ? 0.58 : 0.88) * (state.sleeping ? 0.78 : 1.0);
+    hemiLight.intensity += (targetHemi - hemiLight.intensity) * k;
+  }
+  if (fillLight) {
+    const targetFill = isVrmModel ? 0.32 : 0.54;
+    fillLight.intensity += (targetFill - fillLight.intensity) * k;
   }
 }
 
@@ -2871,19 +2898,21 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   }
 
   if (sp > 0.05) {
-    const waveR = Math.sin(nowS * 3.1) * 0.5 + 0.5;
-    const waveL = Math.sin(nowS * 2.4 + 1.3) * 0.5 + 0.5;
-    armRFwd += sp * (0.28 + 0.20 * waveR);
-    armROut += sp * (0.14 + 0.08 * Math.sin(nowS * 2.1));
-    armRYaw -= sp * (0.12 + 0.16 * Math.sin(nowS * 1.8));
-    foreRFlex += sp * (0.68 + 0.26 * Math.sin(nowS * 3.1 - 0.45));
-    handRWave += sp * (0.34 * Math.sin(nowS * 4.4 - 0.8));
+    // Плавная асимметричная жестикуляция при разговоре (правая рука ведёт акцент, левая естественно балансирует)
+    const cadA = Math.sin(nowS * 2.15) * 0.5 + 0.5;
+    const cadB = Math.sin(nowS * 1.45 + 0.85) * 0.5 + 0.5;
+    const phrasePulse = Math.max(0.0, Math.sin(nowS * 0.92 + 0.3)) * 0.55 + 0.45;
+    armRFwd += sp * (0.24 + 0.18 * cadA * phrasePulse);
+    armROut += sp * (0.14 + 0.09 * Math.sin(nowS * 1.75));
+    armRYaw -= sp * (0.14 + 0.14 * Math.sin(nowS * 1.4));
+    foreRFlex += sp * (0.64 + 0.24 * Math.sin(nowS * 2.25 - 0.35) * phrasePulse);
+    handRWave += sp * (0.28 * Math.sin(nowS * 3.3 - 0.6));
 
-    armLFwd += sp * (0.14 + 0.14 * waveL);
-    armLOut += sp * (0.06 + 0.06 * Math.cos(nowS * 1.6));
-    armLYaw += sp * (0.10 * Math.cos(nowS * 1.9));
-    foreLFlex += sp * (0.48 + 0.22 * Math.sin(nowS * 2.4 + 0.8));
-    handLWave += sp * (0.24 * Math.cos(nowS * 3.8));
+    armLFwd += sp * (0.14 + 0.12 * cadB);
+    armLOut += sp * (0.08 + 0.06 * Math.cos(nowS * 1.35));
+    armLYaw += sp * (0.10 * Math.cos(nowS * 1.55));
+    foreLFlex += sp * (0.46 + 0.18 * Math.sin(nowS * 1.85 + 0.9));
+    handLWave += sp * (0.20 * Math.cos(nowS * 2.9));
     fingerMode = 'speak';
   } else if (isThink || actInfo.name === 'think') {
     const tk = actInfo.name === 'think' ? Math.max(0.75, actInfo.env) : 1.0;
@@ -2978,17 +3007,17 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const [cLFwd, cLOut, cLYaw, cLFore, cLHand] = clampArm(armLFwd, armLOut, armLYaw, foreLFlex, handLWave);
   const [cRFwd, cROut, cRYaw, cRFore, cRHand] = clampArm(armRFwd, armROut, armRYaw, foreRFlex, handRWave);
 
-  const sLFwd = smoothPoseVal('armLFwd', cLFwd, dt, 11.0, snapPose);
-  const sLOut = smoothPoseVal('armLOut', cLOut, dt, 11.0, snapPose);
-  const sLYaw = smoothPoseVal('armLYaw', cLYaw, dt, 11.0, snapPose);
-  const sLFore = smoothPoseVal('foreLFlex', cLFore, dt, 12.0, snapPose);
-  const sLHand = smoothPoseVal('handLWave', cLHand, dt, 14.0, snapPose);
+  const sLFwd = smoothPoseVal('armLFwd', cLFwd, dt, 8.8, snapPose);
+  const sLOut = smoothPoseVal('armLOut', cLOut, dt, 8.8, snapPose);
+  const sLYaw = smoothPoseVal('armLYaw', cLYaw, dt, 8.8, snapPose);
+  const sLFore = smoothPoseVal('foreLFlex', cLFore, dt, 10.2, snapPose);
+  const sLHand = smoothPoseVal('handLWave', cLHand, dt, 11.5, snapPose);
 
-  const sRFwd = smoothPoseVal('armRFwd', cRFwd, dt, 11.0, snapPose);
-  const sROut = smoothPoseVal('armROut', cROut, dt, 11.0, snapPose);
-  const sRYaw = smoothPoseVal('armRYaw', cRYaw, dt, 11.0, snapPose);
-  const sRFore = smoothPoseVal('foreRFlex', cRFore, dt, 12.0, snapPose);
-  const sRHand = smoothPoseVal('handRWave', cRHand, dt, 14.0, snapPose);
+  const sRFwd = smoothPoseVal('armRFwd', cRFwd, dt, 8.8, snapPose);
+  const sROut = smoothPoseVal('armROut', cROut, dt, 8.8, snapPose);
+  const sRYaw = smoothPoseVal('armRYaw', cRYaw, dt, 8.8, snapPose);
+  const sRFore = smoothPoseVal('foreRFlex', cRFore, dt, 10.2, snapPose);
+  const sRHand = smoothPoseVal('handRWave', cRHand, dt, 11.5, snapPose);
 
   // Сопряжённая ключица реагирует на подъём руки выше груди
   const shAutoL = Math.max(0.0, sLFwd - 0.35) * 0.14 + Math.max(0.0, sLOut - 0.30) * 0.18;
@@ -3165,46 +3194,71 @@ function stepFaceExpression(nowS) {
   if (!faceRig) return;
 
   const sp = state.speaking;
-  const mouthOpen = state.mouth;
+  const mouthOpen = sp ? Math.max(0.0, Math.min(1.0, state.mouth)) : 0.0;
   const moodP = getMoodProfile(state.mood);
   const wHappy = state.emoWeights.happy || 0;
   const wCurious = state.emoWeights.curious || 0;
   const wFocused = state.emoWeights.focused || 0;
   const wAlert = state.emoWeights.alert || 0;
 
-  const vAa = sp ? mouthOpen * (0.62 + 0.36 * Math.abs(Math.sin(nowS * 10.7))) : 0.0;
-  const vIh = sp ? mouthOpen * Math.max(0.0, (state.mouthWidth - 0.42) * 1.35) : 0.0;
-  const vOu = sp ? mouthOpen * Math.max(0.0, (0.58 - state.mouthWidth) * 1.35) : 0.0;
-  const vOh = sp ? mouthOpen * (0.40 + 0.25 * Math.cos(nowS * 7.3)) : 0.0;
-  const vCons = sp ? mouthOpen * Math.max(0.0, Math.sin(nowS * 19.0)) * 0.48 : 0.0;
+  // Нормализованный несуммирующий микшер гласных (сумма строго <= 0.76 * mouthOpen, челюсть не вылезает за подбородок)
+  let vAa = 0.0, vIh = 0.0, vOu = 0.0, vOh = 0.0, vEe = 0.0, vCons = 0.0;
+  if (sp && mouthOpen > 0.02) {
+    const cyc = (nowS * 5.8) % 5.0;
+    const slotW = (idx) => {
+      const dist = Math.min(Math.abs(cyc - idx), 5.0 - Math.abs(cyc - idx));
+      return dist < 1.15 ? 0.5 * (1.0 + Math.cos((dist / 1.15) * Math.PI)) : 0.0;
+    };
+    const wWidth = Math.max(0.0, Math.min(1.0, state.mouthWidth || 0.5));
+    let rA = slotW(0) + 0.35;
+    let rI = slotW(1) * (0.45 + wWidth * 0.75);
+    let rO = slotW(2) * (0.65 + (1.0 - wWidth) * 0.55);
+    let rE = slotW(3) * (0.45 + wWidth * 0.65);
+    let rU = slotW(4) * (0.40 + (1.0 - wWidth) * 0.60);
+    const total = Math.max(1e-4, rA + rI + rO + rE + rU);
+    const budget = Math.min(0.76, mouthOpen * 0.78);
+    vAa = (rA / total) * budget;
+    vIh = (rI / total) * budget;
+    vOh = (rO / total) * budget;
+    vEe = (rE / total) * budget;
+    vOu = (rU / total) * budget;
+    vCons = Math.min(0.28, mouthOpen * Math.max(0.0, Math.sin(nowS * 16.0)) * 0.32);
+  }
 
-  const speechBrowAccent = sp ? Math.max(0.0, mouthOpen - 0.36) * 0.24 : 0.0;
-  const proFriendly = state.hasProactiveHint ? (0.20 + 0.08 * Math.sin(nowS * 2.4)) : 0.0;
+  // При речи приглушаем эмоции вроде happy/relaxed (VRoid Fcl_ALL_Joy закрывает глаза и смещает рот!)
+  const exprDuck = sp ? Math.max(0.10, 1.0 - mouthOpen * 0.88) : 1.0;
+  const speechBrowAccent = sp ? Math.max(0.0, mouthOpen - 0.38) * 0.18 : 0.0;
+  const proFriendly = state.hasProactiveHint ? (0.08 + 0.04 * Math.sin(nowS * 2.2)) : 0.0;
 
-  const smileVal = Math.min(1.0, Math.max(
-    wHappy * (EMOTION_MAP.happy.happy || 0.88),
-    state.petImpulse * 0.82,
-    (state.tapImpulse || 0) * 0.68,
-    state.hovered ? 0.26 : 0.0,
-    moodP.smile,
+  const rawSmile = Math.max(
+    wHappy * (EMOTION_MAP.happy.happy || 0.72),
+    state.petImpulse * 0.65,
+    (state.tapImpulse || 0) * 0.45,
+    state.hovered ? 0.10 : 0.0,
+    Math.min(0.08, moodP.smile),
     proFriendly,
-  ));
-  const surpVal = Math.max(
-    wCurious * 0.46,
-    wAlert * 0.74,
-    (state.tapImpulse || 0) * 0.22,
-    speechBrowAccent * 0.55,
-    (faceRig.mouthSource === 'expressive-fallback' && sp) ? mouthOpen * 0.32 : 0.0,
   );
-  const relaxedVal = Math.min(1.0, Math.max(wFocused * 0.44, state.petImpulse * 0.55, state.mood === 'empathetic' ? 0.22 : 0.0));
-  const angryVal = state.aiState === 'error' ? 0.58 : 0.0;
-  const sadVal = state.sleeping ? 0.35 : (state.mood === 'tired' ? 0.14 : 0.0);
-  const downLidBias = state.lookY < -0.15 ? Math.min(0.11, (-state.lookY - 0.15) * 0.14) : 0.0;
-  const focusLidBias = wFocused * 0.10 + moodP.lidBias + (state.petImpulse > 0.2 ? state.petImpulse * 0.42 : 0.0);
+  const smileVal = Math.min(currentVrm ? 0.68 : 0.85, rawSmile * exprDuck);
+  const surpVal = Math.min(0.78, Math.max(
+    wCurious * 0.42,
+    wAlert * 0.66,
+    (state.tapImpulse || 0) * 0.18,
+    speechBrowAccent * 0.50,
+    (faceRig.mouthSource === 'expressive-fallback' && sp) ? mouthOpen * 0.30 : 0.0,
+  ) * (sp ? 0.75 : 1.0));
+  const relaxedVal = currentVrm
+    ? Math.min(0.28, Math.max(wFocused * 0.24, state.petImpulse * 0.30) * exprDuck)
+    : Math.min(0.50, Math.max(wFocused * 0.40, state.petImpulse * 0.48, state.mood === 'empathetic' ? 0.18 : 0.0) * exprDuck);
+  const angryVal = (state.aiState === 'error' ? 0.52 : 0.0) * exprDuck;
+  const sadVal = (state.sleeping ? 0.25 : (state.mood === 'tired' ? 0.12 : 0.0)) * exprDuck;
+
+  const downLidBias = state.lookY < -0.20 ? Math.min(0.08, (-state.lookY - 0.20) * 0.12) : 0.0;
+  const focusLidBias = wFocused * 0.06 + Math.min(0.05, moodP.lidBias) + (state.petImpulse > 0.25 ? state.petImpulse * 0.28 : 0.0);
   const effectiveBlink = state.sleeping
     ? Math.max(state.blink, 0.94)
     : Math.min(1.0, Math.max(state.blink, downLidBias + focusLidBias));
 
+  const useVrmExprOnly = Boolean(currentVrm && currentVrm.expressionManager && faceRig.hasVrmMouth);
   if (currentVrm && currentVrm.expressionManager) {
     const em = currentVrm.expressionManager;
     for (const k of faceRig.vrmExpr.blink) em.setValue(k, effectiveBlink);
@@ -3214,7 +3268,7 @@ function stepFaceExpression(nowS) {
     for (const k of faceRig.vrmExpr.ih) em.setValue(k, vIh);
     for (const k of faceRig.vrmExpr.ou) em.setValue(k, vOu);
     for (const k of faceRig.vrmExpr.oh) em.setValue(k, vOh);
-    for (const k of faceRig.vrmExpr.ee) em.setValue(k, vIh * 0.60);
+    for (const k of faceRig.vrmExpr.ee) em.setValue(k, vEe);
     for (const k of faceRig.vrmExpr.happy) em.setValue(k, smileVal);
     for (const k of faceRig.vrmExpr.surprised) em.setValue(k, surpVal);
     for (const k of faceRig.vrmExpr.relaxed) em.setValue(k, relaxedVal);
@@ -3222,34 +3276,41 @@ function stepFaceExpression(nowS) {
     for (const k of faceRig.vrmExpr.sad) em.setValue(k, sadVal);
   }
 
-  for (const mt of faceRig.morphGroups) {
-    for (const i of mt.mouthOpenIdx) mt.influences[i] = Math.min(1.0, vAa * 0.94 + mouthOpen * 0.20);
-    for (const i of mt.mouthWideIdx) mt.influences[i] = Math.min(1.0, vIh);
-    for (const i of mt.mouthRoundIdx) mt.influences[i] = Math.min(1.0, vOu + vOh * 0.5);
-    for (const i of mt.mouthConsIdx) mt.influences[i] = Math.min(1.0, vCons);
-    for (const i of mt.blinkIdx) mt.influences[i] = effectiveBlink;
-    for (const i of mt.blinkLIdx) mt.influences[i] = effectiveBlink;
-    for (const i of mt.blinkRIdx) mt.influences[i] = effectiveBlink;
-    for (const i of mt.eyeWideIdx) mt.influences[i] = Math.min(1.0, surpVal * 0.85);
-    for (const i of mt.eyeSquintIdx) mt.influences[i] = Math.min(1.0, smileVal * 0.65);
-    for (const i of mt.browUpIdx) mt.influences[i] = Math.min(1.0, surpVal * 0.75 + wCurious * 0.45 + moodP.browUp + speechBrowAccent + proFriendly * 0.4);
-    for (const i of mt.browDownIdx) mt.influences[i] = Math.min(1.0, wFocused * 0.62 + angryVal * 0.55 + moodP.browDown);
-    for (const i of mt.smileIdx) mt.influences[i] = smileVal;
-    for (const i of mt.frownIdx) mt.influences[i] = sadVal;
-    for (const i of mt.cheekIdx) mt.influences[i] = smileVal * 0.50;
-    for (const i of mt.surpriseIdx) mt.influences[i] = surpVal;
-    for (const i of mt.angryIdx) mt.influences[i] = angryVal;
-    for (const i of mt.sadIdx) mt.influences[i] = sadVal;
+  let hasMorphMouth = false;
+  if (!useVrmExprOnly) {
+    for (const mt of faceRig.morphGroups) {
+      if (mt.mouthOpenIdx.length || mt.mouthWideIdx.length || mt.mouthRoundIdx.length) {
+        hasMorphMouth = true;
+      }
+      for (const i of mt.mouthOpenIdx) mt.influences[i] = Math.min(0.85, vAa);
+      for (const i of mt.mouthWideIdx) mt.influences[i] = Math.min(0.85, vIh + vEe * 0.55);
+      for (const i of mt.mouthRoundIdx) mt.influences[i] = Math.min(0.85, vOu + vOh * 0.72);
+      for (const i of mt.mouthConsIdx) mt.influences[i] = Math.min(0.55, vCons);
+      for (const i of mt.blinkIdx) mt.influences[i] = effectiveBlink;
+      for (const i of mt.blinkLIdx) mt.influences[i] = effectiveBlink;
+      for (const i of mt.blinkRIdx) mt.influences[i] = effectiveBlink;
+      for (const i of mt.eyeWideIdx) mt.influences[i] = Math.min(0.75, surpVal * 0.75);
+      for (const i of mt.eyeSquintIdx) mt.influences[i] = Math.min(0.50, smileVal * 0.50);
+      for (const i of mt.browUpIdx) mt.influences[i] = Math.min(0.75, surpVal * 0.65 + wCurious * 0.35 + moodP.browUp + speechBrowAccent);
+      for (const i of mt.browDownIdx) mt.influences[i] = Math.min(0.65, wFocused * 0.45 + angryVal * 0.50 + moodP.browDown);
+      for (const i of mt.smileIdx) mt.influences[i] = smileVal;
+      for (const i of mt.frownIdx) mt.influences[i] = sadVal;
+      for (const i of mt.cheekIdx) mt.influences[i] = smileVal * 0.40;
+      for (const i of mt.surpriseIdx) mt.influences[i] = surpVal;
+      for (const i of mt.angryIdx) mt.influences[i] = angryVal;
+      for (const i of mt.sadIdx) mt.influences[i] = sadVal;
+    }
   }
 
-  // Кость челюсти: открываем с автоопределённым знаком
-  if (faceRig.jawBone) {
-    const jawAngle = faceRig.jawOpenSign * (mouthOpen * 0.34 + (wAlert > 0.3 ? wAlert * 0.08 : 0.0));
-    applyWorldPoseDelta(faceRig.jawBone, jawAngle, 0, 0);
-  }
-  // Отдельный под-меш нижней челюсти
-  if (faceRig.jawMesh && faceRig.jawMesh.node) {
-    faceRig.jawMesh.node.rotation.x = faceRig.jawMesh.baseRotX + mouthOpen * 0.26;
+  // Кость/под-меш челюсти двигаем ТОЛЬКО если нет VRM- и morph-визем (иначе двойной ход рвёт подбородок)
+  if (!useVrmExprOnly && !hasMorphMouth) {
+    if (faceRig.jawBone) {
+      const jawAngle = faceRig.jawOpenSign * (mouthOpen * 0.30 + (wAlert > 0.3 ? wAlert * 0.06 : 0.0));
+      applyWorldPoseDelta(faceRig.jawBone, jawAngle, 0, 0);
+    }
+    if (faceRig.jawMesh && faceRig.jawMesh.node) {
+      faceRig.jawMesh.node.rotation.x = faceRig.jawMesh.baseRotX + mouthOpen * 0.24;
+    }
   }
 }
 
@@ -3409,7 +3470,7 @@ function stepLiveness(nowS, dt) {
     if (vrmLookTarget && currentVrm.lookAt) {
       vrmLookTarget.position.set(
         THREE.MathUtils.clamp(state.lookX * 0.95, -1.2, 1.2),
-        1.44 + THREE.MathUtils.clamp(state.lookY * 0.65, -0.7, 0.7),
+        (state.vrmHeadY || 1.44) + THREE.MathUtils.clamp(state.lookY * 0.65, -0.7, 0.7),
         1.8,
       );
     }
@@ -3546,7 +3607,7 @@ function _markActive() {
 }
 function _targetIdleFrameMs(nowMs) {
   if (state.sleeping && !state.hovered && !state.speaking && !state.moving) {
-    return 82;
+    return 64;
   }
   const nowS = nowMs / 1000;
   const activeMode = state.speaking
@@ -3564,11 +3625,11 @@ function _targetIdleFrameMs(nowMs) {
     || (state.tapImpulse > 0.01)
     || (state.proactivePulse > 0.02)
     || Boolean(state.hasProactiveHint)
-    || (nowMs - lastActivityMs) < 1500;
-  return activeMode ? 0 : 41;
+    || (nowMs - lastActivityMs) < 1600;
+  return activeMode ? 0 : 31;
 }
 function animate(nowMs) {
-  if (state.paused) return;
+  if (state.paused || state.blitMode) return;
   requestAnimationFrame(animate);
   if (!state.webgl || !renderer) return;
   const minInterval = _targetIdleFrameMs(nowMs);
@@ -3578,7 +3639,7 @@ function animate(nowMs) {
   lastRenderStepMs = nowMs;
   const rawDt = Math.min(0.05, Math.max(0.002, (nowMs - prevTime) / 1000));
   prevTime = nowMs;
-  smoothDt = smoothDt * 0.65 + rawDt * 0.35;
+  smoothDt = smoothDt * 0.76 + rawDt * 0.24;
 
   stepLiveness(nowMs / 1000, smoothDt);
   renderer.render(scene, camera);
@@ -3607,19 +3668,30 @@ window.NoahAvatarAPI = {
   hasWebGL() {
     return Boolean(state.webgl);
   },
+  setBlitMode(enabled) {
+    const next = Boolean(enabled);
+    if (state.blitMode === next) return;
+    state.blitMode = next;
+    prevTime = performance.now();
+    if (!next && !state.paused) {
+      requestAnimationFrame(animate);
+    }
+  },
   captureFrame() {
     if (!renderer || !canvas) return '';
     try {
       const nowMs = performance.now();
-      if (!state.paused && nowMs - lastRenderStepMs > 28) {
+      if (!state.paused && (state.blitMode || (nowMs - lastRenderStepMs >= 14))) {
         lastRenderStepMs = nowMs;
         const rawDt = Math.min(0.05, Math.max(0.004, (nowMs - prevTime) / 1000));
         prevTime = nowMs;
-        smoothDt = smoothDt * 0.65 + rawDt * 0.35;
+        smoothDt = smoothDt * 0.74 + rawDt * 0.26;
         stepLiveness(nowMs / 1000, smoothDt);
+        renderer.render(scene, camera);
+      } else if (!state.blitMode) {
+        renderer.render(scene, camera);
       }
-      renderer.render(scene, camera);
-      const url = canvas.toDataURL('image/webp', 0.90);
+      const url = canvas.toDataURL('image/webp', 0.86);
       if (url && url.startsWith('data:image/webp')) return url;
       return canvas.toDataURL('image/png');
     } catch (_e) {
@@ -3630,7 +3702,7 @@ window.NoahAvatarAPI = {
     const next = Boolean(paused);
     if (state.paused === next) return;
     state.paused = next;
-    if (!next) {
+    if (!next && !state.blitMode) {
       prevTime = performance.now();
       requestAnimationFrame(animate);
     }
