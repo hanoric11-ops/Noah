@@ -1833,7 +1833,7 @@ def create_island_widget(parent=None):
         _COMPACT_H = 38
         _MINIMAL_W = 216
         _MINIMAL_H = 34
-        _EXPANDED_W = 548
+        _EXPANDED_W = 608
         _EXPANDED_H = 264
         _LEGEND_H = 310
 
@@ -2693,6 +2693,8 @@ def create_island_widget(parent=None):
             if self.model.pinned:
                 self._collapse_timer.stop()
                 self._set_expanded(True)
+            else:
+                self._set_expanded(False)
             self.settings_changed.emit({"island_pinned": self.model.pinned})
             self.refresh_display()
 
@@ -3063,14 +3065,14 @@ def create_island_widget(parent=None):
                     btn.setStyleSheet(
                         "QPushButton { background: rgba(56,189,248,0.28); color: #ffffff; "
                         "border: 1px solid rgba(56,189,248,0.65); border-radius: 9px; "
-                        "font-size: 10px; font-weight: 700; padding: 0 7px; }"
+                        "font-size: 10px; font-weight: 700; padding: 0 9px; }"
                     )
                     self._set_btn_svg(btn, _TAB_ICON_NAMES.get(tid, "sparkle"), "#FFFFFF", 12, label=lbl, fallback=lbl[:3])
                 else:
                     btn.setStyleSheet(
                         "QPushButton { background: rgba(23,34,53,0.65); color: #94A3B8; "
                         "border: 1px solid rgba(255,255,255,0.08); border-radius: 9px; "
-                        "font-size: 10px; padding: 0 7px; }"
+                        "font-size: 10px; padding: 0 9px; }"
                         "QPushButton:hover { color: #F1F5F9; background: rgba(56,189,248,0.18); }"
                     )
                     self._set_btn_svg(btn, _TAB_ICON_NAMES.get(tid, "sparkle"), "#CBD5E1", 12, label=lbl, fallback=lbl[:3])

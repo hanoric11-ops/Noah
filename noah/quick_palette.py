@@ -532,12 +532,19 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
 
             self.list_w = QListWidget()
             self.list_w.setMaximumHeight(290)
+            self.list_w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.list_w.setTextElideMode(Qt.ElideRight)
             self.list_w.setStyleSheet(
                 "QListWidget { background:#070c17; color:#e2e8f0; border:1px solid rgba(56,189,248,0.18); "
                 "border-radius:10px; padding:4px; } "
                 "QListWidget::item { padding:7px 10px; border-radius:7px; } "
                 "QListWidget::item:hover { background:rgba(56,189,248,0.12); } "
-                "QListWidget::item:selected { background:#0284c7; color:#ffffff; }"
+                "QListWidget::item:selected { background:#0284c7; color:#ffffff; } "
+                "QScrollBar:vertical { background:transparent; width:8px; margin:4px 2px; } "
+                "QScrollBar::handle:vertical { background:rgba(56,189,248,0.28); border-radius:4px; min-height:24px; } "
+                "QScrollBar::handle:vertical:hover { background:rgba(56,189,248,0.52); } "
+                "QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; } "
+                "QScrollBar::add-page, QScrollBar::sub-page { background:none; }"
             )
             self.list_w.itemActivated.connect(lambda _it: self._run_selected())
             fv.addWidget(self.list_w)

@@ -2099,13 +2099,14 @@ class Avatar(QWidget):
             # Пока WebEngine загружается и виден поверх родителя, не рисуем под ним
             # 2D-портрет, чтобы не возникало наложения двух слоёв на старте.
             if self._web_view is not None and not self._web_failed:
-                p = QPainter(self)
-                try:
-                    p.setCompositionMode(QPainter.CompositionMode_Source)
-                    p.fillRect(self.rect(), Qt.transparent)
-                finally:
-                    if not hasattr(p, "isActive") or p.isActive():
-                        p.end()
+                if not getattr(self, "_embedded", False):
+                    p = QPainter(self)
+                    try:
+                        p.setCompositionMode(QPainter.CompositionMode_Source)
+                        p.fillRect(self.rect(), Qt.transparent)
+                    finally:
+                        if not hasattr(p, "isActive") or p.isActive():
+                            p.end()
                 return
 
         now = time.time()
@@ -2130,8 +2131,9 @@ class Avatar(QWidget):
     def _draw_sprite_2d(self, pm: QPixmap, now: float, blink: float, speak_lvl: float) -> None:
         p = QPainter(self)
         try:
-            p.setCompositionMode(QPainter.CompositionMode_Source)
-            p.fillRect(self.rect(), Qt.transparent)
+            if not getattr(self, "_embedded", False):
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(self.rect(), Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
@@ -2173,8 +2175,9 @@ class Avatar(QWidget):
         """Плавный живой портрет реальной 3D-модели без искусственных обручей."""
         p = QPainter(self)
         try:
-            p.setCompositionMode(QPainter.CompositionMode_Source)
-            p.fillRect(self.rect(), Qt.transparent)
+            if not getattr(self, "_embedded", False):
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(self.rect(), Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.setRenderHint(QPainter.Antialiasing, True)
@@ -2347,8 +2350,9 @@ class Avatar(QWidget):
         """Живой светящийся медальон состояния с глазами и дыханием (если нет ни WebGL, ни PNG)."""
         p = QPainter(self)
         try:
-            p.setCompositionMode(QPainter.CompositionMode_Source)
-            p.fillRect(self.rect(), Qt.transparent)
+            if not getattr(self, "_embedded", False):
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(self.rect(), Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()

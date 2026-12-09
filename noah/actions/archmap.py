@@ -51,7 +51,7 @@ def _modules(root_dir: str | None = None) -> "dict[str, str]":
     """Все исходные модули проекта (Python + JS/TS): имя -> полный путь."""
     root = os.path.abspath(root_dir) if root_dir else _pkg_root()
     out = {}
-    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", ".pytest_cache"}
+    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", ".pytest_cache", "vendor"}
     for dirpath, dirs, files in os.walk(root):
         dirs[:] = [d for d in sorted(dirs) if d not in skip_dirs and not d.startswith(".")]
         for fn in sorted(files):
