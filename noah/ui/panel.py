@@ -1408,7 +1408,12 @@ class Panel(QMainWindow):
         self._build_banner()
 
         # событийный сбор истории буфера обмена (без опроса — только сигналы Qt)
+        # Debounce 120 мс снимает гонку Win32 OpenClipboard («qt.qpa.mime: Retrying to obtain clipboard.»)
         self._clip_last = ""
+        self._clip_debounce = QTimer(self)
+        self._clip_debounce.setSingleShot(True)
+        self._clip_debounce.setInterval(120)
+        self._clip_debounce.timeout.connect(self._flush_clip_event)
         self._clip = None
         try:
             self._clip = QApplication.clipboard()
@@ -1427,6 +1432,7 @@ class Panel(QMainWindow):
         # меньше, чем в диспетчере задач. Отдельный таймер в 500 мс
         # keeps delta window short — значение обновляется чаще и точнее.
         self._cpu_last = 0.0
+        self._sensor_disk_seq = 0
         self._sensor_timer = QTimer(self)
         self._sensor_timer.setInterval(1500)
         self._sensor_timer.timeout.connect(self._sensor_tick)
@@ -4264,15 +4270,18 @@ class Panel(QMainWindow):
                 f"RAM  {mem.percent:.0f}% · {mem.used // (2**30)} из {mem.total // (2**30)} ГБ")
             self.sys_cpu.setText(f"{cpu:.0f}%")
             self.sys_ram_lab.setText(f"{mem.used // (2**30)}/{mem.total // (2**30)} ГБ")
-            try:
-                import shutil as _sh
-                du = _sh.disk_usage(os.path.abspath(os.sep))
-                if hasattr(self, "sys_disk_lab"):
-                    free_g = du.free / (1024 ** 3)
-                    tot_g = du.total / (1024 ** 3)
-                    self.sys_disk_lab.setText(f"Диск: свободно {free_g:.0f} из {tot_g:.0f} ГБ")
-            except Exception:
-                pass
+            disk_seq = int(getattr(self, "_sensor_disk_seq", 0))
+            self._sensor_disk_seq = (disk_seq + 1) % 5
+            if disk_seq == 0:
+                try:
+                    import shutil as _sh
+                    du = _sh.disk_usage(os.path.abspath(os.sep))
+                    if hasattr(self, "sys_disk_lab"):
+                        free_g = du.free / (1024 ** 3)
+                        tot_g = du.total / (1024 ** 3)
+                        self.sys_disk_lab.setText(f"Диск: свободно {free_g:.0f} из {tot_g:.0f} ГБ")
+                except Exception:
+                    pass
             try:
                 up = time.time() - psutil.boot_time()
                 self.sys_uptime.setText(f"{up / 3600:.1f} ч")
@@ -4281,12 +4290,13 @@ class Panel(QMainWindow):
             if self.island is not None and not getattr(self.island, "_user_hidden", False):
                 try:
                     self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
-                    try:
-                        from noah.island_tools import get_telemetry_sampler
-                        tel = get_telemetry_sampler().sample(include_gpu=True, include_disk=True)
-                        self.island.model.set_telemetry(tel)
-                    except Exception:
-                        pass
+                    if getattr(self.island, "_expanded", False) and str(getattr(self.island.model, "active_tab", "")) == "stats":
+                        try:
+                            from noah.island_tools import get_telemetry_sampler
+                            tel = get_telemetry_sampler().sample(include_gpu=True, include_disk=True)
+                            self.island.model.set_telemetry(tel)
+                        except Exception:
+                            pass
                     self.island.refresh_display()
                 except Exception:
                     pass
@@ -11513,11 +11523,29 @@ class Panel(QMainWindow):
         self._on_island_settings_changed({"island_enabled": val})
 
     def _on_clip(self) -> None:
-        """Новое копирование (Ctrl+C) — событие, не опрос. Шлём ядру в локальный журнал."""
+        """Новое копирование (Ctrl+C) — событие с лёгким debounce против гонок OpenClipboard."""
         try:
             if not self.cfg.get("ui", {}).get("clip_history", True):
                 return
             if self._clip is None:
+                return
+            deb = getattr(self, "_clip_debounce", None)
+            if deb is not None:
+                deb.start()
+                return
+            self._flush_clip_event()
+        except Exception:
+            pass
+
+    def _flush_clip_event(self) -> None:
+        """Прочитать текстовый буфер после отпускания OpenClipboard сторонним приложением."""
+        try:
+            if not self.cfg.get("ui", {}).get("clip_history", True):
+                return
+            if self._clip is None:
+                return
+            md = self._clip.mimeData() if hasattr(self._clip, "mimeData") else None
+            if md is not None and hasattr(md, "hasText") and not md.hasText():
                 return
             text = self._clip.text()
             if text and text != self._clip_last:

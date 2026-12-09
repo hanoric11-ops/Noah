@@ -855,10 +855,14 @@ class NoahCore:
             journal_log("ядро", "router_reload_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
         try:
-            from noah import llama_server as _ls
-            reconf = _ls.reconfigure_for_config()
-            if not reconf.get("restarted"):
-                _ls.ensure_for_config()
+            _br_rc = (cfg.get("brains") or {})
+            _loc_rc = (_br_rc.get("local") or {}) if isinstance(_br_rc, dict) else {}
+            _rm_rc = str((_br_rc.get("route_mode") if isinstance(_br_rc, dict) else None) or "local_first").strip().lower()
+            if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
+                from noah import llama_server as _ls
+                reconf = _ls.reconfigure_for_config()
+                if not reconf.get("restarted"):
+                    _ls.ensure_for_config()
         except Exception:
             pass
         # Зрение / ScreenWatcher
@@ -7252,21 +7256,41 @@ def serve_forever(port: int) -> int:
         pass
     # Локальная модель может запускаться без Ollama: встроенный llama.cpp сервер
     # (noah/llama_server.py) стартует автоматически в фоне, без блокировки.
+    # При cloud_first (если preload_on_start не включён явно) не загружаем 10+ ГБ
+    # модель в ОЗУ/VRAM на старте — запустится по первому локальному запросу.
     _llama_starting_bg = False
-    try:
-        from noah.llama_server import ensure_for_config as _ensure_llama
-        _llama_info = _ensure_llama()
-        if _llama_info.get("started"):
-            _llama_starting_bg = (_llama_info.get("reason") != "уже работает")
-            journal_log("ядро", "llama_server",
-                        detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
-                               f"(порт {_llama_info.get('port')})")
-    except Exception as _le:
-        journal_log("ядро", "llama_server_error",
-                    detail=f"{type(_le).__name__}: {_le}", level="w")
-    if not _llama_starting_bg and getattr(core, "_router", None) is not None:
+    _brains_boot = (core._config.get("brains") or {}) if hasattr(core, "_config") else {}
+    _loc_boot_cfg = (_brains_boot.get("local") or {}) if isinstance(_brains_boot, dict) else {}
+    _route_boot = str((_brains_boot.get("route_mode") if isinstance(_brains_boot, dict) else None) or "local_first").strip().lower()
+    _preload_boot = _loc_boot_cfg.get("preload_on_start") if isinstance(_loc_boot_cfg, dict) else None
+    if _route_boot == "cloud_first" and _preload_boot is not True:
+        journal_log("ядро", "llama_server",
+                    detail="route_mode=cloud_first — отложенный запуск llama.cpp до первого запроса")
+    else:
+        def _boot_llama_delayed() -> None:
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                time.sleep(3.0)
+            try:
+                from noah.llama_server import ensure_for_config as _ensure_llama
+                _llama_info = _ensure_llama()
+                if _llama_info.get("started"):
+                    journal_log("ядро", "llama_server",
+                                detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
+                                       f"(порт {_llama_info.get('port')})")
+            except Exception as _le:
+                journal_log("ядро", "llama_server_error",
+                            detail=f"{type(_le).__name__}: {_le}", level="w")
+
+        _llama_starting_bg = True
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            _boot_llama_delayed()
+        else:
+            threading.Thread(target=_boot_llama_delayed, daemon=True,
+                             name="noah-llama-boot").start()
+    _loc_prov = str(_loc_boot_cfg.get("provider") or "").strip().lower() if isinstance(_loc_boot_cfg, dict) else ""
+    if not _llama_starting_bg and _loc_prov != "llamacpp" and getattr(core, "_router", None) is not None:
         try:
-            core._router.warmup_async(delay_s=0.5)
+            core._router.warmup_async(delay_s=2.0)
         except Exception:
             pass
     # Фоновые службы (надзиратель, наблюдатель, контроль нагрузки) в адаптивном режиме.

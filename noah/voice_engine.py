@@ -877,8 +877,13 @@ class BlueMouth:
                 opts.log_severity_level = 3
             except Exception:
                 pass
+            for _k in ("session.intra_op.allow_spinning", "session.inter_op.allow_spinning"):
+                try:
+                    opts.add_session_config_entry(_k, "0")
+                except Exception:
+                    pass
             n_threads = int(__import__("os").environ.get(
-                "ORT_NUM_THREADS", min(8, __import__("os").cpu_count() or 1)))
+                "ORT_NUM_THREADS", min(4, max(2, (__import__("os").cpu_count() or 4) // 2))))
             opts.intra_op_num_threads = n_threads
             opts.inter_op_num_threads = 1
             if "DmlExecutionProvider" in provs:

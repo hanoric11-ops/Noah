@@ -312,10 +312,10 @@ class Avatar(QWidget):
         self._timer_ms = self._desired_timer_interval()
         self._timer.start(self._timer_ms)
 
-        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки (~30 Гц)
+        # Отдельный лёгкий таймер полноэкранного слежения за курсором и плавной прогулки
         self._cursor_timer = QTimer(self)
         self._cursor_timer.timeout.connect(self._tick_cursor_and_roam)
-        self._cursor_timer.start(33)
+        self._cursor_timer.start(90)
 
     def _desired_timer_interval(self) -> int:
         if self.renderer_mode() == "web3d":
@@ -347,7 +347,7 @@ class Avatar(QWidget):
             self._timer_ms = self._desired_timer_interval()
             self._timer.start(self._timer_ms)
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
-                self._cursor_timer.start(33)
+                self._cursor_timer.start(90)
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.setPaused({'true' if p else 'false'});"
         )
@@ -655,7 +655,7 @@ class Avatar(QWidget):
             return
         t = time.time() if now is None else float(now)
         last = getattr(self, "_last_cursor_xy", None)
-        if last is not None and abs(gx - last[0]) < 2 and abs(gy - last[1]) < 2:
+        if last is not None and abs(gx - last[0]) < 6 and abs(gy - last[1]) < 6:
             return
         self._last_cursor_xy = (gx, gy)
         try:
@@ -1885,7 +1885,7 @@ class Avatar(QWidget):
             if hasattr(self, "_cursor_timer") and self._cursor_timer is not None:
                 c_act = self._cursor_timer.isActive() if hasattr(self._cursor_timer, "isActive") else False
                 if not c_act:
-                    self._cursor_timer.start(65)
+                    self._cursor_timer.start(90)
         if self._web_view is None and self._renderer_pref != "qpainter" and not self._web_failed:
             self._sync_web3d_backend()
         super().showEvent(event)

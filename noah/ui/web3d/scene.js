@@ -3616,7 +3616,6 @@ function _targetIdleFrameMs(nowMs) {
     || state.hovered
     || (state.aiState && state.aiState !== 'idle')
     || (state.beatLevel > 0.02)
-    || (nowS < state.pointerUntil)
     || (nowS < state.actionUntil)
     || (nowS < state.orbitHoldUntil)
     || (state.nodImpulse > 0.01)
@@ -3626,7 +3625,7 @@ function _targetIdleFrameMs(nowMs) {
     || (state.proactivePulse > 0.02)
     || Boolean(state.hasProactiveHint)
     || (nowMs - lastActivityMs) < 1600;
-  return activeMode ? 0 : 31;
+  return activeMode ? 0 : ((nowS < state.pointerUntil) ? 31 : 45);
 }
 function animate(nowMs) {
   if (state.paused || state.blitMode) return;
@@ -3769,7 +3768,6 @@ window.NoahAvatarAPI = {
     state.pointerX = Math.max(-1.0, Math.min(1.0, Number(nx) || 0.0));
     state.pointerY = Math.max(-1.0, Math.min(1.0, Number(ny) || 0.0));
     state.pointerUntil = performance.now() / 1000 + 2.8;
-    _markActive();
   },
   setMoving(vx = 0, vy = 0, pxPerSec = 0) {
     const x = Math.max(-1.0, Math.min(1.0, Number(vx) || 0.0));
