@@ -1411,11 +1411,23 @@ class NoahCore:
             keep.update({"telegram", "discord", "gateway_status", "gateway_dispatch", "a2a_send"})
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
-        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ")):
+        _prog_create = any(
+            v in low for v in (
+                "созда", "напиш", "сдела", "разработ", "собер", "постро",
+                "генерир", "сгенер", "наброс", "create", "write", "build", "make", "develop", "generate",
+            )
+        ) and any(
+            t in low for t in (
+                "програм", "утилит", "калькулятор", "трекер", "бот", "парсер",
+                "генератор", "конвертер", "инструмент", "модуль", "program",
+                "utility", "calculator", "software", "app",
+            )
+        )
+        if _prog_create or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ")):
             keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
         if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
             keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
-        if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
+        if _prog_create or any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
             keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
         if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов")):
             keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
@@ -1509,7 +1521,10 @@ class NoahCore:
             return "rag"
         if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
             return "planner"
-        if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")):
+        if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")) or (
+            any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
+            and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
+        ):
             return "code"
         return "chat"
 
@@ -3862,7 +3877,15 @@ class NoahCore:
                         "result": f"Действие «{name}» запрещено настройками разрешений."}
             result = _exec(str(name), act_args)
             res_s = str(result)
-            ok = not res_s.startswith(("Неизвестное действие", "Ошибка выполнения", "Неверные параметры"))
+            _low_res = res_s.lower()
+            ok = not (
+                res_s.startswith((
+                    "Неизвестное действие", "Ошибка выполнения", "Неверные параметры",
+                    "Не удалось ", "Ошибка:", "Пути «",
+                ))
+                or "не найдена:" in _low_res
+                or "не установлен" in _low_res
+            )
             return {"ok": ok, "action": str(name), "args": act_args,
                     "quick": True, "result": res_s[:300]}
         except Exception as exc:

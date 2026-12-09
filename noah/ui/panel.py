@@ -4109,7 +4109,7 @@ class Panel(QMainWindow):
         qav = QVBoxLayout(qa_card)
         qav.setContentsMargins(16, 14, 16, 14)
         qav.setSpacing(8)
-        qav.addWidget(self._card_title("Быстрые действия"))
+        qav.addWidget(self._card_title("Быстрые действия", "home.quick_actions"))
         qgrid = QGridLayout()
         qgrid.setSpacing(8)
         quick = (("chat", "Новый чат", self._new_session),
@@ -4122,8 +4122,10 @@ class Panel(QMainWindow):
                  ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
                  ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
                  ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)),
-                 ("globe", "Перевод экрана", lambda: self._translate_screen_clicked("ru")),
-                 ("zap", "Диктовка", lambda: self._dictate_clicked("active_window")))
+                 ("translate", "Перевод экрана", lambda: self._translate_screen_clicked("ru")),
+                 ("dictate", "Диктовка", lambda: self._dictate_clicked("active_window")),
+                 ("code", "Создать код", lambda: self._switch_page(self.PAGE_APPGEN)),
+                 ("sparkle", "Студия текста", lambda: self._switch_page(self.PAGE_STUDIO)))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
             b.setObjectName("chipBtn")
@@ -4147,7 +4149,7 @@ class Panel(QMainWindow):
         recv = QVBoxLayout(rec_card)
         recv.setContentsMargins(16, 14, 16, 14)
         recv.setSpacing(6)
-        recv.addWidget(self._card_title("Недавние диалоги"))
+        recv.addWidget(self._card_title("Недавние диалоги", "home.recent_chats"))
         self.recent_list = QListWidget()
         self.recent_list.setMinimumHeight(110)
         self.recent_list.itemClicked.connect(self._on_recent_clicked)
@@ -12702,6 +12704,7 @@ class Panel(QMainWindow):
                                       "фразой «я Имя» или кнопкой «Профиль» слева.", 6000)
             self._sessions_refresh.start()
             self.bus.send({"type": "stats.get"})
+            self.bus.send({"type": "home.action", "action": "snapshot"})
             self.bus.send({"type": "reminders.list"})
             self.bus.send({"type": "notifications.list"})
             # v0.9.0: личные данные другого профиля — обновляем все разделы

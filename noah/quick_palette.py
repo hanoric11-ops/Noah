@@ -112,7 +112,7 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         category="command",
         icon="🎓",
         keywords=("teach", "обучение", "гид", "подсказка", "подсветка"),
-        payload={"kind": "bus", "msg": {"type": "teach.action", "action": "start", "topic": "local_model"}},
+        payload={"kind": "bus", "msg": {"type": "teach.action", "action": "start", "recipe": "first_run"}},
     ),
     PaletteCommand(
         id="digest.today",
@@ -295,6 +295,24 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         payload={"kind": "nav", "page": "PAGE_AVATAR"},
     ),
     PaletteCommand(
+        id="nav.appgen",
+        title="Открыть: Генератор программ и приложений (AppGen)",
+        subtitle="Создать веб- или Python-программу и запустить её из Ноя",
+        category="nav",
+        icon="🧩",
+        keywords=("программа", "приложение", "appgen", "создать", "код", "сайт", "app", "program"),
+        payload={"kind": "nav", "page": "PAGE_APPGEN"},
+    ),
+    PaletteCommand(
+        id="nav.studio",
+        title="Открыть: Студия (текст, фото, видео, музыка)",
+        subtitle="Генерация текстов, книг, изображений и озвучки",
+        category="nav",
+        icon="🎨",
+        keywords=("студия", "текст", "книга", "картинка", "видео", "studio", "write"),
+        payload={"kind": "nav", "page": "PAGE_STUDIO"},
+    ),
+    PaletteCommand(
         id="nav.settings",
         title="Открыть: Настройки Ноя",
         subtitle="Модели, голос, Островок, Companion Life и безопасность",
@@ -417,7 +435,12 @@ def search_palette_commands(
         if not q_words:
             score = 50.0 - recent_rank.get(cmd.id, 30)
         else:
-            hits = sum(1 for w in q_words if w in hay)
+            hits = 0
+            for w in q_words:
+                if w in hay:
+                    hits += 1
+                elif len(w) >= 6 and w[:6] in hay:
+                    hits += 0.85
             if hits == 0:
                 continue
             score = hits * 30.0
