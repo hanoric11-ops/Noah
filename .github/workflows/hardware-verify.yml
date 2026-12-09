@@ -61,6 +61,13 @@ jobs:
         with:
           clean: true
 
+      - name: Setup Python 3.12 (Windows fallback)
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        continue-on-error: true
+        with:
+          python-version: '3.12'
+
       - name: Prepare Python & dependencies (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell
@@ -111,10 +118,31 @@ jobs:
               )
               $globRoots = @(
                 (Join-Path $toolCache "Python\*\x64\python.exe"),
+                (Join-Path $toolCache "Python\*\arm64\python.exe"),
                 "C:\Program Files\Python3*\python.exe",
                 "C:\Python3*\python.exe",
-                "C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe"
+                "D:\Python3*\python.exe",
+                "C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe",
+                "C:\Users\*\miniconda3\python.exe",
+                "C:\Users\*\anaconda3\python.exe"
               )
+              foreach ($regBase in @("HKLM:\SOFTWARE\Python\PythonCore", "HKCU:\SOFTWARE\Python\PythonCore", "HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore")) {
+                if (Test-Path $regBase) {
+                  Get-ChildItem $regBase -ErrorAction SilentlyContinue | Sort-Object PSChildName -Descending | ForEach-Object {
+                    $ip = Join-Path $_.PSPath "InstallPath"
+                    if (Test-Path $ip) {
+                      $props = Get-ItemProperty $ip -ErrorAction SilentlyContinue
+                      $exePath = $props.ExecutablePath
+                      if (-not $exePath -and $props.'(default)') {
+                        $exePath = Join-Path $props.'(default)' "python.exe"
+                      }
+                      if ($exePath -and (Test-Path $exePath)) {
+                        $pyCands += ,@($exePath)
+                      }
+                    }
+                  }
+                }
+              }
               foreach ($pat in $globRoots) {
                 $found = Get-ChildItem -Path $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
                 foreach ($f in $found) {
