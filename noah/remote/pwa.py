@@ -205,21 +205,39 @@ def execute_remote_deck_action(
         if act in ("pulse_now", "evaluate"):
             metrics = None
             open_tasks = 0
+            top_task_title = ""
             parked_title = ""
+            pending_reminders = 0
+            upcoming_reminder = None
             try:
                 from noah.home_widgets import HomeWidgetsStore, collect_system_metrics
                 metrics = collect_system_metrics(ddir)
                 hw = HomeWidgetsStore(ddir).snapshot()
                 open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
+                for tk in (hw.get("tasks") or []):
+                    if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):
+                        top_task_title = str(tk.get("title") or "")
+                        break
                 for pk in (hw.get("parked") or []):
                     if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
                         parked_title = str(pk.get("title") or "")
                         break
             except Exception:
                 pass
+            try:
+                from noah.reminders import ReminderStore
+                pend = ReminderStore(ddir / "reminders.db").pending(limit=20)
+                pending_reminders = len(pend or [])
+                if pend and isinstance(pend[0], dict):
+                    upcoming_reminder = dict(pend[0])
+            except Exception:
+                pass
             ev = eng.evaluate(
                 metrics=metrics,
+                pending_reminders=pending_reminders,
+                upcoming_reminder=upcoming_reminder,
                 open_tasks=open_tasks,
+                top_task_title=top_task_title,
                 parked_title=parked_title,
                 force=bool(body.get("force", True)),
             )

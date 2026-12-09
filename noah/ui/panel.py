@@ -3555,6 +3555,10 @@ class Panel(QMainWindow):
         self.proactive_mood_chip.setObjectName("chip")
         self.proactive_mood_chip.setToolTip("Текущее настроение и уровень энергии компаньона Ноя")
         phead.addWidget(self.proactive_mood_chip)
+        self.proactive_budget_chip = QLabel("импульсы: 0/6")
+        self.proactive_budget_chip.setObjectName("chip")
+        self.proactive_budget_chip.setToolTip("Сколько бережных проактивных подсказок уже было сегодня и дневной лимит")
+        phead.addWidget(self.proactive_budget_chip)
         self.proactive_refresh_btn = QPushButton("✦ Предложить сейчас")
         self.proactive_refresh_btn.setObjectName("miniGhost")
         self.proactive_refresh_btn.setCursor(Qt.PointingHandCursor)
@@ -3564,14 +3568,13 @@ class Panel(QMainWindow):
             lambda: self.bus.send({"type": "companion_life.action", "action": "pulse_now", "force": True})
         )
         phead.addWidget(self.proactive_refresh_btn)
+        self._proactive_dnd_active = False
         self.proactive_dnd_btn = QPushButton("🌙 Пауза 1ч")
         self.proactive_dnd_btn.setObjectName("miniGhost")
         self.proactive_dnd_btn.setCursor(Qt.PointingHandCursor)
         self.proactive_dnd_btn.setFixedHeight(28)
         self.proactive_dnd_btn.setToolTip("Включить бережный тихий режим (без фоновых подсказок) на 60 минут")
-        self.proactive_dnd_btn.clicked.connect(
-            lambda: self.bus.send({"type": "companion_life.action", "action": "set_dnd", "minutes": 60})
-        )
+        self.proactive_dnd_btn.clicked.connect(self._on_proactive_dnd_clicked)
         phead.addWidget(self.proactive_dnd_btn)
         pv.addLayout(phead)
 
@@ -3594,6 +3597,14 @@ class Panel(QMainWindow):
         self.proactive_act_btn.setVisible(False)
         self.proactive_act_btn.clicked.connect(self._on_home_proactive_act_clicked)
         pbody.addWidget(self.proactive_act_btn, 0)
+        self.proactive_dismiss_btn = QPushButton("✕ Не сейчас")
+        self.proactive_dismiss_btn.setObjectName("miniGhost")
+        self.proactive_dismiss_btn.setCursor(Qt.PointingHandCursor)
+        self.proactive_dismiss_btn.setFixedHeight(28)
+        self.proactive_dismiss_btn.setToolTip("Скрыть текущую подсказку и учесть, чтобы не предлагать подобное лишний раз")
+        self.proactive_dismiss_btn.setVisible(False)
+        self.proactive_dismiss_btn.clicked.connect(self._on_home_proactive_dismiss_clicked)
+        pbody.addWidget(self.proactive_dismiss_btn, 0)
         pv.addLayout(pbody)
         cv.addWidget(pro_card)
 
@@ -7329,6 +7340,12 @@ class Panel(QMainWindow):
                     pass
             self._avp_stage_lay.addWidget(prev, 0, Qt.AlignCenter)
             self._avp_preview = prev
+            ms = getattr(self, "_mood_snapshot", None)
+            if isinstance(ms, dict) and ms.get("mood") and hasattr(prev, "set_mood"):
+                try:
+                    prev.set_mood(str(ms["mood"]))
+                except Exception:
+                    pass
             prev.show()
             on_page = (getattr(self, "stack", None) is not None and self.stack.currentIndex() == self.PAGE_AVATAR)
             if hasattr(prev, "set_paused"):
@@ -11695,14 +11712,50 @@ class Panel(QMainWindow):
         }.get(mood, "спокойное")
         if hasattr(self, "proactive_mood_chip"):
             self.proactive_mood_chip.setText(f"настроение: {ru_mood} · {energy}%")
-        if self.avatar is not None and hasattr(self.avatar, "set_mood"):
-            try:
-                self.avatar.set_mood(mood)
-            except Exception:
-                pass
+        for av_w in (self.avatar, getattr(self, "_avp_preview", None)):
+            if av_w is not None and hasattr(av_w, "set_mood"):
+                try:
+                    av_w.set_mood(mood)
+                except Exception:
+                    pass
         if self.island is not None and hasattr(self.island.model, "set_mood"):
             try:
                 self.island.model.set_mood(mood)
+            except Exception:
+                pass
+
+    def _on_proactive_dnd_clicked(self) -> None:
+        mins = 0 if getattr(self, "_proactive_dnd_active", False) else 60
+        self.bus.send({"type": "companion_life.action", "action": "set_dnd", "minutes": mins})
+
+    def _on_home_proactive_dismiss_clicked(self) -> None:
+        ev = getattr(self, "_proactive_current_event", None) or {}
+        kind = str(ev.get("kind") or "")
+        self._proactive_current_event = None
+        if hasattr(self, "proactive_act_btn"):
+            self.proactive_act_btn.setVisible(False)
+        if hasattr(self, "proactive_dismiss_btn"):
+            self.proactive_dismiss_btn.setVisible(False)
+        if hasattr(self, "proactive_hint_title"):
+            self.proactive_hint_title.setText("Наблюдаю за обстановкой")
+        if hasattr(self, "proactive_hint_lbl"):
+            self.proactive_hint_lbl.setText("Понял, не отвлекаю. Если понадобится помощь — я всегда рядом.")
+        if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
+            try:
+                self.avatar.clear_proactive_hint()
+            except Exception:
+                pass
+        if hasattr(self, "proactive_dismiss_btn"):
+            self.proactive_dismiss_btn.setVisible(False)
+        if self.island is not None and hasattr(self.island, "model"):
+            try:
+                self.island.model.clear_proactive()
+                self.island.refresh_display()
+            except Exception:
+                pass
+        if kind:
+            try:
+                self.bus.send({"type": "companion_life.action", "action": "feedback", "kind": kind, "accepted": False})
             except Exception:
                 pass
 
@@ -11710,6 +11763,21 @@ class Panel(QMainWindow):
         """Обновить карточку «Проактивный Ной» на Главной по живому импульсу или статусу."""
         if not hasattr(self, "proactive_hint_title"):
             return
+        if isinstance(status, dict):
+            cnt = int(status.get("count_today", 0) or 0)
+            lim = int(status.get("daily_limit", 6) or 6)
+            if hasattr(self, "proactive_budget_chip"):
+                self.proactive_budget_chip.setText(f"импульсы: {cnt}/{lim}")
+            dnd_on = bool(status.get("dnd_active", False))
+            self._proactive_dnd_active = dnd_on
+            if hasattr(self, "proactive_dnd_btn"):
+                if dnd_on:
+                    mins = int(status.get("dnd_remaining_min", 0) or 0)
+                    self.proactive_dnd_btn.setText("☀ Включить снова")
+                    self.proactive_dnd_btn.setToolTip(f"Снять тихий режим (осталось ~{mins} мин)")
+                else:
+                    self.proactive_dnd_btn.setText("🌙 Пауза 1ч")
+                    self.proactive_dnd_btn.setToolTip("Включить бережный тихий режим (без фоновых подсказок) на 60 минут")
         if isinstance(ev, dict) and (ev.get("title") or ev.get("text")):
             self._proactive_current_event = dict(ev)
             self.proactive_hint_title.setText(str(ev.get("title") or "Совет Ноя"))
@@ -11721,12 +11789,18 @@ class Panel(QMainWindow):
                     self.proactive_act_btn.setVisible(True)
                 else:
                     self.proactive_act_btn.setVisible(False)
+            if hasattr(self, "proactive_dismiss_btn"):
+                self.proactive_dismiss_btn.setVisible(bool(ev.get("kind")))
             return
         if isinstance(status, dict):
             if status.get("dnd_active"):
                 mins = int(status.get("dnd_remaining_min", 0) or 0)
                 self.proactive_hint_title.setText("Тихий режим активен")
                 self.proactive_hint_lbl.setText(f"Фоновые подсказки на паузе ещё ~{mins} мин. Можно нажать «Предложить сейчас» в любой момент.")
+                if hasattr(self, "proactive_act_btn"):
+                    self.proactive_act_btn.setVisible(False)
+                if hasattr(self, "proactive_dismiss_btn"):
+                    self.proactive_dismiss_btn.setVisible(False)
             elif status.get("quiet_now"):
                 self.proactive_hint_title.setText("Ночные тихие часы")
                 self.proactive_hint_lbl.setText("Не беспокою вас лишний раз до утра, но всегда на связи в чате.")
@@ -11742,6 +11816,8 @@ class Panel(QMainWindow):
                         self.proactive_act_btn.setVisible(True)
                     else:
                         self.proactive_act_btn.setVisible(False)
+                if hasattr(self, "proactive_dismiss_btn"):
+                    self.proactive_dismiss_btn.setVisible(bool(last_ev.get("kind")))
 
     def _execute_proactive_action(self, action: dict | None) -> None:
         """Выполнить 1-клик действие из проактивного импульса и отправить положительный фидбэк."""
@@ -14640,6 +14716,9 @@ class Panel(QMainWindow):
     def _on_mouth_busy(self, busy: bool) -> None:
         if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
             self.avatar.set_speaking(bool(busy))
+            if busy and hasattr(self.avatar, "emotion") and self.avatar.emotion() == "neutral":
+                if hasattr(self.avatar, "set_emotion"):
+                    self.avatar.set_emotion("happy", duration_s=2.8)
         if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
             self.avatar.set_audio_beat(0.55 if busy else 0.0)
         if self.island is not None:

@@ -51,11 +51,13 @@ from noah import DATA_DIR
 from noah.avatar_effects import (
     PettingTracker,
     classify_reply_reaction,
+    compute_action_motion,
     compute_audio_beat,
     compute_proactive_beacon,
     compute_tap_reaction,
     idle_micro_habit,
     is_edge_docked,
+    mood_liveness_profile,
 )
 from noah.ui import avatar_lib as alib
 from noah.ui.avatar_lib import Web3DAssetServer
@@ -217,7 +219,9 @@ class Avatar(QWidget):
         self._orbit_accum_dx = 0.0
         self._orbit_accum_dy = 0.0
         self._action_name = ""
+        self._action_duration = 2.0
         self._action_until = 0.0
+        self._action_motion: dict = compute_action_motion("", 0.0, 0.0)
         self._beat_level = 0.0
         self._sleeping = False
         self._sitting = False
@@ -519,9 +523,10 @@ class Avatar(QWidget):
             self.setToolTip(tip[:260])
         except Exception:
             pass
+        cue_kind = "nod" if self._mood in ("tired", "empathetic") else "wave"
         self._run_js(
-            "window.NoahAvatarAPI && window.NoahAvatarAPI.triggerProactiveCue "
-            "&& window.NoahAvatarAPI.triggerProactiveCue('wave', true);"
+            f"window.NoahAvatarAPI && window.NoahAvatarAPI.triggerProactiveCue "
+            f"&& window.NoahAvatarAPI.triggerProactiveCue({json.dumps(cue_kind)}, true);"
         )
         if self.renderer_mode() != "web3d":
             self.update()
@@ -603,10 +608,14 @@ class Avatar(QWidget):
             return
         dur = max(0.6, min(8.0, float(duration or 2.0)))
         self._action_name = act
+        self._action_duration = dur
         self._action_until = time.time() + dur
+        self._action_motion = compute_action_motion(act, 0.0, max(0.0, time.time() - self._t0))
         self._run_js(
             f"window.NoahAvatarAPI && window.NoahAvatarAPI.triggerAction({json.dumps(act)}, {dur:.2f});"
         )
+        if self.renderer_mode() != "web3d":
+            self.update()
 
     def set_roaming(self, enabled: bool) -> None:
         """Включить или выключить свободное перемещение живого аватара по экрану."""
@@ -1168,6 +1177,18 @@ class Avatar(QWidget):
             self._push_web3d_state()
             self._push_web3d_emotion()
             self._push_web3d_speaking()
+            if getattr(self, "_mood", "calm") != "calm":
+                self._run_js(
+                    f"window.NoahAvatarAPI && window.NoahAvatarAPI.setMood "
+                    f"&& window.NoahAvatarAPI.setMood({json.dumps(self._mood)});"
+                )
+            phint = getattr(self, "_proactive_hint", None)
+            if isinstance(phint, dict) and float(phint.get("expires_ts", 0.0) or 0.0) > time.time():
+                cue_kind = "nod" if getattr(self, "_mood", "calm") in ("tired", "empathetic") else "wave"
+                self._run_js(
+                    f"window.NoahAvatarAPI && window.NoahAvatarAPI.triggerProactiveCue "
+                    f"&& window.NoahAvatarAPI.triggerProactiveCue({json.dumps(cue_kind)}, true);"
+                )
             if getattr(self, "_sitting", False):
                 self._push_web3d_sitting()
             self._sync_timer_rate()
@@ -1381,27 +1402,33 @@ class Avatar(QWidget):
             self._emotion = _STATE_DEFAULT_EMOTION.get(self._state, "neutral")
             self._push_web3d_emotion()
 
+        mprof = mood_liveness_profile(getattr(self, "_mood", "calm"))
+
         if t >= self._blink_next_t:
             self._blink_t0 = t
-            self._blink_dur = 0.15 if self._state != "thinking" else 0.19
+            base_bd = float(mprof.get("blink_dur", 0.15) or 0.15)
+            self._blink_dur = max(0.11, base_bd + (0.04 if self._state == "thinking" else 0.0))
             if self._blink_double:
                 self._blink_double = False
                 self._blink_next_t = t + 0.28
             else:
                 self._blink_double = (random.random() < 0.18)
-                self._blink_next_t = t + random.uniform(3.0, 5.8)
+                min_gap = 2.4 if self._mood == "tired" else 3.0
+                max_gap = 4.6 if self._mood == "tired" else 5.8
+                self._blink_next_t = t + random.uniform(min_gap, max_gap)
 
         if t >= self._pointer_until and t >= self._gaze_next_t:
             if self._state == "thinking":
                 self._gaze_tx = random.choice((-0.55, 0.55))
                 self._gaze_ty = -0.35
                 self._gaze_next_t = t + random.uniform(1.4, 2.6)
-            elif self._state in ("waiting_confirm", "listening"):
+            elif self._state in ("waiting_confirm", "listening") or getattr(self, "_proactive_hint", None) is not None:
                 self._gaze_tx = random.uniform(-0.12, 0.12)
                 self._gaze_ty = random.uniform(-0.08, 0.08)
                 self._gaze_next_t = t + random.uniform(1.8, 3.2)
             else:
-                self._gaze_tx = random.uniform(-0.42, 0.42)
+                sway_k = float(mprof.get("sway_mul", 1.0) or 1.0)
+                self._gaze_tx = random.uniform(-0.42, 0.42) * min(1.15, sway_k)
                 self._gaze_ty = random.uniform(-0.18, 0.18)
                 self._gaze_next_t = t + random.uniform(1.6, 3.8)
         self._gaze_x += (self._gaze_tx - self._gaze_x) * 0.20
@@ -1412,6 +1439,18 @@ class Avatar(QWidget):
             self._tap_impulse = max(0.0, float(self._tap_impulse) * 0.84)
         else:
             self._tap_impulse = 0.0
+
+        act_name = str(getattr(self, "_action_name", "") or "")
+        act_until = float(getattr(self, "_action_until", 0.0) or 0.0)
+        act_dur = max(0.2, float(getattr(self, "_action_duration", 2.0) or 2.0))
+        if act_name and t < act_until:
+            prog = max(0.0, min(1.0, 1.0 - (act_until - t) / act_dur))
+            self._action_motion = compute_action_motion(act_name, prog, rel_t)
+        else:
+            if act_name and t >= act_until:
+                self._action_name = ""
+            self._action_motion = compute_action_motion("", 0.0, rel_t)
+
         self._idle_habit = idle_micro_habit(rel_t, self._state, mood=getattr(self, "_mood", "calm"))
         phint = getattr(self, "_proactive_hint", None)
         if isinstance(phint, dict) and float(phint.get("expires_ts", 0.0) or 0.0) > 0.0 and t >= float(phint["expires_ts"]):
@@ -1447,17 +1486,23 @@ class Avatar(QWidget):
             "shift_left": -1.3,
             "shift_right": 1.3,
             "attentive": 0.9,
+            "soft_lean": 1.6,
+            "gentle_nod": 1.1,
+            "drowsy_droop": -2.0,
+            "bounce": 0.8 * math.sin(rel_t * 3.0),
         }.get(self._idle_habit, 0.0)
 
         if self._speaking:
+            phrase_mod = rel_t % 3.8
+            phrase_gate = 0.14 if phrase_mod > 3.58 else 1.0
             wave = (
                 0.76
                 + 0.16 * math.sin(rel_t * 14.5)
                 + 0.10 * math.sin(rel_t * 23.1 + 1.1)
                 + 0.06 * math.cos(rel_t * 8.9)
-            )
+            ) * phrase_gate
             base_lvl = self._speech_target if self._speech_target > 0.05 else 0.72
-            target_lvl = max(0.24, min(1.0, base_lvl * wave))
+            target_lvl = max(0.10, min(1.0, base_lvl * wave))
             self._speech_level += (target_lvl - self._speech_level) * 0.48
             target_tilt = math.sin(rel_t * 2.3) * 2.4 + math.cos(rel_t * 1.4) * 1.1
         else:
@@ -1465,6 +1510,8 @@ class Avatar(QWidget):
             self._speech_level *= 0.72
             if self._speech_level < 0.02:
                 self._speech_level = 0.0
+            sway_m = float(mprof.get("sway_mul", 1.0) or 1.0)
+            tilt_off = float(mprof.get("tilt_offset", 0.0) or 0.0)
             if self._emotion == "curious":
                 target_tilt = 3.8 + math.sin(rel_t * 1.1) * 0.7
             elif self._state == "thinking":
@@ -1472,10 +1519,11 @@ class Avatar(QWidget):
             elif self._state == "listening":
                 target_tilt = 1.6 + math.sin(rel_t * 0.95) * 0.8
             else:
-                target_tilt = math.sin(rel_t * 0.73) * 0.95 + math.cos(rel_t * 0.41) * 0.55 + habit_tilt
+                target_tilt = (math.sin(rel_t * 0.73) * 0.95 + math.cos(rel_t * 0.41) * 0.55) * sway_m + habit_tilt + tilt_off
             if self._hovered:
                 target_tilt += 1.2 * math.sin(rel_t * 1.5)
-        self._tilt_deg += (target_tilt - self._tilt_deg) * 0.16
+        target_tilt += float(self._action_motion.get("tilt_deg", 0.0) or 0.0)
+        self._tilt_deg += (target_tilt - self._tilt_deg) * 0.18
 
     def _tick(self) -> None:
         if getattr(self, "_paused", False):
@@ -1736,6 +1784,7 @@ class Avatar(QWidget):
             "idle_habit": str(getattr(self, "_idle_habit", "calm")),
             "tap_active": bool(getattr(self, "_tap_impulse", 0.0) > 0.05),
             "mood": str(getattr(self, "_mood", "calm")),
+            "active_action": str(self._action_name if time.time() < float(getattr(self, "_action_until", 0.0) or 0.0) else ""),
             "has_proactive_hint": getattr(self, "_proactive_hint", None) is not None,
             "proactive_beacon": bool(getattr(self, "_proactive_beacon", False)),
             "proactive_pulse": round(float(getattr(self, "_proactive_pulse", 0.0) or 0.0), 3),
@@ -2075,14 +2124,23 @@ class Avatar(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
+            mprof = mood_liveness_profile(getattr(self, "_mood", "calm"))
+            act_m = getattr(self, "_action_motion", None) or {}
             tap_k = float(getattr(self, "_tap_impulse", 0.0))
-            breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
-            bob = breath * (h * 0.012) - (h * 0.018 if self._emotion == "happy" else 0.0) - tap_k * (h * 0.022)
+            b_spd = (2.6 if self._state == "thinking" else 1.5) * float(mprof.get("breath_speed", 1.0) or 1.0)
+            b_amp = float(mprof.get("breath_amp", 1.0) or 1.0)
+            breath = math.sin(t * b_spd) * b_amp
+            bob = (
+                breath * (h * 0.012)
+                - (h * 0.018 if (self._emotion == "happy" or self._mood == "cheerful") else 0.0)
+                - tap_k * (h * 0.022)
+                + float(act_m.get("bob_k", 0.0) or 0.0) * h
+            )
             pad = max(12.0, w * (0.14 - speak_lvl * 0.012))
-            sx = 1.0 + breath * 0.012 + speak_lvl * 0.032 + tap_k * 0.025
-            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042 + tap_k * 0.025) * (1.0 - 0.045 * blink)
-            dx = self._gaze_x * (w * 0.018)
-            dy = self._gaze_y * (h * 0.012)
+            sx = (1.0 + breath * 0.012 + speak_lvl * 0.032 + tap_k * 0.025) * float(act_m.get("scale_x", 1.0) or 1.0)
+            sy = (1.0 - breath * 0.008 + speak_lvl * 0.042 + tap_k * 0.025) * (1.0 - 0.045 * blink) * float(act_m.get("scale_y", 1.0) or 1.0)
+            dx = (self._gaze_x + float(act_m.get("gaze_x", 0.0) or 0.0)) * (w * 0.018)
+            dy = (self._gaze_y + float(act_m.get("gaze_y", 0.0) or 0.0)) * (h * 0.012)
             target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
             p.save()
             p.translate(w / 2 + dx, h / 2 + bob + dy)
@@ -2109,17 +2167,26 @@ class Avatar(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             w, h = self.width(), self.height()
             t = now - self._t0
+            mprof = mood_liveness_profile(getattr(self, "_mood", "calm"))
+            act_m = getattr(self, "_action_motion", None) or {}
             tap_k = float(getattr(self, "_tap_impulse", 0.0))
-            breath = math.sin(t * (2.6 if self._state == "thinking" else 1.5))
-            bob = breath * (h * 0.010) - (h * 0.015 if self._emotion == "happy" else 0.0) - tap_k * (h * 0.020)
+            b_spd = (2.6 if self._state == "thinking" else 1.5) * float(mprof.get("breath_speed", 1.0) or 1.0)
+            b_amp = float(mprof.get("breath_amp", 1.0) or 1.0)
+            breath = math.sin(t * b_spd) * b_amp
+            bob = (
+                breath * (h * 0.010)
+                - (h * 0.015 if (self._emotion == "happy" or self._mood == "cheerful") else 0.0)
+                - tap_k * (h * 0.020)
+                + float(act_m.get("bob_k", 0.0) or 0.0) * h
+            )
             pad = max(6.0, w * (0.05 - speak_lvl * 0.008))
-            sx = 1.0 + breath * 0.011 + speak_lvl * 0.028 + tap_k * 0.022
-            sy = (1.0 - breath * 0.007 + speak_lvl * 0.036 + tap_k * 0.022) * (1.0 - 0.035 * blink)
-            dx = self._gaze_x * (w * 0.014)
-            dy = self._gaze_y * (h * 0.010)
+            sx = (1.0 + breath * 0.011 + speak_lvl * 0.028 + tap_k * 0.022) * float(act_m.get("scale_x", 1.0) or 1.0)
+            sy = (1.0 - breath * 0.007 + speak_lvl * 0.036 + tap_k * 0.022) * (1.0 - 0.035 * blink) * float(act_m.get("scale_y", 1.0) or 1.0)
+            dx = (self._gaze_x + float(act_m.get("gaze_x", 0.0) or 0.0)) * (w * 0.014)
+            dy = (self._gaze_y + float(act_m.get("gaze_y", 0.0) or 0.0)) * (h * 0.010)
             target = QRectF(pad, pad, w - 2 * pad, h - 2 * pad)
             rad = min(w, h) * 0.14
-            eff_blink = max(blink, 0.92) if self._sleeping else blink
+            eff_blink = max(blink, 0.92) if self._sleeping else max(blink, float(mprof.get("lid_bias", 0.0) or 0.0))
 
             path = QPainterPath()
             path.addRoundedRect(target, rad, rad)
@@ -2161,23 +2228,34 @@ class Avatar(QWidget):
 
     def _draw_ambient_sparkles(self, p: QPainter, w: int, h: int, pad: float,
                                t: float, speak_lvl: float) -> None:
-        """Невесомые светлячки жизни вокруг аватара при радости, наведении, тапе или проактивном маячке."""
+        """Невесомые светлячки жизни вокруг аватара при радости, наведении, тапе, настроении или маячке."""
         tap_k = float(getattr(self, "_tap_impulse", 0.0))
         beacon = bool(getattr(self, "_proactive_beacon", False))
+        mood = str(getattr(self, "_mood", "calm") or "calm")
+        mprof = mood_liveness_profile(mood)
         active = (
             self._hovered
             or self._speaking
             or tap_k > 0.05
             or beacon
             or self._emotion == "happy"
+            or mood in ("cheerful", "empathetic")
             or self._state in ("thinking", "listening", "acting")
         )
         if self._sleeping or not active:
             return
         p.save()
         p.setPen(Qt.NoPen)
-        warm = tap_k > 0.12 or self._emotion == "happy"
-        base_col = QColor("#fbbf24" if warm else "#38bdf8")
+        warm_val = float(mprof.get("sparkle_warmth", 0.2) or 0.2)
+        warm = tap_k > 0.12 or self._emotion == "happy" or warm_val >= 0.65
+        if warm:
+            base_col = QColor("#fbbf24")
+        elif warm_val >= 0.45:
+            base_col = QColor("#fcd34d")
+        elif mood == "tired":
+            base_col = QColor("#94a3b8")
+        else:
+            base_col = QColor("#38bdf8")
         if beacon and not warm:
             base_col = QColor("#22d3ee")
         if self._state == "thinking":
@@ -2263,15 +2341,25 @@ class Avatar(QWidget):
             w, h = self.width(), self.height()
             dim = min(w, h)
             t = now - self._t0
+            mprof = mood_liveness_profile(getattr(self, "_mood", "calm"))
+            act_m = getattr(self, "_action_motion", None) or {}
             tap_k = float(getattr(self, "_tap_impulse", 0.0))
-            bob = math.sin(t * 1.9) * dim * 0.015 - tap_k * dim * 0.025
-            cx = w / 2.0 + self._gaze_x * dim * 0.025
-            cy = h / 2.0 + bob + self._gaze_y * dim * 0.018
+            b_spd = 1.9 * float(mprof.get("breath_speed", 1.0) or 1.0)
+            b_amp = float(mprof.get("breath_amp", 1.0) or 1.0)
+            bob = (
+                math.sin(t * b_spd) * dim * 0.015 * b_amp
+                - tap_k * dim * 0.025
+                + float(act_m.get("bob_k", 0.0) or 0.0) * dim
+            )
+            gx = self._gaze_x + float(act_m.get("gaze_x", 0.0) or 0.0)
+            gy = self._gaze_y + float(act_m.get("gaze_y", 0.0) or 0.0)
+            cx = w / 2.0 + gx * dim * 0.025
+            cy = h / 2.0 + bob + gy * dim * 0.018
             c_state = QColor("#6366f1" if self._sleeping else STATE_COLORS.get(self._state, STATE_COLORS["idle"]))
-            r = dim * (0.28 + 0.018 * math.sin(t * 2.0) + speak_lvl * 0.04 + tap_k * 0.025)
+            r = dim * (0.28 + 0.018 * math.sin(t * 2.0 * float(mprof.get("breath_speed", 1.0) or 1.0)) + speak_lvl * 0.04 + tap_k * 0.025)
 
             halo = QColor(c_state)
-            halo.setAlphaF(0.20 + (0.18 if self._hovered else 0.0) + speak_lvl * 0.16)
+            halo.setAlphaF(0.20 + (0.18 if self._hovered else 0.0) + speak_lvl * 0.16 + (0.14 if self._proactive_beacon else 0.0))
             p.setPen(Qt.NoPen)
             p.setBrush(halo)
             p.drawEllipse(QPointF(cx, cy), r * 1.24, r * 1.24)
@@ -2285,12 +2373,12 @@ class Avatar(QWidget):
             p.drawEllipse(QPointF(cx, cy), r, r)
 
             # Живые глазки, следящие за курсором и моргающие
-            eff_blink = max(self._blink_factor(now), 0.92) if self._sleeping else self._blink_factor(now)
+            eff_blink = max(self._blink_factor(now), 0.92) if self._sleeping else max(self._blink_factor(now), float(mprof.get("lid_bias", 0.0) or 0.0))
             eye_sep = r * 0.34
             eye_w = max(3.5, r * 0.17)
             eye_h = max(1.6, r * 0.25 * (1.0 - 0.88 * eff_blink))
-            ex_off = self._gaze_x * r * 0.14
-            ey_off = self._gaze_y * r * 0.10 - r * 0.06
+            ex_off = gx * r * 0.14
+            ey_off = gy * r * 0.10 - r * 0.06
             eye_col = QColor("#fef3c7" if (self._emotion == "happy" or tap_k > 0.2) else "#f8fafc")
             p.setPen(Qt.NoPen)
             p.setBrush(eye_col)

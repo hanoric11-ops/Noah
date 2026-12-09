@@ -542,3 +542,195 @@ def test_quick_palette_has_proactive_command_and_panel_nav_bug_fixed():
     assert 'msg.get("action") in ("resume_task", "resume_parked")' in src
     assert 'str(msg.get("action") or "") == "wf_trigger"' in src
     assert '"mind": getattr(self, "PAGE_MIND", 12)' in src
+
+
+def test_avatar_effects_mood_liveness_and_action_motion():
+    from noah.avatar_effects import (
+        compute_action_motion,
+        compute_proactive_beacon,
+        idle_micro_habit,
+        mood_liveness_profile,
+    )
+
+    tired = mood_liveness_profile("tired")
+    cheer = mood_liveness_profile("cheerful")
+    emp = mood_liveness_profile("empathetic")
+    assert tired["breath_speed"] < cheer["breath_speed"]
+    assert tired["lid_bias"] > 0.0
+    assert cheer["sparkle_warmth"] > emp["sparkle_warmth"]
+
+    for act in ("wave", "dance", "celebrate", "bow", "think", "stretch", "look_around", "present", "sit"):
+        m = compute_action_motion(act, progress=0.5, elapsed_s=1.2)
+        assert isinstance(m, dict)
+        assert {"bob_k", "tilt_deg", "scale_x", "scale_y", "gaze_x", "gaze_y"} <= set(m.keys())
+    idle_m = compute_action_motion("", progress=0.0, elapsed_s=1.0)
+    assert idle_m["bob_k"] == 0.0 and idle_m["scale_x"] == 1.0
+
+    # Проверяем микро-привычки и проактивные жесты по настроениям
+    habits_emp = {idle_micro_habit(i * 11.0, "idle", mood="empathetic") for i in range(4)}
+    assert habits_emp == {"attentive", "curious_tilt", "calm"}
+    habits_tired = {idle_micro_habit(i * 13.0, "idle", mood="tired") for i in range(4)}
+    assert habits_tired == {"calm", "shift_left", "shift_right"}
+    habits_cheer = {idle_micro_habit(i * 7.5, "idle", mood="cheerful") for i in range(4)}
+    assert habits_cheer == {"attentive", "shift_right", "curious_tilt", "shift_left"}
+
+    cue_tired = compute_proactive_beacon(0.0, idle_for_s=50.0, mood="tired", has_proactive_hint=True)
+    cue_emp = compute_proactive_beacon(0.0, idle_for_s=50.0, mood="empathetic", has_proactive_hint=False)
+    cue_cheer = compute_proactive_beacon(18.0, idle_for_s=50.0, mood="cheerful", has_proactive_hint=False)
+    assert cue_tired["cue_action"] == "nod"
+    assert cue_emp["cue_action"] == "nod"
+    assert cue_cheer["cue_action"] == "wave"
+
+
+def test_web3d_scene_js_mood_and_proactive_wiring():
+    js = (ROOT / "noah" / "ui" / "web3d" / "scene.js").read_text(encoding="utf-8")
+    assert "function getMoodProfile(mood = 'calm')" in js
+    assert "const moodP = getMoodProfile(state.mood);" in js
+    assert "smoothPoseVal('proactiveBlend', state.hasProactiveHint ? 1.0 : 0.0" in js
+    assert "phraseBreathGate" in js
+    assert "speechBrowAccent" in js
+    assert "tapK" in js
+
+
+def test_avatar_2d_action_motion_and_mood_render(tmp_path):
+    try:
+        from PySide6.QtWidgets import QApplication
+    except Exception:
+        pytest.skip("PySide6 недоступен")
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    from noah.ui.avatar import Avatar
+
+    av = Avatar(size=160, fps=20, renderer="qpainter")
+    try:
+        av.set_mood("tired")
+        av.trigger_action("celebrate", duration=2.0)
+        av._step_liveness(time.time() + 0.3)
+        snap = av.animation_snapshot()
+        assert snap["mood"] == "tired"
+        assert snap["active_action"] == "celebrate"
+        assert av._action_motion["bob_k"] != 0.0 or av._action_motion["scale_y"] != 1.0
+
+        av.set_proactive_hint("Скоро встреча", "Через 15 минут созвон", emotion="curious")
+        av.repaint()
+        assert av.animation_snapshot()["has_proactive_hint"] is True
+        assert av._proactive_beacon is True
+    finally:
+        av.close()
+
+
+def test_companion_life_reminder_soon_personalization_and_late_night(tmp_path):
+    from datetime import datetime
+    from noah.companion_life import CompanionLifeEngine
+
+    eng = CompanionLifeEngine(tmp_path, config={"quiet_start_hour": 23, "quiet_end_hour": 8, "min_cooldown_min": 5})
+    base_ts = datetime(2026, 5, 14, 14, 0, 0).timestamp()
+
+    # Напоминание за 15 мин срабатывает один раз для своего ID
+    rem = {"id": 42, "text": "Созвон с командой", "due_ts": base_ts + 15 * 60}
+    ev = eng.evaluate(
+        now_ts=base_ts,
+        local_hour=14,
+        pending_reminders=1,
+        upcoming_reminder=rem,
+    )
+    assert ev is not None
+    assert ev["kind"] == "reminder_soon"
+    assert "Созвон с командой" in ev["text"]
+    assert eng.status(now_ts=base_ts)["remaining_today"] == 5
+
+    # Повторно для того же reminder id в тот же день не беспокоит
+    ev2 = eng.evaluate(
+        now_ts=base_ts + 400.0,
+        local_hour=14,
+        pending_reminders=1,
+        upcoming_reminder=rem,
+    )
+    assert ev2 is None
+
+    # Утро персонализируется по имени и первой задаче
+    eng2 = CompanionLifeEngine(tmp_path / "m2", config={"min_cooldown_min": 5})
+    morning_ts = datetime(2026, 5, 14, 9, 30, 0).timestamp()
+    ev_m = eng2.evaluate(
+        now_ts=morning_ts,
+        local_hour=9,
+        open_tasks=2,
+        top_task_title="Доделать релиз",
+        user_name="Алекс",
+    )
+    assert ev_m is not None and ev_m["kind"] == "morning_greeting"
+    assert "Алекс" in ev_m["title"]
+    assert "Доделать релиз" in ev_m["text"]
+
+    # Поздний вечер (22:00) даёт бережный финал дня после вечерней сводки
+    eng3 = CompanionLifeEngine(tmp_path / "m3", config={"min_cooldown_min": 5, "daily_limit": 10})
+    late_ts = datetime(2026, 5, 14, 22, 15, 0).timestamp()
+    ev_e = eng3.evaluate(now_ts=late_ts, local_hour=22, user_name="Алекс")
+    assert ev_e is not None and ev_e["kind"] == "evening_wrap"
+    ev_late = eng3.evaluate(now_ts=late_ts + 400.0, local_hour=22, user_name="Алекс")
+    assert ev_late is not None and ev_late["kind"] == "late_night_care"
+    assert "Алекс" in ev_late["text"]
+
+
+def test_core_proactive_context_includes_reminder_task_and_user(tmp_path, monkeypatch):
+    import noah
+    from noah.core import NoahCore
+    from noah.home_widgets import HomeWidgetsStore
+    from noah.reminders import ReminderStore
+
+    monkeypatch.setattr(noah, "DATA_DIR", tmp_path)
+    hw = HomeWidgetsStore(tmp_path, profile="default")
+    hw.add_task("Сдать отчёт")
+
+    rstore = ReminderStore(tmp_path / "reminders.db")
+    due = time.time() + 900.0
+    rstore.add("Проверить почту", due)
+
+    core = NoahCore.__new__(NoahCore)
+    core._profile = "default"
+    core._get_active_profile = lambda: "default"
+    core._profile_user_name = lambda: "Ирина"
+    core._reminders = rstore
+    core._screenwatcher = None
+    core._syswatch = None
+    core._chat_busy = False
+
+    ctx = core._collect_proactive_context()
+    assert ctx["open_tasks"] == 1
+    assert ctx["top_task_title"] == "Сдать отчёт"
+    assert ctx["user_name"] == "Ирина"
+    assert isinstance(ctx["upcoming_reminder"], dict)
+    assert ctx["upcoming_reminder"]["text"] == "Проверить почту"
+
+
+def test_island_pomodoro_finish_urgent_and_panel_proactive_controls(tmp_path):
+    from noah.remote.pwa import execute_remote_deck_action
+    from noah.reminders import ReminderStore
+    from noah.ui.island import IslandModel
+
+    m = IslandModel()
+    m.set_fullscreen_active(True)
+    m.start_pomodoro(minutes=1, label="Спринт", now=100.0)
+    disp = m.compute_display(now=200.0)
+    assert disp["mode"] == "alert"
+    assert disp["visible"] is True
+    assert "Фокус" in disp["title"]
+
+    rstore = ReminderStore(tmp_path / "reminders.db")
+    rstore.add("Подготовить демо", time.time() + 900.0)
+    code, res = execute_remote_deck_action(
+        "/api/companion_life",
+        {"action": "pulse_now", "force": True},
+        data_dir=tmp_path,
+    )
+    assert code == 200 and res["ok"] is True
+    assert res["event"]["kind"] == "reminder_soon"
+
+    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "proactive_dismiss_btn" in src
+    assert "proactive_budget_chip" in src
+    assert "_on_proactive_dnd_clicked" in src
+    assert "_on_home_proactive_dismiss_clicked" in src
+    assert 'for av_w in (self.avatar, getattr(self, "_avp_preview", None)):' in src
+

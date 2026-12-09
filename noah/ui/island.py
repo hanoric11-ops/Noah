@@ -287,6 +287,7 @@ class IslandModel:
 
         urgent = (
             self.core_state == "waiting_confirm"
+            or bool(pomo.get("finished"))
             or bool(self.alert_text and cur < float(self.alert_expires_ts or 0.0))
         )
         visible = not (self.auto_hide_fullscreen and self.fullscreen_suppressed and not urgent)
@@ -385,11 +386,13 @@ class IslandModel:
             emo = str(pe.get("emotion") or "happy")
             pro_accent = "#F59E0B" if emo == "alert" else ("#A78BFA" if emo == "curious" else "#38BDF8")
             sact = pe.get("suggested_action") if isinstance(pe.get("suggested_action"), dict) else None
+            raw_sub = str(pe.get("text") or "").strip()
+            sub_out = (raw_sub[:91] + "…") if len(raw_sub) > 92 else raw_sub
             return {
                 "mode": "proactive",
                 "badge": "✦",
                 "title": str(pe.get("title") or "Совет Ноя")[:44],
-                "subtitle": str(pe.get("text") or "")[:92],
+                "subtitle": sub_out,
                 "accent": pro_accent,
                 "show_media_controls": False,
                 "reminder_id": None,

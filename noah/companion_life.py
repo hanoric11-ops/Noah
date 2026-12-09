@@ -168,6 +168,7 @@ class CompanionLifeEngine:
             "last_event_ts": 0.0,
             "last_kind": "",
             "done_today": [],
+            "reminded_ids": [],
             "session_start_ts": ts,
             "last_break_ts": ts,
             "dnd_until_ts": 0.0,
@@ -185,6 +186,8 @@ class CompanionLifeEngine:
                     base.update(data)
                     if not isinstance(base.get("done_today"), list):
                         base["done_today"] = []
+                    if not isinstance(base.get("reminded_ids"), list):
+                        base["reminded_ids"] = []
                     if not isinstance(base.get("history"), list):
                         base["history"] = []
                     if not isinstance(base.get("feedback"), dict):
@@ -210,6 +213,7 @@ class CompanionLifeEngine:
             self._state["day"] = day
             self._state["count_today"] = 0
             self._state["done_today"] = []
+            self._state["reminded_ids"] = []
             self._state["last_break_ts"] = now_ts
 
     def update_config(self, raw: dict[str, Any] | CompanionLifeConfig) -> None:
@@ -241,6 +245,7 @@ class CompanionLifeEngine:
             self._state["day"] = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
             self._state["count_today"] = 0
             self._state["done_today"] = []
+            self._state["reminded_ids"] = []
             self._state["last_event_ts"] = 0.0
             self._state["last_break_ts"] = ts
             self._save_state()
@@ -264,6 +269,9 @@ class CompanionLifeEngine:
                 "dnd_remaining_min": max(0, int((dnd_until - ts) // 60)) if dnd_until > ts else 0,
                 "count_today": int(self._state.get("count_today", 0) or 0),
                 "daily_limit": int(self._config.daily_limit),
+                "remaining_today": max(
+                    0, int(self._config.daily_limit) - int(self._state.get("count_today", 0) or 0)
+                ),
                 "cooldown_min": int(self._config.min_cooldown_min),
                 "break_interval_min": int(self._config.break_interval_min),
                 "last_kind": str(self._state.get("last_kind") or ""),
@@ -326,11 +334,14 @@ class CompanionLifeEngine:
         fullscreen_active: bool = False,
         game_active: bool = False,
         pending_reminders: int = 0,
+        upcoming_reminder: dict[str, Any] | None = None,
         user_busy: bool = False,
         open_tasks: int = 0,
+        top_task_title: str = "",
         parked_title: str = "",
         screen_activity: dict[str, Any] | None = None,
         peak_hour: int | None = None,
+        user_name: str = "",
         force: bool = False,
     ) -> dict[str, Any] | None:
         """Оценить текущий контекст и при уместности вернуть проактивное событие."""
@@ -361,8 +372,14 @@ class CompanionLifeEngine:
                 return None
 
             done_today = set(self._state.get("done_today") or [])
+            reminded_ids = set(str(x) for x in (self._state.get("reminded_ids") or []))
             last_kind = str(self._state.get("last_kind") or "")
             candidate: dict[str, Any] | None = None
+            clean_user = str(user_name or "").strip()
+            if clean_user.lower() in ("user", "default", "пользователь"):
+                clean_user = ""
+            clean_top_task = str(top_task_title or "").strip()
+            mark_reminded_id: str = ""
 
             # 1. Важная забота о системе (RAM/Диск/CPU)
             m = metrics if isinstance(metrics, dict) else {}
@@ -406,6 +423,32 @@ class CompanionLifeEngine:
                     },
                 }
 
+            # 1б. Скорое напоминание (за 3–35 минут до срока, без повторов для того же ID)
+            if (
+                candidate is None
+                and self._config.proactive_task_care
+                and isinstance(upcoming_reminder, dict)
+                and not self._is_kind_muted_unlocked("reminder_soon", ts)
+            ):
+                rid = str(upcoming_reminder.get("id") or upcoming_reminder.get("text") or "").strip()
+                rtxt = str(upcoming_reminder.get("text") or "").strip()
+                due_ts = float(upcoming_reminder.get("due_ts") or 0.0)
+                delta_s = due_ts - ts
+                if rid and rtxt and rid not in reminded_ids and 180.0 <= delta_s <= 35.0 * 60.0:
+                    mins_left = max(1, int(round(delta_s / 60.0)))
+                    mark_reminded_id = rid
+                    candidate = {
+                        "kind": "reminder_soon",
+                        "title": f"Скоро через {mins_left} мин",
+                        "text": f"Напоминание «{rtxt[:110]}» запланировано примерно через {mins_left} мин. Помочь подготовиться?",
+                        "emotion": "curious",
+                        "suggested_action": {
+                            "label": "Открыть напоминания",
+                            "action_type": "switch_page",
+                            "payload": {"page": "remind"},
+                        },
+                    }
+
             # 2. Утреннее приветствие (один раз в день)
             if candidate is None and 8 <= hour <= 11 and "morning_greeting" not in done_today:
                 rem_note = (
@@ -418,9 +461,12 @@ class CompanionLifeEngine:
                     if int(open_tasks or 0) > 0
                     else ""
                 )
+                if clean_top_task:
+                    task_note += f" Главная в фокусе: «{clean_top_task[:80]}»."
+                morning_title = f"Доброе утро, {clean_user}!" if clean_user else "Доброе утро!"
                 candidate = {
                     "kind": "morning_greeting",
-                    "title": "Доброе утро!",
+                    "title": morning_title,
                     "text": f"Я на посту и готов к работе.{rem_note}{task_note}",
                     "emotion": "happy",
                     "once_per_day": True,
@@ -468,10 +514,11 @@ class CompanionLifeEngine:
                     if int(open_tasks or 0) > 0
                     else ""
                 )
+                evening_prefix = f"{clean_user}, рабочий день подходит к концу." if clean_user else "Рабочий день подходит к концу."
                 candidate = {
                     "kind": "evening_wrap",
                     "title": "Вечерняя сводка",
-                    "text": f"Рабочий день подходит к концу.{rem_part}{task_part}",
+                    "text": f"{evening_prefix}{rem_part}{task_part}",
                     "emotion": "happy",
                     "once_per_day": True,
                     "suggested_action": {
@@ -586,16 +633,45 @@ class CompanionLifeEngine:
                 and "tasks_digest" not in done_today
                 and not self._is_kind_muted_unlocked("tasks_digest", ts)
             ):
+                focus_hint = (
+                    f" Например, начать с «{clean_top_task[:80]}»?"
+                    if clean_top_task
+                    else ""
+                )
                 candidate = {
                     "kind": "tasks_digest",
                     "title": f"В плане дел: {int(open_tasks)}",
-                    "text": "Хотите, я расставлю открытые задачи по срочности и предложу первый шаг?",
+                    "text": f"Хотите, я расставлю открытые задачи по срочности и предложу первый шаг?{focus_hint}",
                     "emotion": "curious",
                     "once_per_day": True,
                     "suggested_action": {
                         "label": "Приоритеты задач",
                         "action_type": "chat_prompt",
                         "payload": {"prompt": "Помоги расставить мои текущие задачи по приоритетам и предложи, с чего начать."},
+                    },
+                }
+
+            # 5б. Бережная забота перед тихим часом (поздний вечер)
+            pre_quiet_hour = (self._config.quiet_start_hour - 1) % 24
+            if (
+                candidate is None
+                and self._config.proactive_task_care
+                and hour in (22, pre_quiet_hour)
+                and "late_night_care" not in done_today
+                and last_kind != "late_night_care"
+                and not self._is_kind_muted_unlocked("late_night_care", ts)
+            ):
+                name_part = f"{clean_user}, " if clean_user else ""
+                candidate = {
+                    "kind": "late_night_care",
+                    "title": "Бережный финал дня",
+                    "text": f"{name_part}уже поздний час — могу бережно перенести оставшиеся задачи на завтра, чтобы спокойно отдохнуть.",
+                    "emotion": "happy",
+                    "once_per_day": True,
+                    "suggested_action": {
+                        "label": "Закрыть дела на сегодня",
+                        "action_type": "chat_prompt",
+                        "payload": {"prompt": "Помоги спокойно завершить рабочий день и зафиксировать короткий план на завтра."},
                     },
                 }
 
@@ -607,6 +683,8 @@ class CompanionLifeEngine:
                 if int(pending_reminders or 0) > 0:
                     extra.append(f"напоминаний: {int(pending_reminders)}")
                 tail = (" Сейчас у нас " + ", ".join(extra) + ".") if extra else ""
+                if clean_top_task:
+                    tail += f" Первая задача: «{clean_top_task[:75]}»."
                 candidate = {
                     "kind": "gentle_checkin",
                     "title": "Ной рядом",
@@ -623,6 +701,9 @@ class CompanionLifeEngine:
                 return None
 
             kind = str(candidate["kind"])
+            if mark_reminded_id and mark_reminded_id not in reminded_ids:
+                reminded_ids.add(mark_reminded_id)
+                self._state["reminded_ids"] = sorted(reminded_ids)[-100:]
             if candidate.pop("once_per_day", False):
                 if kind not in done_today:
                     done_today.add(kind)

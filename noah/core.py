@@ -973,22 +973,32 @@ class NoahCore:
         try:
             from noah.home_widgets import collect_system_metrics
             metrics = collect_system_metrics(_data_dir)
+            self._last_proactive_metrics = metrics
         except Exception:
             pass
 
         pending_cnt = 0
+        upcoming_reminder = None
         try:
             if getattr(self, "_reminders", None) is not None:
-                pending_cnt = len(self._reminders.pending(limit=20) or [])
+                pend_items = self._reminders.pending(limit=20) or []
+                pending_cnt = len(pend_items)
+                if pend_items and isinstance(pend_items[0], dict):
+                    upcoming_reminder = dict(pend_items[0])
         except Exception:
             pass
 
         open_tasks = 0
+        top_task_title = ""
         parked_title = ""
         try:
             from noah.home_widgets import HomeWidgetsStore
             hw = HomeWidgetsStore(_data_dir, profile=prof).snapshot()
             open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
+            for tk in (hw.get("tasks") or []):
+                if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):
+                    top_task_title = str(tk.get("title") or "")
+                    break
             for pk in (hw.get("parked") or []):
                 if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
                     parked_title = str(pk.get("title") or "")
@@ -1013,14 +1023,23 @@ class NoahCore:
         except Exception:
             pass
 
+        uname = ""
+        try:
+            uname = str(self._profile_user_name() or "")
+        except Exception:
+            uname = ""
+
         return {
             "metrics": metrics,
             "fullscreen_active": fullscreen_active,
             "pending_reminders": pending_cnt,
+            "upcoming_reminder": upcoming_reminder,
             "open_tasks": open_tasks,
+            "top_task_title": top_task_title,
             "parked_title": parked_title,
             "screen_activity": screen_activity,
             "peak_hour": peak_hour,
+            "user_name": uname,
             "user_busy": bool(getattr(self, "_chat_busy", False)),
         }
 
@@ -1085,11 +1104,14 @@ class NoahCore:
                 metrics=ctx.get("metrics"),
                 fullscreen_active=bool(ctx.get("fullscreen_active", False)),
                 pending_reminders=int(ctx.get("pending_reminders", 0) or 0),
+                upcoming_reminder=ctx.get("upcoming_reminder"),
                 user_busy=bool(ctx.get("user_busy", False)),
                 open_tasks=int(ctx.get("open_tasks", 0) or 0),
+                top_task_title=str(ctx.get("top_task_title") or ""),
                 parked_title=str(ctx.get("parked_title") or ""),
                 screen_activity=ctx.get("screen_activity"),
                 peak_hour=ctx.get("peak_hour"),
+                user_name=str(ctx.get("user_name") or ""),
                 force=False,
             )
             if ev:
@@ -1639,8 +1661,9 @@ class NoahCore:
                     profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
                     config=_cl_cfg,
                 )
-                _mood_res = _cl_eng.update_mood_from_interaction(last_user)
-                _hint = str(_mood_res.get("empathy_hint") or "").strip()
+                _cached_metrics = getattr(self, "_last_proactive_metrics", None)
+                _mood_res = _cl_eng.update_mood_from_interaction(last_user, metrics=_cached_metrics)
+                _hint = str(_mood_res.get("empathy_hint") or "").strip() or _cl_eng.prompt_tone_hint(last_user)
                 if _hint and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
                     messages = list(messages)
                     messages[0] = {**messages[0], "content": f"{messages[0].get('content', '')}\n[Тон ответа: {_hint}]"}
@@ -6176,10 +6199,13 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 ev = engine.evaluate(
                     metrics=metrics,
                     pending_reminders=pending_cnt,
+                    upcoming_reminder=ctx.get("upcoming_reminder"),
                     open_tasks=int(ctx.get("open_tasks", 0) or 0),
+                    top_task_title=str(ctx.get("top_task_title") or ""),
                     parked_title=str(ctx.get("parked_title") or ""),
                     screen_activity=ctx.get("screen_activity"),
                     peak_hour=ctx.get("peak_hour"),
+                    user_name=str(ctx.get("user_name") or ""),
                     force=bool(message.get("force", True)),
                 )
                 bus.send({
