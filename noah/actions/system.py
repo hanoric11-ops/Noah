@@ -1495,3 +1495,100 @@ register(Action(
 ))
 
 
+def keep_awake(action: str = "status", duration_min: int = 0) -> str:
+    """Кофе-режим Ноя: не давать компьютеру и экрану засыпать без сторонних утилит."""
+    from noah.island_tools import get_keep_awake_controller
+
+    ctrl = get_keep_awake_controller()
+    act = str(action or "status").strip().lower()
+    if act in ("on", "enable", "start", "вкл", "включить"):
+        res = ctrl.enable(duration_min=int(duration_min or 0), keep_display=True)
+        return str(res.get("summary") or "Кофе-режим включён.")
+    if act in ("off", "disable", "stop", "выкл", "выключить"):
+        res = ctrl.disable()
+        return str(res.get("summary") or "Кофе-режим выключен.")
+    if act in ("toggle", "переключить"):
+        res = ctrl.toggle(duration_min=int(duration_min or 0), keep_display=True)
+        return str(res.get("summary") or "Кофе-режим переключён.")
+    res = ctrl.status()
+    return str(res.get("summary") or "Режим «Не спать» выключен.")
+
+
+register(Action(
+    name="keep_awake",
+    description="Кофе-режим (Не спать): запретить или разрешить авто-сон ПК и экрана "
+                "(action: status | on | off | toggle, duration_min: 0 = бессрочно).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "status / on / off / toggle", "default": "status"},
+            "duration_min": {"type": "integer", "description": "Длительность в минутах (0 = без лимита)", "default": 0},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=keep_awake,
+))
+
+
+def island_timer(action: str = "list", minutes: int = 25, label: str = "Фокус", timer_id: str = "") -> str:
+    """Управление мульти-таймерами Островка Ноя: list | start | toggle | remove | clear."""
+    from noah.island_tools import get_timer_manager
+
+    mgr = get_timer_manager()
+    act = str(action or "list").strip().lower()
+    if act in ("start", "add", "new", "старт"):
+        tm = mgr.start_timer(minutes=max(1, int(minutes or 25)), label=str(label or "Таймер"))
+        return f"Таймер «{tm['label']}» запущен на {tm['remaining_str']} (id={tm['id']})."
+    if act in ("toggle", "pause", "resume", "пауза"):
+        tid = str(timer_id or "").strip()
+        if not tid:
+            active, _ = mgr.snapshot()
+            if not active:
+                return "Активных таймеров сейчас нет."
+            tid = active[0]["id"]
+        tm = mgr.toggle_timer(tid)
+        if tm is None:
+            return f"Таймер {tid} не найден."
+        state = "на паузе" if tm["paused"] else "идёт"
+        return f"Таймер «{tm['label']}» ({tm['remaining_str']}) теперь {state}."
+    if act in ("remove", "delete", "stop", "удалить"):
+        tid = str(timer_id or "").strip()
+        if not tid:
+            return "Укажите timer_id для удаления таймера."
+        return "Таймер удалён." if mgr.remove_timer(tid) else f"Таймер {tid} не найден."
+    if act in ("clear", "reset", "очистить"):
+        cnt = mgr.clear_timers()
+        return f"Очищено таймеров: {cnt}."
+
+    active, finished = mgr.snapshot()
+    if not active and not finished:
+        return "Активных таймеров Островка нет."
+    lines = [f"Активные таймеры ({len(active)}):"]
+    for t in active:
+        st = "пауза" if t["paused"] else "идёт"
+        lines.append(f"  • [{t['id']}] {t['label']} — {t['remaining_str']} ({st}, {int(t['progress'] * 100)}%)")
+    if finished:
+        lines.append("Завершены: " + ", ".join(str(f["label"]) for f in finished))
+    return "\n".join(lines)
+
+
+register(Action(
+    name="island_timer",
+    description="Мульти-таймеры Островка Ноя: запустить, поставить на паузу, показать список или удалить "
+                "(action: list | start | toggle | remove | clear).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "list / start / toggle / remove / clear", "default": "list"},
+            "minutes": {"type": "integer", "description": "Длительность в минутах", "default": 25},
+            "label": {"type": "string", "description": "Название таймера", "default": "Фокус"},
+            "timer_id": {"type": "string", "description": "ID таймера для toggle / remove", "default": ""},
+        },
+        "required": [],
+    },
+    risk="safe",
+    func=island_timer,
+))
+
+

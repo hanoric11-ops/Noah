@@ -1401,8 +1401,8 @@ class NoahCore:
             keep.add("game_coach")
         if any(k in low for k in ("игр", "сейв", "сохранен", "game_saves", "коуч")):
             keep.update({"game_saves", "game_coach"})
-        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк", "обуч", "гид", "покажи как", "teach")):
-            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness", "teach_me_guide"})
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "кофе", "не спи", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк", "обуч", "гид", "покажи как", "teach", "таймер", "остров")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness", "teach_me_guide", "keep_awake", "island_timer"})
         if any(k in low for k in ("громк", "звук", "микшер", "тише", "громче", "mute", "заглуш")):
             keep.update({"set_volume", "app_volume_mixer", "music_control"})
         if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
@@ -1640,11 +1640,14 @@ class NoahCore:
                 if off_res is not None and off_res.matched:
                     if bus is not None and off_res.hud:
                         try:
-                            bus.send({
+                            payload = {
                                 "type": "home.widgets",
                                 "action": off_res.action,
                                 "hud": off_res.hud,
-                            })
+                            }
+                            if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
+                                payload["enabled"] = (off_res.action == "offline_keep_awake_on")
+                            bus.send(payload)
                         except Exception:
                             pass
                     return {"role": "assistant", "content": off_res.reply}
@@ -3434,6 +3437,120 @@ class NoahCore:
 
         if act == "park_list":
             return {"ok": True, "action": act, "parked": store.list_parked()}
+
+        if act == "shelf_remove":
+            from noah.remote import list_shared_files, remove_shared_file
+            name = str(message.get("name") or "").strip()
+            r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
+            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+
+        if act == "keep_awake":
+            from noah.island_tools import get_keep_awake_controller
+            ctrl = get_keep_awake_controller()
+            mins = int(message.get("duration_min") or 0)
+            if message.get("toggle"):
+                res = ctrl.toggle(duration_min=mins, keep_display=True)
+            elif message.get("enabled") is True:
+                res = ctrl.enable(duration_min=mins, keep_display=True)
+            elif message.get("enabled") is False:
+                res = ctrl.disable()
+            else:
+                res = ctrl.status()
+            return {
+                "action": act,
+                **res,
+                "hud": {
+                    "badge": "☕" if res.get("enabled") else "🌙",
+                    "title": "Не спать: ВКЛ" if res.get("enabled") else "Не спать: ВЫКЛ",
+                    "text": str(res.get("summary") or "")[:64],
+                    "accent": "#F59E0B" if res.get("enabled") else "#64748B",
+                },
+            }
+
+        if act == "telemetry_sample":
+            from noah.island_tools import get_telemetry_sampler
+            tel = get_telemetry_sampler().sample(include_gpu=bool(message.get("include_gpu", True)))
+            return {"ok": True, "action": act, "telemetry": tel}
+
+        if act == "clipboard_list":
+            limit = max(1, min(25, int(message.get("limit") or 15)))
+            cpath = getattr(self, "_cliplog_path", None)
+            if not cpath:
+                from noah.paths import app_data_dir as _app_dd
+                cpath = _app_dd() / "cliplog.db"
+            items: list[dict] = []
+            try:
+                st = ClipStore(str(cpath))
+                items = st.recent(limit=limit)
+                st.close()
+            except Exception:
+                items = []
+            return {"ok": True, "action": act, "clipboard_items": items}
+
+        if act == "clipboard_copy":
+            from noah.actions.clip import _clipboard_write
+            txt = str(message.get("text") or "")
+            if not txt:
+                return {"ok": False, "action": act, "error": "Пустой текст."}
+            msg_out = _clipboard_write(txt)
+            return {
+                "ok": True,
+                "action": act,
+                "message": msg_out,
+                "hud": {"badge": "📋", "title": "В буфере обмена", "text": txt.replace("\n", " ")[:48], "accent": "#10B981"},
+            }
+
+        if act in ("timers_list", "timer_start", "timer_toggle", "timer_delete"):
+            from noah.island_tools import get_timer_manager
+            tmgr = get_timer_manager()
+            if act == "timer_start":
+                tm = tmgr.start_timer(
+                    minutes=float(message.get("minutes") or 5),
+                    label=str(message.get("label") or "Таймер"),
+                )
+                active, _ = tmgr.snapshot()
+                return {"ok": True, "action": act, "timer": tm, "timers": active}
+            if act == "timer_toggle":
+                tm = tmgr.toggle_timer(str(message.get("id") or ""))
+                active, _ = tmgr.snapshot()
+                return {"ok": tm is not None, "action": act, "timer": tm, "timers": active}
+            if act == "timer_delete":
+                ok_d = tmgr.remove_timer(str(message.get("id") or ""))
+                active, _ = tmgr.snapshot()
+                return {"ok": ok_d, "action": act, "timers": active}
+            active, finished = tmgr.snapshot()
+            return {"ok": True, "action": act, "timers": active, "finished": finished}
+
+        if act == "park_current":
+            active_win = ""
+            open_apps: list[str] = []
+            try:
+                from noah.ui.window_perch import enumerate_desktop_windows
+                wins = enumerate_desktop_windows(
+                    exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
+                )
+                titles = [str(getattr(w, "title", "") or "").strip() for w in wins if str(getattr(w, "title", "") or "").strip()]
+                if titles:
+                    active_win = titles[0][:140]
+                    open_apps = titles[:6]
+            except Exception:
+                pass
+            title = str(message.get("title") or active_win or f"Контекст от {time.strftime('%H:%M')}")
+            r = store.park_task(
+                title,
+                context="Быстрая парковка из Островка Ноя",
+                active_window=active_win,
+                open_apps=open_apps,
+            )
+            out = {"action": act, **r}
+            if r.get("ok"):
+                out["hud"] = {
+                    "badge": "📌",
+                    "title": "Окно запарковано",
+                    "text": title[:54],
+                    "accent": "#38BDF8",
+                }
+            return out
 
         if act == "avatar_beat":
             from noah.avatar_effects import compute_audio_beat

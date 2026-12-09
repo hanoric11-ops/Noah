@@ -4256,6 +4256,12 @@ class Panel(QMainWindow):
             if self.island is not None:
                 try:
                     self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
+                    try:
+                        from noah.island_tools import get_telemetry_sampler
+                        tel = get_telemetry_sampler().sample(include_gpu=False, include_disk=True)
+                        self.island.model.set_telemetry(tel)
+                    except Exception:
+                        pass
                     self.island.refresh_display()
                 except Exception:
                     pass
@@ -4509,9 +4515,24 @@ class Panel(QMainWindow):
                         ttl_sec=2.0, accent="#FBBF24",
                     )
                     self.island.refresh_display()
+                elif act_name == "keep_awake":
+                    self.island.model.set_keep_awake(
+                        bool(msg.get("enabled")),
+                        str(msg.get("remaining_str") or ""),
+                    )
+                elif act_name in ("offline_keep_awake_on", "offline_keep_awake_off"):
+                    self.island.model.set_keep_awake(act_name == "offline_keep_awake_on")
+                elif act_name == "app_mixer_set" and msg.get("ok"):
+                    self.bus.send({"type": "home.action", "action": "app_mixer_list"})
+
                 if isinstance(msg.get("shelf"), list):
                     self.island.model.set_shelf_items(msg["shelf"])
-                    self.island.refresh_display()
+                if isinstance(msg.get("telemetry"), dict):
+                    self.island.model.set_telemetry(msg["telemetry"])
+                if isinstance(msg.get("sessions"), list):
+                    self.island.model.set_audio_sessions(msg["sessions"])
+                if isinstance(msg.get("clipboard_items"), list):
+                    self.island.model.set_clipboard_items(msg["clipboard_items"])
                 if isinstance(msg.get("hud"), dict):
                     hd = msg["hud"]
                     self.island.model.push_hud(
@@ -4521,7 +4542,7 @@ class Panel(QMainWindow):
                         ttl_sec=float(hd.get("ttl_sec") or 2.4),
                         accent=str(hd.get("accent") or "#38BDF8"),
                     )
-                    self.island.refresh_display()
+                self.island.refresh_display()
             except Exception:
                 pass
 
@@ -4615,6 +4636,21 @@ class Panel(QMainWindow):
                 self._open_shortcut_cheatsheet()
             elif uc == "help_mode":
                 self._toggle_help_mode()
+            elif uc == "island_pin":
+                if self.island is None:
+                    self._show_island(True)
+                if self.island is not None:
+                    self.island._toggle_pin()
+            elif uc == "island_minimal":
+                if self.island is None:
+                    self._show_island(True)
+                if self.island is not None:
+                    nxt = not bool(self.island.model.minimal_mode)
+                    self.island.model.set_minimal_mode(nxt)
+                    self._on_island_settings_changed({"island_minimal": nxt})
+                    self.island.refresh_display()
+            elif uc == "color_picker":
+                self._island_pick_color()
             return
         if kind == "action":
             self.bus.send({
@@ -9567,8 +9603,25 @@ class Panel(QMainWindow):
         fit = QFormLayout(gb_island_teach)
         self.cb_island = QCheckBox("Показывать плавающий Островок Ноя сверху экрана")
         self.cb_island.setChecked(bool(self.cfg.get("ui", {}).get("island_enabled", True)))
-        self.cb_island.setToolTip("Компактная капсула поверх окон: статус голоса и мозга, медиа-кнопки, напоминания и PairDrop.")
+        self.cb_island.setToolTip("Компактная капсула поверх окон: вкладки Обзор/Полка/Таймеры/ПК/Буфер, микшер, пипетка и PairDrop.")
         fit.addRow(self.cb_island)
+
+        self.cb_island_minimal = QCheckBox("Минималистичный режим Островка (узкая капсула в покое)")
+        self.cb_island_minimal.setChecked(bool(self.cfg.get("ui", {}).get("island_minimal", False)))
+        fit.addRow(self.cb_island_minimal)
+
+        self.cb_island_fs_hide = QCheckBox("Автоскрывать Островок в полноэкранных играх и видео")
+        self.cb_island_fs_hide.setChecked(bool(self.cfg.get("ui", {}).get("island_auto_hide_fs", True)))
+        fit.addRow(self.cb_island_fs_hide)
+
+        self.cmb_island_screen = QComboBox()
+        _no_wheel(self.cmb_island_screen)
+        self.cmb_island_screen.addItem("Основной экран", "primary")
+        self.cmb_island_screen.addItem("Экран под курсором (мульти-монитор)", "cursor")
+        _ism = str(self.cfg.get("ui", {}).get("island_screen_mode") or "primary")
+        _idx_sm = self.cmb_island_screen.findData(_ism)
+        self.cmb_island_screen.setCurrentIndex(_idx_sm if _idx_sm >= 0 else 0)
+        fit.addRow("Экран Островка:", self.cmb_island_screen)
 
         _isl_btns = FlowLayout(margin=0, spacing=8)
         btn_isl_raise = QPushButton("✦ Показать / поднять Островок сейчас")
@@ -11254,6 +11307,9 @@ class Panel(QMainWindow):
             if text and text != self._clip_last:
                 self._clip_last = text
                 self.bus.send({"type": "clip.copied", "text": text})
+                if self.island is not None and hasattr(self.island.model, "prepend_clipboard_text"):
+                    self.island.model.prepend_clipboard_text(text)
+                    self.island.refresh_display()
         except Exception:
             pass
 
@@ -13813,6 +13869,12 @@ class Panel(QMainWindow):
         cfg["ui"]["close_to_tray"] = self.cb_tray.isChecked()
         if hasattr(self, "cb_island"):
             cfg["ui"]["island_enabled"] = self.cb_island.isChecked()
+        if hasattr(self, "cb_island_minimal"):
+            cfg["ui"]["island_minimal"] = self.cb_island_minimal.isChecked()
+        if hasattr(self, "cb_island_fs_hide"):
+            cfg["ui"]["island_auto_hide_fs"] = self.cb_island_fs_hide.isChecked()
+        if hasattr(self, "cmb_island_screen"):
+            cfg["ui"]["island_screen_mode"] = str(self.cmb_island_screen.currentData() or "primary")
         if hasattr(self, "cb_weather_auto"):
             cfg["ui"]["home_weather_auto"] = self.cb_weather_auto.isChecked()
         if hasattr(self, "cb_companion_life"):
@@ -14014,6 +14076,13 @@ class Panel(QMainWindow):
         try:
             if hasattr(self, "cb_island"):
                 self._show_island(bool(cfg.get("ui", {}).get("island_enabled", True)))
+            if self.island is not None:
+                ui_d = cfg.get("ui") or {}
+                self.island.model.set_minimal_mode(bool(ui_d.get("island_minimal", False)))
+                self.island.model.auto_hide_fullscreen = bool(ui_d.get("island_auto_hide_fs", True))
+                self.island.model.set_screen_mode(str(ui_d.get("island_screen_mode") or "primary"))
+                self.island.place_default()
+                self.island.refresh_display()
         except Exception:
             pass
 
@@ -14939,15 +15008,87 @@ class Panel(QMainWindow):
                 isl.shelf_clear_requested.connect(
                     lambda: self.bus.send({"type": "home.action", "action": "shelf_clear"})
                 )
+                if hasattr(isl, "shelf_remove_requested"):
+                    isl.shelf_remove_requested.connect(
+                        lambda name: self.bus.send({"type": "home.action", "action": "shelf_remove", "name": str(name)})
+                    )
+                if hasattr(isl, "keep_awake_toggled"):
+                    isl.keep_awake_toggled.connect(
+                        lambda en, mins: self.bus.send({
+                            "type": "home.action",
+                            "action": "keep_awake",
+                            "enabled": bool(en),
+                            "duration_min": int(mins or 0),
+                        })
+                    )
+                if hasattr(isl, "clipboard_refresh_requested"):
+                    isl.clipboard_refresh_requested.connect(
+                        lambda: self.bus.send({"type": "home.action", "action": "clipboard_list"})
+                    )
+                if hasattr(isl, "clipboard_copy_requested"):
+                    isl.clipboard_copy_requested.connect(
+                        lambda txt: self.bus.send({"type": "home.action", "action": "clipboard_copy", "text": str(txt)})
+                    )
+                if hasattr(isl, "app_mixer_refresh_requested"):
+                    isl.app_mixer_refresh_requested.connect(
+                        lambda: self.bus.send({"type": "home.action", "action": "app_mixer_list"})
+                    )
+                if hasattr(isl, "app_volume_requested"):
+                    isl.app_volume_requested.connect(
+                        lambda app, lvl, muted: self.bus.send({
+                            "type": "home.action",
+                            "action": "app_mixer_set",
+                            "app_name": str(app),
+                            "level": int(lvl) if lvl is not None else None,
+                            "muted": muted,
+                        })
+                    )
+                if hasattr(isl, "color_pick_requested"):
+                    isl.color_pick_requested.connect(self._island_pick_color)
+                if hasattr(isl, "screen_translate_requested"):
+                    isl.screen_translate_requested.connect(lambda: self._translate_screen_clicked("ru"))
+                if hasattr(isl, "dictation_toggle_requested"):
+                    isl.dictation_toggle_requested.connect(lambda: self._dictate_clicked("active_window"))
+                if hasattr(isl, "park_current_requested"):
+                    isl.park_current_requested.connect(
+                        lambda: self.bus.send({"type": "home.action", "action": "park_current"})
+                    )
+                if hasattr(isl, "open_pairdrop_requested"):
+                    isl.open_pairdrop_requested.connect(self._open_mobile_remote_clicked)
+                if hasattr(isl, "lock_screen_requested"):
+                    isl.lock_screen_requested.connect(
+                        lambda: self.bus.send({"type": "quick.run", "name": "lock_screen"})
+                    )
+                if hasattr(isl, "open_palette_requested"):
+                    isl.open_palette_requested.connect(self._open_quick_palette)
+                if hasattr(isl, "settings_changed"):
+                    isl.settings_changed.connect(self._on_island_settings_changed)
+
+                ui_cfg = self.cfg.get("ui") or {}
                 isl.model.wake_enabled = bool(self.cfg.get("voice", {}).get("wake_enabled", True))
+                isl.model.set_minimal_mode(bool(ui_cfg.get("island_minimal", False)))
+                isl.model.auto_hide_fullscreen = bool(ui_cfg.get("island_auto_hide_fs", True))
+                isl.model.set_screen_mode(str(ui_cfg.get("island_screen_mode") or "primary"))
+                isl.model.set_pinned(bool(ui_cfg.get("island_pinned", False)))
+                try:
+                    from noah.island_tools import get_keep_awake_controller
+                    ka = get_keep_awake_controller().status()
+                    isl.model.set_keep_awake(bool(ka.get("enabled")), str(ka.get("remaining_str") or ""))
+                except Exception:
+                    pass
                 if self._reminders_cache:
                     isl.model.set_reminders(self._reminders_cache)
                 if isinstance(getattr(self, "_home_widgets_cache", None), dict) and self._home_widgets_cache.get("media"):
                     isl.model.set_media(self._home_widgets_cache["media"])
+                isl.place_default()
                 isl.refresh_display()
+                if isl.model.pinned:
+                    isl._set_expanded(True)
                 isl.show()
                 self.island = isl
                 self.bus.send({"type": "home.action", "action": "shelf_list"})
+                self.bus.send({"type": "home.action", "action": "clipboard_list"})
+                self.bus.send({"type": "home.action", "action": "telemetry_sample"})
             elif not show and self.island is not None:
                 try:
                     self.island.close()
@@ -14989,6 +15130,60 @@ class Panel(QMainWindow):
             self.cb_island.setChecked(False)
         else:
             self._show_island(False)
+
+    def _island_pick_color(self) -> None:
+        """Захватить HEX/RGB цвета пикселя под курсором (clean-room пипетка)."""
+        try:
+            from noah.island_tools import pick_screen_color
+            info = pick_screen_color(copy_to_clipboard=True)
+            if info.get("ok"):
+                hex_c = str(info.get("hex") or "#38BDF8")
+                rgb_c = str(info.get("rgb") or "")
+                if self.island is not None:
+                    self.island.model.set_last_color(info)
+                    self.island.model.push_hud(
+                        "🎨",
+                        f"Цвет {hex_c}",
+                        f"{rgb_c} · скопировано в буфер",
+                        ttl_sec=4.0,
+                        accent=hex_c,
+                    )
+                    self.island.refresh_display()
+                self._toast("Пипетка Ноя", f"{hex_c} ({rgb_c}) скопирован в буфер.", 3500)
+            elif self.island is not None:
+                self.island.model.push_hud("🎨", "Пипетка недоступна", str(info.get("error") or ""), ttl_sec=2.5, accent="#F59E0B")
+                self.island.refresh_display()
+        except Exception as exc:
+            log.debug("color picker error: %s", exc)
+
+    def _on_island_settings_changed(self, patch: dict) -> None:
+        """Синхронизировать быстрые настройки из контекстного меню Островка в конфиг и контролы."""
+        if not isinstance(patch, dict):
+            return
+        try:
+            ui_d = self.cfg.setdefault("ui", {})
+            for k, v in patch.items():
+                ui_d[k] = v
+            if "island_minimal" in patch and hasattr(self, "cb_island_minimal"):
+                self.cb_island_minimal.blockSignals(True)
+                self.cb_island_minimal.setChecked(bool(patch["island_minimal"]))
+                self.cb_island_minimal.blockSignals(False)
+            if "island_auto_hide_fs" in patch and hasattr(self, "cb_island_fs_hide"):
+                self.cb_island_fs_hide.blockSignals(True)
+                self.cb_island_fs_hide.setChecked(bool(patch["island_auto_hide_fs"]))
+                self.cb_island_fs_hide.blockSignals(False)
+            if "island_screen_mode" in patch and hasattr(self, "cmb_island_screen"):
+                idx = self.cmb_island_screen.findData(str(patch["island_screen_mode"]))
+                if idx >= 0:
+                    self.cmb_island_screen.blockSignals(True)
+                    self.cmb_island_screen.setCurrentIndex(idx)
+                    self.cmb_island_screen.blockSignals(False)
+            from noah import config as cfgmod
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {}).update(patch)
+            cfgmod.save(fresh)
+        except Exception as exc:
+            log.debug("island settings sync error: %s", exc)
 
     def _island_media_tick(self) -> None:
         """Редкий тихий опрос статуса плеера, пока Островок видим на экране."""

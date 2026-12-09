@@ -68,6 +68,8 @@ def match_and_execute_offline(
     park_fn: Callable[[str], dict] | None = None,
     resume_fn: Callable[[], dict] | None = None,
     battery_fn: Callable[[], dict | None] | None = None,
+    keep_awake_fn: Callable[..., dict] | None = None,
+    timer_fn: Callable[..., dict] | None = None,
 ) -> OfflineCommandResult | None:
     """Распознать и мгновенно выполнить однозначную локальную команду без LLM."""
     if has_attachments or persona_slug:
@@ -312,5 +314,51 @@ def match_and_execute_offline(
                 hud={"badge": "▶", "title": "Возврат к задаче", "text": str((res.get("item") or {}).get("title") or "")[:40]},
             )
         return OfflineCommandResult(matched=True, reply=str(res.get("error") or "Отложенных задач пока нет."), action="offline_resume_task")
+
+    # ── 8. Кофе-режим (Keep Awake) и быстрый таймер ──────────────────────
+    if norm in ("не спи", "не усыпляй пк", "не усыпляй экран", "кофе режим", "включи кофе", "включи кофе режим", "keep awake"):
+        if keep_awake_fn is None:
+            from noah.island_tools import get_keep_awake_controller
+            ctrl = get_keep_awake_controller()
+            res = ctrl.enable(duration_min=0, keep_display=True)
+        else:
+            res = keep_awake_fn(True)
+        return OfflineCommandResult(
+            matched=True,
+            reply=str(res.get("summary") or "Кофе-режим включён — экран и ПК не уснут."),
+            action="offline_keep_awake_on",
+            hud={"badge": "☕", "title": "Не спать: ВКЛ", "text": "Экран и ПК бодрствуют"},
+            ok=bool(res.get("ok", True)),
+        )
+
+    if norm in ("выключи кофе", "выключи кофе режим", "можно спать", "разреши сон", "отключи не спать"):
+        if keep_awake_fn is None:
+            from noah.island_tools import get_keep_awake_controller
+            ctrl = get_keep_awake_controller()
+            res = ctrl.disable()
+        else:
+            res = keep_awake_fn(False)
+        return OfflineCommandResult(
+            matched=True,
+            reply=str(res.get("summary") or "Кофе-режим выключен."),
+            action="offline_keep_awake_off",
+            hud={"badge": "🌙", "title": "Не спать: ВЫКЛ", "text": "Обычный режим сна"},
+            ok=bool(res.get("ok", True)),
+        )
+
+    m_tmr = re.fullmatch(r"(?:поставь |запусти |включи )?таймер(?: на)? (\d{1,3})\s*(?:мин|минут|минуту|минуты|m)", norm)
+    if m_tmr:
+        mins = max(1, min(360, int(m_tmr.group(1))))
+        if timer_fn is None:
+            from noah.island_tools import get_timer_manager
+            tm = get_timer_manager().start_timer(minutes=mins, label=f"Таймер {mins}м")
+        else:
+            tm = timer_fn(mins, f"Таймер {mins}м")
+        return OfflineCommandResult(
+            matched=True,
+            reply=f"Запустил таймер на {mins} мин ({tm.get('remaining_str', '')}).",
+            action="offline_timer_start",
+            hud={"badge": "⏱", "title": f"Таймер {mins} мин", "text": str(tm.get("label") or "Островок")},
+        )
 
     return None

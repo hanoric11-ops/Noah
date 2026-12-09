@@ -245,6 +245,10 @@ DEFAULTS: dict = {
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "island_enabled": True,      # плавающий Островок Ноя сверху экрана
+        "island_minimal": False,     # минималистичная ширина капсулы в покое
+        "island_screen_mode": "primary",  # primary | cursor (мульти-мониторы)
+        "island_auto_hide_fs": True, # автоскрытие в полноэкранных играх и видео
+        "island_pinned": False,      # закреплять ли Островок раскрытым
         "home_weather_auto": False,  # авто-запрос погоды на Главной (по умолчанию по кнопке ↻)
         "avatar_size": 150,
         "avatar_fps": 20,            # кадров/с анимации аватара (меньше — экономнее)
