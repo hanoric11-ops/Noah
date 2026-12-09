@@ -406,13 +406,18 @@ def collect_system_metrics(include_gpu: bool = True, include_disk: bool = True) 
         gpu_name, load = _read_gpu_cached()
         if load:
             try:
-                gpu_util_pct = round(float(load.get("util_pct") or 0.0), 1)
+                raw_util = load.get("util_pct")
+                if raw_util is not None:
+                    u_f = float(raw_util)
+                    if math.isfinite(u_f):
+                        gpu_util_pct = round(max(0.0, min(100.0, u_f)), 1)
                 used_mb = float(load.get("vram_used_mb") or 0.0)
                 total_mb = float(load.get("vram_total_mb") or 0.0)
-                gpu_vram_used_gb = round(used_mb / 1024.0, 1)
-                gpu_vram_total_gb = round(total_mb / 1024.0, 1)
-                if total_mb > 0:
-                    gpu_vram_pct = round(100.0 * used_mb / total_mb, 1)
+                if math.isfinite(used_mb) and math.isfinite(total_mb):
+                    gpu_vram_used_gb = round(max(0.0, used_mb) / 1024.0, 1)
+                    gpu_vram_total_gb = round(max(0.0, total_mb) / 1024.0, 1)
+                    if total_mb > 0:
+                        gpu_vram_pct = round(100.0 * max(0.0, used_mb) / total_mb, 1)
             except Exception:
                 pass
 
@@ -442,7 +447,11 @@ def scan_cleanup_summary(max_age_days: int = 7, ttl_sec: float = 45.0, force: bo
         with _CLEANUP_CACHE_LOCK:
             cached = _CLEANUP_CACHE.get("data")
             ts = float(_CLEANUP_CACHE.get("ts") or 0.0)
-            if isinstance(cached, dict) and (now - ts) < ttl_sec:
+            if (
+                isinstance(cached, dict)
+                and cached.get("max_age_days") == max_age_days
+                and (now - ts) < ttl_sec
+            ):
                 return dict(cached)
 
     try:
@@ -476,6 +485,7 @@ def scan_cleanup_summary(max_age_days: int = 7, ttl_sec: float = 45.0, force: bo
 
     out = {
         "ok": True,
+        "max_age_days": int(max_age_days),
         "reclaimable_bytes": int(total_bytes),
         "reclaimable_human": human,
         "temp_files": int(total_files),
@@ -605,7 +615,7 @@ def build_home_snapshot(
 
     return {
         "ok": True,
-        "profile": _sanitize_profile(profile),
+        "profile": _sanitize_profile(getattr(st, "_profile", profile)),
         **snap,
         "media": media,
         "weather": weather,

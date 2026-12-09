@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import colorsys
 import math
 import os
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from typing import Any
 
@@ -232,7 +234,7 @@ class TimerManager:
             except (TypeError, ValueError):
                 continue
             paused = bool(raw.get("paused"))
-            if not paused and rem <= 0.0:
+            if rem <= 0.0:
                 continue
             lbl = " ".join(str(raw.get("label") or "Таймер").split())[:32] or "Таймер"
             cleaned.append({
@@ -454,6 +456,19 @@ class KeepAwakeController:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+                    if not getattr(self, "_atexit_registered", False):
+                        self._atexit_registered = True
+                        ref = weakref.ref(self)
+
+                        def _cleanup_inhibit(r=ref) -> None:
+                            obj = r()
+                            if obj is not None:
+                                try:
+                                    obj.disable()
+                                except Exception:
+                                    pass
+
+                        atexit.register(_cleanup_inhibit)
                     return "linux:systemd-inhibit"
                 except Exception:
                     self._proc = None

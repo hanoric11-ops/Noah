@@ -417,7 +417,12 @@ def search_palette_commands(
     results: list[tuple[float, dict[str, Any]]] = []
 
     # 1. Быстрый AST-калькулятор, если введено выражение (= 2+2 или 1920*1080)
-    calc_res = safe_calc_expression(q)
+    # Одиночные числа без '=' и операторов ('25', '60') не должны перекрывать команды с цифрами
+    calc_res = (
+        safe_calc_expression(q)
+        if (q.startswith("=") or any(op in q for op in ("+", "-", "*", "/", "%", "(")))
+        else None
+    )
     if calc_res is not None:
         results.append((
             200.0,

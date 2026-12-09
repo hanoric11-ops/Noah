@@ -501,3 +501,62 @@ def test_command_center_e2e_exhaustive(tmp_path: Path, monkeypatch: pytest.Monke
             pmod.set_data_dir_override(None)
     finally:
         srv.shutdown()
+
+
+def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Регрессионные тесты 3-го раунда аудита Командного центра, Палитры и PWA."""
+    from noah.home_widgets import (
+        HomeWidgetsStore,
+        build_home_snapshot,
+        collect_system_metrics,
+        scan_cleanup_summary,
+    )
+    from noah.quick_palette import search_palette_commands
+    from noah.remote.pwa import execute_remote_deck_action
+
+    # 1. build_home_snapshot с внешним store возвращает фактический profile этого store
+    st_work = HomeWidgetsStore(data_dir=tmp_path, profile="work")
+    st_work.add_task("Сдать отчёт")
+    snap = build_home_snapshot(store=st_work, include_system=False)
+    assert snap["profile"] == "work" and snap["tasks_total"] == 1
+
+    # 2. scan_cleanup_summary учитывает max_age_days в ключе кэша
+    s7 = scan_cleanup_summary(max_age_days=7, force=True)
+    s30 = scan_cleanup_summary(max_age_days=30, force=False)
+    assert s7["max_age_days"] == 7 and s30["max_age_days"] == 30
+
+    # 3. collect_system_metrics при util_pct=None сохраняет gpu_util_pct=None вместо 0.0
+    import noah.home_widgets as hw_mod
+    monkeypatch.setattr(
+        hw_mod,
+        "_read_gpu_cached",
+        lambda: ("TestGPU", {"util_pct": None, "vram_used_mb": 1024.0, "vram_total_mb": 8192.0}),
+    )
+    met = collect_system_metrics(include_gpu=True, include_disk=False)
+    assert met["gpu_name"] == "TestGPU" and met["gpu_util_pct"] is None and met["gpu_vram_pct"] == 12.5
+
+    # 4. search_palette_commands не перекрывает команды на одиночных числах ('25', '60')
+    res_num = search_palette_commands("25")
+    assert all(it["id"] != "calc.result" for it in res_num)
+    res_eq = search_palette_commands("= 25")
+    assert res_eq and res_eq[0]["id"] == "calc.result" and res_eq[0]["payload"]["text"] == "25"
+
+    # 5. PWA execute_remote_deck_action: строковый boolean и невалидный set_dnd -> 400
+    c_bad, r_bad = execute_remote_deck_action("/api/companion_life", {"action": "set_dnd", "minutes": "bad"}, data_dir=tmp_path)
+    assert c_bad == 400 and r_bad["ok"] is False
+    c_fb, r_fb = execute_remote_deck_action("/api/companion_life", {"action": "feedback", "kind": "break", "accepted": "false"}, data_dir=tmp_path)
+    assert c_fb == 200 and r_fb["ok"] is True
+
+    # 6. panel.py & core.py: автосохранение Companion Life и безопасное закрытие ClipStore
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for marker in (
+        "self.cb_companion_life",
+        "self.cb_proactive_followups",
+        "self.cb_proactive_avatar",
+        'i18nmod.tr("home.proactive_idle_t", _lang)',
+        'self.bus.send({"type": "home.action", "action": "snapshot"})',
+    ):
+        assert marker in panel_src
+    core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    assert "st.close()" in core_src
+

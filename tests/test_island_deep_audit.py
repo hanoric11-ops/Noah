@@ -859,3 +859,367 @@ def test_core_live_island_shelf_timers_teach_and_chat_tools(tmp_path: Path):
             tov._TEACH_ENGINE_SINGLETON = None
     finally:
         srv.shutdown()
+
+
+def test_island_audit_round3_regressions(tmp_path: Path, monkeypatch):
+    """Регрессионные проверки 3-го раунда аудита Островка и Teach Me."""
+    import atexit
+    import shutil
+    import subprocess
+    from noah import config as cfgmod
+    from noah.actions.game_coach import teach_me_guide
+    from noah.island_tools import KeepAwakeController, TimerManager
+    from noah.teach_overlay import TeachGuideEngine, localized_recipe_title
+    from noah.ui.island import IslandModel
+
+    # 1. TimerManager.sync_from_snapshot не оставляет просроченный paused-таймер (rem=0)
+    mgr = TimerManager()
+    synced = mgr.sync_from_snapshot([
+        {"id": "t_expired_paused", "label": "Zero", "duration_sec": 60, "remaining_sec": 0, "paused": True},
+        {"id": "t_alive_paused", "label": "Alive", "duration_sec": 60, "remaining_sec": 30, "paused": True},
+    ])
+    assert [x["id"] for x in synced] == ["t_alive_paused"]
+
+    # 2. KeepAwakeController на Linux регистрирует cleanup в atexit
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/systemd-inhibit" if cmd == "systemd-inhibit" else None)
+    reg_cbs = []
+    monkeypatch.setattr(atexit, "register", lambda fn: reg_cbs.append(fn) or fn)
+
+    class _FakeProc:
+        def __init__(self):
+            self.terminated = False
+        def terminate(self):
+            self.terminated = True
+        def wait(self, timeout=None):
+            return 0
+        def kill(self):
+            self.terminated = True
+
+    fake_proc = _FakeProc()
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: fake_proc)
+    ka = KeepAwakeController(spawn_inhibit_process=True)
+    res_ka = ka.enable(duration_min=10)
+    assert res_ka["backend"] == "linux:systemd-inhibit"
+    assert len(reg_cbs) == 1
+    reg_cbs[0]()
+    assert fake_proc.terminated is True and ka.status()["enabled"] is False
+
+    # 3. TeachGuideEngine + teach_me_guide уважают язык пользователя (включая de/fr/es)
+    eng = TeachGuideEngine()
+    for lg in ("de", "fr", "es", "en", "uk", "kk", "ru"):
+        st = eng.start_guide("first_run", lang=lg)
+        assert st["guide_title"] == localized_recipe_title("first_run", lg)
+
+    monkeypatch.setattr(cfgmod, "CONFIG_PATH", tmp_path / "cfg_teach.json")
+    cfg = cfgmod.load()
+    cfg.setdefault("ui", {})["language"] = "de"
+    cfgmod.save(cfg)
+    listed = json.loads(teach_me_guide(action="list"))
+    assert any(r["id"] == "first_run" and r["title"] == localized_recipe_title("first_run", "de") for r in listed)
+    started = json.loads(teach_me_guide(action="start", recipe="first_run"))
+    assert started["lang"] == "de" and started["guide_title"] == localized_recipe_title("first_run", "de")
+
+    # 4. IslandModel.start_pomodoro локализует стандартную метку при нерусском языке
+    im = IslandModel()
+    im.set_language("en")
+    pomo = im.start_pomodoro(minutes=25)
+    assert pomo["label"] == "Focus"
+
+    # 5. Qt-stub: mouseMoveEvent (<4px не ломает клик, верхний монитор y<0 разрешён), _user_hidden пропускает _poll_system_hud, Esc в оверлее
+    saved = {k: sys.modules.get(k) for k in ("PySide6", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets")}
+    try:
+        ps_mod = types.ModuleType("PySide6")
+        qt_core = types.ModuleType("PySide6.QtCore")
+        qt_gui = types.ModuleType("PySide6.QtGui")
+        qt_widgets = types.ModuleType("PySide6.QtWidgets")
+
+        class _Qt:
+            FramelessWindowHint = 1
+            WindowStaysOnTopHint = 2
+            Tool = 4
+            WindowDoesNotAcceptFocus = 8
+            WA_TranslucentBackground = 16
+            WA_ShowWithoutActivating = 64
+            PointingHandCursor = 1
+            AlignCenter = 1
+            AlignLeft = 1
+            AlignVCenter = 2
+            LeftButton = 1
+            StrongFocus = 11
+            Key_Escape = 0x01000000
+            CustomContextMenu = 1
+            NoItemFlags = 0
+            UserRole = 32
+            CopyAction = 1
+
+        class _Sig:
+            def __init__(self, *_a):
+                self._cbs = []
+            def connect(self, fn): self._cbs.append(fn)
+            def emit(self, *args):
+                for fn in list(self._cbs):
+                    fn(*args)
+            def __get__(self, inst, _cls):
+                if inst is None:
+                    return self
+                key = f"_sig_{id(self)}"
+                if key not in inst.__dict__:
+                    inst.__dict__[key] = _Sig()
+                return inst.__dict__[key]
+
+        class _Point:
+            def __init__(self, x=0, y=0):
+                self._x, self._y = int(x), int(y)
+            def x(self): return self._x
+            def y(self): return self._y
+            def __sub__(self, o): return _Point(self._x - o._x, self._y - o._y)
+
+        class _RectF:
+            def __init__(self, x=0, y=0, w=200, h=40):
+                if hasattr(x, "_x"):
+                    self._x, self._y, self._w, self._h = x._x, x._y, x._w, x._h
+                else:
+                    self._x, self._y, self._w, self._h = float(x), float(y), float(w), float(h)
+            def adjusted(self, dx1, dy1, dx2, dy2):
+                return _RectF(self._x + dx1, self._y + dy1, self._w + dx2 - dx1, self._h + dy2 - dy1)
+            def x(self): return int(self._x)
+            def y(self): return int(self._y)
+            def left(self): return self._x
+            def top(self): return self._y
+            def right(self): return self._x + self._w
+            def bottom(self): return self._y + self._h
+            def width(self): return self._w
+            def height(self): return self._h
+            def topLeft(self): return _Point(self._x, self._y)
+            def bottomLeft(self): return _Point(self._x, self._y + self._h)
+            def center(self): return _Point(self._x + self._w / 2, self._y + self._h / 2)
+            def contains(self, *_a): return False
+
+        class _Color:
+            def __init__(self, *args):
+                self._r, self._g, self._b = 56, 189, 248
+            def setAlpha(self, *_a): pass
+            def red(self): return self._r
+            def green(self): return self._g
+            def blue(self): return self._b
+
+        class _Timer:
+            def __init__(self, *_a):
+                self.timeout = _Sig()
+                self._act = False
+            def setSingleShot(self, *_a): pass
+            def setInterval(self, *_a): pass
+            def start(self): self._act = True
+            def stop(self): self._act = False
+            def isActive(self): return self._act
+
+        class _Widget:
+            def __init__(self, *args):
+                self._x, self._y, self._w, self._h = 0, 0, 274, 38
+                self._vis = True
+                self._txt = str(args[0]) if args and isinstance(args[0], str) else ""
+                self._tip = ""
+                self._focused = False
+                self.clicked = _Sig()
+            def __getattr__(self, _n):
+                return lambda *_a, **_kw: None
+            def setWindowFlags(self, *_a): pass
+            def setAttribute(self, *_a): pass
+            def setFocusPolicy(self, *_a): pass
+            def setFocus(self): self._focused = True
+            def activateWindow(self): pass
+            def setFixedSize(self, w, h): self._w, self._h = int(w), int(h)
+            def setGeometry(self, r):
+                if hasattr(r, "_x"):
+                    self._x, self._y, self._w, self._h = int(r._x), int(r._y), int(r._w), int(r._h)
+            def width(self): return self._w
+            def height(self): return self._h
+            def rect(self): return _RectF(0, 0, self._w, self._h)
+            def geometry(self): return _RectF(self._x, self._y, self._w, self._h)
+            def frameGeometry(self): return _RectF(self._x, self._y, self._w, self._h)
+            def move(self, x, y): self._x, self._y = int(x), int(y)
+            def show(self): self._vis = True
+            def hide(self): self._vis = False
+            def setVisible(self, v): self._vis = bool(v)
+            def isVisible(self): return self._vis
+            def setText(self, t): self._txt = str(t)
+            def text(self): return self._txt
+            def setToolTip(self, t): self._tip = str(t)
+            def toolTip(self): return self._tip
+            def mapFromGlobal(self, p): return p
+            def update(self): pass
+
+        class _Layout:
+            def __init__(self, *_a): pass
+            def __getattr__(self, _n): return lambda *_a, **_kw: None
+
+        class _Stack(_Widget):
+            def __init__(self, *_a):
+                super().__init__()
+                self._ws, self._idx = [], 0
+            def addWidget(self, w): self._ws.append(w)
+            def count(self): return len(self._ws)
+            def setCurrentIndex(self, i): self._idx = int(i)
+            def currentIndex(self): return self._idx
+
+        class _ListItem:
+            def __init__(self, t=""):
+                self._t, self._d = str(t), {}
+            def setData(self, r, v): self._d[r] = v
+            def data(self, r): return self._d.get(r)
+            def setFlags(self, *_a): pass
+            def setToolTip(self, *_a): pass
+            def text(self): return self._t
+
+        class _List(_Widget):
+            SingleSelection = 1
+            def __init__(self, *_a):
+                super().__init__()
+                self._items = []
+                self.itemClicked = _Sig()
+                self.itemDoubleClicked = _Sig()
+                self.customContextMenuRequested = _Sig()
+            def clear(self): self._items.clear()
+            def addItem(self, it): self._items.append(it)
+            def count(self): return len(self._items)
+            def item(self, i): return self._items[i]
+
+        class _Spin(_Widget):
+            def __init__(self, *_a):
+                super().__init__()
+                self._val, self._suf = 10, ""
+            def setRange(self, *_a): pass
+            def setValue(self, v): self._val = v
+            def value(self): return self._val
+            def setSuffix(self, s): self._suf = str(s)
+            def suffix(self): return self._suf
+
+        class _LineEdit(_Widget):
+            def __init__(self, *_a):
+                super().__init__()
+                self.returnPressed = _Sig()
+            def setPlaceholderText(self, s): pass
+            def clear(self): self._txt = ""
+
+        class _Dummy:
+            def __init__(self, *_a, **_kw): pass
+            def __getattr__(self, _n): return lambda *_a, **_kw: None
+
+        top_scr = type("_Scr", (), {
+            "availableGeometry": lambda _s: _RectF(0, -1080, 1920, 1080),
+            "geometry": lambda _s: _RectF(0, -1080, 1920, 1080),
+        })()
+
+        class _App:
+            @staticmethod
+            def primaryScreen(): return top_scr
+            @staticmethod
+            def screenAt(_pt): return top_scr
+            @staticmethod
+            def clipboard(): return None
+
+        qt_core.Qt = _Qt
+        qt_core.Signal = _Sig
+        qt_core.QTimer = _Timer
+        qt_core.QPoint = _Point
+        qt_core.QRectF = _RectF
+        qt_core.QMimeData = _Dummy
+        qt_core.QUrl = type("_QUrl", (), {"fromLocalFile": staticmethod(lambda p: p)})
+        qt_gui.QColor = _Color
+        qt_gui.QCursor = type("_Cursor", (), {"pos": staticmethod(lambda: _Point(100, -500))})
+        qt_gui.QDesktopServices = type("_DS", (), {"openUrl": staticmethod(lambda *_a: True)})
+        qt_gui.QDrag = _Dummy
+        qt_gui.QPainter = type("_Painter", (_Dummy,), {"Antialiasing": 1})
+        qt_gui.QPainterPath = _Dummy
+        qt_gui.QFont = type("_Font", (_Dummy,), {"Bold": 75})
+        qt_gui.QLinearGradient = _Dummy
+        qt_gui.QPen = _Dummy
+        qt_gui.QRadialGradient = _Dummy
+        qt_widgets.QApplication = _App
+        qt_widgets.QFileDialog = _Dummy
+        qt_widgets.QFrame = _Widget
+        qt_widgets.QHBoxLayout = _Layout
+        qt_widgets.QVBoxLayout = _Layout
+        qt_widgets.QLabel = _Widget
+        qt_widgets.QLineEdit = _LineEdit
+        qt_widgets.QListWidget = _List
+        qt_widgets.QListWidgetItem = _ListItem
+        qt_widgets.QMenu = _Dummy
+        qt_widgets.QPushButton = _Widget
+        qt_widgets.QSpinBox = _Spin
+        qt_widgets.QStackedWidget = _Stack
+        qt_widgets.QWidget = _Widget
+
+        ps_mod.QtCore, ps_mod.QtGui, ps_mod.QtWidgets = qt_core, qt_gui, qt_widgets
+        sys.modules["PySide6"] = ps_mod
+        sys.modules["PySide6.QtCore"] = qt_core
+        sys.modules["PySide6.QtGui"] = qt_gui
+        sys.modules["PySide6.QtWidgets"] = qt_widgets
+
+        from noah.teach_overlay import create_spotlight_overlay
+        from noah.ui.island import create_island_widget
+
+        isl = create_island_widget()
+        isl._user_hidden = True
+        import noah.ui.window_perch as wp
+        called_enum = []
+        monkeypatch.setattr(wp, "enumerate_desktop_windows", lambda **_kw: called_enum.append(1) or [])
+        isl._poll_system_hud()
+        assert called_enum == []
+
+        # Микродвижение 2px при клике не блокирует раскрытие капсулы
+        isl._user_hidden = False
+        isl.move(500, -1072)
+        ev_p = type("_ME", (), {"button": lambda _s: _Qt.LeftButton, "buttons": lambda _s: _Qt.LeftButton, "globalPosition": lambda _s: type("_GP", (), {"toPoint": lambda _g: _Point(520, -1060)})(), "accept": lambda _s: None})()
+        ev_m_tiny = type("_ME", (), {"buttons": lambda _s: _Qt.LeftButton, "globalPosition": lambda _s: type("_GP", (), {"toPoint": lambda _g: _Point(521, -1059)})(), "accept": lambda _s: None})()
+        ev_r = type("_ME", (), {"button": lambda _s: _Qt.LeftButton, "accept": lambda _s: None})()
+        isl.mousePressEvent(ev_p)
+        isl.mouseMoveEvent(ev_m_tiny)
+        assert isl._moved is False
+        isl.mouseReleaseEvent(ev_r)
+        assert isl._expanded is True
+
+        # Перетаскивание на верхний монитор (geo.y = -1080) допускает отрицательный y
+        ev_m_drag = type("_ME", (), {"buttons": lambda _s: _Qt.LeftButton, "globalPosition": lambda _s: type("_GP", (), {"toPoint": lambda _g: _Point(600, -900)})(), "accept": lambda _s: None})()
+        isl.mousePressEvent(ev_p)
+        isl.mouseMoveEvent(ev_m_drag)
+        isl.mouseReleaseEvent(ev_r)
+        assert isl._moved is True and isl.geometry().y() < 0
+        isl.close()
+
+        # TeachSpotlightOverlay получает фокус и закрывается по Esc
+        ov = create_spotlight_overlay()
+        closed_cnt = []
+        ov.close_requested.connect(lambda: closed_cnt.append(1))
+        ov.apply_state({
+            "active": True,
+            "lang": "en",
+            "guide_title": "Tour",
+            "step_index": 0,
+            "steps_total": 1,
+            "current": {"step_id": "s1", "title": "T", "instruction": "I", "target_hint": "center"},
+        })
+        assert ov._focused is True
+        ev_esc = type("_KE", (), {"key": lambda _s: _Qt.Key_Escape, "accept": lambda _s: None})()
+        ov.keyPressEvent(ev_esc)
+        assert closed_cnt == [1]
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+    # 6. Контракты panel.py: настройки Островка подключены к автосохранению и немедленно скрываются
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for marker in (
+        "self.cb_island_minimal",
+        "self.cb_island_pet",
+        "self.cb_island_fs_hide",
+        "self.cmb_island_screen",
+        'self._on_island_settings_changed({"island_enabled": False})',
+        'if msg.get("ok", True):',
+    ):
+        assert marker in panel_src
+

@@ -529,9 +529,14 @@ def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
         if os.name == "nt":
             kw["creationflags"] = 0x08000000
         try:
+            ps_script = (
+                "$ErrorActionPreference='Stop'; "
+                "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1; "
+                "if ($null -eq $m) { throw 'WmiMonitorBrightnessMethods unavailable' }; "
+                f"$m.WmiSetBrightness(1, {target})"
+            )
             res = subprocess.run(
-                [ps, "-NoProfile", "-NonInteractive", "-Command",
-                 f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1).WmiSetBrightness(1, {target})"],
+                [ps, "-NoProfile", "-NonInteractive", "-Command", ps_script],
                 **kw,
             )
             if res.returncode == 0:
@@ -604,7 +609,7 @@ def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
     if sys.platform.startswith("win"):
         try:
             from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
-            out: list[dict] = []
+            by_name: dict[str, dict] = {}
             for sess in AudioUtilities.GetAllSessions() or []:
                 proc = getattr(sess, "Process", None)
                 if proc is None:
@@ -623,8 +628,12 @@ def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
                 except Exception:
                     vol_pct = 100
                     muted = False
-                out.append({"id": pid, "pid": pid, "name": name, "volume_pct": vol_pct, "muted": muted})
-            return out
+                entry = {"id": pid, "pid": pid, "name": name, "volume_pct": vol_pct, "muted": muted}
+                key = name.lower()
+                prev = by_name.get(key)
+                if prev is None or (prev["muted"] and not muted) or (prev["muted"] == muted and vol_pct > prev["volume_pct"]):
+                    by_name[key] = entry
+            return list(by_name.values())
         except Exception:
             return []
 

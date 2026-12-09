@@ -4539,16 +4539,28 @@ class Panel(QMainWindow):
         if self.island is not None:
             try:
                 if act_name == "volume_step" and msg.get("level") is not None:
-                    self.island.model.push_hud(
-                        "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
-                        ttl_sec=2.0, accent="#38BDF8",
-                    )
+                    if msg.get("ok", True):
+                        self.island.model.push_hud(
+                            "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
+                            ttl_sec=2.0, accent="#38BDF8",
+                        )
+                    else:
+                        self.island.model.push_hud(
+                            "⚠", "Громкость", str(msg.get("error") or "Недоступно")[:52],
+                            ttl_sec=2.2, accent="#F59E0B",
+                        )
                     self.island.refresh_display()
                 elif act_name == "brightness_step" and msg.get("level") is not None:
-                    self.island.model.push_hud(
-                        "☀", f"Яркость {int(msg['level'])}%", "Колесо справа / Shift+колесо",
-                        ttl_sec=2.0, accent="#FBBF24",
-                    )
+                    if msg.get("ok", True):
+                        self.island.model.push_hud(
+                            "☀", f"Яркость {int(msg['level'])}%", "Колесо справа / Shift+колесо",
+                            ttl_sec=2.0, accent="#FBBF24",
+                        )
+                    else:
+                        self.island.model.push_hud(
+                            "⚠", "Яркость", str(msg.get("error") or "Недоступно")[:52],
+                            ttl_sec=2.2, accent="#F59E0B",
+                        )
                     self.island.refresh_display()
                 elif act_name == "keep_awake":
                     self.island.model.set_keep_awake(
@@ -4560,7 +4572,7 @@ class Panel(QMainWindow):
                         act_name == "offline_keep_awake_on",
                         str(msg.get("remaining_str") or ""),
                     )
-                elif act_name == "app_mixer_set" and msg.get("ok"):
+                elif act_name == "app_mixer_set" and msg.get("ok") and not isinstance(msg.get("sessions"), list):
                     self.bus.send({"type": "home.action", "action": "app_mixer_list"})
 
                 if isinstance(msg.get("shelf"), list):
@@ -10163,7 +10175,10 @@ class Panel(QMainWindow):
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
             self.cb_avatar, self.cb_avatar_pin,
             self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
-            self.cb_tray, self.cb_island, self.cb_weather_auto, self.cb_autostart, self.cb_index,
+            self.cb_tray, self.cb_island, self.cb_island_minimal, self.cb_island_pet,
+            self.cb_island_fs_hide, self.cb_weather_auto, self.cb_companion_life,
+            self.cb_proactive_followups, self.cb_proactive_avatar,
+            self.cb_autostart, self.cb_index,
         ]
         for w in self._spec_widgets.values():
             checks.append(w["enabled"])
@@ -10177,7 +10192,7 @@ class Panel(QMainWindow):
             self.cmb_selfdev_mode, self.cmb_email_preset,
             self.cb_vision_model, self.cmb_stt_model,
             self.cmb_stt_device, self.cmb_tts_device, self.cmb_ui_lang, self.cmb_scale,
-            self.cmb_avatar_style, self.cmb_voice, self.cmb_audio_out,
+            self.cmb_avatar_style, self.cmb_island_screen, self.cmb_voice, self.cmb_audio_out,
             self.cmb_audio_in,
         ]
         for w in self._spec_widgets.values():
@@ -11484,10 +11499,13 @@ class Panel(QMainWindow):
         self.cb_avatar.setChecked(show)
 
     def _toggle_island_from_tray(self, show: bool) -> None:
+        val = bool(show)
         if hasattr(self, "cb_island"):
-            self.cb_island.setChecked(show)
-        else:
-            self._show_island(bool(show))
+            self.cb_island.blockSignals(True)
+            self.cb_island.setChecked(val)
+            self.cb_island.blockSignals(False)
+        self._show_island(val)
+        self._on_island_settings_changed({"island_enabled": val})
 
     def _on_clip(self) -> None:
         """Новое копирование (Ctrl+C) — событие, не опрос. Шлём ядру в локальный журнал."""
@@ -12092,7 +12110,13 @@ class Panel(QMainWindow):
             return
         if atype == "pomodoro_start":
             mins = int(payload.get("minutes", 25) or 25)
-            lbl = str(payload.get("label") or "Фокус")
+            lbl = str(payload.get("label") or "").strip()
+            if not lbl:
+                try:
+                    from noah.ui.island import _island_pack
+                    lbl = _island_pack(getattr(self, "_ui_lang", "ru"))["menu"]["focus_lbl"]
+                except Exception:
+                    lbl = "Фокус"
             if self.island is None and bool((self.cfg.get("ui") or {}).get("island_enabled", True)):
                 self._show_island(True)
             if self.island is not None:
@@ -12157,10 +12181,16 @@ class Panel(QMainWindow):
             self.proactive_act_btn.setVisible(False)
         if hasattr(self, "proactive_dismiss_btn"):
             self.proactive_dismiss_btn.setVisible(False)
+        _lang = getattr(self, "_ui_lang", "ru")
         if hasattr(self, "proactive_hint_title"):
-            self.proactive_hint_title.setText("Наблюдаю за обстановкой")
+            self.proactive_hint_title.setText(i18nmod.tr("home.proactive_idle_t", _lang))
         if hasattr(self, "proactive_hint_lbl"):
-            self.proactive_hint_lbl.setText("Понял, не отвлекаю. Если понадобится помощь — я всегда рядом.")
+            _idle_d = (
+                "Понял, не отвлекаю. Если понадобится помощь — я всегда рядом."
+                if _lang == "ru"
+                else i18nmod.tr("home.proactive_idle_d", _lang)
+            )
+            self.proactive_hint_lbl.setText(_idle_d)
         if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
             try:
                 self.avatar.clear_proactive_hint()
@@ -12755,8 +12785,15 @@ class Panel(QMainWindow):
             except Exception:
                 pass
             self._apply_ui_language(_p_lang)
+            if hasattr(self, "home_weather_city"):
+                _p_city = str(_pd_bind.get("user_city") or self.cfg.get("user_city") or "").strip()
+                self.home_weather_city.setText(_p_city)
             self._sync_avatar_preview()
             self._rebuild_avatar_gallery()
+            try:
+                self.bus.send({"type": "home.action", "action": "snapshot"})
+            except Exception:
+                pass
             self._update_avatar_lib_label()
             self._refresh_users()
             # v0.8.0 «конфиденциальность»: чужой диалог не остаётся на экране —
@@ -15558,7 +15595,12 @@ class Panel(QMainWindow):
             return
         snap = self.island.model.pomodoro_snapshot()
         if not snap.get("active"):
-            self.island.model.start_pomodoro(minutes=25, label="Фокус")
+            try:
+                from noah.ui.island import _island_pack
+                lbl = _island_pack(getattr(self, "_ui_lang", "ru"))["menu"]["focus_lbl"]
+            except Exception:
+                lbl = "Фокус"
+            self.island.model.start_pomodoro(minutes=25, label=lbl)
         elif snap.get("paused"):
             self.island.model.resume_pomodoro()
         else:
@@ -15589,9 +15631,11 @@ class Panel(QMainWindow):
 
     def _hide_island_from_widget(self) -> None:
         if hasattr(self, "cb_island"):
+            self.cb_island.blockSignals(True)
             self.cb_island.setChecked(False)
-        else:
-            self._show_island(False)
+            self.cb_island.blockSignals(False)
+        self._show_island(False)
+        self._on_island_settings_changed({"island_enabled": False})
 
     def _island_pick_color(self) -> None:
         """Захватить HEX/RGB цвета пикселя под курсором (clean-room пипетка)."""

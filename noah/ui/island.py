@@ -1110,10 +1110,13 @@ class IslandModel:
         except (TypeError, ValueError):
             m_val = 25
         dur = max(60, min(180 * 60, m_val * 60))
+        raw_lbl = str(label or "").strip()
+        if not raw_lbl or (raw_lbl == "Фокус" and self.lang != "ru"):
+            raw_lbl = _island_pack(self.lang)["menu"]["focus_lbl"]
         self.pomodoro = {
             "active": True,
             "paused": False,
-            "label": str(label or "Фокус").strip()[:32],
+            "label": raw_lbl[:32],
             "duration_sec": dur,
             "end_ts": cur + dur,
             "remaining_sec": float(dur),
@@ -1840,6 +1843,7 @@ def create_island_widget(parent=None):
             self._dragging = False
             self._moved = False
             self._drag_offset = QPoint(0, 0)
+            self._press_pos = QPoint(0, 0)
             self._user_offset_x = 0
             self._current_rem_id: int | None = None
             self._user_hidden = False
@@ -2693,7 +2697,13 @@ def create_island_widget(parent=None):
             m = QMenu(self)
             if fpath and os.path.exists(fpath):
                 m.addAction(ptxt["sh_open"], lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(fpath)))
-                m.addAction(ptxt["sh_copy"], lambda: (QApplication.clipboard().setText(fpath), self.model.push_hud("📋", ptxt["sh_copy"], name, ttl_sec=1.8), self.refresh_display()))
+                def _copy_shelf_path(p=fpath, nm=name, ttl=ptxt["sh_copy"]) -> None:
+                    cb = QApplication.clipboard()
+                    if cb is not None:
+                        cb.setText(p)
+                    self.model.push_hud("📋", ttl, nm, ttl_sec=1.8)
+                    self.refresh_display()
+                m.addAction(ptxt["sh_copy"], _copy_shelf_path)
             if name:
                 m.addAction(ptxt["sh_rem"], lambda: (self.model.remove_shelf_item(name), self.shelf_remove_requested.emit(name), self.refresh_display()))
             m.exec(self._shelf_list.mapToGlobal(pos))
@@ -2836,7 +2846,8 @@ def create_island_widget(parent=None):
                 return
             geo = screen.availableGeometry()
             x = geo.x() + (geo.width() - self.width()) // 2 + self._user_offset_x
-            x = max(geo.x() + 12, min(geo.right() - self.width() - 12, x))
+            max_x = max(geo.x() + 12, geo.right() - self.width() - 12)
+            x = max(geo.x() + 12, min(max_x, x))
             y = geo.y() + 8
             self.move(x, y)
 
@@ -2911,6 +2922,8 @@ def create_island_widget(parent=None):
                 self._set_expanded(False)
 
         def _poll_system_hud(self) -> None:
+            if self._user_hidden:
+                return
             # 1. Fullscreen auto-hide (с учётом геометрии текущего экрана и исключением Ноя)
             try:
                 from noah.ui.window_perch import ScreenBounds, enumerate_desktop_windows, is_fullscreen_app_active
@@ -3385,20 +3398,35 @@ def create_island_widget(parent=None):
             if event.button() == Qt.LeftButton:
                 self._dragging = True
                 self._moved = False
-                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                gp = event.globalPosition().toPoint()
+                self._press_pos = gp
+                self._drag_offset = gp - self.frameGeometry().topLeft()
                 event.accept()
                 return
             super().mousePressEvent(event)
 
         def mouseMoveEvent(self, event) -> None:  # noqa: N802
             if self._dragging and (event.buttons() & Qt.LeftButton):
-                pos = event.globalPosition().toPoint() - self._drag_offset
+                gp = event.globalPosition().toPoint()
+                delta = gp - self._press_pos
+                if not self._moved and (abs(delta.x()) + abs(delta.y())) < 4:
+                    event.accept()
+                    return
+                pos = gp - self._drag_offset
                 screen = self._target_screen()
                 if screen is not None:
                     geo = screen.availableGeometry()
                     center_x = geo.x() + (geo.width() - self.width()) // 2
-                    self._user_offset_x = pos.x() - center_x
-                self.move(pos.x(), max(8, pos.y()))
+                    min_x = geo.x() + 12
+                    max_x = max(min_x, geo.right() - self.width() - 12)
+                    min_y = geo.y() + 8
+                    max_y = max(min_y, geo.bottom() - self.height() - 8)
+                    nx = max(min_x, min(max_x, pos.x()))
+                    ny = max(min_y, min(max_y, pos.y()))
+                    self._user_offset_x = nx - center_x
+                    self.move(nx, ny)
+                else:
+                    self.move(pos.x(), max(8, pos.y()))
                 self._moved = True
                 event.accept()
                 return

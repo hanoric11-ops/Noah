@@ -3499,12 +3499,14 @@ class NoahCore:
             return {"ok": True, "action": act, "sessions": list_app_audio_sessions()}
 
         if act == "app_mixer_set":
-            from noah.media_control import set_app_volume
+            from noah.media_control import list_app_audio_sessions, set_app_volume
             res = set_app_volume(
                 str(message.get("app_name") or ""),
                 level_pct=message.get("level"),
                 muted=message.get("muted"),
             )
+            if res.get("ok"):
+                res["sessions"] = list_app_audio_sessions()
             return {"action": act, **res}
 
         if act == "park_task":
@@ -5304,7 +5306,11 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             if txt and core._cliplog_path:
                 try:
                     from noah.cliplog import ClipStore
-                    ClipStore(str(core._cliplog_path)).add(txt)
+                    st = ClipStore(str(core._cliplog_path))
+                    try:
+                        st.add(txt)
+                    finally:
+                        st.close()
                 except Exception:
                     pass
             return
@@ -6489,7 +6495,16 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 })
                 return
             if act == "set_dnd":
-                mins = int(message.get("minutes", 60) or 0)
+                try:
+                    mins = int(message.get("minutes", 60) or 0)
+                except (TypeError, ValueError):
+                    bus.send({
+                        "type": "companion_life.result",
+                        "ok": False,
+                        "action": act,
+                        "error": "Некорректное значение minutes.",
+                    })
+                    return
                 st = engine.set_dnd(mins)
                 bus.send({
                     "type": "companion_life.result",
@@ -6574,7 +6589,11 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 bus.send({"type": "palette.result", "ok": True, "action": act, "recent": store.load()})
                 return
             q = str(message.get("query") or "")
-            items = search_palette_commands(q, recent_ids=store.load(), limit=int(message.get("limit", 10) or 10))
+            try:
+                pal_lim = max(1, min(50, int(message.get("limit", 10) or 10)))
+            except (TypeError, ValueError):
+                pal_lim = 10
+            items = search_palette_commands(q, recent_ids=store.load(), limit=pal_lim)
             bus.send({"type": "palette.result", "ok": True, "action": act, "items": items})
             return
 

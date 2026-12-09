@@ -142,6 +142,21 @@ def build_remote_deck_snapshot(data_dir: str | Path | None = None) -> dict[str, 
     }
 
 
+def _strict_bool_pwa(val: Any, default: bool = False) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on", "да"):
+        return True
+    if s in ("0", "false", "no", "off", "нет", ""):
+        return False
+    return default
+
+
 def execute_remote_deck_action(
     path: str,
     body: dict[str, Any],
@@ -239,16 +254,20 @@ def execute_remote_deck_action(
                 open_tasks=open_tasks,
                 top_task_title=top_task_title,
                 parked_title=parked_title,
-                force=bool(body.get("force", True)),
+                force=_strict_bool_pwa(body.get("force"), default=True),
             )
             return 200, {"ok": True, "event": ev, "mood_state": eng.mood_snapshot(), "status": eng.status()}
         if act == "feedback":
             kind = str(body.get("kind") or "").strip()
-            accepted = bool(body.get("accepted", True))
+            accepted = _strict_bool_pwa(body.get("accepted"), default=True)
             st = eng.record_feedback(kind, accepted)
             return 200, {"ok": True, "mood_state": eng.mood_snapshot(), "status": st}
         if act == "set_dnd":
-            st = eng.set_dnd(int(body.get("minutes", 60) or 0))
+            try:
+                mins = int(body.get("minutes", 60) or 0)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "Некорректное значение minutes."}
+            st = eng.set_dnd(mins)
             return 200, {"ok": True, "status": st}
         if act in ("enable", "disable", "toggle"):
             cur = bool(eng.status().get("enabled", True))
