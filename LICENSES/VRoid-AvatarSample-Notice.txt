@@ -1,0 +1,22 @@
+VRoid Studio Sample Models License Notice (Optional User-Downloaded Avatars)
+
+VRoid Studio sample models (such as AvatarSample_A, AvatarSample_B,
+AvatarSample_C, Vita, Vivi, Victoria_Rubin, Sendagaya_Shino, and
+Sakurada_Fumiriya) are NOT bundled in Noah's out-of-the-box repository,
+installer, or archive distributions.
+
+When a user explicitly selects one of these optional characters in Noah's
+Avatar Studio (`anime-girl`, `anime-boy`, `vroid-b`, etc.), Noah downloads the
+requested `.vrm` file on demand from:
+  https://github.com/madjin/vrm-samples/tree/master/vroid/
+
+Official terms published by pixiv Inc.:
+  https://vroid.pixiv.help/hc/en-us/articles/4402394424089
+  https://vroid.pixiv.help/hc/en-us/articles/4402614652569
+
+Summary of pixiv Inc. VRoid Sample Model Terms:
+- Free personal and commercial use as avatar models, modification/alteration,
+  and free (no-charge) redistribution are permitted by pixiv Inc.
+- These models are NOT CC0 / Public Domain; copyright remains with pixiv Inc.
+- Relabeling as CC0, paid/fee-based standalone redistribution of the model
+  data, and diversion into character-creation services are prohibited.

@@ -176,3 +176,149 @@ class PettingTracker:
             self.reset()
             return True
         return False
+
+
+_IDLE_HABITS = ("calm", "shift_left", "attentive", "shift_right", "curious_tilt")
+
+
+def mood_liveness_profile(mood: str = "calm") -> dict[str, float]:
+    """Профиль дыхания, покачивания и тепла свечения под текущее настроение компаньона."""
+    m = str(mood or "calm").strip().lower()
+    profiles = {
+        "cheerful": {"breath_speed": 1.24, "breath_amp": 1.18, "sway_amp": 1.25, "sparkle_warmth": 0.72, "lid_bias": 0.0},
+        "focused": {"breath_speed": 0.88, "breath_amp": 0.80, "sway_amp": 0.55, "sparkle_warmth": 0.08, "lid_bias": 0.06},
+        "empathetic": {"breath_speed": 0.82, "breath_amp": 0.95, "sway_amp": 0.90, "sparkle_warmth": 0.52, "lid_bias": 0.02},
+        "tired": {"breath_speed": 0.68, "breath_amp": 1.12, "sway_amp": 0.65, "sparkle_warmth": 0.15, "lid_bias": 0.14},
+    }
+    return dict(profiles.get(m, {
+        "breath_speed": 1.0,
+        "breath_amp": 1.0,
+        "sway_amp": 1.0,
+        "sparkle_warmth": 0.18,
+        "lid_bias": 0.0,
+    }))
+
+
+def compute_action_motion(
+    action_name: str,
+    progress: float,
+    elapsed_s: float = 0.0,
+) -> dict[str, float]:
+    """Рассчитать живое 2D-движение для жеста (wave, bow, dance, celebrate, think, stretch, look_around)."""
+    act = str(action_name or "").strip().lower()
+    p = max(0.0, min(1.0, float(progress)))
+    if not act or p <= 0.0 or p >= 1.0:
+        return {"bob_k": 0.0, "tilt_deg": 0.0, "scale_x": 1.0, "scale_y": 1.0, "gaze_x": 0.0, "gaze_y": 0.0}
+    env = math.sin(p * math.pi)
+    t = max(0.0, float(elapsed_s))
+    if act == "wave":
+        osc = math.sin(p * math.pi * 5.0)
+        return {"bob_k": -0.016 * env, "tilt_deg": (4.5 + 3.8 * osc) * env, "scale_x": 1.0 + 0.02 * env, "scale_y": 1.0 + 0.02 * env, "gaze_x": 0.18 * osc * env, "gaze_y": -0.08 * env}
+    if act == "celebrate":
+        bounce = abs(math.sin(p * math.pi * 3.0))
+        return {"bob_k": -0.036 * bounce * env, "tilt_deg": math.sin(p * math.pi * 4.0) * 6.5 * env, "scale_x": 1.0 + 0.045 * bounce * env, "scale_y": 1.0 + 0.045 * bounce * env, "gaze_x": 0.0, "gaze_y": -0.15 * env}
+    if act == "dance":
+        beat = math.sin(p * math.pi * 4.0)
+        return {"bob_k": -0.028 * abs(beat) * env, "tilt_deg": 7.5 * beat * env, "scale_x": 1.0 + 0.03 * abs(beat), "scale_y": 1.0 - 0.015 * abs(beat), "gaze_x": 0.25 * beat * env, "gaze_y": 0.0}
+    if act == "bow":
+        return {"bob_k": 0.028 * env, "tilt_deg": 5.5 * env, "scale_x": 1.0 + 0.015 * env, "scale_y": 1.0 - 0.045 * env, "gaze_x": 0.0, "gaze_y": 0.28 * env}
+    if act == "think":
+        return {"bob_k": -0.008 * env, "tilt_deg": -6.8 * env + math.sin(t * 1.4) * 1.1 * env, "scale_x": 1.0, "scale_y": 1.0, "gaze_x": -0.45 * env, "gaze_y": -0.32 * env}
+    if act == "stretch":
+        return {"bob_k": -0.024 * env, "tilt_deg": math.sin(p * math.pi * 2.0) * 3.0 * env, "scale_x": 0.97 + 0.03 * (1.0 - env), "scale_y": 1.0 + 0.065 * env, "gaze_x": 0.0, "gaze_y": -0.18 * env}
+    if act == "look_around":
+        sweep = math.sin(p * math.pi * 2.0)
+        return {"bob_k": 0.0, "tilt_deg": 3.2 * sweep * env, "scale_x": 1.0, "scale_y": 1.0, "gaze_x": 0.58 * sweep * env, "gaze_y": -0.06 * env}
+    return {"bob_k": -0.01 * env, "tilt_deg": 2.5 * env, "scale_x": 1.0, "scale_y": 1.0, "gaze_x": 0.0, "gaze_y": 0.0}
+
+
+def idle_micro_habit(elapsed_s: float, state: str = "idle", mood: str = "calm") -> str:
+    """Выбрать естественную микро-привычку аватара для текущего момента времени и настроения."""
+    st = str(state or "idle").strip().lower()
+    m = str(mood or "calm").strip().lower()
+    if st == "thinking":
+        return "focus"
+    if st in ("listening", "waiting_confirm"):
+        return "attentive"
+    if st != "idle":
+        return "calm"
+    if m == "focused":
+        return "attentive" if int(max(0.0, float(elapsed_s)) // 12.0) % 2 == 0 else "focus"
+    if m == "empathetic":
+        seq = ("attentive", "curious_tilt", "calm", "attentive")
+        return seq[int(max(0.0, float(elapsed_s)) // 11.0) % len(seq)]
+    if m == "tired":
+        seq = ("calm", "shift_left", "calm", "shift_right")
+        return seq[int(max(0.0, float(elapsed_s)) // 13.0) % len(seq)]
+    if m == "cheerful":
+        seq = ("attentive", "shift_right", "curious_tilt", "shift_left")
+        return seq[int(max(0.0, float(elapsed_s)) // 7.5) % len(seq)]
+    slot = int(max(0.0, float(elapsed_s)) // 9.5) % len(_IDLE_HABITS)
+    return _IDLE_HABITS[slot]
+
+
+def compute_proactive_beacon(
+    elapsed_s: float,
+    idle_for_s: float,
+    *,
+    mood: str = "calm",
+    has_proactive_hint: bool = False,
+    initiative_enabled: bool = True,
+) -> dict[str, object]:
+    """Рассчитать проактивную инициативу и световой маячок аватара в простое."""
+    t = max(0.0, float(elapsed_s))
+    idle = max(0.0, float(idle_for_s))
+    m = str(mood or "calm").strip().lower()
+    if has_proactive_hint:
+        pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(t * 3.4))
+        if m in ("empathetic", "tired"):
+            cue_act = "nod" if int(t // 14) % 2 == 0 else "wave"
+        else:
+            cue_act = "wave" if int(t // 18) % 2 == 0 else "nod"
+        return {
+            "beacon_active": True,
+            "cue_action": cue_act,
+            "pulse": round(pulse, 3),
+            "mood": m,
+        }
+    if initiative_enabled and idle >= 45.0:
+        cycle = int(t) % 36
+        if cycle == 0:
+            cue = "nod" if m == "empathetic" else "look"
+        elif cycle == 18 and m == "cheerful":
+            cue = "wave"
+        else:
+            cue = ""
+        pulse = 0.25 + 0.15 * (0.5 + 0.5 * math.sin(t * 2.0))
+        return {
+            "beacon_active": False,
+            "cue_action": cue,
+            "pulse": round(pulse, 3),
+            "mood": m,
+        }
+    return {
+        "beacon_active": False,
+        "cue_action": "",
+        "pulse": 0.0,
+        "mood": m,
+    }
+
+
+def compute_tap_reaction(
+    state: str = "idle",
+    emotion: str = "neutral",
+    tap_count: int = 1,
+) -> tuple[str, str, float]:
+    """Определить живую реакцию на короткий клик по аватару: (emotion, action, duration_s)."""
+    st = str(state or "idle").strip().lower()
+    if st == "thinking":
+        return ("curious", "nod", 2.0)
+    if st == "error":
+        return ("alert", "nod", 2.0)
+    n = max(1, int(tap_count))
+    if n % 4 == 0:
+        return ("happy", "celebrate", 2.1)
+    if n % 3 == 0:
+        return ("happy", "wave", 2.2)
+    return ("happy", "nod", 2.0)
+

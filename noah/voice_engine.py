@@ -67,10 +67,42 @@ from noah import journal  # noqa: E402
 # v0.33.0: опциональные voice-зависимости обёрнуты — без faster_whisper/numpy
 # модуль НЕ должен ломать запуск (panel.py импортит voice_engine eagerly).
 # При отсутствии — честное degradation, ENGINE=None, озвучка недоступна.
+# Если PyAV (`av`) исключён из сборки ради исключения GPL FFmpeg/x264/x265,
+# ставим минимальную заглушку только на время импорта faster_whisper: Ной
+# всегда передаёт WhisperModel уже готовые numpy float32 массивы.
+import importlib.util as _importlib_util
+import sys as _sys
+import types as _types
+
+_av_stub_installed = False
+if _importlib_util.find_spec("faster_whisper") is not None and _importlib_util.find_spec("av") is None and "av" not in _sys.modules:
+    _av_stub = _types.ModuleType("av")
+    _av_audio = _types.ModuleType("av.audio")
+    _av_resampler = _types.ModuleType("av.audio.resampler")
+    _av_fifo = _types.ModuleType("av.audio.fifo")
+    _av_err = _types.ModuleType("av.error")
+
+    class _AvInvalidDataError(Exception):
+        pass
+
+    def _av_unavailable(*_a, **_kw):
+        raise RuntimeError("PyAV (av) не включён в сборку — передавайте PCM/WAV float32 массив.")
+
+    _av_err.InvalidDataError = _AvInvalidDataError
+    _av_audio.resampler = _av_resampler
+    _av_audio.fifo = _av_fifo
+    _av_stub.audio = _av_audio
+    _av_stub.error = _av_err
+    _av_stub.open = _av_unavailable
+    _sys.modules["av"] = _av_stub
+    _av_stub_installed = True
+
 try:
     import faster_whisper
 except Exception:  # noqa: BLE001 — опционально, не обязательное dep
     faster_whisper = None
+    if _av_stub_installed:
+        _sys.modules.pop("av", None)
 
 try:
     import numpy as np

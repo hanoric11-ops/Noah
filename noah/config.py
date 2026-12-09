@@ -245,6 +245,10 @@ DEFAULTS: dict = {
         "scale": 100,                # v0.9.0: масштаб интерфейса, % (90–130) — крупные кнопки/текст
         "show_avatar": True,
         "island_enabled": True,      # плавающий Островок Ноя сверху экрана
+        "island_minimal": False,     # минималистичная ширина капсулы в покое
+        "island_screen_mode": "primary",  # primary | cursor (мульти-мониторы)
+        "island_auto_hide_fs": True, # автоскрытие в полноэкранных играх и видео
+        "island_pinned": False,      # закреплять ли Островок раскрытым
         "home_weather_auto": False,  # авто-запрос погоды на Главной (по умолчанию по кнопке ↻)
         "avatar_size": 150,
         "avatar_fps": 20,            # кадров/с анимации аватара (меньше — экономнее)
@@ -498,6 +502,10 @@ DEFAULTS: dict = {
         "break_interval_min": 90,
         "daily_limit": 6,
         "allow_sound": False,
+        "proactive_chat_followups": True,
+        "proactive_avatar_initiative": True,
+        "proactive_screen_care": True,
+        "proactive_task_care": True,
     },
 }
 

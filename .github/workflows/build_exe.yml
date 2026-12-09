@@ -66,8 +66,27 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          ./dist/Noah.exe --version
-          ./dist/Noah.exe --smoke-check
+          ./dist/Noah/Noah.exe --version
+          ./dist/Noah/Noah.exe --smoke-check
+          python - <<'EOF'
+          import pathlib, zipfile
+          bundle = pathlib.Path("dist/Noah")
+          bad = [p.name for p in bundle.rglob("*") if any(x in p.name.lower() for x in ("libx264", "libx265", "postproc", "avcodec", "av.libs"))]
+          assert not bad, f"Unexpected GPL media binaries in bundle: {bad}"
+          out_zip = pathlib.Path("dist/Noah-win64.zip")
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(bundle.rglob("*")):
+                  if p.is_file():
+                      zf.write(p, f"Noah/{p.relative_to(bundle).as_posix()}")
+              for extra in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                  ep = pathlib.Path(extra)
+                  if ep.is_file():
+                      zf.write(ep, f"Noah/{extra}")
+              for lp in sorted(pathlib.Path("LICENSES").rglob("*")):
+                  if lp.is_file():
+                      zf.write(lp, f"Noah/{lp.as_posix()}")
+          print(f"Created {out_zip} ({out_zip.stat().st_size / (1024 * 1024):.1f} MB)")
+          EOF
 
       - name: Smoke-check графического установщика (Noah-Setup-*.exe)
         shell: bash
@@ -78,7 +97,7 @@ jobs:
           INST_DIR_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke")"
           LOG_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke.log")"
           "$SETUP_EXE" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS="" "/DIR=$INST_DIR_WIN" "/LOG=$LOG_WIN"
-          if [ ! -f "$RUNNER_TEMP/noah_setup_smoke/Noah.exe" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json" ]; then
+          if [ ! -f "$RUNNER_TEMP/noah_setup_smoke/Noah.exe" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/THIRD_PARTY_NOTICES.md" ] || [ ! -d "$RUNNER_TEMP/noah_setup_smoke/LICENSES" ]; then
             cat "$RUNNER_TEMP/noah_setup_smoke.log" || true
             exit 1
           fi
@@ -124,13 +143,13 @@ jobs:
               body: parts.join('\n\n').slice(0, 60000),
             });
 
-      - name: Артефакты установщика, Noah.exe и Portable ZIP
+      - name: Артефакты установщика, сборки Windows и Portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: Noah-release-bundle
           path: |
             dist/Noah-Setup-v*.exe
-            dist/Noah.exe
+            dist/Noah-win64.zip
             build/Noah_Setup.iss
             data/release/Noah-v*-portable.zip
             data/release/SHA256SUMS.txt

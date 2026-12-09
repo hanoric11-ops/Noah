@@ -1,90 +1,101 @@
 # Уведомления о сторонних компонентах и лицензиях (Third-Party Notices)
 
 Ниже перечислены сторонние библиотеки, файлы и ресурсы, входящие в состав
-проекта или его дистрибутива (включая сборки `Noah.exe` и `NoahMobile.apk`),
-лицензии которых требуют сохранения уведомлений об авторских правах.
+проекта или его дистрибутива (включая сборки `Noah.exe`, `Noah-Setup-v*.exe`,
+переносимый архив и `NoahMobile.apk`), лицензии которых требуют сохранения
+уведомлений об авторских правах и текстов лицензий.
+
+Полные тексты используемых открытых лицензий и уведомлений размещены в
+каталоге `LICENSES/` в корне репозитория и включаются в установочный и
+переносимый дистрибутивы Ноя.
 
 ---
 
-## 1. Встроенные компоненты интерфейса и визуализации
+## 1. Встроенные компоненты интерфейса и 3D-визуализации
 
-- **Three.js** (`three@0.187.0`) — MIT License  
-  Copyright © 2010–2026 three.js authors  
+- **Three.js** (`three@0.187.0`) — MIT License (`LICENSES/MIT.txt`)
+  Copyright © 2010–2026 three.js authors
   Расположение: `noah/ui/web3d/vendor/` · текст лицензии: `noah/ui/web3d/vendor/LICENSES.txt`
 
-- **@pixiv/three-vrm** (`3.6.1`) — MIT License  
-  Copyright (c) 2019–2026 pixiv Inc.  
+- **@pixiv/three-vrm** (`3.6.1`) — MIT License (`LICENSES/MIT.txt`)
+  Copyright (c) 2019–2026 pixiv Inc.
   Расположение: `noah/ui/web3d/vendor/` · текст лицензии: `noah/ui/web3d/vendor/LICENSES.txt`
 
 - **Встроенные открытые 3D-модели персонажей (`noah/ui/web3d/models/`)**:
   - `robot-expressive.glb` (**RobotExpressive**) — **CC0 1.0 Universal (Public Domain)**, Tomás Laulhé / Quaternius, выражения Don McCurdy (`mrdoob/three.js`)
   - `avatar-cat.glb`, `avatar-dragon.glb` — **CC0 1.0 Universal (Public Domain)**, Quaternius / Poly.pizza
-  - `aria-vrm1.vrm` (`VRM1_Constraint_Twist_Sample.vrm`) — **VRM Public License 1.0**, pixiv Inc.
-  - `seed-san.vrm` (**Seed-san**) — **VRM Public License 1.0**, VirtualCast, Inc.
-  - `sample-a.vrm`, `sample-c.vrm` (**VRoid AvatarSample_A / C**) — **VRoid Studio Sample Model License** (pixiv Inc., свободное использование и распространение с соблюдением условий лицензии)
+  - `aria-vrm1.vrm` (`VRM1_Constraint_Twist_Sample.vrm`) — **VRM Public License 1.0**, pixiv Inc. (`https://vrm.dev/licenses/1.0/`, см. `LICENSES/VRM-Public-License-1.0-Notice.txt`)
+  - `seed-san.vrm` (**Seed-san**) — **VRM Public License 1.0**, VirtualCast, Inc. (`https://vrm.dev/licenses/1.0/`, см. `LICENSES/VRM-Public-License-1.0-Notice.txt`)
+  - *Примечание:* модели VRoid (`AvatarSample_A`, `AvatarSample_C` и др.) **не включены** в дистрибутив «из коробки» и скачиваются Ноем только по явному выбору пользователя (см. раздел 5 и `LICENSES/VRoid-AvatarSample-Notice.txt`).
 
 ---
 
-## 2. Встроенные наборы навыков и вспомогательных материалов (`docs/skills/`)
+## 2. Встроенные наборы навыков и адаптированные компоненты (`docs/skills/`, `noah/`)
 
-- **Scientific Agent Skills** — MIT License  
-  Copyright (c) K-Dense Inc.  
-  Специализированные научные навыки в `docs/skills/` (см. метаданные
-  `skill-author: K-Dense Inc.` в соответствующих `SKILL.md`).
+- **Scientific Agent Skills** (`docs/skills/`) — MIT License (`LICENSES/MIT.txt`)
+  Copyright (c) 2025 K-Dense Inc. (`https://github.com/K-Dense-AI/scientific-agent-skills`)
+  Полное уведомление: `LICENSES/K-Dense-MIT-Notice.txt` и `docs/skills/THIRD_PARTY_SKILLS_NOTICE.md`.
+  Примечание: поля `license` внутри отдельных `SKILL.md` указывают лицензию конкретного навыка либо описываемой им внешней библиотеки/инструмента.
 
-- **mfapy** (в составе навыка `docs/skills/13c-metabolic-flux/`) — MIT License  
-  Copyright (c) 2018 Fumio Matsuda  
+- **mfapy** (в составе навыка `docs/skills/13c-metabolic-flux/`) — MIT License
+  Copyright (c) 2018 Fumio Matsuda
   Текст лицензии: `docs/skills/13c-metabolic-flux/assets/mfapy-license.txt`
 
-- **pacsomatic skill** (в составе навыка `docs/skills/pacsomatic/`) — MIT License  
-  Copyright (c) 2026 Beifang Niu  
+- **pacsomatic skill** (в составе навыка `docs/skills/pacsomatic/`) — MIT License
+  Copyright (c) 2026 Beifang Niu
   Текст лицензии: `docs/skills/pacsomatic/LICENSE`
 
-- **UI/UX Pro Max Skill** (`docs/skills/ui-ux-pro-max/`) — MIT License  
-  Copyright (c) 2024 Next Level Builder (`nextlevelbuilder/ui-ux-pro-max-skill`)  
+- **UI/UX Pro Max Skill** (`docs/skills/ui-ux-pro-max/`) — MIT License
+  Copyright (c) 2024 Next Level Builder (`nextlevelbuilder/ui-ux-pro-max-skill`)
   Текст лицензии: `docs/skills/ui-ux-pro-max/LICENSE`
 
-- **NVIDIA NeMo Helix (`NVIDIA-NeMo/nemo-helix`)** — Apache License 2.0  
-  Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES  
-  Адаптированные алгоритмы и навыки (PII/Secret Shield, I/O Guardrails и Jailbreak Detection, Compass Trace Analyst, Evals SDK / Eval Author, Agent Hardener War-Game, Switchyard Routing, Prompt Master + GA Optimizer, Safe Synthesizer):  
+- **NVIDIA NeMo Helix (`NVIDIA-NeMo/nemo-helix`)** — Apache License 2.0 (`LICENSES/Apache-2.0.txt`)
+  Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES
+  Уведомление: `LICENSES/NVIDIA-NeMo-Helix-Notice.txt`
+  Адаптированные алгоритмы и навыки (PII/Secret Shield, I/O Guardrails и Jailbreak Detection, Compass Trace Analyst, Evals SDK / Eval Author, Agent Hardener War-Game, Switchyard Routing, Prompt Master + GA Optimizer, Safe Synthesizer):
   Расположение: `noah/helix/`, `noah/actions/helix.py`, `docs/skills/nemo-helix-*/SKILL.md`
 
-- **dev-3.0 (`h0x91b/dev-3.0`)** — Apache License 2.0  
-  Адаптированные архитектурные и UI-паттерны (атомарная запись с ретраями на Windows, координационная аренда файлов `FileLeaseTable`, параллельные read-only охотники за багами `bug_hunters`, самодостаточная HTML-оболочка артефактов, интерактивный просмотрщик с инлайн-комментариями и визуальной разметкой скриншотов `P/B/A`, шпаргалка клавиш `Ctrl+/` и режим подсказок по экрану `ScreenHelpController`):  
+- **dev-3.0 (`h0x91b/dev-3.0`)** — Apache License 2.0 (`LICENSES/Apache-2.0.txt`)
+  Уведомление: `LICENSES/dev-3.0-Notice.txt`
+  Адаптированные архитектурные и UI-паттерны (атомарная запись с ретраями на Windows, координационная аренда файлов `FileLeaseTable`, роли read-only анализа `bug_hunters`, самодостаточная HTML-оболочка артефактов, интерактивный просмотрщик с разметкой `P/B/A`, шпаргалка клавиш и экранные подсказки):
   Расположение: `noah/atomic_io.py`, `noah/file_leases.py`, `noah/artifacts.py`, `noah/actions/code_review.py`, `noah/ui/artifact_viewer.py`
 
 ---
 
-## 3. Среда выполнения и системные зависимости (`runtime/`, `requirements.txt`, `Noah.exe`)
+## 3. Среда выполнения, зависимости Python и Windows-дистрибутив (`requirements.txt`, `Noah.exe`)
 
-В дистрибутиве Windows (`runtime/`, `Noah.exe`) и списке зависимостей
-используются сторонние пакеты с открытыми лицензиями:
+В дистрибутиве Windows (`Noah-Setup-v*.exe`, сборка PyInstaller `--onedir`)
+и списке зависимостей `requirements.txt` используются сторонние пакеты:
 
-- **Python 3.12** — Python Software Foundation License Version 2 (`runtime/LICENSE.txt`)
-- **Qt for Python / PySide6** — GNU Lesser General Public License v3 (LGPLv3) / GPLv3  
-  Используется динамически подключаемая библиотека Qt. Пользователь сохраняет
-  права, предусмотренные условиями LGPLv3 (в том числе на замену или
-  повторную компоновку библиотек Qt).
-- **ONNX Runtime** (`onnxruntime`) — MIT License, Microsoft Corporation
-- **NumPy** (`numpy`) — BSD-3-Clause License
-- **Pillow** (`Pillow`) — Historical Permission Notice and Disclaimer (HPND / MIT-CMU)
-- **sounddevice** (`sounddevice`) — MIT License
-- **websockets** (`websockets`) — BSD-3-Clause License
-- **requests** (`requests`) — Apache License 2.0
-- **psutil** (`psutil`) — BSD-3-Clause License
-- **send2trash** (`send2trash`) — BSD-3-Clause License
-- **mss** (`mss`) — MIT License
-- **python-docx**, **openpyxl**, **python-pptx**, **fpdf2** — MIT License
-- **pypdf** (`pypdf`) — BSD-3-Clause License
-- **pycaw**, **comtypes** (Windows) — MIT License
-- **ruaccent**, **blue-onnx** — открытые лицензии соответствующих авторов
+- **Python 3.12** — Python Software Foundation License Version 2 (`LICENSES/PSF-2.0.txt`)
+- **Qt for Python / PySide6 / PySide6-Addons / shiboken6** — **GNU Lesser General Public License v3 (LGPL-3.0-only)** / GPL-2.0 / GPL-3.0 (`LICENSES/LGPL-3.0.txt`, `LICENSES/GPL-3.0.txt`)
+  Ной использует динамически подключаемые библиотеки Qt6 (сборка `--onedir` в `dist/Noah/_internal/PySide6/`). Пользователь вправе изменять и заменять динамические библиотеки Qt/PySide6 на совместимые версии в соответствии с условиями LGPLv3.
+- **fpdf2** — **GNU Lesser General Public License v3 (LGPL-3.0-only)** (`LICENSES/LGPL-3.0.txt`, `LICENSES/GPL-3.0.txt`)
+- **certifi** — **Mozilla Public License 2.0 (MPL-2.0)** (`LICENSES/MPL-2.0.txt`)
+  Исходный код модификаций файлов под MPL-2.0 доступен по upstream-репозиторию и может быть заменён пользователем.
+- **tqdm** (опционально с HF-загрузчиком) — **MPL-2.0 AND MIT** (`LICENSES/MPL-2.0.txt`, `LICENSES/MIT.txt`)
+- **requests**, **huggingface_hub**, **tokenizers**, **flatbuffers**, **hf-xet** — **Apache License 2.0** (`LICENSES/Apache-2.0.txt`)
+- **packaging** — **Apache-2.0 OR BSD-2-Clause** (`LICENSES/Apache-2.0.txt`)
+- **ONNX Runtime** (`onnxruntime`) — MIT License, Microsoft Corporation (`LICENSES/MIT.txt`)
+- **BlueTTS (`blue-onnx`)** — MIT License, Maxim Melichov (`https://github.com/maxmelichov/BlueTTS`)
+- **RUAccent (`ruaccent`)** — MIT License, Denis Petrov (`https://github.com/Den4ikAI/ruaccent`)
+- **faster-whisper**, **CTranslate2** — MIT License (в сборках `Noah.exe` модуль PyAV / GPL-FFmpeg `av` явно исключён флагом `--exclude-module av`, используется только собственный WAV/PCM декодер Ноя)
+- **sounddevice**, **mss**, **python-docx**, **openpyxl**, **python-pptx**, **pycaw**, **comtypes** — MIT License (`LICENSES/MIT.txt`)
+- **Pillow** — Historical Permission Notice and Disclaimer (HPND / MIT-CMU)
+- **NumPy** — BSD-3-Clause (и совместимые компоненты 0BSD/MIT/Zlib/CC0) (`LICENSES/BSD-3-Clause.txt`)
+- **websockets**, **psutil**, **send2trash**, **pypdf**, **idna**, **lxml**, **Jinja2**, **MarkupSafe** — BSD-3-Clause (`LICENSES/BSD-3-Clause.txt`)
+- **Pygments**, **xlsxwriter** — BSD-2-Clause
+- **typing_extensions** — Python Software Foundation License Version 2 (`LICENSES/PSF-2.0.txt`)
+
+*Примечание о безопасности и лицензиях в Git:* встроенная папка `runtime/` и GPL-библиотеки `av`/`av.libs` (FFmpeg/x264/x265) **не хранятся** в репозитории и не включаются в сборку `Noah.exe` / `Noah-Setup-v*.exe`.
 
 ---
 
 ## 4. Компоненты Android (`android/`)
 
-- **JSON-java (`org.json`)** — Public Domain / JSON License
-- **JUnit 4** (только модульные тесты) — Eclipse Public License 1.0
+- Приложение `NoahMobile` (`android/app/`) написано на стандартном Android SDK без включения сторонних бинарных SDK-зависимостей в APK.
+- **JSON-java (`org.json`)** (только unit-тесты) — Public Domain / JSON License
+- **JUnit 4** (только unit-тесты) — Eclipse Public License 1.0
 
 ---
 
@@ -93,8 +104,9 @@
 При явном выборе пользователем Ной может загружать в локальную папку данных
 следующие внешние модели и ресурсы на условиях их правообладателей:
 
-- **Каталог 3D-моделей Grab3D** — CC0 1.0 Universal (Public Domain)
+- **VRoid Studio Sample Models (`AvatarSample_A` / `anime-girl`, `AvatarSample_C` / `anime-boy`, `AvatarSample_B`, `Vita`, `Vivi` и др.)** — **VRoid Studio Sample Model License** (`pixiv Inc.`, `https://vroid.pixiv.help/hc/en-us/articles/4402394424089`, см. `LICENSES/VRoid-AvatarSample-Notice.txt`): не является CC0; бесплатное использование в качестве аватара и бесплатное распространение разрешены pixiv Inc., платное распространение самих файлов и перенос в сервисы создания персонажей запрещены.
+- **Каталог 3D-моделей Grab3D и модели Quaternius (`prior-mindset-assets`)** — CC0 1.0 Universal (Public Domain)
 - **llama.cpp / PrismML** — MIT License
 - **GigaAM-v3 (ONNX)** — MIT License
-- **faster-whisper / CTranslate2** — MIT License
-- **Blue TTS v3** — условия правообладателя модели
+- **Модели Whisper для faster-whisper / CTranslate2** — MIT License
+- **Веса Blue TTS v3 (`notmax123/BlueV3-onnx`)** — условия правообладателя модели

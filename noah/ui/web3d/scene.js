@@ -14,8 +14,6 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 const BUILTIN_MODEL_URLS = {
   android: '/builtin-models/robot-expressive.glb',
   'aria-3d': '/builtin-models/aria-vrm1.vrm',
-  'anime-girl': '/builtin-models/sample-a.vrm',
-  'anime-boy': '/builtin-models/sample-c.vrm',
   'seed-san': '/builtin-models/seed-san.vrm',
   'cat-cc0': '/builtin-models/avatar-cat.glb',
   'dragon-cc0': '/builtin-models/avatar-dragon.glb',
@@ -74,6 +72,10 @@ const state = {
   beatTarget: 0.0,
   beatLevel: 0.0,
   petImpulse: 0.0,
+  tapImpulse: 0.0,
+  proactivePulse: 0.0,
+  hasProactiveHint: false,
+  mood: 'calm',
   hovered: false,
   sleeping: false,
   sitting: false,
@@ -84,6 +86,10 @@ const state = {
   nextAutoActionAt: 14.0,
   idlePoseVariant: 0,
   nextIdleVariantAt: 9.0,
+  saccadeX: 0.0,
+  saccadeY: 0.0,
+  auraCenterY: 1.25,
+  auraRadius: 0.58,
   moveVx: 0.0,
   moveVy: 0.0,
   moveSpeed: 0.0,
@@ -120,6 +126,7 @@ let modelArchetype = null;
 let fallbackRig = null;
 let vrmLookTarget = null;
 let groundShadow = null;
+let ambientAura = null;
 let rimLight = null;
 let keyLight = null;
 let fillLight = null;
@@ -136,6 +143,7 @@ const proceduralTextures = [];
 const _tmpQ1 = new THREE.Quaternion();
 const _targetRimColor = new THREE.Color(STATE_HEX.idle);
 const _warmPetColor = new THREE.Color(0xfbbf24);
+const _proactiveHintColor = new THREE.Color(0x38bdf8);
 
 function buildStudioEnvMap(glRenderer) {
   try {
@@ -233,6 +241,11 @@ function initThree() {
     rimLight.position.set(0.25, 1.56, -0.82);
     scene.add(rimLight);
 
+    ambientAura = createAmbientAura();
+    if (ambientAura) {
+      hemi.add(ambientAura);
+    }
+
     state.webgl = true;
     state.ready = true;
     return true;
@@ -282,6 +295,127 @@ function createGroundShadow() {
   mesh.position.set(0, 0.002, 0);
   mesh.visible = state.bgMode === 'stage';
   return mesh;
+}
+
+function makeAuraParticleTexture() {
+  try {
+    const c = document.createElement('canvas');
+    if (!c || typeof c.getContext !== 'function') return null;
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    if (!ctx || typeof ctx.createRadialGradient !== 'function') return null;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+    g.addColorStop(0.32, 'rgba(255, 255, 255, 0.45)');
+    g.addColorStop(0.75, 'rgba(255, 255, 255, 0.10)');
+    g.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function createAmbientAura() {
+  try {
+    if (typeof THREE.Points !== 'function' || typeof THREE.PointsMaterial !== 'function') return null;
+    const count = 20;
+    const positions = new Float32Array(count * 3);
+    const seeds = [];
+    for (let i = 0; i < count; i += 1) {
+      const ang = (i / count) * Math.PI * 2;
+      const rad = 0.42 + (i % 5) * 0.08;
+      const yOff = ((i % 7) - 3) * 0.14;
+      positions[i * 3] = Math.cos(ang) * rad;
+      positions[i * 3 + 1] = 1.25 + yOff;
+      positions[i * 3 + 2] = Math.sin(ang) * rad - 0.12;
+      seeds.push({
+        ang,
+        rad,
+        yOff,
+        speed: 0.35 + (i % 4) * 0.14,
+        bobFreq: 0.8 + (i % 6) * 0.23,
+        phase: i * 1.17,
+      });
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const tex = makeAuraParticleTexture();
+    const mat = new THREE.PointsMaterial({
+      color: STATE_HEX.idle,
+      size: 0.068,
+      map: tex || null,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
+    });
+    const pts = new THREE.Points(geom, mat);
+    pts.userData.seeds = seeds;
+    pts.frustumCulled = false;
+    return pts;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function stepAmbientAura(dt, nowS) {
+  if (!ambientAura || !ambientAura.geometry || !ambientAura.material) return;
+  const posAttr = ambientAura.geometry.getAttribute('position');
+  const seeds = ambientAura.userData && ambientAura.userData.seeds;
+  if (!posAttr || !seeds) return;
+
+  const isThink = state.aiState === 'thinking';
+  const isAct = state.aiState === 'acting';
+  const isListen = state.aiState === 'listening';
+  const sp = state.speaking ? Math.max(0.18, state.speakLevel) : 0.0;
+  const excitement = Math.min(1.5, (state.petImpulse || 0) * 1.2 + (state.tapImpulse || 0) * 0.9 + (state.emoWeights.happy || 0) * 0.5 + (state.beatLevel || 0) * 0.8);
+  const speedMul = state.sleeping ? 0.25 : (isThink ? 1.85 : (isAct ? 2.1 : (1.0 + sp * 0.9 + excitement * 0.7)));
+
+  const baseCY = Number(state.auraCenterY) || 1.25;
+  const baseR = Number(state.auraRadius) || 0.55;
+  const arr = posAttr.array;
+
+  for (let i = 0; i < seeds.length; i += 1) {
+    const s = seeds[i];
+    const t = nowS * s.speed * speedMul + s.phase;
+    const radPulse = 1.0 + Math.sin(nowS * 2.1 + s.phase) * 0.10 + sp * 0.14 + (state.beatLevel || 0) * 0.18 - (state.hovered ? 0.12 : 0.0);
+    const orbitR = baseR * (0.78 + (s.rad - 0.42) * 1.35) * radPulse;
+    const rise = ((state.petImpulse || 0) + (state.tapImpulse || 0)) * 0.14 * ((i % 3) * 0.4 + 0.5);
+    const yLift = isThink ? 0.24 : (state.sleeping ? -0.18 : 0.0);
+    arr[i * 3] = Math.cos(t) * orbitR;
+    arr[i * 3 + 1] = baseCY + s.yOff * (baseR * 1.45) + yLift + Math.sin(nowS * s.bobFreq + s.phase) * 0.075 + rise;
+    arr[i * 3 + 2] = Math.sin(t) * orbitR - 0.08;
+  }
+  posAttr.needsUpdate = true;
+
+  const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
+  _targetRimColor.setHex(hex);
+  const warmMix = Math.min(0.82, (state.petImpulse || 0) * 0.75 + (state.tapImpulse || 0) * 0.65);
+  if (warmMix > 0.02) {
+    _targetRimColor.lerp(_warmPetColor, warmMix);
+  }
+  const proBeacon = state.hasProactiveHint
+    ? (0.48 + 0.32 * (0.5 + 0.5 * Math.sin(nowS * 3.2)))
+    : Math.min(0.85, state.proactivePulse || 0);
+  if (proBeacon > 0.04) {
+    _targetRimColor.lerp(_proactiveHintColor, Math.min(0.70, proBeacon));
+  }
+  const k = Math.min(1.0, Math.max(0.05, (dt || 0.016) * 5.0));
+  if (ambientAura.material.color && typeof ambientAura.material.color.lerp === 'function') {
+    ambientAura.material.color.lerp(_targetRimColor, k);
+  }
+  const targetOp = state.sleeping
+    ? 0.14
+    : Math.min(0.90, (isListen || isThink || isAct ? 0.56 : 0.34) + sp * 0.24 + excitement * 0.28 + (state.hovered ? 0.16 : 0.0) + proBeacon * 0.25);
+  ambientAura.material.opacity += (targetOp - ambientAura.material.opacity) * k;
+  const targetSize = (0.055 + sp * 0.026 + excitement * 0.032 + (state.hovered ? 0.014 : 0.0) + proBeacon * 0.020) * Math.max(0.65, Math.min(1.35, baseR / 0.55));
+  ambientAura.material.size += (targetSize - ambientAura.material.size) * k;
 }
 
 function disposeObject(obj) {
@@ -360,7 +494,7 @@ function clearModel() {
   if (scene && Array.isArray(scene.children)) {
     for (let i = scene.children.length - 1; i >= 0; i -= 1) {
       const ch = scene.children[i];
-      if (!ch || ch.isLight || ch.isCamera) continue;
+      if (!ch || ch.isLight || ch.isCamera || ch === ambientAura) continue;
       scene.remove(ch);
       disposeObject(ch);
     }
@@ -2045,6 +2179,8 @@ function fitCameraToObject(obj) {
   const distV = radius / tanHalfV;
   const distH = radiusX / tanHalfH;
   const dist = Math.max(0.55, Math.max(distV, distH) * 1.24);
+  state.auraCenterY = targetY;
+  state.auraRadius = Math.max(0.28, Math.min(1.15, radius * 1.45));
   camera.position.set(targetX, targetY + height * 0.010, center.z + dist);
   camera.lookAt(targetX, targetY, center.z);
 }
@@ -2405,28 +2541,109 @@ function applyAccentColor() {
   }
 }
 
+function getMoodProfile(mood = 'calm') {
+  switch (String(mood || 'calm').toLowerCase()) {
+    case 'cheerful':
+      return {
+        smile: 0.22,
+        browUp: 0.10,
+        browDown: 0.0,
+        lidBias: 0.0,
+        breathSpeed: 1.18,
+        breathAmp: 1.14,
+        swayMul: 1.22,
+        headRoll: 0.04,
+        warmMix: 0.22,
+        blinkDur: 0.12,
+      };
+    case 'focused':
+      return {
+        smile: 0.0,
+        browUp: 0.0,
+        browDown: 0.20,
+        lidBias: 0.06,
+        breathSpeed: 0.88,
+        breathAmp: 0.82,
+        swayMul: 0.56,
+        headRoll: 0.0,
+        warmMix: 0.0,
+        blinkDur: 0.13,
+      };
+    case 'empathetic':
+      return {
+        smile: 0.12,
+        browUp: 0.08,
+        browDown: 0.0,
+        lidBias: 0.02,
+        breathSpeed: 0.84,
+        breathAmp: 0.96,
+        swayMul: 0.90,
+        headRoll: 0.075,
+        warmMix: 0.28,
+        blinkDur: 0.145,
+      };
+    case 'tired':
+      return {
+        smile: 0.0,
+        browUp: 0.0,
+        browDown: 0.06,
+        lidBias: 0.15,
+        breathSpeed: 0.70,
+        breathAmp: 1.12,
+        swayMul: 0.65,
+        headRoll: -0.03,
+        warmMix: 0.06,
+        blinkDur: 0.185,
+      };
+    default:
+      return {
+        smile: 0.0,
+        browUp: 0.0,
+        browDown: 0.0,
+        lidBias: 0.0,
+        breathSpeed: 1.0,
+        breathAmp: 1.0,
+        swayMul: 1.0,
+        headRoll: 0.0,
+        warmMix: 0.0,
+        blinkDur: 0.13,
+      };
+  }
+}
+
 function stepDynamicLighting(dt, nowS) {
   if (!rimLight || !rimLight.color || typeof rimLight.color.lerp !== 'function') return;
+  const moodP = getMoodProfile(state.mood);
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
   _targetRimColor.setHex(hex);
-  if (state.petImpulse > 0.05) {
-    _targetRimColor.lerp(_warmPetColor, Math.min(0.65, state.petImpulse * 0.65));
+  const warmMix = Math.min(0.80, (state.petImpulse || 0) * 0.65 + (state.tapImpulse || 0) * 0.55 + moodP.warmMix);
+  if (warmMix > 0.04) {
+    _targetRimColor.lerp(_warmPetColor, warmMix);
+  }
+  const proPulse = state.hasProactiveHint
+    ? (0.42 + 0.34 * (0.5 + 0.5 * Math.sin(nowS * 3.1)))
+    : Math.min(0.65, (state.proactivePulse || 0) * 0.65);
+  if (proPulse > 0.04) {
+    _targetRimColor.lerp(_proactiveHintColor, Math.min(0.65, proPulse));
   }
   const k = Math.min(1.0, Math.max(0.05, (dt || 0.016) * 6.0));
   rimLight.color.lerp(_targetRimColor, k);
 
   const pulse = (state.speaking ? state.mouth * 0.55 : 0.0)
     + state.beatLevel * 0.85
-    + (state.hovered ? 0.25 : 0.0)
-    + state.petImpulse * 0.45;
-  const breathLight = Math.sin(nowS * 1.4) * 0.08;
+    + (state.hovered ? 0.32 : 0.0)
+    + state.petImpulse * 0.45
+    + (state.tapImpulse || 0) * 0.55
+    + proPulse * 0.48;
+  const breathLight = Math.sin(nowS * 1.4 * moodP.breathSpeed) * 0.08;
+  const tiredScale = state.mood === 'tired' ? 0.86 : 1.0;
   const targetRimInt = state.sleeping
     ? 1.15 + breathLight * 0.5
-    : Math.min(3.1, 1.85 + pulse + breathLight);
+    : Math.min(3.4, (1.85 + pulse + breathLight) * tiredScale);
   rimLight.intensity += (targetRimInt - rimLight.intensity) * k;
 
   if (keyLight) {
-    const targetKey = state.sleeping ? 1.28 : (state.hovered ? 2.15 : 2.05);
+    const targetKey = state.sleeping ? 1.28 : ((state.hovered || state.hasProactiveHint ? 2.18 : 2.05) * (state.mood === 'tired' ? 0.92 : 1.0));
     keyLight.intensity += (targetKey - keyLight.intensity) * k;
   }
 }
@@ -2533,9 +2750,14 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
 
   const poseWaveA = Math.max(0, Math.sin(nowS * 0.36));
   const poseWaveB = Math.max(0, -Math.sin(nowS * 0.36));
+  const habitShiftTarget = state.idlePoseVariant === 1 ? -0.022 : (state.idlePoseVariant === 2 ? 0.022 : 0.0);
+  const habitTiltTarget = state.idlePoseVariant === 3 ? 0.048 : (state.idlePoseVariant === 1 ? -0.035 : 0.0);
+  const habitShift = smoothPoseVal('habitShift', habitShiftTarget * standFactor, dt, 2.2, snapPose);
+  const habitRoll = smoothPoseVal('habitRoll', habitTiltTarget, dt, 2.4, snapPose);
+  const tapBounce = Math.sin((state.tapImpulse || 0) * Math.PI) * (state.tapImpulse || 0) * 0.032 * standFactor;
   const shiftPhase = nowS * (isActing ? 0.90 : 0.52);
   const weightShift = (Math.sin(shiftPhase) * 0.015 + Math.cos(nowS * 0.27) * 0.005) * standFactor
-    + walkEff * Math.cos(walkPhase) * 0.014;
+    + habitShift + walkEff * Math.cos(walkPhase) * 0.014;
   const kneeBounce = (Math.abs(Math.sin(shiftPhase)) * 0.018
     + wHappy * Math.abs(Math.sin(nowS * 3.0)) * 0.026
     + (actInfo.name === 'celebrate' ? Math.abs(Math.sin(actInfo.phase * Math.PI * 2)) * 0.045 : 0)
@@ -2560,13 +2782,13 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const walkBounceY = walkEff * Math.abs(Math.sin(walkPhase)) * 0.022;
   if (bones.hips) {
     bones.hips.node.position.x = bones.hips.basePos.x + weightShift * (1.0 - walkEff * 0.35);
-    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.07 + walkBounceY - legDrop;
+    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.07 + walkBounceY + tapBounce - legDrop;
     const hipsPitch = (isListen ? 0.022 : (isActing ? 0.032 : 0.0)) * standFactor
       + walkEff * 0.038 - sitBlend * 0.08 + crouchBlend * 0.18
       + (actInfo.name === 'bow' ? actInfo.env * 0.22 : 0);
     const hipsYaw = Math.sin(shiftPhase) * 0.055 * standFactor + torsoTurnY * 0.28
       + walkEff * strideSinL * 0.10 + (actInfo.name === 'dance' ? actInfo.env * Math.sin(nowS * 6.0) * 0.12 : 0);
-    const hipsRoll = Math.sin(shiftPhase) * 0.032 * standFactor + walkEff * Math.cos(walkPhase) * 0.042
+    const hipsRoll = Math.sin(shiftPhase) * 0.032 * standFactor + habitShift * 0.45 + walkEff * Math.cos(walkPhase) * 0.042
       + (actInfo.name === 'dance' ? actInfo.env * Math.cos(nowS * 6.0) * 0.06 : 0);
     applyWorldPoseDelta(bones.hips, hipsPitch, hipsYaw, hipsRoll);
   }
@@ -2789,19 +3011,27 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const shakeWave = (actInfo.name === 'shake' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 4.0) * 0.34 : 0.0)
     + Math.sin(state.shakeImpulse * Math.PI * 4.0) * state.shakeImpulse * 0.30;
   const petRoll = state.petImpulse * Math.sin(nowS * 5.2) * 0.14;
+  const tapNod = Math.sin((state.tapImpulse || 0) * Math.PI * 1.4) * (state.tapImpulse || 0) * 0.14;
+  const hoverBlend = smoothPoseVal('hoverBlend', state.hovered ? 1.0 : 0.0, dt, 6.5, snapPose);
+  const proBlend = smoothPoseVal('proactiveBlend', state.hasProactiveHint ? 1.0 : 0.0, dt, 4.5, snapPose);
+  const moodP = getMoodProfile(state.mood);
+  const hoverAttentive = hoverBlend * 0.036 + proBlend * (0.024 + Math.sin(nowS * 2.2) * 0.014);
   const sleepBob = state.sleeping ? (0.14 + Math.sin(nowS * 0.85) * 0.045) : 0.0;
+  const tiredDroop = state.mood === 'tired' ? 0.045 : 0.0;
 
   const headPitch = swayX
     + (isThink ? -0.075 : (isListen ? 0.045 : 0.0))
     + wFocused * 0.05 - wAlert * 0.065
     - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0)
-    + bowPitch * 0.25 + sleepBob;
+    + bowPitch * 0.25 + tapNod + hoverAttentive + sleepBob + tiredDroop;
   const headYaw = swayY + (pointerActive ? state.lookX * 0.12 : 0.0)
     + (actInfo.name === 'look_around' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.36 : 0.0)
     + shakeWave;
-  const headRoll = wCurious * 0.20
+  const headRoll = wCurious * 0.20 + habitRoll + moodP.headRoll
     + (isThink ? -0.07 + Math.sin(nowS * 0.77) * 0.024 : Math.sin(nowS * 0.59) * 0.032)
     + (wHappy * Math.sin(nowS * 2.5) * 0.06)
+    + hoverBlend * 0.045 * Math.sin(nowS * 0.9)
+    + proBlend * 0.075 * Math.sin(nowS * 1.4)
     + petRoll + shakeWave * 0.12;
 
   if (bones.neck) applyWorldPoseDelta(bones.neck, headPitch * 0.36, headYaw * 0.38, headRoll * 0.35);
@@ -2811,14 +3041,19 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
 function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, swayX, swayY, actInfo) {
   if (!cRig) return;
   const sp = state.speaking ? Math.max(0.22, state.speakLevel) : 0.0;
-  const happyBoost = 1.0 + (state.emoWeights.happy || 0) * 1.4 + state.petImpulse * 2.2;
+  const moodP = getMoodProfile(state.mood);
+  const tapK = state.tapImpulse || 0;
+  const proK = state.hasProactiveHint ? 1.0 : 0.0;
+  const happyBoost = (1.0 + (state.emoWeights.happy || 0) * 1.4 + state.petImpulse * 2.2 + tapK * 1.6 + proK * 0.35)
+    * (state.mood === 'cheerful' ? 1.18 : (state.mood === 'tired' ? 0.72 : 1.0));
   const walkAmt = Math.min(1.0, state.moveSpeed);
   const walkPhase = state.walkCycle;
 
   // Хвост (волна по цепочке костей)
   if (cRig.tailChain && cRig.tailChain.length) {
     const tailFreq = 2.6 * happyBoost + sp * 1.4 + (state.hovered ? 0.9 : 0.0);
-    const tailAmp = 0.22 + (state.emoWeights.happy || 0) * 0.24 + state.petImpulse * 0.26 + (state.hovered ? 0.08 : 0.0);
+    const tailAmp = 0.22 + (state.emoWeights.happy || 0) * 0.24 + state.petImpulse * 0.26 + tapK * 0.22
+      + (state.hovered ? 0.08 : 0.0) + proK * 0.09;
     cRig.tailChain.forEach((seg, idx) => {
       if (!seg) return;
       const phase = nowS * tailFreq - idx * 0.58;
@@ -2834,8 +3069,9 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
 
   // Крылья (драконы, птицы, феи)
   const wingBaseFreq = (arch && arch.subtype === 'bird') ? 3.2 : 1.7;
-  const wingFreq = wingBaseFreq + walkAmt * 2.8 + (actInfo.name === 'celebrate' ? 2.6 : 0.0) + sp * 0.6;
-  const wingAmp = 0.24 + walkAmt * 0.22 + (actInfo.name === 'celebrate' ? actInfo.env * 0.32 : 0.0);
+  const wingFreq = (wingBaseFreq + walkAmt * 2.8 + (actInfo.name === 'celebrate' ? 2.6 : 0.0) + sp * 0.6 + tapK * 2.2)
+    * (state.mood === 'tired' ? 0.78 : 1.0);
+  const wingAmp = 0.24 + walkAmt * 0.22 + (actInfo.name === 'celebrate' ? actInfo.env * 0.32 : 0.0) + tapK * 0.20 + proK * 0.06;
   if (cRig.wingLChain && cRig.wingLChain.length) {
     cRig.wingLChain.forEach((seg, idx) => {
       if (!seg) return;
@@ -2853,7 +3089,8 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
 
   // Ушки животных
   if (cRig.earL || cRig.earR) {
-    const earTwitch = (state.aiState === 'listening' ? 0.14 : 0.05) + (state.emoWeights.curious || 0) * 0.18 + sp * 0.08;
+    const earTwitch = (state.aiState === 'listening' ? 0.14 : 0.05) + (state.emoWeights.curious || 0) * 0.18
+      + sp * 0.08 + tapK * 0.16 + proK * 0.14 + (state.hovered ? 0.08 : 0.0);
     const twitchL = Math.max(0, Math.sin(nowS * 3.1)) * earTwitch;
     const twitchR = Math.max(0, Math.cos(nowS * 2.7)) * earTwitch;
     if (cRig.earL) applyWorldPoseDelta(cRig.earL, twitchL, 0, twitchL * 0.6);
@@ -2878,11 +3115,12 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
   if (!mixer && cRig.head) {
     const sitDrop = state.sitting ? 0.12 : 0.0;
     const sleepNodC = state.sleeping ? 0.16 : 0.0;
+    const tapBobC = Math.sin(tapK * Math.PI) * tapK * 0.12;
     applyWorldPoseDelta(
       cRig.head,
-      swayX * 0.85 + sitDrop + sleepNodC + (actInfo.name === 'bow' ? actInfo.env * 0.25 : 0),
+      swayX * 0.85 + sitDrop + sleepNodC + tapBobC + (actInfo.name === 'bow' ? actInfo.env * 0.25 : 0),
       swayY * 0.90 + (pointerActive ? state.lookX * 0.18 : 0.0) + crShake,
-      (state.emoWeights.curious || 0) * 0.20 + state.petImpulse * Math.sin(nowS * 5.0) * 0.14,
+      (state.emoWeights.curious || 0) * 0.20 + moodP.headRoll + proK * 0.08 * Math.sin(nowS * 1.4) + state.petImpulse * Math.sin(nowS * 5.0) * 0.14,
     );
   }
   if (!mixer && cRig.neck) {
@@ -2892,8 +3130,8 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
   // Специфика сфер, духов и предметов
   if (activeRoot && arch) {
     if (arch.archetype === 'sphere') {
-      const hover = Math.sin(nowS * 1.9) * 0.038 + (state.speaking ? state.mouth * 0.022 : 0.0);
-      const pulse = 1.0 + breathCycle * 0.022 + (state.speaking ? state.mouth * 0.045 : 0.0) + state.beatLevel * 0.055;
+      const hover = Math.sin(nowS * 1.9 * moodP.breathSpeed) * 0.038 + (state.speaking ? state.mouth * 0.022 : 0.0) + tapK * 0.035;
+      const pulse = 1.0 + breathCycle * 0.022 + (state.speaking ? state.mouth * 0.045 : 0.0) + state.beatLevel * 0.055 + proK * 0.022 * Math.sin(nowS * 3.0);
       activeRoot.position.y = (cRig.basePos ? cRig.basePos.y : 0) + hover;
       if (cRig.baseScale) {
         activeRoot.scale.set(cRig.baseScale.x * pulse, cRig.baseScale.y * pulse, cRig.baseScale.z * pulse);
@@ -2901,16 +3139,16 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
       const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
       activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + moveYaw + swayY * 1.15;
       activeRoot.rotation.x = THREE.MathUtils.clamp(swayX * 0.65 + state.orbitPitch * 0.45, -0.35, 0.35);
-      activeRoot.rotation.z = Math.sin(nowS * 0.8) * 0.05;
+      activeRoot.rotation.z = Math.sin(nowS * 0.8) * 0.05 + moodP.headRoll * 0.5;
     } else if (arch.subtype === 'slime_spirit') {
-      const squash = 1.0 + Math.sin(nowS * 3.2) * 0.045 + (state.speaking ? state.mouth * 0.06 : 0.0);
+      const squash = 1.0 + Math.sin(nowS * 3.2 * moodP.breathSpeed) * 0.045 + (state.speaking ? state.mouth * 0.06 : 0.0) + tapK * 0.09;
       const invSq = 1.0 / Math.sqrt(Math.max(0.7, squash));
       if (cRig.baseScale) {
         activeRoot.scale.set(cRig.baseScale.x * invSq, cRig.baseScale.y * squash, cRig.baseScale.z * invSq);
       }
     } else if (arch.archetype === 'object') {
       const hover = (arch.subtype === 'crystal_totem' ? Math.sin(nowS * 1.6) * 0.032 : Math.sin(nowS * 1.4) * 0.008)
-        + (state.speaking ? state.mouth * 0.014 : 0.0);
+        + (state.speaking ? state.mouth * 0.014 : 0.0) + tapK * 0.028;
       activeRoot.position.y = (cRig.basePos ? cRig.basePos.y : 0) + hover;
       const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
       activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + moveYaw + swayY * 0.72;
@@ -2928,6 +3166,7 @@ function stepFaceExpression(nowS) {
 
   const sp = state.speaking;
   const mouthOpen = state.mouth;
+  const moodP = getMoodProfile(state.mood);
   const wHappy = state.emoWeights.happy || 0;
   const wCurious = state.emoWeights.curious || 0;
   const wFocused = state.emoWeights.focused || 0;
@@ -2939,17 +3178,29 @@ function stepFaceExpression(nowS) {
   const vOh = sp ? mouthOpen * (0.40 + 0.25 * Math.cos(nowS * 7.3)) : 0.0;
   const vCons = sp ? mouthOpen * Math.max(0.0, Math.sin(nowS * 19.0)) * 0.48 : 0.0;
 
-  const smileVal = Math.min(1.0, Math.max(wHappy * (EMOTION_MAP.happy.happy || 0.88), state.petImpulse * 0.82));
+  const speechBrowAccent = sp ? Math.max(0.0, mouthOpen - 0.36) * 0.24 : 0.0;
+  const proFriendly = state.hasProactiveHint ? (0.20 + 0.08 * Math.sin(nowS * 2.4)) : 0.0;
+
+  const smileVal = Math.min(1.0, Math.max(
+    wHappy * (EMOTION_MAP.happy.happy || 0.88),
+    state.petImpulse * 0.82,
+    (state.tapImpulse || 0) * 0.68,
+    state.hovered ? 0.26 : 0.0,
+    moodP.smile,
+    proFriendly,
+  ));
   const surpVal = Math.max(
     wCurious * 0.46,
     wAlert * 0.74,
+    (state.tapImpulse || 0) * 0.22,
+    speechBrowAccent * 0.55,
     (faceRig.mouthSource === 'expressive-fallback' && sp) ? mouthOpen * 0.32 : 0.0,
   );
-  const relaxedVal = Math.min(1.0, Math.max(wFocused * 0.44, state.petImpulse * 0.55));
+  const relaxedVal = Math.min(1.0, Math.max(wFocused * 0.44, state.petImpulse * 0.55, state.mood === 'empathetic' ? 0.22 : 0.0));
   const angryVal = state.aiState === 'error' ? 0.58 : 0.0;
-  const sadVal = state.sleeping ? 0.35 : 0.0;
+  const sadVal = state.sleeping ? 0.35 : (state.mood === 'tired' ? 0.14 : 0.0);
   const downLidBias = state.lookY < -0.15 ? Math.min(0.11, (-state.lookY - 0.15) * 0.14) : 0.0;
-  const focusLidBias = wFocused * 0.10 + (state.petImpulse > 0.2 ? state.petImpulse * 0.42 : 0.0);
+  const focusLidBias = wFocused * 0.10 + moodP.lidBias + (state.petImpulse > 0.2 ? state.petImpulse * 0.42 : 0.0);
   const effectiveBlink = state.sleeping
     ? Math.max(state.blink, 0.94)
     : Math.min(1.0, Math.max(state.blink, downLidBias + focusLidBias));
@@ -2981,8 +3232,8 @@ function stepFaceExpression(nowS) {
     for (const i of mt.blinkRIdx) mt.influences[i] = effectiveBlink;
     for (const i of mt.eyeWideIdx) mt.influences[i] = Math.min(1.0, surpVal * 0.85);
     for (const i of mt.eyeSquintIdx) mt.influences[i] = Math.min(1.0, smileVal * 0.65);
-    for (const i of mt.browUpIdx) mt.influences[i] = Math.min(1.0, surpVal * 0.75 + wCurious * 0.45);
-    for (const i of mt.browDownIdx) mt.influences[i] = Math.min(1.0, wFocused * 0.62 + angryVal * 0.55);
+    for (const i of mt.browUpIdx) mt.influences[i] = Math.min(1.0, surpVal * 0.75 + wCurious * 0.45 + moodP.browUp + speechBrowAccent + proFriendly * 0.4);
+    for (const i of mt.browDownIdx) mt.influences[i] = Math.min(1.0, wFocused * 0.62 + angryVal * 0.55 + moodP.browDown);
     for (const i of mt.smileIdx) mt.influences[i] = smileVal;
     for (const i of mt.frownIdx) mt.influences[i] = sadVal;
     for (const i of mt.cheekIdx) mt.influences[i] = smileVal * 0.50;
@@ -3005,18 +3256,20 @@ function stepFaceExpression(nowS) {
 function stepLiveness(nowS, dt) {
   const snapPose = lastPoseNowS < 0.0 || Math.abs(nowS - lastPoseNowS) > 0.25;
   lastPoseNowS = nowS;
+  const moodP = getMoodProfile(state.mood);
+  const bDur = moodP.blinkDur || 0.13;
 
   if (nowS >= state.nextBlinkAt) {
     const ph = nowS - state.nextBlinkAt;
-    if (ph < 0.13) {
-      state.blink = Math.sin((ph / 0.13) * Math.PI);
-    } else if (state.doubleBlinkPending && ph >= 0.22 && ph < 0.34) {
-      state.blink = Math.sin(((ph - 0.22) / 0.12) * Math.PI);
-    } else if (!state.doubleBlinkPending || ph >= 0.34) {
+    if (ph < bDur) {
+      state.blink = Math.sin((ph / bDur) * Math.PI);
+    } else if (state.doubleBlinkPending && ph >= (bDur + 0.09) && ph < (bDur + 0.21)) {
+      state.blink = Math.sin(((ph - (bDur + 0.09)) / 0.12) * Math.PI);
+    } else if (!state.doubleBlinkPending || ph >= (bDur + 0.21)) {
       state.blink = 0.0;
       const roll = Math.abs(Math.sin(nowS * 3.17));
       state.doubleBlinkPending = !state.doubleBlinkPending && roll > 0.72;
-      state.nextBlinkAt = nowS + 2.4 + roll * 2.1;
+      state.nextBlinkAt = nowS + (state.mood === 'tired' ? 2.0 : 2.4) + roll * 2.1;
     } else {
       state.blink = 0.0;
     }
@@ -3032,44 +3285,61 @@ function stepLiveness(nowS, dt) {
 
   if (state.aiState === 'idle' && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
     const roll = Math.abs(Math.sin(nowS * 1.7));
-    if (roll < 0.35) {
-      state.nodImpulse = 0.85;
-    } else if (roll < 0.70) {
-      state.actionName = 'stretch';
-      state.actionDuration = 2.4;
-      state.actionUntil = nowS + 2.4;
+    if (state.hasProactiveHint) {
+      state.nodImpulse = 0.78;
+      state.nextAutoActionAt = nowS + 10.5 + roll * 4.0;
     } else {
-      state.actionName = 'look_around';
-      state.actionDuration = 2.6;
-      state.actionUntil = nowS + 2.6;
+      if (roll < 0.35) {
+        state.nodImpulse = 0.85;
+      } else if (roll < 0.70) {
+        state.actionName = 'stretch';
+        state.actionDuration = 2.4;
+        state.actionUntil = nowS + 2.4;
+      } else {
+        state.actionName = 'look_around';
+        state.actionDuration = 2.6;
+        state.actionUntil = nowS + 2.6;
+      }
+      state.nextAutoActionAt = nowS + 18.0 + Math.abs(Math.cos(nowS * 0.9)) * 12.0;
     }
-    state.nextAutoActionAt = nowS + 18.0 + Math.abs(Math.cos(nowS * 0.9)) * 12.0;
+  }
+
+  if (nowS >= state.nextIdleVariantAt) {
+    state.idlePoseVariant = (state.idlePoseVariant + 1) % 4;
+    state.nextIdleVariantAt = nowS + 8.5 + Math.abs(Math.sin(nowS * 0.73)) * 5.0;
   }
 
   const pointerActive = nowS < state.pointerUntil;
   if (!pointerActive && nowS >= state.nextSaccadeAt) {
     if (state.aiState === 'thinking') {
-      state.lookX = 0.42 * (Math.sin(nowS * 0.91) >= 0 ? 1 : -1);
-      state.lookY = 0.24 + Math.cos(nowS * 1.1) * 0.08;
-    } else if (state.speaking || state.aiState === 'listening') {
+      state.saccadeX = 0.42 * (Math.sin(nowS * 0.91) >= 0 ? 1 : -1);
+      state.saccadeY = 0.24 + Math.cos(nowS * 1.1) * 0.08;
+    } else if (state.speaking || state.aiState === 'listening' || state.hasProactiveHint) {
       // Живой eye-contact с микро-саккадами между глазами собеседника
-      state.lookX = Math.sin(nowS * 1.65) * 0.08;
-      state.lookY = 0.04 + Math.cos(nowS * 1.15) * 0.03;
+      state.saccadeX = Math.sin(nowS * 1.65) * 0.09;
+      state.saccadeY = 0.04 + Math.cos(nowS * 1.15) * 0.035;
     } else {
-      state.lookX = Math.sin(nowS * 2.13) * 0.30 + Math.cos(nowS * 3.47) * 0.10;
-      state.lookY = Math.cos(nowS * 1.71) * 0.14;
+      state.saccadeX = (Math.sin(nowS * 2.13) * 0.34 + Math.cos(nowS * 3.47) * 0.12) * moodP.swayMul;
+      state.saccadeY = Math.cos(nowS * 1.71) * 0.16;
     }
-    state.nextSaccadeAt = nowS + ((state.speaking || state.aiState === 'listening') ? 1.15 : 0.95)
-      + (Math.cos(nowS * 1.37) + 1.0) * 0.85;
-  } else if (pointerActive) {
+    state.nextSaccadeAt = nowS + ((state.speaking || state.aiState === 'listening') ? 1.10 : 0.85)
+      + (Math.cos(nowS * 1.37) + 1.0) * 0.80;
+  }
+  if (pointerActive) {
     const ptrBlend = snapPose ? 1.0 : Math.min(1.0, dt * 10.5);
     state.lookX += (state.pointerX - state.lookX) * ptrBlend;
     state.lookY += (state.pointerY - state.lookY) * ptrBlend;
+  } else {
+    const sacBlend = snapPose ? 1.0 : Math.min(1.0, dt * 13.5);
+    state.lookX += (state.saccadeX - state.lookX) * sacBlend;
+    state.lookY += (state.saccadeY - state.lookY) * sacBlend;
   }
 
   if (state.nodImpulse > 0.001) state.nodImpulse = Math.max(0.0, state.nodImpulse - dt * 2.8);
   if (state.shakeImpulse > 0.001) state.shakeImpulse = Math.max(0.0, state.shakeImpulse - dt * 2.1);
   if (state.petImpulse > 0.001) state.petImpulse = Math.max(0.0, state.petImpulse - dt * 1.4);
+  if (state.tapImpulse > 0.001) state.tapImpulse = Math.max(0.0, state.tapImpulse - dt * 1.9);
+  if (state.proactivePulse > 0.001) state.proactivePulse = Math.max(0.0, state.proactivePulse - dt * 0.55);
   state.beatLevel += (state.beatTarget - state.beatLevel) * Math.min(1.0, dt * 16.0);
   state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
   if (state.sleeping) state.blink = Math.max(state.blink, 0.94);
@@ -3085,32 +3355,38 @@ function stepLiveness(nowS, dt) {
   state.orbitPitch += (state.orbitTargetPitch - state.orbitPitch) * Math.min(1.0, dt * 12.0);
   const nodAngle = Math.sin(state.nodImpulse * Math.PI * 2.0) * state.nodImpulse * 0.15;
 
+  // Естественное речевое дыхание с короткими паузами вдоха каждые ~3.8 с
+  const phraseMod = nowS % 3.8;
+  const phraseBreathGate = phraseMod > 3.58 ? 0.12 : 1.0;
   const syllableEnv = Math.max(
-    0.22,
-    0.62 + 0.24 * Math.sin(nowS * 13.8) + 0.16 * Math.sin(nowS * 21.7) + 0.12 * Math.cos(nowS * 8.4),
+    0.14,
+    (0.60 + 0.24 * Math.sin(nowS * 13.8) + 0.16 * Math.sin(nowS * 21.7) + 0.12 * Math.cos(nowS * 8.4))
+      * phraseBreathGate,
   );
-  const targetMouth = state.speaking ? Math.max(0.20, Math.min(1.0, state.speakLevel * syllableEnv)) : 0.0;
+  const targetMouth = state.speaking ? Math.max(0.08, Math.min(1.0, state.speakLevel * syllableEnv)) : 0.0;
   const mouthBlend = snapPose ? 1.0 : Math.min(1.0, dt * 22.0);
   state.mouth += (targetMouth - state.mouth) * mouthBlend;
   const targetWidth = state.speaking ? (0.48 + 0.45 * Math.sin(nowS * 11.2 + 0.7)) : 0.5;
   state.mouthWidth += (targetWidth - state.mouthWidth) * (snapPose ? 1.0 : Math.min(1.0, dt * 14.0));
 
-  const breathCycle = Math.sin(nowS * (state.sleeping ? 0.95 : 1.65)) * 0.72 + Math.sin(nowS * 0.67) * 0.28;
+  const breathRate = state.sleeping ? 0.95 : (1.65 * moodP.breathSpeed);
+  const breathCycle = (Math.sin(nowS * breathRate) * 0.72 + Math.sin(nowS * 0.67 * moodP.breathSpeed) * 0.28)
+    * moodP.breathAmp;
   const beatDance = state.beatLevel > 0.03 ? state.beatLevel : 0.0;
   const beatBob = beatDance * Math.sin(nowS * 9.8) * 0.085;
   const beatRoll = beatDance * Math.sin(nowS * 4.9) * 0.075;
   const petTilt = state.petImpulse * Math.sin(nowS * 6.5) * 0.10;
   const sleepTilt = state.sleeping ? 0.14 : 0.0;
-  const torsoTurnY = Math.sin(nowS * 0.47) * 0.032 + state.lookX * (pointerActive ? 0.065 : 0.020) + beatRoll * 0.6;
-  const torsoTiltZ = Math.sin(nowS * 0.37) * 0.018 + beatRoll + petTilt * 0.4;
+  const torsoTurnY = Math.sin(nowS * 0.47) * 0.032 * moodP.swayMul + state.lookX * (pointerActive ? 0.065 : 0.020) + beatRoll * 0.6;
+  const torsoTiltZ = Math.sin(nowS * 0.37) * 0.018 * moodP.swayMul + beatRoll + petTilt * 0.4;
 
   const speakNod = state.speaking
     ? (Math.sin(nowS * 5.2) * 0.028 + Math.cos(nowS * 2.9) * 0.016) * state.speakLevel
     : (state.aiState === 'listening' ? Math.sin(nowS * 2.4) * 0.009 : 0.0);
 
-  const swayY = (Math.sin(nowS * 0.63) * 0.042 + Math.cos(nowS * 1.07) * 0.016)
+  const swayY = (Math.sin(nowS * 0.63) * 0.042 + Math.cos(nowS * 1.07) * 0.016) * moodP.swayMul
     + state.lookX * (pointerActive ? 0.28 : 0.09) + beatRoll * 0.8;
-  const swayX = (Math.sin(nowS * 1.03) * 0.016 + Math.cos(nowS * 0.49) * 0.008)
+  const swayX = (Math.sin(nowS * 1.03) * 0.016 + Math.cos(nowS * 0.49) * 0.008) * moodP.swayMul
     - state.lookY * (pointerActive ? 0.22 : 0.06) + speakNod + nodAngle + beatBob + sleepTilt;
 
   const actInfo = activeActionEnvelope(nowS);
@@ -3124,6 +3400,8 @@ function stepLiveness(nowS, dt) {
     fallbackRig.core.position.y = 1.25 + Math.sin(nowS * 2.0) * 0.03 + state.mouth * 0.04;
     fallbackRig.ring.rotation.x = Math.sin(nowS * 1.2) * 0.45 - state.lookY * 0.35;
     fallbackRig.ring.rotation.y = nowS * 0.85 + state.lookX * 0.45;
+    stepDynamicLighting(dt, nowS);
+    stepAmbientAura(dt, nowS);
     return;
   }
 
@@ -3258,6 +3536,7 @@ function stepLiveness(nowS, dt) {
     }
   }
   stepDynamicLighting(dt, nowS);
+  stepAmbientAura(dt, nowS);
 }
 
 let prevTime = performance.now();
@@ -3282,6 +3561,9 @@ function _targetIdleFrameMs(nowMs) {
     || (state.nodImpulse > 0.01)
     || (state.shakeImpulse > 0.01)
     || (state.petImpulse > 0.01)
+    || (state.tapImpulse > 0.01)
+    || (state.proactivePulse > 0.02)
+    || Boolean(state.hasProactiveHint)
     || (nowMs - lastActivityMs) < 1500;
   return activeMode ? 0 : 41;
 }
@@ -3386,6 +3668,17 @@ window.NoahAvatarAPI = {
     }
     applyAccentColor();
   },
+  triggerTap() {
+    state.tapImpulse = 1.0;
+    state.nodImpulse = Math.max(state.nodImpulse, 0.85);
+    state.sleeping = false;
+    _markActive();
+    if (clipCtrl && (clipCtrl.actions.wave || clipCtrl.actions.thumbs || clipCtrl.actions.yes)) {
+      const k = clipCtrl.actions.wave ? 'wave' : (clipCtrl.actions.thumbs ? 'thumbs' : 'yes');
+      clipCtrl.play(k, 0.18, 1.5);
+    }
+    applyAccentColor();
+  },
   setSleeping(sleeping = false) {
     state.sleeping = Boolean(sleeping);
     if (!state.sleeping && state.blink > 0.8) state.blink = 0.0;
@@ -3431,6 +3724,26 @@ window.NoahAvatarAPI = {
   },
   setHovered(hovered = false) {
     state.hovered = Boolean(hovered);
+    _markActive();
+  },
+  setMood(mood = 'calm') {
+    const m = String(mood || 'calm').trim().toLowerCase();
+    state.mood = m || 'calm';
+    _markActive();
+  },
+  triggerProactiveCue(kind = 'wave', holdHint = true) {
+    state.proactivePulse = 1.0;
+    state.hasProactiveHint = Boolean(holdHint);
+    state.sleeping = false;
+    _markActive();
+    const act = String(kind || 'wave').trim().toLowerCase();
+    if (act === 'nod' || act === 'wave' || act === 'celebrate') {
+      window.NoahAvatarAPI.triggerAction(act, 2.0);
+    }
+  },
+  clearProactiveHint() {
+    state.hasProactiveHint = false;
+    state.proactivePulse = 0.0;
     _markActive();
   },
   triggerAction(name, duration = 2.0) {
@@ -3516,6 +3829,9 @@ window.NoahAvatarAPI = {
       cameraMode: state.cameraMode,
       aiState: state.aiState,
       emotion: state.emotion,
+      mood: state.mood,
+      hasProactiveHint: Boolean(state.hasProactiveHint),
+      proactivePulse: Number((state.proactivePulse || 0).toFixed(3)),
       speaking: state.speaking,
       beatLevel: Number(state.beatLevel.toFixed(3)),
       sleeping: state.sleeping,

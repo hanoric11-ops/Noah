@@ -7,8 +7,8 @@
   • avatar_remove      — удалить свою модель;
   • avatar_render      — сгенерировать 2D-спрайты для модели.
 
-Встроенные стили — «android» (Ной: Кибер-Андроид Core) и «aria-3d» (Ария: Астральный Оракул);
-плюс 39 моделей Grab3D (CC0) с авто-ригом/скелетом и свои локальные 3D-файлы.
+Встроенные 3D-персонажи (CC0 / VRM 1.0) — «android», «aria-3d», «seed-san», «cat-cc0», «dragon-cc0»;
+плюс опциональные онлайн-модели (VRoid Samples, Quaternius, 39 моделей Grab3D CC0 — скачиваются по выбору пользователя) и свои локальные 3D-файлы.
 """
 from noah.actions import Action, register
 
@@ -85,13 +85,23 @@ def avatar_add_folder(folder: str) -> str:
     return f"Добавлено моделей: {names}. Активируйте нужную (avatar_select)."
 
 
-def avatar_select(style: str) -> str:
-    """Активировать модель аватара (confirm)."""
+def avatar_select(style: str, install: bool = False) -> str:
+    """Активировать модель аватара (при install=True скачивает онлайн-модель)."""
     from noah.ui import avatar_lib as alib
-    if not alib.set_active(style):
-        return (f"Не удалось активировать «{style}» — модель или спрайты "
+    st = str(style or "").strip()
+    if install and not alib.is_builtin(st) and not alib.model_ready(st):
+        if st in alib.ONLINE_OPENSOURCE_MODELS or alib.is_grab3d_style(st):
+            try:
+                alib.download_model(st)
+            except Exception as exc:
+                return f"Не удалось скачать модель «{st}»: {exc}"
+    if not alib.set_active(st):
+        if st in alib.ONLINE_OPENSOURCE_MODELS or alib.is_grab3d_style(st):
+            return (f"Модель «{st}» ещё не скачана — нажмите «Скачать 3D и выбрать» "
+                    "в Студии персонажа или вызовите avatar_select с install=True.")
+        return (f"Не удалось активировать «{st}» — модель или спрайты "
                 "ещё не готовы (сначала avatar_render).")
-    return f"Аватар «{style}» активирован."
+    return f"Аватар «{st}» активирован."
 
 
 def avatar_remove(style: str) -> str:
@@ -155,10 +165,13 @@ register(Action(
 
 register(Action(
     name="avatar_select",
-    description="Активировать модель аватара (библиотека или свою).",
+    description="Активировать модель аватара (библиотека или свою); с install=True скачивает онлайн-модель.",
     parameters={
         "type": "object",
-        "properties": {"style": {"type": "string", "description": "Имя стиля."}},
+        "properties": {
+            "style": {"type": "string", "description": "Имя стиля."},
+            "install": {"type": "boolean", "description": "Скачать онлайн-модель при отсутствии локально."},
+        },
         "required": ["style"],
     },
     risk="confirm",

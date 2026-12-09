@@ -36,8 +36,10 @@ BG_ALPHA = 0.0
 def _import_trimesh():
     """Загрузить trimesh + Pillow с честным отчётом при отсутствии."""
     try:
+        import importlib.util
         import trimesh
-        import PIL.Image  # noqa: F401
+        if importlib.util.find_spec("PIL.Image") is None:
+            raise ImportError("Pillow (PIL.Image) не установлен")
         return trimesh, True
     except ImportError as e:
         print(f"[render_sprites] trimesh/Pillow не установлен: {e}")

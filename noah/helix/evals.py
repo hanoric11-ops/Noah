@@ -18,7 +18,6 @@ import re
 import sqlite3
 import string
 import sys
-import threading
 import time
 import uuid
 from collections import Counter

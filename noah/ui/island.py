@@ -1,15 +1,19 @@
-"""Плавающий «Островок» Ноя (clean-room, Блок 1 + Блок 8 Pro).
+"""Плавающий «Островок» Ноя (clean-room, Блок 1 + Блок 8 Pro + Noah Island Studio).
 
-Состоит из двух чётко разделённых слоёв:
+Полностью оригинальная кроссплатформенная реализация Ноя на Python/PySide6
+без сторонних лицензируемых компонентов или внешних SDK:
   1. IslandModel — чистая Python-модель приоритета состояний, Полки файлов (Shelf),
-     Pomodoro-таймера, коротких HUD-уведомлений и автоскрытия в полноэкранном режиме
-     (работает и тестируется в headless-режиме без Qt/libGL).
+     Pomodoro + мульти-таймеров + секундомера, Keep Awake, телеметрии, буфера обмена,
+     микшера приложений, режима прикрепления (Pin), компактного/минимального режима
+     и автоскрытия в полноэкранном режиме (работает и тестируется без Qt/libGL).
   2. NoahIsland(QWidget) — компактная стеклянная капсула поверх окон у верхнего
      края экрана (ленивая сборка Qt-класса):
-     - Drag & Drop файлов на Островок (PairDrop / data/share/);
-     - Колесо мыши по Островку (громкость слева/центр, яркость справа или с Shift);
-     - Встроенный Pomodoro-таймер с кольцом/полосой прогресса;
-     - Короткие HUD-импульсы (громкость, яркость, CapsLock, устройство звука);
+     - Пять вкладок хаба: Обзор/Плеер, Полка (drag-in & drag-out), Таймеры,
+       ПК & Микшер (sparklines + микшер приложений + Keep Awake), Буфер обмена;
+     - Drag & Drop файлов на Островок и обратное перетаскивание наружу (QDrag);
+     - Колесо мыши по Островку: громкость, яркость (справа / Shift) и смена вкладок (Ctrl);
+     - Пипетка цвета экрана (HEX/RGB), голосовой ввод/диктовка, перевод экрана, быстрый созвон;
+     - Мульти-мониторное размещение (Основной экран / Следовать за курсором);
      - Автоскрытие при полноэкранных играх и видео.
 """
 from __future__ import annotations
@@ -18,10 +22,22 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from noah.island_tools import TIMER_PRESETS, TimerManager, detect_meeting_url, fmt_bytes, fmt_duration
+
 
 def _fmt_mmss(seconds: float) -> str:
     sec = max(0, int(round(float(seconds))))
     return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+ISLAND_TABS: tuple[tuple[str, str, str], ...] = (
+    ("home", "✦", "Обзор"),
+    ("shelf", "🗂", "Полка"),
+    ("timers", "⏱", "Таймеры"),
+    ("stats", "📊", "ПК"),
+    ("clipboard", "📋", "Буфер"),
+)
+_TAB_IDS = tuple(t[0] for t in ISLAND_TABS)
 
 
 @dataclass
@@ -33,6 +49,12 @@ class IslandModel:
     voice_partial: str = ""
     tool_name: str = ""
     wake_enabled: bool = True
+    speaking: bool = False
+    audio_level: float = 0.0
+    system_hint: str = ""
+    mood: str = "calm"
+    proactive_event: dict = field(default_factory=dict)
+    proactive_expires_ts: float = 0.0
     media: dict = field(default_factory=dict)
     upcoming_reminder: dict | None = None
     alert_title: str = ""
@@ -58,6 +80,23 @@ class IslandModel:
     auto_hide_fullscreen: bool = True
     fullscreen_suppressed: bool = False
 
+    # Noah Island Studio (clean-room хаб-возможности)
+    active_tab: str = "home"
+    pinned: bool = False
+    minimal_mode: bool = False
+    screen_mode: str = "primary"      # primary | cursor
+    hover_to_expand: bool = True
+    hover_delay_ms: int = 450
+    keep_awake: bool = False
+    keep_awake_until_str: str = ""
+    privacy_mic_active: bool = False
+    privacy_cam_active: bool = False
+    telemetry: dict = field(default_factory=dict)
+    audio_sessions: list[dict] = field(default_factory=list)
+    clipboard_items: list[dict] = field(default_factory=list)
+    last_color: dict = field(default_factory=dict)
+    _timer_mgr: TimerManager = field(default_factory=TimerManager, repr=False)
+
     def set_core_state(self, state: str, detail: str = "") -> None:
         self.core_state = str(state or "idle").strip().lower() or "idle"
         self.detail = str(detail or "").strip()
@@ -69,6 +108,109 @@ class IslandModel:
         self.voice_partial = str(text or "").strip()
         if self.voice_partial and self.core_state == "idle":
             self.core_state = "listening"
+
+    def set_speaking(self, speaking: bool, level: float = 0.65) -> None:
+        self.speaking = bool(speaking)
+        self.audio_level = max(0.0, min(1.0, float(level) if self.speaking else 0.0))
+
+    def set_audio_level(self, level: float) -> None:
+        self.audio_level = max(0.0, min(1.0, float(level or 0.0)))
+
+    def set_system_hint(self, hint: str) -> None:
+        self.system_hint = str(hint or "").strip()[:48]
+
+    def set_mood(self, mood: str) -> None:
+        self.mood = str(mood or "calm").strip().lower() or "calm"
+
+    def set_active_tab(self, tab: str) -> str:
+        t = str(tab or "home").strip().lower()
+        if t in _TAB_IDS:
+            self.active_tab = t
+        return self.active_tab
+
+    def cycle_tab(self, step: int = 1) -> str:
+        idx = _TAB_IDS.index(self.active_tab) if self.active_tab in _TAB_IDS else 0
+        nxt = (idx + (1 if step >= 0 else -1)) % len(_TAB_IDS)
+        self.active_tab = _TAB_IDS[nxt]
+        return self.active_tab
+
+    def set_pinned(self, pinned: bool) -> None:
+        self.pinned = bool(pinned)
+
+    def set_minimal_mode(self, minimal: bool) -> None:
+        self.minimal_mode = bool(minimal)
+
+    def set_screen_mode(self, mode: str) -> None:
+        m = str(mode or "primary").strip().lower()
+        self.screen_mode = "cursor" if m == "cursor" else "primary"
+
+    def set_keep_awake(self, enabled: bool, until_str: str = "") -> None:
+        self.keep_awake = bool(enabled)
+        self.keep_awake_until_str = str(until_str or "").strip()[:24] if enabled else ""
+
+    def set_privacy_indicators(self, mic: bool | None = None, cam: bool | None = None) -> None:
+        if mic is not None:
+            self.privacy_mic_active = bool(mic)
+        if cam is not None:
+            self.privacy_cam_active = bool(cam)
+
+    def set_telemetry(self, telemetry: dict | None) -> None:
+        self.telemetry = dict(telemetry) if isinstance(telemetry, dict) else {}
+
+    def set_audio_sessions(self, sessions: list[dict] | None) -> None:
+        clean: list[dict] = []
+        for s in (sessions or [])[:12]:
+            if isinstance(s, dict) and s.get("name"):
+                clean.append({
+                    "id": s.get("id", 0),
+                    "name": str(s["name"])[:48],
+                    "volume_pct": max(0, min(100, int(s.get("volume_pct", 100)))),
+                    "muted": bool(s.get("muted", False)),
+                })
+        self.audio_sessions = clean
+
+    def set_clipboard_items(self, items: list[dict] | None) -> None:
+        clean: list[dict] = []
+        for it in (items or [])[:25]:
+            if isinstance(it, dict) and it.get("text"):
+                clean.append({
+                    "id": it.get("id"),
+                    "ts": float(it.get("ts") or 0.0),
+                    "text": str(it["text"]),
+                })
+            elif isinstance(it, str) and it.strip():
+                clean.append({"id": None, "ts": 0.0, "text": it.strip()})
+        self.clipboard_items = clean
+
+    def prepend_clipboard_text(self, text: str, ts: float | None = None) -> None:
+        txt = str(text or "").strip()
+        if not txt:
+            return
+        cur = time.time() if ts is None else float(ts)
+        deduped = [it for it in self.clipboard_items if it.get("text") != txt]
+        deduped.insert(0, {"id": None, "ts": cur, "text": txt})
+        self.clipboard_items = deduped[:25]
+
+    def set_last_color(self, color_info: dict | None) -> None:
+        self.last_color = dict(color_info) if isinstance(color_info, dict) else {}
+
+    def set_proactive_event(
+        self,
+        event: dict | None,
+        ttl_sec: float = 20.0,
+        now: float | None = None,
+    ) -> None:
+        if not isinstance(event, dict) or not (event.get("title") or event.get("text")):
+            self.proactive_event = {}
+            self.proactive_expires_ts = 0.0
+            return
+        cur = time.monotonic() if now is None else float(now)
+        self.proactive_event = dict(event)
+        self.proactive_expires_ts = cur + max(4.0, float(ttl_sec))
+
+    def clear_proactive_event(self) -> None:
+        self.proactive_event = {}
+        self.proactive_expires_ts = 0.0
 
     def set_media(self, media: dict | None) -> None:
         self.media = dict(media) if isinstance(media, dict) else {}
@@ -235,24 +377,119 @@ class IslandModel:
             "finished": False,
         }
 
+    # ── Мульти-таймеры и секундомер ──────────────────────────────────────
+    def start_timer(
+        self,
+        minutes: float = 5.0,
+        label: str = "Таймер",
+        *,
+        seconds: int | None = None,
+        now: float | None = None,
+    ) -> dict:
+        return self._timer_mgr.start_timer(minutes=minutes, label=label, seconds=seconds, now=now)
+
+    def toggle_timer(self, timer_id: str, now: float | None = None) -> dict | None:
+        return self._timer_mgr.toggle_timer(timer_id, now=now)
+
+    def remove_timer(self, timer_id: str) -> bool:
+        return self._timer_mgr.remove_timer(timer_id)
+
+    def timers_snapshot(self, now: float | None = None) -> list[dict]:
+        cur = time.monotonic() if now is None else float(now)
+        active, finished = self._timer_mgr.snapshot(now=cur)
+        for fin in finished:
+            self.push_alert("⏱ Таймер завершён", f"«{fin.get('label', 'Таймер')}» — время вышло!", ttl_sec=14.0, now=cur)
+        return active
+
+    def start_stopwatch(self, now: float | None = None) -> dict:
+        return self._timer_mgr.start_stopwatch(now=now)
+
+    def pause_stopwatch(self, now: float | None = None) -> dict:
+        return self._timer_mgr.pause_stopwatch(now=now)
+
+    def reset_stopwatch(self) -> dict:
+        return self._timer_mgr.reset_stopwatch()
+
+    def lap_stopwatch(self, now: float | None = None) -> dict:
+        return self._timer_mgr.lap_stopwatch(now=now)
+
+    def stopwatch_snapshot(self, now: float | None = None) -> dict:
+        return self._timer_mgr.stopwatch_snapshot(now=now)
+
     def set_fullscreen_active(self, active: bool) -> None:
         self.fullscreen_suppressed = bool(active)
+
+    def _build_right_wing(self, pomo: dict, timers: list[dict], sw: dict, shelf_cnt: int) -> str:
+        parts: list[str] = []
+        if self.keep_awake:
+            parts.append("☕")
+        if not pomo.get("active") and timers:
+            parts.append(f"⏱ {timers[0]['remaining_str']}")
+        elif sw.get("running"):
+            parts.append(f"⏱ {sw['elapsed_str']}")
+        if shelf_cnt > 0:
+            parts.append(f"🗂 {shelf_cnt}")
+        bp = self.telemetry.get("battery_pct")
+        if bp is not None and not self.telemetry.get("battery_plugged") and int(bp) <= 20:
+            parts.append(f"🪫 {int(bp)}%")
+        return " · ".join(parts[:2])
 
     def compute_display(self, now: float | None = None) -> dict:
         """Рассчитать текущий компактный/расширенный вид по приоритетам."""
         cur = time.monotonic() if now is None else float(now)
         pomo = self.pomodoro_snapshot(now=cur)
+        timers = self.timers_snapshot(now=cur)
+        sw = self.stopwatch_snapshot(now=cur)
         media_playing = bool(self.media.get("playing"))
         media_title = str(self.media.get("title") or "").strip()
         media_artist = str(self.media.get("artist") or "").strip()
+        media_album = str(self.media.get("album") or "").strip()
+        media_app = str(self.media.get("source_app") or "").strip()
         media_track = f"{media_artist} — {media_title}" if (media_artist and media_title) else (media_title or "Музыка")
+        try:
+            pos_s = float(self.media.get("position_sec") or 0.0)
+            dur_s = float(self.media.get("duration_sec") or 0.0)
+        except Exception:
+            pos_s, dur_s = 0.0, 0.0
+        media_progress = max(0.0, min(1.0, pos_s / dur_s)) if dur_s > 0.0 else 0.0
+        media_time_str = f"{fmt_duration(pos_s)} / {fmt_duration(dur_s)}" if dur_s > 0.0 else ""
         shelf_cnt = len(self.shelf_items)
+        right_wing = self._build_right_wing(pomo, timers, sw, shelf_cnt)
+        meeting_url = ""
+        if isinstance(self.upcoming_reminder, dict):
+            meeting_url = detect_meeting_url(str(self.upcoming_reminder.get("text") or ""))
+
+        privacy_mic = bool(self.privacy_mic_active or self.core_state == "listening" or bool(self.voice_partial))
+        privacy_cam = bool(self.privacy_cam_active)
 
         urgent = (
             self.core_state == "waiting_confirm"
+            or bool(pomo.get("finished"))
             or bool(self.alert_text and cur < float(self.alert_expires_ts or 0.0))
         )
         visible = not (self.auto_hide_fullscreen and self.fullscreen_suppressed and not urgent)
+
+        common_tail = {
+            "active_tab": self.active_tab,
+            "pinned": bool(self.pinned),
+            "minimal_mode": bool(self.minimal_mode),
+            "keep_awake": bool(self.keep_awake),
+            "keep_awake_until_str": self.keep_awake_until_str,
+            "privacy_mic": privacy_mic,
+            "privacy_cam": privacy_cam,
+            "right_wing": right_wing,
+            "meeting_url": meeting_url,
+            "timers_count": len(timers),
+            "timers": timers,
+            "stopwatch": sw,
+            "telemetry": dict(self.telemetry),
+            "audio_sessions": list(self.audio_sessions),
+            "clipboard_count": len(self.clipboard_items),
+            "media_progress": round(media_progress, 3),
+            "media_time_str": media_time_str,
+            "media_album": media_album,
+            "media_app": media_app,
+        }
 
         # 1. Подтверждение действия или срочное уведомление
         if self.core_state == "waiting_confirm":
@@ -267,6 +504,7 @@ class IslandModel:
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
                 "visible": True,
+                **common_tail,
             }
 
         if self.alert_text and cur < float(self.alert_expires_ts or 0.0):
@@ -281,9 +519,10 @@ class IslandModel:
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
                 "visible": True,
+                **common_tail,
             }
 
-        # 2. Короткий системный HUD-импульс (громкость, яркость, CapsLock, устройство)
+        # 2. Короткий системный HUD-импульс (громкость, яркость, CapsLock, цвет пипетки, буфер)
         if self.hud_title and cur < float(self.hud_expires_ts or 0.0):
             return {
                 "mode": "hud",
@@ -296,6 +535,7 @@ class IslandModel:
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
                 "visible": visible,
+                **common_tail,
             }
 
         # 3. Голос / работа агента
@@ -311,27 +551,65 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": True,
+                "audio_level": max(0.35, float(self.audio_level)),
+                "shimmer": False,
                 "visible": visible,
+                **common_tail,
             }
 
-        if self.core_state in ("thinking", "acting", "speaking"):
+        eff_work_state = self.core_state if self.core_state in ("thinking", "acting", "speaking") else ("speaking" if self.speaking else "")
+        if eff_work_state in ("thinking", "acting", "speaking"):
             labels = {
                 "thinking": ("🧠", "Думаю…", "#818CF8"),
                 "acting": ("⚙", f"Выполняю: {self.tool_name}" if self.tool_name else "Выполняю…", "#38BDF8"),
                 "speaking": ("🔊", "Отвечаю голосом", "#2DD4BF"),
             }
-            badge, title, accent = labels[self.core_state]
+            badge, title, accent = labels[eff_work_state]
             return {
                 "mode": "working",
                 "badge": badge,
                 "title": title,
-                "subtitle": (self.detail or "Работаю над запросом")[:85],
+                "subtitle": (self.detail or ("Озвучиваю ответ" if eff_work_state == "speaking" else "Работаю над запросом"))[:85],
                 "accent": accent,
                 "show_media_controls": media_playing,
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": eff_work_state == "speaking",
+                "audio_level": max(0.45, float(self.audio_level)) if eff_work_state == "speaking" else 0.0,
+                "shimmer": eff_work_state in ("thinking", "acting"),
                 "visible": visible,
+                **common_tail,
+            }
+
+        # 3.5. Проактивный импульс заботы / подсказка Ноя
+        pro_active = bool(self.proactive_event) and cur < float(self.proactive_expires_ts or 0.0)
+        if pro_active:
+            pe = self.proactive_event
+            emo = str(pe.get("emotion") or "happy")
+            pro_accent = "#F59E0B" if emo == "alert" else ("#A78BFA" if emo == "curious" else "#38BDF8")
+            sact = pe.get("suggested_action") if isinstance(pe.get("suggested_action"), dict) else None
+            raw_sub = str(pe.get("text") or "").strip()
+            sub_out = (raw_sub[:91] + "…") if len(raw_sub) > 92 else raw_sub
+            return {
+                "mode": "proactive",
+                "badge": "✦",
+                "title": str(pe.get("title") or "Совет Ноя")[:44],
+                "subtitle": sub_out,
+                "accent": pro_accent,
+                "show_media_controls": False,
+                "reminder_id": None,
+                "pomodoro_progress": pomo["progress"] if pomo["active"] else 0.0,
+                "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": True,
+                "proactive_beacon": True,
+                "proactive_kind": str(pe.get("kind") or ""),
+                "proactive_action": sact,
+                "visible": visible,
+                **common_tail,
             }
 
         # 4. Активный Pomodoro Фокус-таймер
@@ -348,7 +626,32 @@ class IslandModel:
                 "reminder_id": None,
                 "pomodoro_progress": pomo["progress"],
                 "shelf_count": shelf_cnt,
+                "audio_bars": media_playing,
+                "audio_level": 0.42 if media_playing else 0.0,
+                "shimmer": False,
                 "visible": visible,
+                **common_tail,
+            }
+
+        # 4.5. Именованный мульти-таймер (когда Pomodoro не запущен)
+        if timers:
+            top_t = timers[0]
+            paused_tag = " (пауза)" if top_t.get("paused") else ""
+            return {
+                "mode": "timer",
+                "badge": "⏱",
+                "title": f"{top_t['remaining_str']} · {top_t['label']}{paused_tag}",
+                "subtitle": f"Активных таймеров: {len(timers)} · {int(top_t['progress'] * 100)}%",
+                "accent": "#F59E0B" if top_t.get("paused") else "#38BDF8",
+                "show_media_controls": media_playing,
+                "reminder_id": None,
+                "pomodoro_progress": float(top_t["progress"]),
+                "shelf_count": shelf_cnt,
+                "audio_bars": media_playing,
+                "audio_level": 0.40 if media_playing else 0.0,
+                "shimmer": False,
+                "visible": visible,
+                **common_tail,
             }
 
         # 5. Активный медиа-трек
@@ -357,13 +660,17 @@ class IslandModel:
                 "mode": "media",
                 "badge": "♪",
                 "title": media_track[:46],
-                "subtitle": str(self.media.get("source_app") or "Сейчас играет")[:60],
+                "subtitle": (media_app or "Сейчас играет")[:60],
                 "accent": "#2DD4BF",
                 "show_media_controls": True,
                 "reminder_id": None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": True,
+                "audio_level": max(0.45, float(self.audio_level)),
+                "shimmer": False,
                 "visible": visible,
+                **common_tail,
             }
 
         # 6. Полка файлов (Shelf) для PairDrop / быстрой отправки
@@ -373,16 +680,20 @@ class IslandModel:
                 "mode": "shelf",
                 "badge": "🗂",
                 "title": f"Полка: {shelf_cnt} файл(ов)",
-                "subtitle": f"Последний: {first_name[:42]} · Готово к отправке в PairDrop",
+                "subtitle": f"Последний: {first_name[:42]} · Готово к отправке и drag-out",
                 "accent": "#60A5FA",
                 "show_media_controls": False,
                 "reminder_id": None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": False,
                 "visible": visible,
+                **common_tail,
             }
 
-        # 7. Ближайшее напоминание
+        # 7. Ближайшее напоминание (с авто-определением ссылки на созвон)
         if isinstance(self.upcoming_reminder, dict) and self.upcoming_reminder.get("text"):
             due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
             when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else "скоро"
@@ -390,7 +701,7 @@ class IslandModel:
             rid = self.upcoming_reminder.get("id")
             return {
                 "mode": "reminder",
-                "badge": "⏰",
+                "badge": "📹" if meeting_url else "⏰",
                 "title": f"{when} · {rtext[:36]}",
                 "subtitle": f"Напоминание: {rtext[:80]}",
                 "accent": "#38BDF8",
@@ -398,33 +709,171 @@ class IslandModel:
                 "reminder_id": int(rid) if rid is not None else None,
                 "pomodoro_progress": 0.0,
                 "shelf_count": shelf_cnt,
+                "audio_bars": False,
+                "audio_level": 0.0,
+                "shimmer": False,
                 "visible": visible,
+                **common_tail,
             }
 
         # 8. Спокойный режим
         mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
+        hint = str(self.system_hint or "").strip()
+        if self.minimal_mode:
+            idle_title = "Ной" + (f" · {hint.split('·')[0].strip()}" if hint else "")
+        else:
+            idle_title = f"Ной · {hint}" if hint else "Ной · Готов"
         return {
             "mode": "idle",
             "badge": "✦",
-            "title": "Ной · Готов",
-            "subtitle": f"{mic_label} · Кинь файл на островок или крути колесо для громкости",
+            "title": idle_title[:42],
+            "subtitle": f"{mic_label} · Кинь файл, крути колесо или раскрой вкладки хаба",
             "accent": "#06B6D4",
             "show_media_controls": False,
             "reminder_id": None,
             "pomodoro_progress": 0.0,
             "shelf_count": 0,
+            "audio_bars": False,
+            "audio_level": 0.0,
+            "shimmer": False,
             "visible": visible,
+            **common_tail,
         }
 
 
 def create_island_widget(parent=None):
     """Создать PySide6-виджет плавающего Островка (ленивый импорт Qt)."""
-    from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-    from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
-    from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    import math
+    from PySide6.QtCore import QMimeData, QPoint, QRectF, Qt, QTimer, QUrl, Signal
+    from PySide6.QtGui import (
+        QColor,
+        QCursor,
+        QDesktopServices,
+        QDrag,
+        QFont,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QRadialGradient,
+    )
+    from PySide6.QtWidgets import (
+        QApplication,
+        QFileDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QListWidget,
+        QListWidgetItem,
+        QMenu,
+        QPushButton,
+        QSpinBox,
+        QStackedWidget,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    class _SparklineWidget(QWidget):
+        """Лёгкий clean-room график телеметрии CPU / RAM / GPU для вкладки ПК."""
+
+        def __init__(self, p=None) -> None:
+            super().__init__(p)
+            self._cpu: list[float] = []
+            self._ram: list[float] = []
+            self._gpu: list[float] = []
+            self.setFixedHeight(44)
+            self.setStyleSheet("background: transparent;")
+
+        def set_series(self, cpu: list[float], ram: list[float], gpu: list[float]) -> None:
+            self._cpu = [float(x) for x in (cpu or [])[-24:]]
+            self._ram = [float(x) for x in (ram or [])[-24:]]
+            self._gpu = [float(x) for x in (gpu or [])[-24:]]
+            self.update()
+
+        def paintEvent(self, event) -> None:  # noqa: N802
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            rect = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
+
+            bg = QColor(12, 19, 34, 185)
+            p.setPen(QPen(QColor(56, 189, 248, 45), 1.0))
+            p.setBrush(bg)
+            p.drawRoundedRect(rect, 8.0, 8.0)
+
+            # Горизонтальные направляющие (50% и 80%)
+            p.setPen(QPen(QColor(148, 163, 184, 30), 1.0, Qt.DotLine))
+            for frac in (0.5, 0.2):
+                y_line = rect.top() + rect.height() * frac
+                p.drawLine(int(rect.left() + 4), int(y_line), int(rect.right() - 4), int(y_line))
+
+            series = (
+                (self._ram, QColor("#A78BFA"), 28),
+                (self._gpu, QColor("#10B981"), 32),
+                (self._cpu, QColor("#38BDF8"), 52),
+            )
+            inner = rect.adjusted(4.0, 4.0, -4.0, -4.0)
+            for vals, col, fill_alpha in series:
+                if len(vals) < 2:
+                    continue
+                step = inner.width() / max(1, len(vals) - 1)
+                line_path = QPainterPath()
+                area_path = QPainterPath()
+                for idx, val in enumerate(vals):
+                    clamped = max(0.0, min(100.0, val)) / 100.0
+                    px = inner.left() + idx * step
+                    py = inner.bottom() - clamped * inner.height()
+                    if idx == 0:
+                        line_path.moveTo(px, py)
+                        area_path.moveTo(px, inner.bottom())
+                        area_path.lineTo(px, py)
+                    else:
+                        line_path.lineTo(px, py)
+                        area_path.lineTo(px, py)
+                area_path.lineTo(inner.left() + (len(vals) - 1) * step, inner.bottom())
+                area_path.closeSubpath()
+
+                fc = QColor(col)
+                fc.setAlpha(fill_alpha)
+                p.setPen(Qt.NoPen)
+                p.setBrush(fc)
+                p.drawPath(area_path)
+
+                p.setPen(QPen(col, 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(line_path)
+
+            if not self._cpu and not self._ram:
+                p.setPen(QColor("#64748B"))
+                f = p.font()
+                f.setPointSize(8)
+                p.setFont(f)
+                p.drawText(rect, Qt.AlignCenter, "Сбор телеметрии CPU / RAM / GPU…")
+
+    class _ShelfFileList(QListWidget):
+        """Список файлов Полки с поддержкой перетаскивания наружу (drag-out)."""
+
+        def __init__(self, p=None) -> None:
+            super().__init__(p)
+            self.setDragEnabled(True)
+            self.setSelectionMode(QListWidget.SingleSelection)
+
+        def startDrag(self, supported_actions) -> None:  # noqa: N802
+            item = self.currentItem()
+            if item is None:
+                return
+            fpath = str(item.data(Qt.UserRole) or "").strip()
+            if not fpath or not os.path.exists(fpath):
+                return
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(fpath)])
+            drag.setMimeData(mime)
+            drag.exec(Qt.CopyAction)
 
     class _NoahIslandWidget(QWidget):
         open_panel_requested = Signal()
+        chat_focus_requested = Signal()
         mic_toggle_requested = Signal()
         media_command_requested = Signal(str)
         reminder_done_requested = Signal(int)
@@ -434,18 +883,50 @@ def create_island_widget(parent=None):
         brightness_step_requested = Signal(int)
         pomodoro_toggle_requested = Signal()
         shelf_clear_requested = Signal()
+        proactive_action_requested = Signal(dict)
+        proactive_dismissed = Signal(str)
 
-        _COMPACT_W = 256
+        # Новые сигналы Noah Island Studio
+        keep_awake_toggled = Signal(bool, int)
+        clipboard_copy_requested = Signal(str)
+        clipboard_refresh_requested = Signal()
+        app_mixer_refresh_requested = Signal()
+        app_volume_requested = Signal(str, int, object)
+        color_pick_requested = Signal()
+        screen_translate_requested = Signal()
+        dictation_toggle_requested = Signal()
+        park_current_requested = Signal()
+        open_pairdrop_requested = Signal()
+        shelf_remove_requested = Signal(str)
+        lock_screen_requested = Signal()
+        open_palette_requested = Signal()
+        settings_changed = Signal(dict)
+
+        _COMPACT_W = 274
         _COMPACT_H = 38
-        _EXPANDED_W = 432
-        _EXPANDED_H = 82
+        _MINIMAL_W = 216
+        _MINIMAL_H = 34
+        _EXPANDED_W = 504
+        _EXPANDED_H = 224
 
         def __init__(self, p=None) -> None:
             super().__init__(p)
             self.model = IslandModel()
             self._expanded = False
+            self._anim_t = 0.0
             self._accent = "#06B6D4"
+            self._cur_accent = QColor("#06B6D4")
             self._pomo_progress = 0.0
+            self._audio_bars_on = False
+            self._audio_level = 0.0
+            self._shimmer_on = False
+            self._proactive_beacon = False
+            self._proactive_kind = ""
+            self._proactive_action: dict | None = None
+            self._privacy_mic = False
+            self._privacy_cam = False
+            self._meeting_url = ""
+            self._wave_phase = 0.0
             self._dragging = False
             self._moved = False
             self._drag_offset = QPoint(0, 0)
@@ -455,6 +936,10 @@ def create_island_widget(parent=None):
             self._suppressed_hidden = False
             self._last_caps: bool | None = None
             self._last_batt_bucket: int | None = None
+            self._last_shelf_sig: tuple = ()
+            self._last_clip_sig: tuple = ()
+            self._last_mixer_sig: tuple = ()
+            self._last_timers_sig: tuple = ()
 
             self.setWindowTitle("NoahIsland")
             self.setWindowFlags(
@@ -471,14 +956,15 @@ def create_island_widget(parent=None):
 
             root = QVBoxLayout(self)
             root.setContentsMargins(14, 6, 14, 8)
-            root.setSpacing(4)
+            root.setSpacing(5)
 
+            # ── Компактная верхняя строка (всегда видна) ─────────────────
             top_row = QHBoxLayout()
             top_row.setContentsMargins(0, 0, 0, 0)
-            top_row.setSpacing(7)
+            top_row.setSpacing(6)
 
             self._badge_lbl = QLabel("✦")
-            self._badge_lbl.setFixedWidth(18)
+            self._badge_lbl.setFixedSize(20, 20)
             self._badge_lbl.setAlignment(Qt.AlignCenter)
             f_badge = QFont()
             f_badge.setPointSize(10)
@@ -492,6 +978,24 @@ def create_island_widget(parent=None):
             self._title_lbl.setFont(f_title)
             self._title_lbl.setStyleSheet("color: #F4F6FF; background: transparent;")
 
+            self._wing_lbl = QLabel("")
+            self._wing_lbl.setStyleSheet(
+                "color: #93C5FD; font-size: 10px; font-weight: 600; "
+                "background: rgba(56,189,248,0.14); border-radius: 7px; padding: 1px 6px;"
+            )
+            self._wing_lbl.hide()
+
+            self._eq_spacer = QWidget(self)
+            self._eq_spacer.setFixedSize(24, 18)
+            self._eq_spacer.setStyleSheet("background: transparent;")
+            self._eq_spacer.hide()
+
+            self._btn_pin = QPushButton("📌")
+            self._btn_pin.setFixedSize(22, 22)
+            self._btn_pin.setCursor(Qt.PointingHandCursor)
+            self._btn_pin.setToolTip("Закрепить Островок раскрытым (Pin)")
+            self._btn_pin.clicked.connect(self._toggle_pin)
+
             self._btn_mic = QPushButton("🎤")
             self._btn_mic.setFixedSize(24, 22)
             self._btn_mic.setCursor(Qt.PointingHandCursor)
@@ -501,72 +1005,407 @@ def create_island_widget(parent=None):
             self._btn_open = QPushButton("⌘")
             self._btn_open.setFixedSize(24, 22)
             self._btn_open.setCursor(Qt.PointingHandCursor)
-            self._btn_open.setToolTip("Открыть окно Ноя")
+            self._btn_open.setToolTip("Открыть окно Ноя (или двойной клик — быстрый чат)")
             self._btn_open.clicked.connect(self.open_panel_requested.emit)
 
+            self._btn_style_small(self._btn_pin)
             self._btn_style_small(self._btn_mic)
             self._btn_style_small(self._btn_open)
+            self._btn_pin.hide()
 
             top_row.addWidget(self._badge_lbl)
             top_row.addWidget(self._title_lbl, 1)
+            top_row.addWidget(self._wing_lbl)
+            top_row.addWidget(self._eq_spacer)
+            top_row.addWidget(self._btn_pin)
             top_row.addWidget(self._btn_mic)
             top_row.addWidget(self._btn_open)
             root.addLayout(top_row)
 
+            # ── Расширяемый много-вкладочный хаб (self._extra_row) ──────
             self._extra_row = QWidget(self)
-            extra = QHBoxLayout(self._extra_row)
-            extra.setContentsMargins(0, 0, 0, 0)
-            extra.setSpacing(5)
+            extra_v = QVBoxLayout(self._extra_row)
+            extra_v.setContentsMargins(0, 2, 0, 0)
+            extra_v.setSpacing(6)
 
-            self._sub_lbl = QLabel("")
-            self._sub_lbl.setStyleSheet("color: #A5B0D6; font-size: 11px; background: transparent;")
+            # Полоса вкладок и быстрых утилит
+            nav_row = QHBoxLayout()
+            nav_row.setContentsMargins(0, 0, 0, 0)
+            nav_row.setSpacing(4)
 
+            self._tab_buttons: dict[str, QPushButton] = {}
+            for tid, icon_ch, label_txt in ISLAND_TABS:
+                tb = QPushButton(f"{icon_ch} {label_txt}")
+                tb.setFixedHeight(22)
+                tb.setCursor(Qt.PointingHandCursor)
+                tb.clicked.connect(lambda _c=False, t=tid: self.set_active_tab(t))
+                self._tab_buttons[tid] = tb
+                nav_row.addWidget(tb)
+
+            nav_row.addStretch(1)
+
+            self._btn_chat = QPushButton("💬")
             self._btn_pomo = QPushButton("🍅")
-            self._btn_shelf_clear = QPushButton("🧹")
-            self._btn_prev = QPushButton("⏮")
-            self._btn_play = QPushButton("⏯")
-            self._btn_next = QPushButton("⏭")
-            self._btn_done = QPushButton("✓")
+            self._btn_awake = QPushButton("☕")
+            self._btn_color = QPushButton("🎨")
+            self._btn_dictate = QPushButton("🎙")
+            self._btn_translate = QPushButton("🌐")
             self._btn_hide = QPushButton("✕")
             for b in (
+                self._btn_chat,
                 self._btn_pomo,
-                self._btn_shelf_clear,
-                self._btn_prev,
-                self._btn_play,
-                self._btn_next,
-                self._btn_done,
+                self._btn_awake,
+                self._btn_color,
+                self._btn_dictate,
+                self._btn_translate,
                 self._btn_hide,
             ):
                 b.setFixedSize(24, 22)
                 b.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(b)
 
+            self._btn_chat.setToolTip("Быстро написать Ною (открыть диалог с фокусом на ввод)")
             self._btn_pomo.setToolTip("Pomodoro Фокус-таймер (25 мин / пауза)")
-            self._btn_shelf_clear.setToolTip("Очистить полку файлов PairDrop")
+            self._btn_awake.setToolTip("Кофе-режим: не давать экрану и ПК уснуть")
+            self._btn_color.setToolTip("Пипетка: взять HEX/RGB цвета пикселя под курсором")
+            self._btn_dictate.setToolTip("Голосовая диктовка в активное окно")
+            self._btn_translate.setToolTip("Перевести текст с экрана (OCR)")
+            self._btn_hide.setToolTip("Скрыть Островок")
+
+            self._btn_chat.clicked.connect(self.chat_focus_requested.emit)
+            self._btn_pomo.clicked.connect(self.pomodoro_toggle_requested.emit)
+            self._btn_awake.clicked.connect(self._on_keep_awake_clicked)
+            self._btn_color.clicked.connect(self.color_pick_requested.emit)
+            self._btn_dictate.clicked.connect(self.dictation_toggle_requested.emit)
+            self._btn_translate.clicked.connect(self.screen_translate_requested.emit)
+            self._btn_hide.clicked.connect(self._on_hide_clicked)
+
+            for b in (
+                self._btn_chat,
+                self._btn_pomo,
+                self._btn_awake,
+                self._btn_color,
+                self._btn_dictate,
+                self._btn_translate,
+                self._btn_hide,
+            ):
+                nav_row.addWidget(b)
+            extra_v.addLayout(nav_row)
+
+            # Контейнер 5 вкладок
+            self._tabs_stack = QStackedWidget(self._extra_row)
+            self._tabs_stack.setStyleSheet("background: transparent;")
+
+            # ── Вкладка 0: Обзор / Плеер / Напоминания / Проактив ─────────
+            pg_home = QWidget()
+            hv = QVBoxLayout(pg_home)
+            hv.setContentsMargins(2, 2, 2, 0)
+            hv.setSpacing(6)
+
+            top_home = QHBoxLayout()
+            top_home.setSpacing(6)
+            self._sub_lbl = QLabel("")
+            self._sub_lbl.setWordWrap(True)
+            self._sub_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; background: transparent;")
+
+            self._btn_proactive = QPushButton("✦ Выполнить")
+            self._btn_proactive.setFixedHeight(22)
+            self._btn_proactive.setCursor(Qt.PointingHandCursor)
+            self._btn_proactive.setStyleSheet(
+                "QPushButton { background: rgba(56,189,248,0.24); color: #E0F2FE; "
+                "border: 1px solid rgba(56,189,248,0.55); border-radius: 10px; "
+                "font-size: 10px; font-weight: 700; padding: 0 8px; }"
+                "QPushButton:hover { background: rgba(6,182,212,0.48); color: #ffffff; }"
+            )
+            self._btn_proactive.setToolTip("Выполнить предложенное Ноем действие")
+            self._btn_proactive.clicked.connect(self._on_proactive_clicked)
+            self._btn_proactive.hide()
+
+            self._btn_meeting = QPushButton("📹 Войти")
+            self._btn_meeting.setFixedHeight(22)
+            self._btn_meeting.setCursor(Qt.PointingHandCursor)
+            self._btn_meeting.setStyleSheet(
+                "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
+                "border: 1px solid rgba(16,185,129,0.6); border-radius: 10px; "
+                "font-size: 10px; font-weight: 700; padding: 0 8px; }"
+                "QPushButton:hover { background: rgba(16,185,129,0.52); color: #ffffff; }"
+            )
+            self._btn_meeting.setToolTip("Открыть ссылку видеозвонка из напоминания в 1 клик")
+            self._btn_meeting.clicked.connect(self._on_meeting_join_clicked)
+            self._btn_meeting.hide()
+
+            self._btn_done = QPushButton("✓")
+            self._btn_done.setFixedSize(24, 22)
+            self._btn_done.setCursor(Qt.PointingHandCursor)
+            self._btn_style_small(self._btn_done)
+            self._btn_done.setToolTip("Отметить напоминание выполненным")
+            self._btn_done.clicked.connect(self._on_done_clicked)
+
+            top_home.addWidget(self._sub_lbl, 1)
+            top_home.addWidget(self._btn_proactive)
+            top_home.addWidget(self._btn_meeting)
+            top_home.addWidget(self._btn_done)
+            hv.addLayout(top_home)
+
+            # Медиа-карточка и быстрые команды
+            media_card = QFrame()
+            media_card.setStyleSheet(
+                "QFrame { background: rgba(15,24,42,0.82); border: 1px solid rgba(56,189,248,0.18); border-radius: 10px; }"
+            )
+            mc_l = QHBoxLayout(media_card)
+            mc_l.setContentsMargins(8, 5, 8, 5)
+            mc_l.setSpacing(6)
+
+            self._media_info_lbl = QLabel("Медиаплеер готов · крутите колесо для громкости")
+            self._media_info_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
+            self._btn_prev = QPushButton("⏮")
+            self._btn_play = QPushButton("⏯")
+            self._btn_next = QPushButton("⏭")
+            self._btn_stop = QPushButton("⏹")
+            for b in (self._btn_prev, self._btn_play, self._btn_next, self._btn_stop):
+                b.setFixedSize(24, 22)
+                b.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(b)
             self._btn_prev.setToolTip("Предыдущий трек")
             self._btn_play.setToolTip("Пауза / продолжить")
             self._btn_next.setToolTip("Следующий трек")
-            self._btn_done.setToolTip("Отметить напоминание выполненным")
-            self._btn_hide.setToolTip("Скрыть Островок")
-
-            self._btn_pomo.clicked.connect(self.pomodoro_toggle_requested.emit)
-            self._btn_shelf_clear.clicked.connect(self.shelf_clear_requested.emit)
+            self._btn_stop.setToolTip("Остановить воспроизведение")
             self._btn_prev.clicked.connect(lambda: self.media_command_requested.emit("prev"))
             self._btn_play.clicked.connect(lambda: self.media_command_requested.emit("play_pause"))
             self._btn_next.clicked.connect(lambda: self.media_command_requested.emit("next"))
-            self._btn_done.clicked.connect(self._on_done_clicked)
-            self._btn_hide.clicked.connect(self._on_hide_clicked)
+            self._btn_stop.clicked.connect(lambda: self.media_command_requested.emit("stop"))
 
-            extra.addWidget(self._sub_lbl, 1)
-            extra.addWidget(self._btn_pomo)
-            extra.addWidget(self._btn_shelf_clear)
-            extra.addWidget(self._btn_prev)
-            extra.addWidget(self._btn_play)
-            extra.addWidget(self._btn_next)
-            extra.addWidget(self._btn_done)
-            extra.addWidget(self._btn_hide)
+            mc_l.addWidget(self._media_info_lbl, 1)
+            mc_l.addWidget(self._btn_prev)
+            mc_l.addWidget(self._btn_play)
+            mc_l.addWidget(self._btn_next)
+            mc_l.addWidget(self._btn_stop)
+            hv.addWidget(media_card)
+
+            quick_row = QHBoxLayout()
+            quick_row.setSpacing(5)
+            self._btn_park_now = QPushButton("📌 Запарковать окно")
+            self._btn_palette = QPushButton("⌘ Палитра")
+            self._btn_pairdrop_quick = QPushButton("📱 PairDrop")
+            self._btn_vol_dn = QPushButton("🔉 -")
+            self._btn_vol_up = QPushButton("🔊 +")
+            for b in (self._btn_park_now, self._btn_palette, self._btn_pairdrop_quick, self._btn_vol_dn, self._btn_vol_up):
+                b.setFixedHeight(22)
+                b.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(b)
+            self._btn_park_now.setToolTip("Сохранить текущее окно и контекст в Park & Resume")
+            self._btn_palette.setToolTip("Открыть быструю командную палитру Ноя")
+            self._btn_pairdrop_quick.setToolTip("Открыть мобильный пульт и обмен файлами PairDrop")
+            self._btn_park_now.clicked.connect(self.park_current_requested.emit)
+            self._btn_palette.clicked.connect(self.open_palette_requested.emit)
+            self._btn_pairdrop_quick.clicked.connect(self.open_pairdrop_requested.emit)
+            self._btn_vol_dn.clicked.connect(lambda: self.volume_step_requested.emit(-5))
+            self._btn_vol_up.clicked.connect(lambda: self.volume_step_requested.emit(5))
+            quick_row.addWidget(self._btn_park_now)
+            quick_row.addWidget(self._btn_palette)
+            quick_row.addWidget(self._btn_pairdrop_quick)
+            quick_row.addStretch(1)
+            quick_row.addWidget(self._btn_vol_dn)
+            quick_row.addWidget(self._btn_vol_up)
+            hv.addLayout(quick_row)
+            hv.addStretch(1)
+            self._tabs_stack.addWidget(pg_home)
+
+            # ── Вкладка 1: Полка файлов (Drag-in & Drag-out + PairDrop) ──
+            pg_shelf = QWidget()
+            sv = QVBoxLayout(pg_shelf)
+            sv.setContentsMargins(2, 2, 2, 0)
+            sv.setSpacing(5)
+
+            sh_bar = QHBoxLayout()
+            sh_bar.setSpacing(5)
+            self._shelf_hint = QLabel("Перетащите файл сюда или потяните строку из списка наружу:")
+            self._shelf_hint.setStyleSheet("color: #94A3B8; font-size: 10px; background: transparent;")
+            btn_sh_add = QPushButton("＋ Файл")
+            btn_sh_pair = QPushButton("📱 Пульт")
+            self._btn_shelf_clear = QPushButton("🧹")
+            for b in (btn_sh_add, btn_sh_pair, self._btn_shelf_clear):
+                b.setFixedHeight(22)
+                b.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(b)
+            self._btn_shelf_clear.setFixedWidth(26)
+            self._btn_shelf_clear.setToolTip("Очистить полку файлов PairDrop")
+            btn_sh_add.setToolTip("Выбрать файлы на Полку")
+            btn_sh_pair.setToolTip("Открыть мобильный пульт PairDrop")
+            btn_sh_add.clicked.connect(self._pick_shelf_files)
+            btn_sh_pair.clicked.connect(self.open_pairdrop_requested.emit)
+            self._btn_shelf_clear.clicked.connect(self.shelf_clear_requested.emit)
+            sh_bar.addWidget(self._shelf_hint, 1)
+            sh_bar.addWidget(btn_sh_add)
+            sh_bar.addWidget(btn_sh_pair)
+            sh_bar.addWidget(self._btn_shelf_clear)
+            sv.addLayout(sh_bar)
+
+            self._shelf_list = _ShelfFileList()
+            self._shelf_list.setStyleSheet(
+                "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
+                "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
+                "QListWidget::item { padding: 3px 6px; border-radius: 5px; }"
+                "QListWidget::item:selected { background: rgba(56,189,248,0.28); }"
+            )
+            self._shelf_list.itemDoubleClicked.connect(self._open_shelf_item)
+            self._shelf_list.setContextMenuPolicy(Qt.CustomContextMenu)
+            self._shelf_list.customContextMenuRequested.connect(self._shelf_item_menu)
+            sv.addWidget(self._shelf_list, 1)
+            self._tabs_stack.addWidget(pg_shelf)
+
+            # ── Вкладка 2: Таймеры, пресеты и секундомер ─────────────────
+            pg_timers = QWidget()
+            tv = QVBoxLayout(pg_timers)
+            tv.setContentsMargins(2, 2, 2, 0)
+            tv.setSpacing(5)
+
+            preset_row = QHBoxLayout()
+            preset_row.setSpacing(4)
+            for p_lbl, p_min in TIMER_PRESETS[:4]:
+                pb = QPushButton(f"{p_min}м")
+                pb.setFixedHeight(22)
+                pb.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(pb)
+                pb.setToolTip(f"Запустить таймер «{p_lbl}» на {p_min} мин")
+                pb.clicked.connect(lambda _c=False, m=p_min, l=p_lbl: self._start_quick_timer(m, l))
+                preset_row.addWidget(pb)
+
+            self._tmr_label_in = QLineEdit()
+            self._tmr_label_in.setPlaceholderText("Название…")
+            self._tmr_label_in.setFixedHeight(22)
+            self._tmr_label_in.setStyleSheet(
+                "QLineEdit { background: rgba(15,24,42,0.9); color: #F1F5F9; "
+                "border: 1px solid rgba(56,189,248,0.25); border-radius: 7px; padding: 0 6px; font-size: 11px; }"
+            )
+            self._tmr_min_spin = QSpinBox()
+            self._tmr_min_spin.setRange(1, 360)
+            self._tmr_min_spin.setValue(10)
+            self._tmr_min_spin.setSuffix("м")
+            self._tmr_min_spin.setFixedSize(52, 22)
+            self._tmr_min_spin.setStyleSheet(
+                "QSpinBox { background: rgba(15,24,42,0.9); color: #F1F5F9; "
+                "border: 1px solid rgba(56,189,248,0.25); border-radius: 7px; padding: 0 4px; font-size: 11px; }"
+            )
+            btn_tmr_add = QPushButton("＋")
+            btn_tmr_add.setFixedSize(26, 22)
+            btn_tmr_add.setCursor(Qt.PointingHandCursor)
+            self._btn_style_small(btn_tmr_add)
+            btn_tmr_add.setToolTip("Запустить свой таймер")
+            btn_tmr_add.clicked.connect(self._start_custom_timer)
+
+            preset_row.addWidget(self._tmr_label_in, 1)
+            preset_row.addWidget(self._tmr_min_spin)
+            preset_row.addWidget(btn_tmr_add)
+            tv.addLayout(preset_row)
+
+            self._timers_list = QListWidget()
+            self._timers_list.setStyleSheet(
+                "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
+                "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
+            )
+            self._timers_list.itemClicked.connect(self._toggle_clicked_timer)
+            self._timers_list.itemDoubleClicked.connect(self._remove_clicked_timer)
+            tv.addWidget(self._timers_list, 1)
+
+            sw_row = QHBoxLayout()
+            sw_row.setSpacing(5)
+            self._sw_lbl = QLabel("⏱ Секундомер: 00:00")
+            self._sw_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; background: transparent;")
+            btn_sw_tog = QPushButton("▶ / ⏸")
+            btn_sw_rst = QPushButton("↺")
+            for b in (btn_sw_tog, btn_sw_rst):
+                b.setFixedHeight(22)
+                b.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(b)
+            btn_sw_tog.clicked.connect(self._toggle_stopwatch)
+            btn_sw_rst.clicked.connect(self._reset_stopwatch)
+            sw_row.addWidget(self._sw_lbl, 1)
+            sw_row.addWidget(btn_sw_tog)
+            sw_row.addWidget(btn_sw_rst)
+            tv.addLayout(sw_row)
+            self._tabs_stack.addWidget(pg_timers)
+
+            # ── Вкладка 3: ПК Телеметрия + Микшер приложений ─────────────
+            pg_stats = QWidget()
+            stv = QVBoxLayout(pg_stats)
+            stv.setContentsMargins(2, 2, 2, 0)
+            stv.setSpacing(5)
+
+            stat_top = QHBoxLayout()
+            stat_top.setSpacing(6)
+            self._stats_lbl = QLabel("CPU — · RAM — · Сеть —")
+            self._stats_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; background: transparent;")
+            btn_lock = QPushButton("🔒")
+            btn_bri_dn = QPushButton("☀-")
+            btn_bri_up = QPushButton("☀+")
+            btn_mix_ref = QPushButton("↻")
+            for b in (btn_lock, btn_bri_dn, btn_bri_up, btn_mix_ref):
+                b.setFixedHeight(22)
+                b.setCursor(Qt.PointingHandCursor)
+                self._btn_style_small(b)
+            btn_lock.setToolTip("Заблокировать экран")
+            btn_bri_dn.setToolTip("Уменьшить яркость экрана")
+            btn_bri_up.setToolTip("Увеличить яркость экрана")
+            btn_mix_ref.setToolTip("Обновить список программ в аудиомикшере")
+            btn_lock.clicked.connect(self.lock_screen_requested.emit)
+            btn_bri_dn.clicked.connect(lambda: self.brightness_step_requested.emit(-5))
+            btn_bri_up.clicked.connect(lambda: self.brightness_step_requested.emit(5))
+            btn_mix_ref.clicked.connect(self.app_mixer_refresh_requested.emit)
+            stat_top.addWidget(self._stats_lbl, 1)
+            stat_top.addWidget(btn_bri_dn)
+            stat_top.addWidget(btn_bri_up)
+            stat_top.addWidget(btn_lock)
+            stat_top.addWidget(btn_mix_ref)
+            stv.addLayout(stat_top)
+
+            self._sparkline = _SparklineWidget()
+            stv.addWidget(self._sparkline)
+
+            self._mixer_list = QListWidget()
+            self._mixer_list.setStyleSheet(
+                "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
+                "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
+            )
+            self._mixer_list.itemClicked.connect(self._step_mixer_app_down)
+            self._mixer_list.itemDoubleClicked.connect(self._toggle_mixer_app_mute)
+            self._mixer_list.setToolTip("Клик — убавить громкость приложения на 15%; двойной клик — Mute/Unmute")
+            stv.addWidget(self._mixer_list, 1)
+            self._tabs_stack.addWidget(pg_stats)
+
+            # ── Вкладка 4: Буфер обмена ───────────────────────────────────
+            pg_clip = QWidget()
+            cv = QVBoxLayout(pg_clip)
+            cv.setContentsMargins(2, 2, 2, 0)
+            cv.setSpacing(5)
+
+            clip_bar = QHBoxLayout()
+            clip_bar.setSpacing(6)
+            clip_hint = QLabel("Локальная история буфера (клик — скопировать обратно):")
+            clip_hint.setStyleSheet("color: #94A3B8; font-size: 10px; background: transparent;")
+            btn_clip_ref = QPushButton("↻ Обновить")
+            btn_clip_ref.setFixedHeight(22)
+            btn_clip_ref.setCursor(Qt.PointingHandCursor)
+            self._btn_style_small(btn_clip_ref)
+            btn_clip_ref.clicked.connect(self.clipboard_refresh_requested.emit)
+            clip_bar.addWidget(clip_hint, 1)
+            clip_bar.addWidget(btn_clip_ref)
+            cv.addLayout(clip_bar)
+
+            self._clip_list = QListWidget()
+            self._clip_list.setStyleSheet(
+                "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
+                "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
+                "QListWidget::item { padding: 3px 6px; border-radius: 5px; }"
+                "QListWidget::item:hover { background: rgba(56,189,248,0.22); }"
+            )
+            self._clip_list.itemClicked.connect(self._copy_clicked_clip)
+            cv.addWidget(self._clip_list, 1)
+            self._tabs_stack.addWidget(pg_clip)
+
+            extra_v.addWidget(self._tabs_stack, 1)
             self._extra_row.hide()
-            root.addWidget(self._extra_row)
+            root.addWidget(self._extra_row, 1)
 
             self._collapse_timer = QTimer(self)
             self._collapse_timer.setSingleShot(True)
@@ -578,22 +1417,168 @@ def create_island_widget(parent=None):
             self._tick_timer.timeout.connect(self._on_tick)
             self._tick_timer.start()
 
+            self._anim_timer = QTimer(self)
+            self._anim_timer.setInterval(20)
+            self._anim_timer.timeout.connect(self._on_anim_step)
+
+            try:
+                from noah.ui.tooltips import apply_tooltips_to_tree
+                apply_tooltips_to_tree(self)
+            except Exception:
+                pass
+
             self.place_default()
             self.refresh_display()
 
         @staticmethod
         def _btn_style_small(btn: QPushButton) -> None:
             btn.setStyleSheet(
-                "QPushButton { background: rgba(23,34,53,0.85); color: #f1f5f9; "
-                "border: 1px solid rgba(56,189,248,0.22); border-radius: 10px; font-size: 11px; }"
-                "QPushButton:hover { background: rgba(6,182,212,0.34); border-color: #38BDF8; color: #ffffff; }"
+                "QPushButton { background: rgba(23,34,53,0.88); color: #f1f5f9; "
+                "border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; font-size: 11px; padding: 0 5px; }"
+                "QPushButton:hover { background: rgba(6,182,212,0.36); border-color: #38BDF8; color: #ffffff; }"
             )
+
+        def set_active_tab(self, tab_id: str) -> None:
+            tid = self.model.set_active_tab(tab_id)
+            idx = _TAB_IDS.index(tid) if tid in _TAB_IDS else 0
+            self._tabs_stack.setCurrentIndex(idx)
+            if tid == "clipboard":
+                self.clipboard_refresh_requested.emit()
+            elif tid == "stats":
+                self.app_mixer_refresh_requested.emit()
+            self.refresh_display()
+
+        def _toggle_pin(self) -> None:
+            self.model.set_pinned(not self.model.pinned)
+            if self.model.pinned:
+                self._collapse_timer.stop()
+                self._set_expanded(True)
+            self.settings_changed.emit({"island_pinned": self.model.pinned})
+            self.refresh_display()
+
+        def _on_keep_awake_clicked(self) -> None:
+            want = not bool(self.model.keep_awake)
+            self.keep_awake_toggled.emit(want, 0)
+
+        def _on_meeting_join_clicked(self) -> None:
+            if self._meeting_url:
+                QDesktopServices.openUrl(QUrl(self._meeting_url))
+                self.model.push_hud("📹", "Открываю созвон", self._meeting_url[:56], ttl_sec=2.5, accent="#10B981")
+                self.refresh_display()
+
+        def _pick_shelf_files(self) -> None:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Добавить файлы на Полку Ноя")
+            if paths:
+                self.model.add_shelf_files(paths)
+                self.files_dropped.emit(paths)
+                self.refresh_display()
+
+        def _open_shelf_item(self, item: QListWidgetItem) -> None:
+            fpath = str(item.data(Qt.UserRole) or "").strip()
+            if fpath and os.path.exists(fpath):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(fpath))
+
+        def _shelf_item_menu(self, pos) -> None:
+            item = self._shelf_list.itemAt(pos)
+            if item is None:
+                return
+            name = str(item.data(Qt.UserRole + 1) or "")
+            fpath = str(item.data(Qt.UserRole) or "")
+            m = QMenu(self)
+            if fpath and os.path.exists(fpath):
+                m.addAction("Открыть файл", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(fpath)))
+                m.addAction("Копировать путь", lambda: (QApplication.clipboard().setText(fpath), self.model.push_hud("📋", "Путь скопирован", name, ttl_sec=1.8), self.refresh_display()))
+            if name:
+                m.addAction("Убрать с Полки", lambda: (self.model.remove_shelf_item(name), self.shelf_remove_requested.emit(name), self.refresh_display()))
+            m.exec(self._shelf_list.mapToGlobal(pos))
+
+        def _start_quick_timer(self, minutes: int, label: str) -> None:
+            self.model.start_timer(minutes=minutes, label=label)
+            self.model.push_hud("⏱", f"Таймер {minutes} мин", label, ttl_sec=2.0, accent="#38BDF8")
+            self.refresh_display()
+
+        def _start_custom_timer(self) -> None:
+            mins = int(self._tmr_min_spin.value())
+            lbl = self._tmr_label_in.text().strip() or f"Таймер {mins}м"
+            self._tmr_label_in.clear()
+            self.model.start_timer(minutes=mins, label=lbl)
+            self.model.push_hud("⏱", f"Старт {mins} мин", lbl, ttl_sec=2.0, accent="#38BDF8")
+            self.refresh_display()
+
+        def _toggle_clicked_timer(self, item: QListWidgetItem) -> None:
+            tid = str(item.data(Qt.UserRole) or "")
+            if tid:
+                self.model.toggle_timer(tid)
+                self.refresh_display()
+
+        def _remove_clicked_timer(self, item: QListWidgetItem) -> None:
+            tid = str(item.data(Qt.UserRole) or "")
+            if tid:
+                self.model.remove_timer(tid)
+                self.refresh_display()
+
+        def _toggle_stopwatch(self) -> None:
+            sw = self.model.stopwatch_snapshot()
+            if sw.get("running"):
+                self.model.pause_stopwatch()
+            else:
+                self.model.start_stopwatch()
+            self.refresh_display()
+
+        def _reset_stopwatch(self) -> None:
+            self.model.reset_stopwatch()
+            self.refresh_display()
+
+        def _step_mixer_app_down(self, item: QListWidgetItem) -> None:
+            app_name = str(item.data(Qt.UserRole) or "")
+            cur_vol = int(item.data(Qt.UserRole + 1) or 100)
+            if not app_name:
+                return
+            nxt = 100 if cur_vol <= 15 else max(0, cur_vol - 15)
+            self.app_volume_requested.emit(app_name, nxt, None)
+
+        def _toggle_mixer_app_mute(self, item: QListWidgetItem) -> None:
+            app_name = str(item.data(Qt.UserRole) or "")
+            cur_vol = int(item.data(Qt.UserRole + 1) or 100)
+            cur_muted = bool(item.data(Qt.UserRole + 2))
+            if app_name:
+                self.app_volume_requested.emit(app_name, cur_vol, not cur_muted)
+
+        def _copy_clicked_clip(self, item: QListWidgetItem) -> None:
+            txt = str(item.data(Qt.UserRole) or "")
+            if txt:
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(txt)
+                self.clipboard_copy_requested.emit(txt)
+                self.model.push_hud("📋", "Скопировано в буфер", txt.replace("\n", " ")[:48], ttl_sec=2.0, accent="#10B981")
+                self.refresh_display()
 
         def _on_done_clicked(self) -> None:
             if self._current_rem_id is not None:
                 self.reminder_done_requested.emit(int(self._current_rem_id))
 
+        def _on_proactive_clicked(self) -> None:
+            act = dict(self._proactive_action) if isinstance(self._proactive_action, dict) else {}
+            if self._proactive_kind:
+                act.setdefault("_kind", self._proactive_kind)
+            self.model.clear_proactive_event()
+            self.refresh_display()
+            if act:
+                self.proactive_action_requested.emit(act)
+            else:
+                self.chat_focus_requested.emit()
+
         def _on_hide_clicked(self) -> None:
+            if self._proactive_beacon:
+                kind = str(self._proactive_kind or "")
+                self.model.clear_proactive_event()
+                if not self.model.pinned:
+                    self._set_expanded(False)
+                self.refresh_display()
+                if kind:
+                    self.proactive_dismissed.emit(kind)
+                return
             self._user_hidden = True
             self.hide_requested.emit()
 
@@ -603,6 +1588,14 @@ def create_island_widget(parent=None):
                 self._suppressed_hidden = False
                 self.show()
 
+        def push_proactive(self, event: dict, ttl_sec: float = 20.0) -> None:
+            """Мягко показать проактивный импульс Ноя с кнопкой 1-клик действия."""
+            self.model.set_proactive_event(event, ttl_sec=ttl_sec)
+            self.set_active_tab("home")
+            self.refresh_display()
+            if not self._user_hidden and self.model.compute_display().get("visible", True):
+                self._set_expanded(True)
+
         def push_notification(self, title: str, text: str, ttl_sec: float = 10.0) -> None:
             """Совместимый метод вызова уведомления из UI-панели."""
             self.model.push_alert(title, text, ttl_sec=ttl_sec)
@@ -611,8 +1604,20 @@ def create_island_widget(parent=None):
         def show_notification(self, title: str, text: str, ttl_sec: float = 10.0) -> None:
             self.push_notification(title, text, ttl_sec=ttl_sec)
 
+        def _target_screen(self):
+            if self.model.screen_mode == "cursor":
+                scr = QApplication.screenAt(QCursor.pos())
+                if scr is not None:
+                    return scr
+            return QApplication.primaryScreen()
+
+        def _compact_size(self) -> tuple[int, int]:
+            if self.model.minimal_mode:
+                return self._MINIMAL_W, self._MINIMAL_H
+            return self._COMPACT_W, self._COMPACT_H
+
         def place_default(self) -> None:
-            screen = QApplication.primaryScreen()
+            screen = self._target_screen()
             if screen is None:
                 return
             geo = screen.availableGeometry()
@@ -621,18 +1626,71 @@ def create_island_widget(parent=None):
             y = geo.y() + 8
             self.move(x, y)
 
+        def _sync_anim_timer(self) -> None:
+            target = 1.0 if self._expanded else 0.0
+            in_transition = abs(self._anim_t - target) > 0.005
+            color_moving = (
+                abs(self._cur_accent.red() - QColor(self._accent).red()) > 2
+                or abs(self._cur_accent.green() - QColor(self._accent).green()) > 2
+                or abs(self._cur_accent.blue() - QColor(self._accent).blue()) > 2
+            )
+            need_anim = (
+                in_transition
+                or color_moving
+                or self._audio_bars_on
+                or self._shimmer_on
+                or self._proactive_beacon
+                or self._privacy_mic
+            )
+            if need_anim and not self._anim_timer.isActive():
+                self._anim_timer.start()
+            elif not need_anim and self._anim_timer.isActive():
+                self._anim_timer.stop()
+
+        def _on_anim_step(self) -> None:
+            target = 1.0 if self._expanded else 0.0
+            diff = target - self._anim_t
+            if abs(diff) <= 0.02:
+                self._anim_t = target
+            else:
+                self._anim_t += diff * 0.28
+            eased = 1.0 - pow(1.0 - self._anim_t, 3) if self._expanded else pow(self._anim_t, 2)
+            cw, ch = self._compact_size()
+            w = int(round(cw + (self._EXPANDED_W - cw) * eased))
+            h = int(round(ch + (self._EXPANDED_H - ch) * eased))
+            if self.width() != w or self.height() != h:
+                self.setFixedSize(w, h)
+                self.place_default()
+            self._extra_row.setVisible(self._anim_t >= 0.35 or self._expanded)
+
+            tc = QColor(self._accent)
+            self._cur_accent = QColor(
+                int(round(self._cur_accent.red() + (tc.red() - self._cur_accent.red()) * 0.22)),
+                int(round(self._cur_accent.green() + (tc.green() - self._cur_accent.green()) * 0.22)),
+                int(round(self._cur_accent.blue() + (tc.blue() - self._cur_accent.blue()) * 0.22)),
+            )
+            self._wave_phase = (self._wave_phase + 0.24) % 62.83
+            self.update()
+            self._sync_anim_timer()
+
         def _set_expanded(self, expanded: bool) -> None:
+            if not expanded and self.model.pinned:
+                expanded = True
             if self._expanded == expanded:
                 return
             self._expanded = expanded
-            w = self._EXPANDED_W if expanded else self._COMPACT_W
-            h = self._EXPANDED_H if expanded else self._COMPACT_H
-            self.setFixedSize(w, h)
-            self._extra_row.setVisible(expanded)
-            self.place_default()
+            if expanded:
+                self._extra_row.show()
+                if self.model.active_tab == "clipboard":
+                    self.clipboard_refresh_requested.emit()
+                elif self.model.active_tab == "stats":
+                    self.app_mixer_refresh_requested.emit()
+            self._sync_anim_timer()
             self.update()
 
         def _maybe_collapse(self) -> None:
+            if self.model.pinned:
+                return
             if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
                 self._set_expanded(False)
 
@@ -640,7 +1698,7 @@ def create_island_widget(parent=None):
             # 1. Fullscreen auto-hide (с учётом геометрии текущего экрана и исключением Ноя)
             try:
                 from noah.ui.window_perch import ScreenBounds, enumerate_desktop_windows, is_fullscreen_app_active
-                scr = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+                scr = self._target_screen()
                 sb = None
                 if scr is not None:
                     g = scr.geometry()
@@ -667,7 +1725,7 @@ def create_island_widget(parent=None):
                     self._last_caps = caps
                 except Exception:
                     pass
-            # 3. Low battery HUD (< 20%)
+            # 3. Low battery HUD (< 15%)
             try:
                 import psutil
                 batt = psutil.sensors_battery()
@@ -685,6 +1743,128 @@ def create_island_widget(parent=None):
             self._poll_system_hud()
             self.refresh_display()
 
+        def _refresh_subwidgets(self, d: dict) -> None:
+            # Стили вкладок
+            cur_tab = str(d.get("active_tab") or "home")
+            idx = _TAB_IDS.index(cur_tab) if cur_tab in _TAB_IDS else 0
+            if self._tabs_stack.currentIndex() != idx:
+                self._tabs_stack.setCurrentIndex(idx)
+            for tid, btn in self._tab_buttons.items():
+                if tid == cur_tab:
+                    btn.setStyleSheet(
+                        "QPushButton { background: rgba(56,189,248,0.28); color: #ffffff; "
+                        "border: 1px solid rgba(56,189,248,0.65); border-radius: 9px; "
+                        "font-size: 10px; font-weight: 700; padding: 0 7px; }"
+                    )
+                else:
+                    btn.setStyleSheet(
+                        "QPushButton { background: rgba(23,34,53,0.65); color: #94A3B8; "
+                        "border: 1px solid rgba(255,255,255,0.08); border-radius: 9px; "
+                        "font-size: 10px; padding: 0 7px; }"
+                        "QPushButton:hover { color: #F1F5F9; background: rgba(56,189,248,0.18); }"
+                    )
+
+            # Медиа-инфо на вкладке Обзор
+            if self.model.media.get("title"):
+                mt = str(self.model.media.get("title") or "")
+                ma = str(self.model.media.get("artist") or "")
+                track_txt = f"{ma} — {mt}" if ma else mt
+                tstr = str(d.get("media_time_str") or "")
+                st_txt = "▶" if self.model.media.get("playing") else "⏸"
+                self._media_info_lbl.setText(f"{st_txt} {track_txt[:36]}" + (f" · {tstr}" if tstr else ""))
+            else:
+                self._media_info_lbl.setText("Медиаплеер готов · крутите колесо для громкости")
+
+            # Полка (обновляем список только при изменении)
+            shelf_sig = tuple((it.get("name"), it.get("size"), it.get("path")) for it in self.model.shelf_items)
+            if shelf_sig != self._last_shelf_sig:
+                self._last_shelf_sig = shelf_sig
+                self._shelf_list.clear()
+                if not self.model.shelf_items:
+                    ph = QListWidgetItem("Полка пуста — бросьте сюда любой файл или нажмите «＋ Файл»")
+                    ph.setFlags(Qt.NoItemFlags)
+                    self._shelf_list.addItem(ph)
+                else:
+                    for it in self.model.shelf_items:
+                        sz = fmt_bytes(it.get("size") or 0)
+                        row_it = QListWidgetItem(f"📄 {it['name']} · {sz}")
+                        row_it.setData(Qt.UserRole, str(it.get("path") or ""))
+                        row_it.setData(Qt.UserRole + 1, str(it.get("name") or ""))
+                        row_it.setToolTip("Потяните мышкой наружу (Drag-out) или кликните дважды для открытия")
+                        self._shelf_list.addItem(row_it)
+
+            # Таймеры и секундомер
+            timers_list = list(d.get("timers") or [])
+            timers_sig = tuple((t["id"], t["remaining_sec"], t["paused"]) for t in timers_list)
+            if timers_sig != self._last_timers_sig:
+                self._last_timers_sig = timers_sig
+                self._timers_list.clear()
+                if not timers_list:
+                    ph_t = QListWidgetItem("Нет активных таймеров — выберите пресет 5м / 15м / 25м / 45м")
+                    ph_t.setFlags(Qt.NoItemFlags)
+                    self._timers_list.addItem(ph_t)
+                else:
+                    for t in timers_list:
+                        icon_s = "⏸" if t["paused"] else "⏱"
+                        item_t = QListWidgetItem(f"{icon_s} {t['remaining_str']} · {t['label']} ({int(t['progress'] * 100)}%)")
+                        item_t.setData(Qt.UserRole, t["id"])
+                        item_t.setToolTip("Клик — пауза/продолжить · Двойной клик — удалить")
+                        self._timers_list.addItem(item_t)
+            sw = d.get("stopwatch") or {}
+            self._sw_lbl.setText(f"⏱ Секундомер: {sw.get('elapsed_str', '00:00')}" + (" (идёт)" if sw.get("running") else ""))
+
+            # Телеметрия & Микшер приложений
+            tel = d.get("telemetry") or {}
+            if tel:
+                cpu_s = f"{float(tel.get('cpu_pct', 0.0)):.0f}%"
+                ram_s = f"{float(tel.get('ram_pct', 0.0)):.0f}%"
+                gpu_v = tel.get("gpu_util_pct")
+                gpu_s = f" · GPU {float(gpu_v):.0f}%" if gpu_v is not None else ""
+                net_s = f" · ↓{float(tel.get('net_rx_kbps', 0.0)):.0f} ↑{float(tel.get('net_tx_kbps', 0.0)):.0f} КБ/с"
+                bp = tel.get("battery_pct")
+                bat_s = f" · 🔋{int(bp)}%" if bp is not None else ""
+                self._stats_lbl.setText(f"CPU {cpu_s} · RAM {ram_s}{gpu_s}{net_s}{bat_s}")
+                self._sparkline.set_series(
+                    tel.get("cpu_history") or [],
+                    tel.get("ram_history") or [],
+                    tel.get("gpu_history") or [],
+                )
+
+            mix_sig = tuple((s.get("name"), s.get("volume_pct"), s.get("muted")) for s in self.model.audio_sessions)
+            if mix_sig != self._last_mixer_sig:
+                self._last_mixer_sig = mix_sig
+                self._mixer_list.clear()
+                if not self.model.audio_sessions:
+                    ph_m = QListWidgetItem("Нажмите ↻ чтобы загрузить активные аудиопотоки программ")
+                    ph_m.setFlags(Qt.NoItemFlags)
+                    self._mixer_list.addItem(ph_m)
+                else:
+                    for s in self.model.audio_sessions:
+                        mu = "🔇" if s.get("muted") else "🔊"
+                        row_m = QListWidgetItem(f"{mu} {s['name']} · {int(s.get('volume_pct', 100))}%")
+                        row_m.setData(Qt.UserRole, str(s["name"]))
+                        row_m.setData(Qt.UserRole + 1, int(s.get("volume_pct", 100)))
+                        row_m.setData(Qt.UserRole + 2, bool(s.get("muted", False)))
+                        self._mixer_list.addItem(row_m)
+
+            # Буфер обмена
+            clip_sig = tuple(it.get("text", "")[:80] for it in self.model.clipboard_items)
+            if clip_sig != self._last_clip_sig:
+                self._last_clip_sig = clip_sig
+                self._clip_list.clear()
+                if not self.model.clipboard_items:
+                    ph_c = QListWidgetItem("История буфера пуста — скопируйте текст (Ctrl+C)")
+                    ph_c.setFlags(Qt.NoItemFlags)
+                    self._clip_list.addItem(ph_c)
+                else:
+                    for it in self.model.clipboard_items[:20]:
+                        preview = str(it.get("text") or "").replace("\n", " ⏎ ").strip()
+                        if len(preview) > 58:
+                            preview = preview[:57] + "…"
+                        row_c = QListWidgetItem(f"📋 {preview}")
+                        row_c.setData(Qt.UserRole, str(it.get("text") or ""))
+                        self._clip_list.addItem(row_c)
+
         def refresh_display(self) -> None:
             d = self.model.compute_display()
             want_visible = bool(d.get("visible", True))
@@ -698,18 +1878,58 @@ def create_island_widget(parent=None):
 
             self._accent = str(d.get("accent") or "#06B6D4")
             self._pomo_progress = float(d.get("pomodoro_progress") or 0.0)
+            self._audio_bars_on = bool(d.get("audio_bars"))
+            self._audio_level = float(d.get("audio_level") or 0.0)
+            self._shimmer_on = bool(d.get("shimmer"))
+            self._proactive_beacon = bool(d.get("proactive_beacon"))
+            self._proactive_kind = str(d.get("proactive_kind") or "")
+            self._proactive_action = d.get("proactive_action") if isinstance(d.get("proactive_action"), dict) else None
+            self._privacy_mic = bool(d.get("privacy_mic"))
+            self._privacy_cam = bool(d.get("privacy_cam"))
+            self._meeting_url = str(d.get("meeting_url") or "")
             self._current_rem_id = d.get("reminder_id")
+
             self._badge_lbl.setText(str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
             self._title_lbl.setText(str(d.get("title") or "Ной"))
             self._sub_lbl.setText(str(d.get("subtitle") or ""))
 
-            show_media = bool(d.get("show_media_controls")) or self._expanded
+            wing = str(d.get("right_wing") or "").strip()
+            self._wing_lbl.setText(wing)
+            self._wing_lbl.setVisible(bool(wing) and not (self.model.minimal_mode and not self._expanded))
+            self._eq_spacer.setVisible(self._audio_bars_on)
+
+            if self._proactive_beacon and isinstance(self._proactive_action, dict):
+                act_lbl = str(self._proactive_action.get("label") or "Выполнить")[:20]
+                self._btn_proactive.setText(f"✦ {act_lbl}")
+                self._btn_proactive.setVisible(True)
+            else:
+                self._btn_proactive.setVisible(False)
+
+            self._btn_meeting.setVisible(bool(self._meeting_url))
+            show_media = bool(d.get("show_media_controls")) or (self._expanded and not self._proactive_beacon)
             self._btn_prev.setVisible(show_media)
             self._btn_play.setVisible(show_media)
             self._btn_next.setVisible(show_media)
+            self._btn_stop.setVisible(show_media)
             self._btn_done.setVisible(self._current_rem_id is not None)
             self._btn_shelf_clear.setVisible(int(d.get("shelf_count") or 0) > 0)
+            self._btn_pin.setVisible(self._expanded or self.model.pinned)
+            self._btn_pin.setStyleSheet(
+                "QPushButton { background: rgba(56,189,248,0.34); color: #ffffff; "
+                "border: 1px solid #38BDF8; border-radius: 10px; font-size: 11px; }"
+                if self.model.pinned else
+                "QPushButton { background: rgba(23,34,53,0.75); color: #94A3B8; "
+                "border: 1px solid rgba(56,189,248,0.2); border-radius: 10px; font-size: 11px; }"
+            )
+            self._btn_awake.setStyleSheet(
+                "QPushButton { background: rgba(245,158,11,0.32); color: #FEF3C7; "
+                "border: 1px solid rgba(245,158,11,0.7); border-radius: 10px; font-size: 11px; }"
+                if self.model.keep_awake else
+                "QPushButton { background: rgba(23,34,53,0.88); color: #f1f5f9; "
+                "border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; font-size: 11px; }"
+            )
+            self._btn_hide.setToolTip("Закрыть подсказку" if self._proactive_beacon else "Скрыть Островок")
             self._btn_mic.setStyleSheet(
                 "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
                 "border: 1px solid rgba(16,185,129,0.55); border-radius: 10px; font-size: 11px; }"
@@ -717,12 +1937,104 @@ def create_island_widget(parent=None):
                 "QPushButton { background: rgba(255,255,255,0.08); color: #9CA3AF; "
                 "border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 11px; }"
             )
+
+            # Если свернут и изменён минимальный режим — обновить базовый размер
+            if not self._expanded and self._anim_t <= 0.02:
+                cw, ch = self._compact_size()
+                if self.width() != cw or self.height() != ch:
+                    self.setFixedSize(cw, ch)
+                    self.place_default()
+
+            self._refresh_subwidgets(d)
+            self._sync_anim_timer()
             self.update()
+
+        def contextMenuEvent(self, event) -> None:  # noqa: N802
+            menu = QMenu(self)
+            menu.setStyleSheet(
+                "QMenu { background:#0b111d; color:#f1f5f9; border:1px solid rgba(56,189,248,0.34); "
+                "border-radius:10px; padding:5px; } "
+                "QMenu::item { padding:6px 14px; border-radius:6px; } "
+                "QMenu::item:selected { background:#0284c7; color:#ffffff; }"
+            )
+            menu.addAction("💬 Спросить Ноя", self.chat_focus_requested.emit)
+            menu.addAction("⌘ Открыть панель Ноя", self.open_panel_requested.emit)
+            menu.addAction("⚡ Быстрая палитра команд", self.open_palette_requested.emit)
+            menu.addAction(
+                "🎤 Выключить уши" if self.model.wake_enabled else "🎤 Включить уши",
+                self.mic_toggle_requested.emit,
+            )
+            menu.addSeparator()
+            menu.addAction(
+                "📌 Открепить Островок" if self.model.pinned else "📌 Закрепить раскрытым",
+                self._toggle_pin,
+            )
+            act_min = menu.addAction("▫️ Минималистичный режим")
+            act_min.setCheckable(True)
+            act_min.setChecked(self.model.minimal_mode)
+            act_min.triggered.connect(lambda chk: (
+                self.model.set_minimal_mode(bool(chk)),
+                self.settings_changed.emit({"island_minimal": bool(chk)}),
+                self.refresh_display(),
+            ))
+            scr_menu = menu.addMenu("🖥 Экран Островка")
+            a_prim = scr_menu.addAction("Основной монитор")
+            a_prim.setCheckable(True)
+            a_prim.setChecked(self.model.screen_mode == "primary")
+            a_prim.triggered.connect(lambda: (
+                self.model.set_screen_mode("primary"),
+                self.settings_changed.emit({"island_screen_mode": "primary"}),
+                self.place_default(),
+            ))
+            a_cur = scr_menu.addAction("Следовать за курсором")
+            a_cur.setCheckable(True)
+            a_cur.setChecked(self.model.screen_mode == "cursor")
+            a_cur.triggered.connect(lambda: (
+                self.model.set_screen_mode("cursor"),
+                self.settings_changed.emit({"island_screen_mode": "cursor"}),
+                self.place_default(),
+            ))
+            act_fs = menu.addAction("🎮 Автоскрытие в играх / видео")
+            act_fs.setCheckable(True)
+            act_fs.setChecked(self.model.auto_hide_fullscreen)
+            act_fs.triggered.connect(lambda chk: (
+                setattr(self.model, "auto_hide_fullscreen", bool(chk)),
+                self.settings_changed.emit({"island_auto_hide_fs": bool(chk)}),
+                self.refresh_display(),
+            ))
+            menu.addSeparator()
+            menu.addAction(
+                "☕ Выключить «Не спать»" if self.model.keep_awake else "☕ Кофе: Не усыплять ПК",
+                self._on_keep_awake_clicked,
+            )
+            menu.addAction("🎨 Пипетка цвета (HEX)", self.color_pick_requested.emit)
+            menu.addAction("🌐 Перевести экран (OCR)", self.screen_translate_requested.emit)
+            menu.addAction("🎙 Голосовая диктовка", self.dictation_toggle_requested.emit)
+            pomo_menu = menu.addMenu("🍅 Фокус и Таймеры")
+            pomo_menu.addAction("Фокус 25 мин", lambda: (self.model.start_pomodoro(25, "Фокус"), self.refresh_display()))
+            pomo_menu.addAction("Спринт 45 мин", lambda: (self.model.start_pomodoro(45, "Спринт"), self.refresh_display()))
+            pomo_menu.addAction("Перерыв 5 мин", lambda: (self.model.start_pomodoro(5, "Перерыв"), self.refresh_display()))
+            pomo_menu.addSeparator()
+            pomo_menu.addAction("⏱ Быстрый таймер 5 мин", lambda: self._start_quick_timer(5, "Перерыв"))
+            pomo_menu.addAction("⏱ Быстрый таймер 15 мин", lambda: self._start_quick_timer(15, "Короткий"))
+            snap = self.model.pomodoro_snapshot()
+            if snap.get("active"):
+                pomo_menu.addAction(
+                    "▶ Продолжить" if snap.get("paused") else "⏸ Пауза",
+                    self.pomodoro_toggle_requested.emit,
+                )
+                pomo_menu.addAction("↺ Сбросить Pomodoro", lambda: (self.model.reset_pomodoro(), self.refresh_display()))
+            if self.model.shelf_items:
+                menu.addAction("🧹 Очистить полку файлов", self.shelf_clear_requested.emit)
+            menu.addSeparator()
+            menu.addAction("Скрыть Островок", self._on_hide_clicked)
+            menu.exec(event.globalPos())
 
         def dragEnterEvent(self, event) -> None:  # noqa: N802
             md = event.mimeData()
             if md and md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
                 self._set_expanded(True)
+                self.set_active_tab("shelf")
                 self.model.push_hud("🗂", "Отпустите для Полки", "Файлы будут готовы для PairDrop", ttl_sec=2.0, accent="#60A5FA")
                 self.refresh_display()
                 event.acceptProposedAction()
@@ -735,6 +2047,7 @@ def create_island_widget(parent=None):
                 paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
                 if paths:
                     self.model.add_shelf_files(paths)
+                    self.set_active_tab("shelf")
                     self.model.push_hud("🗂", f"На полке: {len(self.model.shelf_items)}", os.path.basename(paths[-1]), ttl_sec=2.8, accent="#60A5FA")
                     self.refresh_display()
                     self.files_dropped.emit(paths)
@@ -744,6 +2057,13 @@ def create_island_widget(parent=None):
 
         def wheelEvent(self, event) -> None:  # noqa: N802
             dy = event.angleDelta().y()
+            dx = event.angleDelta().x()
+            if bool(event.modifiers() & Qt.ControlModifier) or (dy == 0 and dx != 0):
+                delta = dy if dy != 0 else dx
+                nxt = self.model.cycle_tab(-1 if delta > 0 else 1)
+                self.set_active_tab(nxt)
+                event.accept()
+                return
             if dy == 0:
                 super().wheelEvent(event)
                 return
@@ -758,12 +2078,22 @@ def create_island_widget(parent=None):
 
         def enterEvent(self, event) -> None:  # noqa: N802
             self._collapse_timer.stop()
-            self._set_expanded(True)
+            if self.model.hover_to_expand:
+                self._set_expanded(True)
             super().enterEvent(event)
 
         def leaveEvent(self, event) -> None:  # noqa: N802
-            self._collapse_timer.start()
+            if not self.model.pinned:
+                self._collapse_timer.setInterval(max(120, int(self.model.hover_delay_ms or 450)))
+                self._collapse_timer.start()
             super().leaveEvent(event)
+
+        def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+            if event.button() == Qt.LeftButton:
+                self.chat_focus_requested.emit()
+                event.accept()
+                return
+            super().mouseDoubleClickEvent(event)
 
         def mousePressEvent(self, event) -> None:  # noqa: N802
             if event.button() == Qt.LeftButton:
@@ -777,7 +2107,7 @@ def create_island_widget(parent=None):
         def mouseMoveEvent(self, event) -> None:  # noqa: N802
             if self._dragging and (event.buttons() & Qt.LeftButton):
                 pos = event.globalPosition().toPoint() - self._drag_offset
-                screen = QApplication.primaryScreen()
+                screen = self._target_screen()
                 if screen is not None:
                     geo = screen.availableGeometry()
                     center_x = geo.x() + (geo.width() - self.width()) // 2
@@ -792,13 +2122,17 @@ def create_island_widget(parent=None):
             if event.button() == Qt.LeftButton and self._dragging:
                 self._dragging = False
                 if not self._moved:
-                    self._set_expanded(not self._expanded)
+                    if self.model.pinned:
+                        self.model.set_pinned(False)
+                        self._set_expanded(False)
+                    else:
+                        self._set_expanded(not self._expanded)
                 event.accept()
                 return
             super().mouseReleaseEvent(event)
 
         def closeEvent(self, event) -> None:  # noqa: N802
-            for t in (getattr(self, "_tick_timer", None), getattr(self, "_collapse_timer", None)):
+            for t in (getattr(self, "_tick_timer", None), getattr(self, "_collapse_timer", None), getattr(self, "_anim_timer", None)):
                 if t is not None:
                     try:
                         t.stop()
@@ -809,24 +2143,114 @@ def create_island_widget(parent=None):
         def paintEvent(self, event) -> None:  # noqa: N802
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+            rect = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
+            radius = min(rect.height() / 2.0, 19.0 + 3.0 * self._anim_t)
             path = QPainterPath()
-            radius = rect.height() / 2.0 if not self._expanded else 22.0
             path.addRoundedRect(rect, radius, radius)
 
-            p.fillPath(path, QColor(8, 13, 24, 240))
-            ac = QColor(self._accent)
-            ac.setAlpha(155)
-            p.setPen(QPen(ac, 1.25))
+            ac = QColor(self._cur_accent)
+
+            # Мягкое внешнее свечение капсулы
+            aura = QColor(ac)
+            aura.setAlpha(46 if not self._expanded else 68)
+            p.setPen(QPen(aura, 3.2))
             p.drawPath(path)
 
-            if self._pomo_progress > 0.0:
-                bar_w = max(8.0, (rect.width() - 36.0) * min(1.0, self._pomo_progress))
-                bar_rect = QRectF(rect.left() + 18.0, rect.bottom() - 4.0, bar_w, 2.5)
-                bar_col = QColor(self._accent)
-                bar_col.setAlpha(230)
+            # Глубокий стеклянный градиент корпуса
+            bg_grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            bg_grad.setColorAt(0.0, QColor(14, 22, 40, 245))
+            bg_grad.setColorAt(1.0, QColor(6, 10, 20, 248))
+            p.fillPath(path, bg_grad)
+
+            # Лёгкий цветной отсвет слева у бейджа
+            p.save()
+            p.setClipPath(path)
+            spot = QRadialGradient(rect.left() + 26.0, rect.top() + 19.0, 56.0)
+            sc0 = QColor(ac)
+            sc0.setAlpha(58)
+            sc1 = QColor(ac)
+            sc1.setAlpha(0)
+            spot.setColorAt(0.0, sc0)
+            spot.setColorAt(1.0, sc1)
+            p.fillRect(rect, spot)
+
+            # Бегущий блик для рабочего состояния (thinking / acting)
+            if self._shimmer_on:
+                sweep = ((self._wave_phase * 0.08) % 1.4) - 0.2
+                sx = rect.left() + rect.width() * sweep
+                sh = QLinearGradient(sx - 45.0, rect.top(), sx + 45.0, rect.top())
+                c_none = QColor(255, 255, 255, 0)
+                c_glow = QColor(ac.red(), ac.green(), ac.blue(), 110)
+                sh.setColorAt(0.0, c_none)
+                sh.setColorAt(0.5, c_glow)
+                sh.setColorAt(1.0, c_none)
                 p.setPen(Qt.NoPen)
-                p.setBrush(bar_col)
-                p.drawRoundedRect(bar_rect, 1.2, 1.2)
+                p.setBrush(sh)
+                p.drawRect(QRectF(rect.left(), rect.top(), rect.width(), 3.0))
+
+            # Верхний 1px стеклянный блик
+            hi = QColor(255, 255, 255, 32)
+            p.setPen(QPen(hi, 1.0))
+            p.drawLine(int(rect.left() + radius * 0.7), int(rect.top() + 1.0),
+                       int(rect.right() - radius * 0.7), int(rect.top() + 1.0))
+            p.restore()
+
+            # Светящаяся рамка
+            border_c = QColor(ac)
+            border_c.setAlpha(175 if self._expanded else 145)
+            p.setPen(QPen(border_c, 1.25))
+            p.drawPath(path)
+
+            # Живой индикатор приватности (микрофон / камера) у бейджа
+            if self._privacy_mic or self._privacy_cam:
+                bg_geo = self._badge_lbl.geometry()
+                pulse = 0.5 + 0.5 * math.sin(self._wave_phase * 1.1)
+                dot_c = QColor("#10B981" if self._privacy_mic else "#F59E0B")
+                dot_c.setAlpha(int(175 + 75 * pulse))
+                p.setPen(Qt.NoPen)
+                p.setBrush(dot_c)
+                p.drawEllipse(QRectF(bg_geo.right() - 4.0, bg_geo.top() - 1.0, 5.5, 5.5))
+
+            # Живое кольцо прогресса Pomodoro / Таймера вокруг бейджа
+            if self._pomo_progress > 0.0:
+                bg_geo = self._badge_lbl.geometry()
+                ring_rect = QRectF(bg_geo).adjusted(-2.5, -2.5, 2.5, 2.5)
+                ring_col = QColor(ac)
+                ring_col.setAlpha(235)
+                p.setPen(QPen(ring_col, 2.0, Qt.SolidLine, Qt.RoundCap))
+                span = int(-round(min(1.0, self._pomo_progress) * 360 * 16))
+                p.drawArc(ring_rect, 90 * 16, span)
+
+                bar_w = max(8.0, (rect.width() - 36.0) * min(1.0, self._pomo_progress))
+                bar_rect = QRectF(rect.left() + 18.0, rect.bottom() - 4.0, bar_w, 2.6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(ring_col)
+                p.drawRoundedRect(bar_rect, 1.3, 1.3)
+            elif self._proactive_beacon:
+                bg_geo = self._badge_lbl.geometry()
+                pulse = 0.5 + 0.5 * math.sin(self._wave_phase * 0.9)
+                ring_rect = QRectF(bg_geo).adjusted(-2.0 - pulse * 1.6, -2.0 - pulse * 1.6, 2.0 + pulse * 1.6, 2.0 + pulse * 1.6)
+                ring_col = QColor(ac)
+                ring_col.setAlpha(int(120 + 120 * pulse))
+                p.setPen(QPen(ring_col, 1.8))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(ring_rect)
+
+            # 4-полосный живой аудио-эквалайзер (при речи, слушании или музыке)
+            if self._audio_bars_on and self._eq_spacer.isVisible():
+                eq_g = self._eq_spacer.geometry()
+                lvl = max(0.32, min(1.0, self._audio_level))
+                bar_w = 2.5
+                gap = 4.5
+                x0 = eq_g.left() + 3.0
+                cy = eq_g.center().y() + 0.5
+                p.setPen(Qt.NoPen)
+                for bi in range(4):
+                    amp = 0.42 + 0.58 * abs(math.sin(self._wave_phase * 1.45 + bi * 1.15))
+                    bh = max(3.5, eq_g.height() * 0.78 * lvl * amp)
+                    bc = QColor("#FFFFFF" if bi in (1, 2) else ac.name())
+                    bc.setAlpha(225)
+                    p.setBrush(bc)
+                    p.drawRoundedRect(QRectF(x0 + bi * gap, cy - bh * 0.5, bar_w, bh), 1.2, 1.2)
 
     return _NoahIslandWidget(parent)

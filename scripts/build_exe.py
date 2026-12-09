@@ -2,7 +2,9 @@
 """Сборка Ной в установочный инсталлятор (Inno Setup) и портативный exe.
 
 Архитектура сборки:
-- собирает внутренний однофайловый `dist/Noah.exe` (PyInstaller `--onefile`);
+- собирает каталог `dist/Noah/` с `Noah.exe` и отдельными DLL (PyInstaller `--onedir`,
+  чтобы динамические библиотеки LGPLv3 Qt6/PySide6 оставались заменяемыми, а GPL-модуль
+  `av`/FFmpeg исключён через `--exclude-module av`);
 - генерирует фирменные 24-bit BMP-баннеры (`wizard_banner.bmp`, `wizard_small.bmp`),
   лицензию с обязательным отказом от ответственности (RU/EN) и многостраничный
   мастер `build/Noah_Setup.iss` с выбором пути установки, папки моделей ИИ,
@@ -13,7 +15,7 @@
 Использование:
     python scripts/build_exe.py                    # сборка exe (+ инсталлятор, если есть ISCC)
     python scripts/build_exe.py --require-installer# строгая сборка exe + Noah-Setup-*.exe
-    python scripts/build_exe.py --compile-installer# скомпилировать установщик из готового dist/Noah.exe
+    python scripts/build_exe.py --compile-installer# скомпилировать установщик из готового dist/Noah/Noah.exe
     python scripts/build_exe.py --console          # сборка с консолью (для отладки)
     python scripts/build_exe.py --dry-run          # генерация version/config/баннеров/iss без PyInstaller
     python scripts/build_exe.py --installer        # сгенерировать build/Noah_Setup.iss и ассеты
@@ -230,8 +232,8 @@ def generate_installer_assets(build_dir: Path | None = None, version_str: str | 
 • По умолчанию Ной ориентирован на локальную работу: диалоги, память, файлы и распознавание речи обрабатываются на вашем компьютере.
 • Вы сами выбираете путь установки, каталог хранения ИИ-моделей и режим работы (умный автоподбор, лёгкий режим, максимум качества или только облако).
 
-3. ЛИЦЕНЗИЯ OPEN SOURCE
-Исходный код проекта распространяется под свободной лицензией MIT (см. файлы LICENSE и THIRD_PARTY_NOTICES.md в папке программы).
+3. ЛИЦЕНЗИЯ И УСЛОВИЯ ИСПОЛЬЗОВАНИЯ
+Исходный код проекта распространяется по лицензии Noah Personal Non-Commercial License (для личного некоммерческого использования; допускается модификация кода физическими лицами при обязательном сохранении упоминания проекта Noah и автора @hanoric1). В состав входят сторонние открытые компоненты (Qt6/PySide6 LGPLv3, fpdf2 LGPLv3, Apache-2.0, MIT, BSD, MPL-2.0); пользователь вправе заменять динамически подключаемые библиотеки Qt6 в каталоге установки в соответствии с LGPLv3 (см. файлы LICENSE, THIRD_PARTY_NOTICES.md и папку LICENSES в каталоге программы).
 
 Отмечая «Я принимаю условия соглашения», вы подтверждаете, что ознакомились с данным отказом от ответственности и полностью с ним согласны.
 """
@@ -250,8 +252,8 @@ Noah is provided strictly "AS IS", without warranty of any kind, express or impl
 2. LOCAL-FIRST DESIGN & STORAGE
 • You choose the installation directory, the storage folder for AI models (GGUF / Vision / Speech), and your preferred resource profile during setup.
 
-3. OPEN-SOURCE LICENSE
-Distributed under the MIT License (see LICENSE and THIRD_PARTY_NOTICES.md).
+3. LICENSE & THIRD-PARTY NOTICES
+Distributed under the Noah Personal Non-Commercial License (personal non-commercial use only; private individuals may modify the source code for personal non-commercial use provided attribution to Noah / @hanoric1 and all license notices are preserved). Includes dynamically linked third-party open-source components such as Qt6/PySide6 (LGPLv3) and fpdf2 (LGPLv3), whose shared libraries remain user-replaceable under LGPLv3 (see LICENSE, THIRD_PARTY_NOTICES.md, and the LICENSES directory).
 
 By selecting "I accept the agreement", you confirm that you accept this disclaimer and all terms above.
 """
@@ -409,6 +411,8 @@ def write_installer_script(version_str: str | None = None) -> Path:
     for fname in ("Noah.ico", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         if (ROOT / fname).is_file():
             extra_files_lines.append(f'Source: "..\\{fname}"; DestDir: "{{app}}"; Flags: ignoreversion')
+    if (ROOT / "LICENSES").is_dir():
+        extra_files_lines.append('Source: "..\\LICENSES\\*"; DestDir: "{app}\\LICENSES"; Flags: ignoreversion recursesubdirs createallsubdirs')
     extra_files_block = ("\n".join(extra_files_lines) + "\n") if extra_files_lines else ""
 
     iss_tpl = r'''; Inno Setup script for Noah v__VERSION__
@@ -496,7 +500,7 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:Add
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\Noah.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\Noah\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 __EXTRA_FILES__
 [Icons]
 Name: "{group}\Ной (Noah AI)"; Filename: "{app}\Noah.exe"
@@ -709,8 +713,9 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
-        "--onefile", "--name", "Noah",
+        "--onedir", "--name", "Noah",
         "--noconfirm", "--clean",
+        "--exclude-module", "av",
         "--version-file", str(ver_file),
     ]
     cmd.append("--console" if console else "--windowed")
@@ -813,7 +818,7 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         cmd += ["--hidden-import", hidden]
 
     # Сохраняем структуру каталогов внутри _MEIPASS (docs/skills -> docs/skills и т.п.)
-    for res in ("docs/skills", "docs/assets", "noah/templates", "noah/ui/web3d", "assets"):
+    for res in ("docs/skills", "docs/assets", "noah/templates", "noah/ui/web3d", "assets", "LICENSES"):
         p = ROOT / res
         if p.exists():
             cmd += ["--add-data", f"{res}{os.pathsep}{res}"]
@@ -859,7 +864,7 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
     if not iss.is_file():
         return False, f"Inno Setup скрипт не найден: {iss}", None
 
-    exe_payload = ROOT / "dist" / "Noah.exe"
+    exe_payload = ROOT / "dist" / "Noah" / "Noah.exe"
     if not exe_payload.is_file():
         return False, f"Внутренний файл Noah.exe не найден для упаковки в инсталлятор: {exe_payload}", None
 
@@ -925,7 +930,7 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
         combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
         return False, ("Сборка завершилась с ошибкой:\n" + "\n".join(combined[-40:]))
 
-    exe = ROOT / "dist" / ("Noah.exe" if os.name == "nt" else "Noah")
+    exe = ROOT / "dist" / "Noah" / ("Noah.exe" if os.name == "nt" else "Noah")
     runtime_note = ""
     try:
         from noah.runtime_check import build_manifest, runtime_dir
@@ -933,18 +938,25 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
             mpath = build_manifest(force=True)
             runtime_note = f"Манифест runtime: {mpath}"
         else:
-            runtime_note = "Манифест runtime: папка runtime/ отсутствует (для onefile не требуется)"
+            runtime_note = "Манифест runtime: папка runtime/ отсутствует (для сборки onedir не требуется)"
     except Exception as exc:
         runtime_note = f"Манифест runtime не построен: {exc}"
 
-    size_mb = exe.stat().st_size / (1024 * 1024) if exe.exists() else 0
+    exe_bytes = exe.stat().st_size if exe.exists() else 0
+    bundle_dir = exe.parent
+    bundle_bytes = (
+        sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
+        if bundle_dir.is_dir()
+        else exe_bytes
+    )
+    size_mb = bundle_bytes / (1024 * 1024)
     integrity = "✅"
     ok_build = True
     if not exe.exists():
         integrity = "❌ exe не создан"
         ok_build = False
-    elif size_mb < 1:
-        integrity = "❌ exe слишком мал (возможно, повреждён)"
+    elif exe_bytes < 100_000 or size_mb < 1:
+        integrity = "❌ сборка слишком мала (возможно, повреждена)"
         ok_build = False
     try:
         if exe.exists() and exe.stat().st_size > 0:

@@ -70,7 +70,7 @@ class EvolutionEngine:
         self.base_dir = Path(base_dir) if base_dir else None
         self.recovery = UpdateRecovery(self)
         self._busy = threading.Lock()            # один самоанализ за раз
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._last_user_activity = 0.0           # когда пользователь последний раз писал в чат
         self._ideas_conn = sqlite3.connect(str(self.dir / "ideas.db"),
                                            timeout=10, check_same_thread=False)
@@ -93,22 +93,28 @@ class EvolutionEngine:
         return self.dir / "evolution_state.json"
 
     def _load_state(self) -> dict:
-        try:
-            return json.loads(self._state_path().read_text(encoding="utf-8"))
-        except Exception:
-            return {}
+        with self._state_lock:
+            try:
+                return json.loads(self._state_path().read_text(encoding="utf-8"))
+            except Exception:
+                return {}
 
     def _save_state(self, state: dict) -> None:
         with self._state_lock:
-            self._state_path().write_text(
-                json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+            payload = json.dumps(state, ensure_ascii=False, indent=1)
+            try:
+                from noah.atomic_io import atomic_write_text
+                atomic_write_text(self._state_path(), payload, encoding="utf-8")
+            except Exception:
+                self._state_path().write_text(payload, encoding="utf-8")
 
     def set_evolve(self, on: bool) -> dict:
-        st = self._load_state()
-        st["evolve"] = bool(on)
-        st.setdefault("interval_min", int(self._cfg.get("evolve_interval_min", 60)))
-        st.setdefault("cycles", 0)
-        self._save_state(st)
+        with self._state_lock:
+            st = self._load_state()
+            st["evolve"] = bool(on)
+            st.setdefault("interval_min", int(self._cfg.get("evolve_interval_min", 60)))
+            st.setdefault("cycles", 0)
+            self._save_state(st)
         _jlog("разум", "evolve_switch", detail="включено" if on else "выключено")
         return st
 
@@ -330,8 +336,18 @@ class EvolutionEngine:
                                             importance=2, source="самоанализ")
             except Exception:
                 pass
+        added_titles: list[str] = []
         for title, detail in new_ideas:
-            self.idea_add(title, detail, origin="самоанализ")
+            existed = False
+            with self._state_lock:
+                existed = bool(self._ideas_conn.execute(
+                    "SELECT 1 FROM ideas WHERE LOWER(title) = LOWER(?) AND status IN ('новая', 'одобрена') LIMIT 1",
+                    (str(title or "").strip()[:120],),
+                ).fetchone())
+            if not existed:
+                iid = self.idea_add(title, detail, origin="самоанализ")
+                if iid:
+                    added_titles.append(str(title or "").strip()[:120])
 
         # летопись размышлений в памяти
         try:
@@ -341,31 +357,35 @@ class EvolutionEngine:
         except Exception:
             pass
 
-        st = self._load_state()
-        last_cons = float(st.get("last_consolidation", 0.0) or 0.0)
-        if self.knowledge is not None and (now - last_cons) >= 12 * 3600:
-            try:
-                from noah.mind.memory import MemoryConsolidator
-                MemoryConsolidator().consolidate(self.knowledge)
-                st["last_consolidation"] = now
-            except Exception:
-                pass
-        st["last_cycle"] = now
-        st["cycles"] = int(st.get("cycles", 0)) + 1
-        st["evolve"] = bool(st.get("evolve", False))
-        st.setdefault("interval_min", int(self._cfg.get("evolve_interval_min", 60)))
-        is_night_trig = "ноч" in str(trigger or "").lower()
-        if is_night_trig:
-            st["night_cycles"] = int(st.get("night_cycles", 0)) + 1
-            st["last_night_cycle"] = now
-            st["last_mode"] = "night"
-        else:
-            st["background_cycles"] = int(st.get("background_cycles", 0)) + 1
-            st["last_background_cycle"] = now
-            st["last_mode"] = "background"
-        self._save_state(st)
+        with self._state_lock:
+            st = self._load_state()
+            last_cons = float(st.get("last_consolidation", 0.0) or 0.0)
+            if self.knowledge is not None and (now - last_cons) >= 12 * 3600:
+                try:
+                    from noah.mind.memory import MemoryConsolidator
+                    MemoryConsolidator().consolidate(self.knowledge)
+                    st["last_consolidation"] = now
+                except Exception:
+                    pass
+            st["last_cycle"] = now
+            st["cycles"] = int(st.get("cycles", 0)) + 1
+            st["evolve"] = bool(st.get("evolve", False))
+            st["last_new_ideas_count"] = len(added_titles)
+            if added_titles:
+                st["last_idea_title"] = added_titles[0]
+            st.setdefault("interval_min", int(self._cfg.get("evolve_interval_min", 60)))
+            is_night_trig = "ноч" in str(trigger or "").lower()
+            if is_night_trig:
+                st["night_cycles"] = int(st.get("night_cycles", 0)) + 1
+                st["last_night_cycle"] = now
+                st["last_mode"] = "night"
+            else:
+                st["background_cycles"] = int(st.get("background_cycles", 0)) + 1
+                st["last_background_cycle"] = now
+                st["last_mode"] = "background"
+            self._save_state(st)
         _jlog("разум", "review_done",
-              detail=f"режим: {st['last_mode']}, уроки: {len(new_lessons)}, идеи: {len(new_ideas)}")
+              detail=f"режим: {st['last_mode']}, уроки: {len(new_lessons)}, идеи: {len(added_titles)}")
         return report_body
 
     def mark_user_activity(self, ts: float | None = None) -> None:
@@ -425,6 +445,8 @@ class EvolutionEngine:
                     "mode": "background",
                     "cycles": int(st2.get("cycles", 0)),
                     "background_cycles": int(st2.get("background_cycles", 0)),
+                    "new_ideas_count": int(st2.get("last_new_ideas_count", 0) or 0),
+                    "latest_idea_title": str(st2.get("last_idea_title") or ""),
                     "text": text,
                 }
 
@@ -440,6 +462,8 @@ class EvolutionEngine:
                         "mode": "night",
                         "cycles": int(st2.get("cycles", 0)),
                         "night_cycles": int(st2.get("night_cycles", 0)),
+                        "new_ideas_count": int(st2.get("last_new_ideas_count", 0) or 0),
+                        "latest_idea_title": str(st2.get("last_idea_title") or ""),
                         "text": text,
                     }
         return None

@@ -1,0 +1,16 @@
+dev-3.0 (adapted architectural and UI patterns)
+Licensed under the Apache License, Version 2.0
+
+Source: https://github.com/h0x91b/dev-3.0
+
+Files in Noah incorporating adapted architectural / UI concepts (reimplemented
+for Noah's stack with original Noah code and styling):
+- noah/atomic_io.py (Windows-safe atomic writes with retry backoff)
+- noah/file_leases.py (file lease coordination table)
+- noah/artifacts.py (self-contained HTML artifact wrapper)
+- noah/actions/code_review.py (read-only bug hunter roles)
+- noah/ui/artifact_viewer.py (interactive artifact viewer & P/B/A overlay)
+
+Licensed under the Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt).
+You may obtain a copy of the License at:
+    http://www.apache.org/licenses/LICENSE-2.0

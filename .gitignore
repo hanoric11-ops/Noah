@@ -15,8 +15,8 @@ voice_report.txt
 voice_patch_report.txt
 journal.log
 noah.lock
-# runtime-интегритет: манифест runtime/ генерируется при первом запуске
-# (noah/runtime_check.py), не коммитится
+# runtime-интегритет: локальная среда runtime/ и её манифест не коммитятся в репозиторий
+runtime/
 runtime/manifest.json
 crash/
 logs/

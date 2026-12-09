@@ -1,0 +1,19 @@
+VRM Public License 1.0 — Built-in VRM 1.0 Avatar Models
+
+The following built-in VRM 1.0 sample avatars in noah/ui/web3d/models/ are
+licensed under the VRM Public License 1.0 (https://vrm.dev/licenses/1.0/):
+
+1. aria-vrm1.vrm (VRM1_Constraint_Twist_Sample)
+   Copyright / Author: pixiv Inc.
+   Source: https://github.com/pixiv/three-vrm
+   VRM metadata: allowRedistribution=true, commercialUsage=corporation,
+                 modification=allowModificationRedistribution
+
+2. seed-san.vrm (Seed-san)
+   Copyright / Author: VirtualCast, Inc.
+   Source: https://vrm.dev
+   VRM metadata: allowRedistribution=true, commercialUsage=corporation,
+                 modification=allowModificationRedistribution
+
+Use, modification, and redistribution of these models must respect the
+VRM Public License 1.0 terms at https://vrm.dev/licenses/1.0/.

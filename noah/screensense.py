@@ -251,6 +251,34 @@ class ScreenWatcher:
             "interval_sec": self.interval,
         }
 
+    def activity_profile(self, now_ts: float | None = None) -> dict:
+        """Лёгкий профиль экранной активности для проактивной заботы (без LLM)."""
+        now = float(now_ts if now_ts is not None else time.time())
+        hour_ago = now - 3600.0
+        five_min_ago = now - 300.0
+        with self._lock:
+            per_hour = sum(1 for ts in self._events if ts >= hour_ago)
+            per_5m = sum(1 for ts in self._events if ts >= five_min_ago)
+            last = float(self._last_change_ts or 0.0)
+            total = int(self._total_changes or 0)
+        stagnant_min = int(max(0.0, (now - last) // 60.0)) if (last > 0.0 and total > 0) else 0
+        if per_5m >= 12:
+            state = "burst"
+        elif stagnant_min >= 45:
+            state = "stagnant"
+        elif per_hour > 0:
+            state = "steady"
+        else:
+            state = "idle"
+        return {
+            "state": state,
+            "changes_per_hour": per_hour,
+            "changes_last_5m": per_5m,
+            "stagnant_min": stagnant_min,
+            "total_changes": total,
+            "watching": bool(self.enabled and not self._failed),
+        }
+
     # ------------------------------------------------------------ анализ экрана
     def describe_image(self, image_path: str | Path, question: str = "",
                        base_url: str = "http://localhost:11434") -> str:

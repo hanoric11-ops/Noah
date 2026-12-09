@@ -911,6 +911,14 @@ class NoahCore:
                                        .get("watch_interval_sec", 20)),
                    "changes_per_hour": 0,
                    "total_changes": int(getattr(_ssw, "_total_changes", 0) or 0)}
+        _mood_snap: dict = {}
+        try:
+            from noah import DATA_DIR as _data_dir
+            from noah.companion_life import CompanionLifeEngine
+            _cl_cfg = self._config.get("companion_life") if isinstance(self._config, dict) else None
+            _mood_snap = CompanionLifeEngine(_data_dir, profile=self._profile, config=_cl_cfg).mood_snapshot()
+        except Exception:
+            _mood_snap = {}
         return {
             "type": "stats",
             "sessions": _st.get("sessions", 0),
@@ -926,6 +934,113 @@ class NoahCore:
             "user_name": self._profile_user_name(),
             "screen": _sc,
             "brain": _chat_model_label(self),
+            "mood_state": _mood_snap,
+        }
+
+    def _active_profile(self) -> str:
+        """Безопасный алиас активного профиля пользователя."""
+        try:
+            return self._get_active_profile()
+        except Exception:
+            return str(getattr(self, "_profile", "default") or "default")
+
+    def _collect_proactive_context(self) -> dict:
+        """Собрать срез обстановки для проактивной заботы (ПК, задачи, экран, привычки, полноэкран)."""
+        from noah import DATA_DIR as _data_dir
+
+        prof = self._active_profile()
+        fullscreen_active = False
+        try:
+            from noah.ui.window_perch import (
+                ScreenBounds,
+                enumerate_desktop_windows,
+                is_fullscreen_app_active,
+            )
+            wins = enumerate_desktop_windows()
+            if wins:
+                max_r = max(w.right for w in wins)
+                max_b = max(w.bottom for w in wins)
+                min_l = min(w.left for w in wins)
+                min_t = min(w.top for w in wins)
+                if max_r - min_l >= 800 and max_b - min_t >= 600:
+                    fullscreen_active = is_fullscreen_app_active(
+                        wins, ScreenBounds(min_l, min_t, max_r, max_b)
+                    )
+        except Exception:
+            pass
+
+        metrics = None
+        try:
+            from noah.home_widgets import collect_system_metrics
+            metrics = collect_system_metrics(_data_dir)
+            self._last_proactive_metrics = metrics
+        except Exception:
+            pass
+
+        pending_cnt = 0
+        upcoming_reminder = None
+        try:
+            if getattr(self, "_reminders", None) is not None:
+                pend_items = self._reminders.pending(limit=20) or []
+                pending_cnt = len(pend_items)
+                if pend_items and isinstance(pend_items[0], dict):
+                    upcoming_reminder = dict(pend_items[0])
+        except Exception:
+            pass
+
+        open_tasks = 0
+        top_task_title = ""
+        parked_title = ""
+        try:
+            from noah.home_widgets import HomeWidgetsStore
+            hw = HomeWidgetsStore(_data_dir, profile=prof).snapshot()
+            open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
+            for tk in (hw.get("tasks") or []):
+                if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):
+                    top_task_title = str(tk.get("title") or "")
+                    break
+            for pk in (hw.get("parked") or []):
+                if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
+                    parked_title = str(pk.get("title") or "")
+                    break
+        except Exception:
+            pass
+
+        screen_activity = None
+        try:
+            if getattr(self, "_screenwatcher", None) is not None and hasattr(self._screenwatcher, "activity_profile"):
+                screen_activity = self._screenwatcher.activity_profile()
+        except Exception:
+            pass
+
+        peak_hour = None
+        try:
+            if getattr(self, "_syswatch", None) is not None and hasattr(self._syswatch, "habits_report"):
+                hr = self._syswatch.habits_report(prof)
+                hrs = hr.get("hours") or {}
+                if int(hr.get("total", 0) or 0) >= 5 and hrs:
+                    peak_hour = int(max(hrs.items(), key=lambda kv: kv[1])[0])
+        except Exception:
+            pass
+
+        uname = ""
+        try:
+            uname = str(self._profile_user_name() or "")
+        except Exception:
+            uname = ""
+
+        return {
+            "metrics": metrics,
+            "fullscreen_active": fullscreen_active,
+            "pending_reminders": pending_cnt,
+            "upcoming_reminder": upcoming_reminder,
+            "open_tasks": open_tasks,
+            "top_task_title": top_task_title,
+            "parked_title": parked_title,
+            "screen_activity": screen_activity,
+            "peak_hour": peak_hour,
+            "user_name": uname,
+            "user_busy": bool(getattr(self, "_chat_busy", False)),
         }
 
     def _poll_due_reminders(self, bus) -> None:
@@ -984,86 +1099,125 @@ class NoahCore:
                 profile=self._active_profile(),
                 config=life_cfg,
             )
-
-            fullscreen_active = False
-            try:
-                from noah.ui.window_perch import (
-                    ScreenBounds,
-                    enumerate_desktop_windows,
-                    is_fullscreen_app_active,
-                )
-                wins = enumerate_desktop_windows()
-                # Оценка для стандартного экрана (если QApplication не активен в core)
-                if wins:
-                    max_r = max(w.right for w in wins)
-                    max_b = max(w.bottom for w in wins)
-                    min_l = min(w.left for w in wins)
-                    min_t = min(w.top for w in wins)
-                    if max_r - min_l >= 800 and max_b - min_t >= 600:
-                        fullscreen_active = is_fullscreen_app_active(
-                            wins, ScreenBounds(min_l, min_t, max_r, max_b)
-                        )
-            except Exception:
-                pass
-
-            metrics = None
-            try:
-                from noah.home_widgets import collect_system_metrics
-                metrics = collect_system_metrics(_data_dir)
-            except Exception:
-                pass
-
-            pending_cnt = 0
-            try:
-                if self._reminders is not None:
-                    pending_cnt = len(self._reminders.pending(limit=20) or [])
-            except Exception:
-                pass
-
+            ctx = self._collect_proactive_context()
             ev = engine.evaluate(
-                metrics=metrics,
-                fullscreen_active=fullscreen_active,
-                pending_reminders=pending_cnt,
-                user_busy=bool(getattr(self, "_chat_busy", False)),
+                metrics=ctx.get("metrics"),
+                fullscreen_active=bool(ctx.get("fullscreen_active", False)),
+                pending_reminders=int(ctx.get("pending_reminders", 0) or 0),
+                upcoming_reminder=ctx.get("upcoming_reminder"),
+                user_busy=bool(ctx.get("user_busy", False)),
+                open_tasks=int(ctx.get("open_tasks", 0) or 0),
+                top_task_title=str(ctx.get("top_task_title") or ""),
+                parked_title=str(ctx.get("parked_title") or ""),
+                screen_activity=ctx.get("screen_activity"),
+                peak_hour=ctx.get("peak_hour"),
+                user_name=str(ctx.get("user_name") or ""),
                 force=False,
             )
             if ev:
                 journal_log("жизнь", "companion_pulse", detail=f"{ev.get('kind')}: {ev.get('title')}")
-                bus.send({"type": "companion_life.pulse", "event": ev})
+                bus.send({
+                    "type": "companion_life.pulse",
+                    "event": ev,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": engine.status(),
+                })
+            # Фоновый проактивный самоанализ (если пользователь включил evolve и сейчас не занят)
+            if (
+                not ctx.get("user_busy")
+                and not ctx.get("fullscreen_active")
+                and getattr(self, "_mind", None) is not None
+                and hasattr(self._mind, "evolution")
+                and not getattr(self, "_proactive_evo_running", False)
+            ):
+                evo = self._mind.evolution
+                if evo.evolve_enabled():
+                    self._proactive_evo_running = True
+
+                    def _bg_evo() -> None:
+                        try:
+                            res = evo.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
+                            if isinstance(res, dict) and bus is not None:
+                                journal_log("разум", "proactive_evolution_pulse", detail=str(res.get("mode") or "bg"))
+                                new_cnt = int(res.get("new_ideas_count", 0) or 0)
+                                idea_ttl = str(res.get("latest_idea_title") or "").strip()
+                                st_cur = engine.status()
+                                if (
+                                    new_cnt > 0
+                                    and not st_cur.get("quiet_now")
+                                    and not st_cur.get("dnd_active")
+                                ):
+                                    ev_idea = {
+                                        "kind": "selfdev_idea",
+                                        "title": f"Новая идея саморазвития ({new_cnt})" if new_cnt > 1 else "Новая идея саморазвития",
+                                        "text": (
+                                            f"В фоновом самоанализе родилась идея: «{idea_ttl}»."
+                                            if idea_ttl
+                                            else "Фоновый самоанализ подготовил предложения по улучшению в разделе «Разум»."
+                                        ),
+                                        "emotion": "curious",
+                                        "ts": time.time(),
+                                        "suggested_action": {
+                                            "label": "Открыть Разум",
+                                            "action_type": "switch_page",
+                                            "payload": {"page": "mind"},
+                                        },
+                                    }
+                                    bus.send({
+                                        "type": "companion_life.pulse",
+                                        "event": ev_idea,
+                                        "mood_state": engine.mood_snapshot(),
+                                        "status": st_cur,
+                                    })
+                        except Exception:
+                            pass
+                        finally:
+                            self._proactive_evo_running = False
+
+                    threading.Thread(target=_bg_evo, daemon=True, name="noah-proactive-evo").start()
         except Exception:
             pass
 
     def _poll_workflows(self, bus) -> None:
-        """Тихий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
+        """Тихий неблокирующий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
         if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
             return
-        try:
-            from noah import DATA_DIR as _data_dir
-            from noah.workflow_builder import WorkflowEngine
+        if getattr(self, "_workflows_polling", False):
+            return
+        self._workflows_polling = True
 
-            eng = WorkflowEngine(_data_dir)
-            wfs = eng.list_workflows()
-            if not wfs:
-                return
-            metrics = None
+        def _run_wf_poll() -> None:
             try:
-                from noah.home_widgets import collect_system_metrics
-                metrics = collect_system_metrics(_data_dir)
+                from noah import DATA_DIR as _data_dir
+                from noah.workflow_builder import WorkflowEngine
+
+                eng = WorkflowEngine(_data_dir)
+                wfs = eng.list_workflows()
+                if not wfs:
+                    return
+                metrics = None
+                try:
+                    from noah.home_widgets import collect_system_metrics
+                    metrics = collect_system_metrics(_data_dir)
+                except Exception:
+                    pass
+                runs = eng.poll_triggers(metrics=metrics)
+                for r in runs:
+                    journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
+                    bus.send({
+                        "type": "automation.result",
+                        "ok": bool(r.get("ok")),
+                        "action": "wf_trigger",
+                        "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
+                        "workflows": eng.list_workflows(),
+                        "last_run": r,
+                    })
             except Exception:
                 pass
-            runs = eng.poll_triggers(metrics=metrics)
-            for r in runs:
-                journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
-                bus.send({
-                    "type": "automation.result",
-                    "ok": bool(r.get("ok")),
-                    "action": "wf_trigger",
-                    "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
-                    "workflows": eng.list_workflows(),
-                    "last_run": r,
-                })
-        except Exception:
-            pass
+            finally:
+                self._workflows_polling = False
+
+        threading.Thread(target=_run_wf_poll, daemon=True, name="noah-workflows-poll").start()
 
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
@@ -1247,8 +1401,8 @@ class NoahCore:
             keep.add("game_coach")
         if any(k in low for k in ("игр", "сейв", "сохранен", "game_saves", "коуч")):
             keep.update({"game_saves", "game_coach"})
-        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк", "обуч", "гид", "покажи как", "teach")):
-            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness", "teach_me_guide"})
+        if any(k in low for k in ("экран", "монитор", "скрин", "вид", "окн", "процесс", "сет", "соединен", "закрой", "блокир", "сон", "кофе", "не спи", "корзин", "клик", "нажми", "тема", "обои", "акцент", "панел", "реестр", "персонал", "автозапуск", "автостарт", "перевод", "переведи", "палитр", "быстрая команд", "яркость", "подсветк", "обуч", "гид", "покажи как", "teach", "таймер", "остров")):
+            keep.update({"screen_events", "list_connections", "close_process", "lock_screen", "sleep_pc", "empty_recycle_bin", "gui_agent", "setup_autostart", "os_personalize", "os_backup", "system_informer", "translate_screen", "quick_command", "game_coach", "set_brightness", "teach_me_guide", "keep_awake", "island_timer"})
         if any(k in low for k in ("громк", "звук", "микшер", "тише", "громче", "mute", "заглуш")):
             keep.update({"set_volume", "app_volume_mixer", "music_control"})
         if any(k in low for k in ("почт", "письм", "mail", "gmail", "яндекс", "ящик", "отправ")):
@@ -1486,11 +1640,14 @@ class NoahCore:
                 if off_res is not None and off_res.matched:
                     if bus is not None and off_res.hud:
                         try:
-                            bus.send({
+                            payload = {
                                 "type": "home.widgets",
                                 "action": off_res.action,
                                 "hud": off_res.hud,
-                            })
+                            }
+                            if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
+                                payload["enabled"] = (off_res.action == "offline_keep_awake_on")
+                            bus.send(payload)
                         except Exception:
                             pass
                     return {"role": "assistant", "content": off_res.reply}
@@ -1507,8 +1664,9 @@ class NoahCore:
                     profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
                     config=_cl_cfg,
                 )
-                _mood_res = _cl_eng.update_mood_from_interaction(last_user)
-                _hint = str(_mood_res.get("empathy_hint") or "").strip()
+                _cached_metrics = getattr(self, "_last_proactive_metrics", None)
+                _mood_res = _cl_eng.update_mood_from_interaction(last_user, metrics=_cached_metrics)
+                _hint = str(_mood_res.get("empathy_hint") or "").strip() or _cl_eng.prompt_tone_hint(last_user)
                 if _hint and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
                     messages = list(messages)
                     messages[0] = {**messages[0], "content": f"{messages[0].get('content', '')}\n[Тон ответа: {_hint}]"}
@@ -3261,9 +3419,17 @@ class NoahCore:
             )
             return {"action": act, **r}
 
-        if act == "resume_task":
+        if act in ("resume_task", "resume_parked"):
             r = store.resume_task(str(message.get("id") or ""))
-            return {"action": act, **r}
+            out = {"action": act, **r}
+            if r.get("ok"):
+                it = r.get("item") if isinstance(r.get("item"), dict) else {}
+                out["hud"] = {
+                    "badge": "▶",
+                    "title": "Возврат к задаче",
+                    "text": str(it.get("title") or r.get("summary") or "")[:64],
+                }
+            return out
 
         if act == "delete_parked":
             r = store.delete_parked(str(message.get("id") or ""))
@@ -3271,6 +3437,120 @@ class NoahCore:
 
         if act == "park_list":
             return {"ok": True, "action": act, "parked": store.list_parked()}
+
+        if act == "shelf_remove":
+            from noah.remote import list_shared_files, remove_shared_file
+            name = str(message.get("name") or "").strip()
+            r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
+            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+
+        if act == "keep_awake":
+            from noah.island_tools import get_keep_awake_controller
+            ctrl = get_keep_awake_controller()
+            mins = int(message.get("duration_min") or 0)
+            if message.get("toggle"):
+                res = ctrl.toggle(duration_min=mins, keep_display=True)
+            elif message.get("enabled") is True:
+                res = ctrl.enable(duration_min=mins, keep_display=True)
+            elif message.get("enabled") is False:
+                res = ctrl.disable()
+            else:
+                res = ctrl.status()
+            return {
+                "action": act,
+                **res,
+                "hud": {
+                    "badge": "☕" if res.get("enabled") else "🌙",
+                    "title": "Не спать: ВКЛ" if res.get("enabled") else "Не спать: ВЫКЛ",
+                    "text": str(res.get("summary") or "")[:64],
+                    "accent": "#F59E0B" if res.get("enabled") else "#64748B",
+                },
+            }
+
+        if act == "telemetry_sample":
+            from noah.island_tools import get_telemetry_sampler
+            tel = get_telemetry_sampler().sample(include_gpu=bool(message.get("include_gpu", True)))
+            return {"ok": True, "action": act, "telemetry": tel}
+
+        if act == "clipboard_list":
+            limit = max(1, min(25, int(message.get("limit") or 15)))
+            cpath = getattr(self, "_cliplog_path", None)
+            if not cpath:
+                from noah.paths import app_data_dir as _app_dd
+                cpath = _app_dd() / "cliplog.db"
+            items: list[dict] = []
+            try:
+                st = ClipStore(str(cpath))
+                items = st.recent(limit=limit)
+                st.close()
+            except Exception:
+                items = []
+            return {"ok": True, "action": act, "clipboard_items": items}
+
+        if act == "clipboard_copy":
+            from noah.actions.clip import _clipboard_write
+            txt = str(message.get("text") or "")
+            if not txt:
+                return {"ok": False, "action": act, "error": "Пустой текст."}
+            msg_out = _clipboard_write(txt)
+            return {
+                "ok": True,
+                "action": act,
+                "message": msg_out,
+                "hud": {"badge": "📋", "title": "В буфере обмена", "text": txt.replace("\n", " ")[:48], "accent": "#10B981"},
+            }
+
+        if act in ("timers_list", "timer_start", "timer_toggle", "timer_delete"):
+            from noah.island_tools import get_timer_manager
+            tmgr = get_timer_manager()
+            if act == "timer_start":
+                tm = tmgr.start_timer(
+                    minutes=float(message.get("minutes") or 5),
+                    label=str(message.get("label") or "Таймер"),
+                )
+                active, _ = tmgr.snapshot()
+                return {"ok": True, "action": act, "timer": tm, "timers": active}
+            if act == "timer_toggle":
+                tm = tmgr.toggle_timer(str(message.get("id") or ""))
+                active, _ = tmgr.snapshot()
+                return {"ok": tm is not None, "action": act, "timer": tm, "timers": active}
+            if act == "timer_delete":
+                ok_d = tmgr.remove_timer(str(message.get("id") or ""))
+                active, _ = tmgr.snapshot()
+                return {"ok": ok_d, "action": act, "timers": active}
+            active, finished = tmgr.snapshot()
+            return {"ok": True, "action": act, "timers": active, "finished": finished}
+
+        if act == "park_current":
+            active_win = ""
+            open_apps: list[str] = []
+            try:
+                from noah.ui.window_perch import enumerate_desktop_windows
+                wins = enumerate_desktop_windows(
+                    exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
+                )
+                titles = [str(getattr(w, "title", "") or "").strip() for w in wins if str(getattr(w, "title", "") or "").strip()]
+                if titles:
+                    active_win = titles[0][:140]
+                    open_apps = titles[:6]
+            except Exception:
+                pass
+            title = str(message.get("title") or active_win or f"Контекст от {time.strftime('%H:%M')}")
+            r = store.park_task(
+                title,
+                context="Быстрая парковка из Островка Ноя",
+                active_window=active_win,
+                open_apps=open_apps,
+            )
+            out = {"action": act, **r}
+            if r.get("ok"):
+                out["hud"] = {
+                    "badge": "📌",
+                    "title": "Окно запарковано",
+                    "text": title[:54],
+                    "accent": "#38BDF8",
+                }
+            return out
 
         if act == "avatar_beat":
             from noah.avatar_effects import compute_audio_beat
@@ -4281,14 +4561,32 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 pass
             bus.send({"type": "chat.status", "state": "idle",
                       "detail": "ошибка обработки запроса"})
-            bus.send({
+            _err_pkt: dict = {
                 "type": "chat.assistant",
+                "ok": False,
                 "text": f"Не удалось сформировать ответ: {type(_cexc).__name__}: {_cexc}",
                 "brain": "система",
                 "ts": time.time(),
                 "channel": message.get("channel"),
                 "rid": message.get("rid"),
-            })
+            }
+            try:
+                _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+                from noah.companion_life import CompanionLifeEngine
+                from noah import DATA_DIR as _data_dir
+                _err_pkt["mood_state"] = CompanionLifeEngine(
+                    _data_dir,
+                    profile=getattr(core, "_active_profile", lambda: "default")(),
+                    config=_lcfg,
+                ).mood_snapshot()
+                if bool(_lcfg.get("proactive_chat_followups", True)) and str(text or "").strip():
+                    _err_pkt["followups"] = [
+                        {"label": "🔁 Повторить запрос", "prompt": str(text)[:300]},
+                        {"label": "📊 Проверить систему", "prompt": "Проверь состояние локальных моделей, CPU, RAM и диска."},
+                    ]
+            except Exception:
+                pass
+            bus.send(_err_pkt)
             return
         if core._chat_seq != my_seq or (isinstance(result, dict) and result.get("cancelled")):
             bus.send({"type": "chat.status", "state": "idle",
@@ -4316,6 +4614,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         _asst_pkt = {
             "type": "chat.assistant",
+            "ok": bool(result.get("ok", True)) if isinstance(result, dict) else bool(str(answer or "").strip()),
             "text": str(answer),
             "brain": "main",
             "ts": time.time(),
@@ -4324,6 +4623,19 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         }
         if isinstance(result, dict) and isinstance(result.get("trace"), dict):
             _asst_pkt["trace"] = result["trace"]
+        try:
+            _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+            from noah.companion_life import CompanionLifeEngine, build_chat_followups
+            from noah import DATA_DIR as _data_dir
+            _asst_pkt["mood_state"] = CompanionLifeEngine(
+                _data_dir,
+                profile=getattr(core, "_active_profile", lambda: "default")(),
+                config=_lcfg,
+            ).mood_snapshot()
+            if bool(_lcfg.get("proactive_chat_followups", True)) and str(answer or "").strip():
+                _asst_pkt["followups"] = build_chat_followups(text, str(answer))
+        except Exception:
+            pass
         bus.send(_asst_pkt)
         return
 
@@ -4376,6 +4688,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                   "detail": f"генерирую альтернативный вариант №{variant}…"})
         ans = ""
         regen_trace = None
+        _reg_ok = True
         try:
             mem = getattr(core, "_memory", None)
             do_chat = getattr(core, "_do_chat", None)
@@ -4467,10 +4780,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
                 regen_trace = res.get("trace") if isinstance(res, dict) else None
         except Exception as _rexc:
+            _reg_ok = False
             ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
-        bus.send({
+        _reg_pkt = {
             "type": "chat.assistant",
+            "ok": _reg_ok and bool(str(ans or "").strip()),
             "text": str(ans),
             "brain": f"вариант №{variant}",
             "branch": True,
@@ -4479,7 +4794,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "ts": time.time(),
             "channel": message.get("channel") or "text",
             "rid": message.get("rid"),
-        })
+        }
+        try:
+            _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+            from noah.companion_life import CompanionLifeEngine, build_chat_followups
+            from noah import DATA_DIR as _data_dir
+            _reg_pkt["mood_state"] = CompanionLifeEngine(
+                _data_dir,
+                profile=getattr(core, "_active_profile", lambda: "default")(),
+                config=_lcfg,
+            ).mood_snapshot()
+            if bool(_lcfg.get("proactive_chat_followups", True)) and str(ans or "").strip():
+                if _reg_ok:
+                    _reg_pkt["followups"] = build_chat_followups(text, str(ans))
+                else:
+                    _reg_pkt["followups"] = [
+                        {"label": "🔁 Повторить запрос", "prompt": str(text)[:300]},
+                    ]
+        except Exception:
+            pass
+        bus.send(_reg_pkt)
         return
 
     # ---- v0.30.1 «Интерфейс работает»: панель просит данные и ядро
@@ -5959,30 +6293,69 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 profile=getattr(core, "_active_profile", lambda: "default")(),
                 config=life_cfg,
             )
-            if act == "evaluate":
-                metrics = None
-                try:
-                    from noah.home_widgets import collect_system_metrics
-                    metrics = collect_system_metrics(_data_dir)
-                except Exception:
-                    pass
-                pending_cnt = 0
-                try:
-                    if getattr(core, "_reminders", None):
-                        pending_cnt = len(core._reminders.pending(limit=20) or [])
-                except Exception:
-                    pass
+            if act in ("evaluate", "pulse_now"):
+                ctx = (
+                    core._collect_proactive_context()
+                    if hasattr(core, "_collect_proactive_context")
+                    else {}
+                )
+                metrics = ctx.get("metrics")
+                if metrics is None:
+                    try:
+                        from noah.home_widgets import collect_system_metrics
+                        metrics = collect_system_metrics(_data_dir)
+                    except Exception:
+                        metrics = None
+                pending_cnt = int(ctx.get("pending_reminders", 0) or 0)
+                if not pending_cnt:
+                    try:
+                        if getattr(core, "_reminders", None):
+                            pending_cnt = len(core._reminders.pending(limit=20) or [])
+                    except Exception:
+                        pass
                 ev = engine.evaluate(
                     metrics=metrics,
                     pending_reminders=pending_cnt,
+                    upcoming_reminder=ctx.get("upcoming_reminder"),
+                    open_tasks=int(ctx.get("open_tasks", 0) or 0),
+                    top_task_title=str(ctx.get("top_task_title") or ""),
+                    parked_title=str(ctx.get("parked_title") or ""),
+                    screen_activity=ctx.get("screen_activity"),
+                    peak_hour=ctx.get("peak_hour"),
+                    user_name=str(ctx.get("user_name") or ""),
                     force=bool(message.get("force", True)),
                 )
-                bus.send({"type": "companion_life.result", "ok": True, "action": act, "event": ev, "status": engine.status()})
+                bus.send({
+                    "type": "companion_life.result",
+                    "ok": True,
+                    "action": act,
+                    "event": ev,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": engine.status(),
+                })
+                return
+            if act == "feedback":
+                kind = str(message.get("kind") or "").strip()
+                accepted = bool(message.get("accepted", True))
+                st = engine.record_feedback(kind, accepted)
+                bus.send({
+                    "type": "companion_life.result",
+                    "ok": True,
+                    "action": act,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": st,
+                })
                 return
             if act == "set_dnd":
                 mins = int(message.get("minutes", 60) or 0)
                 st = engine.set_dnd(mins)
-                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": st})
+                bus.send({
+                    "type": "companion_life.result",
+                    "ok": True,
+                    "action": act,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": st,
+                })
                 return
             if act in ("enable", "disable", "toggle"):
                 cur_on = bool((life_cfg or {}).get("enabled", True))
@@ -5997,13 +6370,31 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     engine.update_config(fresh.get("companion_life"))
                 except Exception:
                     engine.set_enabled(new_on)
-                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": engine.status()})
+                bus.send({
+                    "type": "companion_life.result",
+                    "ok": True,
+                    "action": act,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": engine.status(),
+                })
                 return
             if act == "reset_today":
                 st = engine.reset_today()
-                bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": st})
+                bus.send({
+                    "type": "companion_life.result",
+                    "ok": True,
+                    "action": act,
+                    "mood_state": engine.mood_snapshot(),
+                    "status": st,
+                })
                 return
-            bus.send({"type": "companion_life.result", "ok": True, "action": act, "status": engine.status()})
+            bus.send({
+                "type": "companion_life.result",
+                "ok": True,
+                "action": act,
+                "mood_state": engine.mood_snapshot(),
+                "status": engine.status(),
+            })
             return
 
         if msg_type == "game_coach.action":

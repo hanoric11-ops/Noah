@@ -72,7 +72,7 @@ def parse_due(due: str) -> float | None:
     try:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is not None:
-            dt = dt.replace(tzinfo=None)
+            dt = dt.astimezone().replace(tzinfo=None)
         return dt.timestamp()
     except ValueError:
         pass
@@ -81,15 +81,26 @@ def parse_due(due: str) -> float | None:
     for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y",
                 "%d.%m %H:%M", "%d.%m"):
         try:
-            dt = datetime.strptime(s, fmt)
             if fmt in ("%d.%m %H:%M", "%d.%m"):
-                dt = dt.replace(year=now.year)
-                if dt < now:
-                    dt = dt.replace(year=now.year + 1)
-            elif fmt == "%d.%m.%Y":
-                dt = dt.replace(hour=9, minute=0)  # дата без времени → утро
-                if dt < now:
-                    return None
+                dt = None
+                for yr in range(now.year, now.year + 5):
+                    try:
+                        cand = datetime.strptime(f"{yr}.{s}", f"%Y.{fmt}")
+                        if fmt == "%d.%m":
+                            cand = cand.replace(hour=9, minute=0)
+                        if cand >= now:
+                            dt = cand
+                            break
+                    except ValueError:
+                        continue
+                if dt is None:
+                    continue
+            else:
+                dt = datetime.strptime(s, fmt)
+                if fmt == "%d.%m.%Y":
+                    dt = dt.replace(hour=9, minute=0)  # дата без времени → утро
+                    if dt < now:
+                        return None
             return dt.timestamp()
         except ValueError:
             continue

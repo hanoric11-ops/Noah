@@ -365,6 +365,8 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "helix_pii_scan": {"target": "Тест без секретов"},
         "helix_prompt_master": {"prompt": "Помоги с кодом", "goal": "concise", "run_ga": False},
         "helix_status": {},
+        "island_timer": {"action": "list"},
+        "keep_awake": {"action": "status"},
         "list_connections": {"limit": 5},
         "list_skills": {"name_query": "pdf"},
         "models_quant_plan": {"params_b": 4.0, "vram_gb": 8.0, "ctx": 4096},

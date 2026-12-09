@@ -129,6 +129,46 @@ def _is_git_url(val: str) -> bool:
     return s.startswith(("https://", "http://", "git@", "ssh://"))
 
 
+def _safe_extract_zip(zf, dest: str, *, max_files: int = 15000, max_total_bytes: int = 512 * 1024 * 1024) -> None:
+    """Безопасно распаковать ZIP (защита от Zip Slip, symlink-побегов и zip-бомб)."""
+    import shutil as _shutil
+    import stat as _stat
+    from pathlib import Path as _Path
+
+    dest_root = _Path(dest).resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    infos = zf.infolist()
+    if len(infos) > max_files:
+        raise ValueError(f"ZIP содержит слишком много файлов ({len(infos)} > {max_files})")
+    total_bytes = 0
+    for info in infos:
+        name = str(info.filename or "").replace("\\", "/")
+        if not name or name.startswith("/") or (len(name) >= 2 and name[1] == ":"):
+            raise ValueError(f"Опасный путь в ZIP: {info.filename!r}")
+        parts = [p for p in name.split("/") if p and p != "."]
+        if any(p == ".." for p in parts):
+            raise ValueError(f"Path traversal в ZIP: {info.filename!r}")
+        if not parts:
+            continue
+        mode = (info.external_attr >> 16) & 0o170000
+        if _stat.S_ISLNK(mode):
+            raise ValueError(f"Символьная ссылка в ZIP отклонена: {info.filename!r}")
+        target = (dest_root / _Path(*parts)).resolve()
+        if not target.is_relative_to(dest_root):
+            raise ValueError(f"Выход за пределы каталога в ZIP: {info.filename!r}")
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if info.file_size > 64 * 1024 * 1024:
+            raise ValueError(f"Слишком большой файл в ZIP ({info.file_size} Б): {info.filename!r}")
+        total_bytes += max(0, int(info.file_size or 0))
+        if total_bytes > max_total_bytes:
+            raise ValueError("Превышен суммарный лимит распаковки ZIP")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as dst:
+            _shutil.copyfileobj(src, dst, length=65536)
+
+
 def _fetch_remote_repo(url: str) -> tuple[str | None, str]:
     """Склонировать или скачать zip GitHub/Git репозитория в локальный кэш для archmap."""
     import io
@@ -189,7 +229,7 @@ def _fetch_remote_repo(url: str) -> tuple[str | None, str]:
                 if r.status_code == 200 and r.content:
                     os.makedirs(dest, exist_ok=True)
                     with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
-                        zf.extractall(dest)
+                        _safe_extract_zip(zf, dest)
                     subs = [os.path.join(dest, x) for x in os.listdir(dest)
                             if os.path.isdir(os.path.join(dest, x))]
                     return (subs[0] if len(subs) == 1 else dest), ""

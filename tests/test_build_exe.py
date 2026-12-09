@@ -22,8 +22,11 @@ def test_build_script_exists_and_parses():
 
 def test_build_script_structure():
     text = SCRIPT.read_text(encoding="utf-8")
-    # ключевые элементы сборки
-    assert "--onefile" in text and "--name" in text and "Noah" in text
+    # ключевые элементы сборки (LGPLv3-совместимый onedir + исключение GPL av)
+    assert "--onedir" in text and "--name" in text and "Noah" in text
+    assert "--exclude-module" in text and '"av"' in text
+    assert "Noah Personal Non-Commercial License" in text
+    assert "LICENSES" in text
     assert "run_noah.py" in text
     assert "build_manifest" in text  # runtime-манифест
     assert "PyInstaller" in text

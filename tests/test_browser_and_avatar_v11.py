@@ -248,8 +248,7 @@ async function runStyle(style) {
 console.log(JSON.stringify({
   noah: await runStyle('android'),
   aria: await runStyle('aria-3d'),
-  girl: await runStyle('anime-girl'),
-  boy: await runStyle('anime-boy'),
+  seed: await runStyle('seed-san'),
 }));
 """
     r = subprocess.run([node, "--input-type=module", "-e", script],
@@ -257,9 +256,9 @@ console.log(JSON.stringify({
     assert r.returncode == 0, f"Node probe failed: {r.stderr}"
     res = json.loads(r.stdout.strip().splitlines()[-1])
 
-    noah, aria, girl, boy = res["noah"], res["aria"], res["girl"], res["boy"]
+    noah, aria, seed = res["noah"], res["aria"], res["seed"]
     assert noah["mode"] == "glb" and noah["hasBones"] is True and "idle" in noah["clips"]
-    for ch in (aria, girl, boy):
+    for ch in (aria, seed):
         assert ch["mode"] == "vrm" and ch["hasBones"] is True and ch["bonesCount"] >= 19
         assert ch["upHeadForwardY"] > ch["downHeadForwardY"] + 0.15
         assert ch["lookYUp"] > ch["lookYDown"] + 0.5
