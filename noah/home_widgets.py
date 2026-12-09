@@ -39,6 +39,11 @@ _WEATHER_CACHE_LOCK = threading.Lock()
 _WEATHER_CACHE: dict[str, dict] = {}
 
 
+def _clean_text_field(raw: object, max_len: int = _MAX_TITLE_LEN) -> str:
+    txt = str(raw or "").replace("\u200b", "").replace("\ufeff", "").replace("\xa0", " ")
+    return " ".join(txt.split())[:max_len]
+
+
 def _sanitize_profile(profile: str | None) -> str:
     s = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(profile or "default")).strip("_")
     return s or "default"
@@ -114,7 +119,7 @@ class HomeWidgetsStore:
             return self._build_snapshot(self._load_unlocked())
 
     def add_task(self, title: str) -> dict:
-        clean = " ".join(str(title or "").split())[:_MAX_TITLE_LEN]
+        clean = _clean_text_field(title)
         if not clean:
             return {"ok": False, "error": "Введите текст задачи.", **self.snapshot()}
         with self._lock:
@@ -170,7 +175,7 @@ class HomeWidgetsStore:
             return {"ok": True, "removed": removed, **self._build_snapshot(data)}
 
     def add_note(self, text: str, category: str = "note") -> dict:
-        clean = " ".join(str(text or "").split())[:_MAX_TITLE_LEN]
+        clean = _clean_text_field(text)
         if not clean:
             return {"ok": False, "error": "Введите текст заметки.", **self.snapshot()}
         cat = "shopping" if str(category or "").strip().lower() in ("shopping", "покупки", "shop") else "note"
@@ -226,7 +231,7 @@ class HomeWidgetsStore:
         open_apps: list[str] | None = None,
         note: str = "",
     ) -> dict:
-        clean = " ".join(str(title or "").split())[:_MAX_TITLE_LEN]
+        clean = _clean_text_field(title)
         if not clean:
             return {"ok": False, "error": "Укажите название задачи для откладывания.", **self.snapshot()}
         with self._lock:
@@ -563,7 +568,12 @@ def get_home_weather(
     except Exception as exc:
         raw = f"Ошибка: {exc}"
 
-    ok = bool(raw) and not raw.lower().startswith("ошибка")
+    low_raw = raw.lower()
+    err_prefixes = (
+        "ошибка", "не удалось", "не найден", "укажите город",
+        "error", "failed", "timeout", "unavailable",
+    )
+    ok = bool(raw) and not low_raw.startswith(err_prefixes)
     summary = raw if not ok else _summarize_weather_text(raw, resolved)
     out = {
         "ok": ok,

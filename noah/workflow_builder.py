@@ -164,17 +164,22 @@ class WorkflowEngine:
         return {"workflows": [], "executions": [], "file_mtimes": {}, "kanban": []}
 
     def _save(self) -> None:
+        payload = {
+            "workflows": [asdict(w) for w in self._data["workflows"]],
+            "executions": list(self._data["executions"])[-40:],
+            "file_mtimes": dict(self._data["file_mtimes"]),
+            "kanban": list(self._data.get("kanban") or [])[:120],
+        }
         try:
+            from noah.atomic_io import atomic_write_json
             self._dir.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "workflows": [asdict(w) for w in self._data["workflows"]],
-                "executions": list(self._data["executions"])[-40:],
-                "file_mtimes": dict(self._data["file_mtimes"]),
-                "kanban": list(self._data.get("kanban") or [])[:120],
-            }
-            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            atomic_write_json(self._path, payload, indent=2)
         except Exception:
-            pass
+            try:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
 
     def list_workflows(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -305,7 +310,13 @@ class WorkflowEngine:
         safe_only: bool = False,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
-        ts = float(now_ts if now_ts is not None else time.time())
+        import math as _math
+        try:
+            ts = float(now_ts if now_ts is not None else time.time())
+            if not _math.isfinite(ts):
+                ts = time.time()
+        except (TypeError, ValueError):
+            ts = time.time()
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             target = next(
@@ -337,6 +348,11 @@ class WorkflowEngine:
                 break
             ctx["prev_output"] = out
 
+        last_out = str(step_results[-1].get("output") or "").strip() if step_results else ""
+        status_word = "выполнен" if all_ok else "завершился с ошибкой"
+        summary = f"Сценарий «{wf_name}» {status_word} ({len(step_results)}/{len(steps_copy)} шагов)"
+        if last_out:
+            summary += f": {last_out[:240]}"
         exec_rec = {
             "wf_id": wf_id,
             "wf_name": wf_name,
@@ -345,6 +361,7 @@ class WorkflowEngine:
             "ok": all_ok,
             "steps_done": len(step_results),
             "step_results": step_results,
+            "summary": summary,
         }
 
         with self._lock:
@@ -365,7 +382,18 @@ class WorkflowEngine:
         metrics: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Проверить расписание, системные пороги и изменения отслеживаемых файлов."""
-        ts = float(now_ts if now_ts is not None else time.time())
+        import math as _math
+
+        def _sfloat(v: Any, default: float) -> float:
+            if isinstance(v, bool) or v is None:
+                return default
+            try:
+                f = float(v)
+                return f if _math.isfinite(f) else default
+            except (TypeError, ValueError):
+                return default
+
+        ts = _sfloat(now_ts, time.time())
         to_run: list[tuple[str, str]] = []
 
         with self._lock:
@@ -376,26 +404,29 @@ class WorkflowEngine:
                 t = w.trigger_type
                 tcfg = w.trigger_config or {}
                 if t == "schedule":
-                    interval_min = max(1, int(tcfg.get("interval_min", 60) or 60))
-                    if ts - float(w.last_run_ts or 0.0) >= interval_min * 60.0:
+                    interval_min = max(1, int(round(_sfloat(tcfg.get("interval_min"), 60.0))))
+                    if ts - _sfloat(w.last_run_ts, 0.0) >= interval_min * 60.0:
                         to_run.append((w.id, f"расписание (каждые {interval_min} мин)"))
                 elif t == "system_alert" and isinstance(metrics, dict):
-                    cooldown_min = max(5, int(tcfg.get("cooldown_min", 60) or 60))
-                    if ts - float(w.last_run_ts or 0.0) < cooldown_min * 60.0:
+                    cooldown_min = max(5, int(round(_sfloat(tcfg.get("cooldown_min"), 60.0))))
+                    if ts - _sfloat(w.last_run_ts, 0.0) < cooldown_min * 60.0:
                         continue
-                    ram_th = float(tcfg.get("ram_pct_gte", 92) or 92)
-                    disk_th = float(tcfg.get("disk_free_gb_lt", 4) or 4)
-                    cpu_th = float(tcfg.get("cpu_pct_gte", 96) or 96)
+                    ram_th = _sfloat(tcfg.get("ram_pct_gte"), 92.0)
+                    disk_th = _sfloat(tcfg.get("disk_free_gb_lt"), 4.0)
+                    cpu_th = _sfloat(tcfg.get("cpu_pct_gte"), 96.0)
                     ram_v = metrics.get("ram_pct")
                     disk_v = metrics.get("disk_free_gb")
                     cpu_v = metrics.get("cpu_pct")
                     reasons = []
-                    if ram_v is not None and float(ram_v) >= ram_th:
-                        reasons.append(f"RAM {float(ram_v):.0f}% >= {ram_th:.0f}%")
-                    if disk_v is not None and float(disk_v) < disk_th:
-                        reasons.append(f"Диск {float(disk_v):.1f} ГБ < {disk_th:.1f} ГБ")
-                    if cpu_v is not None and float(cpu_v) >= cpu_th:
-                        reasons.append(f"CPU {float(cpu_v):.0f}% >= {cpu_th:.0f}%")
+                    rv = _sfloat(ram_v, float("nan"))
+                    dv = _sfloat(disk_v, float("nan"))
+                    cv = _sfloat(cpu_v, float("nan"))
+                    if _math.isfinite(rv) and rv >= ram_th:
+                        reasons.append(f"RAM {rv:.0f}% >= {ram_th:.0f}%")
+                    if _math.isfinite(dv) and dv < disk_th:
+                        reasons.append(f"Диск {dv:.1f} ГБ < {disk_th:.1f} ГБ")
+                    if _math.isfinite(cv) and cv >= cpu_th:
+                        reasons.append(f"CPU {cv:.0f}% >= {cpu_th:.0f}%")
                     if reasons:
                         to_run.append((w.id, "системный порог: " + ", ".join(reasons)))
                 elif t == "file_changed":

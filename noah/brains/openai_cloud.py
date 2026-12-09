@@ -409,19 +409,35 @@ class OpenAICompatProvider:
         h.update(_EXTRA_HEADERS.get(self.provider, {}))
         return h
 
+    @staticmethod
+    def _norm_content(val) -> str:
+        if val is None:
+            return ""
+        if isinstance(val, list):
+            parts = []
+            for blk in val:
+                if isinstance(blk, dict):
+                    t = blk.get("text") or blk.get("content") or ""
+                    if t:
+                        parts.append(str(t))
+                elif isinstance(blk, str) and blk:
+                    parts.append(blk)
+            return "\n".join(parts)
+        return str(val)
+
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         out = []
         for m in messages:
             role = m.get("role")
             if role == "system":
-                out.append({"role": "system", "content": m.get("content", "")})
+                out.append({"role": "system", "content": self._norm_content(m.get("content", ""))})
             elif role == "user":
-                out.append({"role": "user", "content": m.get("content", "")})
+                out.append({"role": "user", "content": self._norm_content(m.get("content", ""))})
             elif role == "assistant":
                 tcs = m.get("tool_calls") or []
                 # v0.30.8: content — ВСЕГДА строка (не null): часть
                 # OpenAI-совместимых серверов отклоняет null с tool_calls
-                entry = {"role": "assistant", "content": m.get("content") or ""}
+                entry = {"role": "assistant", "content": self._norm_content(m.get("content", ""))}
                 if tcs:
                     entry["tool_calls"] = [
                         {
@@ -439,7 +455,7 @@ class OpenAICompatProvider:
                 out.append({
                     "role": "tool",
                     "tool_call_id": m.get("tool_call_id") or "call_0",
-                    "content": str(m.get("content", "")),
+                    "content": self._norm_content(m.get("content", "")),
                 })
         return out
 

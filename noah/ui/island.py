@@ -856,11 +856,17 @@ class IslandModel:
 
     def set_confirm_pending(self, req: dict | None) -> None:
         if isinstance(req, dict) and req.get("id"):
+            try:
+                ts_val = float(req.get("ts") or time.monotonic())
+                if not math.isfinite(ts_val):
+                    ts_val = time.monotonic()
+            except (TypeError, ValueError):
+                ts_val = time.monotonic()
             self.confirm_pending = {
                 "id": str(req["id"]),
                 "action": str(req.get("action") or ""),
                 "title": str(req.get("title") or "Разрешить действие?"),
-                "ts": float(req.get("ts") or time.monotonic()),
+                "ts": ts_val,
             }
             self.last_activity_ts = time.monotonic()
         else:
@@ -1071,7 +1077,11 @@ class IslandModel:
             if isinstance(raw, dict):
                 name = str(raw.get("name") or os.path.basename(str(raw.get("path") or ""))).strip()
                 path = str(raw.get("path") or "").strip()
-                size = int(raw.get("size") or 0)
+                try:
+                    sf = float(raw.get("size") or 0)
+                    size = max(0, int(round(sf))) if math.isfinite(sf) else 0
+                except (TypeError, ValueError, OverflowError):
+                    size = 0
             else:
                 path = str(raw or "").strip()
                 name = os.path.basename(path)
@@ -1577,8 +1587,16 @@ class IslandModel:
 
         # 7. Ближайшее напоминание (с авто-определением ссылки на созвон)
         if isinstance(self.upcoming_reminder, dict) and self.upcoming_reminder.get("text"):
-            due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
-            when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else ptxt["rem_soon"]
+            try:
+                due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
+                if not math.isfinite(due_ts) or due_ts < 0:
+                    due_ts = 0.0
+            except (TypeError, ValueError):
+                due_ts = 0.0
+            try:
+                when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else ptxt["rem_soon"]
+            except (OSError, ValueError, OverflowError):
+                when = ptxt["rem_soon"]
             rtext = str(self.upcoming_reminder.get("text") or "").strip()
             rid = self.upcoming_reminder.get("id")
             return {

@@ -12489,6 +12489,11 @@ class Panel(QMainWindow):
             self._voice_stream_spoken = False
             self._flush_pending = False
             is_ok = bool(msg.get("ok", True)) and not bool(msg.get("cancelled", False))
+            if not final_text.strip():
+                if msg.get("cancelled"):
+                    final_text = "Генерация остановлена пользователем."
+                elif not is_ok:
+                    final_text = str(msg.get("error") or "Не удалось получить ответ.")
             if msg.get("branch"):
                 if not hasattr(self, "_regen_answers"):
                     self._regen_answers = []

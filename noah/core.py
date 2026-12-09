@@ -2438,7 +2438,10 @@ class NoahCore:
             r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
             low,
         )
-        if m_file and not _re.search(r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй)\b", low):
+        if m_file and not _re.search(
+            r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй|объясни|дополни|исправь|отредактируй|переведи|посчитай)\b",
+            low,
+        ):
             verb = m_file.group(1)
             q = m_file.group(2).strip(" «»\"'")
             if not q:
@@ -3836,11 +3839,12 @@ class NoahCore:
             if not txt:
                 return {"ok": False, "action": act, "error": "Пустой текст."}
             msg_out = _clipboard_write(txt)
+            ok_clip = not str(msg_out or "").lower().startswith(("ошибка", "не удалось", "недоступ"))
             return {
-                "ok": True,
+                "ok": ok_clip,
                 "action": act,
                 "message": msg_out,
-                "hud": {"badge": "📋", "title": "В буфере обмена", "text": txt.replace("\n", " ")[:48], "accent": "#10B981"},
+                "hud": {"badge": "📋", "title": "В буфере обмена" if ok_clip else "Ошибка буфера", "text": txt.replace("\n", " ")[:48], "accent": "#10B981" if ok_clip else "#EF4444"},
             }
 
         if act in ("timers_list", "timer_start", "timer_toggle", "timer_delete"):
@@ -3848,8 +3852,10 @@ class NoahCore:
             tmgr = get_timer_manager()
             if act == "timer_start":
                 import math as _math
+                raw_min = message.get("minutes")
+                if isinstance(raw_min, bool):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
                 try:
-                    raw_min = message.get("minutes")
                     mins_f = 5.0 if raw_min is None else float(raw_min)
                 except (TypeError, ValueError):
                     return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
@@ -3910,13 +3916,15 @@ class NoahCore:
             return out
 
         if act == "avatar_beat":
+            import math as _math
             from noah.avatar_effects import compute_audio_beat
             pcm = message.get("pcm")
-            if pcm is not None:
-                lvl = compute_audio_beat(bytes(pcm) if not isinstance(pcm, (bytes, bytearray)) else pcm)
+            if isinstance(pcm, (bytes, bytearray, memoryview)):
+                lvl = compute_audio_beat(bytes(pcm))
             else:
                 try:
-                    lvl = max(0.0, min(1.0, float(message.get("level") or 0.0)))
+                    raw_l = float(message.get("level") or 0.0)
+                    lvl = max(0.0, min(1.0, raw_l)) if _math.isfinite(raw_l) else 0.0
                 except Exception:
                     lvl = 0.0
             return {"ok": True, "action": act, "beat_level": lvl}
@@ -5235,6 +5243,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     # Контрольный повтор, если малая модель всё же выдала почти идентичную строку
                     norm_ans = " ".join(ans.lower().split())
                     if ans and any(" ".join(p.lower().split()) == norm_ans for p in prev_answers):
+                        try:
+                            reset_pkt: dict = {"type": "chat.delta", "text": "", "reset": True}
+                            if message.get("rid") is not None:
+                                reset_pkt["rid"] = str(message.get("rid"))
+                            if pinned_sid:
+                                reset_pkt["session"] = str(pinned_sid)
+                            bus.send(reset_pkt)
+                        except Exception:
+                            pass
                         regen_msgs[0]["content"] += (
                             "\nВАЖНО: Твоя предыдущая попытка совпала с уже показанным ответом! "
                             "Начни с совершенно другого вступления и измени порядок пунктов/примеров."

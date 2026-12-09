@@ -352,7 +352,7 @@ def safe_calc_expression(expr: str) -> str | None:
     def _eval(node: ast.AST) -> float:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
             return float(node.value)
         if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
             return _SAFE_OPS[type(node.op)](_eval(node.operand))
@@ -398,10 +398,15 @@ class RecentPaletteStore:
             cur = [x for x in self.load() if x != cid]
             cur.insert(0, cid)
             try:
+                from noah.atomic_io import atomic_write_json
                 self._path.parent.mkdir(parents=True, exist_ok=True)
-                self._path.write_text(json.dumps(cur[:25], ensure_ascii=False), encoding="utf-8")
+                atomic_write_json(self._path, cur[:25], indent=None)
             except Exception:
-                pass
+                try:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    self._path.write_text(json.dumps(cur[:25], ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
 
 
 def search_palette_commands(
@@ -462,11 +467,11 @@ def search_palette_commands(
 
     results.sort(key=lambda it: it[0], reverse=True)
     lim = max(1, min(50, int(10 if limit is None else limit)))
-    out = [item[1] for item in results[:lim]]
 
-    # 3. Всегда предлагаем отправить произвольный текст прямо в чат Ноя
-    if q and not q.startswith("="):
-        clean_q = q.lstrip(">@#").strip() or q
+    # 3. Всегда предлагаем отправить произвольный текст прямо в чат Ноя (резервируем слот)
+    clean_q = q.lstrip(">@#").strip() if (q and not q.startswith("=")) else ""
+    if clean_q and lim >= 2:
+        out = [item[1] for item in results[:lim - 1]]
         out.append({
             "id": "chat.ask",
             "title": f"Спросить Ноя: «{clean_q[:48]}»",
@@ -475,8 +480,9 @@ def search_palette_commands(
             "icon": "✨",
             "payload": {"kind": "chat", "text": clean_q, "ts": time.time()},
         })
+        return out[:lim]
 
-    return out[:lim]
+    return [item[1] for item in results[:lim]]
 
 
 def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], parent=None):

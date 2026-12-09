@@ -279,7 +279,9 @@ class GatewayRouter:
             if chat_id:
                 req["chat_id"] = str(chat_id)
             res = core.handle_message(req) or {}
-            reply_text = str(res.get("content") or res.get("text") or res.get("reply") or "").strip()
+            reply_text = str(
+                res.get("content") or res.get("text") or res.get("reply") or res.get("error") or ""
+            ).strip()
             outcome = "ok"
         else:
             reply_text = (
@@ -402,11 +404,16 @@ class GatewayRouter:
                     if cmd_res and cmd_res.get("handled"):
                         sent_cmd = False
                         if reply_back and cmd_res.get("reply") and chat_id:
-                            s_ok, _ = tg._api(
-                                cfg, "POST", f"/bot{cfg['token']}/sendMessage",
-                                json={"chat_id": chat_id, "text": str(cmd_res["reply"])[:4000]},
-                            )
-                            sent_cmd = bool(s_ok)
+                            chunks = tg.split_telegram_text(str(cmd_res["reply"]), max_len=4000)
+                            sent_cmd = bool(chunks)
+                            for part in chunks:
+                                s_ok, _ = tg._api(
+                                    cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                                    json={"chat_id": chat_id, "text": part},
+                                )
+                                sent_cmd = sent_cmd and bool(s_ok)
+                                if not s_ok:
+                                    break
                         results.append({
                             "update_id": uid,
                             "tier": scope.tier,
@@ -444,11 +451,16 @@ class GatewayRouter:
             r = self.dispatch_incoming("telegram", sender, text, core=core, chat_id=chat_id)
             sent_back = False
             if reply_back and core is not None and r.get("ok") and r.get("reply") and chat_id:
-                s_ok, _s_data = tg._api(
-                    cfg, "POST", f"/bot{cfg['token']}/sendMessage",
-                    json={"chat_id": chat_id, "text": str(r["reply"])[:4000]},
-                )
-                sent_back = bool(s_ok)
+                chunks = tg.split_telegram_text(str(r["reply"]), max_len=4000)
+                sent_back = bool(chunks)
+                for part in chunks:
+                    s_ok, _s_data = tg._api(
+                        cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                        json={"chat_id": chat_id, "text": part},
+                    )
+                    sent_back = sent_back and bool(s_ok)
+                    if not s_ok:
+                        break
             if callable(on_notice):
                 try:
                     on_notice({
@@ -529,11 +541,17 @@ class GatewayRouter:
             r = self.dispatch_incoming("discord", sender, text, core=core, chat_id=cfg["channel"])
             sent_back = False
             if reply_back and core is not None and r.get("ok") and r.get("reply"):
-                s_ok, _ = dc._api(
-                    cfg, "POST", f"/channels/{cfg['channel']}/messages",
-                    json={"content": str(r["reply"])[:1900]},
-                )
-                sent_back = bool(s_ok)
+                from noah.actions.telegram import split_telegram_text as _split_chunks
+                d_chunks = _split_chunks(str(r["reply"]), max_len=1900)
+                sent_back = bool(d_chunks)
+                for d_part in d_chunks:
+                    s_ok, _ = dc._api(
+                        cfg, "POST", f"/channels/{cfg['channel']}/messages",
+                        json={"content": d_part},
+                    )
+                    sent_back = sent_back and bool(s_ok)
+                    if not s_ok:
+                        break
             if callable(on_notice):
                 try:
                     on_notice({

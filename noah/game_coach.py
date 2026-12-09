@@ -170,13 +170,18 @@ class GameCoachEngine:
 
     def _save(self) -> None:
         try:
+            from noah.atomic_io import atomic_write_json
             self._dir.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(self._state, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            atomic_write_json(self._path, self._state, indent=2)
         except Exception:
-            pass
+            try:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(
+                    json.dumps(self._state, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
     def detect_active_game(
         self,
@@ -185,7 +190,13 @@ class GameCoachEngine:
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         """Определить запущенную игру из переданных заголовков или живых окон ОС."""
-        ts = float(now_ts if now_ts is not None else time.time())
+        import math as _math
+        try:
+            ts = float(now_ts if now_ts is not None else time.time())
+            if not _math.isfinite(ts):
+                ts = time.time()
+        except (TypeError, ValueError):
+            ts = time.time()
         titles = list(window_titles or [])
         if not titles:
             try:
@@ -314,10 +325,22 @@ class GameCoachEngine:
             else:
                 prompt_parts.append("Дай короткую и практичную подсказку по текущей игровой ситуации на 2–4 пункта.")
             try:
-                res_chat = router.chat([{"role": "user", "content": "\n".join(prompt_parts)}])
+                import inspect as _insp
+                _chat_fn = router.chat
+                _sig = _insp.signature(_chat_fn)
+                _params = _sig.parameters
+                _accepts_kw = any(p.kind == _insp.Parameter.VAR_KEYWORD for p in _params.values())
+                _kw: dict[str, Any] = {}
+                if _accepts_kw or "tools" in _params:
+                    _kw["tools"] = None
+                if _accepts_kw or "task_profile" in _params:
+                    _kw["task_profile"] = "simple"
+                res_chat = _chat_fn([{"role": "user", "content": "\n".join(prompt_parts)}], **_kw)
                 if isinstance(res_chat, tuple) and res_chat[0]:
-                    advice = str(res_chat[0]).strip()
-                    model_used = str(res_chat[2] or "local-llm") if len(res_chat) > 2 else "local-llm"
+                    cand_adv = str(res_chat[0]).strip()
+                    if cand_adv and not cand_adv.lower().startswith(("ошибка", "error:", "(no response", "не удалось подключ")):
+                        advice = cand_adv
+                        model_used = str(res_chat[2] or "local-llm") if len(res_chat) > 2 else "local-llm"
             except Exception:
                 advice = ""
 
