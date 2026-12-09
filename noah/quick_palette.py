@@ -531,7 +531,8 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
             fv.addWidget(self.input)
 
             self.list_w = QListWidget()
-            self.list_w.setMaximumHeight(290)
+            self.list_w.setMinimumHeight(248)
+            self.list_w.setMaximumHeight(350)
             self.list_w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             self.list_w.setTextElideMode(Qt.ElideRight)
             self.list_w.setStyleSheet(
@@ -592,13 +593,78 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
                 recent_ids = []
             self._items = search_palette_commands(text, recent_ids=recent_ids)
             self.list_w.clear()
+            try:
+                from noah.ui import icons as _icons_mod
+            except Exception:
+                _icons_mod = None
+            _cat_icons = {
+                "voice": "mic",
+                "vision": "eye",
+                "media": "play",
+                "timer": "timer",
+                "nav": "home",
+                "chat": "chat",
+                "mind": "brain",
+                "system": "settings",
+                "file": "folder",
+                "calc": "zap",
+                "proactive": "sparkle",
+            }
+            _icon_glyph_map = {
+                "🎙": "mic",
+                "🎤": "mic",
+                "🌐": "translate",
+                "🎵": "play",
+                "⏭": "skip-next",
+                "🎮": "eye",
+                "🧠": "brain",
+                "🍅": "pomodoro",
+                "⏱": "timer",
+                "☕": "coffee",
+                "📸": "camera",
+                "📁": "folder",
+                "🧹": "broom",
+                "🔒": "lock",
+            }
             for cmd in self._items:
-                lbl = f"{cmd.get('icon', '⚡')}  {cmd.get('title', '')}  —  {cmd.get('subtitle', '')}"
+                title = str(cmd.get("title", "") or "")
+                sub = str(cmd.get("subtitle", "") or "")
+                lbl = f"{title}  —  {sub}" if sub else title
                 it = QListWidgetItem(lbl)
+                ic = None
+                if _icons_mod is not None:
+                    raw_ic = str(cmd.get("icon") or "")
+                    cid = str(cmd.get("id") or "").lower()
+                    cat = str(cmd.get("category") or "").lower()
+                    iname = _icon_glyph_map.get(raw_ic) or _cat_icons.get(cat)
+                    if not iname:
+                        if "dictat" in cid or "voice" in cid or "mic" in cid:
+                            iname = "mic"
+                        elif "translat" in cid:
+                            iname = "translate"
+                        elif "media" in cid:
+                            iname = "play"
+                        elif "coach" in cid or "screen" in cid:
+                            iname = "eye"
+                        elif "graph" in cid or "mind" in cid or "mem" in cid:
+                            iname = "brain"
+                        else:
+                            iname = "sparkle"
+                    try:
+                        ic = _icons_mod.qicon(iname, size=15, color="#7dd3fc")
+                    except Exception:
+                        ic = None
+                if ic is not None:
+                    it.setIcon(ic)
+                else:
+                    it.setText(f"• {lbl}")
                 it.setData(Qt.UserRole, cmd)
                 self.list_w.addItem(it)
             if self.list_w.count() > 0:
                 self.list_w.setCurrentRow(0)
+                row_h = max(30, self.list_w.sizeHintForRow(0))
+                vis_rows = min(8, max(3, self.list_w.count()))
+                self.list_w.setFixedHeight(vis_rows * row_h + 12)
             self.adjustSize()
 
         def _run_selected(self) -> None:

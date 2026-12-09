@@ -119,6 +119,8 @@ _ICONS = {
               '<path d="m6.5 14.5 3.2-3.5 3 2.5 4.8-5.5"/>'),
     "clipboard": ('<rect x="5" y="5" width="14" height="16" rx="2"/>'
                   '<path d="M9 3.5h6v3H9z"/><path d="M8.5 11h7M8.5 15h5"/>'),
+    "copy": ('<rect x="9" y="9" width="11" height="11" rx="2"/>'
+             '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
     "skip-back": ('<path d="M6 6v12"/><path d="M18 6.5 9.5 12 18 17.5V6.5Z"/>'),
     "play-pause": ('<path d="M5 6.5 12 12 5 17.5V6.5Z"/>'
                    '<path d="M15 6.5v11M19 6.5v11"/>'),

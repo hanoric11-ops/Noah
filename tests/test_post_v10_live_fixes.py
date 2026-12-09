@@ -138,15 +138,21 @@ def test_avatar_2d_aria_and_android_no_invalid_qt_methods(monkeypatch):
         ("PySide6.QtWidgets", fake_qtwidgets),
     ):
         monkeypatch.setitem(sys.modules, k, mod)
-    monkeypatch.delitem(sys.modules, "noah.ui.avatar", raising=False)
-
-    import noah.ui.avatar as avmod
-    av = avmod.Avatar(size=180, renderer="qpainter", embedded=True)
-    for st in ("android", "aria-3d"):
-        av.set_style(st)
-        av.set_speaking(True, 0.7)
-        av.set_emotion("happy")
-        av.paintEvent(None)
+    prev_av = sys.modules.get("noah.ui.avatar")
+    sys.modules.pop("noah.ui.avatar", None)
+    try:
+        import noah.ui.avatar as avmod
+        av = avmod.Avatar(size=180, renderer="qpainter", embedded=True)
+        for st in ("android", "aria-3d"):
+            av.set_style(st)
+            av.set_speaking(True, 0.7)
+            av.set_emotion("happy")
+            av.paintEvent(None)
+    finally:
+        if prev_av is not None:
+            sys.modules["noah.ui.avatar"] = prev_av
+        else:
+            sys.modules.pop("noah.ui.avatar", None)
 
 
 def test_web3d_glb_normalization_framing_and_stage_bg():

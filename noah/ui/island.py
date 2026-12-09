@@ -940,9 +940,19 @@ class IslandModel:
         clean: list[dict] = []
         for s in (sessions or [])[:12]:
             if isinstance(s, dict) and s.get("name"):
-                raw_v = s.get("volume_pct", 100)
+                if "volume_pct" in s and s.get("volume_pct") is not None:
+                    raw_v = s.get("volume_pct")
+                    scale_unit = False
+                elif "volume" in s and s.get("volume") is not None:
+                    raw_v = s.get("volume")
+                    scale_unit = True
+                else:
+                    raw_v = 100
+                    scale_unit = False
                 try:
                     vf = 100.0 if raw_v is None else float(raw_v)
+                    if math.isfinite(vf) and scale_unit and 0.0 <= vf <= 1.0:
+                        vf *= 100.0
                     vp = 100 if not math.isfinite(vf) else max(0, min(100, int(round(vf))))
                 except (TypeError, ValueError):
                     vp = 100
@@ -1057,9 +1067,12 @@ class IslandModel:
         }
         clean: list[dict] = []
         for it in (items or [])[:12]:
-            if isinstance(it, dict) and it.get("name"):
-                nm = str(it["name"])
-                pth = str(it.get("path") or "").strip() or prev_paths.get(nm, "")
+            if isinstance(it, dict):
+                raw_p = str(it.get("path") or "").strip()
+                nm = str(it.get("name") or it.get("title") or os.path.basename(raw_p)).strip()
+                if not nm:
+                    continue
+                pth = raw_p or prev_paths.get(nm, "")
                 try:
                     sz = max(0, int(it.get("size") or 0))
                 except (TypeError, ValueError):
@@ -1649,6 +1662,9 @@ def create_island_widget(parent=None):
     _QEvent = getattr(_qtcore, "QEvent", None)
     _QSize = getattr(_qtcore, "QSize", None)
     from noah.ui import icons as _icons_mod
+    import PySide6.QtGui as _qtgui
+    _QFontMetrics = getattr(_qtgui, "QFontMetrics", None)
+    _QPixmap = getattr(_qtgui, "QPixmap", None)
     from PySide6.QtGui import (
         QColor,
         QCursor,
@@ -1829,9 +1845,9 @@ def create_island_widget(parent=None):
         timer_action_requested = Signal(str, dict)
         settings_changed = Signal(dict)
 
-        _COMPACT_W = 274
+        _COMPACT_W = 318
         _COMPACT_H = 38
-        _MINIMAL_W = 216
+        _MINIMAL_W = 228
         _MINIMAL_H = 34
         _EXPANDED_W = 608
         _EXPANDED_H = 264
@@ -1858,6 +1874,7 @@ def create_island_widget(parent=None):
             self._privacy_cam = False
             self._meeting_url = ""
             self._pet_enabled = True
+            self._use_pet_glyph = True
             self._pet_state = "idle"
             self._pet_frame = 0
             self._confirm_id = ""
@@ -1925,6 +1942,8 @@ def create_island_widget(parent=None):
                 "color: #93C5FD; font-size: 10px; font-weight: 600; "
                 "background: rgba(56,189,248,0.14); border-radius: 7px; padding: 1px 6px;"
             )
+            if _QSizePolicy is not None and hasattr(self._wing_lbl, "setSizePolicy") and hasattr(_QSizePolicy, "Maximum"):
+                self._wing_lbl.setSizePolicy(_QSizePolicy.Maximum, _QSizePolicy.Fixed)
             self._wing_lbl.hide()
 
             self._eq_spacer = QWidget(self)
@@ -2241,6 +2260,10 @@ def create_island_widget(parent=None):
                 "QListWidget::item { padding: 3px 6px; border-radius: 5px; }"
                 "QListWidget::item:selected { background: rgba(56,189,248,0.28); }"
             )
+            if hasattr(self._shelf_list, "setHorizontalScrollBarPolicy") and hasattr(Qt, "ScrollBarAlwaysOff"):
+                self._shelf_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            if hasattr(self._shelf_list, "setTextElideMode") and hasattr(Qt, "ElideRight"):
+                self._shelf_list.setTextElideMode(Qt.ElideRight)
             self._shelf_list.itemDoubleClicked.connect(self._open_shelf_item)
             self._shelf_list.setContextMenuPolicy(Qt.CustomContextMenu)
             self._shelf_list.customContextMenuRequested.connect(self._shelf_item_menu)
@@ -2280,7 +2303,11 @@ def create_island_widget(parent=None):
             self._tmr_min_spin.setRange(1, 360)
             self._tmr_min_spin.setValue(10)
             self._tmr_min_spin.setSuffix("м")
-            self._tmr_min_spin.setFixedSize(52, 22)
+            self._tmr_min_spin.setFixedSize(48, 22)
+            if hasattr(self._tmr_min_spin, "setButtonSymbols") and hasattr(QSpinBox, "NoButtons"):
+                self._tmr_min_spin.setButtonSymbols(QSpinBox.NoButtons)
+            if hasattr(self._tmr_min_spin, "setAlignment") and hasattr(Qt, "AlignCenter"):
+                self._tmr_min_spin.setAlignment(Qt.AlignCenter)
             self._tmr_min_spin.setStyleSheet(
                 "QSpinBox { background: rgba(15,24,42,0.9); color: #F1F5F9; "
                 "border: 1px solid rgba(56,189,248,0.25); border-radius: 7px; padding: 0 4px; font-size: 11px; }"
@@ -2305,6 +2332,10 @@ def create_island_widget(parent=None):
                 "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
                 "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
             )
+            if hasattr(self._timers_list, "setHorizontalScrollBarPolicy") and hasattr(Qt, "ScrollBarAlwaysOff"):
+                self._timers_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            if hasattr(self._timers_list, "setTextElideMode") and hasattr(Qt, "ElideRight"):
+                self._timers_list.setTextElideMode(Qt.ElideRight)
             self._timers_list.itemClicked.connect(self._toggle_clicked_timer)
             self._timers_list.itemDoubleClicked.connect(self._remove_clicked_timer)
             tv.addWidget(self._timers_list, 1)
@@ -2376,6 +2407,10 @@ def create_island_widget(parent=None):
                 "QListWidget { background: rgba(12,19,34,0.85); color: #E2E8F0; "
                 "border: 1px solid rgba(56,189,248,0.18); border-radius: 8px; font-size: 11px; padding: 2px; }"
             )
+            if hasattr(self._mixer_list, "setHorizontalScrollBarPolicy") and hasattr(Qt, "ScrollBarAlwaysOff"):
+                self._mixer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            if hasattr(self._mixer_list, "setTextElideMode") and hasattr(Qt, "ElideRight"):
+                self._mixer_list.setTextElideMode(Qt.ElideRight)
             self._mixer_list.itemClicked.connect(self._step_mixer_app_down)
             self._mixer_list.itemDoubleClicked.connect(self._toggle_mixer_app_mute)
             self._mixer_list.setToolTip("Клик — убавить громкость приложения на 15%; двойной клик — Mute/Unmute")
@@ -2410,6 +2445,10 @@ def create_island_widget(parent=None):
                 "QListWidget::item { padding: 3px 6px; border-radius: 5px; }"
                 "QListWidget::item:hover { background: rgba(56,189,248,0.22); }"
             )
+            if hasattr(self._clip_list, "setHorizontalScrollBarPolicy") and hasattr(Qt, "ScrollBarAlwaysOff"):
+                self._clip_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            if hasattr(self._clip_list, "setTextElideMode") and hasattr(Qt, "ElideRight"):
+                self._clip_list.setTextElideMode(Qt.ElideRight)
             self._clip_list.itemClicked.connect(self._copy_clicked_clip)
             cv.addWidget(self._clip_list, 1)
             self._tabs_stack.addWidget(pg_clip)
@@ -3118,8 +3157,21 @@ def create_island_widget(parent=None):
                     self._timers_list.addItem(ph_t)
                 else:
                     for t in timers_list:
-                        icon_s = "⏸" if t["paused"] else "⏱"
-                        item_t = QListWidgetItem(f"{icon_s} {t['remaining_str']} · {t['label']} ({int(t['progress'] * 100)}%)")
+                        try:
+                            ic_t = _icons_mod.qicon(
+                                "play-pause" if t["paused"] else "timer",
+                                size=13,
+                                color="#FDE68A" if t["paused"] else "#38BDF8",
+                            )
+                        except Exception:
+                            ic_t = None
+                        base_t = f"{t['remaining_str']} · {t['label']} ({int(t['progress'] * 100)}%)"
+                        if ic_t is not None and hasattr(QListWidgetItem, "setIcon"):
+                            item_t = QListWidgetItem(base_t)
+                            item_t.setIcon(ic_t)
+                        else:
+                            icon_s = "||" if t["paused"] else ">"
+                            item_t = QListWidgetItem(f"{icon_s} {base_t}")
                         item_t.setData(Qt.UserRole, t["id"])
                         item_t.setToolTip(ptxt["timer_item_tip"])
                         self._timers_list.addItem(item_t)
@@ -3239,15 +3291,88 @@ def create_island_widget(parent=None):
                     or bool(conf)
                 )
             )
-            self._badge_lbl.setText("" if use_pet_glyph else str(d.get("badge") or "✦"))
+            self._use_pet_glyph = bool(use_pet_glyph)
+            raw_badge = str(d.get("badge") or "✦")
+            badge_pm = None
+            if not use_pet_glyph:
+                badge_icon_map = {
+                    "🍅": "pomodoro",
+                    "⏱": "timer",
+                    "🗂": "shelf",
+                    "🔔": "bell",
+                    "🎤": "mic",
+                    "🧠": "brain",
+                    "⚙": "settings",
+                    "🔊": "volume-up",
+                    "⚠": "warning",
+                    "📹": "video",
+                    "📋": "clipboard",
+                    "📌": "pin",
+                    "🎨": "pipette",
+                    "♪": "volume-up",
+                    "🪫": "zap",
+                    "🔋": "zap",
+                }
+                mode_icon_map = {
+                    "pomodoro": "pomodoro",
+                    "timer": "timer",
+                    "shelf": "shelf",
+                    "media": "volume-up",
+                    "reminder": "bell",
+                    "proactive": "sparkle",
+                }
+                b_iname = badge_icon_map.get(raw_badge) or mode_icon_map.get(str(d.get("mode") or ""))
+                if b_iname:
+                    try:
+                        badge_pm = _icons_mod.qpixmap(b_iname, size=14, color=self._accent)
+                    except Exception:
+                        badge_pm = None
+            if use_pet_glyph:
+                if _QPixmap is not None and hasattr(self._badge_lbl, "setPixmap"):
+                    self._badge_lbl.setPixmap(_QPixmap())
+                self._badge_lbl.setText("")
+            elif badge_pm is not None and hasattr(self._badge_lbl, "setPixmap"):
+                self._badge_lbl.setText("")
+                self._badge_lbl.setPixmap(badge_pm)
+            else:
+                if _QPixmap is not None and hasattr(self._badge_lbl, "setPixmap"):
+                    self._badge_lbl.setPixmap(_QPixmap())
+                self._badge_lbl.setText(raw_badge)
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
-            self._title_lbl.setText(str(d.get("title") or "Ной"))
             self._sub_lbl.setText(str(d.get("subtitle") or ""))
 
             wing = str(d.get("right_wing") or "").strip()
-            self._wing_lbl.setText(wing)
-            self._wing_lbl.setVisible(bool(wing) and not (self.model.minimal_mode and not self._expanded))
+            wing_ui = (
+                wing.replace("⏱ ", "")
+                .replace("☕", "⚡")
+                .replace("🗂 ", "#")
+                .replace("🪫 ", "BAT ")
+                .strip()
+            )
+            cw_now = self._EXPANDED_W if self._expanded else self._compact_size()[0]
+            show_wing = bool(wing_ui) and (self._expanded or not (self.model.minimal_mode or bool(d.get("show_media_controls"))))
+            self._wing_lbl.setText(wing_ui)
+            self._wing_lbl.setVisible(show_wing)
             self._eq_spacer.setVisible(self._audio_bars_on)
+
+            raw_title = str(d.get("title") or "Ной")
+            if _QFontMetrics is not None and hasattr(self._title_lbl, "font") and hasattr(Qt, "ElideRight"):
+                try:
+                    # Вычисляем ширину top_row, свободную под заголовок (учитываем bold 700 QSS шрифт)
+                    reserve = 28 + 20 + 24 + 24 + 80  # margins + badge + mic + open + spacing + bold slack
+                    if self._expanded or self.model.pinned:
+                        reserve += 32  # pin button
+                    if self._audio_bars_on:
+                        reserve += 32
+                    if show_wing:
+                        wing_w = (_QFontMetrics(self._wing_lbl.font()).horizontalAdvance(wing_ui) + 30) if hasattr(self._wing_lbl, "font") else 92
+                        reserve += max(64, min(168, wing_w))
+                    avail_tw = max(68, int((cw_now - reserve) * 0.90))
+                    self._title_lbl.setText(_QFontMetrics(self._title_lbl.font()).elidedText(raw_title, Qt.ElideRight, avail_tw))
+                except Exception:
+                    self._title_lbl.setText(raw_title)
+            else:
+                self._title_lbl.setText(raw_title)
 
             if self._proactive_beacon and isinstance(self._proactive_action, dict):
                 act_lbl = str(self._proactive_action.get("label") or _island_pack(self.model.lang)["txt"]["proactive_btn"])[:20]
@@ -3587,7 +3712,7 @@ def create_island_widget(parent=None):
             p.drawPath(path)
 
             # Питомец «Микро-Ной» в левом слоте бейджа (10x8 оригинальная сетка)
-            if self._pet_enabled and self._badge_lbl.text() == "":
+            if self._pet_enabled and getattr(self, "_use_pet_glyph", False) and self._badge_lbl.text() == "":
                 pet_col_hex, grid = build_pet_grid(self._pet_state, self._pet_frame)
                 bg_geo = self._badge_lbl.geometry()
                 px_sz = 2.0
