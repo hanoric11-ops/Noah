@@ -1662,6 +1662,12 @@ class NoahCore:
                             }
                             if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
                                 payload["enabled"] = (off_res.action == "offline_keep_awake_on")
+                            elif off_res.action in ("offline_park_task", "offline_resume_task"):
+                                payload.update(_hw_store.snapshot())
+                            elif off_res.action == "offline_timer_start":
+                                from noah.island_tools import get_timer_manager
+                                active_t, _ = get_timer_manager().snapshot()
+                                payload["timers"] = active_t
                             bus.send(payload)
                         except Exception:
                             pass
@@ -1957,7 +1963,7 @@ class NoahCore:
                 )
                 text_response = _CJK_RE_CORE.sub("", text_response).strip() or _fallback_msg
 
-            if cache_key and text_response:
+            if cache_key and text_response and not _trace_tools and not tcs:
                 self._answer_cache_put(cache_key, text_response)
             _record_helix_trace(status="ok", resp_text=str(text_response or ""))
             _ret_msg: dict = {"role": "assistant", "content": text_response}
@@ -3348,7 +3354,13 @@ class NoahCore:
             if self._reminders is None:
                 return {"ok": False, "action": act, "message": "Напоминания недоступны."}
             rid_raw = message.get("id")
-            rid = int(rid_raw) if rid_raw is not None else None
+            if rid_raw is None or rid_raw == "":
+                rid = None
+            else:
+                try:
+                    rid = int(rid_raw)
+                except (TypeError, ValueError):
+                    return {"ok": False, "action": act, "message": "Неверный ID напоминания."}
             if rid is None:
                 pending = self._reminders.pending(limit=1)
                 if not pending:
@@ -3367,7 +3379,11 @@ class NoahCore:
 
         if act == "shelf_add":
             from noah.remote import list_shared_files, stage_file_to_share
-            raw_paths = message.get("paths") or ([message.get("path")] if message.get("path") else [])
+            raw_paths = message.get("paths")
+            if raw_paths is None:
+                raw_paths = [message.get("path")] if message.get("path") else []
+            elif isinstance(raw_paths, (str, Path)):
+                raw_paths = [raw_paths]
             added, errors = [], []
             for p in raw_paths:
                 sr = stage_file_to_share(p)
@@ -3401,13 +3417,19 @@ class NoahCore:
 
         if act == "volume_step":
             from noah.media_control import adjust_volume
-            delta = int(message.get("delta", 0))
+            try:
+                delta = int(message.get("delta", 0) or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "action": act, "error": "Некорректный шаг громкости."}
             res = adjust_volume(delta)
             return {"action": act, **res}
 
         if act == "brightness_step":
             from noah.media_control import adjust_brightness
-            delta = int(message.get("delta", 0))
+            try:
+                delta = int(message.get("delta", 0) or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "action": act, "error": "Некорректный шаг яркости."}
             res = adjust_brightness(delta)
             return {"action": act, **res}
 
@@ -3462,7 +3484,10 @@ class NoahCore:
         if act == "keep_awake":
             from noah.island_tools import get_keep_awake_controller
             ctrl = get_keep_awake_controller()
-            mins = int(message.get("duration_min") or 0)
+            try:
+                mins = max(0, int(message.get("duration_min") or 0))
+            except (TypeError, ValueError):
+                mins = 0
             if message.get("toggle"):
                 res = ctrl.toggle(duration_min=mins, keep_display=True)
             elif message.get("enabled") is True:
@@ -3488,7 +3513,10 @@ class NoahCore:
             return {"ok": True, "action": act, "telemetry": tel}
 
         if act == "clipboard_list":
-            limit = max(1, min(25, int(message.get("limit") or 15)))
+            try:
+                limit = max(1, min(25, int(message.get("limit") or 15)))
+            except (TypeError, ValueError):
+                limit = 15
             cpath = getattr(self, "_cliplog_path", None)
             if not cpath:
                 from noah.paths import app_data_dir as _app_dd
@@ -3519,8 +3547,14 @@ class NoahCore:
             from noah.island_tools import get_timer_manager
             tmgr = get_timer_manager()
             if act == "timer_start":
+                try:
+                    mins_f = float(message.get("minutes") or 5)
+                except (TypeError, ValueError):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
+                if mins_f <= 0:
+                    mins_f = 1.0
                 tm = tmgr.start_timer(
-                    minutes=float(message.get("minutes") or 5),
+                    minutes=mins_f,
                     label=str(message.get("label") or "Таймер"),
                 )
                 active, _ = tmgr.snapshot()
@@ -6477,7 +6511,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(lang=_ui_lang), **eng.snapshot()})
                 return
             if act == "start":
-                payload = message.get("steps") or str(message.get("recipe") or "first_run")
+                payload = message.get("steps") or str(message.get("recipe") or message.get("topic") or "first_run")
                 st = eng.start_guide(payload, title=str(message.get("title") or ""), lang=_ui_lang)
                 bus.send({"type": "teach.state", "action": act, **st})
                 return

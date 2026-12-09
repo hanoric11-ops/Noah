@@ -562,7 +562,13 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
             super().keyPressEvent(event)
 
         def _refresh(self, text: str) -> None:
-            self._items = search_palette_commands(text)
+            recent_ids: list[str] = []
+            try:
+                from noah.paths import app_data_dir
+                recent_ids = RecentPaletteStore(app_data_dir()).load()
+            except Exception:
+                recent_ids = []
+            self._items = search_palette_commands(text, recent_ids=recent_ids)
             self.list_w.clear()
             for cmd in self._items:
                 lbl = f"{cmd.get('icon', '⚡')}  {cmd.get('title', '')}  —  {cmd.get('subtitle', '')}"

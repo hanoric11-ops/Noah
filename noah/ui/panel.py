@@ -1038,6 +1038,7 @@ class TitleBar(QFrame):
     def _on_search(self, text: str) -> None:
         found = self._matches(text)
         if not found:
+            self.popup.clear()
             self.popup.hide()
             return
         self.popup.clear()
@@ -2247,7 +2248,7 @@ class Panel(QMainWindow):
                 _ic_d = _qicon("journal")
                 if _ic_d is not None:
                     self._side_dictate.setIcon(_ic_d)
-                self._side_dictate.setText("Диктовка")
+                self._side_dictate.setText(i18nmod.tr("dock.dictate", getattr(self, "_ui_lang", "ru")))
             if hasattr(self, "dictate_chat_btn"):
                 _ic_m = _qicon("mic")
                 self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
@@ -2274,7 +2275,7 @@ class Panel(QMainWindow):
             _ic_s = _qicon("stop")
             if _ic_s is not None:
                 self._side_dictate.setIcon(_ic_s)
-            self._side_dictate.setText("Стоп диктовку")
+            self._side_dictate.setText(i18nmod.tr("btn.stop", getattr(self, "_ui_lang", "ru")))
         if hasattr(self, "dictate_chat_btn"):
             _ic_s2 = _qicon("stop")
             self.dictate_chat_btn.setIcon(_ic_s2 if _ic_s2 is not None else QIcon())
@@ -2292,7 +2293,7 @@ class Panel(QMainWindow):
             _ic_d = _qicon("journal")
             if _ic_d is not None:
                 self._side_dictate.setIcon(_ic_d)
-            self._side_dictate.setText("Диктовка")
+            self._side_dictate.setText(i18nmod.tr("dock.dictate", getattr(self, "_ui_lang", "ru")))
         if hasattr(self, "dictate_chat_btn"):
             _ic_m = _qicon("mic")
             self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
@@ -2313,14 +2314,14 @@ class Panel(QMainWindow):
             self._switch_page(self.PAGE_CHAT)
             return
         msg = str((res or {}).get("message") or "Текст продиктован.")
-        self._toast("Диктовка", f"{msg}\n{txt[:140]}", 5000)
+        self._toast(i18nmod.tr("dock.dictate", getattr(self, "_ui_lang", "ru")), f"{msg}\n{txt[:140]}", 5000)
 
     def _on_dictation_error(self, err: str) -> None:
         if hasattr(self, "_side_dictate"):
             _ic_d = _qicon("journal")
             if _ic_d is not None:
                 self._side_dictate.setIcon(_ic_d)
-            self._side_dictate.setText("Диктовка")
+            self._side_dictate.setText(i18nmod.tr("dock.dictate", getattr(self, "_ui_lang", "ru")))
         if hasattr(self, "dictate_chat_btn"):
             _ic_m = _qicon("mic")
             self.dictate_chat_btn.setIcon(_ic_m if _ic_m is not None else QIcon())
@@ -2332,7 +2333,7 @@ class Panel(QMainWindow):
             except Exception:
                 pass
         if err:
-            self._toast("Диктовка", err, 5000)
+            self._toast(i18nmod.tr("dock.dictate", getattr(self, "_ui_lang", "ru")), err, 5000)
 
     def _translate_screen_clicked(self, target_lang: str = "ru", choose_region: bool = False) -> None:
         """Снять экран (или выделенную область) без окна Ноя, распознать OCR и перевести."""
@@ -4410,6 +4411,7 @@ class Panel(QMainWindow):
                 rh.setContentsMargins(0, 0, 0, 0)
                 rh.setSpacing(6)
                 lbl = QLabel(("✓ " if st == "resumed" else "⏸ ") + title)
+                lbl.setTextFormat(Qt.PlainText)
                 lbl.setObjectName("sysLine")
                 if st == "resumed":
                     lbl.setStyleSheet("color: #34d399;")
@@ -4511,7 +4513,11 @@ class Panel(QMainWindow):
             if hasattr(self, "home_media_meta"):
                 app_s = str(media.get("source_app") or "").strip()
                 st_word = "Играет" if media.get("playing") else ("На паузе" if media.get("title") else "Ожидание")
-                meta = f"{st_word}" + (f" · {app_s}" if app_s else "")
+                err_s = str(msg.get("error") or media.get("error") or "").strip()
+                if msg.get("action") == "media" and msg.get("ok") is False and err_s:
+                    meta = err_s[:120]
+                else:
+                    meta = f"{st_word}" + (f" · {app_s}" if app_s else "")
                 self.home_media_meta.setText(meta)
             if self.island is not None:
                 try:
@@ -12162,12 +12168,23 @@ class Panel(QMainWindow):
 
     def _ask_from_search(self, text: str) -> None:
         """Глобальный поиск не нашёл совпадений — спросим Ной этим текстом."""
-        self._last_user_prompt = text
+        q = str(text or "").strip()
+        if not q:
+            return
+        if hasattr(self, "input") and self.input is not None:
+            self._quick_ask_prompt(q)
+            return
+        self._set_chat_followups([])
+        self._last_user_prompt = q
         self._regen_answers = []
         self._regen_variant_num = 1
-        self._append_bubble("user", text, ts=time.time())
+        self._append_bubble("user", q, ts=time.time())
         self._await_stream = True
-        self.bus.send({"type": "chat.user", "text": text, "rid": f"ui-{time.time_ns()}"})
+        self._set_status("thinking", "отправлен запрос…")
+        pkt: dict = {"type": "chat.user", "text": q, "rid": f"ui-{time.time_ns()}"}
+        if hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked():
+            pkt["agent_mode"] = True
+        self.bus.send(pkt)
         self._switch_page(self.PAGE_CHAT)
 
     def _open_session_by_id(self, sid: str) -> None:
