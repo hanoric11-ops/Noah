@@ -1501,14 +1501,18 @@ def keep_awake(action: str = "status", duration_min: int = 0) -> str:
 
     ctrl = get_keep_awake_controller()
     act = str(action or "status").strip().lower()
+    try:
+        mins = max(0, int(duration_min or 0))
+    except (TypeError, ValueError):
+        mins = 0
     if act in ("on", "enable", "start", "вкл", "включить"):
-        res = ctrl.enable(duration_min=int(duration_min or 0), keep_display=True)
+        res = ctrl.enable(duration_min=mins, keep_display=True)
         return str(res.get("summary") or "Кофе-режим включён.")
     if act in ("off", "disable", "stop", "выкл", "выключить"):
         res = ctrl.disable()
         return str(res.get("summary") or "Кофе-режим выключен.")
     if act in ("toggle", "переключить"):
-        res = ctrl.toggle(duration_min=int(duration_min or 0), keep_display=True)
+        res = ctrl.toggle(duration_min=mins, keep_display=True)
         return str(res.get("summary") or "Кофе-режим переключён.")
     res = ctrl.status()
     return str(res.get("summary") or "Режим «Не спать» выключен.")
@@ -1538,7 +1542,11 @@ def island_timer(action: str = "list", minutes: int = 25, label: str = "Фоку
     mgr = get_timer_manager()
     act = str(action or "list").strip().lower()
     if act in ("start", "add", "new", "старт"):
-        tm = mgr.start_timer(minutes=max(1, int(minutes or 25)), label=str(label or "Таймер"))
+        try:
+            mins = max(1, min(1440, int(minutes or 25)))
+        except (TypeError, ValueError):
+            mins = 25
+        tm = mgr.start_timer(minutes=mins, label=str(label or "Таймер"))
         return f"Таймер «{tm['label']}» запущен на {tm['remaining_str']} (id={tm['id']})."
     if act in ("toggle", "pause", "resume", "пауза"):
         tid = str(timer_id or "").strip()

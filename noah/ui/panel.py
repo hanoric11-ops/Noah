@@ -2282,7 +2282,8 @@ class Panel(QMainWindow):
             self.dictate_chat_btn.setText("" if _ic_s2 is not None else "⏹")
         if self.island is not None:
             try:
-                self.island.model.set_core_state("listening", "Диктовка текста…")
+                _dict_txt = i18nmod.tr("status.listening", getattr(self, "_ui_lang", "ru"))
+                self.island.model.set_core_state("listening", _dict_txt)
                 self.island.refresh_display()
             except Exception:
                 pass
@@ -4553,6 +4554,8 @@ class Panel(QMainWindow):
 
                 if isinstance(msg.get("shelf"), list):
                     self.island.model.set_shelf_items(msg["shelf"])
+                if isinstance(msg.get("timers"), list):
+                    self.island.model.sync_timers(msg["timers"])
                 if isinstance(msg.get("telemetry"), dict):
                     self.island.model.set_telemetry(msg["telemetry"])
                 if isinstance(msg.get("sessions"), list):
@@ -4655,7 +4658,7 @@ class Panel(QMainWindow):
             if uc == "dictate":
                 self._dictate_clicked("active_window")
             elif uc == "translate_screen":
-                self._translate_screen_clicked("ru")
+                self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))
             elif uc == "open_viewer":
                 self._open_review_viewer()
             elif uc == "shortcut_cheatsheet":
@@ -11963,7 +11966,7 @@ class Panel(QMainWindow):
             self.proactive_dismiss_btn.setVisible(False)
         if self.island is not None and hasattr(self.island, "model"):
             try:
-                self.island.model.clear_proactive()
+                self.island.model.clear_proactive_event()
                 self.island.refresh_display()
             except Exception:
                 pass
@@ -12108,6 +12111,15 @@ class Panel(QMainWindow):
             self._raise_panel()
 
     def _on_island_proactive_dismissed(self, kind: str) -> None:
+        self._proactive_current_event = None
+        if hasattr(self, "proactive_act_btn"):
+            self.proactive_act_btn.setVisible(False)
+        if hasattr(self, "proactive_dismiss_btn"):
+            self.proactive_dismiss_btn.setVisible(False)
+        if hasattr(self, "proactive_hint_title"):
+            self.proactive_hint_title.setText("Наблюдаю за обстановкой")
+        if hasattr(self, "proactive_hint_lbl"):
+            self.proactive_hint_lbl.setText("Понял, не отвлекаю. Если понадобится помощь — я всегда рядом.")
         if self.avatar is not None and hasattr(self.avatar, "clear_proactive_hint"):
             try:
                 self.avatar.clear_proactive_hint()
@@ -12497,7 +12509,7 @@ class Panel(QMainWindow):
                 self._flush_pending = True
                 QTimer.singleShot(80, self._flush_chat_now)
         elif mtype == "chat.status":
-            self._set_status(msg.get("state", "idle"), msg.get("detail", ""))
+            self._set_status(msg.get("state", "idle"), msg.get("detail", ""), tool_name=str(msg.get("tool_name") or ""))
         elif mtype == "action.confirm_request":
             if not self.isVisible() and self.tray is not None:
                 self._toast("Ной ждёт подтверждения", str(msg.get("title", "")), 5000)
@@ -13316,7 +13328,7 @@ class Panel(QMainWindow):
             self.vision_label.setText("зрение: выключено")
         self._update_know_chips()
 
-    def _set_status(self, state: str, detail: str = "") -> None:
+    def _set_status(self, state: str, detail: str = "", tool_name: str = "") -> None:
         code = getattr(self, "_ui_lang", "ru")
         _st_keys = {
             "idle": "status.ready",
@@ -13369,7 +13381,7 @@ class Panel(QMainWindow):
             self.avatar.set_state(state)
         if self.island is not None:
             try:
-                self.island.model.set_core_state(state, detail)
+                self.island.model.set_core_state(state, detail, tool_name=tool_name)
                 self.island.refresh_display()
             except Exception:
                 pass
@@ -14284,6 +14296,7 @@ class Panel(QMainWindow):
             if self.island is not None:
                 ui_d = cfg.get("ui") or {}
                 self.island.model.set_minimal_mode(bool(ui_d.get("island_minimal", False)))
+                self.island.model.set_pet_enabled(bool(ui_d.get("island_pet", True)))
                 self.island.model.auto_hide_fullscreen = bool(ui_d.get("island_auto_hide_fs", True))
                 self.island.model.set_screen_mode(str(ui_d.get("island_screen_mode") or "primary"))
                 self.island.place_default()
@@ -15127,9 +15140,11 @@ class Panel(QMainWindow):
                 isl = self.island
                 if isl is not None:
                     try:
-                        if island_tab and hasattr(isl.model, "set_tab"):
-                            isl.model.set_tab(island_tab)
-                        if expand_island and not getattr(isl.model, "expanded", False):
+                        if island_tab and hasattr(isl, "set_active_tab"):
+                            isl.set_active_tab(island_tab)
+                        elif island_tab and hasattr(isl.model, "set_active_tab"):
+                            isl.model.set_active_tab(island_tab)
+                        if expand_island and not getattr(isl, "_expanded", False):
                             self._teach_expanded_island = True
                             if hasattr(isl, "_set_expanded"):
                                 isl._set_expanded(True)
@@ -15393,7 +15408,9 @@ class Panel(QMainWindow):
                 if hasattr(isl, "color_pick_requested"):
                     isl.color_pick_requested.connect(self._island_pick_color)
                 if hasattr(isl, "screen_translate_requested"):
-                    isl.screen_translate_requested.connect(lambda: self._translate_screen_clicked("ru"))
+                    isl.screen_translate_requested.connect(
+                        lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))
+                    )
                 if hasattr(isl, "dictation_toggle_requested"):
                     isl.dictation_toggle_requested.connect(lambda: self._dictate_clicked("active_window"))
                 if hasattr(isl, "park_current_requested"):
@@ -15410,6 +15427,8 @@ class Panel(QMainWindow):
                     isl.open_palette_requested.connect(self._open_quick_palette)
                 if hasattr(isl, "confirm_decision_requested"):
                     isl.confirm_decision_requested.connect(self._on_island_confirm_decision)
+                if hasattr(isl, "timer_action_requested"):
+                    isl.timer_action_requested.connect(self._on_island_timer_action)
                 if hasattr(isl, "settings_changed"):
                     isl.settings_changed.connect(self._on_island_settings_changed)
 
@@ -15441,6 +15460,14 @@ class Panel(QMainWindow):
                 self.bus.send({"type": "home.action", "action": "shelf_list"})
                 self.bus.send({"type": "home.action", "action": "clipboard_list"})
                 self.bus.send({"type": "home.action", "action": "telemetry_sample"})
+                self.bus.send({"type": "home.action", "action": "timers_list"})
+            elif show and self.island is not None:
+                if hasattr(self.island, "set_user_hidden"):
+                    self.island.set_user_hidden(False)
+                self.island.place_default()
+                self.island.show()
+                self.island.raise_()
+                self.island.refresh_display()
             elif not show and self.island is not None:
                 try:
                     self.island.close()
@@ -15476,6 +15503,28 @@ class Panel(QMainWindow):
         else:
             self.island.model.pause_pomodoro()
         self.island.refresh_display()
+
+    def _on_island_timer_action(self, action: str, data: dict) -> None:
+        """Синхронизировать действия таймеров Островка с core TimerManager."""
+        if not isinstance(data, dict):
+            data = {}
+        act = str(action or "").strip().lower()
+        if act == "start":
+            self.bus.send({
+                "type": "home.action",
+                "action": "timer_start",
+                "id": str(data.get("id") or ""),
+                "minutes": data.get("minutes", 5),
+                "label": str(data.get("label") or "Таймер"),
+            })
+        elif act == "toggle":
+            tid = str(data.get("timer_id") or data.get("id") or "")
+            if tid:
+                self.bus.send({"type": "home.action", "action": "timer_toggle", "id": tid})
+        elif act == "remove":
+            tid = str(data.get("timer_id") or data.get("id") or "")
+            if tid:
+                self.bus.send({"type": "home.action", "action": "timer_delete", "id": tid})
 
     def _hide_island_from_widget(self) -> None:
         if hasattr(self, "cb_island"):

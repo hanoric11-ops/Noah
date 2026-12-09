@@ -381,6 +381,19 @@ class TeachGuideEngine:
         }
 
 
+_TEACH_ENGINE_SINGLETON: TeachGuideEngine | None = None
+_TEACH_ENGINE_LOCK = threading.Lock()
+
+
+def get_teach_engine() -> TeachGuideEngine:
+    """Единый потокобезопасный экземпляр TeachGuideEngine для ядра и инструментов."""
+    global _TEACH_ENGINE_SINGLETON
+    with _TEACH_ENGINE_LOCK:
+        if _TEACH_ENGINE_SINGLETON is None:
+            _TEACH_ENGINE_SINGLETON = TeachGuideEngine()
+        return _TEACH_ENGINE_SINGLETON
+
+
 def resolve_hint_rect(
     hint: str,
     screen_w: int,
@@ -407,7 +420,7 @@ def resolve_hint_rect(
 
 def create_spotlight_overlay(parent=None):
     """Создать PySide6-оверлей визуального прожектора Teach Me (ленивый импорт Qt)."""
-    from PySide6.QtCore import QRectF, Qt, Signal
+    from PySide6.QtCore import QPoint, QRectF, Qt, Signal
     from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
     from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -495,17 +508,32 @@ def create_spotlight_overlay(parent=None):
             ch = _TEACH_CHROME_I18N.get(self._lang, _TEACH_CHROME_I18N["ru"])
             self._btn_prev.setText(ch["prev"])
             self._btn_close.setText(ch["close"])
-            screen = QApplication.primaryScreen()
+            cur = state["current"]
+            explicit_r = cur.get("rect")
+            screen = None
+            if isinstance(explicit_r, (tuple, list)) and len(explicit_r) == 4:
+                try:
+                    cx_g = int(explicit_r[0]) + max(32, int(explicit_r[2])) // 2
+                    cy_g = int(explicit_r[1]) + max(32, int(explicit_r[3])) // 2
+                    screen = QApplication.screenAt(QPoint(cx_g, cy_g))
+                except Exception:
+                    screen = None
+            if screen is None:
+                screen = QApplication.primaryScreen()
             geo = screen.geometry() if screen is not None else self.geometry()
             self.setGeometry(geo)
-            cur = state["current"]
             rx, ry, rw, rh = resolve_hint_rect(
                 str(cur.get("target_hint") or "center"),
                 geo.width(),
                 geo.height(),
-                cur.get("rect"),
+                explicit_r,
             )
-            self._target_rect = QRectF(rx, ry, rw, rh)
+            if isinstance(explicit_r, (tuple, list)) and len(explicit_r) == 4:
+                loc_x = rx - geo.x()
+                loc_y = ry - geo.y()
+            else:
+                loc_x, loc_y = rx, ry
+            self._target_rect = QRectF(loc_x, loc_y, rw, rh)
             idx = int(state.get("step_index") or 0) + 1
             tot = int(state.get("steps_total") or 1)
             self._progress_lbl.setText(ch["step"].format(guide=state.get("guide_title", "Гид"), idx=idx, tot=tot))
@@ -516,10 +544,10 @@ def create_spotlight_overlay(parent=None):
             self._card.adjustSize()
 
             # Позиционируем карточку рядом с подсвеченным окном
-            cx = max(16, min(geo.width() - self._card.width() - 16, int(rx + (rw - self._card.width()) / 2)))
-            cy = int(ry + rh + 16)
+            cx = max(16, min(geo.width() - self._card.width() - 16, int(loc_x + (rw - self._card.width()) / 2)))
+            cy = int(loc_y + rh + 16)
             if cy + self._card.height() + 16 > geo.height():
-                cy = max(16, int(ry - self._card.height() - 16))
+                cy = max(16, int(loc_y - self._card.height() - 16))
             self._card.move(cx, cy)
             self.show()
             self.raise_()

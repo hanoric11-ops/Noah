@@ -1668,6 +1668,12 @@ class NoahCore:
                                 from noah.island_tools import get_timer_manager
                                 active_t, _ = get_timer_manager().snapshot()
                                 payload["timers"] = active_t
+                            elif off_res.action.startswith("offline_media_") or off_res.action == "offline_now_playing":
+                                from noah.media_control import get_media_status
+                                payload["media"] = get_media_status(force=False)
+                            elif off_res.action in ("offline_app_mute", "offline_app_volume"):
+                                from noah.media_control import list_app_audio_sessions
+                                payload["sessions"] = list_app_audio_sessions()
                             bus.send(payload)
                         except Exception:
                             pass
@@ -1857,6 +1863,11 @@ class NoahCore:
                     elif risk == "confirm":
                         approved = self._request_confirm_via_bus(name, args)
                         if approved is True:
+                            if bus is not None:
+                                try:
+                                    bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                                except Exception:
+                                    pass
                             out = str(self._action_execute(name, args))
                             journal_log("ядро", "tool_call_confirmed", detail=name)
                         elif approved is False:
@@ -1870,14 +1881,44 @@ class NoahCore:
                                    "дождись согласия человека.")
                             journal_log("ядро", "tool_confirm_needed", detail=name)
                     elif name == "job_search" and scope_profile:
+                        if bus is not None:
+                            try:
+                                bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                            except Exception:
+                                pass
                         _scoped_args = dict(args)
                         if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
                             _scoped_args["profile"] = scope_profile
                         out = str(self._action_execute(name, _scoped_args))
                         journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier or 'owner'}")
                     else:
+                        if bus is not None:
+                            try:
+                                bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                            except Exception:
+                                pass
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
+                    if bus is not None and name in ("keep_awake", "island_timer", "teach_me_guide", "music_control", "app_volume_mixer"):
+                        try:
+                            if name == "keep_awake":
+                                from noah.island_tools import get_keep_awake_controller
+                                bus.send({"type": "home.widgets", "action": "keep_awake", **get_keep_awake_controller().status()})
+                            elif name == "island_timer":
+                                from noah.island_tools import get_timer_manager
+                                active_t, _ = get_timer_manager().snapshot()
+                                bus.send({"type": "home.widgets", "action": "timers_list", "timers": active_t})
+                            elif name == "teach_me_guide":
+                                from noah.teach_overlay import get_teach_engine
+                                bus.send({"type": "teach.state", "action": "sync", **get_teach_engine().snapshot()})
+                            elif name == "music_control":
+                                from noah.media_control import get_media_status
+                                bus.send({"type": "home.widgets", "action": "media", "media": get_media_status(force=False)})
+                            elif name == "app_volume_mixer":
+                                from noah.media_control import list_app_audio_sessions
+                                bus.send({"type": "home.widgets", "action": "app_mixer_list", "sessions": list_app_audio_sessions()})
+                        except Exception:
+                            pass
                     _out_l = out.lower()
                     _tc_ok = not any(m in _out_l for m in ("ошибка", "недоступ", "отклон", "запрещ", "не внесён в белые списки"))
                     _trace_tools.append({"name": name, "ok": _tc_ok, "error": "" if _tc_ok else out[:160]})
@@ -1899,6 +1940,11 @@ class NoahCore:
                     return {"role": "assistant",
                             "content": "Генерация остановлена пользователем.",
                             "cancelled": True}
+                if bus is not None:
+                    try:
+                        bus.send({"type": "chat.status", "state": "thinking", "detail": "анализирую результат…"})
+                    except Exception:
+                        pass
                 response = self._router.chat(
                     messages=messages,
                     tools=tools,
@@ -3378,7 +3424,21 @@ class NoahCore:
             }
 
         if act == "shelf_add":
-            from noah.remote import list_shared_files, stage_file_to_share
+            from noah.remote import _share_dir, list_shared_files, stage_file_to_share
+
+            def _host_shelf() -> list[dict]:
+                sdir = _share_dir()
+                out_s: list[dict] = []
+                for it in list_shared_files():
+                    d = dict(it)
+                    nm = str(d.get("name") or "")
+                    if nm and not d.get("path"):
+                        cand = sdir / nm
+                        if cand.is_file():
+                            d["path"] = str(cand)
+                    out_s.append(d)
+                return out_s
+
             raw_paths = message.get("paths")
             if raw_paths is None:
                 raw_paths = [message.get("path")] if message.get("path") else []
@@ -3396,24 +3456,29 @@ class NoahCore:
                 "action": act,
                 "added": added,
                 "errors": errors,
-                "shelf": list_shared_files(),
+                "shelf": _host_shelf(),
             }
 
         if act == "shelf_list":
-            from noah.remote import list_shared_files
-            return {"ok": True, "action": act, "shelf": list_shared_files()}
+            from noah.remote import _share_dir, list_shared_files
+            sdir = _share_dir()
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": True, "action": act, "shelf": shelf}
 
         if act == "shelf_clear":
-            from noah.remote import list_shared_files, remove_shared_file
+            from noah.remote import _share_dir, list_shared_files, remove_shared_file
             name = str(message.get("name") or "").strip()
+            sdir = _share_dir()
             if name:
                 r = remove_shared_file(name)
-                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+                shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
             removed = 0
             for it in list_shared_files():
                 if remove_shared_file(str(it.get("name") or "")).get("ok"):
                     removed += 1
-            return {"ok": True, "action": act, "removed": removed, "shelf": list_shared_files()}
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": True, "action": act, "removed": removed, "shelf": shelf}
 
         if act == "volume_step":
             from noah.media_control import adjust_volume
@@ -3476,10 +3541,12 @@ class NoahCore:
             return {"ok": True, "action": act, "parked": store.list_parked()}
 
         if act == "shelf_remove":
-            from noah.remote import list_shared_files, remove_shared_file
+            from noah.remote import _share_dir, list_shared_files, remove_shared_file
             name = str(message.get("name") or "").strip()
             r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
-            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+            sdir = _share_dir()
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
 
         if act == "keep_awake":
             from noah.island_tools import get_keep_awake_controller
@@ -3553,18 +3620,22 @@ class NoahCore:
                     return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
                 if mins_f <= 0:
                     mins_f = 1.0
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip() or None
                 tm = tmgr.start_timer(
                     minutes=mins_f,
                     label=str(message.get("label") or "Таймер"),
+                    timer_id=tid_arg,
                 )
                 active, _ = tmgr.snapshot()
                 return {"ok": True, "action": act, "timer": tm, "timers": active}
             if act == "timer_toggle":
-                tm = tmgr.toggle_timer(str(message.get("id") or ""))
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
+                tm = tmgr.toggle_timer(tid_arg)
                 active, _ = tmgr.snapshot()
                 return {"ok": tm is not None, "action": act, "timer": tm, "timers": active}
             if act == "timer_delete":
-                ok_d = tmgr.remove_timer(str(message.get("id") or ""))
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
+                ok_d = tmgr.remove_timer(tid_arg)
                 active, _ = tmgr.snapshot()
                 return {"ok": ok_d, "action": act, "timers": active}
             active, finished = tmgr.snapshot()
@@ -6494,12 +6565,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             return
 
         if msg_type == "teach.action":
-            from noah.teach_overlay import TeachGuideEngine
+            from noah.teach_overlay import get_teach_engine
 
-            eng = getattr(core, "_teach_engine", None)
-            if eng is None:
-                eng = TeachGuideEngine()
-                core._teach_engine = eng
+            eng = get_teach_engine()
+            core._teach_engine = eng
             act = str(message.get("action") or "status").strip().lower()
             _cfg_obj = getattr(core, "_config", None)
             _ui_lang = str(

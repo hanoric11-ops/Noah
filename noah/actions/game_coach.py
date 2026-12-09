@@ -39,15 +39,9 @@ def quick_command(query: str = "") -> str:
     return json.dumps(items, ensure_ascii=False, indent=2)
 
 
-_TEACH_ENGINE = None
-
-
 def _get_teach_engine():
-    global _TEACH_ENGINE
-    if _TEACH_ENGINE is None:
-        from noah.teach_overlay import TeachGuideEngine
-        _TEACH_ENGINE = TeachGuideEngine()
-    return _TEACH_ENGINE
+    from noah.teach_overlay import get_teach_engine
+    return get_teach_engine()
 
 
 def teach_me_guide(

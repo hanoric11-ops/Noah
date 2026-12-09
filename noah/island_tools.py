@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import colorsys
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ TIMER_PRESETS: tuple[tuple[str, int], ...] = (
     ("Спринт", 45),
     ("Час", 60),
 )
+TIMER_PRESET_KEYS: tuple[str, ...] = ("break_lbl", "short_lbl", "focus_lbl", "sprint_lbl", "hour_lbl")
 
 _MEETING_URL_RE = re.compile(
     r"https://(?:[a-zA-Z0-9-]+\.)*(?:"
@@ -114,9 +116,12 @@ def pick_screen_color(
     if app is None:
         return {"ok": False, "error": "Графическая сессия Qt не запущена."}
 
-    pt = QCursor.pos() if (x is None or y is None) else None
-    px = int(pt.x() if x is None else x)
-    py = int(pt.y() if y is None else y)
+    try:
+        pt = QCursor.pos() if (x is None or y is None) else None
+        px = int(pt.x() if x is None else x)
+        py = int(pt.y() if y is None else y)
+    except Exception as exc:
+        return {"ok": False, "error": f"Некорректные координаты пипетки: {exc}"}
     scr = None
     try:
         from PySide6.QtCore import QPoint
@@ -176,7 +181,16 @@ class TimerManager:
         timer_id: str | None = None,
     ) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
-        dur = int(seconds) if seconds is not None else int(round(float(minutes) * 60.0))
+        try:
+            if seconds is not None:
+                raw_sec = float(seconds)
+            else:
+                raw_sec = float(minutes) * 60.0
+            if not math.isfinite(raw_sec):
+                raw_sec = 60.0
+            dur = int(round(raw_sec))
+        except (TypeError, ValueError, OverflowError):
+            dur = 60
         dur = max(1, min(24 * 3600, dur))
         clean_lbl = " ".join(str(label or "Таймер").split())[:32] or "Таймер"
         tid = str(timer_id or f"tmr_{uuid.uuid4().hex[:8]}")
@@ -194,6 +208,45 @@ class TimerManager:
             self._timers.insert(0, entry)
             self._timers = self._timers[: self._MAX_TIMERS]
             return self._format_timer(entry, cur)
+
+    def sync_from_snapshot(
+        self,
+        timers: list[dict[str, Any]] | None,
+        *,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Синхронизировать внутренний список таймеров со снимком от ядра (без дублирования)."""
+        cur = time.monotonic() if now is None else float(now)
+        cleaned: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in (timers or [])[: self._MAX_TIMERS]:
+            if not isinstance(raw, dict):
+                continue
+            tid = str(raw.get("id") or "").strip()
+            if not tid or tid in seen:
+                continue
+            seen.add(tid)
+            try:
+                rem = max(0.0, float(raw.get("remaining_sec") or 0.0))
+                dur = max(1, int(raw.get("duration_sec") or max(1.0, rem)))
+            except (TypeError, ValueError):
+                continue
+            paused = bool(raw.get("paused"))
+            if not paused and rem <= 0.0:
+                continue
+            lbl = " ".join(str(raw.get("label") or "Таймер").split())[:32] or "Таймер"
+            cleaned.append({
+                "id": tid,
+                "label": lbl,
+                "duration_sec": dur,
+                "end_ts": cur + rem,
+                "remaining_sec": rem,
+                "paused": paused,
+                "created_ts": cur,
+            })
+        with self._lock:
+            self._timers = cleaned
+            return [self._format_timer(t, cur) for t in self._timers]
 
     def pause_timer(self, timer_id: str, now: float | None = None) -> dict[str, Any] | None:
         cur = time.monotonic() if now is None else float(now)
@@ -416,7 +469,11 @@ class KeepAwakeController:
         now: float | None = None,
     ) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
-        mins = max(0, min(1440, int(duration_min or 0)))
+        try:
+            mf = float(duration_min or 0)
+            mins = 0 if not math.isfinite(mf) else max(0, min(1440, int(round(mf))))
+        except (TypeError, ValueError):
+            mins = 0
         with self._lock:
             self._enabled = True
             self._keep_display = bool(keep_display)
@@ -508,11 +565,25 @@ class TelemetrySampler:
         battery_secs_left: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            cpu_v = round(max(0.0, min(100.0, float(cpu_pct or 0.0))), 1)
-            ram_v = round(max(0.0, min(100.0, float(ram_pct or 0.0))), 1)
-            gpu_v = round(max(0.0, min(100.0, float(gpu_util_pct))), 1) if gpu_util_pct is not None else None
-            rx_v = round(max(0.0, float(net_rx_kbps or 0.0)), 1)
-            tx_v = round(max(0.0, float(net_tx_kbps or 0.0)), 1)
+            def _fin_pct(val: Any) -> float:
+                try:
+                    f = float(0.0 if val is None else val)
+                    return round(max(0.0, min(100.0, f)), 1) if math.isfinite(f) else 0.0
+                except (TypeError, ValueError):
+                    return 0.0
+
+            def _fin_pos(val: Any) -> float:
+                try:
+                    f = float(0.0 if val is None else val)
+                    return round(max(0.0, f), 1) if math.isfinite(f) else 0.0
+                except (TypeError, ValueError):
+                    return 0.0
+
+            cpu_v = _fin_pct(cpu_pct)
+            ram_v = _fin_pct(ram_pct)
+            gpu_v = _fin_pct(gpu_util_pct) if gpu_util_pct is not None else None
+            rx_v = _fin_pos(net_rx_kbps)
+            tx_v = _fin_pos(net_tx_kbps)
             self._cpu_hist.append(cpu_v)
             self._ram_hist.append(ram_v)
             if gpu_v is not None:
@@ -521,8 +592,8 @@ class TelemetrySampler:
             return {
                 "cpu_pct": cpu_v,
                 "ram_pct": ram_v,
-                "ram_used_gb": round(float(ram_used_gb or 0.0), 1),
-                "ram_total_gb": round(float(ram_total_gb or 0.0), 1),
+                "ram_used_gb": _fin_pos(ram_used_gb),
+                "ram_total_gb": _fin_pos(ram_total_gb),
                 "gpu_util_pct": gpu_v,
                 "net_rx_kbps": rx_v,
                 "net_tx_kbps": tx_v,

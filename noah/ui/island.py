@@ -18,11 +18,13 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 
-from noah.island_tools import TIMER_PRESETS, TimerManager, detect_meeting_url, fmt_bytes, fmt_duration
+from noah.island_tools import TIMER_PRESETS, TIMER_PRESET_KEYS, TimerManager, detect_meeting_url, fmt_bytes, fmt_duration
 
 
 def _fmt_mmss(seconds: float) -> str:
@@ -120,6 +122,40 @@ _ISLAND_I18N: dict[str, dict] = {
             "ready_title": "Ной · Готов",
             "ready_sub_on": "Уши включены · Кинь файл, крути колесо или раскрой вкладки хаба",
             "ready_sub_off": "Уши выключены · Кинь файл, крути колесо или раскрой вкладки хаба",
+            "min_suf": "м",
+            "tmr_preset_tip": "Запустить таймер «{label}» на {min} мин",
+            "stats_idle": "CPU — · RAM — · Сеть —",
+            "spark_empty": "Сбор телеметрии CPU / RAM / GPU…",
+            "mixer_tip": "Клик — убавить громкость приложения на 15%; двойной клик — Mute/Unmute",
+            "net_unit": "КБ/с",
+            "sh_open": "Открыть файл",
+            "sh_copy": "Копировать путь",
+            "sh_rem": "Убрать с Полки",
+            "hide_proactive": "Закрыть подсказку",
+            "drop_hud_t": "Отпустите для Полки",
+            "drop_hud_s": "Файлы будут готовы для PairDrop",
+            "wait_conf_t": "Жду подтверждения",
+            "wait_conf_s": "Откройте панель для выбора",
+            "notif_t": "Уведомление",
+            "sys_act": "Системное действие",
+            "listen_t": "Слушаю",
+            "listen_s": "Слушаю команду…",
+            "think_t": "Думаю…",
+            "act_pref": "Выполняю: {tool}",
+            "act_t": "Выполняю…",
+            "speak_t": "Отвечаю голосом",
+            "speak_s": "Озвучиваю ответ",
+            "work_s": "Работаю над запросом",
+            "paused_tag": " (пауза)",
+            "pomo_sub": "Фокус-сессия · {pct}%",
+            "tmr_sub": "Активных таймеров: {cnt} · {pct}%",
+            "music_def": "Музыка",
+            "media_sub": "Сейчас играет",
+            "shelf_t": "Полка: {cnt} файл(ов)",
+            "shelf_s": "Последний: {name} · Готово к отправке и drag-out",
+            "rem_soon": "скоро",
+            "rem_s": "Напоминание: {text}",
+            "pro_def": "Совет Ноя",
         },
         "menu": {
             "ask": "Спросить Ноя",
@@ -230,6 +266,40 @@ _ISLAND_I18N: dict[str, dict] = {
             "ready_title": "Noah · Ready",
             "ready_sub_on": "Ears ON · Drop a file, scroll wheel, or switch hub tabs",
             "ready_sub_off": "Ears OFF · Drop a file, scroll wheel, or switch hub tabs",
+            "min_suf": "m",
+            "tmr_preset_tip": "Start «{label}» timer for {min} min",
+            "stats_idle": "CPU — · RAM — · Net —",
+            "spark_empty": "Collecting CPU / RAM / GPU telemetry…",
+            "mixer_tip": "Click — lower app volume by 15%; double click — Mute/Unmute",
+            "net_unit": "KB/s",
+            "sh_open": "Open file",
+            "sh_copy": "Copy path",
+            "sh_rem": "Remove from Shelf",
+            "hide_proactive": "Dismiss suggestion",
+            "drop_hud_t": "Drop onto Shelf",
+            "drop_hud_s": "Files will be ready for PairDrop",
+            "wait_conf_t": "Approval needed",
+            "wait_conf_s": "Open panel or choose below",
+            "notif_t": "Notification",
+            "sys_act": "System action",
+            "listen_t": "Listening",
+            "listen_s": "Listening for command…",
+            "think_t": "Thinking…",
+            "act_pref": "Running: {tool}",
+            "act_t": "Running…",
+            "speak_t": "Speaking",
+            "speak_s": "Speaking reply",
+            "work_s": "Working on request",
+            "paused_tag": " (paused)",
+            "pomo_sub": "Focus session · {pct}%",
+            "tmr_sub": "Active timers: {cnt} · {pct}%",
+            "music_def": "Music",
+            "media_sub": "Now playing",
+            "shelf_t": "Shelf: {cnt} file(s)",
+            "shelf_s": "Latest: {name} · Ready to share & drag-out",
+            "rem_soon": "soon",
+            "rem_s": "Reminder: {text}",
+            "pro_def": "Noah Tip",
         },
         "menu": {
             "ask": "Ask Noah",
@@ -270,41 +340,236 @@ _ISLAND_I18N: dict[str, dict] = {
     "de": {
         "tabs": {"home": "Start", "shelf": "Ablage", "timers": "Timer", "stats": "PC", "clipboard": "Ablage+"},
         "hint_idle": "Symbol berühren für Hinweise · Mausrad: Lautstärke / rechts — Helligkeit / Strg — Tabs",
-        "tips": {"pin": "Insel anheften / lösen", "mic": "Mikrofon umschalten", "open": "Noah öffnen", "chat": "Schnellchat", "pomo": "Pomodoro 25 Min", "awake": "Wach-Modus", "color": "Farbpipette", "dictate": "Diktat", "translate": "Bildschirm übersetzen", "help": "Symbollegende zeigen/verbergen", "hide": "Insel ausblenden"},
+        "tips": {
+            "pin": "Insel anheften / lösen", "mic": "Mikrofon umschalten", "open": "Noah öffnen",
+            "tab_home": "Start-Tab: Live-Status, Mediaplayer & Schnellaktionen",
+            "tab_shelf": "Ablage-Tab: Dateien ablegen, herausziehen oder über PairDrop senden",
+            "tab_timers": "Timer-Tab: 5/15/25/45-Min-Vorlagen, eigene Timer & Stoppuhr",
+            "tab_stats": "PC & Mixer-Tab: CPU/RAM/GPU-Graphen, Helligkeit & App-Lautstärke",
+            "tab_clipboard": "Zwischenablage-Tab: lokale Verlaufsliste (Klick kopiert)",
+            "chat": "Schnellchat mit Noah", "pomo": "Pomodoro 25 Min", "awake": "Wach-Modus (Kaffee)",
+            "color": "Farbpipette (HEX/RGB)", "dictate": "Sprachdiktat", "translate": "Bildschirm übersetzen (OCR)",
+            "help": "Symbollegende zeigen/verbergen", "hide": "Insel ausblenden",
+            "prev": "Vorheriger Titel", "play": "Wiedergabe / Pause", "next": "Nächster Titel", "stop": "Medien stoppen",
+            "park": "Aktuelles Fenster in Park & Resume merken", "palette": "Befehlspalette öffnen (Ctrl+K)",
+            "pairdrop": "Mobil-Fernbedienung & PairDrop (QR)", "vol_dn": "Lautstärke -5%", "vol_up": "Lautstärke +5%",
+            "sh_add": "Dateien zur Ablage hinzufügen", "sh_pair": "PairDrop öffnen", "sh_clear": "Ablage leeren",
+            "tmr_add": "Eigenen Timer starten", "sw_tog": "Stoppuhr Start / Pause", "sw_rst": "Stoppuhr zurücksetzen",
+            "lock": "Bildschirm sperren", "bri_dn": "Helligkeit -5%", "bri_up": "Helligkeit +5%",
+            "mix_ref": "Audio-Mixer aktualisieren", "clip_ref": "Zwischenablage aktualisieren",
+            "done": "Erinnerung erledigen", "proactive": "Vorschlag ausführen", "meeting": "Meeting-Link öffnen",
+        },
         "legend": [("mic", "Ohren"), ("chat", "Chat"), ("pomodoro", "Fokus"), ("coffee", "Wach"), ("pipette", "Farbe"), ("dictate", "Diktat"), ("translate", "Übers."), ("pin", "Pin"), ("park", "Parken"), ("command", "Palette"), ("phone", "Mobil"), ("close", "Schl.")],
-        "txt": {"media_idle": "Mediaplayer bereit · Mausrad für Lautstärke", "shelf_hint": "Dateien ablegen oder in Programme ziehen:", "shelf_empty": "Ablage leer — Datei hierher ziehen", "timers_empty": "Keine aktiven Timer", "tmr_ph": "Name…", "sw_lbl": "Stoppuhr: {t}", "sw_run": " (läuft)", "mixer_empty": "Aktualisieren für Audio-Mixer", "clip_hint": "Lokale Zwischenablage (Klick kopiert):", "clip_empty": "Zwischenablage leer", "park_btn": "Parken", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Datei", "sh_pair_btn": "Mobil", "clip_ref_btn": "Aktualis.", "meeting_btn": "Beitreten", "proactive_btn": "Start", "confirm_yes": "Erlauben", "confirm_no": "Ablehnen", "ready_title": "Noah · Bereit", "ready_sub_on": "Ohren EIN · Datei ablegen oder Tabs öffnen", "ready_sub_off": "Ohren AUS · Datei ablegen oder Tabs öffnen"},
+        "txt": {
+            "media_idle": "Mediaplayer bereit · Mausrad für Lautstärke", "shelf_hint": "Dateien ablegen oder in Programme ziehen:",
+            "shelf_empty": "Ablage leer — Datei hierher ziehen", "timers_empty": "Keine aktiven Timer", "tmr_ph": "Name…",
+            "sw_lbl": "Stoppuhr: {t}", "sw_run": " (läuft)", "mixer_empty": "Aktualisieren für Audio-Mixer",
+            "clip_hint": "Lokale Zwischenablage (Klick kopiert):", "clip_empty": "Zwischenablage leer",
+            "park_btn": "Parken", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Datei",
+            "sh_pair_btn": "Mobil", "clip_ref_btn": "Aktualis.", "meeting_btn": "Beitreten", "proactive_btn": "Start",
+            "confirm_yes": "Erlauben", "confirm_no": "Ablehnen", "ready_title": "Noah · Bereit",
+            "ready_sub_on": "Ohren EIN · Datei ablegen oder Tabs öffnen", "ready_sub_off": "Ohren AUS · Datei ablegen oder Tabs öffnen",
+            "min_suf": "m", "tmr_preset_tip": "Timer «{label}» auf {min} Min starten",
+            "stats_idle": "CPU — · RAM — · Netz —", "spark_empty": "Sammle CPU / RAM / GPU-Telemetrie…",
+            "mixer_tip": "Klick — App-Lautstärke -15%; Doppelklick — Stumm/Ein", "net_unit": "KB/s",
+            "sh_open": "Datei öffnen", "sh_copy": "Pfad kopieren", "sh_rem": "Aus Ablage entfernen",
+            "hide_proactive": "Hinweis schließen", "drop_hud_t": "Auf Ablage ablegen", "drop_hud_s": "Bereit für PairDrop",
+            "wait_conf_t": "Bestätigung nötig", "wait_conf_s": "Unten wählen oder Panel öffnen",
+            "notif_t": "Hinweis", "sys_act": "Systemaktion", "listen_t": "Höre zu", "listen_s": "Warte auf Befehl…",
+            "think_t": "Denke nach…", "act_pref": "Führe aus: {tool}", "act_t": "Führe aus…",
+            "speak_t": "Spreche", "speak_s": "Antworte per Sprache", "work_s": "Bearbeite Anfrage",
+            "paused_tag": " (Pause)", "pomo_sub": "Fokus-Session · {pct}%", "tmr_sub": "Aktive Timer: {cnt} · {pct}%",
+            "music_def": "Musik", "media_sub": "Läuft gerade", "shelf_t": "Ablage: {cnt} Datei(en)",
+            "shelf_s": "Zuletzt: {name} · Bereit zum Teilen", "rem_soon": "bald", "rem_s": "Erinnerung: {text}", "pro_def": "Noah-Tipp",
+        },
         "menu": {"ask": "Noah fragen", "panel": "Noah-Panel öffnen", "palette": "Befehlspalette", "ears_off": "Ohren aus", "ears_on": "Ohren ein", "unpin": "Insel lösen", "pin": "Insel anheften", "minimal": "Minimalmodus", "pet": "Micro-Noah Haustier", "screen": "Insel-Monitor", "scr_primary": "Hauptmonitor", "scr_cursor": "Mauszeiger folgen", "fs_hide": "In Vollbild/Spielen ausblenden", "awake_off": "Wach-Modus aus", "awake_on": "Kaffee: PC wach halten", "color": "Farbpipette (HEX)", "translate": "Bildschirm übersetzen", "dictate": "Sprachdiktat", "pomo_menu": "Fokus & Timer", "focus_25": "Fokus 25 Min", "sprint_45": "Sprint 45 Min", "break_5": "Pause 5 Min", "tmr_5": "Timer 5 Min", "tmr_15": "Timer 15 Min", "resume": "Fortsetzen", "pause": "Pause", "reset_pomo": "Pomodoro zurücksetzen", "clear_shelf": "Ablage leeren", "hide": "Insel ausblenden", "focus_lbl": "Fokus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Kurz"},
     },
     "fr": {
         "tabs": {"home": "Accueil", "shelf": "Étagère", "timers": "Chrono", "stats": "PC", "clipboard": "Presse"},
         "hint_idle": "Survolez une icône pour l'aide · Molette : volume / droite : luminosité / Ctrl : onglets",
-        "tips": {"pin": "Épingler / détacher l'îlot", "mic": "Activer / couper le micro", "open": "Ouvrir Noah", "chat": "Chat rapide", "pomo": "Pomodoro 25 min", "awake": "Mode café (Rester éveillé)", "color": "Pipette couleur", "dictate": "Dictée vocale", "translate": "Traduire l'écran", "help": "Afficher la légende des icônes", "hide": "Masquer l'îlot"},
+        "tips": {
+            "pin": "Épingler / détacher l'îlot", "mic": "Activer / couper le micro", "open": "Ouvrir Noah",
+            "tab_home": "Onglet Accueil : statut en direct, média & actions rapides",
+            "tab_shelf": "Onglet Étagère : déposer, glisser-sortir ou partager via PairDrop",
+            "tab_timers": "Onglet Chrono : préréglages 5/15/25/45m, minuteurs & chronomètre",
+            "tab_stats": "Onglet PC & Mixeur : graphes CPU/RAM/GPU, luminosité & volume par app",
+            "tab_clipboard": "Onglet Presse-papiers : historique local (clic pour copier)",
+            "chat": "Chat rapide avec Noah", "pomo": "Pomodoro 25 min", "awake": "Mode café (Rester éveillé)",
+            "color": "Pipette couleur (HEX/RGB)", "dictate": "Dictée vocale", "translate": "Traduire l'écran (OCR)",
+            "help": "Afficher la légende des icônes", "hide": "Masquer l'îlot",
+            "prev": "Piste précédente", "play": "Lecture / Pause", "next": "Piste suivante", "stop": "Arrêter le média",
+            "park": "Parquer la fenêtre dans Park & Resume", "palette": "Ouvrir la palette rapide (Ctrl+K)",
+            "pairdrop": "Télécommande mobile & PairDrop (QR)", "vol_dn": "Volume -5%", "vol_up": "Volume +5%",
+            "sh_add": "Ajouter des fichiers à l'Étagère", "sh_pair": "Ouvrir PairDrop", "sh_clear": "Vider l'Étagère",
+            "tmr_add": "Démarrer un minuteur personnalisé", "sw_tog": "Chrono Marche / Pause", "sw_rst": "Réinitialiser le chrono",
+            "lock": "Verrouiller l'écran", "bri_dn": "Luminosité -5%", "bri_up": "Luminosité +5%",
+            "mix_ref": "Actualiser le mixeur audio", "clip_ref": "Actualiser le presse-papiers",
+            "done": "Marquer terminé", "proactive": "Exécuter l'action suggérée", "meeting": "Rejoindre la réunion",
+        },
         "legend": [("mic", "Oreilles"), ("chat", "Chat"), ("pomodoro", "Focus"), ("coffee", "Café"), ("pipette", "Couleur"), ("dictate", "Dictée"), ("translate", "Trad."), ("pin", "Épingle"), ("park", "Parquer"), ("command", "Palette"), ("phone", "Mobile"), ("close", "Fermer")],
-        "txt": {"media_idle": "Lecteur prêt · molette pour le volume", "shelf_hint": "Déposez un fichier ou glissez-le vers une app :", "shelf_empty": "Étagère vide — déposez un fichier", "timers_empty": "Aucun minuteur actif", "tmr_ph": "Nom…", "sw_lbl": "Chrono : {t}", "sw_run": " (en cours)", "mixer_empty": "Actualiser pour charger le mixeur audio", "clip_hint": "Historique presse-papiers (clic pour copier) :", "clip_empty": "Historique vide", "park_btn": "Parquer", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Fichier", "sh_pair_btn": "Mobile", "clip_ref_btn": "Actualiser", "meeting_btn": "Rejoindre", "proactive_btn": "Lancer", "confirm_yes": "Autoriser", "confirm_no": "Refuser", "ready_title": "Noah · Prêt", "ready_sub_on": "Oreilles ON · Déposez un fichier ou explorez les onglets", "ready_sub_off": "Oreilles OFF · Déposez un fichier ou explorez les onglets"},
+        "txt": {
+            "media_idle": "Lecteur prêt · molette pour le volume", "shelf_hint": "Déposez un fichier ou glissez-le vers une app :",
+            "shelf_empty": "Étagère vide — déposez un fichier", "timers_empty": "Aucun minuteur actif", "tmr_ph": "Nom…",
+            "sw_lbl": "Chrono : {t}", "sw_run": " (en cours)", "mixer_empty": "Actualiser pour charger le mixeur audio",
+            "clip_hint": "Historique presse-papiers (clic pour copier) :", "clip_empty": "Historique vide",
+            "park_btn": "Parquer", "palette_btn": "Palette", "pairdrop_btn": "PairDrop", "sh_add_btn": "Fichier",
+            "sh_pair_btn": "Mobile", "clip_ref_btn": "Actualiser", "meeting_btn": "Rejoindre", "proactive_btn": "Lancer",
+            "confirm_yes": "Autoriser", "confirm_no": "Refuser", "ready_title": "Noah · Prêt",
+            "ready_sub_on": "Oreilles ON · Déposez un fichier ou explorez les onglets", "ready_sub_off": "Oreilles OFF · Déposez un fichier ou explorez les onglets",
+            "min_suf": "m", "tmr_preset_tip": "Démarrer «{label}» pour {min} min",
+            "stats_idle": "CPU — · RAM — · Réseau —", "spark_empty": "Collecte CPU / RAM / GPU…",
+            "mixer_tip": "Clic — volume app -15% ; double-clic — Muet/Son", "net_unit": "Ko/s",
+            "sh_open": "Ouvrir le fichier", "sh_copy": "Copier le chemin", "sh_rem": "Retirer de l'Étagère",
+            "hide_proactive": "Fermer la suggestion", "drop_hud_t": "Déposer sur l'Étagère", "drop_hud_s": "Prêt pour PairDrop",
+            "wait_conf_t": "Validation requise", "wait_conf_s": "Choisir ci-dessous ou ouvrir le panneau",
+            "notif_t": "Notification", "sys_act": "Action système", "listen_t": "Écoute", "listen_s": "À l'écoute…",
+            "think_t": "Réflexion…", "act_pref": "Exécution : {tool}", "act_t": "Exécution…",
+            "speak_t": "Parle", "speak_s": "Réponse vocale", "work_s": "Traitement en cours",
+            "paused_tag": " (pause)", "pomo_sub": "Session focus · {pct}%", "tmr_sub": "Minuteurs actifs : {cnt} · {pct}%",
+            "music_def": "Musique", "media_sub": "Lecture en cours", "shelf_t": "Étagère : {cnt} fichier(s)",
+            "shelf_s": "Dernier : {name} · Prêt à partager", "rem_soon": "bientôt", "rem_s": "Rappel : {text}", "pro_def": "Conseil Noah",
+        },
         "menu": {"ask": "Demander à Noah", "panel": "Ouvrir le panneau Noah", "palette": "Palette rapide", "ears_off": "Couper le micro", "ears_on": "Activer le micro", "unpin": "Détacher l'îlot", "pin": "Épingler ouvert", "minimal": "Mode minimal", "pet": "Compagnon Micro-Noah", "screen": "Écran de l'îlot", "scr_primary": "Écran principal", "scr_cursor": "Suivre le curseur", "fs_hide": "Masquer en plein écran / jeu", "awake_off": "Désactiver Rester éveillé", "awake_on": "Café : Garder PC éveillé", "color": "Pipette couleur (HEX)", "translate": "Traduire l'écran (OCR)", "dictate": "Dictée vocale", "pomo_menu": "Focus & Minuteurs", "focus_25": "Focus 25 min", "sprint_45": "Sprint 45 min", "break_5": "Pause 5 min", "tmr_5": "Minuteur 5 min", "tmr_15": "Minuteur 15 min", "resume": "Reprendre", "pause": "Pause", "reset_pomo": "Réinitialiser Pomodoro", "clear_shelf": "Vider l'étagère", "hide": "Masquer l'îlot", "focus_lbl": "Focus", "sprint_lbl": "Sprint", "break_lbl": "Pause", "short_lbl": "Court"},
     },
     "es": {
         "tabs": {"home": "Inicio", "shelf": "Estante", "timers": "Reloj", "stats": "PC", "clipboard": "Porta"},
         "hint_idle": "Pasa el cursor por un icono · Rueda: volumen / derecha: brillo / Ctrl: pestañas",
-        "tips": {"pin": "Fijar o soltar la Isla", "mic": "Activar o silenciar micrófono", "open": "Abrir ventana de Noah", "chat": "Chat rápido", "pomo": "Pomodoro 25 min", "awake": "Modo café (No suspender)", "color": "Cuentagotas", "dictate": "Dictado por voz", "translate": "Traducir pantalla", "help": "Mostrar guía de iconos", "hide": "Ocultar Isla"},
+        "tips": {
+            "pin": "Fijar o soltar la Isla", "mic": "Activar o silenciar micrófono", "open": "Abrir ventana de Noah",
+            "tab_home": "Inicio: estado en vivo, reproductor y acciones rápidas",
+            "tab_shelf": "Estante: suelta archivos, arrástralos fuera o envía por PairDrop",
+            "tab_timers": "Reloj: preajustes 5/15/25/45m, temporizadores y cronómetro",
+            "tab_stats": "PC y Mezclador: gráficos CPU/RAM/GPU, brillo y volumen por app",
+            "tab_clipboard": "Portapapeles: historial local (clic para copiar)",
+            "chat": "Chat rápido con Noah", "pomo": "Pomodoro 25 min", "awake": "Modo café (No suspender)",
+            "color": "Cuentagotas (HEX/RGB)", "dictate": "Dictado por voz", "translate": "Traducir pantalla (OCR)",
+            "help": "Mostrar guía de iconos", "hide": "Ocultar Isla",
+            "prev": "Pista anterior", "play": "Reproducir / Pausar", "next": "Siguiente pista", "stop": "Detener audio",
+            "park": "Aparcar ventana en Park & Resume", "palette": "Abrir paleta rápida (Ctrl+K)",
+            "pairdrop": "Mando móvil y PairDrop (QR)", "vol_dn": "Bajar volumen 5%", "vol_up": "Subir volumen 5%",
+            "sh_add": "Añadir archivos al Estante", "sh_pair": "Abrir PairDrop", "sh_clear": "Vaciar Estante",
+            "tmr_add": "Iniciar temporizador propio", "sw_tog": "Cronómetro Iniciar / Pausar", "sw_rst": "Reiniciar cronómetro",
+            "lock": "Bloquear pantalla", "bri_dn": "Bajar brillo 5%", "bri_up": "Subir brillo 5%",
+            "mix_ref": "Actualizar mezclador de audio", "clip_ref": "Actualizar portapapeles",
+            "done": "Marcar completado", "proactive": "Ejecutar sugerencia", "meeting": "Unirse a la reunión",
+        },
         "legend": [("mic", "Oídos"), ("chat", "Chat"), ("pomodoro", "Foco"), ("coffee", "Café"), ("pipette", "Color"), ("dictate", "Dictado"), ("translate", "Trad."), ("pin", "Fijar"), ("park", "Aparcar"), ("command", "Paleta"), ("phone", "Móvil"), ("close", "Cerrar")],
-        "txt": {"media_idle": "Reproductor listo · rueda para volumen", "shelf_hint": "Suelta un archivo o arrástralo fuera:", "shelf_empty": "Estante vacío — suelta un archivo", "timers_empty": "Sin temporizadores activos", "tmr_ph": "Nombre…", "sw_lbl": "Cronómetro: {t}", "sw_run": " (activo)", "mixer_empty": "Pulsa actualizar para ver apps", "clip_hint": "Historial del portapapeles (clic para copiar):", "clip_empty": "Historial vacío", "park_btn": "Aparcar", "palette_btn": "Paleta", "pairdrop_btn": "PairDrop", "sh_add_btn": "Archivo", "sh_pair_btn": "Móvil", "clip_ref_btn": "Actualizar", "meeting_btn": "Unirse", "proactive_btn": "Ejecutar", "confirm_yes": "Permitir", "confirm_no": "Denegar", "ready_title": "Noah · Listo", "ready_sub_on": "Oídos ON · Suelta un archivo o explora las pestañas", "ready_sub_off": "Oídos OFF · Suelta un archivo o explora las pestañas"},
+        "txt": {
+            "media_idle": "Reproductor listo · rueda para volumen", "shelf_hint": "Suelta un archivo o arrástralo fuera:",
+            "shelf_empty": "Estante vacío — suelta un archivo", "timers_empty": "Sin temporizadores activos", "tmr_ph": "Nombre…",
+            "sw_lbl": "Cronómetro: {t}", "sw_run": " (activo)", "mixer_empty": "Pulsa actualizar para ver apps",
+            "clip_hint": "Historial del portapapeles (clic para copiar):", "clip_empty": "Historial vacío",
+            "park_btn": "Aparcar", "palette_btn": "Paleta", "pairdrop_btn": "PairDrop", "sh_add_btn": "Archivo",
+            "sh_pair_btn": "Móvil", "clip_ref_btn": "Actualizar", "meeting_btn": "Unirse", "proactive_btn": "Ejecutar",
+            "confirm_yes": "Permitir", "confirm_no": "Denegar", "ready_title": "Noah · Listo",
+            "ready_sub_on": "Oídos ON · Suelta un archivo o explora las pestañas", "ready_sub_off": "Oídos OFF · Suelta un archivo o explora las pestañas",
+            "min_suf": "m", "tmr_preset_tip": "Iniciar «{label}» de {min} min",
+            "stats_idle": "CPU — · RAM — · Red —", "spark_empty": "Recopilando CPU / RAM / GPU…",
+            "mixer_tip": "Clic — bajar volumen -15%; doble clic — Silenciar", "net_unit": "KB/s",
+            "sh_open": "Abrir archivo", "sh_copy": "Copiar ruta", "sh_rem": "Quitar del Estante",
+            "hide_proactive": "Cerrar sugerencia", "drop_hud_t": "Soltar en Estante", "drop_hud_s": "Listo para PairDrop",
+            "wait_conf_t": "Confirmación", "wait_conf_s": "Elige abajo o abre el panel",
+            "notif_t": "Aviso", "sys_act": "Acción del sistema", "listen_t": "Escuchando", "listen_s": "Escuchando comando…",
+            "think_t": "Pensando…", "act_pref": "Ejecutando: {tool}", "act_t": "Ejecutando…",
+            "speak_t": "Hablando", "speak_s": "Respondiendo por voz", "work_s": "Trabajando en ello",
+            "paused_tag": " (pausa)", "pomo_sub": "Sesión de foco · {pct}%", "tmr_sub": "Temporizadores activos: {cnt} · {pct}%",
+            "music_def": "Música", "media_sub": "Reproduciendo", "shelf_t": "Estante: {cnt} archivo(s)",
+            "shelf_s": "Último: {name} · Listo para enviar", "rem_soon": "pronto", "rem_s": "Recordatorio: {text}", "pro_def": "Consejo Noah",
+        },
         "menu": {"ask": "Preguntar a Noah", "panel": "Abrir panel de Noah", "palette": "Paleta rápida", "ears_off": "Apagar oídos", "ears_on": "Encender oídos", "unpin": "Soltar Isla", "pin": "Fijar expandida", "minimal": "Modo mínimo", "pet": "Mascota Micro-Noah", "screen": "Pantalla de Isla", "scr_primary": "Monitor principal", "scr_cursor": "Seguir al cursor", "fs_hide": "Auto-ocultar en juegos", "awake_off": "Desactivar No suspender", "awake_on": "Café: No suspender PC", "color": "Cuentagotas (HEX)", "translate": "Traducir pantalla (OCR)", "dictate": "Dictado por voz", "pomo_menu": "Foco y Temporizadores", "focus_25": "Foco 25 min", "sprint_45": "Sprint 45 min", "break_5": "Descanso 5 min", "tmr_5": "Temporizador 5 min", "tmr_15": "Temporizador 15 min", "resume": "Reanudar", "pause": "Pausa", "reset_pomo": "Reiniciar Pomodoro", "clear_shelf": "Vaciar estante", "hide": "Ocultar Isla", "focus_lbl": "Foco", "sprint_lbl": "Sprint", "break_lbl": "Descanso", "short_lbl": "Corto"},
     },
     "uk": {
         "tabs": {"home": "Огляд", "shelf": "Полиця", "timers": "Таймери", "stats": "ПК", "clipboard": "Буфер"},
         "hint_idle": "Наведіть на іконку для підказки · Колесо: гучність / справа — яскравість / Ctrl — вкладки",
-        "tips": {"pin": "Закріпити / відкріпити Острівець", "mic": "Увімкнути або вимкнути мікрофон", "open": "Відкрити головне вікно Ноя", "chat": "Швидкий чат з Ноєм", "pomo": "Pomodoro фокус-таймер 25 хв", "awake": "Кава-режим (не засинати)", "color": "Піпетка кольору екрана", "dictate": "Голосове диктування", "translate": "Перекласти текст з екрана", "help": "Показати підказку по іконках", "hide": "Сховати Острівець"},
+        "tips": {
+            "pin": "Закріпити / відкріпити Острівець", "mic": "Увімкнути або вимкнути мікрофон", "open": "Відкрити головне вікно Ноя",
+            "tab_home": "Огляд: стан Ноя, медіаплеєр та швидкі дії",
+            "tab_shelf": "Полиця: перетягування файлів сюди, назовні та на телефон (PairDrop)",
+            "tab_timers": "Таймери: пресети 5/15/25/45 хв, свої таймери та секундомір",
+            "tab_stats": "ПК та Мікшер: графіки CPU/RAM/GPU, яскравість та гучність програм",
+            "tab_clipboard": "Буфер: локальна історія скопійованого",
+            "chat": "Швидкий чат з Ноєм", "pomo": "Pomodoro фокус-таймер 25 хв", "awake": "Кава-режим (не засинати)",
+            "color": "Піпетка кольору екрана", "dictate": "Голосове диктування", "translate": "Перекласти текст з екрана",
+            "help": "Показати підказку по іконках", "hide": "Сховати Острівець",
+            "prev": "Попередній трек", "play": "Пауза / відтворити", "next": "Наступний трек", "stop": "Зупинити медіа",
+            "park": "Запаркувати вікно в Park & Resume", "palette": "Швидка палітра команд (Ctrl+K)",
+            "pairdrop": "Мобільний пульт та PairDrop (QR)", "vol_dn": "Зменшити гучність на 5%", "vol_up": "Збільшити гучність на 5%",
+            "sh_add": "Вибрати файли на Полицю", "sh_pair": "Відкрити PairDrop", "sh_clear": "Очистити Полицю",
+            "tmr_add": "Запустити свій таймер", "sw_tog": "Старт / пауза секундоміра", "sw_rst": "Скинути секундомір",
+            "lock": "Заблокувати екран", "bri_dn": "Зменшити яскравість на 5%", "bri_up": "Збільшити яскравість на 5%",
+            "mix_ref": "Оновити аудіомікшер", "clip_ref": "Оновити історію буфера",
+            "done": "Позначити виконаним", "proactive": "Виконати дію Ноя", "meeting": "Увійти на дзвінок",
+        },
         "legend": [("mic", "Вуха"), ("chat", "Чат"), ("pomodoro", "Фокус"), ("coffee", "Кава"), ("pipette", "Піпетка"), ("dictate", "Дикт."), ("translate", "Перекл."), ("pin", "Закріп."), ("park", "Парк."), ("command", "Палітра"), ("phone", "Пульт"), ("close", "Схов.")],
-        "txt": {"media_idle": "Медіаплеєр готовий · крутіть колесо для гучності", "shelf_hint": "Перетягніть файл сюди або назовні:", "shelf_empty": "Полиця порожня — киньте файл сюди", "timers_empty": "Немає активних таймерів", "tmr_ph": "Назва…", "sw_lbl": "Секундомір: {t}", "sw_run": " (іде)", "mixer_empty": "Натисніть оновити для мікшера", "clip_hint": "Локальна історія буфера (клік — копіювати):", "clip_empty": "Історія буфера порожня", "park_btn": "Запаркувати", "palette_btn": "Палітра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл", "sh_pair_btn": "Пульт", "clip_ref_btn": "Оновити", "meeting_btn": "Увійти", "proactive_btn": "Виконати", "confirm_yes": "Дозволити", "confirm_no": "Відхилити", "ready_title": "Ной · Готовий", "ready_sub_on": "Вуха увімкнено · Киньте файл чи відкрийте вкладки", "ready_sub_off": "Вуха вимкнено · Киньте файл чи відкрийте вкладки"},
+        "txt": {
+            "media_idle": "Медіаплеєр готовий · крутіть колесо для гучності", "shelf_hint": "Перетягніть файл сюди або назовні:",
+            "shelf_empty": "Полиця порожня — киньте файл сюди", "timers_empty": "Немає активних таймерів", "tmr_ph": "Назва…",
+            "sw_lbl": "Секундомір: {t}", "sw_run": " (іде)", "mixer_empty": "Натисніть оновити для мікшера",
+            "clip_hint": "Локальна історія буфера (клік — копіювати):", "clip_empty": "Історія буфера порожня",
+            "park_btn": "Запаркувати", "palette_btn": "Палітра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл",
+            "sh_pair_btn": "Пульт", "clip_ref_btn": "Оновити", "meeting_btn": "Увійти", "proactive_btn": "Виконати",
+            "confirm_yes": "Дозволити", "confirm_no": "Відхилити", "ready_title": "Ной · Готовий",
+            "ready_sub_on": "Вуха увімкнено · Киньте файл чи відкрийте вкладки", "ready_sub_off": "Вуха вимкнено · Киньте файл чи відкрийте вкладки",
+            "min_suf": "хв", "tmr_preset_tip": "Запустити «{label}» на {min} хв",
+            "stats_idle": "CPU — · RAM — · Мережа —", "spark_empty": "Збір телеметрії CPU / RAM / GPU…",
+            "mixer_tip": "Клік — тихіше на 15%; подвійний клік — Mute/Unmute", "net_unit": "КБ/с",
+            "sh_open": "Відкрити файл", "sh_copy": "Копіювати шлях", "sh_rem": "Прибрати з Полиці",
+            "hide_proactive": "Закрити підказку", "drop_hud_t": "Відпустіть для Полиці", "drop_hud_s": "Готово для PairDrop",
+            "wait_conf_t": "Чекаю підтвердження", "wait_conf_s": "Оберіть нижче або в панелі",
+            "notif_t": "Сповіщення", "sys_act": "Системна дія", "listen_t": "Слухаю", "listen_s": "Слухаю команду…",
+            "think_t": "Думаю…", "act_pref": "Виконую: {tool}", "act_t": "Виконую…",
+            "speak_t": "Відповідаю", "speak_s": "Озвучую відповідь", "work_s": "Працюю над запитом",
+            "paused_tag": " (пауза)", "pomo_sub": "Фокус-сесія · {pct}%", "tmr_sub": "Активних таймерів: {cnt} · {pct}%",
+            "music_def": "Музика", "media_sub": "Зараз грає", "shelf_t": "Полиця: {cnt} файл(ів)",
+            "shelf_s": "Останній: {name} · Готово до надсилання", "rem_soon": "скоро", "rem_s": "Нагадування: {text}", "pro_def": "Порада Ноя",
+        },
         "menu": {"ask": "Спитати Ноя", "panel": "Відкрити панель Ноя", "palette": "Швидка палітра команд", "ears_off": "Вимкнути вуха", "ears_on": "Увімкнути вуха", "unpin": "Відкріпити Острівець", "pin": "Закріпити розкритим", "minimal": "Мінімалістичний режим", "pet": "Улюбленець «Мікро-Ной»", "screen": "Екран Острівця", "scr_primary": "Основний монітор", "scr_cursor": "Слідувати за курсором", "fs_hide": "Автоприховування в іграх", "awake_off": "Вимкнути «Не спати»", "awake_on": "Кава: Не засинати", "color": "Піпетка кольору (HEX)", "translate": "Перекласти екран (OCR)", "dictate": "Голосове диктування", "pomo_menu": "Фокус і Таймери", "focus_25": "Фокус 25 хв", "sprint_45": "Спринт 45 хв", "break_5": "Перерва 5 хв", "tmr_5": "Швидкий таймер 5 хв", "tmr_15": "Швидкий таймер 15 хв", "resume": "Продовжити", "pause": "Пауза", "reset_pomo": "Скинути Pomodoro", "clear_shelf": "Очистити полицю файлів", "hide": "Сховати Острівець", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Перерва", "short_lbl": "Короткий"},
     },
     "kk": {
         "tabs": {"home": "Шолу", "shelf": "Сөре", "timers": "Таймер", "stats": "ДК", "clipboard": "Буфер"},
         "hint_idle": "Белгішеге тінтуір апарыңыз · Дөңгелек: дыбыс / оң жақ — жарық / Ctrl — қойындылар",
-        "tips": {"pin": "Аралшаны бекіту / босату", "mic": "Микрофонды қосу / өшіру", "open": "Ной терезесін ашу", "chat": "Жылдам чат", "pomo": "Pomodoro 25 мин таймер", "awake": "Кофе-режим (ұйықтатпау)", "color": "Түс тамшуыры", "dictate": "Дауыспен теру", "translate": "Экранды аудару", "help": "Белгішелер анықтамасы", "hide": "Аралшаны жасыру"},
+        "tips": {
+            "pin": "Аралшаны бекіту / босату", "mic": "Микрофонды қосу / өшіру", "open": "Ной терезесін ашу",
+            "tab_home": "Шолу: Ной күйі, медиаплеер және жылдам әрекеттер",
+            "tab_shelf": "Сөре: файлдарды осында тастау, сыртқа сүйреу және PairDrop",
+            "tab_timers": "Таймер: 5/15/25/45 мин, өз таймеріңіз және секундомер",
+            "tab_stats": "ДК & Микшер: CPU/RAM/GPU графигі, жарық және бағдарлама дыбысы",
+            "tab_clipboard": "Буфер: көшірілген мәтіндер тарихы",
+            "chat": "Жылдам чат", "pomo": "Pomodoro 25 мин таймер", "awake": "Кофе-режим (ұйықтатпау)",
+            "color": "Түс тамшуыры", "dictate": "Дауыспен теру", "translate": "Экранды аудару",
+            "help": "Белгішелер анықтамасы", "hide": "Аралшаны жасыру",
+            "prev": "Алдыңғы трек", "play": "Ойнату / Кідірту", "next": "Келесі трек", "stop": "Тоқтату",
+            "park": "Терезені Park & Resume ішіне сақтау", "palette": "Жылдам пәрмендер палитрасы",
+            "pairdrop": "Мобильді пульт және PairDrop (QR)", "vol_dn": "Дыбысты 5% азайту", "vol_up": "Дыбысты 5% көтеру",
+            "sh_add": "Сөреге файл қосу", "sh_pair": "PairDrop ашу", "sh_clear": "Сөрені тазарту",
+            "tmr_add": "Таймер қосу", "sw_tog": "Секундомер Бастау / Кідірту", "sw_rst": "Секундомерді нөлдеу",
+            "lock": "Экранды құлыптау", "bri_dn": "Жарықты 5% азайту", "bri_up": "Жарықты 5% арттыру",
+            "mix_ref": "Аудио микшерді жаңарту", "clip_ref": "Буфер тарихын жаңарту",
+            "done": "Орындалды деп белгілеу", "proactive": "Ұсынысты орындау", "meeting": "Қоңырауға кіру",
+        },
         "legend": [("mic", "Құлақ"), ("chat", "Чат"), ("pomodoro", "Фокус"), ("coffee", "Кофе"), ("pipette", "Түс"), ("dictate", "Теру"), ("translate", "Аудару"), ("pin", "Бекіту"), ("park", "Сақтау"), ("command", "Палитра"), ("phone", "Пульт"), ("close", "Жабу")],
-        "txt": {"media_idle": "Медиаплеер дайын · дыбыс үшін дөңгелекті айналдырыңыз", "shelf_hint": "Файлды осында тастаңыз немесе сыртқа сүйреңіз:", "shelf_empty": "Сөре бос — файл тастаңыз", "timers_empty": "Белсенді таймер жоқ", "tmr_ph": "Атауы…", "sw_lbl": "Секундомер: {t}", "sw_run": " (жүріп тұр)", "mixer_empty": "Аудио микшерді жүктеу үшін жаңартыңыз", "clip_hint": "Буфер тарихы (көшіру үшін басыңыз):", "clip_empty": "Буфер тарихы бос", "park_btn": "Сақтау", "palette_btn": "Палитра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл", "sh_pair_btn": "Пульт", "clip_ref_btn": "Жаңарту", "meeting_btn": "Кіру", "proactive_btn": "Орындау", "confirm_yes": "Рұқсат ету", "confirm_no": "Бас тарту", "ready_title": "Ной · Дайын", "ready_sub_on": "Құлақ қосулы · Файл тастаңыз не қойындыларды ашыңыз", "ready_sub_off": "Құлақ өшірулі · Файл тастаңыз не қойындыларды ашыңыз"},
+        "txt": {
+            "media_idle": "Медиаплеер дайын · дыбыс үшін дөңгелекті айналдырыңыз", "shelf_hint": "Файлды осында тастаңыз немесе сыртқа сүйреңіз:",
+            "shelf_empty": "Сөре бос — файл тастаңыз", "timers_empty": "Белсенді таймер жоқ", "tmr_ph": "Атауы…",
+            "sw_lbl": "Секундомер: {t}", "sw_run": " (жүріп тұр)", "mixer_empty": "Аудио микшерді жүктеу үшін жаңартыңыз",
+            "clip_hint": "Буфер тарихы (көшіру үшін басыңыз):", "clip_empty": "Буфер тарихы бос",
+            "park_btn": "Сақтау", "palette_btn": "Палитра", "pairdrop_btn": "PairDrop", "sh_add_btn": "Файл",
+            "sh_pair_btn": "Пульт", "clip_ref_btn": "Жаңарту", "meeting_btn": "Кіру", "proactive_btn": "Орындау",
+            "confirm_yes": "Рұқсат ету", "confirm_no": "Бас тарту", "ready_title": "Ной · Дайын",
+            "ready_sub_on": "Құлақ қосулы · Файл тастаңыз не қойындыларды ашыңыз", "ready_sub_off": "Құлақ өшірулі · Файл тастаңыз не қойындыларды ашыңыз",
+            "min_suf": "м", "tmr_preset_tip": "«{label}» таймерін {min} мин іске қосу",
+            "stats_idle": "CPU — · RAM — · Желі —", "spark_empty": "CPU / RAM / GPU деректері жиналуда…",
+            "mixer_tip": "Басу — дыбыс -15%; қос басу — Mute/Unmute", "net_unit": "КБ/с",
+            "sh_open": "Файлды ашу", "sh_copy": "Жолын көшіру", "sh_rem": "Сөреден алып тастау",
+            "hide_proactive": "Кеңесті жабу", "drop_hud_t": "Сөреге тастаңыз", "drop_hud_s": "PairDrop үшін дайын",
+            "wait_conf_t": "Растау қажет", "wait_conf_s": "Төменнен таңдаңыз не панельді ашыңыз",
+            "notif_t": "Хабарлама", "sys_act": "Жүйелік әрекет", "listen_t": "Тыңдап тұрмын", "listen_s": "Пәрмен күтудемін…",
+            "think_t": "Ойланудамын…", "act_pref": "Орындалуда: {tool}", "act_t": "Орындалуда…",
+            "speak_t": "Жауап берудемін", "speak_s": "Дауыспен оқудамын", "work_s": "Сұрауды өңдеудемін",
+            "paused_tag": " (кідіріс)", "pomo_sub": "Фокус-сессия · {pct}%", "tmr_sub": "Белсенді таймер: {cnt} · {pct}%",
+            "music_def": "Музыка", "media_sub": "Ойнап тұр", "shelf_t": "Сөре: {cnt} файл",
+            "shelf_s": "Соңғысы: {name} · Жіберуге дайын", "rem_soon": "жақында", "rem_s": "Еске салу: {text}", "pro_def": "Ной кеңесі",
+        },
         "menu": {"ask": "Нойдан сұрау", "panel": "Ной панелін ашу", "palette": "Жылдам пәрмендер", "ears_off": "Құлақты өшіру", "ears_on": "Құлақты қосу", "unpin": "Аралшаны босату", "pin": "Ашық күйде бекіту", "minimal": "Минимал режим", "pet": "Микро-Ной серігі", "screen": "Аралша экраны", "scr_primary": "Негізгі монитор", "scr_cursor": "Меңзер соңынан жүру", "fs_hide": "Ойында жасыру", "awake_off": "«Ұйықтатпау» өшіру", "awake_on": "Кофе: ДК ұйықтатпау", "color": "Түс тамшуыры (HEX)", "translate": "Экранды аудару (OCR)", "dictate": "Дауыспен теру", "pomo_menu": "Фокус және Таймер", "focus_25": "Фокус 25 мин", "sprint_45": "Спринт 45 мин", "break_5": "Үзіліс 5 мин", "tmr_5": "Жылдам таймер 5 мин", "tmr_15": "Жылдам таймер 15 мин", "resume": "Жалғастыру", "pause": "Кідірту", "reset_pomo": "Pomodoro нөлдеу", "clear_shelf": "Файл сөресін тазарту", "hide": "Аралшаны жасыру", "focus_lbl": "Фокус", "sprint_lbl": "Спринт", "break_lbl": "Үзіліс", "short_lbl": "Қысқа"},
     },
 }
@@ -314,7 +579,19 @@ def _island_pack(lang: str) -> dict:
     code = str(lang or "ru").strip().lower()[:2] or "ru"
     if code not in _ISLAND_I18N:
         code = "ru"
-    return _ISLAND_I18N[code]
+    base_key = "ru" if code in ("ru", "uk", "kk") else "en"
+    base = _ISLAND_I18N[base_key]
+    raw = _ISLAND_I18N[code]
+    if code == base_key:
+        return raw
+    return {
+        "tabs": {**base["tabs"], **raw.get("tabs", {})},
+        "hint_idle": raw.get("hint_idle") or base["hint_idle"],
+        "tips": {**base["tips"], **raw.get("tips", {})},
+        "legend": raw.get("legend") or base["legend"],
+        "txt": {**base["txt"], **raw.get("txt", {})},
+        "menu": {**base["menu"], **raw.get("menu", {})},
+    }
 
 
 def build_pet_grid(state: str = "idle", frame: int = 0) -> tuple[str, tuple[str, ...]]:
@@ -497,9 +774,13 @@ class IslandModel:
         code = str(lang or "ru").strip().lower()[:2] or "ru"
         self.lang = code if code in _ISLAND_I18N else "ru"
 
-    def set_core_state(self, state: str, detail: str = "") -> None:
+    def set_core_state(self, state: str, detail: str = "", tool_name: str = "") -> None:
         self.core_state = str(state or "idle").strip().lower() or "idle"
         self.detail = str(detail or "").strip()
+        if tool_name:
+            self.tool_name = str(tool_name).strip()
+        elif self.core_state not in ("acting", "waiting_confirm"):
+            self.tool_name = ""
         self.last_activity_ts = time.monotonic()
         if self.core_state == "idle":
             self.voice_partial = ""
@@ -531,10 +812,17 @@ class IslandModel:
 
     def set_speaking(self, speaking: bool, level: float = 0.65) -> None:
         self.speaking = bool(speaking)
-        self.audio_level = max(0.0, min(1.0, float(level) if self.speaking else 0.0))
+        if not self.speaking:
+            self.audio_level = 0.0
+        else:
+            self.set_audio_level(level)
 
     def set_audio_level(self, level: float) -> None:
-        self.audio_level = max(0.0, min(1.0, float(level or 0.0)))
+        try:
+            f = float(level or 0.0)
+            self.audio_level = max(0.0, min(1.0, f)) if math.isfinite(f) else 0.0
+        except (TypeError, ValueError):
+            self.audio_level = 0.0
 
     def set_system_hint(self, hint: str) -> None:
         self.system_hint = str(hint or "").strip()[:48]
@@ -581,10 +869,16 @@ class IslandModel:
         clean: list[dict] = []
         for s in (sessions or [])[:12]:
             if isinstance(s, dict) and s.get("name"):
+                raw_v = s.get("volume_pct", 100)
+                try:
+                    vf = 100.0 if raw_v is None else float(raw_v)
+                    vp = 100 if not math.isfinite(vf) else max(0, min(100, int(round(vf))))
+                except (TypeError, ValueError):
+                    vp = 100
                 clean.append({
                     "id": s.get("id", 0),
                     "name": str(s["name"])[:48],
-                    "volume_pct": max(0, min(100, int(s.get("volume_pct", 100)))),
+                    "volume_pct": vp,
                     "muted": bool(s.get("muted", False)),
                 })
         self.audio_sessions = clean
@@ -639,10 +933,15 @@ class IslandModel:
         if not items:
             self.upcoming_reminder = None
             return
-        ordered = sorted(
-            (r for r in items if isinstance(r, dict)),
-            key=lambda r: float(r.get("due_ts") or 0.0),
-        )
+
+        def _due_key(r: dict) -> float:
+            try:
+                v = float(r.get("due_ts") or 0.0)
+                return v if math.isfinite(v) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        ordered = sorted((r for r in items if isinstance(r, dict)), key=_due_key)
         self.upcoming_reminder = dict(ordered[0]) if ordered else None
 
     def push_alert(self, title: str, text: str, ttl_sec: float = 12.0, now: float | None = None) -> None:
@@ -680,13 +979,24 @@ class IslandModel:
 
     # ── Полка файлов (PairDrop Shelf) ────────────────────────────────────
     def set_shelf_items(self, items: list[dict] | None) -> None:
+        prev_paths = {
+            str(it.get("name") or ""): str(it.get("path") or "")
+            for it in self.shelf_items
+            if isinstance(it, dict) and it.get("name") and it.get("path")
+        }
         clean: list[dict] = []
         for it in (items or [])[:12]:
             if isinstance(it, dict) and it.get("name"):
+                nm = str(it["name"])
+                pth = str(it.get("path") or "").strip() or prev_paths.get(nm, "")
+                try:
+                    sz = max(0, int(it.get("size") or 0))
+                except (TypeError, ValueError):
+                    sz = 0
                 clean.append({
-                    "name": str(it["name"]),
-                    "size": int(it.get("size") or 0),
-                    "path": str(it.get("path") or ""),
+                    "name": nm,
+                    "size": sz,
+                    "path": pth,
                 })
         self.shelf_items = clean
 
@@ -729,7 +1039,12 @@ class IslandModel:
         now: float | None = None,
     ) -> dict:
         cur = time.monotonic() if now is None else float(now)
-        dur = max(60, min(180 * 60, int(minutes) * 60))
+        try:
+            mf = float(minutes)
+            m_val = 25 if not math.isfinite(mf) else int(round(mf))
+        except (TypeError, ValueError):
+            m_val = 25
+        dur = max(60, min(180 * 60, m_val * 60))
         self.pomodoro = {
             "active": True,
             "paused": False,
@@ -814,6 +1129,10 @@ class IslandModel:
     def remove_timer(self, timer_id: str) -> bool:
         return self._timer_mgr.remove_timer(timer_id)
 
+    def sync_timers(self, items: list[dict] | None, *, now: float | None = None) -> list[dict]:
+        cur = time.monotonic() if now is None else float(now)
+        return self._timer_mgr.sync_from_snapshot(items, now=cur)
+
     def timers_snapshot(self, now: float | None = None) -> list[dict]:
         cur = time.monotonic() if now is None else float(now)
         active, finished = self._timer_mgr.snapshot(now=cur)
@@ -850,13 +1169,20 @@ class IslandModel:
         if shelf_cnt > 0:
             parts.append(f"🗂 {shelf_cnt}")
         bp = self.telemetry.get("battery_pct")
-        if bp is not None and not self.telemetry.get("battery_plugged") and int(bp) <= 20:
-            parts.append(f"🪫 {int(bp)}%")
+        if bp is not None and not self.telemetry.get("battery_plugged"):
+            try:
+                bf = float(bp)
+                if math.isfinite(bf) and int(round(bf)) <= 20:
+                    parts.append(f"🪫 {max(0, int(round(bf)))}%")
+            except (TypeError, ValueError):
+                pass
         return " · ".join(parts[:2])
 
     def compute_display(self, now: float | None = None) -> dict:
         """Рассчитать текущий компактный/расширенный вид по приоритетам."""
         cur = time.monotonic() if now is None else float(now)
+        pack = _island_pack(self.lang)
+        ptxt = pack["txt"]
         pomo = self.pomodoro_snapshot(now=cur)
         timers = self.timers_snapshot(now=cur)
         sw = self.stopwatch_snapshot(now=cur)
@@ -865,10 +1191,14 @@ class IslandModel:
         media_artist = str(self.media.get("artist") or "").strip()
         media_album = str(self.media.get("album") or "").strip()
         media_app = str(self.media.get("source_app") or "").strip()
-        media_track = f"{media_artist} — {media_title}" if (media_artist and media_title) else (media_title or "Музыка")
+        media_track = f"{media_artist} — {media_title}" if (media_artist and media_title) else (media_title or ptxt["music_def"])
         try:
             pos_s = float(self.media.get("position_sec") or 0.0)
             dur_s = float(self.media.get("duration_sec") or 0.0)
+            if not math.isfinite(pos_s) or pos_s < 0.0:
+                pos_s = 0.0
+            if not math.isfinite(dur_s) or dur_s < 0.0:
+                dur_s = 0.0
         except Exception:
             pos_s, dur_s = 0.0, 0.0
         media_progress = max(0.0, min(1.0, pos_s / dur_s)) if dur_s > 0.0 else 0.0
@@ -926,8 +1256,8 @@ class IslandModel:
             return {
                 "mode": "alert",
                 "badge": "⚠",
-                "title": "Жду подтверждения",
-                "subtitle": self.detail or "Откройте панель для выбора",
+                "title": ptxt["wait_conf_t"],
+                "subtitle": self.detail or ptxt["wait_conf_s"],
                 "accent": "#F59E0B",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
@@ -941,7 +1271,7 @@ class IslandModel:
             return {
                 "mode": "alert",
                 "badge": "🔔",
-                "title": self.alert_title or "Уведомление",
+                "title": self.alert_title or ptxt["notif_t"],
                 "subtitle": self.alert_text[:90],
                 "accent": "#F59E0B",
                 "show_media_controls": media_playing,
@@ -958,7 +1288,7 @@ class IslandModel:
                 "mode": "hud",
                 "badge": self.hud_badge or "✦",
                 "title": self.hud_title[:42],
-                "subtitle": (self.hud_text or "Системное действие")[:80],
+                "subtitle": (self.hud_text or ptxt["sys_act"])[:80],
                 "accent": self.hud_accent or "#38BDF8",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
@@ -970,11 +1300,11 @@ class IslandModel:
 
         # 3. Голос / работа агента
         if self.core_state == "listening" or self.voice_partial:
-            sub = self.voice_partial or self.detail or "Слушаю команду…"
+            sub = self.voice_partial or self.detail or ptxt["listen_s"]
             return {
                 "mode": "voice",
                 "badge": "🎤",
-                "title": "Слушаю",
+                "title": ptxt["listen_t"],
                 "subtitle": sub[:80],
                 "accent": "#10B981",
                 "show_media_controls": media_playing,
@@ -991,16 +1321,16 @@ class IslandModel:
         eff_work_state = self.core_state if self.core_state in ("thinking", "acting", "speaking") else ("speaking" if self.speaking else "")
         if eff_work_state in ("thinking", "acting", "speaking"):
             labels = {
-                "thinking": ("🧠", "Думаю…", "#818CF8"),
-                "acting": ("⚙", f"Выполняю: {self.tool_name}" if self.tool_name else "Выполняю…", "#38BDF8"),
-                "speaking": ("🔊", "Отвечаю голосом", "#2DD4BF"),
+                "thinking": ("🧠", ptxt["think_t"], "#818CF8"),
+                "acting": ("⚙", ptxt["act_pref"].format(tool=self.tool_name) if self.tool_name else ptxt["act_t"], "#38BDF8"),
+                "speaking": ("🔊", ptxt["speak_t"], "#2DD4BF"),
             }
             badge, title, accent = labels[eff_work_state]
             return {
                 "mode": "working",
                 "badge": badge,
                 "title": title,
-                "subtitle": (self.detail or ("Озвучиваю ответ" if eff_work_state == "speaking" else "Работаю над запросом"))[:85],
+                "subtitle": (self.detail or (ptxt["speak_s"] if eff_work_state == "speaking" else ptxt["work_s"]))[:85],
                 "accent": accent,
                 "show_media_controls": media_playing,
                 "reminder_id": None,
@@ -1025,7 +1355,7 @@ class IslandModel:
             return {
                 "mode": "proactive",
                 "badge": "✦",
-                "title": str(pe.get("title") or "Совет Ноя")[:44],
+                "title": str(pe.get("title") or ptxt["pro_def"])[:44],
                 "subtitle": sub_out,
                 "accent": pro_accent,
                 "show_media_controls": False,
@@ -1045,12 +1375,12 @@ class IslandModel:
         # 4. Активный Pomodoro Фокус-таймер
         if pomo["active"]:
             mmss = _fmt_mmss(pomo["remaining_sec"])
-            paused_tag = " (пауза)" if pomo["paused"] else ""
+            paused_tag = ptxt["paused_tag"] if pomo["paused"] else ""
             return {
                 "mode": "pomodoro",
                 "badge": "🍅",
                 "title": f"{mmss} · {pomo['label']}{paused_tag}",
-                "subtitle": f"Фокус-сессия · {int(pomo['progress'] * 100)}%" + (f" · ♪ {media_track[:28]}" if media_playing else ""),
+                "subtitle": ptxt["pomo_sub"].format(pct=int(pomo["progress"] * 100)) + (f" · ♪ {media_track[:28]}" if media_playing else ""),
                 "accent": "#F43F5E" if not pomo["paused"] else "#F59E0B",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
@@ -1066,12 +1396,12 @@ class IslandModel:
         # 4.5. Именованный мульти-таймер (когда Pomodoro не запущен)
         if timers:
             top_t = timers[0]
-            paused_tag = " (пауза)" if top_t.get("paused") else ""
+            paused_tag = ptxt["paused_tag"] if top_t.get("paused") else ""
             return {
                 "mode": "timer",
                 "badge": "⏱",
                 "title": f"{top_t['remaining_str']} · {top_t['label']}{paused_tag}",
-                "subtitle": f"Активных таймеров: {len(timers)} · {int(top_t['progress'] * 100)}%",
+                "subtitle": ptxt["tmr_sub"].format(cnt=len(timers), pct=int(top_t["progress"] * 100)),
                 "accent": "#F59E0B" if top_t.get("paused") else "#38BDF8",
                 "show_media_controls": media_playing,
                 "reminder_id": None,
@@ -1090,7 +1420,7 @@ class IslandModel:
                 "mode": "media",
                 "badge": "♪",
                 "title": media_track[:46],
-                "subtitle": (media_app or "Сейчас играет")[:60],
+                "subtitle": (media_app or ptxt["media_sub"])[:60],
                 "accent": "#2DD4BF",
                 "show_media_controls": True,
                 "reminder_id": None,
@@ -1109,8 +1439,8 @@ class IslandModel:
             return {
                 "mode": "shelf",
                 "badge": "🗂",
-                "title": f"Полка: {shelf_cnt} файл(ов)",
-                "subtitle": f"Последний: {first_name[:42]} · Готово к отправке и drag-out",
+                "title": ptxt["shelf_t"].format(cnt=shelf_cnt),
+                "subtitle": ptxt["shelf_s"].format(name=first_name[:42]),
                 "accent": "#60A5FA",
                 "show_media_controls": False,
                 "reminder_id": None,
@@ -1126,14 +1456,14 @@ class IslandModel:
         # 7. Ближайшее напоминание (с авто-определением ссылки на созвон)
         if isinstance(self.upcoming_reminder, dict) and self.upcoming_reminder.get("text"):
             due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
-            when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else "скоро"
+            when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else ptxt["rem_soon"]
             rtext = str(self.upcoming_reminder.get("text") or "").strip()
             rid = self.upcoming_reminder.get("id")
             return {
                 "mode": "reminder",
                 "badge": "📹" if meeting_url else "⏰",
                 "title": f"{when} · {rtext[:36]}",
-                "subtitle": f"Напоминание: {rtext[:80]}",
+                "subtitle": ptxt["rem_s"].format(text=rtext[:80]),
                 "accent": "#38BDF8",
                 "show_media_controls": False,
                 "reminder_id": int(rid) if rid is not None else None,
@@ -1147,8 +1477,6 @@ class IslandModel:
             }
 
         # 8. Спокойный режим
-        pack = _island_pack(self.lang)
-        ptxt = pack["txt"]
         mic_label = "Уши включены" if self.wake_enabled else "Уши выключены"
         hint = str(self.system_hint or "").strip()
         if self.minimal_mode:
@@ -1218,13 +1546,29 @@ def create_island_widget(parent=None):
             self._cpu: list[float] = []
             self._ram: list[float] = []
             self._gpu: list[float] = []
+            self._empty_text: str = "Сбор телеметрии CPU / RAM / GPU…"
             self.setFixedHeight(44)
             self.setStyleSheet("background: transparent;")
 
+        def set_empty_text(self, text: str) -> None:
+            self._empty_text = str(text or "")
+            self.update()
+
         def set_series(self, cpu: list[float], ram: list[float], gpu: list[float]) -> None:
-            self._cpu = [float(x) for x in (cpu or [])[-24:]]
-            self._ram = [float(x) for x in (ram or [])[-24:]]
-            self._gpu = [float(x) for x in (gpu or [])[-24:]]
+            def _clean(arr):
+                out = []
+                for x in (arr or [])[-24:]:
+                    try:
+                        fx = float(x)
+                        if math.isfinite(fx):
+                            out.append(max(0.0, min(100.0, fx)))
+                    except (TypeError, ValueError):
+                        continue
+                return out
+
+            self._cpu = _clean(cpu)
+            self._ram = _clean(ram)
+            self._gpu = _clean(gpu)
             self.update()
 
         def paintEvent(self, event) -> None:  # noqa: N802
@@ -1284,7 +1628,7 @@ def create_island_widget(parent=None):
                 f = p.font()
                 f.setPointSize(8)
                 p.setFont(f)
-                p.drawText(rect, Qt.AlignCenter, "Сбор телеметрии CPU / RAM / GPU…")
+                p.drawText(rect, Qt.AlignCenter, self._empty_text)
 
     class _ShelfFileList(QListWidget):
         """Список файлов Полки с поддержкой перетаскивания наружу (drag-out)."""
@@ -1337,6 +1681,7 @@ def create_island_widget(parent=None):
         lock_screen_requested = Signal()
         open_palette_requested = Signal()
         confirm_decision_requested = Signal(str, bool)
+        timer_action_requested = Signal(str, dict)
         settings_changed = Signal(dict)
 
         _COMPACT_W = 274
@@ -1386,6 +1731,7 @@ def create_island_widget(parent=None):
             self._last_timers_sig: tuple = ()
             self._hover_keys: dict[int, str] = {}
             self._legend_chips: list[tuple[QLabel, QLabel, str]] = []
+            self._preset_btns: list[tuple[QPushButton, int, str, str]] = []
 
             self.setWindowTitle("NoahIsland")
             self.setWindowFlags(
@@ -1759,14 +2105,19 @@ def create_island_widget(parent=None):
 
             preset_row = QHBoxLayout()
             preset_row.setSpacing(4)
-            for p_lbl, p_min in TIMER_PRESETS[:4]:
+            for p_idx, (p_lbl, p_min) in enumerate(TIMER_PRESETS[:4]):
+                p_key = TIMER_PRESET_KEYS[p_idx] if p_idx < len(TIMER_PRESET_KEYS) else "short_lbl"
                 pb = QPushButton(f"{p_min}м")
                 pb.setFixedHeight(22)
                 pb.setCursor(Qt.PointingHandCursor)
                 self._btn_style_small(pb)
                 pb.setToolTip(f"Запустить таймер «{p_lbl}» на {p_min} мин")
-                pb.clicked.connect(lambda _c=False, m=p_min, l=p_lbl: self._start_quick_timer(m, l))
+                pb.clicked.connect(lambda _c=False, m=p_min, k=p_key, l=p_lbl: self._start_quick_timer(
+                    m,
+                    str(_island_pack(self.model.lang).get("menu", {}).get(k) or l),
+                ))
                 preset_row.addWidget(pb)
+                self._preset_btns.append((pb, int(p_min), p_key, p_lbl))
 
             self._tmr_label_in = QLineEdit()
             self._tmr_label_in.setPlaceholderText("Название…")
@@ -2102,8 +2453,20 @@ def create_island_widget(parent=None):
             self._set_btn_svg(self._btn_confirm_no, "close", "#FEE2E2", 11, label=ptxt["confirm_no"], fallback=ptxt["confirm_no"])
             self._shelf_hint.setText(ptxt["shelf_hint"])
             self._tmr_label_in.setPlaceholderText(ptxt["tmr_ph"])
+            self._tmr_min_spin.setSuffix(ptxt["min_suf"])
             self._clip_hint.setText(ptxt["clip_hint"])
             self._hover_hint_lbl.setText(pack["hint_idle"])
+            self._sparkline.set_empty_text(ptxt["spark_empty"])
+            if hasattr(self._mixer_list, "setToolTip"):
+                self._mixer_list.setToolTip(ptxt["mixer_tip"])
+            if not self.model.telemetry:
+                self._stats_lbl.setText(ptxt["stats_idle"])
+            pmenu = pack.get("menu", {})
+            for pb, p_min, p_key, p_fallback in self._preset_btns:
+                p_lbl = str(pmenu.get(p_key) or p_fallback)
+                pb.setText(f"{p_min}{ptxt['min_suf']}")
+                if hasattr(pb, "setToolTip"):
+                    pb.setToolTip(ptxt["tmr_preset_tip"].format(label=p_lbl, min=p_min))
 
             for (_ic_l, tx_l, _iname), (_li, ltxt) in zip(self._legend_chips, pack["legend"]):
                 tx_l.setText(ltxt)
@@ -2195,39 +2558,45 @@ def create_island_widget(parent=None):
             item = self._shelf_list.itemAt(pos)
             if item is None:
                 return
+            ptxt = _island_pack(self.model.lang)["txt"]
             name = str(item.data(Qt.UserRole + 1) or "")
             fpath = str(item.data(Qt.UserRole) or "")
             m = QMenu(self)
             if fpath and os.path.exists(fpath):
-                m.addAction("Открыть файл", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(fpath)))
-                m.addAction("Копировать путь", lambda: (QApplication.clipboard().setText(fpath), self.model.push_hud("📋", "Путь скопирован", name, ttl_sec=1.8), self.refresh_display()))
+                m.addAction(ptxt["sh_open"], lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(fpath)))
+                m.addAction(ptxt["sh_copy"], lambda: (QApplication.clipboard().setText(fpath), self.model.push_hud("📋", ptxt["sh_copy"], name, ttl_sec=1.8), self.refresh_display()))
             if name:
-                m.addAction("Убрать с Полки", lambda: (self.model.remove_shelf_item(name), self.shelf_remove_requested.emit(name), self.refresh_display()))
+                m.addAction(ptxt["sh_rem"], lambda: (self.model.remove_shelf_item(name), self.shelf_remove_requested.emit(name), self.refresh_display()))
             m.exec(self._shelf_list.mapToGlobal(pos))
 
         def _start_quick_timer(self, minutes: int, label: str) -> None:
-            self.model.start_timer(minutes=minutes, label=label)
-            self.model.push_hud("⏱", f"Таймер {minutes} мин", label, ttl_sec=2.0, accent="#38BDF8")
+            tm = self.model.start_timer(minutes=minutes, label=label)
+            self.model.push_hud("⏱", f"{int(minutes)}{_island_pack(self.model.lang)['txt']['min_suf']}", label, ttl_sec=2.0, accent="#38BDF8")
+            self.timer_action_requested.emit("start", {"id": tm["id"], "minutes": int(minutes), "label": str(label)})
             self.refresh_display()
 
         def _start_custom_timer(self) -> None:
             mins = int(self._tmr_min_spin.value())
-            lbl = self._tmr_label_in.text().strip() or f"Таймер {mins}м"
+            msuf = _island_pack(self.model.lang)["txt"]["min_suf"]
+            lbl = self._tmr_label_in.text().strip() or f"{mins}{msuf}"
             self._tmr_label_in.clear()
-            self.model.start_timer(minutes=mins, label=lbl)
-            self.model.push_hud("⏱", f"Старт {mins} мин", lbl, ttl_sec=2.0, accent="#38BDF8")
+            tm = self.model.start_timer(minutes=mins, label=lbl)
+            self.model.push_hud("⏱", f"{mins}{msuf}", lbl, ttl_sec=2.0, accent="#38BDF8")
+            self.timer_action_requested.emit("start", {"id": tm["id"], "minutes": mins, "label": lbl})
             self.refresh_display()
 
         def _toggle_clicked_timer(self, item: QListWidgetItem) -> None:
             tid = str(item.data(Qt.UserRole) or "")
             if tid:
                 self.model.toggle_timer(tid)
+                self.timer_action_requested.emit("toggle", {"timer_id": tid})
                 self.refresh_display()
 
         def _remove_clicked_timer(self, item: QListWidgetItem) -> None:
             tid = str(item.data(Qt.UserRole) or "")
             if tid:
                 self.model.remove_timer(tid)
+                self.timer_action_requested.emit("remove", {"timer_id": tid})
                 self.refresh_display()
 
         def _toggle_stopwatch(self) -> None:
@@ -2244,7 +2613,8 @@ def create_island_widget(parent=None):
 
         def _step_mixer_app_down(self, item: QListWidgetItem) -> None:
             app_name = str(item.data(Qt.UserRole) or "")
-            cur_vol = int(item.data(Qt.UserRole + 1) or 100)
+            raw_v = item.data(Qt.UserRole + 1)
+            cur_vol = 100 if raw_v is None else int(raw_v)
             if not app_name:
                 return
             nxt = 100 if cur_vol <= 15 else max(0, cur_vol - 15)
@@ -2252,7 +2622,8 @@ def create_island_widget(parent=None):
 
         def _toggle_mixer_app_mute(self, item: QListWidgetItem) -> None:
             app_name = str(item.data(Qt.UserRole) or "")
-            cur_vol = int(item.data(Qt.UserRole + 1) or 100)
+            raw_v = item.data(Qt.UserRole + 1)
+            cur_vol = 100 if raw_v is None else int(raw_v)
             cur_muted = bool(item.data(Qt.UserRole + 2))
             if app_name:
                 self.app_volume_requested.emit(app_name, cur_vol, not cur_muted)
@@ -2453,6 +2824,13 @@ def create_island_widget(parent=None):
                     self._last_batt_bucket = 100
             except Exception:
                 pass
+            # 4. Телеметрия на вкладке ПК (чтобы спарклайн работал и при свёрнутой главной панели)
+            if self._expanded and self.model.active_tab == "stats":
+                try:
+                    from noah.island_tools import get_telemetry_sampler
+                    self.model.set_telemetry(get_telemetry_sampler().sample())
+                except Exception:
+                    pass
 
         def _on_tick(self) -> None:
             self._poll_system_hud()
@@ -2537,13 +2915,25 @@ def create_island_widget(parent=None):
             # Телеметрия & Микшер приложений
             tel = d.get("telemetry") or {}
             if tel:
-                cpu_s = f"{float(tel.get('cpu_pct', 0.0)):.0f}%"
-                ram_s = f"{float(tel.get('ram_pct', 0.0)):.0f}%"
+                def _safe_num(val, default=0.0):
+                    try:
+                        f = float(default if val is None else val)
+                        return f if math.isfinite(f) else float(default)
+                    except (TypeError, ValueError):
+                        return float(default)
+
+                cpu_s = f"{_safe_num(tel.get('cpu_pct')):.0f}%"
+                ram_s = f"{_safe_num(tel.get('ram_pct')):.0f}%"
                 gpu_v = tel.get("gpu_util_pct")
-                gpu_s = f" · GPU {float(gpu_v):.0f}%" if gpu_v is not None else ""
-                net_s = f" · ↓{float(tel.get('net_rx_kbps', 0.0)):.0f} ↑{float(tel.get('net_tx_kbps', 0.0)):.0f} КБ/с"
+                gpu_f = _safe_num(gpu_v, -1.0) if gpu_v is not None else -1.0
+                gpu_s = f" · GPU {gpu_f:.0f}%" if gpu_f >= 0.0 else ""
+                net_s = f" · ↓{_safe_num(tel.get('net_rx_kbps')):.0f} ↑{_safe_num(tel.get('net_tx_kbps')):.0f} {ptxt['net_unit']}"
                 bp = tel.get("battery_pct")
-                bat_s = f" · BAT {int(bp)}%" if bp is not None else ""
+                bat_s = ""
+                if bp is not None:
+                    bf = _safe_num(bp, -1.0)
+                    if bf >= 0.0:
+                        bat_s = f" · BAT {int(round(bf))}%"
                 self._stats_lbl.setText(f"CPU {cpu_s} · RAM {ram_s}{gpu_s}{net_s}{bat_s}")
                 self._sparkline.set_series(
                     tel.get("cpu_history") or [],
@@ -2626,7 +3016,15 @@ def create_island_widget(parent=None):
                 self._confirm_id = ""
                 self._confirm_bar.setVisible(False)
 
-            use_pet_glyph = self._pet_enabled and self._pomo_progress <= 0.0 and d.get("mode") in ("idle", "working", "listening", "confirm")
+            use_pet_glyph = (
+                self._pet_enabled
+                and self._pomo_progress <= 0.0
+                and (
+                    d.get("mode") in ("idle", "working", "listening", "confirm")
+                    or self.model.core_state == "waiting_confirm"
+                    or bool(conf)
+                )
+            )
             self._badge_lbl.setText("" if use_pet_glyph else str(d.get("badge") or "✦"))
             self._badge_lbl.setStyleSheet(f"color: {self._accent}; background: transparent;")
             self._title_lbl.setText(str(d.get("title") or "Ной"))
@@ -2669,7 +3067,10 @@ def create_island_widget(parent=None):
                 "border: 1px solid rgba(56,189,248,0.24); border-radius: 10px; font-size: 11px; }"
             )
             self._set_btn_svg(self._btn_awake, "coffee", "#FDE68A" if self.model.keep_awake else "#E2E8F0", 13, fallback="Awake")
-            self._btn_hide.setToolTip(_island_pack(self.model.lang)["tips"].get("hide", "Скрыть Островок"))
+            if self._proactive_beacon:
+                self._btn_hide.setToolTip(_island_pack(self.model.lang)["txt"]["hide_proactive"])
+            else:
+                self._btn_hide.setToolTip(_island_pack(self.model.lang)["tips"].get("hide", "Скрыть Островок"))
             self._btn_mic.setStyleSheet(
                 "QPushButton { background: rgba(16,185,129,0.28); color: #ECFDF5; "
                 "border: 1px solid rgba(16,185,129,0.55); border-radius: 10px; font-size: 11px; }"
@@ -2783,9 +3184,10 @@ def create_island_widget(parent=None):
         def dragEnterEvent(self, event) -> None:  # noqa: N802
             md = event.mimeData()
             if md and md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+                ptxt = _island_pack(self.model.lang)["txt"]
                 self._set_expanded(True)
                 self.set_active_tab("shelf")
-                self.model.push_hud("🗂", "Отпустите для Полки", "Файлы будут готовы для PairDrop", ttl_sec=2.0, accent="#60A5FA")
+                self.model.push_hud("🗂", ptxt["drop_hud_t"], ptxt["drop_hud_s"], ttl_sec=2.0, accent="#60A5FA")
                 self.refresh_display()
                 event.acceptProposedAction()
                 return
@@ -2875,6 +3277,8 @@ def create_island_widget(parent=None):
                     if self.model.pinned:
                         self.model.set_pinned(False)
                         self._set_expanded(False)
+                        self.settings_changed.emit({"island_pinned": False})
+                        self.refresh_display()
                     else:
                         self._set_expanded(not self._expanded)
                 event.accept()
