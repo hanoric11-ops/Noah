@@ -3547,6 +3547,8 @@ class NoahCore:
         try:
             if action == "reminders.add":
                 text = str(message.get("text", "") or "").strip()
+                if not text:
+                    return {"ok": False, "message": "Укажите текст напоминания."}
                 when = message.get("when", "")
                 due_ts = self._parse_when(when)
                 if due_ts is None:

@@ -773,6 +773,18 @@ class InteractiveReviewViewer(QDialog):
 
         if initial_path:
             self.load_file(initial_path)
+        else:
+            self.text_browser.setHtml(
+                "<div style='font-family:Segoe UI,Arial,sans-serif; padding:24px; color:#cbd5e1; line-height:1.6;'>"
+                "<h2 style='color:#7dd3fc; margin-top:0;'>Интерактивный просмотрщик отчётов, Diff и разметки</h2>"
+                "<p>Выберите документ или перейдите на вкладку <b>«Скрин и маркеры»</b> для визуального ревью:</p>"
+                "<ul>"
+                "<li><b>Открыть файл…</b> — загрузка HTML-отчётов, Markdown, исходников, логов и Diff-патчей.</li>"
+                "<li><b>Выделение + C</b> — добавить замечание к выделенному фрагменту и отправить Ною (<b>Ctrl+Enter</b>).</li>"
+                "<li><b>Вкладка «Скрин и маркеры»</b> — поставить точки (<b>P</b>), области (<b>B</b>) или стрелки (<b>A</b>) на скриншоте.</li>"
+                "</ul>"
+                "</div>"
+            )
         if initial_image:
             self.canvas.load_image(initial_image)
             self.tabs.setCurrentIndex(1)

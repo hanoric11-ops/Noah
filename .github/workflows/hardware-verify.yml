@@ -92,21 +92,113 @@ jobs:
             $siteDir = Join-Path $cacheRoot "site"
             $stampFile = Join-Path $cacheRoot ".deps_v4"
 
-            $sysPy = $null
-            foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
-              $exe = $cand[0]
-              $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
-              if (-not $cmdInfo) { continue }
-              $extraArgs = @()
-              if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
-              $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+            $venvPy = Join-Path $venvDir "Scripts\python.exe"
+            $venvOk = $false
+            if (Test-Path $venvPy) {
               $global:LASTEXITCODE = 0
-              $ver = & $exe @extraArgs 2>$null
-              if ($LASTEXITCODE -eq 0 -and $ver) {
-                $candPy = ($ver | Select-Object -First 1).ToString().Trim()
-                if ($candPy -and (Test-Path $candPy)) {
-                  $sysPy = $candPy
-                  break
+              & $venvPy -c "import sys; print(sys.executable)" 2>$null | Out-Null
+              if ($LASTEXITCODE -eq 0) { $venvOk = $true }
+              $global:LASTEXITCODE = 0
+            }
+            $sysPy = $null
+            $probeDiag = @()
+            if (-not $venvOk) {
+              $pyCands = @()
+              if ($env:PY_FROM_SETUP) { $pyCands += ,@($env:PY_FROM_SETUP) }
+              if ($env:PY_LOCATION) { $pyCands += ,@(Join-Path $env:PY_LOCATION "python.exe") }
+              $pyCands += @(
+                @("py", "-3.12"),
+                @("py", "-3"),
+                @("C:\Windows\py.exe", "-3.12"),
+                @("C:\Windows\py.exe", "-3")
+              )
+              foreach ($cmdPy in (Get-Command python -All -ErrorAction SilentlyContinue)) {
+                if ($cmdPy.Source -and $cmdPy.Source -notmatch "WindowsApps") {
+                  $pyCands += ,@($cmdPy.Source)
+                }
+              }
+              $globRoots = @(
+                (Join-Path $toolCache "Python\*\x64\python.exe"),
+                (Join-Path $toolCache "Python\*\arm64\python.exe"),
+                "C:\Program Files\Python3*\python.exe",
+                "C:\Python3*\python.exe",
+                "D:\Python3*\python.exe",
+                "C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe",
+                "C:\Users\*\miniconda3\python.exe",
+                "C:\Users\*\anaconda3\python.exe"
+              )
+              foreach ($regBase in @("HKLM:\SOFTWARE\Python\PythonCore", "HKCU:\SOFTWARE\Python\PythonCore", "HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore")) {
+                if (Test-Path $regBase) {
+                  Get-ChildItem $regBase -ErrorAction SilentlyContinue | Sort-Object PSChildName -Descending | ForEach-Object {
+                    $ip = Join-Path $_.PSPath "InstallPath"
+                    if (Test-Path $ip) {
+                      $props = Get-ItemProperty $ip -ErrorAction SilentlyContinue
+                      $exePath = $props.ExecutablePath
+                      if (-not $exePath -and $props.'(default)') {
+                        $exePath = Join-Path $props.'(default)' "python.exe"
+                      }
+                      if ($exePath -and (Test-Path $exePath)) {
+                        $pyCands += ,@($exePath)
+                      }
+                    }
+                  }
+                }
+              }
+              foreach ($pat in $globRoots) {
+                $found = Get-ChildItem -Path $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
+                foreach ($f in $found) {
+                  if ($f.FullName -notmatch "WindowsApps") {
+                    $pyCands += ,@($f.FullName)
+                  }
+                }
+              }
+              foreach ($cand in $pyCands) {
+                $exe = $cand[0]
+                $resolvedExe = $null
+                if ($exe -and (Test-Path $exe)) {
+                  $resolvedExe = $exe
+                } elseif ($exe) {
+                  $cmdInfo = Get-Command $exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch "WindowsApps" } | Select-Object -First 1
+                  if ($cmdInfo) { $resolvedExe = $cmdInfo.Source }
+                }
+                if (-not $resolvedExe) {
+                  $probeDiag += "MISS: $($cand -join ' ')"
+                  continue
+                }
+                $extraArgs = @()
+                if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
+                $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+                $global:LASTEXITCODE = 0
+                $ver = & $resolvedExe @extraArgs 2>&1
+                $rcProbe = $LASTEXITCODE
+                if ($rcProbe -eq 0 -and $ver) {
+                  $candPy = ($ver | Select-Object -First 1).ToString().Trim()
+                  if ($candPy -and (Test-Path $candPy)) {
+                    $sysPy = $candPy
+                    break
+                  }
+                }
+                $probeDiag += "FAIL(rc=$rcProbe): $resolvedExe -> $($ver -join ' | ')"
+              }
+            }
+            $portablePy = Join-Path $cacheRoot "py312\tools\python.exe"
+            if (-not $venvOk -and -not $sysPy) {
+              if (-not (Test-Path $portablePy)) {
+                Write-Host "System Python unavailable under runner account; bootstrapping portable Python 3.12.8 from NuGet into $cacheRoot\py312"
+                $nupkgZip = Join-Path $tmpDir "python.3.12.8.zip"
+                $pyDir = Join-Path $cacheRoot "py312"
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -UseBasicParsing -Uri "https://www.nuget.org/api/v2/package/python/3.12.8" -OutFile $nupkgZip
+                if (Test-Path $pyDir) { Remove-Item -Recurse -Force $pyDir -ErrorAction SilentlyContinue }
+                Expand-Archive -Path $nupkgZip -DestinationPath $pyDir -Force
+                Remove-Item -Force $nupkgZip -ErrorAction SilentlyContinue
+              }
+              if (Test-Path $portablePy) {
+                $global:LASTEXITCODE = 0
+                & $portablePy -c "import sys; print(sys.executable)" | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                  $sysPy = $portablePy
+                  Write-Host "Portable Python ready: $sysPy"
                 }
               }
             }
@@ -114,13 +206,24 @@ jobs:
 
             $pkgs = @("PySide6", "PySide6-Addons", "pytest", "pyflakes", "psutil", "requests", "Pillow", "mss", "websockets", "send2trash", "numpy", "sounddevice", "pycaw", "comtypes", "python-docx", "openpyxl", "python-pptx", "pypdf", "fpdf2")
 
-            if ($sysPy) {
-              Write-Host "Selected system Python: $sysPy"
-              $pyExe = Join-Path $venvDir "Scripts\python.exe"
-              if (-not (Test-Path $pyExe)) {
+            if ($venvOk -or $sysPy) {
+              $pyExe = $venvPy
+              $useVenv = $true
+              if (-not $venvOk) {
+                Write-Host "Selected Python: $sysPy"
+                if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir -ErrorAction SilentlyContinue }
                 Write-Host "Creating CI venv in $venvDir"
+                $global:LASTEXITCODE = 0
                 & $sysPy -m venv $venvDir
-                if ($LASTEXITCODE -ne 0) { throw "venv creation failed (exit $LASTEXITCODE)" }
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pyExe)) {
+                  Write-Host "venv unavailable in portable Python; falling back to direct portable Python with ensurepip"
+                  $useVenv = $false
+                  $pyExe = $sysPy
+                  $global:LASTEXITCODE = 0
+                  & $pyExe -m ensurepip --upgrade
+                }
+              } else {
+                Write-Host "Using existing CI venv Python: $pyExe"
               }
               Set-GhEnv "NOAH_PY" $pyExe
               $needInstall = -not (Test-Path $stampFile)
@@ -133,11 +236,11 @@ jobs:
               if ($needInstall) {
                 & $pyExe -m pip install --upgrade pip
                 & $pyExe -m pip install --upgrade @pkgs
-                if ($LASTEXITCODE -ne 0) { throw "pip install into venv failed (exit $LASTEXITCODE)" }
+                if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
                 [System.IO.File]::WriteAllText($stampFile, "ok", $utf8NoBom)
               }
               & $pyExe -c "import PySide6, PySide6.QtWebEngineWidgets, pytest, pyflakes, requests, psutil; print('ENV_OK', PySide6.__file__)"
-              if ($LASTEXITCODE -ne 0) { throw "Final venv import check failed (exit $LASTEXITCODE)" }
+              if ($LASTEXITCODE -ne 0) { throw "Final Python import check failed (exit $LASTEXITCODE)" }
             } else {
               $rtPy = Join-Path $env:GITHUB_WORKSPACE "runtime\python.exe"
               if (-not (Test-Path $rtPy)) { throw "Python not found on Windows runner ($rtPy missing)" }
@@ -173,6 +276,9 @@ jobs:
               "RUNNER_TOOL_CACHE=$($env:RUNNER_TOOL_CACHE)",
               "RUNNER_TEMP=$($env:RUNNER_TEMP)",
               "GITHUB_WORKSPACE=$($env:GITHUB_WORKSPACE)",
+              "PY_FROM_SETUP=$($env:PY_FROM_SETUP)",
+              "PY_LOCATION=$($env:PY_LOCATION)",
+              "Probe: $($probeDiag -join '; ')",
               "LASTEXITCODE=$LASTEXITCODE"
             ) -join "`n"
             [System.IO.File]::WriteAllText((Join-Path $artDir "prepare_error.txt"), $diag, $utf8NoBom)
@@ -234,6 +340,7 @@ jobs:
       - name: Upload hardware screenshots & logs
         uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: "noah-hardware-verify-${{ github.run_number }}"
           path: ci_artifacts/

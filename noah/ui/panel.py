@@ -149,14 +149,27 @@ QPushButton#guardBadgeWarn:hover { background: rgba(251, 191, 36, 0.26); color: 
 QPushButton#wbtn { background: transparent; border: none; border-radius: 10px;
                    padding: 5px 12px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
 QPushButton#wbtn:hover { background: rgba(56, 189, 248, 0.12); color: #ffffff; }
+QPushButton#wbtnClose { background: transparent; border: none; border-radius: 10px;
+                        padding: 5px 10px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
 QPushButton#wbtnClose:hover { background: #e81123; color: #ffffff; }
+QPushButton#viewer_open_btn, QPushButton#help_mode_btn {
+    background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@;
+    border-radius: 10px; padding: 3px 6px; color: @TEXT1@;
+    font-size: 13px; font-weight: 700;
+}
+QPushButton#viewer_open_btn:hover, QPushButton#help_mode_btn:hover {
+    background: rgba(56, 189, 248, 0.16); border: 1px solid @BORDER_STRONG@; color: #ffffff;
+}
+QPushButton#help_mode_btn:checked {
+    background: rgba(6, 182, 212, 0.28); border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
+}
 QListWidget#searchPop { background: @BG2@; border: 1px solid @BORDER_STRONG@;
                         border-radius: 12px; color: @TEXT0@; }
 
 /* ---------- левый navigation rail ---------- */
 QFrame#sidebar { background: rgba(9, 14, 24, 0.92); border: none; border-right: 1px solid @BORDER@; }
 QLabel#navGroup { color: @TEXT2@; font-size: 10px; font-weight: 700;
-                  letter-spacing: 2px; padding: 12px 12px 4px 12px; }
+                  letter-spacing: 0.6px; padding: 12px 8px 4px 12px; }
 QPushButton#nav { background: transparent; color: @TEXT1@; text-align: left;
                   padding: 10px 14px; border-radius: 12px; border: 1px solid transparent;
                   font-weight: 600; font-size: 14px; }
@@ -187,7 +200,7 @@ QLabel#dockPill { background: rgba(23, 34, 53, 0.72); border: 1px solid @BORDER@
 QLabel#iconChip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
                   border-radius: 12px; color: @ACCENT_TEXT@; font-size: 16px; }
 QPushButton#chipBtn { background: rgba(17, 25, 39, 0.92); color: @TEXT1@; border: 1px solid @BORDER@;
-                      border-radius: 12px; padding: 8px 12px; font-size: 12px;
+                      border-radius: 12px; padding: 6px 6px; font-size: 11px;
                       font-weight: 600; text-align: left; }
 QPushButton#chipBtn:hover { background: rgba(6, 182, 212, 0.16);
                           border: 1px solid @BORDER_STRONG@; color: #ffffff; }
@@ -558,7 +571,11 @@ class FlowLayout(QLayout):
         avail = max(40, right - left + 1)
         for it in self._items:
             sh = it.sizeHint()
-            w = min(sh.width(), avail)
+            base_w = sh.width()
+            _iw = it.widget() if hasattr(it, "widget") else None
+            if _iw is not None and isinstance(_iw, QComboBox):
+                base_w += 68
+            w = min(base_w, avail)
             h = it.heightForWidth(w) if it.hasHeightForWidth() else sh.height()
             nx = x + w
             if nx - 1 > right and x > left:        # не влез — новая строка
@@ -618,10 +635,20 @@ class _AdaptiveScrollArea(QScrollArea):
                 return
             vw = vp.width()
             if vw > 40:
+                w.setMinimumWidth(vw)
                 w.setMaximumWidth(vw)
                 lay = w.layout()
                 if lay is not None:
+                    lay.invalidate()
                     lay.activate()
+                w.updateGeometry()
+                need_h = max(
+                    vp.height(),
+                    lay.heightForWidth(vw) if (lay is not None and lay.hasHeightForWidth()) else 0,
+                    w.minimumSizeHint().height(),
+                )
+                if w.width() != vw or w.height() < need_h:
+                    w.resize(vw, need_h)
         except RuntimeError:
             pass
 
@@ -733,7 +760,7 @@ class NotificationBubble(QWidget):
         bv = QVBoxLayout(body)
         bv.setContentsMargins(16, 12, 40, 26)   # справа место под крестик, снизу под хвостик
         bv.setSpacing(4)
-        self.lab_title = QLabel(f"  {title}")
+        self.lab_title = QLabel(str(title or "").strip())
         self.lab_title.setStyleSheet(
             "color:#e9e4ff; font-weight:700; font-size:14px; background:transparent;")
         self.lab_title.setWordWrap(True)
@@ -943,8 +970,14 @@ class TitleBar(QFrame):
         self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
         h.addWidget(self.guard_btn)
 
-        self.viewer_btn = QPushButton("👁")
+        self.viewer_btn = QPushButton("")
         self.viewer_btn.setObjectName("viewer_open_btn")
+        _v_ic = _qicon("eye")
+        if _v_ic is not None:
+            self.viewer_btn.setIcon(_v_ic)
+            self.viewer_btn.setIconSize(QSize(15, 15))
+        else:
+            self.viewer_btn.setText("👁")
         self.viewer_btn.setCursor(Qt.PointingHandCursor)
         self.viewer_btn.setFixedSize(34, 30)
         self.viewer_btn.setToolTip(
@@ -1704,6 +1737,8 @@ class Panel(QMainWindow):
             self._relayout_avatar_gallery()
         if getattr(self, "_mem_stat_grid", None) is not None:
             self._reflow_memory_grids()
+        if getattr(self, "chat_split", None) is not None:
+            self._relayout_chat_split()
         if getattr(self, "_banner", None) is not None and self._banner.isVisible():
             self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
@@ -1715,22 +1750,26 @@ class Panel(QMainWindow):
             return
         side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
         avail = max(0, self.width() - side - 36)
-        stacked = avail < 680
+        stacked = avail < 600
         want_dir = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
         if box.direction() != want_dir:
             box.setDirection(want_dir)
             if stacked:
                 right.setMinimumWidth(0)
                 right.setMaximumWidth(16777215)
-                right.setMaximumHeight(360)
+                right.setMinimumHeight(136)
+                right.setMaximumHeight(215)
                 if left is not None:
                     left.setMinimumWidth(0)
+                    left.setMinimumHeight(260)
             else:
-                right.setMinimumWidth(240)
-                right.setMaximumWidth(300)
+                right.setMinimumWidth(274)
+                right.setMaximumWidth(356)
+                right.setMinimumHeight(0)
                 right.setMaximumHeight(16777215)
                 if left is not None:
-                    left.setMinimumWidth(300)
+                    left.setMinimumWidth(280)
+                    left.setMinimumHeight(0)
 
     def _home_est_viewport(self) -> int:
         """Сколько ширины реально доступно центральной колонке Главной."""
@@ -1798,7 +1837,7 @@ class Panel(QMainWindow):
         if hw_cards and hasattr(self, "_home_widgets_grid"):
             hw_need3 = sum(minw(c) for c in hw_cards) + 2 * 12 + 8
             self._grid_set_cols(self._home_widgets_grid, hw_cards,
-                                3 if est >= hw_need3 else 1)
+                                3 if est >= hw_need3 else 1, stretch_rows=False)
         # --- нижняя сетка (col0 = диалоги+действия, col1 = напоминания+карта)
         g2 = self._grid2_cards
         g2_need = (max(minw(g2[0]) + minw(g2[2]),
@@ -1880,7 +1919,7 @@ class Panel(QMainWindow):
         bar = QFrame()
         bar.setObjectName("sidebar")
         self._sidebar_widget = bar
-        self._sidebar_width_full = 216
+        self._sidebar_width_full = 252
         self._sidebar_width_mini = 68
         bar.setFixedWidth(self._sidebar_width_full)
         v = QVBoxLayout(bar)
@@ -2587,12 +2626,16 @@ class Panel(QMainWindow):
             self.dl_icon.setText("✔")
             self.dl_bar.setRange(0, 100)
             self.dl_bar.setValue(100)
+            if title:
+                self.dl_title.setText(title)
+            elif self.dl_title.text() == "Ной запускается":
+                self.dl_title.setText("Ной готов")
             if note:
                 self.dl_note.setText(note)
                 self._append_bubble("noah", f"✔ {note}")
             if getattr(self, "_banner", None) is not None and self._banner_title.text() == "Ной — загрузка":
                 self._banner.hide()
-            self._dl_hide_timer.start(6000)
+            self._dl_hide_timer.start(2200 if self.dl_title.text() == "Ной готов" else 6000)
         elif kind == "error":
             self.dl_icon.setText("✖")
             if note:
@@ -3343,6 +3386,8 @@ class Panel(QMainWindow):
                 item = self._subtab_layout.takeAt(0)
                 w = item.widget()
                 if w is not None:
+                    w.hide()
+                    w.setParent(None)
                     w.deleteLater()
             self._subtab_buttons = []
             for pid, picon, plbl in subs:
@@ -3361,7 +3406,10 @@ class Panel(QMainWindow):
             self._subtab_layout.addStretch(1)
         for sb in self._subtab_buttons:
             sb.setChecked(int(sb.property("page") or 0) == idx)
+        self._subtab_layout.activate()
+        self._subtab_bar.updateGeometry()
         self._subtab_bar.show()
+        self._subtab_bar.update()
 
     def _switch_page(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
@@ -3598,7 +3646,11 @@ class Panel(QMainWindow):
         self._reg_i18n(self.proactive_refresh_btn, "home.proactive_suggest", "text")
         phead.addWidget(self.proactive_refresh_btn)
         self._proactive_dnd_active = False
-        self.proactive_dnd_btn = QPushButton("🌙 Пауза 1ч")
+        self.proactive_dnd_btn = QPushButton("Пауза 1ч")
+        _dnd_ic = _qicon("moon")
+        if _dnd_ic is not None:
+            self.proactive_dnd_btn.setIcon(_dnd_ic)
+            self.proactive_dnd_btn.setIconSize(QSize(13, 13))
         self.proactive_dnd_btn.setObjectName("miniGhost")
         self.proactive_dnd_btn.setCursor(Qt.PointingHandCursor)
         self.proactive_dnd_btn.setFixedHeight(28)
@@ -3608,28 +3660,27 @@ class Panel(QMainWindow):
         phead.addWidget(self.proactive_dnd_btn)
         pv.addLayout(phead)
 
-        pbody = QHBoxLayout()
+        pbody = QVBoxLayout()
         pbody.setContentsMargins(0, 0, 0, 0)
-        pbody.setSpacing(10)
-        pcol = QVBoxLayout()
-        pcol.setSpacing(2)
+        pbody.setSpacing(6)
         self.proactive_hint_title = QLabel("Наблюдаю за обстановкой")
+        self.proactive_hint_title.setWordWrap(True)
         self.proactive_hint_title.setStyleSheet("font-weight:700; color:#e0f2fe; font-size:13px;")
         self._reg_i18n(self.proactive_hint_title, "home.proactive_idle_t", "text")
         self.proactive_hint_lbl = QLabel("В фоне бережно слежу за нагрузкой ПК, задачами и временем отдыха — вне игр и тихих часов.")
         self.proactive_hint_lbl.setObjectName("statLabel")
         self.proactive_hint_lbl.setWordWrap(True)
         self._reg_i18n(self.proactive_hint_lbl, "home.proactive_idle_d", "text")
-        pcol.addWidget(self.proactive_hint_title)
-        pcol.addWidget(self.proactive_hint_lbl)
-        pbody.addLayout(pcol, 1)
+        pbody.addWidget(self.proactive_hint_title)
+        pbody.addWidget(self.proactive_hint_lbl)
+        pacts = FlowLayout(margin=0, spacing=8)
         self.proactive_act_btn = QPushButton("✦ Выполнить")
         self.proactive_act_btn.setObjectName("heroChipBtn")
         self.proactive_act_btn.setCursor(Qt.PointingHandCursor)
         self.proactive_act_btn.setVisible(False)
         self.proactive_act_btn.clicked.connect(self._on_home_proactive_act_clicked)
         self._reg_i18n(self.proactive_act_btn, "home.proactive_act", "text")
-        pbody.addWidget(self.proactive_act_btn, 0)
+        pacts.addWidget(self.proactive_act_btn)
         self.proactive_dismiss_btn = QPushButton("✕ Не сейчас")
         self.proactive_dismiss_btn.setObjectName("miniGhost")
         self.proactive_dismiss_btn.setCursor(Qt.PointingHandCursor)
@@ -3638,7 +3689,8 @@ class Panel(QMainWindow):
         self.proactive_dismiss_btn.setVisible(False)
         self.proactive_dismiss_btn.clicked.connect(self._on_home_proactive_dismiss_clicked)
         self._reg_i18n(self.proactive_dismiss_btn, "home.proactive_dismiss", "text")
-        pbody.addWidget(self.proactive_dismiss_btn, 0)
+        pacts.addWidget(self.proactive_dismiss_btn)
+        pbody.addLayout(pacts)
         pv.addLayout(pbody)
         cv.addWidget(pro_card)
 
@@ -3728,6 +3780,7 @@ class Panel(QMainWindow):
         sv.addLayout(srow)
         self.sys_ram_lab = QLabel("RAM: —")
         self.sys_ram_lab.setObjectName("statLabel")
+        self.sys_ram_lab.setWordWrap(True)
         self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         sv.addWidget(self.sys_ram_lab)
         self.sys_gpu_lab = QLabel("GPU: проверяю…")
@@ -3736,6 +3789,7 @@ class Panel(QMainWindow):
         sv.addWidget(self.sys_gpu_lab)
         self.sys_disk_lab = QLabel("Диск: проверяю…")
         self.sys_disk_lab.setObjectName("statLabel")
+        self.sys_disk_lab.setWordWrap(True)
         sv.addWidget(self.sys_disk_lab)
         self.sys_mood_lab = QLabel("Система работает ровно — ресурсов с запасом.")
         self.sys_mood_lab.setObjectName("sysLine")
@@ -3747,6 +3801,7 @@ class Panel(QMainWindow):
         self.sys_cleanup_lab = QLabel("Временные: не проверялись")
         self.sys_cleanup_lab.setObjectName("statLabel")
         self.sys_cleanup_lab.setWordWrap(True)
+        self.sys_cleanup_lab.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.btn_home_cleanup = QPushButton("Проверить")
         self.btn_home_cleanup.setObjectName("miniGhost")
         self.btn_home_cleanup.setCursor(Qt.PointingHandCursor)
@@ -3754,8 +3809,9 @@ class Panel(QMainWindow):
         self.btn_home_cleanup.setToolTip("Подсчитать размер временных файлов и crash-логов (ничего не удаляет)")
         self.btn_home_cleanup.clicked.connect(self._home_cleanup_clicked)
         scl_row.addWidget(self.sys_cleanup_lab, 1)
-        scl_row.addWidget(self.btn_home_cleanup)
+        scl_row.addWidget(self.btn_home_cleanup, 0, Qt.AlignTop)
         sv.addLayout(scl_row)
+        sv.addStretch(1)
         row2.addWidget(sys_card, 0, 1)
         self._row2_cards = [mem_card, sys_card]
         cv.addLayout(row2)
@@ -3854,13 +3910,25 @@ class Panel(QMainWindow):
         mdv.addWidget(self.home_media_meta, 1)
         mctrl = QHBoxLayout()
         mctrl.setSpacing(6)
-        self.btn_home_media_prev = QPushButton("⏮")
+        self.btn_home_media_prev = QPushButton()
+        _prv_ic = _qicon("skip-back")
+        if _prv_ic is not None:
+            self.btn_home_media_prev.setIcon(_prv_ic)
+            self.btn_home_media_prev.setIconSize(QSize(13, 13))
+        else:
+            self.btn_home_media_prev.setText("<<")
         self.btn_home_media_play = QPushButton("Пауза / Старт")
         _pl_ic = _qicon("play")
         if _pl_ic is not None:
             self.btn_home_media_play.setIcon(_pl_ic)
             self.btn_home_media_play.setIconSize(QSize(13, 13))
-        self.btn_home_media_next = QPushButton("⏭")
+        self.btn_home_media_next = QPushButton()
+        _nxt_ic = _qicon("skip-next")
+        if _nxt_ic is not None:
+            self.btn_home_media_next.setIcon(_nxt_ic)
+            self.btn_home_media_next.setIconSize(QSize(13, 13))
+        else:
+            self.btn_home_media_next.setText(">>")
         for mb, cmd in (
             (self.btn_home_media_prev, "prev"),
             (self.btn_home_media_play, "play_pause"),
@@ -3869,6 +3937,9 @@ class Panel(QMainWindow):
             mb.setObjectName("miniGhost")
             mb.setCursor(Qt.PointingHandCursor)
             mb.setFixedHeight(28)
+            if mb is not self.btn_home_media_play:
+                mb.setFixedWidth(34)
+                mb.setStyleSheet("padding: 0px;")
             mb.clicked.connect(
                 lambda _chk=False, c=cmd: self.bus.send({"type": "home.action", "action": "media", "command": c}))
         mctrl.addWidget(self.btn_home_media_prev)
@@ -3911,10 +3982,17 @@ class Panel(QMainWindow):
         self.home_task_input.setMinimumWidth(0)
         self.home_task_input.setPlaceholderText("Новая задача…")
         self.home_task_input.returnPressed.connect(self._home_widgets_submit)
-        self.btn_home_task_add = QPushButton("＋")
+        self.btn_home_task_add = QPushButton()
+        _ta_ic = _qicon("plus")
+        if _ta_ic is not None:
+            self.btn_home_task_add.setIcon(_ta_ic)
+            self.btn_home_task_add.setIconSize(QSize(14, 14))
+        else:
+            self.btn_home_task_add.setText("+")
         self.btn_home_task_add.setObjectName("miniGhost")
         self.btn_home_task_add.setCursor(Qt.PointingHandCursor)
         self.btn_home_task_add.setFixedSize(30, 28)
+        self.btn_home_task_add.setStyleSheet("padding: 0px;")
         self.btn_home_task_add.clicked.connect(self._home_widgets_submit)
         self.btn_home_task_clear = QPushButton("Очист.")
         self.btn_home_task_clear.setObjectName("miniGhost")
@@ -3978,6 +4056,8 @@ class Panel(QMainWindow):
         hw_grid.addWidget(weather_card, 0, 2)
 
         self._home_widgets_cards = [media_card, tasks_card, weather_card]
+        for hwc in self._home_widgets_cards:
+            hwc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         cv.addLayout(hw_grid)
 
         # 2х2: диалоги / напоминания / действия / дорожная карта
@@ -4001,6 +4081,8 @@ class Panel(QMainWindow):
         dhead.addWidget(all_btn)
         dv.addLayout(dhead)
         self.home_recent = QListWidget()
+        self.home_recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.home_recent.setTextElideMode(Qt.ElideRight)
         self.home_recent.itemClicked.connect(self._on_recent_clicked)
         dv.addWidget(self.home_recent, 1)
         grid2.addWidget(d_card, 0, 0)
@@ -4084,17 +4166,15 @@ class Panel(QMainWindow):
         cv.addLayout(grid2, 1)
 
         scroll.setWidget(content)
-        # v0.9.3: пол ширины центральной колонки — иначе на узком окне layout
-        # отдавал почти всё правой колонке (у неё max 300) и контент обрезался
-        scroll.setMinimumWidth(300)
+        scroll.setMinimumWidth(280)
         self._home_left = scroll
         outer.addWidget(scroll, 1)
 
         # ---------------- правая колонка (в прокрутке: на низком окне
         # кнопки «Быстрые действия» не сжимаются и не обрезаются)
         right_scroll = _AdaptiveScrollArea()
-        right_scroll.setMinimumWidth(240)
-        right_scroll.setMaximumWidth(300)
+        right_scroll.setMinimumWidth(274)
+        right_scroll.setMaximumWidth(356)
         right = QWidget()
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 2, 0)
@@ -4136,12 +4216,12 @@ class Panel(QMainWindow):
                  ("globe", "Браузер", lambda: self.bus.send({"type": "quick.run", "name": "start_program", "args": {"program": "браузер"}})),
                  ("refresh", "n8n потоки", lambda: self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})),
                  ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
-                 ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
+                 ("shield", "Здоровье", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
                  ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)),
-                 ("translate", "Перевод экрана", lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))),
+                 ("translate", "Перевод", lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))),
                  ("dictate", "Диктовка", lambda: self._dictate_clicked("active_window")),
                  ("code", "Создать код", lambda: self._switch_page(self.PAGE_APPGEN)),
-                 ("sparkle", "Студия текста", lambda: self._switch_page(self.PAGE_STUDIO)))
+                 ("sparkle", "Студия", lambda: self._switch_page(self.PAGE_STUDIO)))
         for i, (icon, label, cb) in enumerate(quick):
             b = QPushButton(label)
             b.setObjectName("chipBtn")
@@ -4150,7 +4230,7 @@ class Panel(QMainWindow):
             _ic = _qicon(icon)
             if _ic is not None:
                 b.setIcon(_ic)
-                b.setIconSize(QSize(18, 18))
+                b.setIconSize(QSize(15, 15))
             b.clicked.connect(cb)
             qgrid.addWidget(b, i // 2, i % 2)
         qav.addLayout(qgrid)
@@ -4168,6 +4248,8 @@ class Panel(QMainWindow):
         recv.addWidget(self._card_title("Недавние диалоги", "home.recent_chats"))
         self.recent_list = QListWidget()
         self.recent_list.setMinimumHeight(110)
+        self.recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.recent_list.setTextElideMode(Qt.ElideRight)
         self.recent_list.itemClicked.connect(self._on_recent_clicked)
         recv.addWidget(self.recent_list, 1)
         rv.addWidget(rec_card, 1)
@@ -4271,10 +4353,12 @@ class Panel(QMainWindow):
             self.rc_cpu_bar.setValue(int(cpu))
             self.rc_cpu_lab.setText(f"CPU  {cpu:.0f}%")
             self.rc_ram_bar.setValue(int(mem.percent))
+            _used_g = mem.used / (2**30)
+            _tot_g = mem.total / (2**30)
             self.rc_ram_lab.setText(
-                f"RAM  {mem.percent:.0f}% · {mem.used // (2**30)} из {mem.total // (2**30)} ГБ")
+                f"RAM  {mem.percent:.0f}% · {_used_g:.1f} из {_tot_g:.1f} ГБ")
             self.sys_cpu.setText(f"{cpu:.0f}%")
-            self.sys_ram_lab.setText(f"{mem.used // (2**30)}/{mem.total // (2**30)} ГБ")
+            self.sys_ram_lab.setText(f"{_used_g:.1f}/{_tot_g:.1f} ГБ")
             disk_seq = int(getattr(self, "_sensor_disk_seq", 0))
             self._sensor_disk_seq = (disk_seq + 1) % 5
             if disk_seq == 0:
@@ -4426,35 +4510,53 @@ class Panel(QMainWindow):
                 title = str(entry.get("title") or "")
                 st = str(entry.get("status") or "parked")
                 row_w = QWidget()
+                row_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
                 rh = QHBoxLayout(row_w)
                 rh.setContentsMargins(0, 0, 0, 0)
                 rh.setSpacing(6)
                 lbl = QLabel(("✓ " if st == "resumed" else "⏸ ") + title)
                 lbl.setTextFormat(Qt.PlainText)
                 lbl.setObjectName("sysLine")
+                lbl.setWordWrap(True)
+                lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
                 if st == "resumed":
                     lbl.setStyleSheet("color: #34d399;")
                 lbl.setToolTip(str(entry.get("context") or entry.get("note") or title))
-                btn_res = QPushButton("▶")
+                btn_res = QPushButton()
+                _r_ic = _qicon("play")
+                if _r_ic is not None:
+                    btn_res.setIcon(_r_ic)
+                    btn_res.setIconSize(QSize(11, 11))
+                else:
+                    btn_res.setText(">")
                 btn_res.setObjectName("miniGhost")
                 btn_res.setCursor(Qt.PointingHandCursor)
                 btn_res.setFixedSize(24, 22)
+                btn_res.setStyleSheet("padding: 0px;")
                 btn_res.setToolTip("Возобновить задачу (Resume)")
                 btn_res.clicked.connect(
                     lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "resume_task", "id": item_id})
                 )
-                btn_del = QPushButton("×")
+                btn_del = QPushButton()
+                _d_ic = _qicon("close")
+                if _d_ic is not None:
+                    btn_del.setIcon(_d_ic)
+                    btn_del.setIconSize(QSize(11, 11))
+                else:
+                    btn_del.setText("×")
                 btn_del.setObjectName("miniGhost")
                 btn_del.setCursor(Qt.PointingHandCursor)
                 btn_del.setFixedSize(22, 22)
+                btn_del.setStyleSheet("padding: 0px;")
                 btn_del.setToolTip("Удалить")
                 btn_del.clicked.connect(
                     lambda _c=False, item_id=eid: self.bus.send({"type": "home.action", "action": "delete_parked", "id": item_id})
                 )
                 rh.addWidget(lbl, 1)
-                rh.addWidget(btn_res)
-                rh.addWidget(btn_del)
+                rh.addWidget(btn_res, 0, Qt.AlignTop)
+                rh.addWidget(btn_del, 0, Qt.AlignTop)
                 lay.addWidget(row_w)
+            QTimer.singleShot(0, lambda: getattr(self, "_home_left", None) is not None and self._home_left._fit_content_width())
             return
 
         items = list(cache.get("notes" if mode == "notes" else "tasks") or [])
@@ -4463,6 +4565,7 @@ class Panel(QMainWindow):
             lbl.setObjectName("statLabel")
             lbl.setWordWrap(True)
             lay.addWidget(lbl)
+            QTimer.singleShot(0, lambda: getattr(self, "_home_left", None) is not None and self._home_left._fit_content_width())
             return
 
         for entry in items[:6]:
@@ -4470,29 +4573,74 @@ class Panel(QMainWindow):
             label = str(entry.get("text" if mode == "notes" else "title") or "")
             done = bool(entry.get("done"))
             row_w = QWidget()
+            row_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
             rh = QHBoxLayout(row_w)
             rh.setContentsMargins(0, 0, 0, 0)
             rh.setSpacing(6)
-            cb = QCheckBox(label)
+            cb = QCheckBox("")
             cb.setChecked(done)
+            cb.setFixedSize(20, 20)
+            cb.setCursor(Qt.PointingHandCursor)
+            txt_lbl = QLabel(label)
+            txt_lbl.setTextFormat(Qt.PlainText)
+            txt_lbl.setWordWrap(True)
+            txt_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            txt_lbl.setCursor(Qt.PointingHandCursor)
+            txt_lbl.setObjectName("sysLine")
             if done:
-                cb.setStyleSheet("color: #7e88ad; text-decoration: line-through;")
+                txt_lbl.setStyleSheet("color: #7e88ad; text-decoration: line-through;")
+            txt_lbl.mousePressEvent = lambda _e, box=cb: box.toggle()
             toggle_act = "note_toggle" if mode == "notes" else "task_toggle"
             del_act = "note_delete" if mode == "notes" else "task_delete"
             cb.toggled.connect(
                 lambda _c=False, act=toggle_act, item_id=eid: self.bus.send({"type": "home.action", "action": act, "id": item_id})
             )
-            btn_del = QPushButton("×")
+            btn_del = QPushButton()
+            _td_ic = _qicon("close")
+            if _td_ic is not None:
+                btn_del.setIcon(_td_ic)
+                btn_del.setIconSize(QSize(11, 11))
+            else:
+                btn_del.setText("×")
             btn_del.setObjectName("miniGhost")
             btn_del.setCursor(Qt.PointingHandCursor)
             btn_del.setFixedSize(22, 22)
+            btn_del.setStyleSheet("padding: 0px;")
             btn_del.setToolTip("Удалить")
             btn_del.clicked.connect(
                 lambda _c=False, act=del_act, item_id=eid: self.bus.send({"type": "home.action", "action": act, "id": item_id})
             )
-            rh.addWidget(cb, 1)
-            rh.addWidget(btn_del)
+            rh.addWidget(cb, 0, Qt.AlignTop)
+            rh.addWidget(txt_lbl, 1)
+            rh.addWidget(btn_del, 0, Qt.AlignTop)
             lay.addWidget(row_w)
+        def _refit_home_cards():
+            lay.invalidate()
+            lay.activate()
+            cards = getattr(self, "_home_widgets_cards", []) or []
+            if len(cards) > 1:
+                tc = cards[1]
+                if tc.layout() is not None:
+                    tc.layout().invalidate()
+                    tc.layout().activate()
+                tc.updateGeometry()
+            hg = getattr(self, "_home_widgets_grid", None)
+            if hg is not None and cards:
+                cols = int(hg.property("cols") or 1)
+                while hg.count():
+                    hg.takeAt(0)
+                for idx, card in enumerate(cards):
+                    hg.addWidget(card, idx // max(1, cols), idx % max(1, cols))
+                hg.invalidate()
+                hg.activate()
+            if getattr(self, "_home_left", None) is not None:
+                c = self._home_left.widget()
+                if c is not None and c.layout() is not None:
+                    c.layout().invalidate()
+                    c.layout().activate()
+                self._home_left._fit_content_width()
+        _refit_home_cards()
+        QTimer.singleShot(0, _refit_home_cards)
 
     def _apply_home_widgets(self, msg: dict) -> None:
         cache = dict(getattr(self, "_home_widgets_cache", {}) or {})
@@ -4878,6 +5026,8 @@ class Panel(QMainWindow):
         self._reg_i18n(cap, "chat.history_group", "text")
         sv.addWidget(cap)
         self.sessions_list = QListWidget()
+        self.sessions_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sessions_list.setTextElideMode(Qt.ElideRight)
         self.sessions_list.itemClicked.connect(self._on_session_clicked)
         # v0.19.0: правый клик по диалогу — меню «Удалить диалог»
         self.sessions_list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -4965,7 +5115,9 @@ class Panel(QMainWindow):
         cv.addLayout(top_bar)
 
         chat_split = QSplitter(Qt.Horizontal)
+        self.chat_split = chat_split
         self.chat_view = QTextBrowser()
+        self.chat_view.setMinimumWidth(260)
         self.chat_view.setOpenExternalLinks(False)
         self.chat_view.setOpenLinks(False)
         self.chat_view.anchorClicked.connect(self._on_chat_anchor_clicked)
@@ -4977,6 +5129,7 @@ class Panel(QMainWindow):
 
         self.artifact_panel = QFrame()
         self.artifact_panel.setObjectName("card")
+        self.artifact_panel.setMinimumWidth(220)
         apv = QVBoxLayout(self.artifact_panel)
         apv.setContentsMargins(10, 10, 10, 10)
         apv.setSpacing(6)
@@ -5012,10 +5165,17 @@ class Panel(QMainWindow):
         self.attach_lbl = QLabel("")
         self.attach_lbl.setWordWrap(True)
         self.attach_lbl.setStyleSheet("border:none; background:transparent;")
-        self.attach_clear_btn = QPushButton("✕")
+        self.attach_clear_btn = QPushButton()
+        _ac_ic = _qicon("close")
+        if _ac_ic is not None:
+            self.attach_clear_btn.setIcon(_ac_ic)
+            self.attach_clear_btn.setIconSize(QSize(12, 12))
+        else:
+            self.attach_clear_btn.setText("✕")
         self.attach_clear_btn.setObjectName("ghost")
         self.attach_clear_btn.setCursor(Qt.PointingHandCursor)
         self.attach_clear_btn.setFixedSize(26, 26)
+        self.attach_clear_btn.setStyleSheet("padding: 0px;")
         self.attach_clear_btn.setToolTip("Убрать прикреплённые файлы")
         self.attach_clear_btn.clicked.connect(self._clear_attachments)
         ab_lay.addWidget(self.attach_lbl, 1)
@@ -5034,10 +5194,17 @@ class Panel(QMainWindow):
         self.chat_followups_flow = FlowLayout(margin=0, spacing=6)
         cf_lay.addLayout(self.chat_followups_flow, 1)
         self._followup_buttons: list[QPushButton] = []
-        cf_close = QPushButton("✕")
+        cf_close = QPushButton()
+        _cfc_ic = _qicon("close")
+        if _cfc_ic is not None:
+            cf_close.setIcon(_cfc_ic)
+            cf_close.setIconSize(QSize(12, 12))
+        else:
+            cf_close.setText("✕")
         cf_close.setObjectName("ghost")
         cf_close.setCursor(Qt.PointingHandCursor)
         cf_close.setFixedSize(24, 24)
+        cf_close.setStyleSheet("padding: 0px;")
         cf_close.setToolTip("Скрыть предложенные продолжения")
         cf_close.clicked.connect(lambda: self.chat_followups_bar.setVisible(False))
         cf_lay.addWidget(cf_close, 0)
@@ -5084,6 +5251,7 @@ class Panel(QMainWindow):
         self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
         self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
+        self.input.setMinimumWidth(140)
         self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V) — Enter отправит")
         self.input.setFixedHeight(42)
         self.input.setAcceptDrops(True)
@@ -5103,9 +5271,9 @@ class Panel(QMainWindow):
             self.send_btn.setIcon(_sn_ic)
             self.send_btn.setIconSize(QSize(15, 15))
         self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setMinimumWidth(110)
+        self.send_btn.setMinimumWidth(96)
         self.send_btn.setFixedHeight(42)
-        self.send_btn.setStyleSheet("padding: 8px 16px;")
+        self.send_btn.setStyleSheet("padding: 8px 12px;")
         self.send_btn.clicked.connect(lambda _=False: self._send())
         self.cancel_btn = QPushButton(i18nmod.tr("btn.stop", getattr(self, "_ui_lang", "ru")))
         _cn_ic = _qicon("stop")
@@ -5114,9 +5282,9 @@ class Panel(QMainWindow):
             self.cancel_btn.setIconSize(QSize(14, 14))
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
-        self.cancel_btn.setMinimumWidth(86)
+        self.cancel_btn.setMinimumWidth(78)
         self.cancel_btn.setFixedHeight(42)
-        self.cancel_btn.setStyleSheet("padding: 8px 12px;")
+        self.cancel_btn.setStyleSheet("padding: 8px 10px;")
         self.cancel_btn.setToolTip("Остановить текущую генерацию ответа и речь")
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
@@ -5154,6 +5322,9 @@ class Panel(QMainWindow):
         v.addWidget(self.remind_result)
 
         self.remind_list = QListWidget()
+        self.remind_list.setWordWrap(True)
+        self.remind_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.remind_list.setTextElideMode(Qt.ElideNone)
         v.addWidget(self.remind_list, 2)
 
         arch_cap = QLabel("·  АРХИВ УВЕДОМЛЕНИЙ — ОБЩИЙ ДЛЯ ВСЕХ ПРОФИЛЕЙ")
@@ -5161,6 +5332,9 @@ class Panel(QMainWindow):
         self._reg_i18n(arch_cap, "remind.arch_group", "text")
         v.addWidget(arch_cap)
         self.notify_list = QListWidget()
+        self.notify_list.setWordWrap(True)
+        self.notify_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.notify_list.setTextElideMode(Qt.ElideNone)
         self.notify_list.setToolTip("Здесь остаётся каждое сработавшее напоминание — "
                                     "видно обоим, кто сидит за компьютером")
         v.addWidget(self.notify_list, 1)
@@ -5244,6 +5418,7 @@ class Panel(QMainWindow):
     def _remove_reminder_clicked(self) -> None:
         item = self.remind_list.currentItem()
         if item is None:
+            self.remind_result.setText("Выберите напоминание в списке для удаления.")
             return
         rid = item.data(Qt.UserRole)
         if rid:
@@ -5354,13 +5529,17 @@ class Panel(QMainWindow):
         self.prefs_grid.setSpacing(8)
         self._pref_cells: list[QWidget] = []
         pv.addLayout(self.prefs_grid)
-        prow = FlowLayout(margin=0, spacing=8)
         self.prefs_result = QLabel("Заполняется из анкеты и живых фраз: «я люблю пиццу», "
                                    "«мой любимый фильм — …».")
         self.prefs_result.setObjectName("pageSub")
         self.prefs_result.setWordWrap(True)
-        prow.addWidget(self.prefs_result)
-        b_pref_add = QPushButton("＋ Добавить")
+        pv.addWidget(self.prefs_result)
+        prow = FlowLayout(margin=0, spacing=8)
+        b_pref_add = QPushButton("Добавить")
+        _pa_ic = _qicon("plus")
+        if _pa_ic is not None:
+            b_pref_add.setIcon(_pa_ic)
+            b_pref_add.setIconSize(QSize(14, 14))
         b_pref_add.setObjectName("ghost")
         b_pref_add.setCursor(Qt.PointingHandCursor)
         b_pref_add.clicked.connect(self._pref_add_clicked)
@@ -5413,6 +5592,9 @@ class Panel(QMainWindow):
         fv.addLayout(fhead)
 
         self.mem_facts_list = QListWidget()
+        self.mem_facts_list.setWordWrap(True)
+        self.mem_facts_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.mem_facts_list.setTextElideMode(Qt.ElideNone)
         self.mem_facts_list.setMaximumHeight(165)
         fv.addWidget(self.mem_facts_list)
 
@@ -5463,25 +5645,41 @@ class Panel(QMainWindow):
         self._prefs_cache = items
         self._pref_cells = []
         self.prefs_grid.setProperty("cols", None)
-        # чистим сетку
+        # чистим сетку без призраков (скрываем и открепляем до deleteLater)
         while self.prefs_grid.count():
             it = self.prefs_grid.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget() if it is not None else None
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         groups: dict[str, list[dict]] = {}
         for it in items:
             groups.setdefault(it.get("category", "прочее"), []).append(it)
         if not items:
+            self.prefs_grid.invalidate()
             self.prefs_result.setText(
                 "Пока пусто. Пройдите анкету («Пройти анкету заново») или просто "
                 "говорите в чате: «я люблю пиццу», «мой любимый фильм — Матрица».")
             return
+        pref_icon_map = {
+            "кино": "film",
+            "игры": "zap",
+            "музыка": "volume-up",
+            "еда": "coffee",
+            "работа": "code",
+            "режим": "clock",
+            "интересы": "sparkle",
+            "люди": "users",
+            "характер": "star",
+            "места": "globe",
+        }
         ordered_cats = list(PREF_CATEGORIES)
         known_cats = {c[0] for c in PREF_CATEGORIES}
         for extra_cat in groups:
             if extra_cat not in known_cats:
                 ordered_cats.append((extra_cat, "📌", str(extra_cat).capitalize()))
-        for cat, icon, title in ordered_cats:
+        for cat, _icon, title in ordered_cats:
             vals = groups.get(cat)
             if not vals:
                 continue
@@ -5490,11 +5688,22 @@ class Panel(QMainWindow):
             cv = QVBoxLayout(cell)
             cv.setContentsMargins(10, 8, 10, 8)
             cv.setSpacing(3)
-            cap2 = QLabel(f"{icon}  {title}")
+            head_row = QHBoxLayout()
+            head_row.setContentsMargins(0, 0, 0, 0)
+            head_row.setSpacing(6)
+            ic_lbl = QLabel()
+            ic_lbl.setFixedSize(15, 15)
+            ic_lbl.setStyleSheet("background: transparent;")
+            _pic = _qicon(pref_icon_map.get(cat, "star"))
+            if _pic is not None:
+                ic_lbl.setPixmap(_pic.pixmap(14, 14))
+                head_row.addWidget(ic_lbl, 0, Qt.AlignVCenter)
+            cap2 = QLabel(str(title))
             cap2.setWordWrap(True)
             cap2.setStyleSheet(f"color:{ACCENT_TEXT}; font-weight:700; font-size:12px;"
                                "background: transparent;")
-            cv.addWidget(cap2)
+            head_row.addWidget(cap2, 1)
+            cv.addLayout(head_row)
             for it_ in vals[:5]:
                 lab = QLabel(f"• {it_['value']}")
                 lab.setWordWrap(True)
@@ -5506,6 +5715,8 @@ class Panel(QMainWindow):
                 cv.addWidget(more)
             self._pref_cells.append(cell)
         self._reflow_memory_grids()
+        self.prefs_grid.invalidate()
+        self.prefs_grid.activate()
         self.prefs_result.setText(
             f"Предпочтений: {len(items)} в {len(groups)} категориях. Это приватные данные "
             f"профиля «{self._profile_v}» — хранятся только на этом компьютере.")
@@ -5524,6 +5735,7 @@ class Panel(QMainWindow):
     def _pref_delete_clicked(self) -> None:
         # удаление через диалог выбора значения (сетка — только просмотр)
         if not self._prefs_cache:
+            self.prefs_result.setText("Пока нечего удалять — список предпочтений пуст.")
             return
         rows = [f"[{it['category']}] {it['value']}" for it in self._prefs_cache]
         val, ok = QInputDialog.getItem(
@@ -5543,7 +5755,8 @@ class Panel(QMainWindow):
             nid = it.get("id")
             topic = f"[{it['topic']}] " if it.get("topic") else ""
             txt = str(it.get("content") or "").strip()
-            row = QListWidgetItem(f"#{nid} · {topic}{txt[:140]}")
+            row = QListWidgetItem(f"#{nid} · {topic}{txt[:280]}")
+            row.setToolTip(txt)
             row.setData(Qt.UserRole, nid)
             row.setData(Qt.UserRole + 1, txt)
             lst.addItem(row)
@@ -6835,24 +7048,24 @@ class Panel(QMainWindow):
         cv = QVBoxLayout(c)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
-        r_rule = QHBoxLayout()
+        r_rule = FlowLayout(margin=0, spacing=8)
         self.auto_rule_name = QLineEdit()
         self.auto_rule_name.setPlaceholderText("Имя правила или ID воркфлоу")
-        self.auto_rule_name.setMinimumWidth(140)
+        self.auto_rule_name.setMinimumWidth(240)
         self._reg_i18n(self.auto_rule_name, "automation.name_ph", "placeholder")
         self.auto_rule_trig = QComboBox()
         self.auto_rule_trig.addItems(["manual", "webhook", "schedule"])
         self.auto_rule_trig.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.auto_rule_trig.setMinimumWidth(120)
+        self.auto_rule_trig.setMinimumWidth(130)
         self.auto_rule_trig.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         _no_wheel(self.auto_rule_trig)
         self.auto_rule_act = QLineEdit()
         self.auto_rule_act.setPlaceholderText("Действие Ноя (напр. brain_ipw)")
-        self.auto_rule_act.setMinimumWidth(140)
+        self.auto_rule_act.setMinimumWidth(240)
         self._reg_i18n(self.auto_rule_act, "automation.act_ph", "placeholder")
-        r_rule.addWidget(self.auto_rule_name, 1)
+        r_rule.addWidget(self.auto_rule_name)
         r_rule.addWidget(self.auto_rule_trig)
-        r_rule.addWidget(self.auto_rule_act, 1)
+        r_rule.addWidget(self.auto_rule_act)
         cv.addLayout(r_rule)
         r = FlowLayout(margin=0, spacing=8)
         for lbl, key, act in (
@@ -7151,7 +7364,7 @@ class Panel(QMainWindow):
                 self.search_agents_out.setPlainText(
                     "⏳ Запускаю автономный браузер (browser-use) и выполняю задачу..."
                 )
-        elif act == "browser_status":
+            elif act == "browser_status":
                 self.search_agents_out.setPlainText("⏳ Проверяю статус browser-use...")
         doc_path = self.sa_doc_path.text().strip()
         q_txt = self.sa_query.text().strip()
@@ -7242,7 +7455,7 @@ class Panel(QMainWindow):
         cv.addLayout(r)
         self.mind_pro_out = QPlainTextEdit()
         self.mind_pro_out.setReadOnly(True)
-        self.mind_pro_out.setMinimumHeight(220)
+        self.mind_pro_out.setMinimumHeight(175)
         cv.addWidget(self.mind_pro_out)
         v.addWidget(c)
         v.addStretch(1)
@@ -7257,7 +7470,11 @@ class Panel(QMainWindow):
             sub_key="avatar.sub",
         )
         # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
-        top_row = QBoxLayout(QBoxLayout.LeftToRight)
+        top_host = QWidget()
+        top_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self._avp_top_host = top_host
+        top_row = QBoxLayout(QBoxLayout.LeftToRight, top_host)
+        top_row.setContentsMargins(0, 0, 0, 0)
         top_row.setSpacing(14)
         self._avp_top_box = top_row
 
@@ -7265,6 +7482,7 @@ class Panel(QMainWindow):
         prev_card = self._card()
         prev_card.setMinimumWidth(256)
         prev_card.setMaximumWidth(296)
+        prev_card.setMinimumHeight(400)
         self._avp_prev_card = prev_card
         pv = QVBoxLayout(prev_card)
         pv.setContentsMargins(16, 14, 16, 14)
@@ -7304,19 +7522,22 @@ class Panel(QMainWindow):
         btn_reset_orbit.clicked.connect(self._avatar_reset_orbit)
         self._reg_i18n(btn_reset_orbit, "avatar.reset_orbit", "text")
         pv.addWidget(btn_reset_orbit, 0, Qt.AlignHCenter)
-        top_row.addWidget(prev_card, 0)
+        pv.addStretch(1)
+        top_row.addWidget(prev_card, 0, Qt.AlignTop)
 
         # Правая карточка: Параметры + Тест мимики + Импорт
         ctrl_card = self._card()
         ctrl_card.setMinimumWidth(0)
         ctrl_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._avp_ctrl_card = ctrl_card
         cv = QVBoxLayout(ctrl_card)
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(10)
         cv.addWidget(self._card_title("Параметры отображения и живость", "avatar.params_title"))
 
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(10)
+        form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
 
@@ -7370,7 +7591,9 @@ class Panel(QMainWindow):
         self._reg_form_row(form, "Движок рендера:", self.avp_rend_cmb, "avatar.lbl_rend")
 
         # Поверх окон + прогулка по экрану + сброс позиции (переносится на узких окнах)
-        vis_row = FlowLayout(margin=0, spacing=8)
+        vis_host = QWidget()
+        vis_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        vis_row = FlowLayout(vis_host, margin=0, spacing=8)
         self.avp_cb_show = QCheckBox("Показывать поверх всех окон")
         self.avp_cb_show.setChecked(bool(self.cfg.get("ui", {}).get("show_avatar", True)))
         self.avp_cb_show.toggled.connect(self._on_avatar_page_show_toggled)
@@ -7389,7 +7612,7 @@ class Panel(QMainWindow):
         vis_row.addWidget(self.avp_cb_roam)
         vis_row.addWidget(self.avp_cb_perch)
         vis_row.addWidget(btn_reset_pos)
-        form.addRow("Оверлей:", vis_row)
+        form.addRow("Оверлей:", vis_host)
         cv.addLayout(form)
 
         # Тест состояний и эмоций
@@ -7484,7 +7707,7 @@ class Panel(QMainWindow):
         cv.addLayout(imp_row)
         cv.addStretch(1)
         top_row.addWidget(ctrl_card, 1)
-        v.addLayout(top_row)
+        v.addWidget(top_host)
 
         # ── Нижняя карточка: Галерея персонажей с фильтрами ──
         gal_card = self._card()
@@ -7650,8 +7873,9 @@ class Panel(QMainWindow):
             self.avp_cb_perch.blockSignals(True)
             self.avp_cb_perch.setChecked(bool(self.cfg.get("ui", {}).get("avatar_perch", True)))
             self.avp_cb_perch.blockSignals(False)
-        self._relayout_avatar_page()
         self._rebuild_avatar_gallery()
+        self._relayout_avatar_page()
+        QTimer.singleShot(0, self._relayout_avatar_page)
 
     def _avatar_avail_width(self) -> int:
         side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
@@ -7673,6 +7897,38 @@ class Panel(QMainWindow):
             else:
                 prev_card.setMinimumWidth(256)
                 prev_card.setMaximumWidth(296)
+        ctrl_card = getattr(self, "_avp_ctrl_card", None)
+        top_host = getattr(self, "_avp_top_host", None)
+        if ctrl_card is not None:
+            ctrl_w = avail if stacked else max(320, avail - 296 - 14 - 44)
+            inner_w = max(240, ctrl_w - 32)
+            lay_c = ctrl_card.layout()
+            if lay_c is not None:
+                h_sum = 86
+                for i in range(lay_c.count()):
+                    it = lay_c.itemAt(i)
+                    if it is None:
+                        continue
+                    ih = it.heightForWidth(inner_w) if it.hasHeightForWidth() else it.sizeHint().height()
+                    h_sum += max(0, ih) + 10
+                ctrl_min = max(400, h_sum)
+                ctrl_card.setMinimumHeight(ctrl_min)
+                if top_host is not None:
+                    top_host.setMinimumHeight((400 + ctrl_min + 14) if stacked else ctrl_min)
+                    top_host.updateGeometry()
+                lay_c.invalidate()
+                lay_c.activate()
+        box.invalidate()
+        box.activate()
+        pg_w = top_host.parentWidget() if top_host is not None else box.parentWidget()
+        if pg_w is not None:
+            sc = pg_w.parentWidget()
+            if sc is not None and isinstance(sc.parentWidget(), _AdaptiveScrollArea):
+                sc.parentWidget()._fit_content_width()
+            elif pg_w.layout() is not None:
+                pg_w.layout().invalidate()
+                pg_w.layout().activate()
+                pg_w.updateGeometry()
 
     def _relayout_avatar_gallery(self, force: bool = False) -> None:
         grid = getattr(self, "_avp_grid", None)
@@ -8148,17 +8404,22 @@ class Panel(QMainWindow):
 
         s_cfg = supportmod.support_settings(self.cfg)
         self.sup_auto_cb = QCheckBox(
-            f"Автоматически собирать и отправлять отчёт о сбоях и системных ошибках на {supportmod.SUPPORT_EMAIL}"
+            f"Автоматически отправлять отчёт о сбоях на {supportmod.SUPPORT_EMAIL}"
         )
         self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
         cv1.addWidget(self.sup_auto_cb)
 
         self.sup_logs_cb = QCheckBox(
-            "Прикладывать санитизированный журнал действий, crash-логи и параметры ПК "
-            "(пароли, токены, API-ключи и номера карт вырезаются)"
+            "Прикладывать санитизированный журнал, crash-логи и параметры ПК"
         )
         self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
         cv1.addWidget(self.sup_logs_cb)
+        _sup_logs_note = QLabel(
+            "Пароли, токены, API-ключи и номера карт автоматически вырезаются перед отправкой."
+        )
+        _sup_logs_note.setObjectName("pageSub")
+        _sup_logs_note.setWordWrap(True)
+        cv1.addWidget(_sup_logs_note)
 
         row_cnt = QHBoxLayout()
         row_cnt.setSpacing(8)
@@ -8209,7 +8470,7 @@ class Panel(QMainWindow):
         cv2.addWidget(self.sup_body_ed)
 
         self.sup_attach_diag_cb = QCheckBox(
-            "Приложить диагностический пакет (последние ошибки, хвост журнала, crash-логи и параметры ПК)"
+            "Приложить диагностический пакет (ошибки, журнал и параметры ПК)"
         )
         self.sup_attach_diag_cb.setChecked(True)
         cv2.addWidget(self.sup_attach_diag_cb)
@@ -8872,6 +9133,7 @@ class Panel(QMainWindow):
         )
         self.lbl_model_sources.setObjectName("pageSub")
         self.lbl_model_sources.setWordWrap(True)
+        self.lbl_model_sources.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.lbl_model_sources.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.lbl_model_sources.setToolTip(
             "Прямые проверенные источники локальных моделей (HuggingFace + hf-mirror) и движков llama.cpp (GitHub). "
@@ -9449,6 +9711,7 @@ class Panel(QMainWindow):
             "Работает локально на выбранном устройстве (GPU CUDA/DirectML или процессор int8).\n"
             "Это единственный движок речи — Kokoro удалён из проекта.")
         self.lbl_tts_engine.setWordWrap(True)
+        self.lbl_tts_engine.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self._reg_form_row(flv, "Движок речи:", self.lbl_tts_engine, "settings.lbl.tts_engine")
         # Устройства ушей (STT) и речи (TTS)
         self.cmb_stt_device = QComboBox()
@@ -9871,6 +10134,7 @@ class Panel(QMainWindow):
         _isl_btns.addWidget(btn_isl_raise)
 
         self.cmb_teach_recipe = QComboBox()
+        self.cmb_teach_recipe.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         _no_wheel(self.cmb_teach_recipe)
         for _tid, _tlbl in (
             ("first_run", "Знакомство с Ноем за 5 шагов"),
@@ -9969,7 +10233,6 @@ class Panel(QMainWindow):
         files_hint.setWordWrap(True)
         flf.addRow(files_hint)
         iv.addWidget(gb_files)
-        self._settings_extra.append(gb_files)
 
         # v0.9.5 «Надзиратель»: статус стража (правила — в коде, отключать их
         # из настроек НЕЛЬЗЯ — это и есть неприкосновенный блок)
@@ -10010,7 +10273,6 @@ class Panel(QMainWindow):
         self.lbl_sec_check.setWordWrap(True)
         fsv.addRow(self.lbl_sec_check)
         iv.addWidget(gb_super)
-        self._settings_extra.append(gb_super)
 
         # v0.9.5 «Бэкапы»: авто-снапшот при каждом обновлении + вручную
         gb_bak = QGroupBox("Бэкапы — страховка после каждого обновления")
@@ -10174,13 +10436,15 @@ class Panel(QMainWindow):
                 _fl_w.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
                 _fl_w.setRowWrapPolicy(QFormLayout.WrapLongRows)
             for _cmb_w in _cnt.findChildren(QComboBox):
-                _cmb_w.setMinimumWidth(0)
-                _cmb_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                if _cmb_w.sizeAdjustPolicy() != QComboBox.AdjustToContents:
+                    _cmb_w.setMinimumWidth(0)
+                    _cmb_w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         self._settings_tabs.addTab(_t0_sc, "Основные и Мозг")
         self._settings_tabs.addTab(_t1_sc, "Островок, Обучение и Мобильный")
         self._settings_tabs.addTab(_t2_sc, "Голос и Зрение")
         self._settings_tabs.addTab(_t3_sc, "Ядро, Файлы и Защита")
+        self._settings_tabs.currentChanged.connect(self._fit_active_settings_tab)
         self._reg_i18n(self._settings_tabs, "settings.tab.main", "tab:0")
         self._reg_i18n(self._settings_tabs, "settings.tab.island", "tab:1")
         self._reg_i18n(self._settings_tabs, "settings.tab.voice", "tab:2")
@@ -10343,12 +10607,19 @@ class Panel(QMainWindow):
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Профили на этом ПК"))
         self.users_list = QListWidget()
+        self.users_list.setWordWrap(True)
+        self.users_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.users_list.setTextElideMode(Qt.ElideNone)
         self.users_list.itemDoubleClicked.connect(lambda _it: self._user_edit())
         cv.addWidget(self.users_list, 1)
         # v0.9.3: ряд кнопок переносится (FlowLayout) — на узком окне
         # кнопки уходят на вторую строку вместо обрезания
         row = FlowLayout(spacing=8)
-        b_new = QPushButton("＋ Создать")
+        b_new = QPushButton("Создать")
+        _nu_ic = _qicon("plus")
+        if _nu_ic is not None:
+            b_new.setIcon(_nu_ic)
+            b_new.setIconSize(QSize(14, 14))
         b_new.setCursor(Qt.PointingHandCursor)
         b_new.clicked.connect(self._profile_create)
         b_edit = QPushButton("Редактировать")
@@ -10395,12 +10666,15 @@ class Panel(QMainWindow):
     def _refresh_users(self) -> None:
         lst = self.users_list
         lst.clear()
+        _uic = _qicon("users")
         for name in self._profiles_known:
             d = (self.cfg.get("profiles", {}).get("data", {}) or {}).get(name, {}) or {}
             nm = str(d.get("user_name") or "")
             mark = "● " if name == self._profile_v else "○ "
             title = f"{mark}{name}" + (f"  —  {nm}" if nm and nm != name else "")
-            item = QListWidgetItem(f"👤  {title}")
+            item = QListWidgetItem(title if _uic is not None else f"● {title}")
+            if _uic is not None:
+                item.setIcon(_uic)
             item.setData(Qt.UserRole, name)
             if name == self._profile_v:
                 item.setToolTip("Активный профиль — сейчас работает он")
@@ -10491,6 +10765,9 @@ class Panel(QMainWindow):
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Телефонная книга"))
         self.contacts_list = QListWidget()
+        self.contacts_list.setWordWrap(True)
+        self.contacts_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.contacts_list.setTextElideMode(Qt.ElideNone)
         self.contacts_list.itemDoubleClicked.connect(lambda _it: self._contact_edit())
         cv.addWidget(self.contacts_list, 1)
         v.addWidget(card, 1)
@@ -10510,10 +10787,7 @@ class Panel(QMainWindow):
         fv.addRow("Телефон:", self.ct_phone)
         fv.addRow("Почта:", self.ct_email)
         fv.addRow("Заметка:", self.ct_note)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        # v0.9.3: короткие подписи (полные — в подсказках) — иначе ряд
-        # требовал ~520px и обрезался на узком окне
+        row = FlowLayout(margin=0, spacing=8)
         b_add = QPushButton("Добавить / сохранить")
         b_add.setToolTip("Добавить контакт; при правке или совпадении имени — контакт обновится")
         b_add.setCursor(Qt.PointingHandCursor)
@@ -10530,7 +10804,6 @@ class Panel(QMainWindow):
         row.addWidget(b_add)
         row.addWidget(b_edit)
         row.addWidget(b_del)
-        row.addStretch(1)
         fv.addRow(row)
         v.addWidget(form)
 
@@ -10565,6 +10838,7 @@ class Panel(QMainWindow):
     def _fill_contacts(self, items: list[dict]) -> None:
         self._contacts_cache = items
         self.contacts_list.clear()
+        _cic = _qicon("contact")
         for c in items:
             line = c.get("name", "")
             if c.get("phone"):
@@ -10573,7 +10847,10 @@ class Panel(QMainWindow):
                 line += f"  ·  {c['email']}"
             if c.get("note"):
                 line += f"  ({c['note']})"
-            it = QListWidgetItem(f"📇  {line}")
+            it = QListWidgetItem(line if _cic is not None else f"• {line}")
+            if _cic is not None:
+                it.setIcon(_cic)
+            it.setToolTip(line)
             it.setData(Qt.UserRole, c.get("id"))
             self.contacts_list.addItem(it)
         if not items:
@@ -10627,6 +10904,7 @@ class Panel(QMainWindow):
     def _contact_delete(self) -> None:
         c = self._contact_current()
         if not c:
+            self.contacts_result.setText("Выберите контакт в списке для удаления.")
             return
         cid = c.get("id")
         if getattr(self, "_editing_contact_id", None) == cid:
@@ -10696,14 +10974,18 @@ class Panel(QMainWindow):
         self.skills_sys_search.textChanged.connect(self._apply_system_skills_filter)
         self.skills_sys_cat = QComboBox()
         _no_wheel(self.skills_sys_cat)
+        self.skills_sys_cat.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.skills_sys_cat.addItem("Все категории", "")
         self.skills_sys_cat.currentIndexChanged.connect(self._apply_system_skills_filter)
         self.skills_sys_purpose = QComboBox()
         _no_wheel(self.skills_sys_purpose)
+        self.skills_sys_purpose.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.skills_sys_purpose.addItem("Все назначения", "")
         self.skills_sys_purpose.currentIndexChanged.connect(self._apply_system_skills_filter)
         self.skills_sys_sort = QComboBox()
         _no_wheel(self.skills_sys_sort)
+        self.skills_sys_sort.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.skills_sys_sort.setMinimumWidth(220)
         self.skills_sys_sort.addItem("Сортировка: по категориям", "category")
         self.skills_sys_sort.addItem("Сортировка: по названию (А–Я)", "title")
         self.skills_sys_sort.addItem("Сортировка: по назначению", "purpose")
@@ -11718,9 +12000,16 @@ class Panel(QMainWindow):
                      ts: float | None = None, trace: dict | None = None,
                      trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
+        vw = 600
+        if hasattr(self, "chat_view") and self.chat_view is not None:
+            try:
+                vw = int(self.chat_view.viewport().width() or self.chat_view.width() or 600)
+            except Exception:
+                vw = 600
+        side_gap = 12 if vw < 420 else 36
         if who == "user":
             meta = f'<span style="color:#bae6fd;font-size:11px;font-weight:700;">Вы · {t}</span>'
-            body = (f'<div style="margin:7px 4px 7px 88px; padding:12px 16px; '
+            body = (f'<div style="margin:7px 4px 7px {side_gap}px; padding:12px 16px; '
                     f'background-color:#0c233a; '
                     f'border:1px solid rgba(56,189,248,0.40); '
                     f'border-radius:16px 16px 4px 16px; line-height:1.45;">'
@@ -11728,7 +12017,7 @@ class Panel(QMainWindow):
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
             meta = (f'<span style="color:#38bdf8;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:7px 88px 7px 4px; padding:12px 16px; '
+            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
                     f'background-color:#0b1322; '
                     f'border:1px solid rgba(6,182,212,0.32); border-left:3px solid {ACCENT}; '
                     f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
@@ -11755,7 +12044,7 @@ class Panel(QMainWindow):
                     cards_html = render_smart_cards_html(use_cards)
             except Exception:
                 pass
-            body = (f'<div style="margin:7px 88px 7px 4px; padding:12px 16px; '
+            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
                     f'background-color:#0b1322; '
                     f'border:1px solid rgba(56,189,248,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
@@ -11928,7 +12217,7 @@ class Panel(QMainWindow):
             self.attach_lbl.setText("")
             return
         names = ", ".join(a.get("name", "файл") for a in self._pending_attachments)
-        self.attach_lbl.setText(f"📎 Прикреплено ({len(self._pending_attachments)}): {names}")
+        self.attach_lbl.setText(f"Прикреплено ({len(self._pending_attachments)}): {names}")
         self.attach_bar.setVisible(True)
 
     def _send(self, channel: str | None = None) -> None:
@@ -12018,9 +12307,35 @@ class Panel(QMainWindow):
             pkt["session"] = cur_sid
         self.bus.send(pkt)
 
+    def _relayout_chat_split(self) -> None:
+        sp = getattr(self, "chat_split", None)
+        ap = getattr(self, "artifact_panel", None)
+        ap_vis = ap.isVisible() if (ap is not None and hasattr(ap, "isVisible")) else bool(getattr(ap, "visible", False))
+        if sp is None or ap is None or not ap_vis:
+            return
+        sp_w = sp.width() if hasattr(sp, "width") else 0
+        self_w = self.width() if hasattr(self, "width") else 0
+        if not isinstance(sp_w, (int, float)) or not isinstance(self_w, (int, float)):
+            return
+        w = sp_w if sp_w > 0 else max(300, self_w - 480)
+        want_ori = Qt.Vertical if w < 620 else Qt.Horizontal
+        if sp.orientation() != want_ori:
+            sp.setOrientation(want_ori)
+            if want_ori == Qt.Vertical:
+                sp.setSizes([320, 220])
+            else:
+                sp.setSizes([720, 320])
+            if getattr(self, "_chat_records", None):
+                self._rebuild_chat_bubbles()
+                self._flush_chat()
+
     def _toggle_artifact_panel(self) -> None:
         if hasattr(self, "artifact_panel"):
             self.artifact_panel.setVisible(not self.artifact_panel.isVisible())
+            self._relayout_chat_split()
+            if getattr(self, "_chat_records", None):
+                self._rebuild_chat_bubbles()
+                self._flush_chat()
 
     def _quick_ask_prompt(self, prompt: str) -> None:
         """Отправить быстрый сценарий с Главной сразу в диалог."""
@@ -12160,10 +12475,18 @@ class Panel(QMainWindow):
             if hasattr(self, "proactive_dnd_btn"):
                 if dnd_on:
                     mins = int(status.get("dnd_remaining_min", 0) or 0)
-                    self.proactive_dnd_btn.setText("☀ Включить снова")
+                    _sun_ic = _qicon("sun-up")
+                    if _sun_ic is not None:
+                        self.proactive_dnd_btn.setIcon(_sun_ic)
+                        self.proactive_dnd_btn.setIconSize(QSize(13, 13))
+                    self.proactive_dnd_btn.setText("Включить снова")
                     self.proactive_dnd_btn.setToolTip(f"Снять тихий режим (осталось ~{mins} мин)")
                 else:
-                    self.proactive_dnd_btn.setText("🌙 Пауза 1ч")
+                    _moon_ic = _qicon("moon")
+                    if _moon_ic is not None:
+                        self.proactive_dnd_btn.setIcon(_moon_ic)
+                        self.proactive_dnd_btn.setIconSize(QSize(13, 13))
+                    self.proactive_dnd_btn.setText("Пауза 1ч")
                     self.proactive_dnd_btn.setToolTip("Включить бережный тихий режим (без фоновых подсказок) на 60 минут")
         if isinstance(ev, dict) and (ev.get("title") or ev.get("text")):
             self._proactive_current_event = dict(ev)
@@ -12337,6 +12660,7 @@ class Panel(QMainWindow):
         else:
             self.artifact_view.setPlainText(art)
         self.artifact_panel.setVisible(True)
+        self._relayout_chat_split()
 
     def _open_artifact_in_browser(self) -> None:
         raw = str(getattr(self, "_last_artifact_raw", "") or "").strip()
@@ -14238,10 +14562,19 @@ class Panel(QMainWindow):
         if hasattr(self, "lbl_sec_check"):
             self.lbl_sec_check.setText(out)
 
+    def _fit_active_settings_tab(self, *_args) -> None:
+        tabs = getattr(self, "_settings_tabs", None)
+        if tabs is None:
+            return
+        cur = tabs.currentWidget()
+        if isinstance(cur, _AdaptiveScrollArea):
+            QTimer.singleShot(0, cur._fit_content_width)
+
     def _toggle_settings_simple(self, checked: bool) -> None:
         """v0.35.0 (чекап): простой режим — только основное."""
         for _w in getattr(self, "_settings_extra", []):
             _w.setVisible(not bool(checked))
+        self._fit_active_settings_tab()
 
     def _save_settings(self, silent: bool = False) -> None:
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия
@@ -15418,7 +15751,7 @@ class Panel(QMainWindow):
     def _on_mouth_busy(self, busy: bool) -> None:
         if self.avatar is not None and hasattr(self.avatar, "set_speaking"):
             self.avatar.set_speaking(bool(busy))
-            if busy and hasattr(self.avatar, "emotion") and self.avatar.emotion() == "neutral":
+            if busy and getattr(self.avatar, "emotion", "") == "neutral":
                 if hasattr(self.avatar, "set_emotion"):
                     self.avatar.set_emotion("happy", duration_s=2.8)
         if self.avatar is not None and hasattr(self.avatar, "set_audio_beat"):
