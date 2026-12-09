@@ -92,21 +92,60 @@ jobs:
             $siteDir = Join-Path $cacheRoot "site"
             $stampFile = Join-Path $cacheRoot ".deps_v4"
 
-            $sysPy = $null
-            foreach ($cand in @(@("py", "-3.12"), @("py", "-3"), @("python"))) {
-              $exe = $cand[0]
-              $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
-              if (-not $cmdInfo) { continue }
-              $extraArgs = @()
-              if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
-              $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+            $venvPy = Join-Path $venvDir "Scripts\python.exe"
+            $venvOk = $false
+            if (Test-Path $venvPy) {
               $global:LASTEXITCODE = 0
-              $ver = & $exe @extraArgs 2>$null
-              if ($LASTEXITCODE -eq 0 -and $ver) {
-                $candPy = ($ver | Select-Object -First 1).ToString().Trim()
-                if ($candPy -and (Test-Path $candPy)) {
-                  $sysPy = $candPy
-                  break
+              & $venvPy -c "import sys; print(sys.executable)" 2>$null | Out-Null
+              if ($LASTEXITCODE -eq 0) { $venvOk = $true }
+              $global:LASTEXITCODE = 0
+            }
+            $sysPy = $null
+            if (-not $venvOk) {
+              $pyCands = @(
+                @("py", "-3.12"),
+                @("py", "-3"),
+                @("C:\Windows\py.exe", "-3.12"),
+                @("C:\Windows\py.exe", "-3"),
+                @("python")
+              )
+              $globRoots = @(
+                (Join-Path $toolCache "Python\*\x64\python.exe"),
+                "C:\Program Files\Python3*\python.exe",
+                "C:\Python3*\python.exe",
+                "C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe"
+              )
+              foreach ($pat in $globRoots) {
+                $found = Get-ChildItem -Path $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
+                foreach ($f in $found) {
+                  if ($f.FullName -notmatch "WindowsApps") {
+                    $pyCands += ,@($f.FullName)
+                  }
+                }
+              }
+              foreach ($cand in $pyCands) {
+                $exe = $cand[0]
+                $resolvedExe = $null
+                if (Test-Path $exe) {
+                  $resolvedExe = $exe
+                } else {
+                  $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
+                  if ($cmdInfo -and $cmdInfo.Source -notmatch "WindowsApps") {
+                    $resolvedExe = $cmdInfo.Source
+                  }
+                }
+                if (-not $resolvedExe) { continue }
+                $extraArgs = @()
+                if ($cand.Length -gt 1) { $extraArgs += $cand[1..($cand.Length-1)] }
+                $extraArgs += @("-c", "import sys, venv; print(sys.executable)")
+                $global:LASTEXITCODE = 0
+                $ver = & $resolvedExe @extraArgs 2>$null
+                if ($LASTEXITCODE -eq 0 -and $ver) {
+                  $candPy = ($ver | Select-Object -First 1).ToString().Trim()
+                  if ($candPy -and (Test-Path $candPy)) {
+                    $sysPy = $candPy
+                    break
+                  }
                 }
               }
             }
@@ -114,13 +153,16 @@ jobs:
 
             $pkgs = @("PySide6", "PySide6-Addons", "pytest", "pyflakes", "psutil", "requests", "Pillow", "mss", "websockets", "send2trash", "numpy", "sounddevice", "pycaw", "comtypes", "python-docx", "openpyxl", "python-pptx", "pypdf", "fpdf2")
 
-            if ($sysPy) {
-              Write-Host "Selected system Python: $sysPy"
-              $pyExe = Join-Path $venvDir "Scripts\python.exe"
-              if (-not (Test-Path $pyExe)) {
+            if ($venvOk -or $sysPy) {
+              $pyExe = $venvPy
+              if (-not $venvOk) {
+                Write-Host "Selected system Python: $sysPy"
+                if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir -ErrorAction SilentlyContinue }
                 Write-Host "Creating CI venv in $venvDir"
                 & $sysPy -m venv $venvDir
                 if ($LASTEXITCODE -ne 0) { throw "venv creation failed (exit $LASTEXITCODE)" }
+              } else {
+                Write-Host "Using existing CI venv Python: $pyExe"
               }
               Set-GhEnv "NOAH_PY" $pyExe
               $needInstall = -not (Test-Path $stampFile)
@@ -234,6 +276,7 @@ jobs:
       - name: Upload hardware screenshots & logs
         uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: "noah-hardware-verify-${{ github.run_number }}"
           path: ci_artifacts/
