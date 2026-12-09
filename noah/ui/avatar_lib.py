@@ -266,26 +266,6 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
         "ui_badge": "Встроенный VRM 1.0",
         "desc": "Открытая 3D аниме-персонаж от pixiv Inc. (VRM 1.0, 54 кости, MToon): физика волос, отслеживание взгляда, моргание и липсинк.",
     },
-    "anime-girl": {
-        "filename": "sample-a.vrm",
-        "preview": "anime-girl.png",
-        "name": "Мира (VRoid Sample A)",
-        "source": "pixiv VRoid Studio (AvatarSample_A)",
-        "source_url": "https://github.com/madjin/vrm-samples/tree/master/vroid/stable",
-        "license": "VRoid Sample License (Free, Non-CC0)",
-        "ui_badge": "Встроенный VRM · VRoid",
-        "desc": "Девушка в стиле мягкого аниме от pixiv VRoid Studio (54 кости, 15 лицевых выражений, липсинк A/I/U/E/O, SpringBones). Бесплатное распространение по лицензии VRoid Sample Model (см. LICENSES/VRoid-AvatarSample-Notice.txt).",
-    },
-    "anime-boy": {
-        "filename": "sample-c.vrm",
-        "preview": "anime-boy.png",
-        "name": "Кай (VRoid Sample C)",
-        "source": "pixiv VRoid Studio (AvatarSample_C)",
-        "source_url": "https://github.com/madjin/vrm-samples/tree/master/vroid/stable",
-        "license": "VRoid Sample License (Free, Non-CC0)",
-        "ui_badge": "Встроенный VRM · VRoid",
-        "desc": "Аниме-персонаж от pixiv VRoid Studio (54 кости, 14 лицевых выражений, естественная пластика, липсинк и взгляд за курсором). Бесплатное распространение по лицензии VRoid Sample Model (см. LICENSES/VRoid-AvatarSample-Notice.txt).",
-    },
     "seed-san": {
         "filename": "seed-san.vrm",
         "preview": "seed-san.png",
@@ -320,7 +300,7 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
 
 MODEL_3D_SOURCES: list[dict[str, str]] = [
     {"title": "Grab3D (каталог 39 CC0 3D-аватаров GLB/FBX)", "url": "https://grab3d.com", "where": "Онлайн-каталог персонажей"},
-    {"title": "VRoid Sample VRM Collection (madjin/vrm-samples)", "url": "https://github.com/madjin/vrm-samples", "where": "Встроенные и онлайн VRM-персонажи"},
+    {"title": "VRoid Sample VRM Collection (madjin/vrm-samples)", "url": "https://github.com/madjin/vrm-samples", "where": "Опциональные онлайн VRM-персонажи (скачиваются по выбору пользователя)"},
     {"title": "Quaternius GLB Assets (prior-mindset-assets)", "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets", "where": "Онлайн GLB-аватары (Робот, Динозавр, Кролик)"},
     {"title": "Three.js RobotExpressive (mrdoob/three.js)", "url": "https://github.com/mrdoob/three.js", "where": "Web3D-рендерер и встроенный робот Ной"},
     {"title": "Pixiv three-vrm (pixiv/three-vrm)", "url": "https://github.com/pixiv/three-vrm", "where": "Загрузчик VRM, физика SpringBones и Ария"},
@@ -337,6 +317,36 @@ def get_3d_source_links() -> list[dict[str, str]]:
     return [dict(x) for x in MODEL_3D_SOURCES]
 
 ONLINE_OPENSOURCE_MODELS: dict[str, dict] = {
+    "anime-girl": {
+        "name": "Мира (VRoid Sample A)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/stable/AvatarSample_A.vrm",
+        "source": "pixiv VRoid Studio (AvatarSample_A)",
+        "license": "VRoid Sample License (Free, Non-CC0)",
+        "ui_group": "vrm",
+        "ui_badge": "VRoid VRM · Скачать",
+        "desc": (
+            "Девушка в стиле мягкого аниме от pixiv VRoid Studio (54 кости, "
+            "15 лицевых выражений, липсинк A/I/U/E/O, SpringBones). "
+            "Опциональная модель — скачивается Ноем по выбору пользователя "
+            "по лицензии VRoid Sample Model (см. LICENSES/VRoid-AvatarSample-Notice.txt)."
+        ),
+    },
+    "anime-boy": {
+        "name": "Кай (VRoid Sample C)",
+        "ext": "vrm",
+        "url": "https://github.com/madjin/vrm-samples/raw/master/vroid/stable/AvatarSample_C.vrm",
+        "source": "pixiv VRoid Studio (AvatarSample_C)",
+        "license": "VRoid Sample License (Free, Non-CC0)",
+        "ui_group": "vrm",
+        "ui_badge": "VRoid VRM · Скачать",
+        "desc": (
+            "Аниме-персонаж от pixiv VRoid Studio (54 кости, 14 лицевых "
+            "выражений, естественная пластика, липсинк и взгляд за курсором). "
+            "Опциональная модель — скачивается Ноем по выбору пользователя "
+            "по лицензии VRoid Sample Model (см. LICENSES/VRoid-AvatarSample-Notice.txt)."
+        ),
+    },
     "vroid-b": {
         "name": "Нова (VRoid Sample B)",
         "ext": "vrm",

@@ -16,14 +16,16 @@ def test_block1_builtin_avatars_and_roaming_contracts():
     from noah.ui import avatar_lib as alib
 
     models = {m["style"]: m for m in alib.list_models()}
-    for key in ("android", "aria-3d", "anime-girl", "anime-boy", "seed-san", "cat-cc0", "dragon-cc0"):
+    for key in ("android", "aria-3d", "seed-san", "cat-cc0", "dragon-cc0"):
         assert key in models, f"Встроенный аватар {key} отсутствует"
         assert models[key]["ready"] is True
         assert alib.is_builtin(key) is True
         assert alib.portrait_path(key) is not None
     assert "Robot" in models["android"]["name"] or "Ной" in models["android"]["name"]
-    assert "Мира" in models["anime-girl"]["name"]
-    assert "Кай" in models["anime-boy"]["name"]
+    for opt_key, label in (("anime-girl", "Мира"), ("anime-boy", "Кай")):
+        assert opt_key in models and opt_key in alib.ONLINE_OPENSOURCE_MODELS
+        assert alib.is_builtin(opt_key) is False
+        assert label in models[opt_key]["name"]
 
     av_src = (ROOT / "noah" / "ui" / "avatar.py").read_text(encoding="utf-8")
     assert "def _draw_portrait_2d(" in av_src
@@ -114,7 +116,7 @@ const api = globalThis.window.NoahAvatarAPI;
 const probe = globalThis.__WALK_PROBE__;
 
 const out = {};
-for (const style of ['android', 'aria-3d', 'anime-girl', 'anime-boy', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
+for (const style of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
   await api.setStyle(style);
   api.setState('speaking');
   api.setEmotion('happy');
@@ -138,11 +140,11 @@ console.log(JSON.stringify(out));
     assert r.returncode == 0, r.stderr
     rep = json.loads(r.stdout.strip().splitlines()[-1])
     assert rep["android"]["mode"] == "glb" and rep["android"]["hasBones"] is True
-    for k in ("aria-3d", "anime-girl", "anime-boy", "seed-san"):
+    for k in ("aria-3d", "seed-san"):
         assert rep[k]["mode"] == "vrm" and rep[k]["bonesCount"] >= 19
     assert rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"
     assert all(rep[s]["moving"] is True and rep[s]["tris"] > 1000 for s in rep)
-    assert rep["anime-girl"]["walkCycle"] > 0.0
+    assert rep["aria-3d"]["walkCycle"] > 0.0
 
 
 def test_block2_barge_in_noise_filter_and_tool_routing():

@@ -26,7 +26,7 @@
   - `avatar-cat.glb`, `avatar-dragon.glb` — **CC0 1.0 Universal (Public Domain)**, Quaternius / Poly.pizza
   - `aria-vrm1.vrm` (`VRM1_Constraint_Twist_Sample.vrm`) — **VRM Public License 1.0**, pixiv Inc. (`https://vrm.dev/licenses/1.0/`, см. `LICENSES/VRM-Public-License-1.0-Notice.txt`)
   - `seed-san.vrm` (**Seed-san**) — **VRM Public License 1.0**, VirtualCast, Inc. (`https://vrm.dev/licenses/1.0/`, см. `LICENSES/VRM-Public-License-1.0-Notice.txt`)
-  - `sample-a.vrm`, `sample-c.vrm` (**VRoid AvatarSample_A / AvatarSample_C**) — **VRoid Studio Sample Model License** (`pixiv Inc.`, `https://vroid.pixiv.help/hc/en-us/articles/4402394424089`, см. `LICENSES/VRoid-AvatarSample-Notice.txt`): разрешены бесплатное некоммерческое/коммерческое использование в качестве аватаров, модификация и бесплатное распространение; не является CC0, платное распространение самих файлов и перенос в сервисы создания персонажей запрещены.
+  - *Примечание:* модели VRoid (`AvatarSample_A`, `AvatarSample_C` и др.) **не включены** в дистрибутив «из коробки» и скачиваются Ноем только по явному выбору пользователя (см. раздел 5 и `LICENSES/VRoid-AvatarSample-Notice.txt`).
 
 ---
 
@@ -104,7 +104,8 @@
 При явном выборе пользователем Ной может загружать в локальную папку данных
 следующие внешние модели и ресурсы на условиях их правообладателей:
 
-- **Каталог 3D-моделей Grab3D** — CC0 1.0 Universal (Public Domain)
+- **VRoid Studio Sample Models (`AvatarSample_A` / `anime-girl`, `AvatarSample_C` / `anime-boy`, `AvatarSample_B`, `Vita`, `Vivi` и др.)** — **VRoid Studio Sample Model License** (`pixiv Inc.`, `https://vroid.pixiv.help/hc/en-us/articles/4402394424089`, см. `LICENSES/VRoid-AvatarSample-Notice.txt`): не является CC0; бесплатное использование в качестве аватара и бесплатное распространение разрешены pixiv Inc., платное распространение самих файлов и перенос в сервисы создания персонажей запрещены.
+- **Каталог 3D-моделей Grab3D и модели Quaternius (`prior-mindset-assets`)** — CC0 1.0 Universal (Public Domain)
 - **llama.cpp / PrismML** — MIT License
 - **GigaAM-v3 (ONNX)** — MIT License
 - **Модели Whisper для faster-whisper / CTranslate2** — MIT License

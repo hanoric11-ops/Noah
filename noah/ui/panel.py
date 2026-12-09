@@ -7049,8 +7049,8 @@ class Panel(QMainWindow):
     def _avatar_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(
             "Персонаж и 3D-аватар",
-            "7 встроенных живых 3D-персонажей (VRM / GLB), настройка размера и ракурса, "
-            "тест мимики и речи, галерея Grab3D и импорт своих .vrm / .glb файлов.",
+            "5 встроенных живых 3D-персонажей (VRM / GLB), опциональные онлайн-модели "
+            "(VRoid / Grab3D CC0), настройка размера и ракурса, тест мимики и речи, импорт .vrm / .glb.",
         )
         # ── Верхний ряд: Живой предпросмотр + Управление и тест живости ──
         top_row = QBoxLayout(QBoxLayout.LeftToRight)
@@ -14365,25 +14365,31 @@ class Panel(QMainWindow):
             self.cmb_avatar_style.blockSignals(False)
 
     def _avatar_install(self, explicit_style: str | None = None) -> None:
-        """v0.36.4: скачать выбранную модель библиотеки Grab3D (CC0).
+        """Скачать выбранную опциональную модель каталога (VRoid / Quaternius / Grab3D CC0).
 
-        В фоновом потоке: портрет, GLB-модель и генерация спрайтов состояний;
+        В фоновом потоке: 3D-модель, портрет и генерация спрайтов состояний;
         результат возвращается в Qt-поток строго через сигнал avatar_install_done.
         """
         style = str(explicit_style or self.cmb_avatar_style.currentData() or "android")
         if alib.is_builtin(style):
-            self._toast(APP_NAME, "Встроенная голографическая сфера уже готова — файлы не нужны.",
+            self._toast(APP_NAME, "Встроенный 3D-персонаж уже готов — скачивание не требуется.",
                         5000)
             return
-        if not alib.is_grab3d_style(style):
-            self._toast(APP_NAME, f"Модели «{style}» нет в каталоге Grab3D.", 6000)
+        is_os_model = style in alib.ONLINE_OPENSOURCE_MODELS
+        if not is_os_model and not alib.is_grab3d_style(style):
+            self._toast(APP_NAME, f"Модели «{style}» нет в каталоге для скачивания.", 6000)
             return
-        name = alib.MODELS[style]["name"]
+        spec = alib.MODELS.get(style, {})
+        name = str(spec.get("name", style))
+        lic = str(spec.get("license") or "CC0 1.0")
         self.btn_avatar_install.setEnabled(False)
         self.btn_avatar_install.setText("Скачиваю…")
         try:
-            self._show_banner(APP_NAME,
-                              f"Аватар «{name}»: скачиваю портрет и 3D-модель (CC0)…", 15000)
+            self._show_banner(
+                APP_NAME,
+                f"Аватар «{name}»: скачиваю 3D-модель ({lic})…",
+                15000,
+            )
         except Exception:
             pass
 
@@ -14393,31 +14399,48 @@ class Panel(QMainWindow):
             sprites_ok = False
             last_err = ""
             try:
-                try:
-                    alib.download_portrait(style)
+                if is_os_model:
+                    if not alib.model_ready(style):
+                        try:
+                            alib.download_model(
+                                style,
+                                on_done=lambda k, ok, note: None,
+                            )
+                        except Exception as _me:          # noqa: BLE001
+                            last_err = f"{type(_me).__name__}: {_me}"
+                    model_ok = alib.model_ready(style)
+                    if model_ok and not alib.portrait_ready(style):
+                        try:
+                            alib.download_portrait(style)
+                        except Exception:
+                            pass
                     portrait_ok = alib.portrait_ready(style)
-                except Exception as _pe:                  # noqa: BLE001
-                    last_err = f"{type(_pe).__name__}: {_pe}"
-                if not alib.model_ready(style):
-                    for variant in ("rigged", "light", "glb"):
-                        try:
-                            alib.download_model(style, variant,
-                                                only_variant=True,
-                                                on_done=lambda k, ok, note: None)
-                            if alib.model_ready(style):
-                                model_ok = True
-                                break
-                        except Exception as _me:          # noqa: BLE001
-                            last_err = f"{type(_me).__name__}: {_me}"
                 else:
-                    model_ok = True
-                    if not alib.model_has_skeleton(style):
-                        try:
-                            alib.download_model(style, "rigged",
-                                                force=True, only_variant=True,
-                                                on_done=lambda k, ok, note: None)
-                        except Exception as _me:          # noqa: BLE001
-                            last_err = f"{type(_me).__name__}: {_me}"
+                    try:
+                        alib.download_portrait(style)
+                        portrait_ok = alib.portrait_ready(style)
+                    except Exception as _pe:                  # noqa: BLE001
+                        last_err = f"{type(_pe).__name__}: {_pe}"
+                    if not alib.model_ready(style):
+                        for variant in ("rigged", "light", "glb"):
+                            try:
+                                alib.download_model(style, variant,
+                                                    only_variant=True,
+                                                    on_done=lambda k, ok, note: None)
+                                if alib.model_ready(style):
+                                    model_ok = True
+                                    break
+                            except Exception as _me:          # noqa: BLE001
+                                last_err = f"{type(_me).__name__}: {_me}"
+                    else:
+                        model_ok = True
+                        if not alib.model_has_skeleton(style):
+                            try:
+                                alib.download_model(style, "rigged",
+                                                    force=True, only_variant=True,
+                                                    on_done=lambda k, ok, note: None)
+                            except Exception as _me:          # noqa: BLE001
+                                last_err = f"{type(_me).__name__}: {_me}"
                 if model_ok:
                     try:
                         sprites_ok = alib.run_render_sprites(style=style)
@@ -14473,15 +14496,16 @@ class Panel(QMainWindow):
         self._update_avatar_lib_label()
         self._sync_avatar_preview()
         self._rebuild_avatar_gallery()
+        lic = str(alib.MODELS.get(style, {}).get("license") or "CC0 1.0")
         if sprites_ok:
             self._toast(APP_NAME,
                         f"Аватар «{name}» готов полностью: портрет, модель и "
-                        "спрайты состояний (CC0).", 9000)
+                        f"спрайты состояний ({lic}).", 9000)
         else:
-            why = ("портрет (мгновенный) и модель GLB" if portrait_ok
-                   else "модель GLB")
+            why = ("портрет и 3D-модель" if (portrait_ok and model_ok)
+                   else ("портрет (превью)" if portrait_ok else "3D-модель"))
             self._toast(APP_NAME,
-                        f"Аватар «{name}» установлен: {why}. Спрайты "
+                        f"Аватар «{name}» установлен ({lic}): {why}. Спрайты "
                         "состояний не сделаны — нужны trimesh и Pillow "
                         "(pip install trimesh Pillow).", 11000)
 

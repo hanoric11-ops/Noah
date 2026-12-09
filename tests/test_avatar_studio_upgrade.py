@@ -97,7 +97,7 @@ const api = globalThis.window.NoahAvatarAPI;
 const probe = globalThis.__SCENE_PROBE__();
 
 const report = {};
-for (const style of ['android', 'aria-3d', 'anime-girl', 'anime-boy', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
+for (const style of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
   await api.setStyle(style);
   api.setState('thinking');
   api.setEmotion('happy');
@@ -126,7 +126,6 @@ console.log(JSON.stringify(report));
     rep = json.loads(r.stdout.strip().splitlines()[-1])
     assert rep["android"]["mode"] == "glb" and rep["android"]["tris"] >= 3000 and rep["android"]["bonesCount"] >= 20
     assert rep["aria-3d"]["mode"] == "vrm" and rep["aria-3d"]["tris"] >= 20000 and rep["aria-3d"]["hasBones"] is True
-    assert rep["anime-girl"]["mode"] == "vrm" and rep["anime-boy"]["mode"] == "vrm"
     assert rep["seed-san"]["mode"] == "vrm" and rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"
     assert all(st["hasCapture"] and st["camZ"] > 0.3 for st in rep.values())
 

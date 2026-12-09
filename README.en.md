@@ -301,7 +301,7 @@ If you wish to use the code or builds in commercial products, SaaS services, ret
 ## 📄 License & Third-Party Components
 
 **Noah** is distributed under the **Noah Personal Non-Commercial License** — see [`LICENSE`](LICENSE):
-free for personal non-commercial use; commercial use, sale, or commercial distribution requires written permission from the author.
+free for personal non-commercial use, including the right for private individuals to study and modify the source code provided all notices and attribution to the **Noah** project (`@hanoric1`) are preserved; commercial use, sale, or commercial distribution requires written permission from the author.
 
 Included and optionally fetched open-source components (`Three.js`, `@pixiv/three-vrm`, `PySide6`/Qt, embedded Python, etc.) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`noah/ui/web3d/vendor/LICENSES.txt`](noah/ui/web3d/vendor/LICENSES.txt).
 

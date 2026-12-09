@@ -2,10 +2,9 @@
 
 Особенности:
   • всегда поверх окон (в режиме оверлея), без рамки, прозрачный фон;
-  • 7 встроенных open-source 3D-персонажей: «android» (Ной / RobotExpressive CC0),
-    «aria-3d» (Ария VRM), «anime-girl» (Мира VRoid), «anime-boy» (Кай VRoid),
-    «seed-san» (Сеед-сан VRM), «cat-cc0» (Кот CC0), «dragon-cc0» (Дракон CC0);
-  • поддержка каталога VRoid/Quaternius/Grab3D CC0 и своих .vrm / .glb файлов;
+  • 5 встроенных open-source 3D-персонажей (CC0 / VRM 1.0): «android» (Ной / RobotExpressive CC0),
+    «aria-3d» (Ария VRM), «seed-san» (Сид / Seed-san VRM), «cat-cc0» (Кот CC0), «dragon-cc0» (Дракон CC0);
+  • опциональный онлайн-каталог (VRoid Samples «anime-girl»/«anime-boy», Quaternius, Grab3D CC0 — скачиваются по выбору пользователя) и импорт своих .vrm / .glb файлов;
   • живое поведение: дыхание, моргание, полноэкранное слежение взглядом за курсором,
     липсинк при речи, микроэмоции, жесты/действия и свободная прогулка вдоль края экрана;
   • бесшовный ввод через WA_TransparentForMouseEvents (без перекрывающих виджетов) +
@@ -2106,7 +2105,7 @@ class Avatar(QWidget):
                 self._draw_sprite_2d(pm, now, blink, speak_lvl)
                 return
 
-        # 2. Качественный PNG-портрет реальной 3D-модели (все 7 встроенных + VRoid/CC0)
+        # 2. Качественный PNG-портрет реальной 3D-модели (все 5 встроенных + VRoid/CC0)
         if self._portrait is not None:
             self._draw_portrait_2d(self._portrait, now, blink, speak_lvl)
             return

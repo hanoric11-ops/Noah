@@ -136,13 +136,11 @@ const probe = globalThis.__PROBE_R__;
 let t = 0.0;
 const step = (dt, n) => { for (let i = 0; i < n; i++) { t += dt; mockMs = t * 1000; probe().stepLiveness(t, dt); } };
 
-// 1. Все 7 встроенных моделей + 2 OBJ
+// 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
 for (const [st, url] of [
   ['android', undefined],
   ['aria-3d', undefined],
-  ['anime-girl', undefined],
-  ['anime-boy', undefined],
   ['seed-san', undefined],
   ['cat-cc0', undefined],
   ['dragon-cc0', undefined],
@@ -308,7 +306,7 @@ console.log(JSON.stringify({
     assert ms["android"]["fingerCount"] >= 12
     assert set(["idle", "walk", "sit", "wave", "dance"]).issubset(set(ms["android"]["clips"]))
 
-    for vrm_style in ("aria-3d", "anime-girl", "anime-boy", "seed-san"):
+    for vrm_style in ("aria-3d", "seed-san"):
         assert ms[vrm_style]["archetype"] == "humanoid"
         assert ms[vrm_style]["subtype"] == "human_vrm"
         assert ms[vrm_style]["mouthSource"] == "vrm-expr"

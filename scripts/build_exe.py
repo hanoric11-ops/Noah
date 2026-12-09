@@ -233,7 +233,7 @@ def generate_installer_assets(build_dir: Path | None = None, version_str: str | 
 • Вы сами выбираете путь установки, каталог хранения ИИ-моделей и режим работы (умный автоподбор, лёгкий режим, максимум качества или только облако).
 
 3. ЛИЦЕНЗИЯ И УСЛОВИЯ ИСПОЛЬЗОВАНИЯ
-Исходный код проекта распространяется по лицензии Noah Personal Non-Commercial License (для личного некоммерческого использования). В состав входят сторонние открытые компоненты (Qt6/PySide6 LGPLv3, fpdf2 LGPLv3, Apache-2.0, MIT, BSD, MPL-2.0); пользователь вправе заменять динамически подключаемые библиотеки Qt6 в каталоге установки в соответствии с LGPLv3 (см. файлы LICENSE, THIRD_PARTY_NOTICES.md и папку LICENSES в каталоге программы).
+Исходный код проекта распространяется по лицензии Noah Personal Non-Commercial License (для личного некоммерческого использования; допускается модификация кода физическими лицами при обязательном сохранении упоминания проекта Noah и автора @hanoric1). В состав входят сторонние открытые компоненты (Qt6/PySide6 LGPLv3, fpdf2 LGPLv3, Apache-2.0, MIT, BSD, MPL-2.0); пользователь вправе заменять динамически подключаемые библиотеки Qt6 в каталоге установки в соответствии с LGPLv3 (см. файлы LICENSE, THIRD_PARTY_NOTICES.md и папку LICENSES в каталоге программы).
 
 Отмечая «Я принимаю условия соглашения», вы подтверждаете, что ознакомились с данным отказом от ответственности и полностью с ним согласны.
 """
@@ -253,7 +253,7 @@ Noah is provided strictly "AS IS", without warranty of any kind, express or impl
 • You choose the installation directory, the storage folder for AI models (GGUF / Vision / Speech), and your preferred resource profile during setup.
 
 3. LICENSE & THIRD-PARTY NOTICES
-Distributed under the Noah Personal Non-Commercial License (personal non-commercial use only). Includes dynamically linked third-party open-source components such as Qt6/PySide6 (LGPLv3) and fpdf2 (LGPLv3), whose shared libraries remain user-replaceable under LGPLv3 (see LICENSE, THIRD_PARTY_NOTICES.md, and the LICENSES directory).
+Distributed under the Noah Personal Non-Commercial License (personal non-commercial use only; private individuals may modify the source code for personal non-commercial use provided attribution to Noah / @hanoric1 and all license notices are preserved). Includes dynamically linked third-party open-source components such as Qt6/PySide6 (LGPLv3) and fpdf2 (LGPLv3), whose shared libraries remain user-replaceable under LGPLv3 (see LICENSE, THIRD_PARTY_NOTICES.md, and the LICENSES directory).
 
 By selecting "I accept the agreement", you confirm that you accept this disclaimer and all terms above.
 """

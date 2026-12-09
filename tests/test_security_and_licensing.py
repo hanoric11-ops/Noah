@@ -195,6 +195,25 @@ def test_license_compliance_and_no_tracked_runtime():
     assert "**RUAccent (`ruaccent`)** — MIT License" in notices
     assert "VRoid Studio Sample Model License" in notices
     assert "не является CC0" in notices
+    assert "не включены" in notices
+
+    # Bundled risky VRoid Sample binaries and derived previews must NOT ship out of the box
+    models_dir = ROOT / "noah" / "ui" / "web3d" / "models"
+    for forbidden in (
+        models_dir / "sample-a.vrm",
+        models_dir / "sample-c.vrm",
+        models_dir / "previews" / "anime-girl.png",
+        models_dir / "previews" / "anime-boy.png",
+    ):
+        assert not forbidden.exists(), f"VRoid Sample asset must not be bundled out of the box: {forbidden}"
+
+    # LICENSE must permit personal non-commercial modification while requiring Noah attribution
+    lic_txt = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert "модификацию" in lic_txt and "modify the source code" in lic_txt
+    assert "https://github.com/hanoric11-ops/Noah" in lic_txt
+    assert "@hanoric1" in lic_txt
+    assert "Copyright (c) 2026 Noah" in lic_txt
+    assert "SaaS" in lic_txt and "категорически запрещается" in lic_txt
 
     from scripts import build_exe as be
     cmd, _, _ = be.prepare_build_inputs()
@@ -203,6 +222,96 @@ def test_license_compliance_and_no_tracked_runtime():
     assert any(cmd[i + 1] == "av" for i in idx_ex if i + 1 < len(cmd))
     assert any("LICENSES" in v for v in cmd)
     be._clean_artifacts()
+
+
+def test_optional_vroid_avatars_downloaded_only_on_user_choice(tmp_path, monkeypatch):
+    """VRoid Sample модели не встроены из коробки и скачиваются Ноем только по выбору пользователя."""
+    import ast
+    import shutil
+    import threading
+    from noah import dlman
+    from noah.actions.avatar import avatar_select
+    from noah.ui import avatar_lib as alib
+
+    av_dir = tmp_path / "avatars"
+    av_dir.mkdir(parents=True)
+    monkeypatch.setattr(alib, "AVATARS_DIR", av_dir)
+    monkeypatch.setattr(alib, "MANIFEST_FILE", av_dir / "manifest.json")
+
+    for style in ("anime-girl", "anime-boy"):
+        assert not alib.is_builtin(style)
+        assert style in alib.ONLINE_OPENSOURCE_MODELS
+        assert not alib.model_ready(style)
+        assert not alib.style_ready(style)
+
+    # Without install=True, selecting does not touch network or files
+    msg_no = avatar_select("anime-girl", install=False)
+    assert "ещё не скачана" in msg_no
+    assert not alib.model_ready("anime-girl")
+
+    # Simulate user-triggered download via dlman -> VRM copied from aria-vrm1.vrm
+    sample_vrm = ROOT / "noah" / "ui" / "web3d" / "models" / "aria-vrm1.vrm"
+    fetched: list[str] = []
+
+    def _fake_download(key, url, dst, **_kw):
+        fetched.append(url)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sample_vrm, dst)
+        return dst
+
+    monkeypatch.setattr(dlman, "download", _fake_download)
+    msg_ok = avatar_select("anime-girl", install=True)
+    assert "активирован" in msg_ok
+    assert fetched == [alib.ONLINE_OPENSOURCE_MODELS["anime-girl"]["url"]]
+    assert alib.model_ready("anime-girl")
+    assert alib.resolve_3d_model_path("anime-girl") == av_dir / "anime-girl.vrm"
+    assert alib.active_style() == "anime-girl"
+
+    # Extract and execute real ControlPanel._avatar_install without needing libGL.so.1
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    tree = ast.parse(panel_src)
+    fn_node = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_avatar_install":
+            fn_node = node
+            break
+    assert fn_node is not None
+    mod_ast = ast.Module(body=[fn_node], type_ignores=[])
+    ast.fix_missing_locations(mod_ast)
+
+    class _Btn:
+        def setEnabled(self, _v): pass
+        def setText(self, _t): pass
+
+    class _Sig:
+        def __init__(self):
+            self.payloads = []
+        def emit(self, p):
+            self.payloads.append(p)
+
+    class _FakeThread:
+        def __init__(self, target, daemon=True, name=""):
+            self._target = target
+        def start(self):
+            self._target()
+
+    monkeypatch.setattr(threading, "Thread", _FakeThread)
+    monkeypatch.setattr(alib, "run_render_sprites", lambda **_kw: False)
+
+    ns = {"alib": alib, "APP_NAME": "Noah", "threading": threading}
+    exec(compile(mod_ast, "noah/ui/panel.py", "exec"), ns)
+    avatar_install_fn = ns["_avatar_install"]
+
+    fake_panel = type("P", (), {})()
+    fake_panel.btn_avatar_install = _Btn()
+    fake_panel.avatar_install_done = _Sig()
+    fake_panel._toast = lambda *_a: None
+    fake_panel._show_banner = lambda *_a: None
+    avatar_install_fn(fake_panel, explicit_style="anime-boy")
+    assert len(fake_panel.avatar_install_done.payloads) == 1
+    st, _nm, _p_ok, m_ok, _s_ok, err = fake_panel.avatar_install_done.payloads[0]
+    assert st == "anime-boy" and m_ok is True and err == ""
+    assert alib.model_ready("anime-boy")
 
 
 def test_voice_engine_av_stub_allows_faster_whisper_without_av(tmp_path):

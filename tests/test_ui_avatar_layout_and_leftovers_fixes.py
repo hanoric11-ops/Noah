@@ -220,7 +220,7 @@ const afterRepeated = loadCount;
 
 const [rFirst, rSecond] = await Promise.all([
   api.setStyle('android'),
-  api.setStyle('anime-boy'),
+  api.setStyle('seed-san'),
 ]);
 
 const st = api.getStats();
@@ -266,7 +266,7 @@ console.log(JSON.stringify({
     assert data["noDuplicateParse"] is True
     assert data["rFirstCancelled"] is True
     assert data["rSecondOk"] is True
-    assert data["finalStyle"] == "anime-boy"
+    assert data["finalStyle"] == "seed-san"
     # В scene может быть только activeRoot + groundShadow (+ опционально vrmLookTarget), но не старая модель
     assert 2 <= data["nonLightNonCamCount"] <= 3
     assert data["hasActiveRootInScene"] is True

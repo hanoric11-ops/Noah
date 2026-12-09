@@ -14,8 +14,6 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 const BUILTIN_MODEL_URLS = {
   android: '/builtin-models/robot-expressive.glb',
   'aria-3d': '/builtin-models/aria-vrm1.vrm',
-  'anime-girl': '/builtin-models/sample-a.vrm',
-  'anime-boy': '/builtin-models/sample-c.vrm',
   'seed-san': '/builtin-models/seed-san.vrm',
   'cat-cc0': '/builtin-models/avatar-cat.glb',
   'dragon-cc0': '/builtin-models/avatar-dragon.glb',

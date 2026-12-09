@@ -1,28 +1,46 @@
 Noah Personal Non-Commercial License
 
 Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)
+Official repository: https://github.com/hanoric11-ops/Noah
 All rights reserved.
 
-1. Разрешённое использование (только для физических лиц)
+1. Разрешённое использование и модификация (только для физических лиц)
 Правообладатель безвозмездно предоставляет физическим лицам (частным
 пользователям) неисключительную, непередаваемую лицензию на загрузку,
-установку, запуск и использование данного программного обеспечения (в виде
-исходного кода, исполняемых файлов, установщиков и мобильных пакетов)
-исключительно для личных, бытовых, семейных и иных некоммерческих нужд,
-не связанных с извлечением прибыли или предпринимательской деятельностью.
+установку, запуск, изучение, модификацию (изменение и доработку исходного кода),
+сборку и использование данного программного обеспечения (включая созданные вами
+личные модификации и некоммерческие форки) исключительно для личных, бытовых,
+семейных, учебных и исследовательских некоммерческих нужд, не связанных с
+извлечением прибыли или предпринимательской деятельностью.
+
+Разрешается публиковать или безвозмездно передавать другим частным лицам ваши
+некоммерческие модификации и форки исходного кода на условиях настоящей же
+лицензии при обязательном соблюдении всех следующих требований:
+  1) сохранение настоящего текста LICENSE, всех уведомлений об авторских правах,
+     файла THIRD_PARTY_NOTICES.md и каталога LICENSES/ в неизменном виде;
+  2) сохранение явного видимого упоминания оригинального проекта «Ной» (Noah) и
+     его автора (`Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)`,
+     ссылка `https://github.com/hanoric11-ops/Noah`) в описании/README, разделе
+     «О программе» (или эквивалентных титрах/документации) и в затронутых
+     материалах производного проекта;
+  3) явное указание факта внесения изменений (чтобы производная версия не
+     выдавалась за официальный релиз Ноя) и распространение производной версии
+     исключительно для личного некоммерческого использования.
 
 2. Ограничения и запреты
 Без предварительного письменного разрешения и отдельного лицензионного
 соглашения с правообладателем категорически запрещается:
   a) использование программного обеспечения, его частей или производных
-     продуктов юридическими лицами, индивидуальными предпринимателями,
-     государственными или коммерческими организациями, а также в рамках
-     служебных, корпоративных, коммерческих или клиентских проектов;
+     продуктов (включая модификации и форки) юридическими лицами,
+     индивидуальными предпринимателями, государственными или коммерческими
+     организациями, а также в рамках служебных, корпоративных, коммерческих
+     или клиентских проектов;
   b) продажа, перепродажа, сдача в аренду, сублицензирование, платное
      распространение или распространение в составе коммерческих продуктов,
      подписок, сервисов (включая SaaS/API-хостинг) или услуг;
   c) удаление, изменение или сокрытие настоящего лицензионного соглашения,
-     уведомлений об авторских правах и сведений о сторонних компонентах.
+     уведомлений об авторских правах, упоминаний проекта «Ной» (Noah) и автора
+     (`@hanoric1`), а также сведений о сторонних компонентах.
 
 3. Коммерческое использование и сотрудничество
 Для получения коммерческой лицензии, использования в бизнесе, внедрения в
@@ -48,10 +66,25 @@ THIRD_PARTY_NOTICES.md (а также в соответствующих ката
 
 English Summary
 
-Noah is licensed strictly for personal, non-commercial use by private
-individuals. Any business, corporate, or commercial use, as well as resale,
-paid redistribution, sublicensing, or SaaS offering without explicit written
-permission from the copyright holder is strictly prohibited.
+Noah is licensed for personal, non-commercial use by private individuals.
+Private individuals may download, install, run, study, modify the source code,
+compile, and share personal non-commercial modifications/forks under this same
+license strictly for personal, home, educational, or research non-commercial
+purposes, PROVIDED THAT:
+  1. All copyright notices, this LICENSE file, THIRD_PARTY_NOTICES.md, and
+     LICENSES/ are preserved intact;
+  2. Explicit visible attribution/mention of the original Noah project and
+     author (`Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)`,
+     `https://github.com/hanoric11-ops/Noah`) is preserved in the README,
+     About/credits notices, and distributed derivative documentation/files; and
+  3. Any modifications are clearly marked as modified versions rather than the
+     official upstream release, and remain strictly non-commercial.
+
+Any business, corporate, enterprise, government, client, or commercial use, as
+well as resale, paid redistribution, sublicensing, or SaaS/API hosting without
+explicit written permission from the copyright holder is strictly prohibited.
+Removing or hiding copyright notices, third-party notices, or attribution to
+Noah / @hanoric1 is strictly prohibited.
 
 For commercial licensing, enterprise use, or collaboration, contact:
   - Telegram: @hanoric1 (https://t.me/hanoric1)
