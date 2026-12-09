@@ -236,9 +236,9 @@ class Memory:
             out = []
             for sid, started, n in rows:
                 r = self._conn.execute(
-                    "SELECT content FROM messages WHERE session = ? AND role = 'user' "
+                    "SELECT content FROM messages WHERE session = ? AND profile = ? AND role = 'user' "
                     "ORDER BY id ASC LIMIT 1",
-                    (sid,),
+                    (sid, self.profile),
                 ).fetchone()
                 out.append({
                     "session": sid,
@@ -247,6 +247,18 @@ class Memory:
                     "title": (r[0][:70] if r else "Диалог"),
                 })
         return out
+
+    def session_belongs_to_other_profile(self, session: str) -> bool:
+        """Проверить, что сессия уже занята сообщениями другого профиля."""
+        sid = str(session or "").strip()
+        if not sid:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM messages WHERE session = ? AND profile != ? LIMIT 1",
+                (sid, self.profile),
+            ).fetchone()
+        return row is not None
 
     def get_history(self, session: str, limit: int = 200) -> list[dict]:
         """Полная история диалога (для отображения при открытии).

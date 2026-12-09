@@ -1,0 +1,708 @@
+"""Регрессионные тесты глубокого аудита блока Диалога (чат, сессии, память, мозги, remote, UI)."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _make_stub_core(tmp_path: Path, monkeypatch):
+    from noah import config as cfgmod
+    from noah.core import NoahCore
+    from noah.memory import Memory
+
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cfgmod, "CONFIG_PATH", cfg_file)
+
+    core = NoahCore.__new__(NoahCore)
+    core._config = {
+        "memory": {"context_messages": 14},
+        "brains": {"local": {"fast": True, "model": "qwen2.5:7b"}},
+        "ui": {"language": "ru"},
+        "profiles": {"active": "default", "known": ["default"], "data": {"default": {}}},
+    }
+    core._memory = Memory(tmp_path / "mem.db", profile="default")
+    core._personal = None
+    core._personal_path = tmp_path / "personal.db"
+    core._reminders = None
+    core._reminders_path = tmp_path / "reminders.db"
+    core._mind = None
+    core._scoped_mem = None
+    core._profile = "default"
+    core._context_compressor = None
+    core._chat_cancel_event = threading.Event()
+    core._chat_seq = 0
+    core._answer_cache = {}
+    core._answer_cache_lock = threading.Lock()
+    core._ui_bus_seen = False
+    core._skills = None
+    core._tools_schema = []
+    core._action_execute = None
+    core._journal_file = None
+    core._stopped = False
+    core._bus = None
+    core._set_bg_active = lambda _v=True: None
+    core._router = SimpleNamespace(
+        routes=None,
+        info=lambda: {"chat_model": "qwen2.5:7b", "local_model": "qwen2.5:7b"},
+        chat=lambda *a, **kw: ("ok", [], "local"),
+    )
+    return core, cfgmod
+
+
+def test_open_session_switch_and_cross_profile_isolation(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    sent: list[dict] = []
+
+    class _Bus:
+        def send(self, m):
+            sent.append(m)
+
+    bus = _Bus()
+
+    # Создаём две сессии в default и одну сессию в чужом профиле alice
+    core._memory.session = "sess-old"
+    core._memory.add("user", "Старый вопрос")
+    core._memory.add("assistant", "Старый ответ", brain="main")
+
+    core._memory.profile = "alice"
+    core._memory.session = "sess-alice"
+    core._memory.add("user", "Секрет Алисы")
+    core._memory.add("assistant", "Ответ Алисе", brain="main")
+
+    core._memory.profile = "default"
+    core._memory.session = "sess-new"
+
+    # Переключение на sess-old со switch=True меняет core._memory.session
+    _process_bus_message(core, bus, {"type": "chat.open_session", "session": "sess-old", "switch": True})
+    assert core._memory.session == "sess-old"
+    hist_pkt = [m for m in sent if m.get("type") == "memory.history"][-1]
+    assert len(hist_pkt["items"]) == 2
+
+    # Попытка переключиться на чужую сессию sess-alice блокируется
+    sent.clear()
+    _process_bus_message(core, bus, {"type": "chat.open_session", "session": "sess-alice", "switch": True})
+    assert core._memory.session == "sess-old"
+    hist_alice = [m for m in sent if m.get("type") == "memory.history"][-1]
+    assert hist_alice["items"] == []
+
+    # list_sessions фильтрует заголовок строго по profile
+    sessions = core._memory.list_sessions()
+    assert all(s["session"] != "sess-alice" for s in sessions)
+    assert any(s["session"] == "sess-old" and "Старый вопрос" in s["title"] for s in sessions)
+
+    # Panel _open_session_by_id обязан отправлять switch=True
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert '"type": "chat.open_session", "session": sid, "switch": True' in panel_src
+    core._memory.close()
+
+
+def test_session_pinning_protects_against_mid_request_session_switch(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    sent: list[dict] = []
+
+    class _Bus:
+        def send(self, m):
+            sent.append(m)
+
+    bus = _Bus()
+    core._memory.session = "sess-1"
+
+    def _switch_during_chat(messages, **_kw):
+        # Пользователь переключил сессию пока LLM думала
+        core._memory.session = "sess-2"
+        return {"role": "assistant", "content": "Ответ строго в первую сессию."}
+
+    core._do_chat = _switch_during_chat  # type: ignore[method-assign]
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "Вопрос 1", "rid": "r-pin-1"})
+
+    assert core._memory.pinned is None
+    assert core._memory.session == "sess-2"
+    h1 = core._memory.get_history("sess-1")
+    h2 = core._memory.get_history("sess-2")
+    assert [m["content"] for m in h1] == ["Вопрос 1", "Ответ строго в первую сессию."]
+    assert h2 == []
+    asst = [m for m in sent if m.get("type") == "chat.assistant"][-1]
+    assert asst["session"] == "sess-1"
+
+    # В таблице messages не должно быть лишней дублирующей строки с role='response'
+    rows = core._memory._conn.execute(
+        "SELECT role FROM messages WHERE session = ?", ("sess-1",)
+    ).fetchall()
+    assert [r[0] for r in rows] == ["user", "assistant"]
+
+    # Теперь проверяем pin() в chat.regen при переключении сессии посередине регенерации
+    core._memory.session = "sess-1"
+
+    def _switch_during_regen(messages, **_kw):
+        core._memory.session = "sess-other"
+        return {"role": "assistant", "content": "Альтернатива строго в sess-1."}
+
+    core._do_chat = _switch_during_regen  # type: ignore[method-assign]
+    _process_bus_message(core, bus, {
+        "type": "chat.regen",
+        "text": "Вопрос 1",
+        "previous_answers": ["Ответ строго в первую сессию."],
+        "variant": 2,
+        "rid": "regen-pin",
+    })
+    assert core._memory.pinned is None
+    h1_after = core._memory.get_history("sess-1")
+    assert h1_after[-1]["content"] == "Альтернатива строго в sess-1."
+    assert core._memory.get_history("sess-other") == []
+    reg_pkt = [m for m in sent if m.get("type") == "chat.assistant"][-1]
+    assert reg_pkt["session"] == "sess-1"
+    core._memory.close()
+
+
+def test_errors_and_cancellations_are_not_saved_into_history(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    sent: list[dict] = []
+
+    class _Bus:
+        def send(self, m):
+            sent.append(m)
+
+    bus = _Bus()
+    core._memory.session = "sess-clean"
+
+    # Ошибка [ОШИБКА] не попадает в SQLite-память и помечает ok=False
+    core._do_chat = lambda *a, **kw: {"role": "assistant", "content": "[ОШИБКА] Модель не отвечает", "ok": False}  # type: ignore[method-assign]
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "Привет, вопрос", "rid": "r-err"})
+    asst_err = [m for m in sent if m.get("type") == "chat.assistant"][-1]
+    assert asst_err["ok"] is False
+    assert core._memory.get_history("sess-clean") == []
+
+    # Отмена не попадает в SQLite-память
+    core._do_chat = lambda *a, **kw: {"role": "assistant", "content": "Генерация остановлена пользователем.", "cancelled": True}  # type: ignore[method-assign]
+    _process_bus_message(core, bus, {"type": "chat.user", "text": "Отменённый вопрос", "rid": "r-can"})
+    assert core._memory.get_history("sess-clean") == []
+
+    # chat.regen с [ОШИБКА] тоже ставит ok=False и не пишет мусор в память
+    core._do_chat = lambda *a, **kw: {"role": "assistant", "content": "[ОШИБКА] Сбой генерации", "ok": False}  # type: ignore[method-assign]
+    _process_bus_message(core, bus, {"type": "chat.regen", "text": "Повтор", "variant": 2, "rid": "reg-err"})
+    reg_err = [m for m in sent if m.get("type") == "chat.assistant"][-1]
+    assert reg_err["ok"] is False
+    assert core._memory.get_history("sess-clean") == []
+    core._memory.close()
+
+
+def test_model_switch_auto_and_session_lifecycle_and_profile_reset(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, cfgmod = _make_stub_core(tmp_path, monkeypatch)
+    sent: list[dict] = []
+
+    class _Bus:
+        def send(self, m):
+            sent.append(m)
+
+    bus = _Bus()
+    cfgmod.save({"brains": {"local": {"model": "qwen3:8b", "preferred_model": "qwen3:8b"}}})
+    core.reload_runtime_config = lambda: None  # type: ignore[method-assign]
+
+    # Выбор "auto" из chat_model_cb шлёт model="", это сбрасывает модель в "auto"
+    _process_bus_message(core, bus, {"type": "chat.model_switch", "model": ""})
+    saved_cfg = cfgmod.load()
+    assert saved_cfg["brains"]["local"]["preferred_model"] == "auto"
+    assert saved_cfg["brains"]["local"]["model"] == "auto"
+
+    # chat.new_session с явным session устанавливает именно его
+    _process_bus_message(core, bus, {"type": "chat.new_session", "session": "web-sid-42"})
+    assert core._memory.session == "web-sid-42"
+
+    # Удаление текущей активной сессии переводит на новый id, а не оставляет удалённый id
+    core._memory.add("user", "временно")
+    _process_bus_message(core, bus, {"type": "memory.session.delete", "session": "web-sid-42"})
+    assert core._memory.session != "web-sid-42"
+
+    # memory.clear также создаёт свежий id сессии
+    sid_before_clear = core._memory.session
+    _process_bus_message(core, bus, {"type": "memory.clear"})
+    assert core._memory.session != sid_before_clear
+
+    # _reopen_stores при смене профиля создаёт новую сессию нового профиля
+    sid_default = core._memory.session
+    core._reopen_stores("bob")
+    assert core._memory.profile == "bob"
+    assert core._memory.session != sid_default
+    core._memory.close()
+
+
+def test_regen_uses_context_compressor_and_mind_and_persona(tmp_path, monkeypatch):
+    from noah.context_manager import ContextCompressor
+    from noah.core import _process_bus_message
+
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    core._config["brains"]["local"]["num_ctx"] = 1024
+    core._context_compressor = ContextCompressor(keep_recent=2)
+    core._mind_context = lambda q: f"ФАКТ_ИЗ_ПАМЯТИ для {q}"  # type: ignore[assignment]
+    core._memory.session = "sess-ctx"
+    for i in range(6):
+        core._memory.add("user", f"Старое сообщение {i} " + ("текст " * 120))
+        core._memory.add("assistant", f"Старый ответ {i} " + ("детали " * 120), brain="main")
+
+    captured: list[list[dict]] = []
+    core._do_chat = lambda msgs, **_kw: captured.append(list(msgs)) or {"role": "assistant", "content": "Новый вариант ответа."}  # type: ignore[method-assign]
+
+    sent: list[dict] = []
+
+    class _Bus:
+        def send(self, m):
+            sent.append(m)
+
+    _process_bus_message(core, _Bus(), {
+        "type": "chat.regen",
+        "text": "Итоговый вопрос",
+        "previous_answers": ["Предыдущий вариант"],
+        "variant": 2,
+        "rid": "reg-ctx",
+    })
+    assert captured
+    sys_contents = "\n".join(str(m.get("content", "")) for m in captured[0] if m.get("role") == "system")
+    assert "Предыдущий вариант" in captured[0][0]["content"]
+    assert "ФАКТ_ИЗ_ПАМЯТИ" in sys_contents
+    # С учётом num_ctx=4096 (default) ContextCompressor сжал историю
+    assert len(captured[0]) < 14
+    core._memory.close()
+
+
+def test_brains_streaming_and_switchyard_and_tool_loop_delta_reset(tmp_path, monkeypatch):
+    from noah.brains import Router
+    from noah.brains.llamacpp import LlamaCppProvider
+    from noah.brains.ollama_local import FallbackNeeded, OllamaProvider
+    from noah.context_manager import ContextCompressor
+
+    # 1. ContextCompressor экстремальное сжатие убирает лишнюю сводку old_part
+    comp = ContextCompressor(keep_recent=2)
+    huge_msgs = [
+        {"role": "system", "content": "Системный промпт."},
+        {"role": "user", "content": "Старый вопрос " + ("слова " * 300)},
+        {"role": "assistant", "content": "Старый ответ " + ("текст " * 300)},
+        {"role": "user", "content": "Текущий огромный запрос " + ("задача " * 400)},
+    ]
+    out_msgs, stats = comp.prepare(huge_msgs, num_ctx=1024, num_predict=256, query="Текущий")
+    assert stats["compressed"] is True
+    assert out_msgs[-1]["role"] == "user"
+
+    # 2. OllamaProvider._post_stream при HTTP 400 с tools повторяет без tools
+    import noah.brains.ollama_local as ol_mod
+
+    calls_pl: list[dict] = []
+
+    class _Resp:
+        def __init__(self, status_code, text="", lines=None):
+            self.status_code = status_code
+            self.text = text
+            self._lines = lines or []
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+        def close(self):
+            pass
+
+    def _fake_post(url, json=None, **_kw):
+        calls_pl.append(dict(json or {}))
+        if len(calls_pl) == 1:
+            return _Resp(400, text="model does not support tools")
+        return _Resp(200, lines=[
+            '{"message":{"content":"Привет!"},"done":true,"done_reason":"stop"}'.encode("utf-8")
+        ])
+
+    monkeypatch.setattr(ol_mod, "requests", SimpleNamespace(
+        post=_fake_post,
+        exceptions=SimpleNamespace(ConnectionError=ConnectionError, Timeout=TimeoutError),
+    ))
+    ol = OllamaProvider("http://127.0.0.1:11434", "tiny-model")
+    ol._resolved_model = "tiny-model"
+    deltas: list[str | None] = []
+    txt, tcs = ol.chat(
+        [{"role": "user", "content": "Привет"}],
+        tools=[{"type": "function", "function": {"name": "get_weather"}}],
+        on_delta=lambda d: deltas.append(d),
+    )
+    assert txt == "Привет!" and tcs == []
+    assert len(calls_pl) == 2
+    assert "tools" in calls_pl[0] and "tools" not in calls_pl[1]
+    assert ol._tools_ok is False
+
+    # 3. OllamaProvider.chat не повторяет non-stream при ошибке переполнения контекста из стрима
+    ol2 = OllamaProvider("http://127.0.0.1:11434", "tiny-model")
+    ol2._resolved_model = "tiny-model"
+    non_stream_called = []
+    monkeypatch.setattr(ol2, "_post_stream", lambda *a, **k: (_ for _ in ()).throw(
+        FallbackNeeded("Контекст переполнен — автопродолжение не удалось.")
+    ))
+    monkeypatch.setattr(ol2, "_post", lambda *a, **k: non_stream_called.append(1))
+    try:
+        ol2.chat([{"role": "user", "content": "x"}], tools=None, on_delta=lambda _: None)
+        assert False, "expected FallbackNeeded"
+    except FallbackNeeded as exc:
+        assert "переполнен" in str(exc)
+    assert non_stream_called == []
+
+    # 4. LlamaCppProvider._stream_chat сбрасывает прежний текст через on_delta(None) при tool_calls
+    import noah.brains.llamacpp as lc_mod
+
+    sse_lines = [
+        'data: {"choices":[{"delta":{"content":"Сейчас проверю..."}}]}'.encode("utf-8"),
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Moscow\\"}"}}]}}]}',
+        b'data: [DONE]',
+    ]
+
+    class _LcResp:
+        status_code = 200
+        encoding = "utf-8"
+
+        def iter_lines(self, decode_unicode=False):
+            return iter(sse_lines)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lc_mod, "requests", SimpleNamespace(
+        post=lambda *a, **k: _LcResp(),
+        exceptions=SimpleNamespace(RequestException=OSError),
+    ))
+    lc = LlamaCppProvider(base_url="http://127.0.0.1:8080/v1", model="qwen3.gguf")
+    lc_deltas: list[str | None] = []
+    _txt_lc, tcs_lc = lc.chat(
+        [{"role": "user", "content": "погода"}],
+        tools=[{"type": "function", "function": {"name": "get_weather"}}],
+        on_delta=lambda c: lc_deltas.append(c),
+    )
+    assert lc_deltas == ["Сейчас проверю...", None]
+    assert tcs_lc and tcs_lc[0]["name"] == "get_weather"
+
+    # 5. Router.chat при Switchyard-эскалации пробрасывает cancel_event и temperature в cloud.chat
+    router = Router({"local": {"enabled": False}, "cloud": {"enabled": False}})
+    cloud_kwargs: list[dict] = []
+    eff_prov = SimpleNamespace(
+        label=lambda: "local",
+        model="small",
+        chat=lambda msgs, tools, **kw: ("возможно", [], ),
+    )
+    cap_prov = SimpleNamespace(
+        label=lambda: "cloud",
+        model="big",
+        chat=lambda msgs, tools, cancel_event=None, temperature=None: cloud_kwargs.append(
+            {"cancel_event": cancel_event, "temperature": temperature}
+        ) or ("Уверенный ответ", []),
+    )
+    router.local = eff_prov  # type: ignore[assignment]
+    router.cloud = cap_prov  # type: ignore[assignment]
+    router.switchyard_cfg = {"enabled": True, "strategy": "stage_router", "confidence_threshold": 0.99}
+    monkeypatch.setattr("noah.helix.switchyard.should_escalate_stage", lambda *a, **k: (True, 0.2))
+    router._order = lambda *a, **k: [eff_prov]  # type: ignore[method-assign]
+    router.switchyard_decide = lambda *a, **k: SimpleNamespace(tier="efficient", escalate_if_low_confidence=True)  # type: ignore[method-assign]
+    ev_c = threading.Event()
+    c_out, _, lbl = router.chat([{"role": "user", "content": "сложно"}], tools=None, cancel_event=ev_c, temperature=0.42)
+    assert c_out == "Уверенный ответ"
+    assert "escalated" in lbl
+    assert cloud_kwargs == [{"cancel_event": ev_c, "temperature": 0.42}]
+
+    # 6. _do_chat в tool-loop между раундами сбрасывает поток (reset=True) и отделяет [Прикреплённые файлы]
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    core._tools_schema = [{"type": "function", "function": {"name": "ping_tool", "parameters": {}}}]
+    core._action_execute = lambda name, args: "ok"
+    bus_ev: list[dict] = []
+    core._bus = SimpleNamespace(send=lambda m: bus_ev.append(m))
+    seen_profiles: list[str] = []
+    core._detect_task_profile = lambda q: seen_profiles.append(q) or "chat"  # type: ignore[method-assign]
+    round_n = [0]
+
+    def _tool_router_chat(messages=None, tools=None, role="main", on_delta=None, **_kw):
+        round_n[0] += 1
+        if round_n[0] == 1:
+            if on_delta:
+                on_delta("Прелюдия...")
+            return ("", [{"id": "c1", "name": "ping_tool", "args": {}}], "local")
+        if on_delta:
+            on_delta("Финал.")
+        return ("Финал.", [], "local")
+
+    core._router = SimpleNamespace(routes=None, info=lambda: {"chat_model": "m"}, chat=_tool_router_chat)
+    res_att = core._do_chat(
+        [{"role": "user", "content": "скажи кратко\n\n[Прикреплённые файлы]\nкод на python class Foo bug error"}],
+        has_attachments=True,
+        bypass_cache=True,
+    )
+    assert res_att["content"] == "Финал."
+    assert seen_profiles == ["скажи кратко"]
+    resets = [m for m in bus_ev if m.get("type") == "chat.delta" and m.get("reset") is True]
+    assert len(resets) >= 1
+    core._memory.close()
+
+
+def test_remote_ask_chat_error_propagation_and_session_new_sync(tmp_path, monkeypatch):
+    import http.client
+    import socket
+    from noah.remote import RemoteServer
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = int(s.getsockname()[1])
+    s.close()
+
+    srv = RemoteServer(port=port, token="tok-dlg")
+    srv.start()
+    try:
+        sent: list[dict] = []
+        srv.state.bus.send = lambda m: sent.append(m) or True
+        srv.state.bus._ws = object()  # type: ignore[attr-defined]
+
+        # 1) ask_chat возвращает ok=False при ok=False / cancelled=True / [ОШИБКА]
+        for rid_case, payload in (
+            ("r-bad", {"type": "chat.assistant", "text": "Сбой", "ok": False, "rid": "r-bad"}),
+            ("r-can", {"type": "chat.assistant", "text": "Отмена", "cancelled": True, "rid": "r-can"}),
+            ("r-err", {"type": "chat.assistant", "text": "[ОШИБКА] тайм-аут", "ok": True, "rid": "r-err"}),
+        ):
+            holder: dict = {}
+
+            def _run(rc=rid_case):
+                holder["out"] = srv.state.ask_chat("тест", rc, session_id="sid-m")
+
+            th = threading.Thread(target=_run, daemon=True)
+            th.start()
+            for _ in range(50):
+                if rid_case in srv.state._pending:
+                    break
+                threading.Event().wait(0.02)
+            srv.state._on_bus(payload)
+            th.join(timeout=2.0)
+            assert holder["out"]["ok"] is False
+
+        # В последнем chat.user должен быть передан session="sid-m"
+        user_pkts = [m for m in sent if m.get("type") == "chat.user"]
+        assert user_pkts and user_pkts[-1].get("session") == "sid-m"
+
+        # 2) POST /api/sessions {"action": "new"} передаёт созданный session в chat.new_session
+        sent.clear()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.request(
+            "POST",
+            "/api/sessions",
+            body=json.dumps({"action": "new"}),
+            headers={"X-Noah-Token": "tok-dlg", "Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        data = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        assert resp.status == 200 and data["ok"] is True
+        new_msgs = [m for m in sent if m.get("type") == "chat.new_session"]
+        assert new_msgs and new_msgs[-1].get("session") == data["session"]
+    finally:
+        srv.stop()
+
+
+def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
+    from PySide6.QtCore import QUrl as RealQUrl
+
+    # Проверяем реальный QtCore QUrl.FullyEncoded до подмены PySide6
+    assert RealQUrl("noah://open/C%3A%5Ca%2520b.txt").path(RealQUrl.FullyEncoded) == "/C%3A%5Ca%2520b.txt"
+
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from test_panel_without_qt import stub_qt_panel
+
+    with stub_qt_panel() as pmod:
+        Panel = pmod.Panel
+
+        # 1) _esc поддерживает пробел после языка и языки вроде c++
+        html_code = Panel._esc("```python \nprint(1)\n```\n```c++\nint x=1;\n```")
+        assert "<pre " in html_code
+        assert "python" in html_code and "c++" in html_code
+        assert "```" not in html_code
+
+        # 2) _update_artifact_from_text не открывает артефакт на простом упоминании <html>
+        class _FakeView:
+            def __init__(self):
+                self.html = ""
+                self.plain = ""
+                self.cleared = False
+
+            def setHtml(self, h):
+                self.html = h
+
+            def setPlainText(self, t):
+                self.plain = t
+
+            def clear(self):
+                self.cleared = True
+
+        class _FakePanelWidget:
+            def __init__(self):
+                self.visible = False
+
+            def setVisible(self, v):
+                self.visible = bool(v)
+
+        stub = Panel.__new__(Panel)
+        stub.artifact_view = _FakeView()
+        stub.artifact_panel = _FakePanelWidget()
+        stub._last_artifact_raw = ""
+
+        stub._update_artifact_from_text("Тег <html> открывает документ, а <svg> рисует графику.")
+        assert stub.artifact_panel.visible is False
+        stub._update_artifact_from_text("```html \n<div>Hi</div>\n```")
+        assert stub.artifact_panel.visible is True and stub.artifact_view.plain == "<div>Hi</div>"
+        stub._update_artifact_from_text("```html\n<html><body>Hi</body></html>\n```")
+        assert stub.artifact_view.html == "<html><body>Hi</body></html>"
+
+        # 3) _on_chat_anchor_clicked не портит имена файлов с %20 через двойной unquote
+        opened_paths: list[str] = []
+        old_open = pmod.QDesktopServices.openUrl
+        old_qurl = pmod.QUrl
+        try:
+            pmod.QUrl = RealQUrl
+            pmod.QDesktopServices.openUrl = staticmethod(lambda q: opened_paths.append(q.toLocalFile()))
+            pct_file = tmp_path / "a%20b.txt"
+            pct_file.write_text("ok", encoding="utf-8")
+            from urllib.parse import quote
+            u = RealQUrl(f"noah://open/{quote(str(pct_file), safe='')}")
+            stub._on_chat_anchor_clicked(u)
+            assert len(opened_paths) == 1 and Path(opened_paths[0]).name == "a%20b.txt"
+        finally:
+            pmod.QDesktopServices.openUrl = old_open
+            pmod.QUrl = old_qurl
+
+        # 4) _on_bus фильтрует устаревший ответ при переключённом диалоге или сброшенном rid
+        class _FakeCombo:
+            def __init__(self):
+                self._items: list[str] = []
+                self._cur = ""
+
+            def blockSignals(self, _b):
+                pass
+
+            def clear(self):
+                self._items.clear()
+                self._cur = ""
+
+            def addItem(self, x):
+                self._items.append(x)
+                if not self._cur:
+                    self._cur = x
+
+            def addItems(self, xs):
+                for x in xs:
+                    self.addItem(x)
+
+            def currentText(self):
+                return self._cur
+
+            def findText(self, x):
+                return self._items.index(x) if x in self._items else -1
+
+            def setCurrentIndex(self, idx):
+                if 0 <= idx < len(self._items):
+                    self._cur = self._items[idx]
+
+            def setCurrentText(self, val):
+                if val in self._items:
+                    self._cur = val
+
+            def count(self):
+                return len(self._items)
+
+        class _FakeCheck:
+            def __init__(self):
+                self._checked = False
+
+            def blockSignals(self, _b):
+                pass
+
+            def setChecked(self, v):
+                self._checked = bool(v)
+
+            def isChecked(self):
+                return self._checked
+
+        stub.cfg = {"voice": {"engine": "off"}}
+        stub.bus = SimpleNamespace(send=lambda *_a, **_k: None)
+        stub.speaker = None
+        stub.avatar = None
+        stub._sessions_refresh = SimpleNamespace(start=lambda: None)
+        stub._set_status = lambda *a, **k: None
+        stub._set_chat_followups = lambda *a, **k: None
+        stub._apply_mood_state = lambda *a, **k: None
+        stub._append_bubble = lambda *a, **k: stub._appended.append((a, k))
+        stub._appended = []
+        stub._bubbles = []
+        stub._chat_records = []
+        stub._expanded_traces = set()
+        stub._stream_text = None
+        stub._await_stream = True
+        stub._voice_stream_active = False
+        stub._voice_stream_pos = 0
+        stub._voice_stream_spoken = False
+        stub._flush_pending = False
+        stub._current_session = "sess-current"
+        stub._active_chat_rid = "ui-200"
+        stub._seen_chat_rids = []
+        stub._regen_answers = []
+
+        # Ответ от старой сессии игнорируется (даже если rid совпал с ожидаемым)
+        stub._active_chat_rid = "ui-199"
+        stub._on_bus({"type": "chat.assistant", "text": "чужой ответ", "rid": "ui-199", "session": "sess-old"})
+        assert stub._appended == []
+        # Ответ от сброшенного/старого ui-rid игнорируется
+        stub._active_chat_rid = "ui-200"
+        stub._on_bus({"type": "chat.assistant", "text": "старый rid", "rid": "ui-100", "session": "sess-current"})
+        assert stub._appended == []
+        # Актуальный ответ принимается
+        stub._on_bus({"type": "chat.assistant", "text": "свой ответ", "rid": "ui-200", "session": "sess-current"})
+        assert len(stub._appended) == 1
+        assert stub._regen_answers == ["свой ответ"]
+
+        # Ответ с ok=False не перезаписывает _regen_answers и не открывает артефакт
+        stub.artifact_panel.visible = False
+        stub._active_chat_rid = "ui-201"
+        stub._on_bus({
+            "type": "chat.assistant",
+            "text": "```html\n<html><body>Err</body></html>\n```",
+            "ok": False,
+            "rid": "ui-201",
+            "session": "sess-current",
+        })
+        assert stub._regen_answers == ["свой ответ"]
+        assert stub.artifact_panel.visible is False
+
+        # 5) core.info синхронизирует список моделей и чекбоксы безлимита
+        stub.cb_model = _FakeCombo()
+        stub.chat_model_cb = _FakeCombo()
+        stub.chat_model_cb.addItem("auto")
+        stub.chat_unlimited_cb = _FakeCheck()
+        stub.mp_unlimited = _FakeCheck()
+        stub.brain_label = SimpleNamespace(setText=lambda *a: None)
+        stub.status_label = SimpleNamespace(text=lambda: "Готов")
+        stub._set_profile = lambda *a, **k: None
+        stub._maybe_ask_profile = lambda *a, **k: None
+        stub._maybe_offer_wizard = lambda *a, **k: None
+
+        stub._on_bus({
+            "type": "core.info",
+            "models": ["auto", "qwen3:8b", "llama3:8b"],
+            "local_model": "llama3:8b",
+            "route_mode": "local_first",
+            "unlimited_heavy_mode": True,
+        })
+        assert stub.chat_model_cb.count() == 3
+        assert stub.chat_model_cb.currentText() == "llama3:8b"
+        assert stub.chat_unlimited_cb.isChecked() is True
+        assert stub.mp_unlimited.isChecked() is True

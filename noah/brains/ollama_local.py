@@ -587,8 +587,19 @@ class OllamaProvider:
         except requests.exceptions.Timeout:
             raise FallbackNeeded("Ollama отвечает слишком долго")
         if r.status_code != 200:
+            err_body = (r.text or "")[:300]
+            try:
+                r.close()
+            except Exception:
+                pass
+            if r.status_code == 400 and payload.get("tools") and "tool" in err_body.lower():
+                self._tools_ok = False
+                log.warning("Модель %s не поддерживает tools в потоке — повтор без них", self.model())
+                no_tools_pl = dict(payload)
+                no_tools_pl.pop("tools", None)
+                return self._post_stream(no_tools_pl, on_delta, _no_continue=_no_continue, cancel_event=cancel_event)
             raise FallbackNeeded(
-                f"Ollama: HTTP {r.status_code}: {(r.text or '')[:200]}")
+                f"Ollama: HTTP {r.status_code}: {err_body[:200]}")
         content_parts: list[str] = []
         tcs: list[dict] = []
         cancelled = False
@@ -716,13 +727,13 @@ class OllamaProvider:
             try:
                 payload = self._build_payload(messages, tools, stream=True, temperature=temperature)
                 r0 = self._post_stream(payload, on_delta, cancel_event=cancel_event)
-                if use_tools:
+                if use_tools and self._tools_ok is None:
                     self._tools_ok = True
                 return r0
             except GenerationCancelled:
                 raise
             except FallbackNeeded as e:
-                if "HTTP" in str(e) or "Пустой" in str(e) or "бессвязн" in str(e):
+                if any(k in str(e) for k in ("HTTP", "Пустой", "бессвязн", "переполн")):
                     raise
                 log.warning("Стриминг не удался (%s) — повторяю без потока", e)
         payload = self._build_payload(messages, tools, stream=False, temperature=temperature)

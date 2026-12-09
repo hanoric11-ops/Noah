@@ -1626,6 +1626,9 @@ class NoahCore:
             if m.get("role") == "user":
                 last_user = str(m.get("content", "") or "").strip().lower()
                 break
+        query_user = last_user
+        if has_attachments and "\n\n[прикреплённые файлы]\n" in last_user:
+            query_user = last_user.split("\n\n[прикреплённые файлы]\n", 1)[0].strip()
         # Простые фразы — быстрый ответ без мозга (отключено при активной карточке
         # личности и при вложениях, чтобы вложения всегда анализировались).
         try:
@@ -1633,11 +1636,11 @@ class NoahCore:
             _persona_slug = _personas_mod.active_slug() or ""
         except Exception:
             _persona_slug = ""
-        if not bypass_cache and last_user and len(last_user) < 40 and not _persona_slug and not has_attachments:
-            quick = _quick_reply(last_user)
+        if not bypass_cache and query_user and len(query_user) < 40 and not _persona_slug and not has_attachments:
+            quick = _quick_reply(query_user)
             if quick:
                 return {"role": "assistant", "content": quick}
-        if not bypass_cache and last_user and not _persona_slug and not has_attachments:
+        if not bypass_cache and query_user and not _persona_slug and not has_attachments:
             try:
                 from noah.offline_commands import match_and_execute_offline
                 from noah.home_widgets import HomeWidgetsStore
@@ -1646,7 +1649,7 @@ class NoahCore:
                     profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
                 )
                 off_res = match_and_execute_offline(
-                    last_user,
+                    query_user,
                     has_attachments=has_attachments,
                     persona_slug=_persona_slug,
                     park_fn=lambda title: _hw_store.park_task(title),
@@ -1681,7 +1684,7 @@ class NoahCore:
             except Exception:
                 pass
         # Обновить настроение/тон компаньона по живому сообщению
-        if last_user and not _persona_slug:
+        if query_user and not _persona_slug:
             try:
                 from noah.companion_life import CompanionLifeEngine
                 _cl_cfg = (self._config.get("companion_life") if isinstance(getattr(self, "_config", None), dict) else None)
@@ -1692,8 +1695,8 @@ class NoahCore:
                     config=_cl_cfg,
                 )
                 _cached_metrics = getattr(self, "_last_proactive_metrics", None)
-                _mood_res = _cl_eng.update_mood_from_interaction(last_user, metrics=_cached_metrics)
-                _hint = str(_mood_res.get("empathy_hint") or "").strip() or _cl_eng.prompt_tone_hint(last_user)
+                _mood_res = _cl_eng.update_mood_from_interaction(query_user, metrics=_cached_metrics)
+                _hint = str(_mood_res.get("empathy_hint") or "").strip() or _cl_eng.prompt_tone_hint(query_user)
                 if _hint and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
                     messages = list(messages)
                     messages[0] = {**messages[0], "content": f"{messages[0].get('content', '')}\n[Тон ответа: {_hint}]"}
@@ -1738,7 +1741,7 @@ class NoahCore:
         _trace_tools: list[dict] = []
         _trace_provider = ""
         _trace_model = ""
-        _trace_prof = self._detect_task_profile(last_user)
+        _trace_prof = self._detect_task_profile(query_user)
 
         def _record_helix_trace(*, status: str, resp_text: str = "", err: str = "", flags: list[str] | None = None) -> None:
             try:
@@ -1754,7 +1757,7 @@ class NoahCore:
                     model=_trace_model or "",
                     provider=_trace_provider or "",
                     latency_ms=(time.perf_counter() - _trace_t0) * 1000.0,
-                    prompt_text=last_user,
+                    prompt_text=query_user[:800],
                     response_text=resp_text,
                     tool_calls=_trace_tools,
                     guardrail_flags=flags or [],
@@ -1774,13 +1777,13 @@ class NoahCore:
             if tools and _allowed_names is not None:
                 tools = [t for t in tools if (t.get("function") or {}).get("name") in _allowed_names] or None
             elif tools:
-                tools = self._select_tools_for_query(tools, last_user, has_attachments=has_attachments)
+                tools = self._select_tools_for_query(tools, query_user, has_attachments=has_attachments)
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
             if getattr(self._router, "routes", None):
                 try:
-                    self._router.route_task(last_user)
+                    self._router.route_task(query_user)
                 except Exception:
                     pass
             _cancel_ev = getattr(self, "_chat_cancel_event", None)
@@ -1790,7 +1793,7 @@ class NoahCore:
                 _cancel_ev is not None and "cancel_event" in _sig_params
             ) else {}
             if "task_profile" in _sig_params:
-                _chat_kw["task_profile"] = self._detect_task_profile(last_user)
+                _chat_kw["task_profile"] = _trace_prof
             if "unlimited" in _sig_params:
                 _chat_kw["unlimited"] = bool(
                     ((self._config.get("brains") or {}).get("unlimited_heavy_mode", False))
@@ -1945,6 +1948,7 @@ class NoahCore:
                         bus.send({"type": "chat.status", "state": "thinking", "detail": "анализирую результат…"})
                     except Exception:
                         pass
+                _on_delta(None)
                 response = self._router.chat(
                     messages=messages,
                     tools=tools,
@@ -1975,7 +1979,7 @@ class NoahCore:
             # Языковая защита: при языке "ru" переводим свалившийся английский/китайский ответ,
             # при другом языке очищаем случайные CJK-артефакты
             want_lang = self._active_language()
-            if (text_response and _needs_russian_retry(text_response, last_user, want_lang)
+            if (text_response and _needs_russian_retry(text_response, query_user, want_lang)
                     and not (_cancel_ev is not None and _cancel_ev.is_set())):
                 try:
                     _on_delta(None)
@@ -1988,7 +1992,7 @@ class NoahCore:
                                 "Нельзя оставлять китайские иероглифы или целые фразы на английском."
                             ),
                         },
-                        {"role": "user", "content": f"Вопрос пользователя: {last_user[:300]}\n\nЧерновик ответа: {text_response[:1500]}"},
+                        {"role": "user", "content": f"Вопрос пользователя: {query_user[:300]}\n\nЧерновик ответа: {text_response[:1500]}"},
                     ]
                     fixed_resp = self._router.chat(
                         messages=fix_msgs,
@@ -2083,7 +2087,7 @@ class NoahCore:
                 hint = ("\n\nПохоже, локальный мозг (Ollama) не запущен. "
                         "Откройте программу Ollama и проверьте модель командой "
                         "`ollama list` (нужна qwen3.5:9b), затем задайте вопрос снова.")
-            return {"role": "assistant", "content": f"[ОШИБКА] {error_msg[:500]}{hint}"}
+            return {"role": "assistant", "content": f"[ОШИБКА] {error_msg[:500]}{hint}", "ok": False}
     
     # ------------------------------------------------------ v0.29.0: Разум
     def _mind_preprocess(self, text: str) -> str | None:
@@ -2345,7 +2349,23 @@ class NoahCore:
                 or (scope.tier == "owner" and scope.profile == getattr(self, "_profile", "default"))
             )
 
+            pinned_sid: str | None = None
+            _mem_obj = getattr(self, "_memory", None)
             if msg_type == "chat":
+                if (is_default_owner or scoped_mgr is None) and _mem_obj is not None:
+                    _req_sid = str(message.get("session") or "").strip()
+                    if _req_sid and not (
+                        hasattr(_mem_obj, "session_belongs_to_other_profile")
+                        and _mem_obj.session_belongs_to_other_profile(_req_sid)
+                    ):
+                        try:
+                            _mem_obj.session = _req_sid
+                        except Exception:
+                            pass
+                    try:
+                        pinned_sid = _mem_obj.pin(_req_sid or None) if hasattr(_mem_obj, "pin") else getattr(_mem_obj, "session", None)
+                    except Exception:
+                        pinned_sid = getattr(_mem_obj, "session", None)
                 if getattr(self, "_mind", None) is not None and hasattr(self._mind, "mark_user_activity"):
                     self._mind.mark_user_activity()
                 # Выбираем изолированные память и разум для активного scope пользователя
@@ -2449,16 +2469,18 @@ class NoahCore:
 
                 if mind_reply:
                     result = {"role": "assistant", "content": mind_reply}
+                    if pinned_sid:
+                        result["session"] = pinned_sid
                     if is_default_owner or scoped_mgr is None:
-                        self._memory.add("user", content)
-                        self._memory.add("assistant", mind_reply, brain="mind")
+                        self._memory.add("user", content, session=pinned_sid)
+                        self._memory.add("assistant", mind_reply, brain="mind", session=pinned_sid)
                     else:
                         scoped_mgr.record_turn(scope, "user", str(content or ""))
                         scoped_mgr.record_turn(scope, "assistant", mind_reply, brain="mind")
                 else:
                     cm = self._config["memory"]["context_messages"]
                     if is_default_owner or scoped_mgr is None:
-                        raw_msgs = self._memory.context(limit=cm)
+                        raw_msgs = self._memory.context(limit=cm, session=pinned_sid)
                     else:
                         raw_msgs = scoped_mgr.get_context_history(scope, limit=cm)
                     formatted = [
@@ -2628,23 +2650,32 @@ class NoahCore:
 
                     if isinstance(response, str):
                         response = {"role": "assistant", "content": response}
+                    if isinstance(response, dict) and pinned_sid and "session" not in response:
+                        response["session"] = pinned_sid
 
                     result = response
-                    if is_default_owner or scoped_mgr is None:
-                        self._memory.add("user", user_for_history)
-                        self._memory.add("assistant", response.get("content", ""),
-                                         brain="main")
-                    else:
-                        scoped_mgr.record_turn(scope, "user", user_for_history)
-                        scoped_mgr.record_turn(scope, "assistant", response.get("content", ""),
-                                               brain="main")
+                    _ans_txt = str(response.get("content", "") or "")
+                    _is_bad_turn = (
+                        bool(response.get("cancelled"))
+                        or (response.get("ok") is False)
+                        or _ans_txt.lstrip().startswith("[ОШИБКА]")
+                    )
+                    if not _is_bad_turn:
+                        if is_default_owner or scoped_mgr is None:
+                            self._memory.add("user", user_for_history, session=pinned_sid)
+                            self._memory.add("assistant", _ans_txt,
+                                             brain="main", session=pinned_sid)
+                        else:
+                            scoped_mgr.record_turn(scope, "user", user_for_history)
+                            scoped_mgr.record_turn(scope, "assistant", _ans_txt,
+                                                   brain="main")
 
-                    # Авто-извлечение явных фактов/триплетов в граф знаний
-                    if active_mind is not None and (scope is None or scope.can_write_long_term):
-                        try:
-                            active_mind.cognify_turn(str(content or ""))
-                        except Exception:
-                            pass
+                        # Авто-извлечение явных фактов/триплетов в граф знаний
+                        if active_mind is not None and (scope is None or scope.can_write_long_term):
+                            try:
+                                active_mind.cognify_turn(str(content or ""))
+                            except Exception:
+                                pass
 
             elif msg_type == "mind" and isinstance(content, dict):
                 if scope is not None and scope.tier == "unverified":
@@ -2981,28 +3012,31 @@ class NoahCore:
             
             response = result if isinstance(result, dict) else {"status": "unknown"}
             response_text = response.get("content", str(result)) if isinstance(response, dict) else str(result)
-            if is_default_owner or scoped_mgr is None:
-                self._memory.add(
-                    "response",
-                    response_text,
-                    brain="main"
-                )
-            elif scope is not None and scope.can_write_long_term:
-                scoped_mgr.record_turn(scope, "response", response_text, brain="main")
-            self._set_bg_active(False)
+            if msg_type != "chat":
+                if is_default_owner or scoped_mgr is None:
+                    self._memory.add(
+                        "response",
+                        response_text,
+                        brain="main"
+                    )
+                elif scope is not None and scope.can_write_long_term:
+                    scoped_mgr.record_turn(scope, "response", response_text, brain="main")
             return result
 
         except Exception as exc:
-            self._set_bg_active(False)
             error_msg = f"Ошибка ядра при обработке: {type(exc).__name__}: {exc}"
             if self._journal_file:
                 journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
-            result = {"role": "assistant", 
-                      "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
-            if is_default_owner or scoped_mgr is None:
-                self._memory.add("user", message.get("content", ""))
-                self._memory.add("assistant", result["content"], brain="main")
-            return result
+            return {"role": "assistant",
+                    "ok": False,
+                    "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
+        finally:
+            if _mem_obj is not None and hasattr(_mem_obj, "unpin"):
+                try:
+                    _mem_obj.unpin()
+                except Exception:
+                    pass
+            self._set_bg_active(False)
     
     # ========================================== v0.30.1 «Интерфейс работает»
     # Вспомогательные методы для запросов панели (история, профиль, память,
@@ -3814,9 +3848,12 @@ class NoahCore:
 
     def _reopen_stores(self, profile: str) -> None:
         """Переоткрыть memory/personal/reminders под новым профилем."""
+        old_profile = str(getattr(self, "_profile", "default") or "default")
         self._profile = str(profile or "default")
         try:
             self._memory.profile = self._profile
+            if old_profile != self._profile:
+                self._memory.new_session()
         except Exception:
             pass
         try:
@@ -4670,9 +4707,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "attachments": attachments,
             "agent_mode": bool(message.get("agent_mode", False)),
         }
+        if message.get("session"):
+            _chat_req["session"] = str(message.get("session") or "")
         for _k in ("sender_id", "user_id", "profile", "tier"):
             if _k in message and message.get(_k) is not None:
                 _chat_req[_k] = message.get(_k)
+        _mem_cur_sid = str(getattr(getattr(core, "_memory", None), "session", "") or "")
         try:
             result = core.handle_message(_chat_req)
         except Exception as _cexc:
@@ -4691,6 +4731,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 "ts": time.time(),
                 "channel": message.get("channel"),
                 "rid": message.get("rid"),
+                "session": str(message.get("session") or _mem_cur_sid),
             }
             try:
                 _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
@@ -4710,16 +4751,19 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 pass
             bus.send(_err_pkt)
             return
+        _res_sid = str((result.get("session") if isinstance(result, dict) else "") or message.get("session") or _mem_cur_sid)
         if core._chat_seq != my_seq or (isinstance(result, dict) and result.get("cancelled")):
             bus.send({"type": "chat.status", "state": "idle",
                       "detail": "генерация остановлена"})
             bus.send({"type": "chat.assistant",
                       "text": "Генерация остановлена пользователем.",
                       "brain": "система",
+                      "ok": False,
                       "cancelled": True,
                       "ts": time.time(),
                       "channel": message.get("channel"),
-                      "rid": message.get("rid")})
+                      "rid": message.get("rid"),
+                      "session": _res_sid})
             return
         if isinstance(result, dict):
             answer = result.get("content", "")
@@ -4734,14 +4778,19 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         except Exception:
             pass
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
+        _ans_ok = (
+            (bool(result.get("ok", True)) if isinstance(result, dict) else bool(str(answer or "").strip()))
+            and not str(answer or "").lstrip().startswith("[ОШИБКА]")
+        )
         _asst_pkt = {
             "type": "chat.assistant",
-            "ok": bool(result.get("ok", True)) if isinstance(result, dict) else bool(str(answer or "").strip()),
+            "ok": _ans_ok,
             "text": str(answer),
             "brain": "main",
             "ts": time.time(),
             "channel": message.get("channel"),
             "rid": message.get("rid"),
+            "session": _res_sid,
         }
         if isinstance(result, dict) and isinstance(result.get("trace"), dict):
             _asst_pkt["trace"] = result["trace"]
@@ -4763,7 +4812,17 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
     if msg_type == "chat.new_session":
         try:
-            core._memory.new_session()
+            _req_new_sid = str(message.get("session") or "").strip()
+            if _req_new_sid and not (
+                hasattr(core._memory, "session_belongs_to_other_profile")
+                and core._memory.session_belongs_to_other_profile(_req_new_sid)
+            ):
+                core._memory.session = _req_new_sid
+            else:
+                core._memory.new_session()
+            bus.send({"type": "memory.sessions",
+                      "items": core._memory.list_sessions(limit=40),
+                      "current": core._memory.session})
         except Exception:
             pass
         bus.send({"type": "chat.status", "state": "idle",
@@ -4772,16 +4831,18 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
     if msg_type == "chat.model_switch":
         # Быстрая смена модели / безлимитного режима из шапки чата (Open-WebUI UX)
+        has_model_key = "model" in message
         model_id = str(message.get("model", "") or "").strip()
         unlimited = message.get("unlimited")
         try:
             from noah.config import load as _cload, save as _csave
             cfg = _cload()
             br = cfg.setdefault("brains", {})
-            if model_id:
+            if has_model_key:
+                eff_m = model_id or "auto"
                 loc = br.setdefault("local", {})
-                loc["preferred_model"] = model_id
-                loc["model"] = model_id
+                loc["preferred_model"] = eff_m
+                loc["model"] = eff_m
             if unlimited is not None:
                 br["unlimited_heavy_mode"] = bool(unlimited)
             _csave(cfg)
@@ -4811,12 +4872,27 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         ans = ""
         regen_trace = None
         _reg_ok = True
+        mem = getattr(core, "_memory", None)
+        pinned_sid = None
+        if mem is not None:
+            _req_rsid = str(message.get("session") or "").strip()
+            if _req_rsid and not (
+                hasattr(mem, "session_belongs_to_other_profile")
+                and mem.session_belongs_to_other_profile(_req_rsid)
+            ):
+                try:
+                    mem.session = _req_rsid
+                except Exception:
+                    pass
+            try:
+                pinned_sid = mem.pin(_req_rsid or None) if hasattr(mem, "pin") else getattr(mem, "session", None)
+            except Exception:
+                pinned_sid = getattr(mem, "session", None)
         try:
-            mem = getattr(core, "_memory", None)
             do_chat = getattr(core, "_do_chat", None)
             if callable(do_chat) and mem is not None and hasattr(core, "_config"):
                 cm = int((core._config.get("memory") or {}).get("context_messages", 14) or 14)
-                raw_msgs = list(mem.context(limit=max(4, cm + 4)) or [])
+                raw_msgs = list(mem.context(limit=max(4, cm + 4), session=pinned_sid) or [])
                 # Вытащим прошлый ответ для того же вопроса, если UI его не прислал,
                 # и уберём хвостовой дубль вопроса/ответа из истории, чтобы LLM не копировала себя.
                 while raw_msgs:
@@ -4831,9 +4907,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         continue
                     break
                 history = [{"role": m["role"], "content": m["content"]} for m in raw_msgs[-cm:]]
+                _fast_sys = bool(((core._config.get("brains") or {}).get("local") or {}).get("fast", True))
                 try:
                     from noah.prompts import build_system_prompt
-                    _fast_sys = bool(((core._config.get("brains") or {}).get("local") or {}).get("fast", True))
                     _sys = build_system_prompt(
                         user_name=core._profile_user_name() if hasattr(core, "_profile_user_name") else "",
                         fast=_fast_sys,
@@ -4841,6 +4917,20 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     )
                 except Exception:
                     _sys = "Ты Ной — живой интеллектуальный ассистент."
+                try:
+                    if getattr(core, "_personal", None) is not None:
+                        _pblk = core._personal.prefs_context_block(profile=getattr(core, "_profile", "default"))
+                        if _pblk:
+                            _sys += f"\n\n{_pblk}"
+                except Exception:
+                    pass
+                try:
+                    from noah import personas as _personas_mod
+                    _pb = _personas_mod.persona_block(fast=_fast_sys) or ""
+                    if _pb:
+                        _sys += f"\n\n{_pb}"
+                except Exception:
+                    pass
                 alt_rules = [
                     f"Пользователь запросил АЛЬТЕРНАТИВНЫЙ вариант ответа (ветка №{variant}) на тот же запрос.",
                     "Предложи заметно другой вариант: иную структуру, другие акценты, примеры, угол зрения или формулировку.",
@@ -4849,11 +4939,31 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 if prev_answers:
                     snippets = "\n---\n".join(p[:500] for p in prev_answers[-3:])
                     alt_rules.append(f"Предыдущие варианты, которые НЕЛЬЗЯ повторять:\n{snippets}")
+                extra_sys: list[dict] = []
+                try:
+                    if hasattr(core, "_mind_context"):
+                        _kn = core._mind_context(text)
+                        if _kn:
+                            extra_sys.append({"role": "system", "content": _kn})
+                except Exception:
+                    pass
                 regen_msgs = (
                     [{"role": "system", "content": _sys + "\n\n" + "\n".join(alt_rules)}]
+                    + extra_sys
                     + history
                     + [{"role": "user", "content": text}]
                 )
+                compressor = getattr(core, "_context_compressor", None)
+                if compressor is not None:
+                    try:
+                        from noah.context_manager import ContextBudget
+                        _t_cnt = min(24, len(getattr(core, "_tools_schema", []) or []))
+                        _rbudget = ContextBudget.from_config(core._config, tools_count=_t_cnt)
+                        regen_msgs, _rcstats = compressor.prepare_with_budget(
+                            regen_msgs, budget=_rbudget, query=text,
+                        )
+                    except Exception:
+                        pass
                 temp_val = min(1.15, 0.90 + 0.08 * max(0, variant - 2))
                 res = do_chat(regen_msgs, bypass_cache=True, temperature=temp_val)
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
@@ -4869,6 +4979,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     ans2 = res2.get("content", "") if isinstance(res2, dict) else str(res2 or "")
                     if ans2 and " ".join(ans2.lower().split()) != norm_ans:
                         ans = ans2
+                        res = res2
                         regen_trace = res2.get("trace") if isinstance(res2, dict) else regen_trace
                 if getattr(core, "_chat_seq", my_seq) != my_seq or (isinstance(res, dict) and res.get("cancelled")):
                     bus.send({"type": "chat.status", "state": "idle", "detail": "генерация остановлена"})
@@ -4876,22 +4987,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                         "type": "chat.assistant",
                         "text": "Генерация остановлена пользователем.",
                         "brain": "система",
+                        "ok": False,
                         "cancelled": True,
                         "ts": time.time(),
                         "channel": message.get("channel") or "text",
                         "rid": message.get("rid"),
+                        "session": str(pinned_sid or ""),
                     })
                     return
-                if ans:
+                if (isinstance(res, dict) and res.get("ok") is False) or str(ans or "").lstrip().startswith("[ОШИБКА]"):
+                    _reg_ok = False
+                elif ans:
                     # Не дублируем user-вопрос в памяти, если последний user-ход уже этот же вопрос
-                    tail_after = mem.context(limit=4) or []
+                    tail_after = mem.context(limit=4, session=pinned_sid) or []
                     has_same_user = any(
                         m.get("role") == "user" and str(m.get("content") or "").strip() == text
                         for m in tail_after[-3:]
                     )
                     if not has_same_user:
-                        mem.add("user", text)
-                    mem.add("assistant", ans, brain=f"вариант №{variant}")
+                        mem.add("user", text, session=pinned_sid)
+                    mem.add("assistant", ans, brain=f"вариант №{variant}", session=pinned_sid)
             else:
                 res = core.handle_message({
                     "type": "chat",
@@ -4901,9 +5016,17 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 })
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
                 regen_trace = res.get("trace") if isinstance(res, dict) else None
+                if (isinstance(res, dict) and res.get("ok") is False) or str(ans or "").lstrip().startswith("[ОШИБКА]"):
+                    _reg_ok = False
         except Exception as _rexc:
             _reg_ok = False
             ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
+        finally:
+            if mem is not None and hasattr(mem, "unpin"):
+                try:
+                    mem.unpin()
+                except Exception:
+                    pass
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         _reg_pkt = {
             "type": "chat.assistant",
@@ -4916,6 +5039,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "ts": time.time(),
             "channel": message.get("channel") or "text",
             "rid": message.get("rid"),
+            "session": str(pinned_sid or getattr(mem, "session", "") or ""),
         }
         try:
             _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
@@ -4959,10 +5083,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             return
 
         if msg_type == "chat.open_session":
-            sid = str(message.get("session", "") or "")
+            sid = str(message.get("session", "") or "").strip()
             if sid and message.get("switch"):
                 try:
-                    core._memory.session = sid
+                    other = (
+                        hasattr(core._memory, "session_belongs_to_other_profile")
+                        and core._memory.session_belongs_to_other_profile(sid)
+                    )
+                    if not other:
+                        core._memory.session = sid
                 except Exception:
                     pass
             items = core._memory.get_history(sid, limit=200) if sid else []
@@ -5001,6 +5130,11 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "memory.session.delete":
             sid = str(message.get("session", "") or "")
             n = core._memory.delete_session(sid) if sid else 0
+            if sid and sid == getattr(core._memory, "session", ""):
+                try:
+                    core._memory.new_session()
+                except Exception:
+                    pass
             bus.send({"type": "memory.sessions",
                       "items": core._memory.list_sessions(limit=40),
                       "current": core._memory.session,
@@ -5010,6 +5144,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
         if msg_type == "memory.clear":
             n = core._memory.clear_all()
+            try:
+                core._memory.new_session()
+            except Exception:
+                pass
             bus.send({"type": "memory.sessions",
                       "items": core._memory.list_sessions(limit=40),
                       "current": core._memory.session,
@@ -5267,6 +5405,13 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         if msg_type == "profile.switch":
             _r = core._switch_profile(str(message.get("name", "") or ""))
             bus.send({"type": "profile.changed", **_r})
+            if getattr(core, "_memory", None) is not None:
+                try:
+                    bus.send({"type": "memory.sessions",
+                              "items": core._memory.list_sessions(limit=40),
+                              "current": core._memory.session})
+                except Exception:
+                    pass
             return
 
         if msg_type == "profiles.edit":

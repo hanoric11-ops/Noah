@@ -670,13 +670,17 @@ class _RemoteState:
 
     def ask_chat(self, text: str, rid: str, session_id: str = "") -> dict:
         """Отправить чат и подождать ответа (с тайм-аутом)."""
-        if session_id and self.bus.connected:
-            self.bus.send({"type": "chat.open_session", "session": str(session_id), "switch": True})
+        sid_clean = str(session_id or "").strip()
+        if sid_clean and self.bus.connected:
+            self.bus.send({"type": "chat.open_session", "session": sid_clean, "switch": True})
         done = threading.Event()
         with self._lock:
             self._pending[rid] = {"done": done, "msg": None}
-        self.bus.send({"type": "chat.user", "text": text, "rid": rid,
-                       "channel": "mobile"})
+        chat_pkt: dict = {"type": "chat.user", "text": text, "rid": rid,
+                          "channel": "mobile"}
+        if sid_clean:
+            chat_pkt["session"] = sid_clean
+        self.bus.send(chat_pkt)
         if done.wait(CHAT_WAIT_S):
             with self._lock:
                 p = self._pending.pop(rid, {})
@@ -686,8 +690,14 @@ class _RemoteState:
                 max_chars = int(self._profile.get("max_chars", 900))
                 if self._profile.get("concise") and len(answer) > max_chars:
                     answer = answer[:max_chars].rstrip() + "…"
-                return {"ok": True, "answer": answer,
+                msg_ok = (
+                    bool(m.get("ok", True))
+                    and not bool(m.get("cancelled", False))
+                    and not answer.lstrip().startswith("[ОШИБКА]")
+                )
+                return {"ok": msg_ok, "answer": answer,
                         "brain": m.get("brain", ""),
+                        "session": m.get("session", sid_clean),
                         "device": self._profile.get("device", "")}
             return {"ok": True, "answer": ""}
         with self._lock:
@@ -1322,7 +1332,7 @@ async function loadSyncSnapshot() {{
     }});
     sSel.onchange = async () => {{
       _curSession = sSel.value;
-      const h = await apiGet('/api/sessions/' + encodeURIComponent(_curSession) + '/messages');
+      const h = await api('/api/sessions', {{action: 'switch', session: _curSession}});
       const log = document.getElementById('log');
       log.innerHTML = '';
       (h.messages || []).forEach(m => addLog((m.role === 'user' ? 'Я: ' : '') + m.content, m.role === 'user' ? 'me' : 'noah'));
@@ -2737,7 +2747,7 @@ class _Handler(BaseHTTPRequestHandler):
                 import uuid
                 new_sid = uuid.uuid4().hex[:12]
                 if self.state.bus.connected:
-                    self.state.bus.send({"type": "chat.new_session"})
+                    self.state.bus.send({"type": "chat.new_session", "session": new_sid})
                 self._json(200, {"ok": True, "session": new_sid})
                 return
             if act == "switch" and sid:

@@ -282,6 +282,17 @@ class ContextCompressor:
                     m["content"] = compress_text(c, 260, query=query)
             cur_tokens = estimate_messages_tokens(candidate)
 
+        if cur_tokens > limit and old_part:
+            # Если всё ещё тесно, сжимаем или убираем промежуточную сводку старых ходов
+            candidate = [
+                m for m in candidate
+                if not (
+                    m.get("role") == "system"
+                    and m not in sys_msgs
+                )
+            ]
+            cur_tokens = estimate_messages_tokens(candidate)
+
         if cur_tokens > limit and recent_part:
             last = recent_part[-1]
             avail_chars = max(240, int((limit - estimate_messages_tokens(candidate[:-1])) * 2.2))

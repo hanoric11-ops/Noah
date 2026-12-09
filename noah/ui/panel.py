@@ -4976,6 +4976,8 @@ class Panel(QMainWindow):
         ap_head.addWidget(b_art_open)
         apv.addLayout(ap_head)
         self.artifact_view = QTextBrowser()
+        self.artifact_view.setOpenExternalLinks(False)
+        self.artifact_view.setOpenLinks(False)
         self.artifact_view.setStyleSheet(
             f"background:#070b12; border:1px solid {BORDER}; border-radius:10px; padding:8px;")
         apv.addWidget(self.artifact_view, 1)
@@ -11608,7 +11610,7 @@ class Panel(QMainWindow):
 
         parts: list[str] = []
         pos = 0
-        for m in re.finditer(r"```([a-zA-Z0-9_-]*)\n([\s\S]*?)```", raw):
+        for m in re.finditer(r"```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```", raw):
             if m.start() > pos:
                 parts.append(_fmt_inline(raw[pos:m.start()]))
             lang = html.escape(m.group(1) or "code")
@@ -11699,7 +11701,10 @@ class Panel(QMainWindow):
         try:
             scheme = str(url.scheme() or "").lower()
             host = str(url.host() or "").lower()
-            path = str(url.path() or "").lstrip("/")
+            try:
+                path = str(url.path(QUrl.FullyEncoded) or "").lstrip("/")
+            except Exception:
+                path = str(url.path() or "").lstrip("/")
             if scheme == "noah":
                 if host == "trace" and path:
                     exp = getattr(self, "_expanded_traces", set())
@@ -11733,6 +11738,8 @@ class Panel(QMainWindow):
                     from urllib.parse import unquote as _unq
                     raw_p = _unq(path)
                     cand = Path(raw_p).expanduser()
+                    if ".." in cand.parts:
+                        return
                     if not cand.is_absolute():
                         from noah.paths import app_data_dir
                         cand = (BASE_DIR / raw_p) if (BASE_DIR / raw_p).exists() else (app_data_dir() / raw_p)
@@ -11786,12 +11793,21 @@ class Panel(QMainWindow):
         self._expanded_traces = set()
         self._stream_text = None
         self._await_stream = False
+        self._active_chat_rid = ""
+        self._last_user_prompt = ""
+        self._regen_answers = []
+        self._regen_variant_num = 1
         self._voice_stream_active = False
         self._voice_stream_pos = 0
         self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
         self._set_chat_followups([])
+        self._last_artifact_raw = ""
+        if hasattr(self, "artifact_view") and self.artifact_view is not None:
+            self.artifact_view.clear()
+        if hasattr(self, "artifact_panel") and self.artifact_panel is not None:
+            self.artifact_panel.setVisible(False)
 
     def _attach_files_clicked(self) -> None:
         try:
@@ -11844,12 +11860,16 @@ class Panel(QMainWindow):
         self.input.clear()
         self._clear_attachments()
         self._set_chat_followups([])
-        self._last_user_prompt = text or ""
+        req_text = text or "Проанализируй прикреплённые файлы."
+        self._last_user_prompt = req_text
         self._regen_answers = []
         self._regen_variant_num = 1
         att_note = f"📎 {', '.join(a.get('name', 'файл') for a in atts)}" if atts else ""
         bubble_text = f"{text}\n[{att_note}]".strip() if (text and att_note) else (text or f"[{att_note}]")
         self._append_bubble("user", bubble_text, ts=time.time())
+        rid = f"ui-{time.time_ns()}"
+        self._active_chat_rid = rid
+        self._stream_text = None
         self._await_stream = True
         self._voice_stream_active = (str(channel or "") == "voice")
         self._voice_stream_pos = 0
@@ -11859,9 +11879,12 @@ class Panel(QMainWindow):
         # озвучивает ответ (рот). У руки/чата канала нет — только текст.
         msg: dict = {
             "type": "chat.user",
-            "text": text or "Проанализируй прикреплённые файлы.",
-            "rid": f"ui-{time.time_ns()}",
+            "text": req_text,
+            "rid": rid,
         }
+        cur_sid = str(getattr(self, "_current_session", "") or "").strip()
+        if cur_sid:
+            msg["session"] = cur_sid
         if hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked():
             msg["agent_mode"] = True
         if atts:
@@ -11891,17 +11914,23 @@ class Panel(QMainWindow):
         prev = list(getattr(self, "_regen_answers", []) or [])
         variant = max(2, len(prev) + 1)
         self._regen_variant_num = variant
+        rid = f"regen-{time.time_ns()}"
+        self._active_chat_rid = rid
         self._await_stream = True
         self._stream_text = None
         self._set_status("thinking", f"генерирую альтернативный вариант №{variant}…")
-        self.bus.send({
+        pkt: dict = {
             "type": "chat.regen",
             "text": q,
             "previous_answers": prev[-4:],
             "variant": variant,
-            "rid": f"regen-{time.time_ns()}",
+            "rid": rid,
             "agent_mode": bool(hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked()),
-        })
+        }
+        cur_sid = str(getattr(self, "_current_session", "") or "").strip()
+        if cur_sid:
+            pkt["session"] = cur_sid
+        self.bus.send(pkt)
 
     def _toggle_artifact_panel(self) -> None:
         if hasattr(self, "artifact_panel"):
@@ -12208,11 +12237,11 @@ class Panel(QMainWindow):
         if not hasattr(self, "artifact_view"):
             return
         raw = str(text or "")
-        m = re.search(r"```([a-zA-Z0-9_-]*)\n([\s\S]*?)```", raw)
+        m = re.search(r"```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```", raw)
         art = ""
         if m:
             art = m.group(2).strip()
-        elif "<svg" in raw.lower() or "<html" in raw.lower():
+        elif re.search(r"<svg[\s>][\s\S]*?</svg>|<!doctype\s+html|<html[\s>][\s\S]*?</html>", raw, re.I):
             art = raw
         if not art:
             return
@@ -12237,6 +12266,7 @@ class Panel(QMainWindow):
     def _cancel_chat(self) -> None:
         self._await_stream = False
         self._stream_text = None
+        self._active_chat_rid = ""
         self._voice_stream_active = False
         self._voice_stream_pos = 0
         self._voice_stream_spoken = False
@@ -12267,9 +12297,15 @@ class Panel(QMainWindow):
         self._regen_answers = []
         self._regen_variant_num = 1
         self._append_bubble("user", q, ts=time.time())
+        rid = f"ui-{time.time_ns()}"
+        self._active_chat_rid = rid
+        self._stream_text = None
         self._await_stream = True
         self._set_status("thinking", "отправлен запрос…")
-        pkt: dict = {"type": "chat.user", "text": q, "rid": f"ui-{time.time_ns()}"}
+        pkt: dict = {"type": "chat.user", "text": q, "rid": rid}
+        cur_sid = str(getattr(self, "_current_session", "") or "").strip()
+        if cur_sid:
+            pkt["session"] = cur_sid
         if hasattr(self, "agent_mode_cb") and self.agent_mode_cb.isChecked():
             pkt["agent_mode"] = True
         self.bus.send(pkt)
@@ -12278,15 +12314,17 @@ class Panel(QMainWindow):
     def _open_session_by_id(self, sid: str) -> None:
         if not sid:
             return
-        self._current_session = sid
         self._clear_chat()
-        self.bus.send({"type": "chat.open_session", "session": sid})
+        self._current_session = sid
+        self._set_status("idle")
+        self.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
         self._switch_page(self.PAGE_CHAT)
 
     def _new_session(self) -> None:
         self.bus.send({"type": "chat.new_session"})
         self._clear_chat()
         self._current_session = ""
+        self._set_status("idle")
         self._append_bubble("noah", "Начинаем новый диалог. Чем могу помочь?", brain="система")
         self._switch_page(self.PAGE_CHAT)
         self._sessions_refresh.start()
@@ -12422,6 +12460,18 @@ class Panel(QMainWindow):
                 if len(seen) > 80:
                     del seen[:-40]
                 self._seen_chat_rids = seen
+            msg_session = str(msg.get("session") or "").strip()
+            cur_session = str(getattr(self, "_current_session", "") or "").strip()
+            active_rid = str(getattr(self, "_active_chat_rid", "") or "")
+            stale_session = bool(cur_session and msg_session and msg_session != cur_session)
+            stale_ui_rid = bool(rid.startswith(("ui-", "regen-")) and active_rid != rid)
+            if stale_session or stale_ui_rid:
+                self._sessions_refresh.start()
+                return
+            if not cur_session and msg_session:
+                self._current_session = msg_session
+            if active_rid and rid == active_rid:
+                self._active_chat_rid = ""
             final_text = str(msg.get("text", "") or "")
             prev_stream = self._stream_text or ""
             streamed_pos = int(getattr(self, "_voice_stream_pos", 0) or 0)
@@ -12433,19 +12483,22 @@ class Panel(QMainWindow):
             self._voice_stream_pos = 0
             self._voice_stream_spoken = False
             self._flush_pending = False
+            is_ok = bool(msg.get("ok", True)) and not bool(msg.get("cancelled", False))
             if msg.get("branch"):
                 if not hasattr(self, "_regen_answers"):
                     self._regen_answers = []
-                if final_text.strip():
+                if is_ok and final_text.strip():
                     self._regen_answers.append(final_text.strip())
                 brain_lbl = str(msg.get("brain") or f"вариант №{msg.get('variant') or len(self._regen_answers) + 1}")
             else:
-                self._regen_answers = [final_text.strip()] if final_text.strip() else []
+                if is_ok and final_text.strip():
+                    self._regen_answers = [final_text.strip()]
                 brain_lbl = str(msg.get("brain", "") or "")
             self._append_bubble("noah", final_text, brain_lbl,
                                ts=msg.get("ts"), trace=msg.get("trace"),
                                cards=msg.get("cards"))
-            self._update_artifact_from_text(final_text)
+            if is_ok:
+                self._update_artifact_from_text(final_text)
             self._set_status("idle")
             if msg.get("mood_state"):
                 self._apply_mood_state(msg.get("mood_state"))
@@ -12455,7 +12508,7 @@ class Panel(QMainWindow):
                 self._set_chat_followups([])
             if self.avatar is not None:
                 if hasattr(self.avatar, "react_to_reply"):
-                    self.avatar.react_to_reply(final_text, ok=bool(msg.get("ok", True)))
+                    self.avatar.react_to_reply(final_text, ok=is_ok)
                 elif hasattr(self.avatar, "set_emotion"):
                     self.avatar.set_emotion("happy", duration_s=2.5)
             self._sessions_refresh.start()
@@ -12478,7 +12531,14 @@ class Panel(QMainWindow):
                     self.speaker.say("Готово, детали показал на экране.", force=True)
         elif mtype == "chat.user_echo":
             # v0.17.0: голосовая команда будилки — показать в диалоге и включить поток
-            self._append_bubble("user", str(msg.get("text", "")))
+            echo_txt = str(msg.get("text", "") or "")
+            if echo_txt.strip():
+                self._last_user_prompt = echo_txt.strip()
+                self._regen_answers = []
+                self._regen_variant_num = 1
+            self._active_chat_rid = str(msg.get("rid") or "")
+            self._stream_text = None
+            self._append_bubble("user", echo_txt)
             self._set_status("thinking", "слушаю → думаю…")
             self._await_stream = True
             self._voice_stream_active = True
@@ -12702,32 +12762,60 @@ class Panel(QMainWindow):
             self._screen_changes_hour += 1
             self._update_vision_label()
         elif mtype == "core.info":
-            models = msg.get("models") or []
+            models = [str(m or "").strip() for m in (msg.get("models") or []) if str(m or "").strip()]
+            lm = str(msg.get("local_model") or "").strip()
             if models:
                 cur = self.cb_model.currentText()
+                self.cb_model.blockSignals(True)
                 self.cb_model.clear()
                 self.cb_model.addItems(models)
                 if cur in models:
                     self.cb_model.setCurrentText(cur)
-                elif msg.get("local_model") in models:
-                    self.cb_model.setCurrentText(msg["local_model"])
-            self._brain_v = msg.get("local_model") or "?"
+                elif lm and lm in models:
+                    self.cb_model.setCurrentText(lm)
+                self.cb_model.blockSignals(False)
+            elif lm and hasattr(self, "cb_model"):
+                self.cb_model.blockSignals(True)
+                if self.cb_model.findText(lm) < 0:
+                    self.cb_model.addItem(lm)
+                self.cb_model.setCurrentText(lm)
+                self.cb_model.blockSignals(False)
+            self._brain_v = lm or "?"
             self.brain_label.setText(
-                f"мозг: {msg.get('local_model') or '?'} · режим {msg.get('route_mode') or '?'}")
+                f"мозг: {lm or '?'} · режим {msg.get('route_mode') or '?'}")
             if hasattr(self, "hero_model_chip"):
                 self.hero_model_chip.setText(f"модель: {self._brain_v}")
             if hasattr(self, "chat_model_cb"):
                 self.chat_model_cb.blockSignals(True)
-                lm = str(msg.get("local_model") or "").strip()
-                if lm and self.chat_model_cb.findText(lm) < 0:
-                    self.chat_model_cb.addItem(lm)
-                if lm:
-                    self.chat_model_cb.setCurrentText(lm)
+                if models:
+                    cur_chat = self.chat_model_cb.currentText()
+                    self.chat_model_cb.clear()
+                    self.chat_model_cb.addItem("auto")
+                    for m_it in models:
+                        if m_it != "auto" and self.chat_model_cb.findText(m_it) < 0:
+                            self.chat_model_cb.addItem(m_it)
+                    if lm and self.chat_model_cb.findText(lm) < 0:
+                        self.chat_model_cb.addItem(lm)
+                    if lm:
+                        self.chat_model_cb.setCurrentText(lm)
+                    elif cur_chat and self.chat_model_cb.findText(cur_chat) >= 0:
+                        self.chat_model_cb.setCurrentText(cur_chat)
+                else:
+                    if lm and self.chat_model_cb.findText(lm) < 0:
+                        self.chat_model_cb.addItem(lm)
+                    if lm:
+                        self.chat_model_cb.setCurrentText(lm)
                 self.chat_model_cb.blockSignals(False)
-            if hasattr(self, "chat_unlimited_cb") and "unlimited_heavy_mode" in msg:
-                self.chat_unlimited_cb.blockSignals(True)
-                self.chat_unlimited_cb.setChecked(bool(msg.get("unlimited_heavy_mode")))
-                self.chat_unlimited_cb.blockSignals(False)
+            if "unlimited_heavy_mode" in msg:
+                _unlim = bool(msg.get("unlimited_heavy_mode"))
+                if hasattr(self, "chat_unlimited_cb"):
+                    self.chat_unlimited_cb.blockSignals(True)
+                    self.chat_unlimited_cb.setChecked(_unlim)
+                    self.chat_unlimited_cb.blockSignals(False)
+                if hasattr(self, "mp_unlimited"):
+                    self.mp_unlimited.blockSignals(True)
+                    self.mp_unlimited.setChecked(_unlim)
+                    self.mp_unlimited.blockSignals(False)
             if self.status_label.text().startswith("Подключение"):
                 self._set_status("idle")
             if msg.get("profile"):
@@ -13578,6 +13666,22 @@ class Panel(QMainWindow):
                     self.cb_model.setCurrentIndex(idx)
                 else:
                     self.cb_model.setEditText(cur_txt)
+            if hasattr(self, "chat_model_cb"):
+                self.chat_model_cb.blockSignals(True)
+                try:
+                    chat_cur = self.chat_model_cb.currentText().strip()
+                    self.chat_model_cb.clear()
+                    for i in range(self.cb_model.count()):
+                        it_m = self.cb_model.itemText(i).strip()
+                        if it_m and self.chat_model_cb.findText(it_m) < 0:
+                            self.chat_model_cb.addItem(it_m)
+                    pick_m = chat_cur or cur_txt
+                    if pick_m and self.chat_model_cb.findText(pick_m) >= 0:
+                        self.chat_model_cb.setCurrentText(pick_m)
+                    elif self.chat_model_cb.count() > 0:
+                        self.chat_model_cb.setCurrentIndex(0)
+                finally:
+                    self.chat_model_cb.blockSignals(False)
         finally:
             self.cb_model.blockSignals(False)
 
