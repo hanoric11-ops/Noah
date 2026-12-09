@@ -161,4 +161,6 @@ from noah.actions import music as _music  # noqa: E402,F401  (Блок 2: муз
 from noah.actions import companion as _companion  # noqa: E402,F401  (Блок 3: Companion Life и Граф знаний)
 from noah.actions import automation_pro as _automation_pro  # noqa: E402,F401  (Блок 4: Workflow Builder, Folder RAG, Code Agent)
 from noah.actions import game_coach as _game_coach  # noqa: E402,F401  (Блок 5: Игровой коуч и быстрая палитра команд)
+from noah.actions import vault as _vault  # noqa: E402,F401  (Шифрованный сейф секретов и сканер утечек)
+from noah.actions import cad3d as _cad3d  # noqa: E402,F401  (Декларативный 3D/CAD движок с pipe-DSL)
 from noah import personas as _personas  # noqa: E402,F401  (карточки персонажей)

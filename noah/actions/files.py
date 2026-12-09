@@ -424,7 +424,8 @@ def files(action: str = "list", path: str = "", folder: str = "",
     if a == "mkdir":
         return create_folder(kw["path"])
     if a == "write":
-        return write_text_file(kw["path"], kw["content"], append=kw["append"])
+        _body = kw["content"] if kw["content"] != "" else kw["text"]
+        return write_text_file(kw["path"], _body, append=kw["append"])
     if a == "move":
         return move_file(kw["path"], kw["folder"])
     if a == "copy":

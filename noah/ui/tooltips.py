@@ -401,10 +401,38 @@ def apply_tooltips_to_tree(root, *, page_title: str = "", force: bool = False) -
             try:
                 w.setToolTip(tip)
                 w.setToolTipDuration(12000)
+                w.setProperty("_noah_auto_tooltip", True)
                 assigned += 1
             except Exception:
                 pass
     return assigned
+
+
+def clear_auto_tooltips(root) -> int:
+    """Снять авто-назначенные русскоязычные подсказки при переключении на другой язык."""
+    if root is None:
+        return 0
+    try:
+        from PySide6.QtWidgets import QWidget
+    except Exception:
+        return 0
+    cleared = 0
+    candidates: list = []
+    if isinstance(root, QWidget):
+        candidates.append(root)
+        try:
+            candidates.extend(root.findChildren(QWidget))
+        except Exception:
+            pass
+    for w in candidates:
+        try:
+            if w.property("_noah_auto_tooltip"):
+                w.setToolTip("")
+                w.setProperty("_noah_auto_tooltip", False)
+                cleared += 1
+        except Exception:
+            pass
+    return cleared
 
 
 def apply_panel_tooltips(panel) -> int:

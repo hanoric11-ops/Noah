@@ -1411,16 +1411,28 @@ class NoahCore:
             keep.update({"telegram", "discord", "gateway_status", "gateway_dispatch", "a2a_send"})
         if any(k in low for k in ("синхрон", "перенос", "бандл", "bundle", "exo", "кластер", "узел", "распредел", "другой пк")):
             keep.update({"sync_status", "sync_prepare_bundle", "exo_status", "exo_dispatch"})
-        if any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот")):
-            keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit"})
-        if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
-            keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset"})
-        if any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал")):
-            keep.update({"ui_ux_design", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
+        _prog_create = any(
+            v in low for v in (
+                "созда", "напиш", "сдела", "разработ", "собер", "постро",
+                "генерир", "сгенер", "наброс", "create", "write", "build", "make", "develop", "generate",
+            )
+        ) and any(
+            t in low for t in (
+                "програм", "утилит", "калькулятор", "трекер", "бот", "парсер",
+                "генератор", "конвертер", "инструмент", "модуль", "program",
+                "utility", "calculator", "software", "app",
+            )
+        )
+        if _prog_create or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ")):
+            keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
+        if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
+            keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
+        if _prog_create or any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
+            keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
         if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов")):
             keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
-        if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
-            keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
+        if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
+            keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
         if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows", "настроен", "парк", "отлож")):
             keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status", "companion_mood", "park_resume"})
         if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат", "канбан", "kanban", "доск")):
@@ -1509,7 +1521,10 @@ class NoahCore:
             return "rag"
         if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
             return "planner"
-        if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")):
+        if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")) or (
+            any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
+            and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
+        ):
             return "code"
         return "chat"
 
@@ -1647,6 +1662,18 @@ class NoahCore:
                             }
                             if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
                                 payload["enabled"] = (off_res.action == "offline_keep_awake_on")
+                            elif off_res.action in ("offline_park_task", "offline_resume_task"):
+                                payload.update(_hw_store.snapshot())
+                            elif off_res.action == "offline_timer_start":
+                                from noah.island_tools import get_timer_manager
+                                active_t, _ = get_timer_manager().snapshot()
+                                payload["timers"] = active_t
+                            elif off_res.action.startswith("offline_media_") or off_res.action == "offline_now_playing":
+                                from noah.media_control import get_media_status
+                                payload["media"] = get_media_status(force=False)
+                            elif off_res.action in ("offline_app_mute", "offline_app_volume"):
+                                from noah.media_control import list_app_audio_sessions
+                                payload["sessions"] = list_app_audio_sessions()
                             bus.send(payload)
                         except Exception:
                             pass
@@ -1836,6 +1863,11 @@ class NoahCore:
                     elif risk == "confirm":
                         approved = self._request_confirm_via_bus(name, args)
                         if approved is True:
+                            if bus is not None:
+                                try:
+                                    bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                                except Exception:
+                                    pass
                             out = str(self._action_execute(name, args))
                             journal_log("ядро", "tool_call_confirmed", detail=name)
                         elif approved is False:
@@ -1849,14 +1881,44 @@ class NoahCore:
                                    "дождись согласия человека.")
                             journal_log("ядро", "tool_confirm_needed", detail=name)
                     elif name == "job_search" and scope_profile:
+                        if bus is not None:
+                            try:
+                                bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                            except Exception:
+                                pass
                         _scoped_args = dict(args)
                         if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
                             _scoped_args["profile"] = scope_profile
                         out = str(self._action_execute(name, _scoped_args))
                         journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier or 'owner'}")
                     else:
+                        if bus is not None:
+                            try:
+                                bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
+                            except Exception:
+                                pass
                         out = str(self._action_execute(name, args))
                         journal_log("ядро", "tool_call", detail=name)
+                    if bus is not None and name in ("keep_awake", "island_timer", "teach_me_guide", "music_control", "app_volume_mixer"):
+                        try:
+                            if name == "keep_awake":
+                                from noah.island_tools import get_keep_awake_controller
+                                bus.send({"type": "home.widgets", "action": "keep_awake", **get_keep_awake_controller().status()})
+                            elif name == "island_timer":
+                                from noah.island_tools import get_timer_manager
+                                active_t, _ = get_timer_manager().snapshot()
+                                bus.send({"type": "home.widgets", "action": "timers_list", "timers": active_t})
+                            elif name == "teach_me_guide":
+                                from noah.teach_overlay import get_teach_engine
+                                bus.send({"type": "teach.state", "action": "sync", **get_teach_engine().snapshot()})
+                            elif name == "music_control":
+                                from noah.media_control import get_media_status
+                                bus.send({"type": "home.widgets", "action": "media", "media": get_media_status(force=False)})
+                            elif name == "app_volume_mixer":
+                                from noah.media_control import list_app_audio_sessions
+                                bus.send({"type": "home.widgets", "action": "app_mixer_list", "sessions": list_app_audio_sessions()})
+                        except Exception:
+                            pass
                     _out_l = out.lower()
                     _tc_ok = not any(m in _out_l for m in ("ошибка", "недоступ", "отклон", "запрещ", "не внесён в белые списки"))
                     _trace_tools.append({"name": name, "ok": _tc_ok, "error": "" if _tc_ok else out[:160]})
@@ -1878,6 +1940,11 @@ class NoahCore:
                     return {"role": "assistant",
                             "content": "Генерация остановлена пользователем.",
                             "cancelled": True}
+                if bus is not None:
+                    try:
+                        bus.send({"type": "chat.status", "state": "thinking", "detail": "анализирую результат…"})
+                    except Exception:
+                        pass
                 response = self._router.chat(
                     messages=messages,
                     tools=tools,
@@ -1942,7 +2009,7 @@ class NoahCore:
                 )
                 text_response = _CJK_RE_CORE.sub("", text_response).strip() or _fallback_msg
 
-            if cache_key and text_response:
+            if cache_key and text_response and not _trace_tools and not tcs:
                 self._answer_cache_put(cache_key, text_response)
             _record_helix_trace(status="ok", resp_text=str(text_response or ""))
             _ret_msg: dict = {"role": "assistant", "content": text_response}
@@ -3333,7 +3400,13 @@ class NoahCore:
             if self._reminders is None:
                 return {"ok": False, "action": act, "message": "Напоминания недоступны."}
             rid_raw = message.get("id")
-            rid = int(rid_raw) if rid_raw is not None else None
+            if rid_raw is None or rid_raw == "":
+                rid = None
+            else:
+                try:
+                    rid = int(rid_raw)
+                except (TypeError, ValueError):
+                    return {"ok": False, "action": act, "message": "Неверный ID напоминания."}
             if rid is None:
                 pending = self._reminders.pending(limit=1)
                 if not pending:
@@ -3351,8 +3424,26 @@ class NoahCore:
             }
 
         if act == "shelf_add":
-            from noah.remote import list_shared_files, stage_file_to_share
-            raw_paths = message.get("paths") or ([message.get("path")] if message.get("path") else [])
+            from noah.remote import _share_dir, list_shared_files, stage_file_to_share
+
+            def _host_shelf() -> list[dict]:
+                sdir = _share_dir()
+                out_s: list[dict] = []
+                for it in list_shared_files():
+                    d = dict(it)
+                    nm = str(d.get("name") or "")
+                    if nm and not d.get("path"):
+                        cand = sdir / nm
+                        if cand.is_file():
+                            d["path"] = str(cand)
+                    out_s.append(d)
+                return out_s
+
+            raw_paths = message.get("paths")
+            if raw_paths is None:
+                raw_paths = [message.get("path")] if message.get("path") else []
+            elif isinstance(raw_paths, (str, Path)):
+                raw_paths = [raw_paths]
             added, errors = [], []
             for p in raw_paths:
                 sr = stage_file_to_share(p)
@@ -3365,34 +3456,45 @@ class NoahCore:
                 "action": act,
                 "added": added,
                 "errors": errors,
-                "shelf": list_shared_files(),
+                "shelf": _host_shelf(),
             }
 
         if act == "shelf_list":
-            from noah.remote import list_shared_files
-            return {"ok": True, "action": act, "shelf": list_shared_files()}
+            from noah.remote import _share_dir, list_shared_files
+            sdir = _share_dir()
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": True, "action": act, "shelf": shelf}
 
         if act == "shelf_clear":
-            from noah.remote import list_shared_files, remove_shared_file
+            from noah.remote import _share_dir, list_shared_files, remove_shared_file
             name = str(message.get("name") or "").strip()
+            sdir = _share_dir()
             if name:
                 r = remove_shared_file(name)
-                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+                shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
             removed = 0
             for it in list_shared_files():
                 if remove_shared_file(str(it.get("name") or "")).get("ok"):
                     removed += 1
-            return {"ok": True, "action": act, "removed": removed, "shelf": list_shared_files()}
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": True, "action": act, "removed": removed, "shelf": shelf}
 
         if act == "volume_step":
             from noah.media_control import adjust_volume
-            delta = int(message.get("delta", 0))
+            try:
+                delta = int(message.get("delta", 0) or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "action": act, "error": "Некорректный шаг громкости."}
             res = adjust_volume(delta)
             return {"action": act, **res}
 
         if act == "brightness_step":
             from noah.media_control import adjust_brightness
-            delta = int(message.get("delta", 0))
+            try:
+                delta = int(message.get("delta", 0) or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "action": act, "error": "Некорректный шаг яркости."}
             res = adjust_brightness(delta)
             return {"action": act, **res}
 
@@ -3439,15 +3541,20 @@ class NoahCore:
             return {"ok": True, "action": act, "parked": store.list_parked()}
 
         if act == "shelf_remove":
-            from noah.remote import list_shared_files, remove_shared_file
+            from noah.remote import _share_dir, list_shared_files, remove_shared_file
             name = str(message.get("name") or "").strip()
             r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
-            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": list_shared_files()}
+            sdir = _share_dir()
+            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
+            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
 
         if act == "keep_awake":
             from noah.island_tools import get_keep_awake_controller
             ctrl = get_keep_awake_controller()
-            mins = int(message.get("duration_min") or 0)
+            try:
+                mins = max(0, int(message.get("duration_min") or 0))
+            except (TypeError, ValueError):
+                mins = 0
             if message.get("toggle"):
                 res = ctrl.toggle(duration_min=mins, keep_display=True)
             elif message.get("enabled") is True:
@@ -3473,7 +3580,10 @@ class NoahCore:
             return {"ok": True, "action": act, "telemetry": tel}
 
         if act == "clipboard_list":
-            limit = max(1, min(25, int(message.get("limit") or 15)))
+            try:
+                limit = max(1, min(25, int(message.get("limit") or 15)))
+            except (TypeError, ValueError):
+                limit = 15
             cpath = getattr(self, "_cliplog_path", None)
             if not cpath:
                 from noah.paths import app_data_dir as _app_dd
@@ -3504,18 +3614,32 @@ class NoahCore:
             from noah.island_tools import get_timer_manager
             tmgr = get_timer_manager()
             if act == "timer_start":
+                import math as _math
+                try:
+                    raw_min = message.get("minutes")
+                    mins_f = 5.0 if raw_min is None else float(raw_min)
+                except (TypeError, ValueError):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
+                if not _math.isfinite(mins_f):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
+                if mins_f <= 0:
+                    mins_f = 1.0
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip() or None
                 tm = tmgr.start_timer(
-                    minutes=float(message.get("minutes") or 5),
+                    minutes=mins_f,
                     label=str(message.get("label") or "Таймер"),
+                    timer_id=tid_arg,
                 )
                 active, _ = tmgr.snapshot()
                 return {"ok": True, "action": act, "timer": tm, "timers": active}
             if act == "timer_toggle":
-                tm = tmgr.toggle_timer(str(message.get("id") or ""))
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
+                tm = tmgr.toggle_timer(tid_arg)
                 active, _ = tmgr.snapshot()
                 return {"ok": tm is not None, "action": act, "timer": tm, "timers": active}
             if act == "timer_delete":
-                ok_d = tmgr.remove_timer(str(message.get("id") or ""))
+                tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
+                ok_d = tmgr.remove_timer(tid_arg)
                 active, _ = tmgr.snapshot()
                 return {"ok": ok_d, "action": act, "timers": active}
             active, finished = tmgr.snapshot()
@@ -3862,7 +3986,15 @@ class NoahCore:
                         "result": f"Действие «{name}» запрещено настройками разрешений."}
             result = _exec(str(name), act_args)
             res_s = str(result)
-            ok = not res_s.startswith(("Неизвестное действие", "Ошибка выполнения", "Неверные параметры"))
+            _low_res = res_s.lower()
+            ok = not (
+                res_s.startswith((
+                    "Неизвестное действие", "Ошибка выполнения", "Неверные параметры",
+                    "Не удалось ", "Ошибка:", "Пути «",
+                ))
+                or "не найдена:" in _low_res
+                or "не установлен" in _low_res
+            )
             return {"ok": ok, "action": str(name), "args": act_args,
                     "quick": True, "result": res_s[:300]}
         except Exception as exc:
@@ -6437,19 +6569,23 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             return
 
         if msg_type == "teach.action":
-            from noah.teach_overlay import TeachGuideEngine
+            from noah.teach_overlay import get_teach_engine
 
-            eng = getattr(core, "_teach_engine", None)
-            if eng is None:
-                eng = TeachGuideEngine()
-                core._teach_engine = eng
+            eng = get_teach_engine()
+            core._teach_engine = eng
             act = str(message.get("action") or "status").strip().lower()
+            _cfg_obj = getattr(core, "_config", None)
+            _ui_lang = str(
+                message.get("lang")
+                or ((_cfg_obj.get("ui") or {}).get("language") if isinstance(_cfg_obj, dict) else "ru")
+                or "ru"
+            ).strip().lower()
             if act == "list":
-                bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(), **eng.snapshot()})
+                bus.send({"type": "teach.state", "ok": True, "action": act, "recipes": eng.list_recipes(lang=_ui_lang), **eng.snapshot()})
                 return
             if act == "start":
-                payload = message.get("steps") or str(message.get("recipe") or "first_run")
-                st = eng.start_guide(payload, title=str(message.get("title") or ""))
+                payload = message.get("steps") or str(message.get("recipe") or message.get("topic") or "first_run")
+                st = eng.start_guide(payload, title=str(message.get("title") or ""), lang=_ui_lang)
                 bus.send({"type": "teach.state", "action": act, **st})
                 return
             if act == "next":

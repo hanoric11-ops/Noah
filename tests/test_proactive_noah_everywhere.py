@@ -704,10 +704,15 @@ def test_core_proactive_context_includes_reminder_task_and_user(tmp_path, monkey
     assert ctx["upcoming_reminder"]["text"] == "Проверить почту"
 
 
-def test_island_pomodoro_finish_urgent_and_panel_proactive_controls(tmp_path):
+def test_island_pomodoro_finish_urgent_and_panel_proactive_controls(tmp_path, monkeypatch):
     from noah.remote.pwa import execute_remote_deck_action
     from noah.reminders import ReminderStore
     from noah.ui.island import IslandModel
+
+    monkeypatch.setattr(
+        "noah.home_widgets.collect_system_metrics",
+        lambda *_a, **_kw: {"cpu_pct": 12.0, "ram_pct": 35.0, "disk_free_gb": 120.0},
+    )
 
     m = IslandModel()
     m.set_fullscreen_active(True)

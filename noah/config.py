@@ -249,6 +249,7 @@ DEFAULTS: dict = {
         "island_screen_mode": "primary",  # primary | cursor (мульти-мониторы)
         "island_auto_hide_fs": True, # автоскрытие в полноэкранных играх и видео
         "island_pinned": False,      # закреплять ли Островок раскрытым
+        "island_pet": True,          # живой мини-компаньон «Микро-Ной» внутри Островка
         "home_weather_auto": False,  # авто-запрос погоды на Главной (по умолчанию по кнопке ↻)
         "avatar_size": 150,
         "avatar_fps": 20,            # кадров/с анимации аватара (меньше — экономнее)

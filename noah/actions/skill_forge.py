@@ -64,15 +64,25 @@ def skill_forge(
         ok, msg = _registry().uninstall_plugin(name)
         return msg if ok else f"Ошибка удаления: {msg}"
 
+    if act == "find":
+        from noah.skill_finder import find_skills_for_task
+        task_q = str(goal or description or name or "").strip()
+        return json.dumps(find_skills_for_task(task_q), ensure_ascii=False, indent=2)
+
+    if act == "find_and_install":
+        from noah.skill_finder import find_and_install_skill
+        task_q = str(goal or description or name or "").strip()
+        return json.dumps(find_and_install_skill(task_q), ensure_ascii=False, indent=2)
+
     return (
         f"Неизвестное под-действие skill_forge: «{act}». "
-        "Доступно: list_custom, draft, save, plugins, reload, install, toggle, remove."
+        "Доступно: list_custom, draft, suggest, save, plugins, reload, install, toggle, remove, find, find_and_install."
     )
 
 
 def _forge_risk(args: dict) -> str:
     act = str((args or {}).get("action", "list_custom")).strip().lower()
-    if act in ("list_custom", "draft", "suggest", "plugins", "reload"):
+    if act in ("list_custom", "draft", "suggest", "plugins", "reload", "find"):
         return "safe"
     return "confirm"
 
@@ -80,15 +90,16 @@ def _forge_risk(args: dict) -> str:
 register(Action(
     name="skill_forge",
     description=(
-        "Автосоздание и hot-plug управление навыками/плагинами SKILL.md (без перезапуска): "
-        "list_custom, draft, suggest, save, plugins, reload, install, toggle, remove."
+        "Автосоздание, подбор под задачу (find / find_and_install) и hot-plug управление "
+        "навыками/плагинами SKILL.md (без перезапуска): "
+        "list_custom, draft, suggest, save, plugins, reload, install, toggle, remove, find, find_and_install."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list_custom", "draft", "suggest", "save", "plugins", "reload", "install", "toggle", "remove"]},
+            "action": {"type": "string", "enum": ["list_custom", "draft", "suggest", "save", "plugins", "reload", "install", "toggle", "remove", "find", "find_and_install"]},
             "name": {"type": "string", "description": "Имя навыка/плагина в kebab-case."},
-            "goal": {"type": "string", "description": "Назначение и сценарий навыка."},
+            "goal": {"type": "string", "description": "Назначение и сценарий навыка или описание задачи для find/find_and_install."},
             "steps": {"type": "array", "items": {"type": "string"}, "description": "Пошаговый алгоритм выполнения."},
             "description": {"type": "string", "description": "Краткое описание для frontmatter."},
             "rules": {"type": "array", "items": {"type": "string"}, "description": "Правила безопасности и ограничения."},

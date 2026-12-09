@@ -112,7 +112,7 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         category="command",
         icon="🎓",
         keywords=("teach", "обучение", "гид", "подсказка", "подсветка"),
-        payload={"kind": "bus", "msg": {"type": "teach.action", "action": "start", "topic": "local_model"}},
+        payload={"kind": "bus", "msg": {"type": "teach.action", "action": "start", "recipe": "first_run"}},
     ),
     PaletteCommand(
         id="digest.today",
@@ -176,6 +176,51 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         icon="▫",
         keywords=("островок", "минимал", "компакт", "minimal", "island"),
         payload={"kind": "ui", "cmd": "island_minimal"},
+    ),
+    PaletteCommand(
+        id="island.pet",
+        title="Островок: Питомец «Микро-Ной»",
+        subtitle="Включить или скрыть живого пиксельного компаньона в Островке",
+        category="command",
+        icon="🤖",
+        keywords=("питомец", "микро-ной", "pet", "компаньон", "островок", "island"),
+        payload={"kind": "ui", "cmd": "island_pet"},
+    ),
+    PaletteCommand(
+        id="security.vault_envs",
+        title="Сейф секретов: Список сред и ключей",
+        subtitle="Проверить зашифрованные секреты (.env / dev / prod) без раскрытия значений",
+        category="command",
+        icon="🔐",
+        keywords=("сейф", "секреты", "ключи", "env", "vault", "пароли", "токены"),
+        payload={"kind": "action", "name": "vault_secrets", "args": {"action": "list"}},
+    ),
+    PaletteCommand(
+        id="security.scan_leaks",
+        title="Сейф секретов: Сканировать проект на утечки",
+        subtitle="Найти открытые API-ключи и токены в файлах рабочей папки",
+        category="command",
+        icon="🛡",
+        keywords=("утечки", "секреты", "скан", "leaks", "tokens", "ключи"),
+        payload={"kind": "action", "name": "vault_secrets", "args": {"action": "scan_leaks", "path": "."}},
+    ),
+    PaletteCommand(
+        id="cad.presets",
+        title="3D CAD: Каталог встроенных моделей (STL/GLB/SVG)",
+        subtitle="Показать готовые 3D-детали и параметрические пресеты без Blender",
+        category="command",
+        icon="🧊",
+        keywords=("3d", "cad", "stl", "glb", "модель", "шестерня", "корпус", "фланец"),
+        payload={"kind": "action", "name": "cad_model_3d", "args": {"action": "presets"}},
+    ),
+    PaletteCommand(
+        id="design.profiles",
+        title="Дизайн-доктор: Профили чистого UI (без AI-штампов)",
+        subtitle="Показать правила anti-slop и 6 стильных профилей интерфейса",
+        category="command",
+        icon="🎨",
+        keywords=("дизайн", "unslop", "штампы", "slop", "ui", "интерфейс"),
+        payload={"kind": "action", "name": "design_unslop", "args": {"op": "profiles"}},
     ),
     PaletteCommand(
         id="system.keep_awake",
@@ -248,6 +293,24 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         icon="🤖",
         keywords=("аватар", "3d", "vrm", "окна", "персонаж"),
         payload={"kind": "nav", "page": "PAGE_AVATAR"},
+    ),
+    PaletteCommand(
+        id="nav.appgen",
+        title="Открыть: Генератор программ и приложений (AppGen)",
+        subtitle="Создать веб- или Python-программу и запустить её из Ноя",
+        category="nav",
+        icon="🧩",
+        keywords=("программа", "приложение", "appgen", "создать", "код", "сайт", "app", "program"),
+        payload={"kind": "nav", "page": "PAGE_APPGEN"},
+    ),
+    PaletteCommand(
+        id="nav.studio",
+        title="Открыть: Студия (текст, фото, видео, музыка)",
+        subtitle="Генерация текстов, книг, изображений и озвучки",
+        category="nav",
+        icon="🎨",
+        keywords=("студия", "текст", "книга", "картинка", "видео", "studio", "write"),
+        payload={"kind": "nav", "page": "PAGE_STUDIO"},
     ),
     PaletteCommand(
         id="nav.settings",
@@ -372,7 +435,12 @@ def search_palette_commands(
         if not q_words:
             score = 50.0 - recent_rank.get(cmd.id, 30)
         else:
-            hits = sum(1 for w in q_words if w in hay)
+            hits = 0
+            for w in q_words:
+                if w in hay:
+                    hits += 1
+                elif len(w) >= 6 and w[:6] in hay:
+                    hits += 0.85
             if hits == 0:
                 continue
             score = hits * 30.0
@@ -494,7 +562,13 @@ def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], pa
             super().keyPressEvent(event)
 
         def _refresh(self, text: str) -> None:
-            self._items = search_palette_commands(text)
+            recent_ids: list[str] = []
+            try:
+                from noah.paths import app_data_dir
+                recent_ids = RecentPaletteStore(app_data_dir()).load()
+            except Exception:
+                recent_ids = []
+            self._items = search_palette_commands(text, recent_ids=recent_ids)
             self.list_w.clear()
             for cmd in self._items:
                 lbl = f"{cmd.get('icon', '⚡')}  {cmd.get('title', '')}  —  {cmd.get('subtitle', '')}"
