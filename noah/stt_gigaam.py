@@ -26,6 +26,7 @@ onnxruntime — MIT, numpy — BSD. Всё считается локально.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -168,14 +169,22 @@ class GigaAMEars:
                                 f"(нужны {self.MODEL_NAME} и {self.VOCAB_NAME})")
                 raise GigaAMError(self._failed)
             t0 = time.time()
-            so = ort.SessionOptions()
-            # int8-свёртки на CPU: 4 потока — оптимум; на GPU — выбранный провайдер
-            so.intra_op_num_threads = self._threads or 4
-            so.inter_op_num_threads = 1
-            try:
-                so.log_severity_level = 3
-            except Exception:
-                pass
+            def _make_so() -> "ort.SessionOptions":
+                opt = ort.SessionOptions()
+                # Не занимаем все ядра и отключаем idle spin-waiting ONNX Runtime
+                opt.intra_op_num_threads = self._threads or min(4, max(2, (os.cpu_count() or 4) // 2))
+                opt.inter_op_num_threads = 1
+                try:
+                    opt.log_severity_level = 3
+                except Exception:
+                    pass
+                for _k in ("session.intra_op.allow_spinning", "session.inter_op.allow_spinning"):
+                    try:
+                        opt.add_session_config_entry(_k, "0")
+                    except Exception:
+                        pass
+                return opt
+            so = _make_so()
             try:
                 from noah._blue_shim import select_ort_providers
                 provs = select_ort_providers(self._device)
@@ -193,13 +202,7 @@ class GigaAMEars:
                         providers=provs)
                 except Exception:
                     if provs != ["CPUExecutionProvider"]:
-                        so_cpu = ort.SessionOptions()
-                        so_cpu.intra_op_num_threads = self._threads or 4
-                        so_cpu.inter_op_num_threads = 1
-                        try:
-                            so_cpu.log_severity_level = 3
-                        except Exception:
-                            pass
+                        so_cpu = _make_so()
                         self._sess = ort.InferenceSession(
                             str(self._dir / self.MODEL_NAME), sess_options=so_cpu,
                             providers=["CPUExecutionProvider"])

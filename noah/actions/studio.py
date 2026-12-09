@@ -178,6 +178,9 @@ def studio_movie(prompt: str, script: str = "") -> str:
     ожидает готовности и получает путь к готовому ролику. Если
     MoneyPrinterTurbo не запущен или не настроен — честный пропуск.
     """
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Студия-фильм: пустой промпт — ничего не сгенерировано."
     cfg = _cfg()
     mp_ready = _mp_up(cfg)
     # Если пользователь сам не переопределял URL и 8085 не отвечает, проверим legacy-порт 8080
@@ -199,9 +202,6 @@ def studio_movie(prompt: str, script: str = "") -> str:
             "и не установлен на ПК. Нажмите «⬇ Установить MoneyPrinter» в Студии "
             "или запустите MoneyPrinterTurbo для генерации фильмов."
         )
-    prompt = str(prompt or "").strip()
-    if not prompt:
-        return "Студия-фильм: пустой промпт — ничего не сгенерировано."
     script = str(script or "").strip()
     payload = {"video_script": prompt, "video_material": script or prompt}
     ok, resp = _mp_api(cfg, "post", "/api/v1/video/generate", json=payload)
@@ -337,10 +337,19 @@ def studio_status() -> str:
     """Проверить доступность студии (ComfyUI + MoneyPrinterTurbo)."""
     cfg = _cfg()
     ok, data = _api(cfg, "GET", "/system_stats")
+    mp_up = _mp_up(cfg)
+    if mp_up:
+        mp = f"MoneyPrinterTurbo доступен ({cfg['moneyprinter']})"
+    else:
+        mp_dir = _find_installed_engine_dir("moneyprinter")
+        mp = (
+            f"MoneyPrinterTurbo не доступен ({cfg['moneyprinter']}; установлен в {mp_dir} — нажмите ▶ MoneyPrinter)"
+            if mp_dir else f"MoneyPrinterTurbo не доступен ({cfg['moneyprinter']})"
+        )
     if not ok:
-        mp = "MoneyPrinterTurbo " + (f"доступен ({cfg['moneyprinter']})" if _mp_up(cfg) else f"не доступен ({cfg['moneyprinter']})")
-        return (f"Студия: ComfyUI не доступен на {cfg['comfy']}. "
-                f"Запустите ComfyUI и укажите studio.comfy_url. "
+        c_dir = _find_installed_engine_dir("comfyui")
+        c_hint = f" (установлен в {c_dir} — нажмите ▶ ComfyUI)" if c_dir else " Запустите ComfyUI и укажите studio.comfy_url."
+        return (f"Студия: ComfyUI не доступен на {cfg['comfy']}.{c_hint} "
                 f"{mp}. Причина: {data.get('error', 'не откликается')}.")
     try:
         devices = (data.get("devices") or [{}])[0]
@@ -353,8 +362,6 @@ def studio_status() -> str:
         f"чекпоинтов: {len(avail)}" + (f" ({', '.join(avail[:3])})" if avail else " — нет моделей!")
         if listed else f"модель по умолчанию: {cfg['model'] or 'не задана'}"
     )
-    mp = "MoneyPrinterTurbo " + (f"доступен ({cfg['moneyprinter']})"
-                                 if _mp_up(cfg) else f"не доступен ({cfg['moneyprinter']})")
     return (f"Студия: ComfyUI жив ({cfg['comfy']}), устройство {name}, "
             f"VRAM {vram}, {ck_info}. {mp}.")
 
@@ -691,13 +698,13 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     получает результат. Требует подтверждения. При указании style
     применяется сохранённый пресет стиля (suffix к промпту + настройки).
     """
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Студия: пустой промпт — ничего не сгенерировано."
     cfg = _cfg()
     if not _is_up(cfg):
         return (f"Студия: ComfyUI не доступен на {cfg['comfy']}. "
                 "Запустите ComfyUI перед генерацией фото.")
-    prompt = str(prompt or "").strip()
-    if not prompt:
-        return "Студия: пустой промпт — ничего не сгенерировано."
     ckpt, ckpt_err = _resolve_comfy_checkpoint(cfg, kind="image")
     if ckpt_err:
         return ckpt_err
@@ -910,13 +917,13 @@ def studio_video(prompt: str, script: str = "", frames: int = 16,
     честный пропуск. MoneyPrinterTurbo — отдельный путь (фильмы).
     При указании style применяется сохранённый пресет стиля.
     """
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return "Студия-видео: пустой промпт — ничего не сгенерировано."
     cfg = _cfg()
     if not _is_up(cfg):
         return ("Студия-видео: ComfyUI не доступен на "
                 f"{cfg['comfy']}. Запустите ComfyUI с LTX-Video для генерации видео.")
-    prompt = str(prompt or "").strip()
-    if not prompt:
-        return "Студия-видео: пустой промпт — ничего не сгенерировано."
     ckpt, ckpt_err = _resolve_comfy_checkpoint(cfg, kind="video")
     if ckpt_err:
         return ckpt_err

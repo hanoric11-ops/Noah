@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -118,7 +119,8 @@ class TaskManager:
         ночной режим — вторичный. Код Разум не правит, только предложения.
         """
         first = True
-        while not self._stop.wait(2 if first else PULSE_CHECK_S):
+        first_wait = 0.2 if os.environ.get("PYTEST_CURRENT_TEST") else 30.0
+        while not self._stop.wait(first_wait if first else PULSE_CHECK_S):
             first = False
             try:
                 self._selfdev_beats += 1

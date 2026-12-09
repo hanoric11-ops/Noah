@@ -92,9 +92,20 @@ self.addEventListener("fetch", (event) => {{
 """
 
 
-def build_remote_deck_snapshot(data_dir: str | Path | None = None) -> dict[str, Any]:
+def _active_profile_pwa() -> str:
+    try:
+        from noah import config as cfgmod
+        cfg = cfgmod.load() or {}
+        profs = (cfg.get("profiles") or {}) if isinstance(cfg, dict) else {}
+        return str(profs.get("active") or "default").strip() or "default"
+    except Exception:
+        return "default"
+
+
+def build_remote_deck_snapshot(data_dir: str | Path | None = None, profile: str = "") -> dict[str, Any]:
     """Единый срез Блоков 1–5 для вкладки «Пульт» на телефоне и в PWA."""
     ddir = Path(data_dir) if data_dir else Path(app_data_dir())
+    prof = str(profile or "").strip() or _active_profile_pwa()
 
     media_info: dict[str, Any] = {"ok": False, "title": "", "artist": "", "status": "idle"}
     try:
@@ -108,7 +119,7 @@ def build_remote_deck_snapshot(data_dir: str | Path | None = None) -> dict[str, 
     home_info: dict[str, Any] = {"tasks": [], "notes": [], "tasks_summary": "0 из 0"}
     try:
         from noah.home_widgets import HomeWidgetsStore
-        home_info = HomeWidgetsStore(ddir).snapshot()
+        home_info = HomeWidgetsStore(ddir, profile=prof).snapshot()
     except Exception:
         pass
 
@@ -122,7 +133,7 @@ def build_remote_deck_snapshot(data_dir: str | Path | None = None) -> dict[str, 
     life_info: dict[str, Any] = {}
     try:
         from noah.companion_life import CompanionLifeEngine
-        life_info = CompanionLifeEngine(ddir).status()
+        life_info = CompanionLifeEngine(ddir, profile=prof).status()
     except Exception:
         pass
 
@@ -166,6 +177,7 @@ def execute_remote_deck_action(
 ) -> tuple[int, dict[str, Any]]:
     """Выполнить POST-команду мобильного пульта (медиа, виджеты, workflow, коуч, тишина)."""
     ddir = Path(data_dir) if data_dir else Path(app_data_dir())
+    prof = str(body.get("profile") or "").strip() or _active_profile_pwa()
 
     if path == "/api/media":
         from noah.media_control import control_media, get_now_playing
@@ -175,7 +187,7 @@ def execute_remote_deck_action(
 
     if path == "/api/home":
         from noah.home_widgets import HomeWidgetsStore
-        store = HomeWidgetsStore(ddir)
+        store = HomeWidgetsStore(ddir, profile=prof)
         act = str(body.get("action") or "snapshot").strip().lower()
         if act == "task_add":
             r = store.add_task(str(body.get("title") or ""))
@@ -183,11 +195,20 @@ def execute_remote_deck_action(
         if act == "task_toggle":
             r = store.toggle_task(str(body.get("id") or ""))
             return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+        if act == "task_delete":
+            r = store.delete_task(str(body.get("id") or ""))
+            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+        if act == "tasks_clear_done":
+            r = store.clear_done_tasks()
+            return 200, {**r, "home": store.snapshot()}
         if act == "note_add":
-            r = store.add_note(str(body.get("text") or ""))
+            r = store.add_note(str(body.get("text") or ""), category=str(body.get("category") or "note"))
             return (200 if r.get("ok") else 400), {**r, "home": store.snapshot()}
         if act == "note_toggle":
             r = store.toggle_note(str(body.get("id") or ""))
+            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+        if act == "note_delete":
+            r = store.delete_note(str(body.get("id") or ""))
             return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
         return 200, {"ok": True, "home": store.snapshot()}
 
@@ -197,7 +218,8 @@ def execute_remote_deck_action(
         if not wf_id:
             return 400, {"ok": False, "error": "Укажите id сценария."}
         res = WorkflowEngine(ddir).run_workflow(wf_id)
-        return (200 if res.get("ok") else 404), res
+        not_found = (not res.get("ok")) and ("wf_id" not in res)
+        return (404 if not_found else 200), res
 
     if path == "/api/coach":
         mode = str(body.get("mode") or "coach").strip().lower()
@@ -235,7 +257,7 @@ def execute_remote_deck_action(
 
     if path == "/api/companion_life":
         from noah.companion_life import CompanionLifeEngine
-        eng = CompanionLifeEngine(ddir)
+        eng = CompanionLifeEngine(ddir, profile=prof)
         act = str(body.get("action") or "status").strip().lower()
         if act in ("pulse_now", "evaluate"):
             metrics = None
@@ -247,7 +269,7 @@ def execute_remote_deck_action(
             try:
                 from noah.home_widgets import HomeWidgetsStore, collect_system_metrics
                 metrics = collect_system_metrics()
-                hw = HomeWidgetsStore(ddir).snapshot()
+                hw = HomeWidgetsStore(ddir, profile=prof).snapshot()
                 open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
                 for tk in (hw.get("tasks") or []):
                     if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):

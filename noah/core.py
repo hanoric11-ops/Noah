@@ -855,10 +855,14 @@ class NoahCore:
             journal_log("ядро", "router_reload_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
         try:
-            from noah import llama_server as _ls
-            reconf = _ls.reconfigure_for_config()
-            if not reconf.get("restarted"):
-                _ls.ensure_for_config()
+            _br_rc = (cfg.get("brains") or {})
+            _loc_rc = (_br_rc.get("local") or {}) if isinstance(_br_rc, dict) else {}
+            _rm_rc = str((_br_rc.get("route_mode") if isinstance(_br_rc, dict) else None) or "local_first").strip().lower()
+            if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
+                from noah import llama_server as _ls
+                reconf = _ls.reconfigure_for_config()
+                if not reconf.get("restarted"):
+                    _ls.ensure_for_config()
         except Exception:
             pass
         # Зрение / ScreenWatcher
@@ -2438,7 +2442,10 @@ class NoahCore:
             r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
             low,
         )
-        if m_file and not _re.search(r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй)\b", low):
+        if m_file and not _re.search(
+            r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй|объясни|дополни|исправь|отредактируй|переведи|посчитай)\b",
+            low,
+        ):
             verb = m_file.group(1)
             q = m_file.group(2).strip(" «»\"'")
             if not q:
@@ -3369,13 +3376,19 @@ class NoahCore:
                         "message": "Предпочтение удалено." if ok
                                    else "Не удалось удалить."}
             if action == "contacts.add":
-                self._personal.contacts_add(str(message.get("name", "")),
-                                            str(message.get("phone", "")),
-                                            str(message.get("email", "")),
-                                            str(message.get("note", "")),
-                                            profile=self._profile)
-                return {"ok": True, "kind": "contacts",
-                        "message": "Контакт добавлен."}
+                raw_cid = message.get("id")
+                cid = int(raw_cid) if raw_cid else None
+                saved_id = self._personal.contacts_add(
+                    str(message.get("name", "")),
+                    str(message.get("phone", "")),
+                    str(message.get("email", "")),
+                    str(message.get("note", "")),
+                    profile=self._profile,
+                    item_id=cid,
+                )
+                return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id,
+                        "message": ("Контакт обновлён." if cid else "Контакт добавлен.")
+                        if saved_id > 0 else "Укажите имя контакта."}
             if action == "contacts.delete":
                 ok = self._personal.contacts_delete(int(message.get("id", 0)),
                                                     profile=self._profile)
@@ -3383,8 +3396,11 @@ class NoahCore:
                         "message": "Контакт удалён." if ok
                                    else "Не удалось удалить."}
             if action == "contacts.import":
-                n = self._personal.contacts_import_vcf(
-                    str(message.get("path", "")), profile=self._profile)
+                imp_path = str(message.get("path", "") or "").strip()
+                if imp_path.lower().endswith(".json"):
+                    n = self._personal.contacts_import_json(imp_path, profile=self._profile)
+                else:
+                    n = self._personal.contacts_import_vcf(imp_path, profile=self._profile)
                 return {"ok": n > 0, "kind": "contacts",
                         "message": f"Импортировано контактов: {n}."}
             if action == "contacts.export":
@@ -3836,11 +3852,12 @@ class NoahCore:
             if not txt:
                 return {"ok": False, "action": act, "error": "Пустой текст."}
             msg_out = _clipboard_write(txt)
+            ok_clip = not str(msg_out or "").lower().startswith(("ошибка", "не удалось", "недоступ"))
             return {
-                "ok": True,
+                "ok": ok_clip,
                 "action": act,
                 "message": msg_out,
-                "hud": {"badge": "📋", "title": "В буфере обмена", "text": txt.replace("\n", " ")[:48], "accent": "#10B981"},
+                "hud": {"badge": "📋", "title": "В буфере обмена" if ok_clip else "Ошибка буфера", "text": txt.replace("\n", " ")[:48], "accent": "#10B981" if ok_clip else "#EF4444"},
             }
 
         if act in ("timers_list", "timer_start", "timer_toggle", "timer_delete"):
@@ -3848,8 +3865,10 @@ class NoahCore:
             tmgr = get_timer_manager()
             if act == "timer_start":
                 import math as _math
+                raw_min = message.get("minutes")
+                if isinstance(raw_min, bool):
+                    return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
                 try:
-                    raw_min = message.get("minutes")
                     mins_f = 5.0 if raw_min is None else float(raw_min)
                 except (TypeError, ValueError):
                     return {"ok": False, "action": act, "error": "Некорректная длительность таймера."}
@@ -3910,13 +3929,15 @@ class NoahCore:
             return out
 
         if act == "avatar_beat":
+            import math as _math
             from noah.avatar_effects import compute_audio_beat
             pcm = message.get("pcm")
-            if pcm is not None:
-                lvl = compute_audio_beat(bytes(pcm) if not isinstance(pcm, (bytes, bytearray)) else pcm)
+            if isinstance(pcm, (bytes, bytearray, memoryview)):
+                lvl = compute_audio_beat(bytes(pcm))
             else:
                 try:
-                    lvl = max(0.0, min(1.0, float(message.get("level") or 0.0)))
+                    raw_l = float(message.get("level") or 0.0)
+                    lvl = max(0.0, min(1.0, raw_l)) if _math.isfinite(raw_l) else 0.0
                 except Exception:
                     lvl = 0.0
             return {"ok": True, "action": act, "beat_level": lvl}
@@ -4079,6 +4100,11 @@ class NoahCore:
                                             profile=self._profile)
         except Exception:
             pass
+        try:
+            from noah.actions import reminders as _act_rem
+            _act_rem.set_active_profile(self._profile)
+        except Exception:
+            pass
         if self._mind is not None:
             try:
                 if hasattr(self._mind, "set_profile"):
@@ -4156,6 +4182,19 @@ class NoahCore:
                     self._reminders.rename_profile(old, new)
                 except Exception:
                     pass
+            if getattr(self, "_mind", None) is not None and old != new:
+                try:
+                    self._mind.knowledge.rename_profile(old, new)
+                except Exception:
+                    pass
+            if old != new:
+                try:
+                    from noah.home_widgets import HomeWidgetsStore
+                    HomeWidgetsStore.rename_profile(
+                        getattr(self, "_home_widgets_dir", None), old, new
+                    )
+                except Exception:
+                    pass
             if is_active and old != new:
                 self._reopen_stores(new)
             return {"ok": True, "known": self._profiles_known(),
@@ -4182,10 +4221,15 @@ class NoahCore:
             known.remove(name)
             data = prof.setdefault("data", {})
             data.pop(name, None)
-            if str(prof.get("active", "")) == name:
-                prof["active"] = known[0] if known else "default"
-            from noah.config import save as _save
-            _save(self._config)
+            if not known:
+                known.append("default")
+            was_active = (str(prof.get("active", "")) == name)
+            if was_active:
+                new_active = known[0] if known else "default"
+                prof["active"] = new_active
+                data.setdefault(new_active, {})
+            else:
+                new_active = str(prof.get("active", "") or (known[0] if known else "default"))
             if self._memory is not None:
                 try:
                     self._memory.delete_profile(name)
@@ -4201,8 +4245,29 @@ class NoahCore:
                     self._reminders.delete_profile(name)
                 except Exception:
                     pass
+            if getattr(self, "_mind", None) is not None:
+                try:
+                    self._mind.knowledge.delete_profile(name)
+                except Exception:
+                    pass
+            try:
+                from noah.home_widgets import HomeWidgetsStore
+                HomeWidgetsStore.delete_profile(
+                    getattr(self, "_home_widgets_dir", None), name
+                )
+            except Exception:
+                pass
+            bindings: dict = {}
+            if was_active:
+                self._reopen_stores(new_active)
+                bindings = self._apply_profile_bindings(new_active)
+            from noah.config import save as _save
+            _save(self._config)
             return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", "default"),
+                    "active": prof.get("active", new_active),
+                    "was_active": was_active,
+                    "user_name": self._profile_user_name(),
+                    **bindings,
                     "message": f"Профиль «{name}» удалён."}
         except Exception as exc:
             journal_log("ядро", "profile_delete_error",
@@ -5235,6 +5300,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     # Контрольный повтор, если малая модель всё же выдала почти идентичную строку
                     norm_ans = " ".join(ans.lower().split())
                     if ans and any(" ".join(p.lower().split()) == norm_ans for p in prev_answers):
+                        try:
+                            reset_pkt: dict = {"type": "chat.delta", "text": "", "reset": True}
+                            if message.get("rid") is not None:
+                                reset_pkt["rid"] = str(message.get("rid"))
+                            if pinned_sid:
+                                reset_pkt["session"] = str(pinned_sid)
+                            bus.send(reset_pkt)
+                        except Exception:
+                            pass
                         regen_msgs[0]["content"] += (
                             "\nВАЖНО: Твоя предыдущая попытка совпала с уже показанным ответом! "
                             "Начни с совершенно другого вступления и измени порядок пунктов/примеров."
@@ -5829,7 +5903,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 _r = core._mind.mind_action(action, **kw)
                 # Сразу освежаем состояние, заметки и идеи для панели Разума
                 # (до mind.result, чтобы последним сообщением шины всегда был mind.result)
-                if action in ("remember", "forget", "idea_add", "approve_idea",
+                if action in ("remember", "edit", "forget", "idea_add", "approve_idea",
                               "done_idea", "reject_idea", "evolve_on", "evolve_off",
                               "review_now", "run_module"):
                     try:
@@ -6146,6 +6220,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     kind=str(message.get("kind", "web") or "web"),
                     template=str(message.get("template", "default") or "default"),
                     design_query=str(message.get("design_query", "") or ""),
+                    theme=str(message.get("theme", "") or ""),
                     progress_cb=_prog,
                 )
                 res_ok = not ("уже существует" in msg_out.lower() or "ошибка" in msg_out.lower() or "не удалось" in msg_out.lower())
@@ -6156,6 +6231,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 if os.path.isfile(idx_file):
                     extra["entry_file"] = idx_file
                 extra["apps"] = _collect_apps()
+            elif act in ("files", "start", "stop", "logs", "autofix", "branch", "style") and not slug:
+                res_ok = False
+                msg_out = "Выберите приложение из списка или введите его имя."
             elif act == "files":
                 msg_out = appgen_files(slug)
             elif act == "start":
@@ -6261,9 +6339,10 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 msg_out = archmap_status()
             from noah.actions.archmap import _out_dir
             out_dir = _out_dir()
+            arch_ok = not ("ошибка" in msg_out.lower())
             bus.send({
                 "type": "archmap.result",
-                "ok": True,
+                "ok": arch_ok,
                 "action": act,
                 "message": msg_out,
                 "svg_path": os.path.join(out_dir, "archmap.svg"),
@@ -6537,6 +6616,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     msg_out = json.dumps(wfs, ensure_ascii=False, indent=2)
             elif act == "status":
                 msg_out = format_n8n_status()
+                try:
+                    _eng_st = WorkflowEngine(_data_dir)
+                    _wfs_st = _eng_st.list_workflows()
+                    auto_extra["workflows"] = _wfs_st
+                    auto_extra["active_workflow"] = _wfs_st[0] if _wfs_st else None
+                    auto_extra["kanban"] = _eng_st.kanban_board()
+                except Exception:
+                    pass
             elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
                 msg_out = _n8n_fn(
                     action=act,
@@ -6554,27 +6641,56 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 port = int(((core._config.get("remote") or {}).get("port")) or DEFAULT_PORT)
                 url = f"http://127.0.0.1:{port}/office"
                 auto_extra["office_url"] = url
-                msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+                _rem_srv = getattr(core, "_remote_server", None)
+                _port_open = bool(_rem_srv is not None)
+                if not _port_open:
+                    import socket as _sock
+                    try:
+                        with _sock.create_connection(("127.0.0.1", port), timeout=0.2):
+                            _port_open = True
+                    except Exception:
+                        _port_open = False
+                auto_extra["office_ready"] = _port_open
+                if _port_open:
+                    msg_out = f"Веб-офис Univer и локальные вебхуки: {url}"
+                else:
+                    msg_out = (
+                        f"Веб-офис Univer ({url}) сейчас не запущен: включите "
+                        "«Удалённый пульт / Веб-офис» в Настройках и повторите."
+                    )
             bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
             return
 
         if msg_type == "search_agents.action":
             act = str(message.get("action", "status") or "status").strip().lower()
             msg_out = ""
+            res_ok = True
             if act == "fts_search":
-                idx = core._get_fileindex()
-                items = idx.search_content(str(message.get("query", "") or ""), limit=15)
-                msg_out = (
-                    f"FTS5-поиск ({len(items)}):\n" + "\n".join(
-                        f"• {it.get('name')} — {it.get('path')}"
-                        + (f"\n  {it.get('snippet')}" if it.get("snippet") else "")
-                        for it in items
-                    )
-                ) if items else "Совпадений не найдено."
+                q_fts = str(message.get("query", "") or "").strip()
+                if not q_fts:
+                    res_ok = False
+                    msg_out = "Введите поисковый запрос для полнотекстового поиска (FTS5)."
+                else:
+                    idx = core._get_fileindex()
+                    items = idx.search_content(q_fts, limit=15)
+                    msg_out = (
+                        f"FTS5-поиск ({len(items)}):\n" + "\n".join(
+                            f"• {it.get('name')} — {it.get('path')}"
+                            + (f"\n  {it.get('snippet')}" if it.get("snippet") else "")
+                            for it in items
+                        )
+                    ) if items else "Совпадений не найдено."
             elif act == "ingest_doc":
                 p = str(message.get("path", "") or "").strip()
-                if core._mind is None or not p:
+                if not p:
+                    res_ok = False
                     msg_out = "Укажите путь к документу (.md/.txt/.docx/.pdf)."
+                elif not os.path.isfile(p):
+                    res_ok = False
+                    msg_out = f"Файл не найден: {p}"
+                elif core._mind is None:
+                    res_ok = False
+                    msg_out = "Мозг/память Ноя сейчас не инициализирована."
                 else:
                     res = core._mind.mind_action("ingest_doc", path=p)
                     msg_out = f"Индексация документа: {json.dumps(res, ensure_ascii=False)}"
@@ -6624,15 +6740,21 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     rag.close()
             elif act in ("code_inspect", "code_plan", "code_check"):
                 from noah.code_agent import inspect_workspace, plan_coding_task, run_workspace_checks
-                root_p = str(message.get("path", "") or ".").strip() or "."
+                raw_p = str(message.get("path", "") or ".").strip() or "."
                 q_task = str(message.get("query", "") or "").strip()
+                if os.path.isfile(raw_p):
+                    root_p = os.path.dirname(os.path.abspath(raw_p)) or "."
+                    if act == "code_plan" and os.path.basename(raw_p) not in q_task:
+                        q_task = (f"Файл {os.path.basename(raw_p)}: {q_task}".strip(": "))
+                else:
+                    root_p = raw_p
                 if act == "code_plan":
                     msg_out = json.dumps(plan_coding_task(root_p, q_task), ensure_ascii=False, indent=2)
                 elif act == "code_check":
                     msg_out = json.dumps(run_workspace_checks(root_p, checks=("git_status", "git_diff")), ensure_ascii=False, indent=2)
                 else:
                     msg_out = json.dumps(inspect_workspace(root_p), ensure_ascii=False, indent=2)
-            bus.send({"type": "search_agents.result", "ok": True, "action": act, "message": msg_out})
+            bus.send({"type": "search_agents.result", "ok": res_ok, "action": act, "message": msg_out})
             return
 
         if msg_type == "mind_pro.action":
@@ -6645,6 +6767,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             )
             from noah.actions.code_review import code_review_gate
             msg_out = ""
+            mp_ok = True
             mp_extra: dict = {}
             if act == "status":
                 msg_out = brain_adaptive_status() + "\n\n" + brain_finetune_check()
@@ -6683,18 +6806,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     script_path=str(message.get("script_path", "") or ""),
                     dry_run=bool(message.get("dry_run", False)),
                 )
+                mp_ok = not any(w in msg_out.lower() for w in ("не найден", "ошибка", "не удалось"))
             elif act == "code_review":
                 p = str(message.get("path", "") or "").strip()
                 use_llm = bool(message.get("use_llm", False))
-                msg_out = code_review_gate(path=p, use_llm=use_llm) if p else "Укажите путь к файлу для проверки."
+                if not p:
+                    mp_ok = False
+                    msg_out = "Укажите путь к файлу для проверки."
+                else:
+                    msg_out = code_review_gate(path=p, use_llm=use_llm)
+                    mp_ok = not any(w in msg_out.lower() for w in ("не найден", "ошибка"))
             elif act == "consolidate":
                 if core._mind is None:
+                    mp_ok = False
                     msg_out = "Разум недоступен."
                 else:
                     res = core._mind.mind_action("consolidate", use_brain=bool(message.get("use_brain", False)))
                     msg_out = str(res.get("summary") or json.dumps(res, ensure_ascii=False, indent=2))
             elif act == "checkpoints":
                 if core._mind is None:
+                    mp_ok = False
                     msg_out = "Разум недоступен."
                 else:
                     cps = core._mind.evolution.list_checkpoints(limit=15)
@@ -6708,7 +6839,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                             f"last_recovered={rec.get('last_recovered_from') or 'нет'}"
                         )
                     msg_out = "\n".join(lines)
-            bus.send({"type": "mind_pro.result", "ok": True, "action": act, "message": msg_out, **mp_extra})
+            bus.send({"type": "mind_pro.result", "ok": mp_ok, "action": act, "message": msg_out, **mp_extra})
             return
 
         if msg_type in (
@@ -7235,21 +7366,41 @@ def serve_forever(port: int) -> int:
         pass
     # Локальная модель может запускаться без Ollama: встроенный llama.cpp сервер
     # (noah/llama_server.py) стартует автоматически в фоне, без блокировки.
+    # При cloud_first (если preload_on_start не включён явно) не загружаем 10+ ГБ
+    # модель в ОЗУ/VRAM на старте — запустится по первому локальному запросу.
     _llama_starting_bg = False
-    try:
-        from noah.llama_server import ensure_for_config as _ensure_llama
-        _llama_info = _ensure_llama()
-        if _llama_info.get("started"):
-            _llama_starting_bg = (_llama_info.get("reason") != "уже работает")
-            journal_log("ядро", "llama_server",
-                        detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
-                               f"(порт {_llama_info.get('port')})")
-    except Exception as _le:
-        journal_log("ядро", "llama_server_error",
-                    detail=f"{type(_le).__name__}: {_le}", level="w")
-    if not _llama_starting_bg and getattr(core, "_router", None) is not None:
+    _brains_boot = (core._config.get("brains") or {}) if hasattr(core, "_config") else {}
+    _loc_boot_cfg = (_brains_boot.get("local") or {}) if isinstance(_brains_boot, dict) else {}
+    _route_boot = str((_brains_boot.get("route_mode") if isinstance(_brains_boot, dict) else None) or "local_first").strip().lower()
+    _preload_boot = _loc_boot_cfg.get("preload_on_start") if isinstance(_loc_boot_cfg, dict) else None
+    if _route_boot == "cloud_first" and _preload_boot is not True:
+        journal_log("ядро", "llama_server",
+                    detail="route_mode=cloud_first — отложенный запуск llama.cpp до первого запроса")
+    else:
+        def _boot_llama_delayed() -> None:
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                time.sleep(3.0)
+            try:
+                from noah.llama_server import ensure_for_config as _ensure_llama
+                _llama_info = _ensure_llama()
+                if _llama_info.get("started"):
+                    journal_log("ядро", "llama_server",
+                                detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
+                                       f"(порт {_llama_info.get('port')})")
+            except Exception as _le:
+                journal_log("ядро", "llama_server_error",
+                            detail=f"{type(_le).__name__}: {_le}", level="w")
+
+        _llama_starting_bg = True
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            _boot_llama_delayed()
+        else:
+            threading.Thread(target=_boot_llama_delayed, daemon=True,
+                             name="noah-llama-boot").start()
+    _loc_prov = str(_loc_boot_cfg.get("provider") or "").strip().lower() if isinstance(_loc_boot_cfg, dict) else ""
+    if not _llama_starting_bg and _loc_prov != "llamacpp" and getattr(core, "_router", None) is not None:
         try:
-            core._router.warmup_async(delay_s=0.5)
+            core._router.warmup_async(delay_s=2.0)
         except Exception:
             pass
     # Фоновые службы (надзиратель, наблюдатель, контроль нагрузки) в адаптивном режиме.

@@ -376,16 +376,32 @@ class OllamaProvider:
         return self._resolved_model
 
     # ---------- формат сообщений ----------
+    @staticmethod
+    def _norm_content(val) -> str:
+        if val is None:
+            return ""
+        if isinstance(val, list):
+            parts = []
+            for blk in val:
+                if isinstance(blk, dict):
+                    t = blk.get("text") or blk.get("content") or ""
+                    if t:
+                        parts.append(str(t))
+                elif isinstance(blk, str) and blk:
+                    parts.append(blk)
+            return "\n".join(parts)
+        return str(val)
+
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         out = []
         for m in messages:
             role = m.get("role")
             if role == "system":
-                out.append({"role": "system", "content": m.get("content", "")})
+                out.append({"role": "system", "content": self._norm_content(m.get("content", ""))})
             elif role == "user":
-                out.append({"role": "user", "content": m.get("content", "")})
+                out.append({"role": "user", "content": self._norm_content(m.get("content", ""))})
             elif role == "assistant":
-                entry = {"role": "assistant", "content": m.get("content", "")}
+                entry = {"role": "assistant", "content": self._norm_content(m.get("content", ""))}
                 tcs = m.get("tool_calls") or []
                 if tcs:
                     entry["tool_calls"] = [
@@ -394,7 +410,7 @@ class OllamaProvider:
                     ]
                 out.append(entry)
             elif role == "tool":
-                out.append({"role": "tool", "content": str(m.get("content", ""))})
+                out.append({"role": "tool", "content": self._norm_content(m.get("content", ""))})
         return out
 
     # ---------- основной вызов ----------
@@ -446,8 +462,9 @@ class OllamaProvider:
         if self.fast and self._is_thinking_model() and conv:
             for m in conv:
                 if m.get("role") == "system":
-                    if "/no_think" not in m["content"]:
-                        m["content"] = m["content"].rstrip() + "\n/no_think"
+                    sc = str(m.get("content") or "")
+                    if "/no_think" not in sc:
+                        m["content"] = sc.rstrip() + "\n/no_think"
                     break
         payload = {
             "model": self.model(),

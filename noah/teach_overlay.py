@@ -313,9 +313,12 @@ class TeachGuideEngine:
                 elif isinstance(raw, dict) and (raw.get("instruction") or raw.get("title")):
                     rect_val = raw.get("rect")
                     rect_tuple = None
-                    if isinstance(rect_val, (list, tuple)) and len(rect_val) == 4:
+                    if isinstance(rect_val, (list, tuple)) and len(rect_val) == 4 and not any(isinstance(v, bool) for v in rect_val):
                         try:
-                            rect_tuple = (int(rect_val[0]), int(rect_val[1]), max(24, int(rect_val[2])), max(24, int(rect_val[3])))
+                            import math as _math
+                            rnums = [float(v) for v in rect_val]
+                            if all(_math.isfinite(n) for n in rnums):
+                                rect_tuple = (int(round(rnums[0])), int(round(rnums[1])), max(24, int(round(rnums[2]))), max(24, int(round(rnums[3]))))
                         except Exception:
                             rect_tuple = None
                     steps.append(
@@ -402,8 +405,14 @@ def resolve_hint_rect(
     explicit_rect: tuple[int, int, int, int] | list[int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Преобразовать семантическую подсказку цели в экранный прямоугольник (x, y, w, h)."""
-    if isinstance(explicit_rect, (tuple, list)) and len(explicit_rect) == 4:
-        return (int(explicit_rect[0]), int(explicit_rect[1]), max(32, int(explicit_rect[2])), max(32, int(explicit_rect[3])))
+    if isinstance(explicit_rect, (tuple, list)) and len(explicit_rect) == 4 and not any(isinstance(v, bool) for v in explicit_rect):
+        try:
+            import math as _math
+            nums = [float(v) for v in explicit_rect]
+            if all(_math.isfinite(n) for n in nums):
+                return (int(round(nums[0])), int(round(nums[1])), max(32, int(round(nums[2]))), max(32, int(round(nums[3]))))
+        except (TypeError, ValueError, OverflowError):
+            pass
     h = str(hint or "center").strip().lower()
     if h == "island":
         w, hh = 320, 62

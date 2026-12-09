@@ -106,7 +106,7 @@ def default_roots() -> list[Path]:
 # глубина рекурсии по умолчанию — не уходить в бесконечные деревья
 DEFAULT_DEPTH = 16
 MAX_DEPTH = 32
-SCAN_PAUSE_S = 0.045
+SCAN_PAUSE_S = 0.08
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
 
@@ -524,13 +524,13 @@ class FileIndex:
         return out
 
     _TEXT_CONTENT_EXTS = frozenset({
-        ".txt", ".md", ".py", ".json", ".csv", ".log", ".ini", ".cfg",
-        ".yaml", ".yml", ".toml", ".html", ".css", ".js", ".ts", ".sql",
+        ".txt", ".md", ".py", ".csv", ".ini", ".cfg",
+        ".yaml", ".yml", ".toml",
     })
 
     @staticmethod
     def _read_snippet_for_fts(path: str, ext: str, size: int) -> str:
-        if ext.lower() not in FileIndex._TEXT_CONTENT_EXTS or size <= 0 or size > 131072:
+        if ext.lower() not in FileIndex._TEXT_CONTENT_EXTS or size <= 0 or size > 65536:
             return ""
         try:
             return Path(path).read_text(encoding="utf-8", errors="ignore")[:8000].replace("ё", "е").replace("Ё", "Е")
@@ -586,7 +586,7 @@ class FileIndex:
         self._idle = threading.Event()
         self._idle.set()
         if not os.environ.get("PYTEST_CURRENT_TEST") and not self._rebuild_pending:
-            self._rescan.wait(4.0)
+            self._rescan.wait(25.0)
             self._rescan.clear()
         while not self._stop.is_set():
             self._idle.clear()
@@ -609,9 +609,15 @@ class FileIndex:
         if low in self._exclude:
             return True
         if is_dir and low in (
-            "system volume information", "$recycle.bin", "winsxs",
-            "recovery", "perflogs", "msocache", "config.msi",
-            "node_modules", "__pycache__", ".git", ".venv",
+            "system volume information", "$recycle.bin", "$windows.~bt", "$windows.~ws",
+            "winsxs", "recovery", "perflogs", "msocache", "config.msi",
+            "windows", "programdata", "appdata", "windowsapps", "onedrivetemp",
+            "program files", "program files (x86)",
+            "temp", "tmp", "cache", "caches", "crashdumps",
+            "node_modules", "__pycache__", ".git", ".venv", "venv",
+            ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+            ".nuget", ".gradle", ".cargo", ".rustup", ".vscode",
+            "site-packages", "dist-packages", "steamapps", "epic games",
         ):
             return True
         return False
@@ -730,7 +736,7 @@ class FileIndex:
                                 else:
                                     self._upsert(entry.path, entry.name, st)
                             n += 1
-                            if n % 500 == 0:
+                            if n % 250 == 0:
                                 time.sleep(SCAN_PAUSE_S)
                             if self._max_files > 0 and self._count >= self._max_files:
                                 return n

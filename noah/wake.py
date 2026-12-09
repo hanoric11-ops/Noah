@@ -347,11 +347,26 @@ class WakeListener:
 
     def _resample(self, a, src: int, dst: int = 16000):
         import numpy as np
-        if src == dst or len(a) == 0:
+        m = len(a)
+        if src == dst or m == 0:
             return a
-        n = max(1, int(round(len(a) * dst / float(src))))
-        idx = np.linspace(0, len(a) - 1, n)
-        return np.interp(idx, np.arange(len(a)), a).astype(np.float32)
+        if src > dst and src % dst == 0:
+            step = src // dst
+            return np.asarray(a[::step], dtype=np.float32)
+        n = max(1, int(round(m * dst / float(src))))
+        cache = getattr(self, "_resample_cache", None)
+        if cache is None:
+            cache = {}
+            self._resample_cache = cache
+        key = (int(src), int(dst), m)
+        pair = cache.get(key)
+        if pair is None:
+            pair = (np.linspace(0, m - 1, n), np.arange(m))
+            if len(cache) > 8:
+                cache.clear()
+            cache[key] = pair
+        idx, xp = pair
+        return np.interp(idx, xp, a).astype(np.float32)
 
     _NO_META = {"text": "", "no_speech_prob": 1.0, "avg_logprob": -9.0,
                 "seconds": 0.0}

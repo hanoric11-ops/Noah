@@ -51,7 +51,11 @@ _MEETING_URL_RE = re.compile(
 
 def fmt_duration(seconds: float) -> str:
     """Отформатировать длительность в MM:SS или HH:MM:SS."""
-    sec = max(0, int(round(float(seconds))))
+    try:
+        val = float(seconds or 0.0)
+        sec = 0 if not math.isfinite(val) else max(0, int(round(val)))
+    except (TypeError, ValueError, OverflowError):
+        sec = 0
     h = sec // 3600
     m = (sec % 3600) // 60
     s = sec % 60
@@ -62,7 +66,11 @@ def fmt_duration(seconds: float) -> str:
 
 def fmt_bytes(size: int | float) -> str:
     """Человекочитаемый размер файла (Б / КБ / МБ / ГБ)."""
-    val = float(max(0.0, float(size or 0)))
+    try:
+        raw = float(size or 0.0)
+        val = 0.0 if not math.isfinite(raw) else max(0.0, raw)
+    except (TypeError, ValueError, OverflowError):
+        val = 0.0
     for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
         if val < 1024.0 or unit == "ТБ":
             return f"{val:.1f} {unit}" if unit in ("ГБ", "ТБ") else f"{val:.0f} {unit}"
@@ -185,8 +193,12 @@ class TimerManager:
         cur = time.monotonic() if now is None else float(now)
         try:
             if seconds is not None:
+                if isinstance(seconds, bool):
+                    raise ValueError("bool seconds")
                 raw_sec = float(seconds)
             else:
+                if isinstance(minutes, bool):
+                    raise ValueError("bool minutes")
                 raw_sec = float(minutes) * 60.0
             if not math.isfinite(raw_sec):
                 raw_sec = 60.0
@@ -229,9 +241,21 @@ class TimerManager:
                 continue
             seen.add(tid)
             try:
-                rem = max(0.0, float(raw.get("remaining_sec") or 0.0))
-                dur = max(1, int(raw.get("duration_sec") or max(1.0, rem)))
-            except (TypeError, ValueError):
+                raw_rem = raw.get("remaining_sec")
+                if isinstance(raw_rem, bool):
+                    continue
+                rem_f = float(raw_rem or 0.0)
+                if not math.isfinite(rem_f):
+                    continue
+                rem = max(0.0, rem_f)
+                raw_dur = raw.get("duration_sec")
+                if isinstance(raw_dur, bool):
+                    continue
+                dur_f = float(raw_dur if raw_dur is not None else max(1.0, rem))
+                if not math.isfinite(dur_f):
+                    continue
+                dur = max(1, int(round(dur_f)))
+            except (TypeError, ValueError, OverflowError):
                 continue
             paused = bool(raw.get("paused"))
             if rem <= 0.0:
@@ -327,12 +351,15 @@ class TimerManager:
     @staticmethod
     def _format_timer(t: dict[str, Any], cur: float, rem_override: float | None = None) -> dict[str, Any]:
         dur = max(1.0, float(t.get("duration_sec") or 1))
+        if not math.isfinite(dur):
+            dur = 1.0
         if rem_override is not None:
-            rem = rem_override
+            rem = float(rem_override)
         elif t.get("paused"):
-            rem = max(0.0, float(t.get("remaining_sec") or 0.0))
+            rem = float(t.get("remaining_sec") or 0.0)
         else:
-            rem = max(0.0, float(t.get("end_ts") or 0.0) - cur)
+            rem = float(t.get("end_ts") or 0.0) - cur
+        rem = 0.0 if not math.isfinite(rem) else max(0.0, rem)
         prog = max(0.0, min(1.0, (dur - rem) / dur))
         return {
             "id": str(t["id"]),
@@ -485,9 +512,12 @@ class KeepAwakeController:
     ) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
         try:
-            mf = float(duration_min or 0)
-            mins = 0 if not math.isfinite(mf) else max(0, min(1440, int(round(mf))))
-        except (TypeError, ValueError):
+            if isinstance(duration_min, bool):
+                mins = 0
+            else:
+                mf = float(duration_min or 0)
+                mins = 0 if not math.isfinite(mf) else max(0, min(1440, int(round(mf))))
+        except (TypeError, ValueError, OverflowError):
             mins = 0
         with self._lock:
             self._enabled = True

@@ -137,11 +137,11 @@ def _clean_ocr_text(text: str) -> str:
         s = re.sub(r"\s+", " ", raw).strip()
         if not s:
             continue
-        # Отбрасываем одиночные нечитаемые глифы вроде «|», «[ ]», «_ -»
-        alnum = re.findall(r"[а-яёА-ЯЁa-zA-Z0-9]", s)
+        # Отбрасываем одиночные нечитаемые глифы вроде «|», «[ ]», «_ -», сохраняя любые письма мира (CJK/арабский/и др.)
+        alnum = [ch for ch in s if ch.isalnum()]
         if not alnum:
             continue
-        if len(s) <= 2 and len(alnum) <= 1 and not s[0].isdigit():
+        if len(s) <= 2 and len(alnum) <= 1 and not s[0].isdigit() and ord(alnum[0]) < 0x3000:
             continue
         lines.append(s)
     return "\n".join(lines).strip()
@@ -161,6 +161,8 @@ def _is_already_target_language(src: str, lang: str) -> bool:
         return (cyr / total) >= 0.75 and len(eng_words) < 4
     if lang == "en":
         return (lat / total) >= 0.85 and cyr < 3
+    if lang in ("zh", "ja"):
+        return (cjk / total) >= 0.75
     return False
 
 
@@ -227,13 +229,13 @@ def translate_text(
         )
         reply, _tools, model_label = _chat_fn(_msgs, **_kw)
         translated = str(reply or "").strip()
-        if not translated:
+        if not translated or translated.lower().startswith(("ошибка", "error:", "(no response", "не удалось подключ")):
             return {
                 "ok": False,
                 "source_text": src,
                 "translated_text": "",
                 "target_lang": lang,
-                "error": "Модель вернула пустой перевод.",
+                "error": translated or "Модель вернула пустой перевод.",
             }
         return {
             "ok": True,

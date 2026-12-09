@@ -856,11 +856,17 @@ class IslandModel:
 
     def set_confirm_pending(self, req: dict | None) -> None:
         if isinstance(req, dict) and req.get("id"):
+            try:
+                ts_val = float(req.get("ts") or time.monotonic())
+                if not math.isfinite(ts_val):
+                    ts_val = time.monotonic()
+            except (TypeError, ValueError):
+                ts_val = time.monotonic()
             self.confirm_pending = {
                 "id": str(req["id"]),
                 "action": str(req.get("action") or ""),
                 "title": str(req.get("title") or "Разрешить действие?"),
-                "ts": float(req.get("ts") or time.monotonic()),
+                "ts": ts_val,
             }
             self.last_activity_ts = time.monotonic()
         else:
@@ -1071,7 +1077,11 @@ class IslandModel:
             if isinstance(raw, dict):
                 name = str(raw.get("name") or os.path.basename(str(raw.get("path") or ""))).strip()
                 path = str(raw.get("path") or "").strip()
-                size = int(raw.get("size") or 0)
+                try:
+                    sf = float(raw.get("size") or 0)
+                    size = max(0, int(round(sf))) if math.isfinite(sf) else 0
+                except (TypeError, ValueError, OverflowError):
+                    size = 0
             else:
                 path = str(raw or "").strip()
                 name = os.path.basename(path)
@@ -1577,8 +1587,16 @@ class IslandModel:
 
         # 7. Ближайшее напоминание (с авто-определением ссылки на созвон)
         if isinstance(self.upcoming_reminder, dict) and self.upcoming_reminder.get("text"):
-            due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
-            when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else ptxt["rem_soon"]
+            try:
+                due_ts = float(self.upcoming_reminder.get("due_ts") or 0.0)
+                if not math.isfinite(due_ts) or due_ts < 0:
+                    due_ts = 0.0
+            except (TypeError, ValueError):
+                due_ts = 0.0
+            try:
+                when = time.strftime("%H:%M", time.localtime(due_ts)) if due_ts > 0 else ptxt["rem_soon"]
+            except (OSError, ValueError, OverflowError):
+                when = ptxt["rem_soon"]
             rtext = str(self.upcoming_reminder.get("text") or "").strip()
             rid = self.upcoming_reminder.get("id")
             return {
@@ -1643,6 +1661,9 @@ def create_island_widget(parent=None):
         QPen,
         QRadialGradient,
     )
+    import PySide6.QtWidgets as _qtwidgets
+    _QLayout = getattr(_qtwidgets, "QLayout", None)
+    _QSizePolicy = getattr(_qtwidgets, "QSizePolicy", None)
     from PySide6.QtWidgets import (
         QApplication,
         QFileDialog,
@@ -1813,8 +1834,8 @@ def create_island_widget(parent=None):
         _MINIMAL_W = 216
         _MINIMAL_H = 34
         _EXPANDED_W = 548
-        _EXPANDED_H = 250
-        _LEGEND_H = 294
+        _EXPANDED_H = 264
+        _LEGEND_H = 310
 
         def __init__(self, p=None) -> None:
             super().__init__(p)
@@ -1822,6 +1843,8 @@ def create_island_widget(parent=None):
             self._expanded = False
             self._legend_open = False
             self._anim_t = 0.0
+            self._hover_rearm_ts = 0.0
+            self._hud_poll_seq = 0
             self._accent = "#06B6D4"
             self._cur_accent = QColor("#06B6D4")
             self._pomo_progress = 0.0
@@ -1872,6 +1895,8 @@ def create_island_widget(parent=None):
             self.setFixedSize(self._COMPACT_W, self._COMPACT_H)
 
             root = QVBoxLayout(self)
+            if _QLayout is not None and hasattr(root, "setSizeConstraint") and hasattr(_QLayout, "SetNoConstraint"):
+                root.setSizeConstraint(_QLayout.SetNoConstraint)
             root.setContentsMargins(14, 6, 14, 8)
             root.setSpacing(5)
 
@@ -2443,6 +2468,26 @@ def create_island_widget(parent=None):
             extra_v.addWidget(self._legend_frame)
 
             self._extra_row.hide()
+            for _cw in (
+                self._extra_row,
+                self._tabs_stack,
+                pg_home,
+                pg_shelf,
+                pg_timers,
+                pg_stats,
+                pg_clip,
+                self._shelf_list,
+                self._timers_list,
+                self._mixer_list,
+                self._clip_list,
+            ):
+                if hasattr(_cw, "setMinimumSize"):
+                    _cw.setMinimumSize(0, 0)
+            if _QSizePolicy is not None and hasattr(_QSizePolicy, "Expanding") and hasattr(_QSizePolicy, "Ignored"):
+                if hasattr(self._extra_row, "setSizePolicy"):
+                    self._extra_row.setSizePolicy(_QSizePolicy.Expanding, _QSizePolicy.Ignored)
+                if hasattr(self._tabs_stack, "setSizePolicy"):
+                    self._tabs_stack.setSizePolicy(_QSizePolicy.Expanding, _QSizePolicy.Ignored)
             root.addWidget(self._extra_row, 1)
 
             self._collapse_timer = QTimer(self)
@@ -2849,6 +2894,8 @@ def create_island_widget(parent=None):
             max_x = max(geo.x() + 12, geo.right() - self.width() - 12)
             x = max(geo.x() + 12, min(max_x, x))
             y = geo.y() + 8
+            if hasattr(self, "x") and hasattr(self, "y") and self.x() == x and self.y() == y:
+                return
             self.move(x, y)
 
         def _sync_anim_timer(self) -> None:
@@ -2884,17 +2931,28 @@ def create_island_widget(parent=None):
             cw, ch = self._compact_size()
             w = int(round(cw + (self._EXPANDED_W - cw) * eased))
             h = int(round(ch + (self._target_expanded_h() - ch) * eased))
+            # Скрываем _extra_row ДО сжатия окна, чтобы Qt Layout на Windows
+            # не удерживал минимальную высоту ~247 px (QWindowsWindow::setGeometry loop).
+            want_extra = bool(self._expanded and self._anim_t >= 0.72)
+            if self._extra_row.isVisible() != want_extra:
+                self._extra_row.setVisible(want_extra)
             if self.width() != w or self.height() != h:
                 self.setFixedSize(w, h)
                 self.place_default()
-            self._extra_row.setVisible(self._anim_t >= 0.35 or self._expanded)
 
             tc = QColor(self._accent)
-            self._cur_accent = QColor(
-                int(round(self._cur_accent.red() + (tc.red() - self._cur_accent.red()) * 0.22)),
-                int(round(self._cur_accent.green() + (tc.green() - self._cur_accent.green()) * 0.22)),
-                int(round(self._cur_accent.blue() + (tc.blue() - self._cur_accent.blue()) * 0.22)),
-            )
+            if (
+                abs(tc.red() - self._cur_accent.red()) <= 3
+                and abs(tc.green() - self._cur_accent.green()) <= 3
+                and abs(tc.blue() - self._cur_accent.blue()) <= 3
+            ):
+                self._cur_accent = QColor(tc)
+            else:
+                self._cur_accent = QColor(
+                    int(round(self._cur_accent.red() + (tc.red() - self._cur_accent.red()) * 0.22)),
+                    int(round(self._cur_accent.green() + (tc.green() - self._cur_accent.green()) * 0.22)),
+                    int(round(self._cur_accent.blue() + (tc.blue() - self._cur_accent.blue()) * 0.22)),
+                )
             self._wave_phase = (self._wave_phase + 0.24) % 62.83
             self._pet_frame = int(self._wave_phase * 1.4) & 3
             self.update()
@@ -2907,11 +2965,15 @@ def create_island_widget(parent=None):
                 return
             self._expanded = expanded
             if expanded:
-                self._extra_row.show()
+                if self._anim_t >= 0.72:
+                    self._extra_row.show()
                 if self.model.active_tab == "clipboard":
                     self.clipboard_refresh_requested.emit()
                 elif self.model.active_tab == "stats":
                     self.app_mixer_refresh_requested.emit()
+            else:
+                self._hover_rearm_ts = time.monotonic() + 0.35
+                self._extra_row.hide()
             self._sync_anim_timer()
             self.update()
 
@@ -2924,20 +2986,25 @@ def create_island_widget(parent=None):
         def _poll_system_hud(self) -> None:
             if self._user_hidden:
                 return
-            # 1. Fullscreen auto-hide (с учётом геометрии текущего экрана и исключением Ноя)
-            try:
-                from noah.ui.window_perch import ScreenBounds, enumerate_desktop_windows, is_fullscreen_app_active
-                scr = self._target_screen()
-                sb = None
-                if scr is not None:
-                    g = scr.geometry()
-                    sb = ScreenBounds(int(g.x()), int(g.y()), int(g.right() + 1), int(g.bottom() + 1))
-                wins = enumerate_desktop_windows(
-                    exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
-                )
-                self.model.set_fullscreen_active(bool(is_fullscreen_app_active(wins, sb)))
-            except Exception:
-                pass
+            # 1. Fullscreen auto-hide: опрашиваем раз в 3 с (меньше Win32 EnumWindows)
+            seq = int(getattr(self, "_hud_poll_seq", 0))
+            self._hud_poll_seq = (seq + 1) % 3
+            if bool(getattr(self.model, "auto_hide_fullscreen", True)) and seq == 0:
+                try:
+                    from noah.ui.window_perch import ScreenBounds, enumerate_desktop_windows, is_fullscreen_app_active
+                    scr = self._target_screen()
+                    sb = None
+                    if scr is not None:
+                        g = scr.geometry()
+                        sb = ScreenBounds(int(g.x()), int(g.y()), int(g.right() + 1), int(g.bottom() + 1))
+                    wins = enumerate_desktop_windows(
+                        exclude_titles=("Ной", "Noah", "NoahIsland", "Noah Avatar", "Аватар Ной"),
+                    )
+                    self.model.set_fullscreen_active(bool(is_fullscreen_app_active(wins, sb)))
+                except Exception:
+                    pass
+            elif not bool(getattr(self.model, "auto_hide_fullscreen", True)):
+                self.model.set_fullscreen_active(False)
             # 2. Windows CapsLock HUD
             if os.name == "nt":
                 try:
@@ -3377,7 +3444,7 @@ def create_island_widget(parent=None):
 
         def enterEvent(self, event) -> None:  # noqa: N802
             self._collapse_timer.stop()
-            if self.model.hover_to_expand:
+            if self.model.hover_to_expand and time.monotonic() >= float(getattr(self, "_hover_rearm_ts", 0.0)):
                 self._set_expanded(True)
             super().enterEvent(event)
 

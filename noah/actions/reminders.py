@@ -4,12 +4,38 @@ from noah.actions import Action, register
 from noah.reminders import ReminderStore, parse_due, fmt_local
 
 _store: ReminderStore | None = None
+_active_profile: str | None = None
+
+
+def _resolve_active_profile() -> str:
+    if _active_profile:
+        return _active_profile
+    try:
+        from noah import config as cfgmod
+        cfg = cfgmod.load() or {}
+        prof = str((cfg.get("profiles") or {}).get("active") or "").strip()
+        if prof:
+            return prof
+    except Exception:
+        pass
+    return "default"
+
+
+def set_active_profile(profile: str) -> None:
+    """Синхронизировать профиль action-магазина напоминаний с ядром."""
+    global _active_profile
+    _active_profile = str(profile or "default").strip() or "default"
+    if _store is not None:
+        _store.profile = _active_profile
 
 
 def get_store() -> ReminderStore:
     global _store
+    prof = _resolve_active_profile()
     if _store is None:
-        _store = ReminderStore(DATA_DIR / "reminders.db")
+        _store = ReminderStore(DATA_DIR / "reminders.db", profile=prof)
+    elif _store.profile != prof:
+        _store.profile = prof
     return _store
 
 

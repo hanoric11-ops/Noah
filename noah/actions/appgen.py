@@ -119,7 +119,8 @@ def appgen_status() -> str:
 
 def appgen_generate(name: str, description: str = "", kind: str = "web",
                     template: str = "default", use_llm: bool = True,
-                    design_query: str = "", progress_cb=None) -> str:
+                    design_query: str = "", theme: str = "",
+                    progress_cb=None) -> str:
     """Создать приложение по описанию (confirm).
 
     kind: 'web' (статичный HTML/CSS/JS прототип), 'fullstack' (веб-приложение
@@ -199,6 +200,24 @@ def appgen_generate(name: str, description: str = "", kind: str = "web",
         except Exception as exc:
             return f"Генератор: ошибка записи {fname} — {exc}"
     design_note = ""
+    tname = str(theme or "").strip().lower()
+    if tname in _THEMES and kind in ("web", "fullstack") and "style.css" in files:
+        try:
+            css_p = os.path.join(target, "style.css")
+            css_src = open(css_p, encoding="utf-8").read()
+            cur_vars = _extract_css_vars(css_src)
+            for tk, tv in _THEMES[tname].items():
+                cur_vars[f"--{tk}"] = tv
+            root_block = ":root{" + ";".join(f"{k}:{v}" for k, v in cur_vars.items()) + "}"
+            if re.search(r":root\s*\{[^}]*\}", css_src, re.DOTALL):
+                css_new = re.sub(r":root\s*\{[^}]*\}", root_block, css_src, count=1, flags=re.DOTALL)
+            else:
+                css_new = root_block + "\n" + css_src
+            with open(css_p, "w", encoding="utf-8") as f:
+                f.write(css_new)
+            design_note += f", тема: {tname}"
+        except Exception:
+            pass
     dq = str(design_query or "").strip()
     if dq and kind in ("web", "fullstack") and "style.css" in files:
         try:
@@ -1302,6 +1321,55 @@ def _validate_generated_bundle(files: dict[str, str], kind: str) -> bool:
     return True
 
 
+class _EmbeddedHttpRunner:
+    """Адаптер встроенного ThreadingHTTPServer для web-прототипов в exe-сборке."""
+
+    def __init__(self, app_dir: str, port: int, logs) -> None:
+        import functools
+        import http.server
+        import threading
+
+        class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                try:
+                    logs.append(format % args)
+                except Exception:
+                    pass
+
+        handler = functools.partial(_QuietHandler, directory=app_dir)
+        self._srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        self._stopped = False
+        self.pid = os.getpid()
+        self.returncode = None
+        self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True, name="noah-appgen-httpd")
+        self._thread.start()
+        logs.append(f"Встроенный HTTP-сервер запущен на http://127.0.0.1:{port} ({app_dir})")
+
+    def poll(self):
+        return 0 if self._stopped else None
+
+    def terminate(self) -> None:
+        if not self._stopped:
+            self._stopped = True
+            self.returncode = 0
+            try:
+                self._srv.shutdown()
+            except Exception:
+                pass
+            try:
+                self._srv.server_close()
+            except Exception:
+                pass
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout or 2)
+        return 0
+
+    def kill(self) -> None:
+        self.terminate()
+
+
 def appgen_start(slug: str, port: int = 0) -> dict:
     """Запустить приложение в управляемом режиме с захватом логов stdout/stderr."""
     import collections
@@ -1324,19 +1392,55 @@ def appgen_start(slug: str, port: int = 0) -> dict:
         }
     k = _app_kind(app_dir)
     chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
+    is_frozen = bool(getattr(sys, "frozen", False))
+    py_exe = (
+        (shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
+        if is_frozen else sys.executable
+    )
+    logs: collections.deque[str] = collections.deque(maxlen=200)
+
+    if k == "web" and not py_exe:
+        try:
+            proc = _EmbeddedHttpRunner(app_dir, chosen_port, logs)
+            url = f"http://127.0.0.1:{chosen_port}"
+            _APP_PROCS[slug] = {
+                "proc": proc,
+                "port": chosen_port,
+                "url": url,
+                "kind": k,
+                "logs": logs,
+                "started_at": time.time(),
+            }
+            return {
+                "ok": True,
+                "slug": slug,
+                "kind": k,
+                "port": chosen_port,
+                "url": url,
+                "pid": proc.pid,
+                "message": f"Приложение '{slug}' ({k}) запущено: {url}",
+            }
+        except Exception as exc:
+            return {"ok": False, "message": f"Не удалось поднять HTTP-сервер для '{slug}': {exc}"}
+
+    if not py_exe:
+        return {
+            "ok": False,
+            "message": f"Для запуска '{slug}' ({k}) в exe-сборке требуется Python в PATH.",
+        }
+
     if k == "fullstack":
-        cmd = [sys.executable, "-u", os.path.join(app_dir, "server.py"), str(chosen_port)]
+        cmd = [py_exe, "-u", os.path.join(app_dir, "server.py"), str(chosen_port)]
         url = f"http://127.0.0.1:{chosen_port}"
     elif k == "web":
-        cmd = [sys.executable, "-u", "-m", "http.server", str(chosen_port), "--directory", app_dir]
+        cmd = [py_exe, "-u", "-m", "http.server", str(chosen_port), "--directory", app_dir]
         url = f"http://127.0.0.1:{chosen_port}"
     elif k == "python":
-        cmd = [sys.executable, "-u", os.path.join(app_dir, "main.py")]
+        cmd = [py_exe, "-u", os.path.join(app_dir, "main.py")]
         url = ""
     else:
         return {"ok": False, "message": f"Неизвестный тип приложения '{slug}'."}
 
-    logs: collections.deque[str] = collections.deque(maxlen=200)
     try:
         proc = subprocess.Popen(
             cmd,
@@ -1361,6 +1465,17 @@ def appgen_start(slug: str, port: int = 0) -> dict:
 
     t = threading.Thread(target=_pump, daemon=True, name=f"noah-appgen-{slug}")
     t.start()
+    time.sleep(0.25)
+    rc = proc.poll()
+    if rc is not None:
+        tail = "\n".join(list(logs)[-15:]).strip()
+        return {
+            "ok": False,
+            "slug": slug,
+            "kind": k,
+            "message": f"Приложение '{slug}' завершилось при запуске (код {rc})"
+            + (f":\n{tail}" if tail else "."),
+        }
     _APP_PROCS[slug] = {
         "proc": proc,
         "port": chosen_port if url else 0,

@@ -331,6 +331,11 @@ def load_onnx(path: str, opts=None, providers: list[str] | None = None):
             sess_opts.log_severity_level = 3
         except Exception:
             pass
+    for _k in ("session.intra_op.allow_spinning", "session.inter_op.allow_spinning"):
+        try:
+            sess_opts.add_session_config_entry(_k, "0")
+        except Exception:
+            pass
     if "DmlExecutionProvider" in provs:
         # DirectML в ONNX Runtime требует отключённый mem_pattern
         try:

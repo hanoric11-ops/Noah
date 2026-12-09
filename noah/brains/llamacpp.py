@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
+from urllib.parse import urlparse
 
 from noah.brains.ollama_local import FallbackNeeded, GenerationCancelled, strip_think
 from noah.brains.openai_cloud import OpenAICompatProvider, ROLE_LABELS
@@ -227,6 +230,38 @@ class LlamaCppProvider(OpenAICompatProvider):
             raise FallbackNeeded("Пустой ответ локального llama.cpp")
         return content, tcs
 
+    def _maybe_lazy_start_server(self, cancel_event=None) -> bool:
+        """Лениво поднять локальный llama-server, если он был отложен (напр. при cloud_first)."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        if self.role not in ("", "main"):
+            return False
+        try:
+            parsed = urlparse(self.base_url)
+            host = (parsed.hostname or "").lower()
+            port = int(parsed.port or 8080)
+        except Exception:
+            return False
+        if host not in ("127.0.0.1", "localhost"):
+            return False
+        try:
+            from noah import llama_server as _ls
+            if _ls.is_up(port, timeout=0.4):
+                return True
+            info = _ls.ensure_for_config()
+            if not info.get("started"):
+                return False
+            deadline = time.monotonic() + 25.0
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
+                if _ls.is_up(int(info.get("port") or port), timeout=0.4):
+                    return True
+                time.sleep(0.35)
+        except Exception:
+            return False
+        return False
+
     def chat(self, messages: list[dict], tools: list[dict] | None,
              on_delta=None, cancel_event=None,
              temperature: float | None = None) -> tuple[str, list[dict]]:
@@ -250,7 +285,12 @@ class LlamaCppProvider(OpenAICompatProvider):
             payload["tools"] = tools
 
         if on_delta is not None:
-            return self._stream_chat(url, payload, on_delta, cancel_event=cancel_event)
+            try:
+                return self._stream_chat(url, payload, on_delta, cancel_event=cancel_event)
+            except FallbackNeeded as e:
+                if "недоступ" in str(e).lower() and self._maybe_lazy_start_server(cancel_event=cancel_event):
+                    return self._stream_chat(url, payload, on_delta, cancel_event=cancel_event)
+                raise
 
         try:
             r = requests.post(
@@ -260,7 +300,18 @@ class LlamaCppProvider(OpenAICompatProvider):
                 timeout=(8, self.timeout_s),
             )
         except requests.exceptions.RequestException as e:
-            raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
+            if self._maybe_lazy_start_server(cancel_event=cancel_event):
+                try:
+                    r = requests.post(
+                        url,
+                        headers=self._headers(),
+                        json=payload,
+                        timeout=(8, self.timeout_s),
+                    )
+                except requests.exceptions.RequestException as e2:
+                    raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e2.__class__.__name__}")
+            else:
+                raise FallbackNeeded(f"Локальный llama.cpp сервер недоступен: {e.__class__.__name__}")
         if r.status_code != 200:
             err_txt = (r.text or "")[:300]
             if r.status_code == 400 and tools:

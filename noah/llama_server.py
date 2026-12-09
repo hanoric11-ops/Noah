@@ -323,6 +323,32 @@ def _find_bin_compat(flavor: str = "auto") -> Path | None:
     return find_server_binary()
 
 
+def should_warmup_on_start(model_file: Path, plan: dict | None = None, local_cfg: dict | None = None) -> bool:
+    """Решить, нужен ли немедленный прогрев модели сразу после запуска llama-server.
+
+    Для тяжёлых моделей (>= 5.5 ГБ), гибридных GPU+CPU планов или нехватки свободной RAM
+    немедленный warmup вызывает пиковую нагрузку на диск/ОЗУ/GPU ещё до первого запроса.
+    """
+    cfg = local_cfg if isinstance(local_cfg, dict) else {}
+    if "warmup_on_start" in cfg and cfg.get("warmup_on_start") is not None:
+        return bool(cfg.get("warmup_on_start"))
+    try:
+        size_gb = float(Path(model_file).stat().st_size) / (1024.0 ** 3)
+    except Exception:
+        size_gb = 0.0
+    mode = str((plan or {}).get("mode") or "").lower()
+    if mode in ("hybrid", "cpu") or size_gb >= 5.5:
+        return False
+    try:
+        import psutil as _psutil
+        avail_gb = float(_psutil.virtual_memory().available) / (1024.0 ** 3)
+        if avail_gb < max(4.5, size_gb + 2.5):
+            return False
+    except Exception:
+        pass
+    return True
+
+
 def _server_log_path(port: int) -> Path:
     return Path(tempfile.gettempdir()) / f"noah-llama-{int(port)}.log"
 
@@ -351,7 +377,7 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
            mmproj_path: Path | None = None) -> subprocess.Popen:
     """Запустить llama-server с моделью, опциональным mmproj и адаптивными флагами."""
     bin_path = bin_path or _find_bin_compat(flavor=flavor)
-    threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+    threads = max(2, min(6, (os.cpu_count() or 4) // 2))
     ngl = _gpu_layers_arg(n_gpu_layers)
     entry = [sys.executable, str(bin_path)] if (bin_path is not None and bin_path.suffix.lower() == ".py") else [str(bin_path)]
     cmd = entry + [
@@ -369,6 +395,8 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
         cmd.append("--no-webui")
     elif "--no-web-ui" in help_txt:
         cmd.append("--no-web-ui")
+    if "--no-warmup" in help_txt:
+        cmd.append("--no-warmup")
     has_fa = "--flash-attn" in help_txt
     if has_fa and flash_attn:
         if re.search(r"--flash-attn\s*(?:\[on\|off|on\b)", help_txt):
@@ -383,7 +411,9 @@ def _spawn(spec_path: Path, port: int, host: str, ctx: int,
         cmd.append("--jinja")
     creationflags = 0
     if sys.platform == "win32":
-        creationflags = subprocess.CREATE_NO_WINDOW
+        creationflags = subprocess.CREATE_NO_WINDOW | getattr(
+            subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000
+        )
     log_fh = None
     try:
         log_fh = open(_server_log_path(port), "wb")
@@ -827,7 +857,7 @@ def ensure_for_config() -> dict:
     def _runner():
         try:
             proc = _start_compat(model_file, port, plan["ctx"], eff_ngl, plan)
-            if proc is not None:
+            if proc is not None and should_warmup_on_start(model_file, plan, local):
                 try:
                     from noah.brains.llamacpp import LlamaCppProvider
                     LlamaCppProvider(
@@ -1078,7 +1108,7 @@ def reconfigure_for_config() -> dict:
             try:
                 stop_port(port)
                 proc = _start_compat(model_file, port, plan["ctx"], want_ngl, plan)
-                if proc is not None:
+                if proc is not None and should_warmup_on_start(model_file, plan, local):
                     try:
                         from noah.brains.llamacpp import LlamaCppProvider
                         LlamaCppProvider(

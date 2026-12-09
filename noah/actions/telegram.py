@@ -154,11 +154,61 @@ def telegram_get_updates(limit: int = 20, offset: int | None = None) -> str:
     return f"Telegram: получено {len(updates)} обновлений:\n" + "\n".join(rows)
 
 
+def split_telegram_text(text: str, max_len: int = 4000) -> list[str]:
+    """Разбить длинный текст на части <= max_len (лимит Telegram 4096), сохраняя абзацы и код-блоки ```."""
+    s = str(text or "")
+    if not s:
+        return []
+    limit = max(32, min(4096, int(max_len or 4000)))
+    if len(s) <= limit:
+        return [s]
+
+    chunks: list[str] = []
+    rest = s
+    while rest:
+        if len(rest) <= limit:
+            chunks.append(rest)
+            break
+        # Оставляем запас в 5 символов, чтобы при необходимости безопасно закрыть ```
+        win = max(16, limit - 5)
+        cut = rest.rfind("\n\n", 0, win + 1)
+        if cut < win // 2:
+            cut = rest.rfind("\n", 0, win + 1)
+        if cut < win // 2:
+            cut = rest.rfind(" ", 0, win + 1)
+        if cut <= 0:
+            cut = win
+        part = rest[:cut].rstrip()
+        if not part:
+            part = rest[:win]
+            cut = win
+        tail = rest[cut:].lstrip("\n")
+
+        # Проверяем незакрытый fenced code block (``` ...)
+        active_fence: str | None = None
+        for ln in part.splitlines():
+            stripped = ln.lstrip()
+            if stripped.startswith("```"):
+                if active_fence is None:
+                    active_fence = stripped.split()[0] if stripped.split() else "```"
+                    if len(stripped) > 3 and stripped[3:].strip():
+                        active_fence = "```" + stripped[3:].strip().split()[0]
+                else:
+                    active_fence = None
+        if active_fence is not None and tail:
+            part = part + "\n```"
+            tail = f"{active_fence}\n{tail}"
+
+        chunks.append(part)
+        rest = tail
+    return chunks
+
+
 def telegram_send_message(text: str, chat_id: str | None = None) -> str:
     """Отправить текст в чат (confirm — внешняя коммуникация).
 
     Перед отправкой текст проверяется DLP-стражом: секреты (карты/ключи)
-    в наружу НЕ уйдут.
+    в наружу НЕ уйдут. Длинные ответы автоматически режутся на части <= 4000 симв.
     """
     cfg = _cfg()
     if not cfg["token"]:
@@ -172,11 +222,20 @@ def telegram_send_message(text: str, chat_id: str | None = None) -> str:
     target = str(chat_id or cfg["chat_id"] or "").strip()
     if not target:
         return "Telegram: нет chat_id (ни в аргументе, ни в конфиге)."
-    ok, data = _api(cfg, "POST", f"/bot{cfg['token']}/sendMessage",
-                    json={"chat_id": target, "text": text})
-    if ok:
-        return f"Telegram: отправлено в {target} (длина {len(text)})."
-    return f"Telegram: ошибка отправки — {data.get('error') or data}."
+    parts = split_telegram_text(text, max_len=4000)
+    sent_parts = 0
+    for part in parts:
+        ok, data = _api(cfg, "POST", f"/bot{cfg['token']}/sendMessage",
+                        json={"chat_id": target, "text": part})
+        if not ok:
+            err = data.get("error") or data
+            if sent_parts > 0:
+                return f"Telegram: отправлено {sent_parts}/{len(parts)} частей, ошибка далее — {err}."
+            return f"Telegram: ошибка отправки — {err}."
+        sent_parts += 1
+    if len(parts) > 1:
+        return f"Telegram: отправлено в {target} ({len(parts)} частей, длина {len(text)})."
+    return f"Telegram: отправлено в {target} (длина {len(text)})."
 
 
 # ---------------------------------------------------------------- единый фасад `telegram` (v0.34.0)

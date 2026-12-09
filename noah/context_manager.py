@@ -267,11 +267,16 @@ class ContextCompressor:
             candidate = sys_msgs + [summary_msg] + recent_part
             cur_tokens = estimate_messages_tokens(candidate)
 
-        # 5. Если всё ещё тесно — сдвигаем окно недавних реплик (оставляя минимум последний запрос)
+        # 5. Если всё ещё тесно — сдвигаем окно недавних реплик (оставляя минимум последний запрос
+        # и не оставляя осиротевших tool-сообщений без предшествующего assistant(tool_calls))
         while cur_tokens > limit and len(recent_part) > 1:
             popped = recent_part.pop(0)
             dropped_turns += 1
             candidate = [m for m in candidate if m is not popped]
+            while len(recent_part) > 1 and recent_part[0].get("role") == "tool":
+                orphan = recent_part.pop(0)
+                dropped_turns += 1
+                candidate = [m for m in candidate if m is not orphan]
             cur_tokens = estimate_messages_tokens(candidate)
 
         # 6. Крайний случай: единственный запрос или system-блоки сами больше окна

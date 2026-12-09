@@ -1095,3 +1095,185 @@ def test_remote_openai_multimodal_and_sse_stream():
     finally:
         srv.stop()
 
+
+def test_round2_dialogue_providers_context_panel_regen_and_telegram(tmp_path, monkeypatch):
+    """Round-2 диалоги: Ollama/OpenAI multimodal+None, orphan tool trim, chat.regen reset,
+    Panel reset & ok=False/empty fallback, split_telegram_text + Gateway polling."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import noah.core as core_mod
+    from noah.actions.telegram import split_telegram_text
+    from noah.brains.ollama_local import OllamaProvider
+    from noah.brains.openai_cloud import OpenAICompatProvider
+    from noah.context_manager import ContextBudget, ContextCompressor
+    from noah.core import NoahCore
+    from noah.gateway import GatewayRouter
+
+    # 1) _personal_chat_fast: сложные инструкции с файлом НЕ перехватываются локально
+    tmp_core = NoahCore.__new__(NoahCore)
+    tmp_core._config = {}
+    assert tmp_core._personal_chat_fast("открой файл report.txt и объясни ошибки") is None
+    assert tmp_core._personal_chat_fast("найди файл app.py и исправь баг") is None
+
+    # 2) OllamaProvider & OpenAICloudProvider: _convert_messages безопасно нормализует None/list
+    msgs = [
+        {"role": "system", "content": None},
+        {"role": "user", "content": [{"type": "text", "text": "строка 1"}, {"type": "image_url", "url": "x"}]},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "name": "t", "args": {}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [{"text": "ok"}]},
+    ]
+    op = OllamaProvider(base_url="http://127.0.0.1:11434", model="qwen3:8b", fast=True)
+    conv_ol = op._convert_messages(msgs)
+    assert conv_ol[0]["content"] == ""
+    assert conv_ol[1]["content"] == "строка 1"
+    assert conv_ol[2]["content"] == ""
+    payload = op._build_payload(msgs, None, stream=False)
+    assert "/no_think" in payload["messages"][0]["content"]
+
+    cp = OpenAICompatProvider("openai", api_key="k", model="gpt-4o-mini")
+    conv_oa = cp._convert_messages(msgs)
+    assert conv_oa[0]["content"] == ""
+    assert conv_oa[1]["content"] == "строка 1"
+    assert conv_oa[2]["content"] == ""
+    assert conv_oa[3]["content"] == "ok"
+
+    # 3) ContextCompressor: при сдвиге recent_part не оставляет осиротевших tool-ходов
+    cc = ContextCompressor(keep_recent=4)
+    budget = ContextBudget(num_ctx=1024, reserve_output=512, tools_overhead=0)  # input_tokens = 512
+    hist = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "x " * 300},
+        {"role": "assistant", "content": "call fn", "tool_calls": [{"id": "tc1", "name": "fn", "args": {}}]},
+        {"role": "tool", "tool_call_id": "tc1", "content": "res " * 300},
+        {"role": "user", "content": "финальный короткий вопрос"},
+    ]
+    comp, _meta = cc.prepare_with_budget(hist, budget=budget, query="финальный короткий вопрос")
+    assert comp[0]["role"] == "system"
+    roles = [m.get("role") for m in comp]
+    for i, r in enumerate(roles):
+        if r == "tool":
+            assert i > 0 and roles[i - 1] in ("assistant", "tool")
+    assert comp[-1]["content"] == "финальный короткий вопрос"
+
+    # 4) Panel._on_bus: reset=True очищает _stream_text, ok=False без текста показывает фолбэк
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from test_panel_without_qt import stub_qt_panel
+    with stub_qt_panel() as pmod:
+        Panel = pmod.Panel
+        p = Panel.__new__(Panel)
+        p._seen_chat_rids = []
+        p._current_session = "s1"
+        p._active_chat_rid = "ui-1"
+        p._await_stream = True
+        p._stream_text = "старый черновик"
+        p._voice_stream_active = False
+        p._voice_stream_pos = 10
+        p._voice_stream_spoken = True
+        p._flush_pending = True
+        p._last_user_prompt = "hi"
+        p._regen_answers = []
+        p._bubbles = []
+        p._chat_records = []
+        p.avatar = None
+        p.speaker = SimpleNamespace(stop=lambda: None, say=lambda *a, **kw: None)
+        p.cfg = {"voice": {"engine": "off"}}
+        p._sessions_refresh = SimpleNamespace(start=lambda: None)
+        p._set_status = lambda *a, **kw: None
+        p._set_chat_followups = lambda *a, **kw: None
+        p._update_artifact_from_text = lambda *a, **kw: None
+        p._flush_chat = lambda: None
+        p._pump_voice_stream = lambda: None
+        appended = []
+        p._append_bubble = lambda who, text, brain="", **kw: appended.append((who, text, brain))
+
+        Panel._on_bus(p, {"type": "chat.delta", "rid": "ui-1", "session": "s1", "text": "", "reset": True})
+        assert p._stream_text == ""
+        assert p._voice_stream_pos == 0 and p._voice_stream_spoken is False
+
+        Panel._on_bus(p, {"type": "chat.assistant", "rid": "ui-1", "session": "s1", "ok": False, "text": ""})
+        assert appended and appended[-1][0] == "noah"
+        assert "Не удалось" in appended[-1][1]
+
+    # 5) chat.regen при ретрае посылает {"type": "chat.delta", "reset": True}
+    from noah.memory import Memory
+    core = NoahCore.__new__(NoahCore)
+    core._stopped = False
+    core._profile = "default"
+    core._config = {"ui": {"language": "ru"}}
+    core._agent_mode = False
+    core._tools = None
+    core._tools_schema = []
+    core._memory = Memory(str(tmp_path / "regen_reset.db"))
+    core._memory.session = "s1"
+    core._memory.add("user", "объясни ошибку", session="s1")
+    core._memory.add("assistant", "Дубль первого ответа.", session="s1")
+    core._followups_for = lambda *a, **kw: []
+    core._mood_payload = lambda: {}
+    core._profile_user_name = lambda: ""
+    core._personal_context_block = lambda *a, **kw: ""
+    core._mind = None
+    core._personal = None
+    core._reminders = None
+    core._chat_lock = core_mod.threading.Lock()
+    core._cancel_event = core_mod.threading.Event()
+    core._chat_cancel = core_mod.threading.Event()
+    core._chat_cancel_event = core._chat_cancel
+    core._chat_seq = 0
+    core._answer_cache = {}
+    calls = [0]
+
+    def _retry_chat(messages=None, tools=None, role="main", on_delta=None, **_kw):
+        calls[0] += 1
+        if calls[0] == 1:
+            if on_delta:
+                on_delta("Дубль первого ответа.")
+            return ("Дубль первого ответа.", [], "m1")
+        if on_delta:
+            on_delta("Совершенно новый вариант")
+        return ("Совершенно новый вариант ответа готов.", [], "m1")
+
+    core._router = SimpleNamespace(routes=None, chat=_retry_chat)
+    sent_bus = []
+    bus = SimpleNamespace(send=lambda m: sent_bus.append(dict(m)))
+    core._bus = bus
+    from noah.core import _process_bus_message
+    _process_bus_message(core, bus, {
+        "type": "chat.regen",
+        "text": "объясни ошибку",
+        "previous_answers": ["Дубль первого ответа."],
+        "rid": "regen-1",
+        "variant": 2,
+    })
+    reset_deltas = [m for m in sent_bus if m.get("type") == "chat.delta" and m.get("reset") is True]
+    assert len(reset_deltas) >= 1 and reset_deltas[0].get("rid") == "regen-1", sent_bus
+    core._memory.close()
+
+    # 6) split_telegram_text: режет длинный текст <= 4000 и закрывает/открывает fenced code block ```python
+    long_code = "```python\n" + "\n".join(f"print({i})  # line padding for chunking test" for i in range(250)) + "\n```"
+    chunks = split_telegram_text(long_code, max_len=1200)
+    assert len(chunks) >= 3
+    assert all(len(c) <= 1200 for c in chunks)
+    assert chunks[0].rstrip().endswith("```")
+    assert chunks[1].startswith("```python\n")
+
+    # GatewayRouter.poll_telegram_once отправляет все чанки длинного ответа вместо обрезки [:4000]
+    import noah.actions.telegram as tg_mod
+    sent_tg = []
+    monkeypatch.setattr(tg_mod, "_cfg", lambda: {"token": "tok:123", "chat_id": "42", "base": "https://api.telegram.org", "timeout": 5})
+
+    def _fake_tg_api(cfg, method, path, **kw):
+        if "getUpdates" in path:
+            return True, {"ok": True, "result": [{"update_id": 10, "message": {"from": {"id": 42}, "chat": {"id": 42}, "text": "расскажи длинно"}}]}
+        sent_tg.append((kw.get("json") or {}).get("text", ""))
+        return True, {"ok": True, "result": {}}
+
+    monkeypatch.setattr(tg_mod, "_api", _fake_tg_api)
+    gw = GatewayRouter(data_dir=tmp_path)
+    fake_core = SimpleNamespace(handle_message=lambda req: {"content": ("длинная строка теста " * 320)})
+    res_poll = gw.poll_telegram_once(core=fake_core, reply_back=True)
+    assert res_poll["ok"] and len(sent_tg) >= 2
+    assert all(len(x) <= 4000 for x in sent_tg)
+
+

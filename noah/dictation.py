@@ -45,15 +45,35 @@ def clean_dictation_text(raw: str, capitalize: bool = True) -> str:
         text = rx.sub(rep, text)
 
     # Убираем пробелы перед знаками препинания и нормализуем переносы
+    # Защищаем числа (3.14, 1,5, 10:30) и веб-ссылки от разрыва пробелами
     text = re.sub(r"[ \t]+([.,!?;:…])", r"\1", text)
-    text = re.sub(r"([.,!?;:])(?=[^\s\n.,!?;:…\"'»)])", r"\1 ", text)
+    _url_spans = [m.span() for m in re.finditer(r"https?://\S+", text, re.IGNORECASE)]
+
+    def _space_after_punct(m: re.Match) -> str:
+        ch = m.group(1)
+        pos = m.start()
+        if any(a <= pos < b for a, b in _url_spans):
+            return ch
+        prev_ch = text[pos - 1] if pos > 0 else ""
+        next_ch = text[pos + 1] if pos + 1 < len(text) else ""
+        if ch in ".,:" and prev_ch.isdigit() and next_ch.isdigit():
+            return ch
+        if ch == ":" and text[pos:pos + 3] == "://":
+            return ch
+        return ch + " "
+
+    text = re.sub(r"([.,!?;:])(?=[^\s\n.,!?;:…\"'»)])", _space_after_punct, text)
     text = re.sub(r"[ \t]*\n[ \t]*", "\n", text)
     text = re.sub(r"[ \t]{2,}", " ", text).strip()
 
     if capitalize and text:
+        _cap_url_spans = [m.span() for m in re.finditer(r"https?://\S+", text, re.IGNORECASE)]
         out_chars = list(text)
         cap_next = True
         for idx, ch in enumerate(out_chars):
+            if any(a <= idx < b for a, b in _cap_url_spans):
+                cap_next = False
+                continue
             if cap_next and ch.isalpha():
                 out_chars[idx] = ch.upper()
                 cap_next = False
@@ -226,7 +246,9 @@ class DictationManager:
             return list(self._history)
 
     def process_recognized_text(self, raw_text: str, target: str | None = None) -> dict:
-        tgt = str(target or self.target or "active_window").strip().lower()
+        with self._lock:
+            cur_target = self._target
+        tgt = str(target or cur_target or "active_window").strip().lower()
         clean = clean_dictation_text(raw_text)
         if not clean:
             return {"ok": False, "text": "", "target": tgt, "message": "Речь не распознана."}
