@@ -4451,7 +4451,7 @@ class Panel(QMainWindow):
             cache["cleanup"] = dict(msg["cleanup"])
         self._home_widgets_cache = cache
 
-        if msg.get("action") == "resume_task" and msg.get("ok") and msg.get("summary"):
+        if msg.get("action") in ("resume_task", "resume_parked") and msg.get("ok") and msg.get("summary"):
             try:
                 self._toast("Park & Resume", str(msg["summary"]), 5000)
             except Exception:
@@ -11426,12 +11426,19 @@ class Panel(QMainWindow):
                     page_map = {
                         "home": getattr(self, "PAGE_HOME", 0),
                         "chat": getattr(self, "PAGE_CHAT", 1),
-                        "memory": getattr(self, "PAGE_MEMORY", 5),
-                        "mind": getattr(self, "PAGE_MIND", 6),
+                        "remind": getattr(self, "PAGE_REMIND", 2),
+                        "memory": getattr(self, "PAGE_MEMORY", 3),
+                        "actions": getattr(self, "PAGE_ACTIONS", 4),
+                        "settings": getattr(self, "PAGE_SETTINGS", 5),
+                        "mind": getattr(self, "PAGE_MIND", 12),
+                        "studio": getattr(self, "PAGE_STUDIO", 13),
+                        "appgen": getattr(self, "PAGE_APPGEN", 14),
+                        "security": getattr(self, "PAGE_SECURITY", 16),
                         "automation": getattr(self, "PAGE_AUTOMATION", 17),
+                        "avatar": getattr(self, "PAGE_AVATAR", 20),
                     }
-                    if path in page_map and hasattr(self, "_nav"):
-                        self._nav(int(page_map[path]))
+                    if path in page_map and hasattr(self, "_switch_page"):
+                        self._switch_page(int(page_map[path]))
                     return
                 if host == "open" and path:
                     from urllib.parse import unquote as _unq
@@ -11769,10 +11776,18 @@ class Panel(QMainWindow):
         if atype == "switch_page":
             p_key = str(payload.get("page") or "").strip().lower()
             page_map = {
-                "remind": getattr(self, "PAGE_REMIND", 3),
-                "chat": getattr(self, "PAGE_CHAT", 1),
                 "home": getattr(self, "PAGE_HOME", 0),
-                "settings": getattr(self, "PAGE_SETTINGS", 7),
+                "chat": getattr(self, "PAGE_CHAT", 1),
+                "remind": getattr(self, "PAGE_REMIND", 2),
+                "memory": getattr(self, "PAGE_MEMORY", 3),
+                "actions": getattr(self, "PAGE_ACTIONS", 4),
+                "settings": getattr(self, "PAGE_SETTINGS", 5),
+                "mind": getattr(self, "PAGE_MIND", 12),
+                "studio": getattr(self, "PAGE_STUDIO", 13),
+                "appgen": getattr(self, "PAGE_APPGEN", 14),
+                "security": getattr(self, "PAGE_SECURITY", 16),
+                "automation": getattr(self, "PAGE_AUTOMATION", 17),
+                "avatar": getattr(self, "PAGE_AVATAR", 20),
             }
             self._raise_panel()
             self._switch_page(int(page_map.get(p_key, getattr(self, "PAGE_HOME", 0))))
@@ -12824,6 +12839,14 @@ class Panel(QMainWindow):
                 self._auto_office_url = str(msg.get("office_url"))
                 if msg.get("action") == "office_url":
                     QDesktopServices.openUrl(QUrl(self._auto_office_url))
+            if str(msg.get("action") or "") == "wf_trigger" and msg.get("message"):
+                wf_msg = str(msg.get("message") or "")
+                self._show_banner("⚡ Авто-сценарий", wf_msg[:260], 6000)
+                if getattr(self, "island", None) is not None and hasattr(self.island, "push_notification"):
+                    try:
+                        self.island.push_notification("⚡ Авто-сценарий", wf_msg[:110], ttl_sec=6.0)
+                    except Exception:
+                        pass
         elif mtype == "search_agents.result":
             if hasattr(self, "search_agents_out"):
                 self.search_agents_out.setPlainText(str(msg.get("message") or ""))

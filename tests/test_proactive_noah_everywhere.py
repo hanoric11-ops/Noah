@@ -437,3 +437,108 @@ def test_qt_avatar_and_island_proactive_widgets():
     assert dismissed == ["break_reminder"]
     assert isl._user_hidden is False
     isl.close()
+
+
+def test_evolution_pulse_deduplicates_ideas_and_reports_count(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    brain_calls = []
+
+    def fake_brain(system, user):
+        brain_calls.append(1)
+        return (
+            "ВЫВОД: Система стабильна и готова к фоновой оптимизации памяти.\n"
+            "УРОК: Нужно регулярно сжимать длинную историю диалогов.\n"
+            "ИДЕЯ: Ускорить локальный поиск по заметкам | Индексировать триграммы в SQLite\n"
+        )
+
+    evo = EvolutionEngine(tmp_path / "mind", brain=fake_brain, cfg={"background_interval_min": 5, "idle_wait_sec": 0})
+    evo.set_evolve(True)
+
+    t0 = time.time() + 400.0
+    p1 = evo.pulse(now=t0, user_busy=False)
+    assert p1 is not None
+    assert p1["new_ideas_count"] == 1
+    assert p1["latest_idea_title"] == "Ускорить локальный поиск по заметкам"
+    assert len(evo.ideas()) == 1
+
+    # Повторный цикл с той же идеей не плодит дубликат и сообщает new_ideas_count == 0
+    p2 = evo.pulse(now=t0 + 600.0, user_busy=False)
+    assert p2 is not None
+    assert p2["new_ideas_count"] == 0
+    assert len(evo.ideas()) == 1
+
+
+def test_core_home_action_resume_parked_and_chat_error_followups(tmp_path, monkeypatch):
+    import noah
+    from noah.core import NoahCore, _dispatch_bus_message
+    from noah.home_widgets import HomeWidgetsStore
+
+    monkeypatch.setattr(noah, "DATA_DIR", tmp_path)
+    hw = HomeWidgetsStore(tmp_path, profile="default")
+    hw.park_task("Проверка патча", context="тесты")
+
+    core = NoahCore.__new__(NoahCore)
+    core._config = {"companion_life": {"enabled": True, "proactive_chat_followups": True}, "profiles": {"active": "default"}}
+    core._profile = "default"
+    core._home_widgets_dir = tmp_path
+    core._get_active_profile = lambda: "default"
+    core._chat_seq = 1
+    core._chat_cancel_event = SimpleNamespace(clear=lambda: None, is_set=lambda: False)
+    core._chat_busy = False
+    core._memory = SimpleNamespace(stats=lambda: {"sessions": 0, "messages": 0}, context=lambda limit=10: [], add=lambda *a, **k: None)
+    core._mind = None
+    core._syswatch = None
+    core._reminders = None
+
+    def boom(_req):
+        raise RuntimeError("LLM server offline")
+
+    core.handle_message = boom
+
+    res = core._home_action({"action": "resume_parked"})
+    assert res["ok"] is True
+    assert res["item"]["title"] == "Проверка патча"
+    assert res["hud"]["title"] == "Возврат к задаче"
+
+    sent = []
+    bus = SimpleNamespace(send=lambda pkt: sent.append(pkt))
+    _dispatch_bus_message(core, bus, {"type": "chat.user", "text": "Проверь логи", "rid": "r1"})
+    deadline = time.time() + 3.0
+    asst = []
+    while time.time() < deadline:
+        asst = [m for m in list(sent) if m.get("type") == "chat.assistant"]
+        if asst:
+            break
+        time.sleep(0.02)
+    assert len(asst) == 1
+    assert asst[0]["ok"] is False
+    assert "mood_state" in asst[0]
+    assert len(asst[0]["followups"]) >= 2
+
+
+def test_reminders_parse_due_timezone_and_leap_day():
+    from datetime import datetime, timezone
+    from noah.reminders import parse_due
+
+    ts_utc = parse_due("2030-06-15T12:00:00+00:00")
+    assert ts_utc == pytest.approx(datetime(2030, 6, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp(), abs=2.0)
+
+    ts_leap = parse_due("29.02")
+    assert ts_leap is not None
+    dt_leap = datetime.fromtimestamp(ts_leap)
+    assert dt_leap.month == 2 and dt_leap.day == 29
+
+
+def test_quick_palette_has_proactive_command_and_panel_nav_bug_fixed():
+    from noah.quick_palette import search_palette_commands
+
+    hits = search_palette_commands("проактивный совет")
+    assert any((c.get("id") if isinstance(c, dict) else getattr(c, "id", None)) == "life.pulse_now" for c in hits)
+
+    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert "self._nav(" not in src
+    assert 'if path in page_map and hasattr(self, "_switch_page"):' in src
+    assert 'msg.get("action") in ("resume_task", "resume_parked")' in src
+    assert 'str(msg.get("action") or "") == "wf_trigger"' in src
+    assert '"mind": getattr(self, "PAGE_MIND", 12)' in src

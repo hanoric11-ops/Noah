@@ -88,6 +88,15 @@ BUILTIN_PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
         payload={"kind": "bus", "msg": {"type": "mind.action", "action": "graph_sync"}},
     ),
     PaletteCommand(
+        id="life.pulse_now",
+        title="Проактивный Ной: Совет сейчас",
+        subtitle="Оценить ПК, задачи и экран и предложить полезный следующий шаг",
+        category="command",
+        icon="✦",
+        keywords=("проактивный", "совет", "импульс", "помощь", "proactive", "pulse"),
+        payload={"kind": "bus", "msg": {"type": "companion_life.action", "action": "pulse_now", "force": True}},
+    ),
+    PaletteCommand(
         id="life.dnd60",
         title="Companion Life: Не беспокоить (60 мин)",
         subtitle="Приостановить фоновые уведомления на час",

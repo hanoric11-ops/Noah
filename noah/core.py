@@ -1117,6 +1117,36 @@ class NoahCore:
                             res = evo.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
                             if isinstance(res, dict) and bus is not None:
                                 journal_log("разум", "proactive_evolution_pulse", detail=str(res.get("mode") or "bg"))
+                                new_cnt = int(res.get("new_ideas_count", 0) or 0)
+                                idea_ttl = str(res.get("latest_idea_title") or "").strip()
+                                st_cur = engine.status()
+                                if (
+                                    new_cnt > 0
+                                    and not st_cur.get("quiet_now")
+                                    and not st_cur.get("dnd_active")
+                                ):
+                                    ev_idea = {
+                                        "kind": "selfdev_idea",
+                                        "title": f"Новая идея саморазвития ({new_cnt})" if new_cnt > 1 else "Новая идея саморазвития",
+                                        "text": (
+                                            f"В фоновом самоанализе родилась идея: «{idea_ttl}»."
+                                            if idea_ttl
+                                            else "Фоновый самоанализ подготовил предложения по улучшению в разделе «Разум»."
+                                        ),
+                                        "emotion": "curious",
+                                        "ts": time.time(),
+                                        "suggested_action": {
+                                            "label": "Открыть Разум",
+                                            "action_type": "switch_page",
+                                            "payload": {"page": "mind"},
+                                        },
+                                    }
+                                    bus.send({
+                                        "type": "companion_life.pulse",
+                                        "event": ev_idea,
+                                        "mood_state": engine.mood_snapshot(),
+                                        "status": st_cur,
+                                    })
                         except Exception:
                             pass
                         finally:
@@ -1127,36 +1157,45 @@ class NoahCore:
             pass
 
     def _poll_workflows(self, bus) -> None:
-        """Тихий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
+        """Тихий неблокирующий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
         if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
             return
-        try:
-            from noah import DATA_DIR as _data_dir
-            from noah.workflow_builder import WorkflowEngine
+        if getattr(self, "_workflows_polling", False):
+            return
+        self._workflows_polling = True
 
-            eng = WorkflowEngine(_data_dir)
-            wfs = eng.list_workflows()
-            if not wfs:
-                return
-            metrics = None
+        def _run_wf_poll() -> None:
             try:
-                from noah.home_widgets import collect_system_metrics
-                metrics = collect_system_metrics(_data_dir)
+                from noah import DATA_DIR as _data_dir
+                from noah.workflow_builder import WorkflowEngine
+
+                eng = WorkflowEngine(_data_dir)
+                wfs = eng.list_workflows()
+                if not wfs:
+                    return
+                metrics = None
+                try:
+                    from noah.home_widgets import collect_system_metrics
+                    metrics = collect_system_metrics(_data_dir)
+                except Exception:
+                    pass
+                runs = eng.poll_triggers(metrics=metrics)
+                for r in runs:
+                    journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
+                    bus.send({
+                        "type": "automation.result",
+                        "ok": bool(r.get("ok")),
+                        "action": "wf_trigger",
+                        "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
+                        "workflows": eng.list_workflows(),
+                        "last_run": r,
+                    })
             except Exception:
                 pass
-            runs = eng.poll_triggers(metrics=metrics)
-            for r in runs:
-                journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
-                bus.send({
-                    "type": "automation.result",
-                    "ok": bool(r.get("ok")),
-                    "action": "wf_trigger",
-                    "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
-                    "workflows": eng.list_workflows(),
-                    "last_run": r,
-                })
-        except Exception:
-            pass
+            finally:
+                self._workflows_polling = False
+
+        threading.Thread(target=_run_wf_poll, daemon=True, name="noah-workflows-poll").start()
 
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
@@ -3354,9 +3393,17 @@ class NoahCore:
             )
             return {"action": act, **r}
 
-        if act == "resume_task":
+        if act in ("resume_task", "resume_parked"):
             r = store.resume_task(str(message.get("id") or ""))
-            return {"action": act, **r}
+            out = {"action": act, **r}
+            if r.get("ok"):
+                it = r.get("item") if isinstance(r.get("item"), dict) else {}
+                out["hud"] = {
+                    "badge": "▶",
+                    "title": "Возврат к задаче",
+                    "text": str(it.get("title") or r.get("summary") or "")[:64],
+                }
+            return out
 
         if act == "delete_parked":
             r = store.delete_parked(str(message.get("id") or ""))
@@ -4374,14 +4421,32 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 pass
             bus.send({"type": "chat.status", "state": "idle",
                       "detail": "ошибка обработки запроса"})
-            bus.send({
+            _err_pkt: dict = {
                 "type": "chat.assistant",
+                "ok": False,
                 "text": f"Не удалось сформировать ответ: {type(_cexc).__name__}: {_cexc}",
                 "brain": "система",
                 "ts": time.time(),
                 "channel": message.get("channel"),
                 "rid": message.get("rid"),
-            })
+            }
+            try:
+                _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+                from noah.companion_life import CompanionLifeEngine
+                from noah import DATA_DIR as _data_dir
+                _err_pkt["mood_state"] = CompanionLifeEngine(
+                    _data_dir,
+                    profile=getattr(core, "_active_profile", lambda: "default")(),
+                    config=_lcfg,
+                ).mood_snapshot()
+                if bool(_lcfg.get("proactive_chat_followups", True)) and str(text or "").strip():
+                    _err_pkt["followups"] = [
+                        {"label": "🔁 Повторить запрос", "prompt": str(text)[:300]},
+                        {"label": "📊 Проверить систему", "prompt": "Проверь состояние локальных моделей, CPU, RAM и диска."},
+                    ]
+            except Exception:
+                pass
+            bus.send(_err_pkt)
             return
         if core._chat_seq != my_seq or (isinstance(result, dict) and result.get("cancelled")):
             bus.send({"type": "chat.status", "state": "idle",
@@ -4409,6 +4474,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         _asst_pkt = {
             "type": "chat.assistant",
+            "ok": bool(result.get("ok", True)) if isinstance(result, dict) else bool(str(answer or "").strip()),
             "text": str(answer),
             "brain": "main",
             "ts": time.time(),
@@ -4419,15 +4485,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             _asst_pkt["trace"] = result["trace"]
         try:
             _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+            from noah.companion_life import CompanionLifeEngine, build_chat_followups
+            from noah import DATA_DIR as _data_dir
+            _asst_pkt["mood_state"] = CompanionLifeEngine(
+                _data_dir,
+                profile=getattr(core, "_active_profile", lambda: "default")(),
+                config=_lcfg,
+            ).mood_snapshot()
             if bool(_lcfg.get("proactive_chat_followups", True)) and str(answer or "").strip():
-                from noah.companion_life import CompanionLifeEngine, build_chat_followups
-                from noah import DATA_DIR as _data_dir
                 _asst_pkt["followups"] = build_chat_followups(text, str(answer))
-                _asst_pkt["mood_state"] = CompanionLifeEngine(
-                    _data_dir,
-                    profile=getattr(core, "_active_profile", lambda: "default")(),
-                    config=_lcfg,
-                ).mood_snapshot()
         except Exception:
             pass
         bus.send(_asst_pkt)
@@ -4482,6 +4548,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                   "detail": f"генерирую альтернативный вариант №{variant}…"})
         ans = ""
         regen_trace = None
+        _reg_ok = True
         try:
             mem = getattr(core, "_memory", None)
             do_chat = getattr(core, "_do_chat", None)
@@ -4573,10 +4640,12 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 ans = res.get("content", "") if isinstance(res, dict) else str(res or "")
                 regen_trace = res.get("trace") if isinstance(res, dict) else None
         except Exception as _rexc:
+            _reg_ok = False
             ans = f"Ошибка перегенерации: {type(_rexc).__name__}: {_rexc}"
         bus.send({"type": "chat.status", "state": "idle", "detail": "готов"})
         _reg_pkt = {
             "type": "chat.assistant",
+            "ok": _reg_ok and bool(str(ans or "").strip()),
             "text": str(ans),
             "brain": f"вариант №{variant}",
             "branch": True,
@@ -4588,9 +4657,20 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
         }
         try:
             _lcfg = (getattr(core, "_config", None) or {}).get("companion_life") or {}
+            from noah.companion_life import CompanionLifeEngine, build_chat_followups
+            from noah import DATA_DIR as _data_dir
+            _reg_pkt["mood_state"] = CompanionLifeEngine(
+                _data_dir,
+                profile=getattr(core, "_active_profile", lambda: "default")(),
+                config=_lcfg,
+            ).mood_snapshot()
             if bool(_lcfg.get("proactive_chat_followups", True)) and str(ans or "").strip():
-                from noah.companion_life import build_chat_followups
-                _reg_pkt["followups"] = build_chat_followups(text, str(ans))
+                if _reg_ok:
+                    _reg_pkt["followups"] = build_chat_followups(text, str(ans))
+                else:
+                    _reg_pkt["followups"] = [
+                        {"label": "🔁 Повторить запрос", "prompt": str(text)[:300]},
+                    ]
         except Exception:
             pass
         bus.send(_reg_pkt)
