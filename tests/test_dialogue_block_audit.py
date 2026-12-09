@@ -885,3 +885,213 @@ def test_concurrent_chat_user_lock_and_delta_tagging(tmp_path, monkeypatch):
     assert any(d.get("rid") == "ui-1" and d.get("session") == "s-one" for d in deltas)
     assert any(d.get("rid") == "ui-2" and d.get("session") == "s-two" for d in deltas)
     core._memory.close()
+
+
+def test_all_query_types_language_code_cjk_quick_reply_and_tool_limit(tmp_path, monkeypatch):
+    """Регрессия по типам диалоговых запросов: код, латиница, CJK, _quick_reply в диалоге,
+    бинарные вложения, изоляция гостей на оффлайн-командах, пустые/multimodal запросы, 3+ шага tools."""
+    import noah.core as core_mod
+    from noah.core import NoahCore, _needs_russian_retry, _quick_reply
+    from noah.memory import Memory
+
+    # 1) _needs_russian_retry: код в fenced-блоках, вопросы на английском и явный CJK не портятся
+    code_reply = "Код:\n```python\ndef quicksort(arr):\n    return sorted(arr)\n```"
+    assert _needs_russian_retry(code_reply, "напиши функцию quicksort на python", "ru") is False
+    assert _needs_russian_retry(
+        "TCP uses a three-way handshake: SYN, SYN-ACK, and ACK.",
+        "How does TCP handshake work?",
+        "ru",
+    ) is False
+    assert _needs_russian_retry("Guten Tag! Das ist die Antwort.", "переведи на немецкий: добрый день", "ru") is False
+    assert _needs_russian_retry("你好！", "переведи на китайский слово привет", "ru") is False
+    assert _needs_russian_retry("这是一个错误的中文回复。", "какая сегодня погода", "ru") is True
+
+    # 2) _quick_reply: "привет, Ной" срабатывает; "да"/"нет"/"ок" после реплики ассистента не заглушаются
+    assert _quick_reply("привет ной") is not None
+    assert _quick_reply("да", has_prev_assistant=False) == "Понял."
+    assert _quick_reply("да", has_prev_assistant=True) is None
+    assert _quick_reply("нет", has_prev_assistant=True) is None
+    assert _quick_reply("хорошо", has_prev_assistant=True) is None
+
+    # 3) _do_chat и handle_message на реальном NoahCore-экземпляре
+    core = NoahCore.__new__(NoahCore)
+    core._stopped = False
+    core._profile = "default"
+    core._config = {
+        "ui": {"language": "ru"},
+        "memory": {"context_messages": 10},
+        "brains": {"local": {"fast": True, "num_ctx": 4096}, "unlimited_heavy_mode": False},
+        "profiles": {"data": {"default": {"name": "Владелец"}}},
+        "helix": {"trace_enabled": False, "guardrails_mode": "off"},
+    }
+    core._memory = Memory(tmp_path / "mem.db", profile="default")
+    core._bus = None
+    core._mind = None
+    core._skills = None
+    core._personal = None
+    core._scoped_mem = None
+    core._context_compressor = None
+    core._agent_pool = None
+    core._home_widgets_dir = tmp_path
+    core._journal_file = None
+    core._chat_cancel_event = threading.Event()
+    core._ui_bus_seen = False
+    core._confirm_timeout_s = 0.2
+    core._answer_cache = {}
+    core._action_execute = lambda name, args: f"ok:{name}"
+    core._tools_schema = [
+        {"type": "function", "function": {"name": f"tool_{i}", "parameters": {}}}
+        for i in range(26)
+    ]
+
+    llm_calls: list[dict] = []
+
+    def _mock_chat(messages, tools=None, role="main", on_delta=None, **kw):
+        llm_calls.append({"messages": list(messages), "tools": tools})
+        last_u = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        if "китайск" in str(last_u).lower():
+            return ("你好世界", [], "local")
+        if "пустой-сбой" in str(last_u).lower():
+            return ("", [], "local")
+        if "цепочка-инструментов" in str(last_u).lower():
+            if tools is not None:
+                return ("", [{"id": f"c{len(llm_calls)}", "name": "tool_0", "args": {}}], "local")
+            return ("Итог по всем 3 шагам инструментов готов.", [], "local")
+        return ("Ответ модели на запрос.", [], "local")
+
+    core._router = SimpleNamespace(routes=None, info=lambda: {"chat_model": "m"}, chat=_mock_chat)
+
+    # 3a) CJK сохраняется при явном запросе китайского
+    r_cjk = core._do_chat([{"role": "user", "content": "переведи на китайский слово привет"}])
+    assert "你好世界" in r_cjk["content"]
+
+    # 3b) В середине диалога "да" доходит до LLM (не перехватывается _quick_reply)
+    calls_before = len(llm_calls)
+    r_yes = core._do_chat([
+        {"role": "user", "content": "помоги"},
+        {"role": "assistant", "content": "Создать файл config.yaml?"},
+        {"role": "user", "content": "да"},
+    ])
+    assert len(llm_calls) == calls_before + 1 and r_yes["content"] == "Ответ модели на запрос."
+
+    # 3c) Гость (unverified) НЕ может запускать оффлайн-команды ("список секретов" / "vault list")
+    r_guest = core._do_chat(
+        [{"role": "user", "content": "список секретов"}],
+        scope_tier="unverified",
+        scope_profile="guest_anon",
+    )
+    assert "Среды сейфа" not in r_guest["content"] and r_guest["content"] == "Ответ модели на запрос."
+
+    # 3d) Лимит 3 кругов safe-инструментов делает финальный синтез вместо ложного "требуется подтверждение"
+    r_tools = core._do_chat([{"role": "user", "content": "цепочка-инструментов"}])
+    assert "требуется подтверждение" not in r_tools["content"].lower()
+    assert "Итог по всем 3 шагам" in r_tools["content"]
+
+    # 3e) Пустой ответ модели -> ok=False и понятное сообщение
+    r_empty_model = core._do_chat([{"role": "user", "content": "пустой-сбой"}])
+    assert r_empty_model.get("ok") is False and r_empty_model["content"]
+
+    # 3f) Пустое сообщение пользователя -> ok=False и ничего не пишется в Memory
+    r_blank = core.handle_message({"type": "chat", "content": "   "})
+    assert r_blank.get("ok") is False
+    assert core._memory.context(limit=20) == []
+
+    # 3g) Мультимодальный list content в handle_message и Memory.add(None / list)
+    r_mm = core.handle_message({
+        "type": "chat",
+        "content": [{"type": "text", "text": "Привет из мультимодального блока"}],
+    })
+    assert r_mm["content"] == "Ответ модели на запрос."
+    core._memory.add("user", None)  # type: ignore[arg-type]
+    core._memory.add("user", [{"type": "text", "text": "блок памяти"}])  # type: ignore[arg-type]
+
+    # 3h) Бинарный файл с неизвестным расширением < 512KB не декодируется как latin-1 мусор
+    bin_path = tmp_path / "payload.bin"
+    bin_path.write_bytes(b"\x7fELF\x00\x01\x02\xff\xfe\xfd" * 20)
+    att_txt, att_lbl = core._extract_attachments_context([{"path": str(bin_path), "name": "payload.bin"}])
+    assert "payload.bin" in att_lbl
+    assert "Вложен бинарный файл" in att_txt
+
+    # 3i) Вложение с вопросом "мои проекты" не проваливается в заглушку без чтения вложений
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("Содержимое секретного документа 42", encoding="utf-8")
+    core._personal = SimpleNamespace(
+        projects_list=lambda profile="default": [],
+        prefs_context_block=lambda profile="default": "",
+    )
+    r_att = core.handle_message({
+        "type": "chat",
+        "content": "мои проекты",
+        "attachments": [{"path": str(txt_file), "name": "notes.txt"}],
+    })
+    assert r_att["content"] == "Ответ модели на запрос."
+    core._memory.close()
+    assert hasattr(core_mod, "_user_asked_cjk")
+
+
+def test_mind_preprocess_idea_id_and_ollama_json_tool_filter(tmp_path):
+    """Проверка Mind preprocess выбора точного номера идеи и фильтра _json_tool_calls в Ollama."""
+    from noah.mind import Mind
+    from noah.brains.ollama_local import OllamaProvider
+
+    m = Mind(tmp_path / "mind", cfg={})
+    approved_ids: list[int] = []
+    m.evolution.idea_approve = lambda num, by="пользователь": approved_ids.append(num) or {"status": "ok"}  # type: ignore[method-assign]
+    out = m.preprocess("в 2 клика принять идею № 5")
+    assert out and "№5" in out
+    assert approved_ids == [5]
+
+    # Пользовательский пример JSON с "name"+"parameters" не становится фейковым tool_call
+    sample_json = '```json\n{"name": "user_profile", "parameters": {"age": 30}}\n```'
+    txt_keep, tcs_keep = OllamaProvider._json_tool_calls(sample_json, allowed_names={"get_weather", "web_search"})
+    assert txt_keep == sample_json and tcs_keep == []
+
+    # При пустых allowed_names (tools=None) даже совпавший JSON остаётся текстом
+    real_json = '{"name": "get_weather", "arguments": {"city": "Москва"}}'
+    txt_notools, tcs_notools = OllamaProvider._json_tool_calls(real_json, allowed_names=set())
+    assert txt_notools == real_json and tcs_notools == []
+
+    # При наличии в allowed_names реальный JSON-вызов распознаётся
+    txt_ok, tcs_ok = OllamaProvider._json_tool_calls(real_json, allowed_names={"get_weather"})
+    assert txt_ok == "" and len(tcs_ok) == 1 and tcs_ok[0]["name"] == "get_weather"
+
+
+def test_remote_openai_multimodal_and_sse_stream():
+    """/v1/chat/completions поддерживает list content (multimodal) и stream=True SSE."""
+    import http.client
+    import socket
+    from noah.remote import RemoteServer
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = int(s.getsockname()[1])
+    s.close()
+
+    srv = RemoteServer(port=port, token="tok-oai")
+    srv.start()
+    try:
+        srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        body = {
+            "model": "noah-local",
+            "stream": True,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Привет OpenAI"}]},
+            ],
+        }
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps(body),
+            headers={"Authorization": "Bearer tok-oai", "Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert "text/event-stream" in (resp.getheader("Content-Type") or "")
+        raw = resp.read().decode("utf-8")
+        conn.close()
+        assert "echo:Привет OpenAI" in raw
+        assert "data: [DONE]" in raw
+    finally:
+        srv.stop()
+

@@ -490,26 +490,37 @@ class OllamaProvider:
         except Exception as e:
             log.info("Прогрев не удался (не страшно): %s", e)
 
-    def _parse_msg(self, msg: dict) -> tuple[str, list[dict]]:
+    def _parse_msg(self, msg: dict, allowed_names: set[str] | None = None) -> tuple[str, list[dict]]:
         content = strip_reasoning(strip_think(msg.get("content") or ""))
         tcs = []
         for i, tc in enumerate(msg.get("tool_calls") or []):
             fn = tc.get("function", {})
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    parsed_args = json.loads(raw_args)
+                except Exception:
+                    parsed_args = {}
+            else:
+                parsed_args = raw_args
             tcs.append({
                 "id": f"call_{i}",
                 "name": fn.get("name", ""),
-                "args": fn.get("arguments") or {},
+                "args": parsed_args if isinstance(parsed_args, dict) else {},
             })
-        if not tcs and content:
+        if not tcs and content and (allowed_names is None or allowed_names):
             # v0.26.1: coder-модели (qwen2.5-coder — модель хозяина) не отдают
             # нативный function-calling в Ollama: вместо tool_calls они ПИШУТ
             # JSON-вызов в текст ответа, и он прилетал в чат как «код»
             # (жалоба: «при уточнении погоды он выдаёт код»). Разбираем сами.
-            content, tcs = self._json_tool_calls(content)
+            content, tcs = self._json_tool_calls(content, allowed_names=allowed_names)
         return content, [tc for tc in tcs if tc["name"]]
 
     @staticmethod
-    def _json_tool_calls(content: str) -> tuple[str, list[dict]]:
+    def _json_tool_calls(
+        content: str,
+        allowed_names: set[str] | None = None,
+    ) -> tuple[str, list[dict]]:
         """Текст-ответ как JSON-вызов → настоящий tool_call (иначе как было).
 
         Понимает форматы coder-моделей:
@@ -517,9 +528,12 @@ class OllamaProvider:
           {"name": "get_weather", "parameters": {...}}
           {"function": {"name": ..., "arguments": "…json…"}}
           [{...}, {...}] — несколько вызовов, с ```json-обёрткой или без.
-        Возврат: (текст для хозяина, список вызовов). Если это не вызов —
-        текст не трогаем.
+        Если передан allowed_names, отсеивает неизвестные имена — чтобы
+        пользовательские примеры JSON с ключами "name"/"parameters" не
+        превращались в фейковые вызовы инструментов.
         """
+        if allowed_names is not None and not allowed_names:
+            return content, []
         text = (content or "").strip()
         if text.startswith("```"):
             text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
@@ -537,6 +551,8 @@ class OllamaProvider:
                 return content, []
             fn = it.get("function") if isinstance(it.get("function"), dict) else it
             name = str(fn.get("name") or it.get("tool") or "").strip()
+            if allowed_names is not None and name not in allowed_names:
+                return content, []
             args = fn.get("arguments", fn.get("parameters", it.get("args", {})))
             if isinstance(args, str):
                 try:
@@ -604,6 +620,11 @@ class OllamaProvider:
         tcs: list[dict] = []
         cancelled = False
         done_reason = ""
+        _allowed_names = {
+            str((t.get("function") or {}).get("name") or "")
+            for t in (payload.get("tools") or [])
+            if isinstance(t, dict)
+        }
         try:
             for line in r.iter_lines():
                 if cancel_event is not None and cancel_event.is_set():
@@ -616,7 +637,7 @@ class OllamaProvider:
                     continue
                 msg = chunk.get("message") or {}
                 if msg.get("tool_calls"):
-                    parsed = self._parse_msg(msg)
+                    parsed = self._parse_msg(msg, allowed_names=_allowed_names)
                     tcs = parsed[1]
                     if not cancelled:
                         cancelled = True
@@ -647,10 +668,10 @@ class OllamaProvider:
             except Exception:
                 pass
         content = strip_reasoning(strip_think("".join(content_parts)))
-        if not tcs and content:
+        if not tcs and content and _allowed_names:
             # v0.26.1: тот же JSON-вызов, но пришедший в потоке: в чате он уже
             # начал печататься — отменяем дельты и превращаем его в действие.
-            content, tcs = self._json_tool_calls(content)
+            content, tcs = self._json_tool_calls(content, allowed_names=_allowed_names)
             if tcs and not cancelled:
                 cancelled = True
                 try:
@@ -737,6 +758,11 @@ class OllamaProvider:
                     raise
                 log.warning("Стриминг не удался (%s) — повторяю без потока", e)
         payload = self._build_payload(messages, tools, stream=False, temperature=temperature)
+        _allowed_names = {
+            str((t.get("function") or {}).get("name") or "")
+            for t in (payload.get("tools") or [])
+            if isinstance(t, dict)
+        }
         r = self._post(payload)
         if r.status_code != 200:
             body = (r.text or "")[:300]
@@ -745,11 +771,12 @@ class OllamaProvider:
                 r = self._post(payload)
                 if r.status_code == 200:
                     msg = r.json().get("message", {})
-                    return self._parse_msg(msg)
+                    return self._parse_msg(msg, allowed_names=_allowed_names)
             if use_tools and "tool" in body.lower():
                 self._tools_ok = False
                 log.warning("Модель %s не поддерживает tools — повтор без них", self.model())
                 payload.pop("tools", None)
+                _allowed_names = set()
                 r = self._post(payload)
                 if r.status_code != 200:
                     raise FallbackNeeded(
@@ -761,7 +788,7 @@ class OllamaProvider:
         resp = r.json()
         msg = resp.get("message", {})
         done_reason = resp.get("done_reason", "")
-        content, tcs = self._parse_msg(msg)
+        content, tcs = self._parse_msg(msg, allowed_names=_allowed_names)
         if not content and not tcs:
             raise FallbackNeeded("Пустой ответ модели (возможно, включён режим размышления)")
         self._check_garbage(content, tcs)

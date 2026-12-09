@@ -671,19 +671,20 @@ class _RemoteState:
     def ask_chat(self, text: str, rid: str, session_id: str = "") -> dict:
         """Отправить чат и подождать ответа (с тайм-аутом)."""
         sid_clean = str(session_id or "").strip()
+        rid_clean = str(rid or "").strip() or f"mob-{int(time.time() * 1000)}"
         if sid_clean and self.bus.connected:
             self.bus.send({"type": "chat.open_session", "session": sid_clean, "switch": True})
         done = threading.Event()
         with self._lock:
-            self._pending[rid] = {"done": done, "msg": None}
-        chat_pkt: dict = {"type": "chat.user", "text": text, "rid": rid,
+            self._pending[rid_clean] = {"done": done, "msg": None}
+        chat_pkt: dict = {"type": "chat.user", "text": text, "rid": rid_clean,
                           "channel": "mobile"}
         if sid_clean:
             chat_pkt["session"] = sid_clean
         self.bus.send(chat_pkt)
         if done.wait(CHAT_WAIT_S):
             with self._lock:
-                p = self._pending.pop(rid, {})
+                p = self._pending.pop(rid_clean, {})
             m = p.get("msg") or {}
             if m.get("type") == "chat.assistant":
                 answer = str(m.get("text", ""))
@@ -699,9 +700,9 @@ class _RemoteState:
                         "brain": m.get("brain", ""),
                         "session": m.get("session", sid_clean),
                         "device": self._profile.get("device", "")}
-            return {"ok": True, "answer": ""}
+            return {"ok": False, "answer": ""}
         with self._lock:
-            self._pending.pop(rid, None)
+            self._pending.pop(rid_clean, None)
         return {"ok": False, "answer": "Ной не ответил за 30 с — проверьте, что ядро работает."}
 
     def run_action(self, name: str, args: dict, confirmed: bool) -> str:
@@ -2925,7 +2926,25 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(msgs, list) or not msgs:
                 self._json(400, {"error": {"message": "messages array required"}})
                 return
-            user_msgs = [str(m.get("content") or "").strip() for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+            user_msgs = []
+            for m in msgs:
+                if not (isinstance(m, dict) and m.get("role") == "user"):
+                    continue
+                raw_mc = m.get("content")
+                if isinstance(raw_mc, list):
+                    parts = []
+                    for blk in raw_mc:
+                        if isinstance(blk, dict):
+                            t = blk.get("text") or blk.get("content") or ""
+                            if t:
+                                parts.append(str(t))
+                        elif isinstance(blk, str) and blk:
+                            parts.append(blk)
+                    txt_m = "\n".join(parts).strip()
+                else:
+                    txt_m = str(raw_mc or "").strip()
+                if txt_m:
+                    user_msgs.append(txt_m)
             prompt = user_msgs[-1] if user_msgs else ""
             if not prompt:
                 self._json(400, {"error": {"message": "empty user message"}})
@@ -2937,11 +2956,48 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
                 return
             ans = str(r.get("answer") or "")
+            mdl_name = str(body.get("model") or r.get("brain") or "noah-local")
+            if bool(body.get("stream")):
+                created_ts = int(time.time())
+                c1 = {
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": mdl_name,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": ans},
+                        "finish_reason": None,
+                    }],
+                }
+                c2 = {
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": mdl_name,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop",
+                    }],
+                }
+                sse_body = (
+                    f"data: {json.dumps(c1, ensure_ascii=False)}\n\n"
+                    f"data: {json.dumps(c2, ensure_ascii=False)}\n\n"
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(sse_body)))
+                self.end_headers()
+                self.wfile.write(sse_body)
+                return
             self._json(200, {
                 "id": req_id,
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": str(body.get("model") or r.get("brain") or "noah-local"),
+                "model": mdl_name,
                 "choices": [{
                     "index": 0,
                     "message": {"role": "assistant", "content": ans},

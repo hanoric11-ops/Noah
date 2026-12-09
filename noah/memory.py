@@ -125,17 +125,31 @@ class Memory:
         return self._pinned
 
     def add(self, role: str, content: str, brain: str | None = None, session: str | None = None) -> None:
+        if content is None:
+            norm_content = ""
+        elif isinstance(content, list):
+            parts = []
+            for blk in content:
+                if isinstance(blk, dict):
+                    t = blk.get("text") or blk.get("content") or ""
+                    if t:
+                        parts.append(str(t))
+                elif isinstance(blk, str) and blk:
+                    parts.append(blk)
+            norm_content = "\n".join(parts)
+        else:
+            norm_content = str(content)
         sid = session or self._pinned or self.session
         ts_now = time.time()
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO messages (session, ts, role, content, brain, profile) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (sid, ts_now, role, content, brain, self.profile),
+                (sid, ts_now, role, norm_content, brain, self.profile),
             )
             mid = int(cur.lastrowid or 0)
             if mid and role in ("user", "assistant"):
-                toks = _dialogue_tokens(content)
+                toks = _dialogue_tokens(norm_content)
                 if toks:
                     self._conn.executemany(
                         "INSERT INTO dialogue_word_index (profile, word, message_id, session, ts) "

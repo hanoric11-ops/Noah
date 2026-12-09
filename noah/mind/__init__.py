@@ -204,16 +204,18 @@ class Mind:
             return self.evolution.last_report()
 
         # 5) идеи: список / принять / отклонить / сделано
-        if re.search(r"(?:приня(?:ть|л)|одобри(?:ть|л)?)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
-            num = int(re.search(r"№?\s*(\d+)", low).group(1))
+        m_app = re.search(r"(?:приня(?:ть|л)|одобри(?:ть|л)?)\s+(?:идею|предложение)\s*№?\s*(\d+)", low)
+        if m_app:
+            num = int(m_app.group(1))
             res = self.evolution.idea_approve(num, by="пользователь")
             if res.get("status") == "ok":
                 return (f"Идея №{num} одобрена: файл-предложение готов в "
                         "data/mind/proposals. Код сам не правлю — реализуем "
                         "вместе на обслуживании.")
             return f"Идеи №{num} нет — посмотрите список: скажите «идеи»."
-        if re.search(r"(?:отклони(?:ть|л)?|нет)\s+(?:идею|предложение)\s*№?\s*(\d+)", low):
-            num = int(re.search(r"№?\s*(\d+)", low).group(1))
+        m_rej = re.search(r"(?:отклони(?:ть|л)?|нет)\s+(?:идею|предложение)\s*№?\s*(\d+)", low)
+        if m_rej:
+            num = int(m_rej.group(1))
             return ("Идея отклонена, в бэклоге помечена."
                     if self.evolution.idea_reject(num)
                     else f"Идеи №{num} не нашлось.")
