@@ -5,6 +5,7 @@
 - без ComfyUI — честный пропуск с инструкцией (не ошибка);
 - шаблон workflow строится корректно (ComfyUI API).
 """
+import os
 import sys
 import types
 
@@ -251,3 +252,266 @@ def test_studio_text_uses_router_and_reports_errors_honestly(tmp_path, monkeypat
     ok_out = execute("studio_text", {"prompt": "Рассказ", "max_words": 12})
     assert ok_out.startswith("Студия-текст: готово")
     assert "слово11" in ok_out and "слово12" not in ok_out
+
+
+def test_comfy_image_and_video_workflow_required_inputs():
+    """Все обязательные входы ComfyUI (denoise, batch_size, LTXVConditioning, SaveAnimatedWEBP) на месте."""
+    from noah.actions.studio import _build_video_workflow, _build_workflow
+
+    wf_img = _build_workflow("три медведя", "sd_xl.safetensors", 25, 1024, 1024, seed=42)
+    assert wf_img["4"]["inputs"]["batch_size"] == 1
+    assert wf_img["5"]["inputs"]["denoise"] == 1.0
+    assert wf_img["5"]["inputs"]["seed"] == 42
+    assert "high quality" not in wf_img["3"]["inputs"]["text"].lower()
+
+    wf_vid = _build_video_workflow("три медведя в лесу", "ltx.safetensors", 16, 768, 512, seed=7)
+    ltx_in = wf_vid["4"]["inputs"]
+    assert "positive" in ltx_in and "negative" in ltx_in and "frame_rate" in ltx_in
+    assert "positive_prompt" not in ltx_in and "negative_prompt" not in ltx_in
+    assert wf_vid["5"]["inputs"]["batch_size"] == 1
+    assert wf_vid["6"]["inputs"]["denoise"] == 1.0
+    webp_in = wf_vid["8"]["inputs"]
+    assert "quality" in webp_in and "method" in webp_in and "lossless" in webp_in
+
+
+def test_comfy_checkpoint_discovery_and_missing_models(tmp_path, monkeypatch):
+    """Пустой список чекпоинтов не шлёт битый /prompt, а доступный чекпоинт подставляется автоматически."""
+    from noah.paths import set_data_dir_override
+    from noah.actions import studio as studio_mod
+
+    set_data_dir_override(str(tmp_path))
+    monkeypatch.setattr(studio_mod, "_is_up", lambda cfg: True)
+    monkeypatch.setattr(studio_mod, "_maybe_auto_unload_vram", lambda cfg: "")
+
+    posted = []
+
+    # 1) Пустой список моделей -> без /prompt, честное сообщение
+    def fake_api_empty(cfg, method, path, **kw):
+        if path == "/models/checkpoints":
+            return True, []
+        if path == "/prompt":
+            posted.append(kw.get("json"))
+        return False, {"error": "unexpected"}
+
+    monkeypatch.setattr(studio_mod, "_api", fake_api_empty)
+    out_img_empty = studio_mod.studio_generate_image("три медведя")
+    assert "нет ни одной модели" in out_img_empty.lower()
+    assert not posted
+
+    out_vid_empty = studio_mod.studio_video("три медведя")
+    assert "нет ни одной видео-модели" in out_vid_empty.lower()
+    assert not posted
+
+    # 2) Доступен обычный фото-чекпоинт -> авто-подстановка в фото, честный пропуск для видео
+    import time as _time
+    monkeypatch.setattr(_time, "sleep", lambda s: None)
+
+    def fake_api_with_sd(cfg, method, path, **kw):
+        if path == "/models/checkpoints":
+            return True, ["dreamshaper_8.safetensors"]
+        if path == "/prompt":
+            posted.append(kw.get("json"))
+            return True, {"prompt_id": "pid-ok"}
+        if path == "/history/pid-ok":
+            return True, {"pid-ok": {"outputs": {"7": {"images": [{"filename": "bear.png", "subfolder": ""}]}}}}
+        return False, {"error": "unexpected"}
+
+    monkeypatch.setattr(studio_mod, "_api", fake_api_with_sd)
+    out_ok = studio_mod.studio_generate_image("три медведя")
+    assert "готово" in out_ok.lower() and "pid-ok" in out_ok
+    assert posted[0]["prompt"]["1"]["inputs"]["ckpt_name"] == "dreamshaper_8.safetensors"
+
+    out_vid_no_ltx_ckpt = studio_mod.studio_video("три медведя")
+    assert "не найден видео-чекпоинт" in out_vid_no_ltx_ckpt.lower()
+
+    # 3) Видео-чекпоинт есть, но в ComfyUI нет ноды LTXVConditioning -> честное сообщение
+    def fake_api_no_ltx_node(cfg, method, path, **kw):
+        if path == "/models/checkpoints":
+            return True, ["ltx-video-2b-v0.9.5.safetensors"]
+        if path == "/object_info/LTXVConditioning":
+            return False, {"status_code": 404, "error": "HTTP 404"}
+        return False, {"error": "unexpected"}
+
+    monkeypatch.setattr(studio_mod, "_api", fake_api_no_ltx_node)
+    out_no_node = studio_mod.studio_video("три медведя")
+    assert "ltx-video" in out_no_node.lower() and "отсутствуют ноды" in out_no_node.lower()
+
+
+def test_moneyprinter_port_separation_and_llama_404_isolation(tmp_path, monkeypatch):
+    """MoneyPrinterTurbo по умолчанию не пересекается с llama-server:8080, а HTTP 404 не считается запущенным MP."""
+    from noah.actions import studio as studio_mod
+
+    assert ":8080" not in studio_mod.DEFAULT_MONEYPRINTER
+    assert ":8085" in studio_mod.DEFAULT_MONEYPRINTER
+
+    class _FakeResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    # llama.cpp на /api/v1/config отвечает 404 -> _mp_up обязан вернуть False
+    monkeypatch.setattr(
+        studio_mod.requests,
+        "get",
+        lambda *a, **kw: _FakeResp(404, {"error": {"code": 404, "message": "File Not Found"}}),
+    )
+    assert studio_mod._mp_up({"moneyprinter": "http://127.0.0.1:8080", "timeout": 5}) is False
+
+    # Настоящий MoneyPrinterTurbo отвечает 200 + dict -> True
+    monkeypatch.setattr(
+        studio_mod.requests,
+        "get",
+        lambda *a, **kw: _FakeResp(200, {"status": 200, "data": {"app": {}}}),
+    )
+    assert studio_mod._mp_up({"moneyprinter": "http://127.0.0.1:8085", "timeout": 5}) is True
+
+    # Автонастройка config.toml переносит listen_port на 8085
+    mp_dir = tmp_path / "MoneyPrinterTurbo"
+    mp_dir.mkdir()
+    (mp_dir / "config.example.toml").write_text("[app]\nlisten_port = 8080\n", encoding="utf-8")
+    studio_mod._ensure_moneyprinter_port(mp_dir, 8085)
+    toml_txt = (mp_dir / "config.toml").read_text(encoding="utf-8")
+    assert "listen_port = 8085" in toml_txt
+
+    # _engine_python в frozen режиме не возвращает sys.executable (Noah.exe)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    py_exe = studio_mod._engine_python(mp_dir)
+    assert py_exe != sys.executable or py_exe == ""
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+
+def test_studio_text_and_book_cjk_guard_and_pdf_export(tmp_path, monkeypatch):
+    """Защита от срыва на китайский язык в studio_text/book, чистые заголовки и гарантированный .pdf экспорт."""
+    from noah.paths import set_data_dir_override
+    import noah.config as cfg_mod
+    import noah.brains as brains_mod
+    from noah.actions import studio as studio_mod
+
+    set_data_dir_override(str(tmp_path))
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", tmp_path / "config.json")
+    cfg_mod.save({"brains": {"local": {"enabled": True, "provider": "llamacpp"}}})
+
+    # 1) LLM срывается в китайский -> автоматический retry исправляет на чистый русский
+    calls = {"n": 0}
+
+    class _LeakThenCleanRouter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, messages, *a, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    "<think>hmm</think>Медведь замер, 反应过快，我将提供完整、流畅的中文文本。\n**第一章：三只熊**",
+                    [],
+                    "mock",
+                )
+            return "Три медведя жили в уютном лесном домике на солнечной поляне.", [], "mock"
+
+    monkeypatch.setattr(brains_mod, "Router", _LeakThenCleanRouter)
+    res_txt = execute("studio_text", {"prompt": "3 медведя"})
+    assert calls["n"] == 2
+    assert not studio_mod._has_cjk(res_txt)
+    assert "Три медведя" in res_txt and "<think>" not in res_txt
+
+    # 2) Даже если LLM и на retry оставила китайский блок -> CJK-вычистка удаляет утечку
+    class _PersistentLeakRouter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, messages, *a, **kw):
+            return (
+                "Жили-были три медведя в лесу. Старший медведь оглянулся вокруг反应过快，我将提供完整中文。\n"
+                "**第一章：三只熊**\n夕阳西下。",
+                [],
+                "mock",
+            )
+
+    monkeypatch.setattr(brains_mod, "Router", _PersistentLeakRouter)
+    res_clean = execute("studio_text", {"prompt": "3 медведя"})
+    assert not studio_mod._has_cjk(res_clean)
+    assert "Жили-были три медведя" in res_clean
+
+    # 3) Но если сам пользователь просил китайский — CJK не блокируется
+    assert studio_mod._detect_target_lang("写一个关于三只熊的故事") == "cjk"
+
+    # 4) Книга с пустым title, сложными символами/markdown и форматом pdf создаёт реальный .pdf
+    monkeypatch.setattr(studio_mod, "_books_dir", lambda: str(tmp_path / "studio" / "books"))
+    monkeypatch.setattr(studio_mod, "_history_dir", lambda: str(tmp_path / "studio"))
+
+    def _fake_book_chat(prompt, system="", unlimited=True):
+        if "план книги" in prompt.lower():
+            return True, "**1. Три медведя в чаще** — встреча у лесного ручья"
+        return (
+            True,
+            "Утро началось спокойно 🐻 **Старший медведь** вышел на тропу и увидел " + ("длинныйтокен" * 6),
+        )
+
+    monkeypatch.setattr(studio_mod, "_book_chat", _fake_book_chat)
+    res_b = studio_mod.generate_book_structured(
+        topic="3 медведя",
+        title="",
+        chapters=1,
+        fmt="pdf",
+        use_llm=True,
+    )
+    assert res_b["ok"] is True
+    assert res_b["title"] == "3 медведя"
+    assert res_b["format"] == "pdf" and res_b["fmt"] == "pdf"
+    assert res_b["path"].lower().endswith(".pdf")
+    assert os.path.isfile(res_b["path"]) and os.path.getsize(res_b["path"]) > 100
+    assert "**" not in res_b["chapters"][0]["title"]
+    assert "Развитие темы" not in res_b["chapters"][0]["title"]
+
+
+def test_core_studio_action_dispatch_book_and_error_flags(tmp_path, monkeypatch):
+    """_process_bus_message для studio.action: честный ok=False на сбое и превью/PDF при успехе книги."""
+    from types import SimpleNamespace
+    from noah.paths import set_data_dir_override
+    from noah.actions import studio as studio_mod
+    import noah.core as core_mod
+
+    set_data_dir_override(str(tmp_path))
+    monkeypatch.setattr(studio_mod, "_books_dir", lambda: str(tmp_path / "studio" / "books"))
+    monkeypatch.setattr(studio_mod, "_history_dir", lambda: str(tmp_path / "studio"))
+    monkeypatch.setattr(studio_mod, "_is_up", lambda cfg: False)
+
+    sent = []
+    bus = SimpleNamespace(send=lambda m: sent.append(m))
+    core = SimpleNamespace()
+
+    # 1) Сбой/недоступность image (ComfyUI выключен) -> честный пропуск, прогресс не добегает до 100
+    core_mod._process_bus_message(core, bus, {"type": "studio.action", "action": "image", "prompt": "кот"})
+    res_err = [m for m in sent if m.get("type") == "studio.result"][-1]
+    assert "не доступен" in res_err["message"].lower()
+    assert all(m.get("pct") != 100 for m in sent if m.get("type") == "studio.progress")
+
+    # 1b) Реальная ошибка workflow / пустой промпт -> ok=False
+    sent.clear()
+    core_mod._process_bus_message(core, bus, {"type": "studio.action", "action": "book", "prompt": ""})
+    res_book_err = [m for m in sent if m.get("type") == "studio.result"][-1]
+    assert res_book_err["ok"] is False
+
+    # 2) Успех book (пустой title, fmt=pdf) -> ok=True, заголовок не "Книга Ноя", файл .pdf в галерее
+    sent.clear()
+    monkeypatch.setattr(
+        studio_mod,
+        "_book_chat",
+        lambda prompt, system="", unlimited=True: (True, "Трое медведей проснулись ранним утром в сосновом бору."),
+    )
+    core_mod._process_bus_message(
+        core,
+        bus,
+        {"type": "studio.action", "action": "book", "prompt": "3 медведя", "title": "", "chapters": 1, "fmt": "pdf"},
+    )
+    res_ok = [m for m in sent if m.get("type") == "studio.result"][-1]
+    assert res_ok["ok"] is True
+    assert "«3 медведя»" in res_ok["message"]
+    assert "Книга Ноя" not in res_ok["message"]
+    assert ".pdf" in res_ok["message"].lower()
+    assert any(str(item.get("file", "")).endswith(".pdf") for item in (res_ok.get("gallery") or []))
+
+

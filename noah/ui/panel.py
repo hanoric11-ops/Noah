@@ -6105,7 +6105,7 @@ class Panel(QMainWindow):
             "action": action,
             "prompt": prompt_val,
             "script": prompt_val,
-            "title": self.studio_book_title.text().strip() or "Книга Ноя",
+            "title": self.studio_book_title.text().strip(),
             "chapters": ch,
             "fmt": self.studio_book_fmt.currentText(),
         })
@@ -13081,8 +13081,13 @@ class Panel(QMainWindow):
         elif mtype == "studio.result":
             self._studio_set_busy(False)
             res_txt = str(msg.get("message") or "")
-            ok_flag = bool(msg.get("ok", True)) and (
-                "не найден" not in res_txt.lower() and "ошибка" not in res_txt.lower()[:40]
+            low_res = res_txt.lower()
+            ok_flag = bool(msg.get("ok", True)) and not any(
+                m in low_res for m in (
+                    "не найден", "ошибка", "не доступен", "недоступен",
+                    "отклонил", "не установлен", "нет ни одной", "не удалось",
+                    "отсутствуют ноды", "не завершилась",
+                )
             )
             if hasattr(self, "studio_prog"):
                 if ok_flag and msg.get("action") != "status":
@@ -13098,7 +13103,8 @@ class Panel(QMainWindow):
                 for item in msg.get("gallery") or []:
                     _name = str(item.get("name") or item.get("prompt") or item.get("file") or "?")
                     _path = str(item.get("path") or item.get("local_path") or "")
-                    _li = QListWidgetItem(f"[{item.get('kind')}] {_name} ({_path})")
+                    _label = f"[{item.get('kind')}] {_name} ({_path})" if _path else f"[{item.get('kind')}] {_name}"
+                    _li = QListWidgetItem(_label)
                     _li.setData(Qt.UserRole, _path)
                     self.studio_gallery_list.addItem(_li)
         elif mtype == "appgen.progress":

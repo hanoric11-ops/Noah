@@ -5568,6 +5568,15 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             engines = None
             def _sprog(pct: int, note: str = "") -> None:
                 bus.send({"type": "studio.progress", "pct": int(pct), "note": str(note or "")})
+            def _studio_msg_ok(txt: str) -> bool:
+                low = str(txt or "").lower()
+                bad_markers = (
+                    "не доступен", "недоступен", "отклонил", "нет ни одной",
+                    "пустой промпт", "пустой запрос", "ошибка", "не найден",
+                    "не установлен", "не удалось", "завершилась с ошибкой",
+                    "не завершилась", "пустой ответ", "отсутствуют ноды",
+                )
+                return not any(m in low for m in bad_markers)
             if act == "status":
                 from noah.actions.studio import discover_studio_engines, studio_gallery_data, studio_status
                 out_msg = studio_status()
@@ -5578,10 +5587,14 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 _sprog(15, "Отправляю задание на генерацию изображения…")
                 out_msg = studio_generate_image(
                     prompt=str(message.get("prompt", "") or ""),
+                    steps=int(message.get("steps", 20) or 20),
                     width=int(message.get("width", 512) or 512),
                     height=int(message.get("height", 512) or 512),
+                    style=str(message.get("style", "") or ""),
                 )
-                _sprog(100, "Готово")
+                step_ok = _studio_msg_ok(out_msg)
+                out_ok = True if "не доступен" in out_msg.lower() else step_ok
+                _sprog(100 if step_ok else 0, "Готово" if step_ok else "")
                 gallery = studio_gallery_data(limit=24)
             elif act == "video":
                 from noah.actions.studio import studio_gallery_data, studio_video
@@ -5589,8 +5602,11 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 out_msg = studio_video(
                     prompt=str(message.get("prompt", "") or ""),
                     frames=int(message.get("frames", 16) or 16),
+                    style=str(message.get("style", "") or ""),
                 )
-                _sprog(100, "Готово")
+                step_ok = _studio_msg_ok(out_msg)
+                out_ok = True if "не доступен" in out_msg.lower() else step_ok
+                _sprog(100 if step_ok else 0, "Готово" if step_ok else "")
                 gallery = studio_gallery_data(limit=24)
             elif act == "movie":
                 from noah.actions.studio import studio_gallery_data, studio_movie
@@ -5599,7 +5615,9 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     prompt=str(message.get("prompt", "") or ""),
                     script=str(message.get("script", "") or ""),
                 )
-                _sprog(100, "Готово")
+                step_ok = _studio_msg_ok(out_msg)
+                out_ok = True if "не доступен" in out_msg.lower() else step_ok
+                _sprog(100 if step_ok else 0, "Готово" if step_ok else "")
                 gallery = studio_gallery_data(limit=24)
             elif act == "text":
                 from noah.actions.studio import studio_text
@@ -5608,17 +5626,21 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                     prompt=str(message.get("prompt", "") or ""),
                     max_words=int(message.get("max_words", 600) or 600),
                 )
-                _sprog(100, "Готово")
+                out_ok = _studio_msg_ok(out_msg)
+                _sprog(100 if out_ok else 0, "Готово" if out_ok else "")
             elif act == "book":
                 from noah.actions.studio import generate_book_structured, studio_gallery_data
                 res_b = generate_book_structured(
-                    title=str(message.get("title", "") or "Книга Ноя"),
+                    title=str(message.get("title", "") or ""),
                     topic=str(message.get("prompt", "") or message.get("topic", "") or ""),
                     chapters=int(message.get("chapters", 3) or 3),
                     fmt=str(message.get("fmt", "md") or "md"),
                     progress_cb=_sprog,
                 )
-                out_msg = str(res_b.get("message") or res_b)
+                out_ok = bool(res_b.get("ok", True)) if isinstance(res_b, dict) else False
+                msg_b = str(res_b.get("message") or res_b) if isinstance(res_b, dict) else str(res_b)
+                prev_b = str(res_b.get("preview") or "").strip() if isinstance(res_b, dict) else ""
+                out_msg = f"{msg_b}\n\n{prev_b}" if prev_b else msg_b
                 gallery = studio_gallery_data(limit=24)
             elif act == "engine":
                 from noah.actions.studio import (

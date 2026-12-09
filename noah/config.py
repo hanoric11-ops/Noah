@@ -494,6 +494,15 @@ DEFAULTS: dict = {
             "efficient_model": "",
         },
     },
+    # Студия Ноя: ComfyUI (фото/видео), MoneyPrinterTurbo (фильмы на 8085 — без конфликта с llama-server:8080)
+    "studio": {
+        "comfy_url": "http://127.0.0.1:8188",
+        "moneyprinter_url": "http://127.0.0.1:8085",
+        "model": "",
+        "video_model": "",
+        "timeout": 60,
+        "auto_unload_llm": True,
+    },
     # Блок 3: Companion Life — бережная фоновая забота с тихими часами и анти-спам бюджетом
     "companion_life": {
         "enabled": True,
