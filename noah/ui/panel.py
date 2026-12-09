@@ -3512,7 +3512,10 @@ class Panel(QMainWindow):
         hv.addWidget(logo)
         hcol = QVBoxLayout()
         hcol.setSpacing(2)
-        name = self.cfg.get("user_name", "").strip()
+        _h_prof = self.cfg.get("profiles", {}) or {}
+        _h_act = str(_h_prof.get("active") or getattr(self, "_profile_v", "default") or "default")
+        name = str(((_h_prof.get("data") or {}).get(_h_act, {}) or {}).get("user_name")
+                   or self.cfg.get("user_name") or "").strip()
         self.hero_title = QLabel(f"{greet_word()}{', ' + name if name else ''}")
         self.hero_title.setObjectName("heroTitle")
         self.hero_title.setWordWrap(True)
@@ -4124,7 +4127,7 @@ class Panel(QMainWindow):
                  ("search", "Вакансии", lambda: self.bus.send({"type": "quick.run", "name": "job_search", "args": {"action": "status"}})),
                  ("shield", "Здоровье ПК", lambda: self.bus.send({"type": "quick.run", "name": "cleanup_status"})),
                  ("journal", "Журнал", lambda: self._switch_page(self.PAGE_LOG)),
-                 ("translate", "Перевод экрана", lambda: self._translate_screen_clicked("ru")),
+                 ("translate", "Перевод экрана", lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))),
                  ("dictate", "Диктовка", lambda: self._dictate_clicked("active_window")),
                  ("code", "Создать код", lambda: self._switch_page(self.PAGE_APPGEN)),
                  ("sparkle", "Студия текста", lambda: self._switch_page(self.PAGE_STUDIO)))
@@ -4280,7 +4283,7 @@ class Panel(QMainWindow):
                     self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
                     try:
                         from noah.island_tools import get_telemetry_sampler
-                        tel = get_telemetry_sampler().sample(include_gpu=False, include_disk=True)
+                        tel = get_telemetry_sampler().sample(include_gpu=True, include_disk=True)
                         self.island.model.set_telemetry(tel)
                     except Exception:
                         pass
@@ -4527,9 +4530,14 @@ class Panel(QMainWindow):
                 except Exception:
                     pass
 
+        act_name = str(msg.get("action") or "")
+        if act_name == "reminder_done" and msg.get("ok"):
+            self.bus.send({"type": "reminders.list"})
+        elif act_name == "keep_awake" and self.island is None and msg.get("summary"):
+            self._toast(APP_NAME, str(msg["summary"]), 3000)
+
         if self.island is not None:
             try:
-                act_name = str(msg.get("action") or "")
                 if act_name == "volume_step" and msg.get("level") is not None:
                     self.island.model.push_hud(
                         "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
@@ -4676,23 +4684,37 @@ class Panel(QMainWindow):
             elif uc == "island_pin":
                 if self.island is None:
                     self._show_island(True)
+                    if self.island is not None:
+                        if hasattr(self, "cb_island"):
+                            self.cb_island.blockSignals(True)
+                            self.cb_island.setChecked(True)
+                            self.cb_island.blockSignals(False)
+                        self._on_island_settings_changed({"island_enabled": True})
                 if self.island is not None:
                     self.island._toggle_pin()
             elif uc == "island_minimal":
                 if self.island is None:
                     self._show_island(True)
+                    if self.island is not None and hasattr(self, "cb_island"):
+                        self.cb_island.blockSignals(True)
+                        self.cb_island.setChecked(True)
+                        self.cb_island.blockSignals(False)
                 if self.island is not None:
                     nxt = not bool(self.island.model.minimal_mode)
                     self.island.model.set_minimal_mode(nxt)
-                    self._on_island_settings_changed({"island_minimal": nxt})
+                    self._on_island_settings_changed({"island_enabled": True, "island_minimal": nxt})
                     self.island.refresh_display()
             elif uc == "island_pet":
                 if self.island is None:
                     self._show_island(True)
+                    if self.island is not None and hasattr(self, "cb_island"):
+                        self.cb_island.blockSignals(True)
+                        self.cb_island.setChecked(True)
+                        self.cb_island.blockSignals(False)
                 if self.island is not None:
                     nxt = not bool(self.island.model.pet_enabled)
                     self.island.model.set_pet_enabled(nxt)
-                    self._on_island_settings_changed({"island_pet": nxt})
+                    self._on_island_settings_changed({"island_enabled": True, "island_pet": nxt})
                     self.island.refresh_display()
             elif uc == "color_picker":
                 self._island_pick_color()
@@ -4707,6 +4729,8 @@ class Panel(QMainWindow):
         if kind == "bus":
             bmsg = dict(payload.get("msg") or {})
             if bmsg:
+                if bmsg.get("type") == "teach.action" and not bmsg.get("lang"):
+                    bmsg["lang"] = getattr(self, "_ui_lang", "ru")
                 self.bus.send(bmsg)
             return
         if kind == "chat":
@@ -12069,9 +12093,18 @@ class Panel(QMainWindow):
         if atype == "pomodoro_start":
             mins = int(payload.get("minutes", 25) or 25)
             lbl = str(payload.get("label") or "Фокус")
+            if self.island is None and bool((self.cfg.get("ui") or {}).get("island_enabled", True)):
+                self._show_island(True)
             if self.island is not None:
                 self.island.model.start_pomodoro(minutes=mins, label=lbl)
                 self.island.refresh_display()
+            else:
+                self.bus.send({
+                    "type": "home.action",
+                    "action": "timer_start",
+                    "minutes": mins,
+                    "label": lbl,
+                })
             self._toast(APP_NAME, f"Фокус-таймер на {mins} мин запущен.", 3000)
             return
         if atype == "switch_page":
@@ -13110,8 +13143,12 @@ class Panel(QMainWindow):
             if hasattr(self, "archmap_out"):
                 self.archmap_out.setPlainText(str(msg.get("message") or ""))
         elif mtype == "security.result":
+            sec_msg = str(msg.get("message") or "")
             if hasattr(self, "security_out"):
-                self.security_out.setPlainText(str(msg.get("message") or ""))
+                self.security_out.setPlainText(sec_msg)
+            if msg.get("action") == "bug_hunters" and sec_msg:
+                self._toast("🐞 Охотники за багами", sec_msg[:180], 6000)
+                self._show_banner("🐞 Охотники за багами", sec_msg[:280], 9000)
             if msg.get("artifact_path"):
                 self._last_artifact_path = str(msg.get("artifact_path"))
                 if hasattr(self, "btn_sec_open_artifact"):
@@ -15397,6 +15434,14 @@ class Panel(QMainWindow):
                     isl.clipboard_refresh_requested.connect(
                         lambda: self.bus.send({"type": "home.action", "action": "clipboard_list"})
                     )
+                if hasattr(isl, "shelf_refresh_requested"):
+                    isl.shelf_refresh_requested.connect(
+                        lambda: self.bus.send({"type": "home.action", "action": "shelf_list"})
+                    )
+                if hasattr(isl, "timers_refresh_requested"):
+                    isl.timers_refresh_requested.connect(
+                        lambda: self.bus.send({"type": "home.action", "action": "timers_list"})
+                    )
                 if hasattr(isl, "clipboard_copy_requested"):
                     isl.clipboard_copy_requested.connect(
                         lambda txt: self.bus.send({"type": "home.action", "action": "clipboard_copy", "text": str(txt)})
@@ -15601,10 +15646,16 @@ class Panel(QMainWindow):
             log.debug("island settings sync error: %s", exc)
 
     def _island_media_tick(self) -> None:
-        """Редкий тихий опрос статуса плеера, пока Островок видим на экране."""
+        """Редкий тихий опрос статуса плеера, полки и таймеров, пока Островок видим на экране."""
         try:
             if self.island is not None and self.island.isVisible():
                 self.bus.send({"type": "home.action", "action": "media", "force": True})
+                expanded = bool(getattr(self.island, "_expanded", False))
+                tab = str(getattr(self.island.model, "active_tab", "home") or "home")
+                if expanded and tab == "shelf":
+                    self.bus.send({"type": "home.action", "action": "shelf_list"})
+                if (expanded and tab == "timers") or bool(getattr(self.island.model, "timers", None)):
+                    self.bus.send({"type": "home.action", "action": "timers_list"})
         except Exception:
             pass
 

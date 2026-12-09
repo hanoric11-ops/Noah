@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import operator
 import threading
 import time
@@ -367,7 +368,9 @@ def safe_calc_expression(expr: str) -> str | None:
         val = _eval(tree)
     except Exception:
         return None
-    if val == int(val):
+    if not isinstance(val, (int, float)) or not math.isfinite(val):
+        return None
+    if abs(val) < 1e15 and float(val).is_integer():
         return str(int(val))
     return f"{val:.6f}".rstrip("0").rstrip(".")
 
@@ -453,7 +456,8 @@ def search_palette_commands(
         results.append((score, d))
 
     results.sort(key=lambda it: it[0], reverse=True)
-    out = [item[1] for item in results[:max(1, int(limit))]]
+    lim = max(1, min(50, int(10 if limit is None else limit)))
+    out = [item[1] for item in results[:lim]]
 
     # 3. Всегда предлагаем отправить произвольный текст прямо в чат Ноя
     if q and not q.startswith("="):
@@ -467,7 +471,7 @@ def search_palette_commands(
             "payload": {"kind": "chat", "text": clean_q, "ts": time.time()},
         })
 
-    return out[:limit]
+    return out[:lim]
 
 
 def create_quick_palette_widget(on_execute: Callable[[dict[str, Any]], None], parent=None):

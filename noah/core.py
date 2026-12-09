@@ -972,7 +972,7 @@ class NoahCore:
         metrics = None
         try:
             from noah.home_widgets import collect_system_metrics
-            metrics = collect_system_metrics(_data_dir)
+            metrics = collect_system_metrics()
             self._last_proactive_metrics = metrics
         except Exception:
             pass
@@ -1198,7 +1198,7 @@ class NoahCore:
                 metrics = None
                 try:
                     from noah.home_widgets import collect_system_metrics
-                    metrics = collect_system_metrics(_data_dir)
+                    metrics = collect_system_metrics()
                 except Exception:
                     pass
                 runs = eng.poll_triggers(metrics=metrics)
@@ -1906,8 +1906,8 @@ class NoahCore:
                                 bus.send({"type": "home.widgets", "action": "keep_awake", **get_keep_awake_controller().status()})
                             elif name == "island_timer":
                                 from noah.island_tools import get_timer_manager
-                                active_t, _ = get_timer_manager().snapshot()
-                                bus.send({"type": "home.widgets", "action": "timers_list", "timers": active_t})
+                                active_t, finished_t = get_timer_manager().snapshot()
+                                bus.send({"type": "home.widgets", "action": "timers_list", "timers": active_t, "finished": finished_t})
                             elif name == "teach_me_guide":
                                 from noah.teach_overlay import get_teach_engine
                                 bus.send({"type": "teach.state", "action": "sync", **get_teach_engine().snapshot()})
@@ -3423,8 +3423,8 @@ class NoahCore:
                 "message": f"Напоминание #{rid} отмечено выполненным.",
             }
 
-        if act == "shelf_add":
-            from noah.remote import _share_dir, list_shared_files, stage_file_to_share
+        if act in ("shelf_add", "shelf_list", "shelf_clear", "shelf_remove"):
+            from noah.remote import _share_dir, list_shared_files, remove_shared_file, stage_file_to_share
 
             def _host_shelf() -> list[dict]:
                 sdir = _share_dir()
@@ -3439,46 +3439,42 @@ class NoahCore:
                     out_s.append(d)
                 return out_s
 
-            raw_paths = message.get("paths")
-            if raw_paths is None:
-                raw_paths = [message.get("path")] if message.get("path") else []
-            elif isinstance(raw_paths, (str, Path)):
-                raw_paths = [raw_paths]
-            added, errors = [], []
-            for p in raw_paths:
-                sr = stage_file_to_share(p)
-                if sr.get("ok"):
-                    added.append(sr)
-                else:
-                    errors.append(str(sr.get("error") or p))
-            return {
-                "ok": bool(added) or not errors,
-                "action": act,
-                "added": added,
-                "errors": errors,
-                "shelf": _host_shelf(),
-            }
+            if act == "shelf_add":
+                raw_paths = message.get("paths")
+                if raw_paths is None:
+                    raw_paths = [message.get("path")] if message.get("path") else []
+                elif isinstance(raw_paths, (str, Path)):
+                    raw_paths = [raw_paths]
+                added, errors = [], []
+                for p in raw_paths:
+                    sr = stage_file_to_share(p)
+                    if sr.get("ok"):
+                        added.append(sr)
+                    else:
+                        errors.append(str(sr.get("error") or p))
+                return {
+                    "ok": bool(added) or not errors,
+                    "action": act,
+                    "added": added,
+                    "errors": errors,
+                    "shelf": _host_shelf(),
+                }
 
-        if act == "shelf_list":
-            from noah.remote import _share_dir, list_shared_files
-            sdir = _share_dir()
-            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
-            return {"ok": True, "action": act, "shelf": shelf}
+            if act == "shelf_list":
+                return {"ok": True, "action": act, "shelf": _host_shelf()}
 
-        if act == "shelf_clear":
-            from noah.remote import _share_dir, list_shared_files, remove_shared_file
             name = str(message.get("name") or "").strip()
-            sdir = _share_dir()
+            if act == "shelf_remove":
+                r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
+                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": _host_shelf()}
             if name:
                 r = remove_shared_file(name)
-                shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
-                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
+                return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": _host_shelf()}
             removed = 0
             for it in list_shared_files():
                 if remove_shared_file(str(it.get("name") or "")).get("ok"):
                     removed += 1
-            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
-            return {"ok": True, "action": act, "removed": removed, "shelf": shelf}
+            return {"ok": True, "action": act, "removed": removed, "shelf": _host_shelf()}
 
         if act == "volume_step":
             from noah.media_control import adjust_volume
@@ -3539,14 +3535,6 @@ class NoahCore:
 
         if act == "park_list":
             return {"ok": True, "action": act, "parked": store.list_parked()}
-
-        if act == "shelf_remove":
-            from noah.remote import _share_dir, list_shared_files, remove_shared_file
-            name = str(message.get("name") or "").strip()
-            r = remove_shared_file(name) if name else {"ok": False, "error": "Укажите имя файла"}
-            sdir = _share_dir()
-            shelf = [{**it, "path": str(sdir / str(it["name"]))} if it.get("name") and (sdir / str(it["name"])).is_file() else dict(it) for it in list_shared_files()]
-            return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": shelf}
 
         if act == "keep_awake":
             from noah.island_tools import get_keep_awake_controller
@@ -6435,7 +6423,7 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
                 if metrics is None:
                     try:
                         from noah.home_widgets import collect_system_metrics
-                        metrics = collect_system_metrics(_data_dir)
+                        metrics = collect_system_metrics()
                     except Exception:
                         metrics = None
                 pending_cnt = int(ctx.get("pending_reminders", 0) or 0)

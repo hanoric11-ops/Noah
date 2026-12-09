@@ -558,8 +558,16 @@ def test_island_widget_and_teach_overlay_with_qt_stub(tmp_path: Path):
         isl._copy_clicked_clip(clip_it)
         assert isl.model.hud_title == "Copied to clipboard"
 
-        # 6. _poll_system_hud на вкладке stats собирает телеметрию даже при свёрнутой панели
+        # 6. _poll_system_hud на вкладке stats собирает телеметрию даже при свёрнутой панели,
+        # а переключение вкладок shelf / timers запрашивает свежее обновление
+        tab_refreshes: list[str] = []
+        isl.shelf_refresh_requested.connect(lambda: tab_refreshes.append("shelf"))
+        isl.timers_refresh_requested.connect(lambda: tab_refreshes.append("timers"))
         isl._set_expanded(True)
+        isl.set_active_tab("shelf")
+        isl.set_active_tab("timers")
+        assert tab_refreshes == ["shelf", "timers"]
+
         isl.set_active_tab("stats")
         isl.model.set_telemetry({})
         isl._poll_system_hud()
@@ -614,6 +622,9 @@ def test_panel_and_core_island_static_contracts():
         "isl.set_active_tab(island_tab)",
         "getattr(isl, \"_expanded\", False)",
         "isl.timer_action_requested.connect(self._on_island_timer_action)",
+        "isl.shelf_refresh_requested.connect(",
+        "isl.timers_refresh_requested.connect(",
+        "get_telemetry_sampler().sample(include_gpu=True, include_disk=True)",
         "def _on_island_timer_action(",
         "elif show and self.island is not None:",
     ):
@@ -771,6 +782,10 @@ def test_core_live_island_shelf_timers_teach_and_chat_tools(tmp_path: Path):
             assert len(pwa_files) == 1 and "path" not in pwa_files[0]
             sh_list, _ = wait_ev({"type": "home.action", "action": "shelf_list"}, "home.widgets", lambda e: e.get("action") == "shelf_list")
             assert Path(sh_list["shelf"][0]["path"]).is_file()
+            sh_rm_empty, _ = wait_ev({"type": "home.action", "action": "shelf_remove", "name": ""}, "home.widgets", lambda e: e.get("action") == "shelf_remove")
+            assert sh_rm_empty["ok"] is False
+            sh_rm_ok, _ = wait_ev({"type": "home.action", "action": "shelf_remove", "name": "presentation.txt"}, "home.widgets", lambda e: e.get("action") == "shelf_remove")
+            assert sh_rm_ok["ok"] is True and sh_rm_ok["shelf"] == []
             wait_ev({"type": "home.action", "action": "shelf_clear"}, "home.widgets", lambda e: e.get("action") == "shelf_clear")
 
             # 2. Таймеры сохраняют клиентский id без дублирования

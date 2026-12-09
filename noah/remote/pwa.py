@@ -211,7 +211,7 @@ def execute_remote_deck_action(
             upcoming_reminder = None
             try:
                 from noah.home_widgets import HomeWidgetsStore, collect_system_metrics
-                metrics = collect_system_metrics(ddir)
+                metrics = collect_system_metrics()
                 hw = HomeWidgetsStore(ddir).snapshot()
                 open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
                 for tk in (hw.get("tasks") or []):

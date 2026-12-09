@@ -123,6 +123,44 @@ def test_home_widgets_corrupt_json_and_adversarial(tmp_path: Path):
     assert st.delete_parked("missing")["ok"] is False
 
 
+def test_command_center_quick_palette_metrics_and_wiring_fixes():
+    from noah.home_widgets import format_system_mood
+    from noah.quick_palette import safe_calc_expression, search_palette_commands
+
+    # 1. Защита AST-калькулятора от OverflowError на inf / nan и невалидных лимитов
+    assert safe_calc_expression("= 1e200 * 1e200") is None
+    assert safe_calc_expression("= 1e309") is None
+    assert safe_calc_expression("= 1 / 1e-310") is None
+    assert safe_calc_expression("= 1920 * 1080") == "2073600"
+    assert len(search_palette_commands("чат", limit=0)) == 1
+    assert len(search_palette_commands("чат", limit=-1)) == 1
+
+    # 2. Защита format_system_mood от NaN / Inf / нечисловых значений
+    mood_txt = format_system_mood({
+        "cpu_pct": "bad",
+        "ram_pct": float("nan"),
+        "disk_free_gb": float("inf"),
+        "gpu_vram_pct": "oops",
+    })
+    assert isinstance(mood_txt, str) and mood_txt
+    assert "nan" not in mood_txt.lower() and "inf" not in mood_txt.lower()
+
+    # 3. Проверка отсутствия ошибочной передачи Path вместо include_gpu: bool
+    for rel in ("noah/core.py", "noah/remote/pwa.py"):
+        src_c = (ROOT / rel).read_text(encoding="utf-8")
+        assert "collect_system_metrics(_data_dir)" not in src_c
+        assert "collect_system_metrics(ddir)" not in src_c
+
+    # 4. Проверка фиксов Командного центра и Палитры в panel.py
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert 'lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))' in panel_src
+    assert 'if bmsg.get("type") == "teach.action" and not bmsg.get("lang"):' in panel_src
+    assert 'if act_name == "reminder_done" and msg.get("ok"):' in panel_src
+    assert 'self.bus.send({"type": "reminders.list"})' in panel_src
+    assert 'msg.get("action") == "bug_hunters"' in panel_src
+    assert 'if self.island is None and bool((self.cfg.get("ui") or {}).get("island_enabled", True)):' in panel_src
+
+
 def test_command_center_e2e_exhaustive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Сквозной аудит Командного центра: виджеты, ошибки ввода, оффлайн, текст и программы."""
     import noah as noah_pkg

@@ -1789,6 +1789,8 @@ def create_island_widget(parent=None):
         keep_awake_toggled = Signal(bool, int)
         clipboard_copy_requested = Signal(str)
         clipboard_refresh_requested = Signal()
+        shelf_refresh_requested = Signal()
+        timers_refresh_requested = Signal()
         app_mixer_refresh_requested = Signal()
         app_volume_requested = Signal(str, int, object)
         color_pick_requested = Signal()
@@ -2627,6 +2629,10 @@ def create_island_widget(parent=None):
             self._tabs_stack.setCurrentIndex(idx)
             if tid == "clipboard":
                 self.clipboard_refresh_requested.emit()
+            elif tid == "shelf":
+                self.shelf_refresh_requested.emit()
+            elif tid == "timers":
+                self.timers_refresh_requested.emit()
             elif tid == "stats":
                 self.app_mixer_refresh_requested.emit()
             self.refresh_display()

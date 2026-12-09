@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -303,16 +304,28 @@ class HomeWidgetsStore:
             return list(self._load_unlocked().get("parked") or [])
 
 
+def _safe_metric_float(val: object, default: float | None = 0.0) -> float | None:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
 def format_system_mood(metrics: dict) -> str:
     """Сформировать честную статус-строку Ноя по реальной нагрузке ПК."""
-    disk_free = metrics.get("disk_free_gb")
-    disk_pct = float(metrics.get("disk_used_pct") or 0.0)
-    cpu_pct = float(metrics.get("cpu_pct") or 0.0)
-    ram_pct = float(metrics.get("ram_pct") or 0.0)
-    vram_pct = float(metrics.get("gpu_vram_pct") or 0.0)
+    if not isinstance(metrics, dict):
+        return "Система работает ровно — ресурсов с запасом."
+    disk_free = _safe_metric_float(metrics.get("disk_free_gb"), default=None)
+    disk_pct = float(_safe_metric_float(metrics.get("disk_used_pct"), 0.0) or 0.0)
+    cpu_pct = float(_safe_metric_float(metrics.get("cpu_pct"), 0.0) or 0.0)
+    ram_pct = float(_safe_metric_float(metrics.get("ram_pct"), 0.0) or 0.0)
+    vram_pct = float(_safe_metric_float(metrics.get("gpu_vram_pct"), 0.0) or 0.0)
 
-    if disk_free is not None and (float(disk_free) < 12.0 or disk_pct >= 93.0):
-        return f"Маловато места на диске ({float(disk_free):.1f} ГБ свободно) — можно проверить очистку."
+    if disk_free is not None and (disk_free < 12.0 or disk_pct >= 93.0):
+        return f"Маловато места на диске ({disk_free:.1f} ГБ свободно) — можно проверить очистку."
     if vram_pct >= 88.0:
         return f"Видеопамять почти заполнена ({vram_pct:.0f}%) — тяжёлые локальные модели лучше не наслаивать."
     if ram_pct >= 88.0 or cpu_pct >= 86.0:
