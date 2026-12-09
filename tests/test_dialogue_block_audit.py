@@ -746,3 +746,142 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
         finally:
             pmod.cfgmod.load = old_cfg_load
         assert stub._current_session == ""
+
+        # 7) chat.delta от чужой сессии или устаревшего ui-rid игнорируется
+        stub._current_session = "sess-cur"
+        stub._active_chat_rid = "ui-900"
+        stub._await_stream = True
+        stub._stream_text = ""
+        stub._flush_pending = False
+        stub._on_bus({"type": "chat.delta", "text": "чужое ", "session": "sess-other", "rid": "ui-900"})
+        stub._on_bus({"type": "chat.delta", "text": "старое ", "session": "sess-cur", "rid": "ui-111"})
+        stub._on_bus({"type": "chat.delta", "text": "актуально", "session": "sess-cur", "rid": "ui-900"})
+        assert stub._stream_text == "актуально"
+
+
+def test_answer_cache_isolation_and_invalidation(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, cfgmod = _make_stub_core(tmp_path, monkeypatch)
+    core._chat_lock = threading.Lock()
+    core.reload_runtime_config = lambda: None  # type: ignore[method-assign]
+    model_name = ["model-a"]
+    calls: list[str] = []
+
+    def _chat(messages=None, tools=None, role="main", **_kw):
+        calls.append(model_name[0])
+        return (f"Ответ-{model_name[0]}-{len(calls)}", [], "local")
+
+    core._router = SimpleNamespace(
+        routes=None,
+        info=lambda: {"chat_model": model_name[0], "local_model": model_name[0]},
+        chat=_chat,
+    )
+
+    # Длинные (>200 символов) запросы с одинаковым началом не должны сталкиваться в кеше
+    prefix = "Разбери очень подробно ситуацию: " * 8
+    r1 = core._do_chat([{"role": "user", "content": prefix + "вариант альфа"}])
+    r2 = core._do_chat([{"role": "user", "content": prefix + "вариант бета"}])
+    assert r1["content"] != r2["content"]
+    assert len(calls) == 2
+
+    # Контекстно-зависимый запрос после разного предыдущего ответа не берет чужой кэш
+    r_ctx1 = core._do_chat([
+        {"role": "assistant", "content": "Мы говорили о Python."},
+        {"role": "user", "content": "Расскажи подробнее"},
+    ])
+    r_ctx2 = core._do_chat([
+        {"role": "assistant", "content": "Мы говорили о SQL."},
+        {"role": "user", "content": "Расскажи подробнее"},
+    ])
+    assert r_ctx1["content"] != r_ctx2["content"]
+
+    # Смена модели (chat.model_switch) сбрасывает кеш и ключ учитывает модель
+    r_same = core._do_chat([{"role": "user", "content": "Что такое REST API простыми словами?"}])
+    assert len(calls) == 5
+    r_cached = core._do_chat([{"role": "user", "content": "Что такое REST API простыми словами?"}])
+    assert r_cached["content"] == r_same["content"] and len(calls) == 5
+
+    class _Bus:
+        def send(self, _m):
+            pass
+
+    model_name[0] = "model-b"
+    _process_bus_message(core, _Bus(), {"type": "chat.model_switch", "model": "model-b"})
+    assert core._answer_cache == {}
+    r_new_m = core._do_chat([{"role": "user", "content": "Что такое REST API простыми словами?"}])
+    assert r_new_m["content"] != r_same["content"] and len(calls) == 6
+    core._memory.close()
+
+
+def test_concurrent_chat_user_lock_and_delta_tagging(tmp_path, monkeypatch):
+    from noah.core import _process_bus_message
+
+    core, _ = _make_stub_core(tmp_path, monkeypatch)
+    core._chat_lock = threading.Lock()
+    sent: list[dict] = []
+    send_lock = threading.Lock()
+
+    class _Bus:
+        def send(self, m):
+            with send_lock:
+                sent.append(m)
+
+    bus = _Bus()
+    core._bus = bus
+
+    overlap_detected = []
+    in_flight = [0]
+    in_flight_lock = threading.Lock()
+    entered_first = threading.Event()
+    release_first = threading.Event()
+
+    def _chat_fn(messages=None, tools=None, role="main", on_delta=None, **_kw):
+        with in_flight_lock:
+            in_flight[0] += 1
+            if in_flight[0] > 1:
+                overlap_detected.append(True)
+        try:
+            u = [m["content"] for m in (messages or []) if m.get("role") == "user"][-1]
+            if "первый" in u:
+                entered_first.set()
+                release_first.wait(timeout=2.0)
+            if on_delta:
+                on_delta(f"часть:{u}")
+            return (f"готово:{u}", [], "local")
+        finally:
+            with in_flight_lock:
+                in_flight[0] -= 1
+
+    core._router = SimpleNamespace(routes=None, info=lambda: {"chat_model": "m"}, chat=_chat_fn)
+
+    t1 = threading.Thread(
+        target=_process_bus_message,
+        args=(core, bus, {"type": "chat.user", "text": "первый запрос длинный", "rid": "ui-1", "session": "s-one"}),
+    )
+    t1.start()
+    assert entered_first.wait(timeout=2.0)
+
+    # Второй запрос приходит, пока первый ещё работает — он ждёт _chat_lock и не ломает первый
+    t2 = threading.Thread(
+        target=_process_bus_message,
+        args=(core, bus, {"type": "chat.user", "text": "второй запрос длинный", "rid": "ui-2", "session": "s-two"}),
+    )
+    t2.start()
+    threading.Event().wait(0.05)
+    release_first.set()
+    t1.join(timeout=3.0)
+    t2.join(timeout=3.0)
+
+    assert overlap_detected == []
+    assert core._memory.pinned is None
+    assert [m["content"] for m in core._memory.get_history("s-one")] == [
+        "первый запрос длинный", "готово:первый запрос длинный"
+    ]
+    assert [m["content"] for m in core._memory.get_history("s-two")] == [
+        "второй запрос длинный", "готово:второй запрос длинный"
+    ]
+    deltas = [m for m in sent if m.get("type") == "chat.delta"]
+    assert any(d.get("rid") == "ui-1" and d.get("session") == "s-one" for d in deltas)
+    assert any(d.get("rid") == "ui-2" and d.get("session") == "s-two" for d in deltas)
+    core._memory.close()

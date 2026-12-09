@@ -12636,6 +12636,14 @@ class Panel(QMainWindow):
             # ВСЕ HTML-пузырьки диалога (O(n²) для длинного ответа).
             if not self._await_stream:
                 return
+            d_sid = str(msg.get("session") or "").strip()
+            cur_sid = str(getattr(self, "_current_session", "") or "").strip()
+            if cur_sid and d_sid and d_sid != cur_sid:
+                return
+            d_rid = str(msg.get("rid") or "").strip()
+            active_rid = str(getattr(self, "_active_chat_rid", "") or "")
+            if d_rid.startswith(("ui-", "regen-")) and active_rid != d_rid:
+                return
             if msg.get("reset"):
                 self._stream_text = ""
                 if self._voice_stream_pos > 0 and self.speaker is not None:

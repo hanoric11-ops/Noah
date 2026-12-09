@@ -1263,6 +1263,7 @@ async function send(text) {{
   try {{
     const r = await api('/api/chat', {{text: t, rid: rid(), session_id: _curSession}});
     typ.remove();
+    if (!_curSession && r.session) _curSession = r.session;
     const ans = r.answer || '(нет ответа)';
     addLog(ans, r.ok ? 'noah' : 'sys');
     if (r.ok && document.getElementById('ttsAuto')?.checked) speakText(ans);
