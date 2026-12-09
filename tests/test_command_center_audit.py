@@ -123,7 +123,7 @@ def test_home_widgets_corrupt_json_and_adversarial(tmp_path: Path):
     assert st.delete_parked("missing")["ok"] is False
 
 
-def test_command_center_quick_palette_metrics_and_wiring_fixes():
+def test_command_center_quick_palette_metrics_and_wiring_fixes(tmp_path: Path):
     from noah.home_widgets import format_system_mood
     from noah.quick_palette import safe_calc_expression, search_palette_commands
 
@@ -154,11 +154,25 @@ def test_command_center_quick_palette_metrics_and_wiring_fixes():
     # 4. Проверка фиксов Командного центра и Палитры в panel.py
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     assert 'lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))' in panel_src
+    assert 'self._translate_screen_clicked("ru")' not in panel_src
     assert 'if bmsg.get("type") == "teach.action" and not bmsg.get("lang"):' in panel_src
     assert 'if act_name == "reminder_done" and msg.get("ok"):' in panel_src
     assert 'self.bus.send({"type": "reminders.list"})' in panel_src
     assert 'msg.get("action") == "bug_hunters"' in panel_src
     assert 'if self.island is None and bool((self.cfg.get("ui") or {}).get("island_enabled", True)):' in panel_src
+
+    # 5. Совместимость get_now_playing / control_media в media_control и /api/media в pwa.py
+    from noah.media_control import control_media, get_now_playing
+    from noah.remote.pwa import build_remote_deck_snapshot, execute_remote_deck_action
+
+    np_st = get_now_playing()
+    assert isinstance(np_st, dict) and np_st.get("status") in ("playing", "paused", "idle")
+    ok_bad, err_bad = control_media("invalid_cmd_xyz")
+    assert ok_bad is False and err_bad
+    snap = build_remote_deck_snapshot(tmp_path)
+    assert snap["ok"] is True and snap["media"].get("status") in ("playing", "paused", "idle")
+    code_bad, res_bad = execute_remote_deck_action("/api/media", {"command": "invalid_cmd_xyz"}, data_dir=tmp_path)
+    assert code_bad == 400 and res_bad["ok"] is False and "status" in res_bad["media"]
 
 
 def test_command_center_e2e_exhaustive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

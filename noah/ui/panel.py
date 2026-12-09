@@ -1464,7 +1464,7 @@ class Panel(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Shift+D"), self).activated.connect(
             lambda: self._dictate_clicked("active_window"))
         QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(
-            lambda: self._translate_screen_clicked("ru"))
+            lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru")))
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self).activated.connect(
             self._open_quick_palette)
         QShortcut(QKeySequence("Alt+Space"), self).activated.connect(
@@ -2096,8 +2096,8 @@ class Panel(QMainWindow):
             tr_scr.setIcon(_ic_tr)
             tr_scr.setIconSize(QSize(15, 15))
         tr_scr.setCursor(Qt.PointingHandCursor)
-        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на русский (Ctrl+Shift+T).")
-        tr_scr.clicked.connect(lambda: self._translate_screen_clicked("ru"))
+        tr_scr.setToolTip("Снять экран, распознать текст (OCR) и перевести на язык интерфейса (Ctrl+Shift+T).")
+        tr_scr.clicked.connect(lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru")))
         self._side_translate = tr_scr
         self._reg_i18n(tr_scr, "dock.translate", "text")
         lay.addWidget(tr_scr)

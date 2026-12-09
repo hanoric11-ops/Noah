@@ -407,6 +407,7 @@ def test_island_widget_and_teach_overlay_with_qt_stub(tmp_path: Path):
             def __init__(self, *_a):
                 super().__init__()
                 self._ph = ""
+                self.returnPressed = _Sig()
             def setPlaceholderText(self, s): self._ph = str(s)
             def clear(self): self._txt = ""
 
@@ -567,6 +568,14 @@ def test_island_widget_and_teach_overlay_with_qt_stub(tmp_path: Path):
         isl.set_active_tab("shelf")
         isl.set_active_tab("timers")
         assert tab_refreshes == ["shelf", "timers"]
+
+        # Enter в поле названия таймера запускает таймер
+        started_timers: list[tuple[str, dict]] = []
+        isl.timer_action_requested.connect(lambda act, d: started_timers.append((act, d)))
+        isl._tmr_label_in.setText("Кофе-пауза")
+        isl._tmr_min_spin.setValue(4)
+        isl._tmr_label_in.returnPressed.emit()
+        assert started_timers and started_timers[0][0] == "start" and started_timers[0][1]["label"] == "Кофе-пауза"
 
         isl.set_active_tab("stats")
         isl.model.set_telemetry({})

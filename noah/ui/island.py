@@ -2263,6 +2263,8 @@ def create_island_widget(parent=None):
             self._set_btn_svg(self._btn_tmr_add, "plus", "#E2E8F0", 12, fallback="+")
             self._bind_hint(self._btn_tmr_add, "tmr_add")
             self._btn_tmr_add.clicked.connect(self._start_custom_timer)
+            if hasattr(self._tmr_label_in, "returnPressed"):
+                self._tmr_label_in.returnPressed.connect(self._start_custom_timer)
 
             preset_row.addWidget(self._tmr_label_in, 1)
             preset_row.addWidget(self._tmr_min_spin)

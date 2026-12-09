@@ -344,6 +344,31 @@ def send_media_command(command: str, timeout_s: float = 2.0) -> dict:
     }
 
 
+def get_now_playing(timeout_s: float = 2.0, cache_ttl: float = 3.0, force: bool = False) -> dict:
+    """Совместимая обёртка для PWA-пульта: возвращает словарь статуса трека со статусом 'playing'/'paused'/'idle'."""
+    d = dict(get_media_status(timeout_s=timeout_s, cache_ttl=cache_ttl, force=force) or {})
+    if "status" not in d:
+        if d.get("playing"):
+            d["status"] = "playing"
+        elif d.get("title"):
+            d["status"] = "paused"
+        else:
+            d["status"] = "idle"
+    return d
+
+
+def control_media(command: str, timeout_s: float = 2.0) -> tuple[bool, str]:
+    """Совместимая обёртка для PWA-пульта: выполняет медиа-команду и возвращает (ok, message)."""
+    res = send_media_command(command, timeout_s=timeout_s)
+    ok = bool(res.get("ok"))
+    msg = str(
+        res.get("error")
+        or (res.get("media") or {}).get("status_text")
+        or ("Выполнено" if ok else "Не удалось выполнить медиа-команду")
+    )
+    return ok, msg
+
+
 def _clamp_pct(val: int | float) -> int:
     return max(0, min(100, int(round(float(val)))))
 
