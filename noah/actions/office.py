@@ -63,26 +63,32 @@ def _libs() -> dict:
     }
 
 
-def _find_unicode_ttf() -> str | None:
-    """Найти системный TrueType шрифт с поддержкой кириллицы/Unicode."""
+def _unicode_ttf_candidates() -> list[str]:
+    """Список доступных TrueType шрифтов с поддержкой кириллицы/Unicode."""
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/Library/Fonts/Arial.ttf",
     ]
-    win_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    win_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     candidates.extend([
         os.path.join(win_root, "Fonts", "arial.ttf"),
         os.path.join(win_root, "Fonts", "segoeui.ttf"),
         os.path.join(win_root, "Fonts", "calibri.ttf"),
+        os.path.join(win_root, "Fonts", "tahoma.ttf"),
+        os.path.join(win_root, "Fonts", "verdana.ttf"),
         os.path.join(win_root, "Fonts", "times.ttf"),
     ])
-    for cand in candidates:
-        if cand and os.path.isfile(cand):
-            return cand
-    return None
+    return [c for c in candidates if c and os.path.isfile(c)]
+
+
+def _find_unicode_ttf() -> str | None:
+    """Найти системный TrueType шрифт с поддержкой кириллицы/Unicode."""
+    cands = _unicode_ttf_candidates()
+    return cands[0] if cands else None
 
 
 def _parse_extra(extra: str | dict | None) -> dict:
@@ -140,16 +146,21 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
     """Создать .docx (confirm)."""
     if not _have("docx"):
         return "Office: нет python-docx — pip install python-docx"
+    import re
     try:
         from docx import Document
         p = _resolve_path(path)
         Path(p).parent.mkdir(parents=True, exist_ok=True)
         doc = Document()
+        def _clean_xml(s: str) -> str:
+            return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s))
+
         if title:
-            doc.add_heading(str(title).strip()[:200], level=1)
+            doc.add_heading(_clean_xml(title).strip()[:200], level=1)
         for para in str(content or "").splitlines():
-            if para.strip():
-                doc.add_paragraph(para.strip())
+            t = _clean_xml(para).strip()
+            if t:
+                doc.add_paragraph(t)
         doc.save(p)
         return f"Office: документ готов — {p}"
     except Exception as exc:
@@ -449,6 +460,7 @@ def office_pdf_create(path: str, title: str = "", content: str = "") -> str:
     """Создать PDF с поддержкой UTF-8 / кириллицы (confirm)."""
     if not _have("fpdf"):
         return "Office: нет fpdf2 — pip install fpdf2"
+    import re
     try:
         from fpdf import FPDF
         p = _resolve_path(path)
@@ -456,33 +468,83 @@ def office_pdf_create(path: str, title: str = "", content: str = "") -> str:
         pdf = FPDF()
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.add_page()
-        ttf = _find_unicode_ttf()
-        if ttf:
-            pdf.add_font("NoahUnicode", "", ttf)
-            pdf.set_font("NoahUnicode", size=16 if title else 12)
-            font_name = "NoahUnicode"
-        else:
-            font_name = "Helvetica"
-            pdf.set_font(font_name, size=16 if title else 12)
 
-        def _safe_txt(s: str) -> str:
-            if ttf:
-                return s
-            return s.encode("latin-1", "replace").decode("latin-1")
+        has_ttf = False
+        font_name = "Helvetica"
+        for ttf in _unicode_ttf_candidates():
+            try:
+                pdf.add_font("NoahUnicode", "", ttf)
+                font_name = "NoahUnicode"
+                has_ttf = True
+                break
+            except Exception:
+                continue
+        pdf.set_font(font_name, size=16 if title else 11)
+
+        def _clean_line(s: str) -> str:
+            # Убираем управляющие символы и не-BMP эмодзи, которые ломают/засоряют обычные TTF
+            out = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s))
+            if has_ttf:
+                out = "".join(ch for ch in out if ord(ch) <= 0xFFFF)
+                # Простая очистка парной markdown-разметки внутри текста
+                out = re.sub(r"\*\*(.+?)\*\*", r"\1", out)
+                out = re.sub(r"__(.+?)__", r"\1", out)
+                out = re.sub(r"(?<!\*)\*([^\s*][^*]*?)\*(?!\*)", r"\1", out)
+                return out
+            return out.encode("latin-1", "replace").decode("latin-1")
+
+        def _write_wrapped(txt: str, line_h: float = 6.5) -> None:
+            safe = _clean_line(txt)
+            if not safe:
+                return
+            pdf.set_x(pdf.l_margin)
+            try:
+                pdf.multi_cell(pdf.epw, line_h, safe)
+            except Exception:
+                # Защита от слишком длинного неразрывного токена или редкого глифа
+                broken = re.sub(r"(\S{40})(?=\S)", r"\1 ", safe)
+                pdf.set_x(pdf.l_margin)
+                try:
+                    pdf.multi_cell(pdf.epw, line_h, broken)
+                except Exception:
+                    ascii_safe = broken.encode("ascii", "replace").decode("ascii")
+                    pdf.set_x(pdf.l_margin)
+                    pdf.multi_cell(pdf.epw, line_h, ascii_safe or " ")
 
         if title:
-            pdf.set_x(pdf.l_margin)
-            pdf.multi_cell(pdf.epw, 9, _safe_txt(str(title).strip()[:200]))
+            pdf.set_font(font_name, size=16)
+            _write_wrapped(str(title).strip()[:200], line_h=9.0)
             pdf.ln(3)
+
         pdf.set_font(font_name, size=11)
         body = str(content or "").strip() or " "
         for line in body.splitlines():
-            txt = line.rstrip()
-            if not txt:
+            raw_ln = line.rstrip()
+            if not raw_ln.strip():
                 pdf.ln(4)
+                continue
+            stripped = raw_ln.strip()
+            if stripped.startswith("### "):
+                pdf.ln(2)
+                pdf.set_font(font_name, size=12)
+                _write_wrapped(stripped[4:].strip(), line_h=7.0)
+                pdf.set_font(font_name, size=11)
+            elif stripped.startswith("## "):
+                pdf.ln(3)
+                pdf.set_font(font_name, size=13)
+                _write_wrapped(stripped[3:].strip(), line_h=7.5)
+                pdf.set_font(font_name, size=11)
+                pdf.ln(1)
+            elif stripped.startswith("# "):
+                pdf.ln(3)
+                pdf.set_font(font_name, size=15)
+                _write_wrapped(stripped[2:].strip(), line_h=8.5)
+                pdf.set_font(font_name, size=11)
+                pdf.ln(2)
+            elif stripped.startswith(("- ", "* ")):
+                _write_wrapped("• " + stripped[2:].strip(), line_h=6.5)
             else:
-                pdf.set_x(pdf.l_margin)
-                pdf.multi_cell(pdf.epw, 6.5, _safe_txt(txt))
+                _write_wrapped(raw_ln, line_h=6.5)
         pdf.output(p)
         return f"Office: PDF создан — {p}"
     except Exception as exc:

@@ -46,12 +46,17 @@ def _ps_run(cmd: str, timeout: int = 15) -> str:
 
 def _clipboard_read(max_chars: int = 4000) -> str:
     """Прочитать текст из буфера обмена (Windows, Linux X11/Wayland, macOS)."""
+    import threading
     limit = max(200, min(int(max_chars or 4000), 20000))
     try:
         from PySide6.QtWidgets import QApplication
-        text = str(QApplication.clipboard().text() or "")
-        if text:
-            return text[:limit]
+        app = QApplication.instance()
+        if app is not None and threading.current_thread() is threading.main_thread():
+            cb = app.clipboard()
+            if cb is not None:
+                text = str(cb.text() or "")
+                if text:
+                    return text[:limit]
     except Exception:
         pass
     if sys.platform == "win32":
@@ -91,11 +96,16 @@ def _clipboard_read(max_chars: int = 4000) -> str:
 
 def _clipboard_write(text: str) -> str:
     """Положить текст в буфер обмена (Windows, Linux X11/Wayland, macOS)."""
+    import threading
     text = str(text or "")
     try:
         from PySide6.QtWidgets import QApplication
-        QApplication.clipboard().setText(text)
-        return f"Текст ({len(text)} символов) помещён в буфер обмена."
+        app = QApplication.instance()
+        if app is not None and threading.current_thread() is threading.main_thread():
+            cb = app.clipboard()
+            if cb is not None:
+                cb.setText(text)
+                return f"Текст ({len(text)} символов) помещён в буфер обмена."
     except Exception:
         pass
     try:

@@ -65,12 +65,21 @@ def capture_screen_region(
     out_path = target_dir / "translator_latest.png"
 
     img = None
+    reg_box: tuple[int, int, int, int] | None = None
+    if region and len(region) == 4:
+        try:
+            import math as _math
+            if not any(isinstance(v, bool) for v in region):
+                nums = [float(v) for v in region]
+                if all(_math.isfinite(n) for n in nums) and nums[2] > 0 and nums[3] > 0:
+                    reg_box = (int(round(nums[0])), int(round(nums[1])), int(round(nums[2])), int(round(nums[3])))
+        except (TypeError, ValueError, OverflowError):
+            reg_box = None
     try:
         from PIL import ImageGrab
-        if region and len(region) == 4:
-            x, y, w, h = [int(v) for v in region]
-            if w > 0 and h > 0:
-                img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+        if reg_box is not None:
+            rx, ry, rw, rh = reg_box
+            img = ImageGrab.grab(bbox=(rx, ry, rx + rw, ry + rh))
         if img is None:
             img = ImageGrab.grab()
     except Exception:
@@ -93,10 +102,9 @@ def capture_screen_region(
             tmp.unlink(missing_ok=True)
         except Exception:
             pass
-        if img is not None and region and len(region) == 4:
-            x, y, w, h = [int(v) for v in region]
-            if w > 0 and h > 0:
-                img = img.crop((max(0, x), max(0, y), max(1, x + w), max(1, y + h)))
+        if img is not None and reg_box is not None:
+            rx, ry, rw, rh = reg_box
+            img = img.crop((max(0, rx), max(0, ry), max(1, rx + rw), max(1, ry + rh)))
 
     if img is None:
         return None, "Не удалось получить снимок экрана (нет дисплея или доступа к захвату)."
@@ -439,8 +447,10 @@ def create_translation_popup(parent=None):
         def _copy_translation(self) -> None:
             txt = self._out_edit.toPlainText().strip() or self._src_edit.toPlainText().strip()
             if txt:
-                QApplication.clipboard().setText(txt)
-                self._status_lbl.setText("Перевод скопирован в буфер обмена.")
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(txt)
+                    self._status_lbl.setText("Перевод скопирован в буфер обмена.")
 
         def mousePressEvent(self, event) -> None:  # noqa: N802
             if event.button() == Qt.LeftButton:
@@ -488,6 +498,8 @@ def select_screen_region_async(on_selected) -> object:
                 Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
             )
             self.setAttribute(Qt.WA_TranslucentBackground, True)
+            if hasattr(self, "setFocusPolicy") and hasattr(Qt, "StrongFocus"):
+                self.setFocusPolicy(Qt.StrongFocus)
             self.setCursor(Qt.CrossCursor)
             scr = QGuiApplication.primaryScreen()
             geom = scr.virtualGeometry() if scr else QRect(0, 0, 1920, 1080)
@@ -556,8 +568,19 @@ def select_screen_region_async(on_selected) -> object:
                 p.drawText(36, 46, "Выделите мышью область для перевода  ·  Esc / ПКМ — отмена")
 
     ov = _SnipOverlay(on_selected)
-    ov.showFullScreen()
+    try:
+        screens = QGuiApplication.screens()
+    except Exception:
+        screens = []
+    if len(screens) > 1:
+        ov.show()
+    else:
+        ov.showFullScreen()
     ov.raise_()
     ov.activateWindow()
+    try:
+        ov.setFocus()
+    except Exception:
+        pass
     return ov
 

@@ -65,7 +65,7 @@ requests = _LazyRequests()
 from noah.actions import Action, register
 
 DEFAULT_COMFY = "http://127.0.0.1:8188"
-DEFAULT_MONEYPRINTER = "http://127.0.0.1:8080"
+DEFAULT_MONEYPRINTER = "http://127.0.0.1:8085"
 
 
 def _cfg() -> dict:
@@ -74,12 +74,32 @@ def _cfg() -> dict:
     sec = cfg.get("studio") or {}
     comfy = str(sec.get("comfy_url") or cfg.get("studio_comfy_url")
                 or DEFAULT_COMFY).rstrip("/")
-    mp = str(sec.get("moneyprinter_url") or cfg.get("studio_moneyprinter_url")
-             or DEFAULT_MONEYPRINTER).rstrip("/")
+    raw_mp = str(sec.get("moneyprinter_url") or cfg.get("studio_moneyprinter_url") or "").strip()
+    mp = (raw_mp or DEFAULT_MONEYPRINTER).rstrip("/")
     model = str(sec.get("model") or cfg.get("studio_model") or "").strip()
+    video_model = str(sec.get("video_model") or cfg.get("studio_video_model") or "").strip()
     timeout = int(sec.get("timeout") or 60)
-    return {"comfy": comfy, "model": model, "timeout": timeout,
-            "moneyprinter": mp}
+    return {
+        "comfy": comfy,
+        "model": model,
+        "video_model": video_model,
+        "timeout": timeout,
+        "moneyprinter": mp,
+        "mp_custom": bool(raw_mp),
+    }
+
+
+def _is_mp_response(r) -> bool:
+    """Строго отличить MoneyPrinterTurbo API от другого сервера (например llama-server на 8080)."""
+    if getattr(r, "status_code", 500) != 200:
+        return False
+    try:
+        data = r.json()
+    except Exception:
+        return False
+    if isinstance(data, dict) and "error" in data and not data.get("data"):
+        return False
+    return isinstance(data, (dict, list))
 
 
 def _mp_up(cfg: dict) -> bool:
@@ -89,9 +109,65 @@ def _mp_up(cfg: dict) -> bool:
     try:
         r = requests.get(cfg["moneyprinter"] + "/api/v1/config",
                          timeout=min(cfg["timeout"], 10))
-        return r.status_code < 500
+        return _is_mp_response(r)
     except Exception:
         return False
+
+
+def _find_installed_engine_dir(eng: str) -> str:
+    """Быстрая локальная проверка наличия установленного движка на диске (без HTTP)."""
+    from pathlib import Path
+    eng_root = Path(_engines_dir())
+    home = Path.home()
+    if eng == "comfyui":
+        candidates = [
+            eng_root / "ComfyUI",
+            eng_root / "ComfyUI_windows_portable" / "ComfyUI",
+            home / "ComfyUI",
+            home / "ComfyUI_windows_portable" / "ComfyUI",
+            Path("C:/ComfyUI"),
+            Path("C:/ComfyUI_windows_portable/ComfyUI"),
+            Path("D:/ComfyUI"),
+            Path("D:/ComfyUI_windows_portable/ComfyUI"),
+        ]
+        return next((str(p) for p in candidates if (p / "main.py").is_file()), "")
+    candidates = [
+        eng_root / "MoneyPrinterTurbo",
+        home / "MoneyPrinterTurbo",
+        Path("C:/MoneyPrinterTurbo"),
+        Path("D:/MoneyPrinterTurbo"),
+    ]
+    return next((str(p) for p in candidates if (p / "main.py").is_file() or (p / "webui.py").is_file()), "")
+
+
+def _download_local_media(url: str, subdir: str, fallback_name: str) -> str:
+    """Попытаться скачать сгенерированный локальным движком файл в data/studio/."""
+    import os
+    from urllib.parse import urlparse
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if os.path.isfile(u):
+        return u
+    parsed = urlparse(u)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or host not in ("127.0.0.1", "localhost", "::1"):
+        return ""
+    if requests is None:
+        return ""
+    try:
+        r = requests.get(u, timeout=30)
+        if not getattr(r, "ok", False) or not getattr(r, "content", b""):
+            return ""
+        name = os.path.basename(parsed.path) or fallback_name
+        dest_dir = os.path.join(_history_dir(), subdir) if subdir else _history_dir()
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, name)
+        with open(dest, "wb") as fh:
+            fh.write(r.content)
+        return dest
+    except Exception:
+        return ""
 
 
 def studio_movie(prompt: str, script: str = "") -> str:
@@ -103,10 +179,26 @@ def studio_movie(prompt: str, script: str = "") -> str:
     MoneyPrinterTurbo не запущен или не настроен — честный пропуск.
     """
     cfg = _cfg()
-    if not _mp_up(cfg):
-        return ("Студия-фильм: MoneyPrinterTurbo не доступен на "
-                f"{cfg['moneyprinter']}. Запустите MoneyPrinterTurbo для "
-                "генерации фильмов.")
+    mp_ready = _mp_up(cfg)
+    # Если пользователь сам не переопределял URL и 8085 не отвечает, проверим legacy-порт 8080
+    # только в случае, если там сидит именно MoneyPrinterTurbo (не llama-server!)
+    if not mp_ready and not cfg.get("mp_custom") and cfg["moneyprinter"] != "http://127.0.0.1:8080":
+        legacy_cfg = dict(cfg, moneyprinter="http://127.0.0.1:8080")
+        if _mp_up(legacy_cfg):
+            cfg = legacy_cfg
+            mp_ready = True
+    if not mp_ready:
+        mp_dir = _find_installed_engine_dir("moneyprinter")
+        if mp_dir:
+            return (
+                f"Студия-фильм: MoneyPrinterTurbo не доступен на {cfg['moneyprinter']} "
+                f"(установлен в {mp_dir}, но не запущен). Нажмите «▶ MoneyPrinter» в Студии."
+            )
+        return (
+            f"Студия-фильм: MoneyPrinterTurbo не доступен на {cfg['moneyprinter']} "
+            "и не установлен на ПК. Нажмите «⬇ Установить MoneyPrinter» в Студии "
+            "или запустите MoneyPrinterTurbo для генерации фильмов."
+        )
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия-фильм: пустой промпт — ничего не сгенерировано."
@@ -124,7 +216,13 @@ def studio_movie(prompt: str, script: str = "") -> str:
         if ok and isinstance(resp, dict):
             status = str(resp.get("status") or resp.get("state") or "").lower()
             if status in ("completed", "success", "done"):
-                url = resp.get("video_url") or resp.get("url") or ""
+                import os
+                url = str(resp.get("video_url") or resp.get("url") or "").strip()
+                local_file = _download_local_media(url, "movies", f"{task_id}.mp4")
+                if local_file:
+                    _record_gen("фильм", prompt, task_id,
+                                os.path.basename(local_file), "movies")
+                    return f"Студия-фильм: готово ({task_id}) — {local_file}"
                 _record_gen("фильм", prompt, task_id,
                             url or f"task/{task_id}", "moneyprinterturbo")
                 return (f"Студия-фильм: готово ({task_id}) — "
@@ -150,7 +248,7 @@ def _api_base(cfg: dict, base: str, method: str, path: str, **kw) -> tuple[bool,
     except Exception:
         return False, {"error": f"Нечитаемый ответ (HTTP {r.status_code}).", "raw": r.text[:200]}
     if not r.ok:
-        return False, {"error": f"HTTP {r.status_code}: {data}"}
+        return False, {"error": f"HTTP {r.status_code}: {data}", "raw_json": data, "status_code": r.status_code}
     return True, data
 
 
@@ -170,49 +268,121 @@ def _is_up(cfg: dict) -> bool:
     return ok
 
 
+def _comfy_list_checkpoints(cfg: dict) -> tuple[bool, list[str]]:
+    """Получить список доступных чекпоинтов ComfyUI (/models/checkpoints или /object_info)."""
+    ok, data = _api(cfg, "GET", "/models/checkpoints")
+    if ok and isinstance(data, list):
+        return True, [str(x).strip() for x in data if str(x).strip()]
+    ok2, info = _api(cfg, "GET", "/object_info/CheckpointLoaderSimple")
+    if ok2 and isinstance(info, dict):
+        try:
+            ckpts = info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+            if isinstance(ckpts, list):
+                return True, [str(x).strip() for x in ckpts if str(x).strip()]
+        except Exception:
+            pass
+    return False, []
+
+
+def _comfy_node_exists(cfg: dict, node_name: str) -> bool | None:
+    """Проверить наличие ноды ComfyUI через /object_info/{node_name}."""
+    ok, data = _api(cfg, "GET", f"/object_info/{node_name}")
+    if not ok:
+        if isinstance(data, dict) and data.get("status_code") == 404:
+            return False
+        return None
+    if isinstance(data, dict):
+        return node_name in data and bool(data.get(node_name))
+    return None
+
+
+def _resolve_comfy_checkpoint(cfg: dict, kind: str = "image") -> tuple[str, str | None]:
+    """Подобрать реальный чекпоинт из ComfyUI или вернуть понятную подсказку."""
+    preferred = cfg.get("video_model") if kind == "video" else cfg.get("model")
+    listed, avail = _comfy_list_checkpoints(cfg)
+    if not listed:
+        return str(preferred or cfg.get("model") or "").strip(), None
+    if not avail:
+        if kind == "video":
+            return "", (
+                f"Студия-видео: ComfyUI работает ({cfg['comfy']}), но в папке "
+                "`models/checkpoints/` нет ни одной видео-модели (.safetensors). "
+                "Положите видео-чекпоинт (например `ltx-video-2b-v0.9.safetensors`) "
+                "в папку чекпоинтов ComfyUI и повторите."
+            )
+        return "", (
+            f"Студия: ComfyUI работает ({cfg['comfy']}), но в папке "
+            "`models/checkpoints/` нет ни одной модели (.safetensors / .ckpt). "
+            "Положите чекпоинт (например SDXL или SD 1.5) в `ComfyUI/models/checkpoints/` и повторите."
+        )
+    if preferred and preferred in avail:
+        return preferred, None
+    if kind == "video":
+        video_keys = ("ltx", "svd", "wan", "video", "hunyuan", "mochi", "cog")
+        for ck in avail:
+            low = ck.lower()
+            if any(k in low for k in video_keys):
+                return ck, None
+        return "", (
+            f"Студия-видео: в ComfyUI найдены только обычные чекпоинты ({', '.join(avail[:3])}), "
+            "но не найден видео-чекпоинт (LTX-Video / SVD / Wan). "
+            "Установите видео-модель (например `ltx-video-2b-v0.9.safetensors`) "
+            "или укажите её в `studio.video_model`."
+        )
+    non_video = [ck for ck in avail if not any(k in ck.lower() for k in ("ltx", "svd", "hunyuan", "mochi"))]
+    return (non_video[0] if non_video else avail[0]), None
+
+
 def studio_status() -> str:
     """Проверить доступность студии (ComfyUI + MoneyPrinterTurbo)."""
     cfg = _cfg()
     ok, data = _api(cfg, "GET", "/system_stats")
     if not ok:
-        mp = "MoneyPrinterTurbo " + ("доступен" if _mp_up(cfg) else "не доступен")
+        mp = "MoneyPrinterTurbo " + (f"доступен ({cfg['moneyprinter']})" if _mp_up(cfg) else f"не доступен ({cfg['moneyprinter']})")
         return (f"Студия: ComfyUI не доступен на {cfg['comfy']}. "
-                f"Запустите ComfyUI (pip install comfyui) и укажите studio.comfy_url. "
-                f"{mp}. Причина: {data.get('error', 'не отклики')}.")
+                f"Запустите ComfyUI и укажите studio.comfy_url. "
+                f"{mp}. Причина: {data.get('error', 'не откликается')}.")
     try:
         devices = (data.get("devices") or [{}])[0]
         vram = devices.get("vram_total", "?")
         name = devices.get("name", "?")
     except Exception:
         vram, name = "?", "?"
+    listed, avail = _comfy_list_checkpoints(cfg)
+    ck_info = (
+        f"чекпоинтов: {len(avail)}" + (f" ({', '.join(avail[:3])})" if avail else " — нет моделей!")
+        if listed else f"модель по умолчанию: {cfg['model'] or 'не задана'}"
+    )
     mp = "MoneyPrinterTurbo " + (f"доступен ({cfg['moneyprinter']})"
-                                 if _mp_up(cfg) else "не доступен")
+                                 if _mp_up(cfg) else f"не доступен ({cfg['moneyprinter']})")
     return (f"Студия: ComfyUI жив ({cfg['comfy']}), устройство {name}, "
-            f"VRAM {vram}. Модель по умолчанию: {cfg['model'] or 'не задана'}. "
-            f"{mp}.")
+            f"VRAM {vram}, {ck_info}. {mp}.")
 
 
-def _build_workflow(prompt: str, model: str, steps: int, width: int, height: int) -> dict:
-    """Построить простой ComfyUI-workflow (текст→изображение).
+def _next_seed() -> int:
+    import time
+    return (int(time.time() * 1000) ^ (id(object()) >> 4)) & 0x7FFFFFFF
 
-    Базовый граф: KSampler с заданным условием. Имя узла модели подставляем
-    щадящее — если ComfyUI не знает «model» без загрузки, это настройка
-    пользователя. Workflow возвращается в формате ComfyUI API.
-    """
+
+def _build_workflow(prompt: str, model: str, steps: int, width: int, height: int,
+                    seed: int | None = None) -> dict:
+    """Построить валидный ComfyUI-workflow (текст→изображение)."""
     return {
         "1": {"class_type": "CheckpointLoaderSimple",
               "inputs": {"ckpt_name": model or "sd_xl_base_1.0.safetensors"}},
         "2": {"class_type": "CLIPTextEncode",
               "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode",
-              "inputs": {"text": ", high quality, detailed", "clip": ["1", 1]}},
+              "inputs": {"text": "blurry, lowres, watermark, deformed, bad anatomy", "clip": ["1", 1]}},
         "4": {"class_type": "EmptyLatentImage",
               "inputs": {"width": width, "height": height, "batch_size": 1}},
         "5": {"class_type": "KSampler",
               "inputs": {"model": ["1", 0], "positive": ["2", 0],
                          "negative": ["3", 0], "latent_image": ["4", 0],
-                         "seed": 0, "steps": steps, "cfg": 8.0,
-                         "sampler_name": "euler", "scheduler": "normal"}},
+                         "seed": int(seed) if seed is not None else _next_seed(),
+                         "steps": steps, "cfg": 7.0,
+                         "sampler_name": "euler", "scheduler": "normal",
+                         "denoise": 1.0}},
         "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
         "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0],
                "filename_prefix": "noah_studio"}},
@@ -220,33 +390,32 @@ def _build_workflow(prompt: str, model: str, steps: int, width: int, height: int
 
 
 def _build_video_workflow(prompt: str, model: str, frames: int,
-                          width: int, height: int) -> dict:
-    """Построить ComfyUI-workflow для видео (LTX-Video).
-
-    Базовый граф: checkpoint → LTX зум/текст → KSampler → VAE Decode →
-    SaveAnimatedWEBP/PNG (по帧). Модель и узлы LTX зависят от installed
-     custom-nodes; если нода не найдена, ComfyUI честно отклонит workflow.
-    """
+                          width: int, height: int,
+                          seed: int | None = None) -> dict:
+    """Построить валидный ComfyUI-workflow для видео (LTX-Video)."""
     return {
         "1": {"class_type": "CheckpointLoaderSimple",
               "inputs": {"ckpt_name": model or "ltx-video-2b-v0.9.safetensors"}},
         "2": {"class_type": "CLIPTextEncode",
               "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode",
-              "inputs": {"text": ", cinematic, smooth motion", "clip": ["1", 1]}},
+              "inputs": {"text": "blurry, lowres, watermark, static, distorted", "clip": ["1", 1]}},
         "4": {"class_type": "LTXVConditioning",
-              "inputs": {"positive_prompt": ["2", 0], "negative_prompt": ["3", 0]}},
+              "inputs": {"positive": ["2", 0], "negative": ["3", 0], "frame_rate": 24.0}},
         "5": {"class_type": "EmptyLTXVLatentVideo",
-              "inputs": {"width": width, "height": height, "length": frames}},
+              "inputs": {"width": width, "height": height, "length": frames, "batch_size": 1}},
         "6": {"class_type": "KSampler",
               "inputs": {"model": ["1", 0], "positive": ["4", 0],
                          "negative": ["4", 1], "latent_image": ["5", 0],
-                         "seed": 0, "steps": 20, "cfg": 7.0,
-                         "sampler_name": "euler", "scheduler": "normal"}},
+                         "seed": int(seed) if seed is not None else _next_seed(),
+                         "steps": 20, "cfg": 3.5,
+                         "sampler_name": "euler", "scheduler": "normal",
+                         "denoise": 1.0}},
         "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
         "8": {"class_type": "SaveAnimatedWEBP",
               "inputs": {"images": ["7", 0], "filename_prefix": "noah_video",
-                         "fps": 16}},
+                         "fps": 16.0, "lossless": False, "quality": 85,
+                         "method": "default"}},
     }
 
 
@@ -376,13 +545,63 @@ def _record_gen(kind: str, prompt: str, prompt_id: str,
         pass
 
 
+def _format_comfy_error(data) -> str:
+    """Сформировать лаконичный и понятный разбор ошибки ComfyUI (без сырой простыни JSON)."""
+    if not isinstance(data, dict):
+        return str(data)[:300]
+    raw_json = data.get("raw_json") if isinstance(data.get("raw_json"), dict) else None
+    if raw_json:
+        err = raw_json.get("error") or {}
+        err_msg = err.get("message") if isinstance(err, dict) else str(err)
+        ne = raw_json.get("node_errors") or {}
+        parts = []
+        if isinstance(ne, dict):
+            for nid, info in list(ne.items())[:4]:
+                if not isinstance(info, dict):
+                    continue
+                ctype = info.get("class_type", f"node {nid}")
+                errs = info.get("errors") or []
+                det = "; ".join(
+                    str(e.get("details") or e.get("message") or "")
+                    for e in errs[:2] if isinstance(e, dict)
+                )
+                parts.append(f"{ctype} (#{nid}): {det}" if det else str(ctype))
+        if parts:
+            head = f"{err_msg}: " if err_msg else ""
+            return f"HTTP {data.get('status_code', 400)} — {head}" + " | ".join(parts)
+    return str(data.get("error") or data)[:400]
+
+
+def _download_comfy_output(cfg: dict, fn: str, sub: str = "", ftype: str = "output") -> str:
+    """Скачать готовый файл из ComfyUI (/view) в data/studio/ для локальной галереи."""
+    import os
+    if requests is None or not fn:
+        return ""
+    try:
+        r = requests.get(
+            cfg["comfy"] + "/view",
+            params={"filename": fn, "subfolder": sub or "", "type": ftype or "output"},
+            timeout=min(cfg["timeout"], 30),
+        )
+        if not getattr(r, "ok", False) or not getattr(r, "content", b""):
+            return ""
+        dest_dir = os.path.join(_history_dir(), sub) if sub else _history_dir()
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, os.path.basename(fn))
+        with open(dest, "wb") as fh:
+            fh.write(r.content)
+        return dest
+    except Exception:
+        return ""
+
+
 def _run_workflow(cfg: dict, workflow: dict, label: str,
                   wait_rounds: int = 30, wait_sec: int = 3) -> str:
     """Запустить workflow в ComfyUI и дождаться результата (общая логика).
 
     POST /prompt → polling /history/{prompt_id}. Возвращает человекочитаемый
     отчёт. `label` — что генерается (для отчёта). При успехе — запись
-    в историю генерации (studio_history).
+    в историю генерации (studio_history) и скачивание в локальную галерею.
     """
     import time as _time
     # промпт из workflow (CLIPTextEncode, узел "2")
@@ -390,7 +609,7 @@ def _run_workflow(cfg: dict, workflow: dict, label: str,
                    if isinstance(workflow.get("2"), dict) else "")
     ok, data = _api(cfg, "POST", "/prompt", json={"prompt": workflow})
     if not ok:
-        return f"Студия: ComfyUI отклонил workflow — {data.get('error') or data}."
+        return f"Студия: ComfyUI отклонил workflow — {_format_comfy_error(data)}."
     prompt_id = data.get("prompt_id") or "?"
     for _ in range(wait_rounds):
         _time.sleep(wait_sec)
@@ -398,15 +617,23 @@ def _run_workflow(cfg: dict, workflow: dict, label: str,
         if ok2 and hist.get(prompt_id):
             outputs = (hist[prompt_id].get("outputs") or {})
             files = []
-            for node, o in outputs.items():
-                for img in (o.get("images") or []):
-                    files.append((img.get("filename"), img.get("subfolder", "")))
+            for _node, o in outputs.items():
+                if not isinstance(o, dict):
+                    continue
+                for key in ("images", "gifs", "videos"):
+                    for item in (o.get(key) or []):
+                        if isinstance(item, dict) and item.get("filename"):
+                            files.append((
+                                str(item.get("filename")),
+                                str(item.get("subfolder") or ""),
+                                str(item.get("type") or "output"),
+                            ))
             if files:
-                fn, sub = files[0]
+                fn, sub, ftype = files[0]
+                local_file = _download_comfy_output(cfg, fn, sub, ftype)
                 _record_gen(label, prompt_text, prompt_id, fn, sub)
-                return (f"Студия: {label} готово (prompt_id={prompt_id}). "
-                        f"Файл: {fn} (подпапка {sub or 'root'}). "
-                        f"Загрузите через /view?filename=...")
+                where = local_file or f"{fn} (подпапка {sub or 'root'})"
+                return f"Студия: {label} готово (prompt_id={prompt_id}). Файл: {where}"
             return f"Студия: выполнение {prompt_id} завершено, но файл не найден."
     return (f"Студия: генерация {prompt_id} не завершилась за "
             f"{wait_rounds * wait_sec} с — проверьте /queue в ComfyUI.")
@@ -471,6 +698,9 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия: пустой промпт — ничего не сгенерировано."
+    ckpt, ckpt_err = _resolve_comfy_checkpoint(cfg, kind="image")
+    if ckpt_err:
+        return ckpt_err
     _maybe_auto_unload_vram(cfg)
     prompt, steps, width, height, _ = _apply_style(
         prompt, style, int(steps or 20), int(width or 1024),
@@ -478,8 +708,150 @@ def studio_generate_image(prompt: str, steps: int = 20, width: int = 1024,
     steps = max(1, min(int(steps or 20), 100))
     width = max(64, min(int(width or 1024), 4096))
     height = max(64, min(int(height or 1024), 4096))
-    workflow = _build_workflow(prompt, cfg["model"], steps, width, height)
+    workflow = _build_workflow(prompt, ckpt or cfg["model"], steps, width, height)
     return _run_workflow(cfg, workflow, "фото")
+
+
+# ---------------------------------------------------------------------------
+# Языковая защита для Студии (исключаем срыв Qwen/LLM в китайский и мета-вывод)
+# ---------------------------------------------------------------------------
+import re as _re
+
+_CJK_CHAR_RE = _re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+_THINK_CLOSED_RE = _re.compile(r"<think>.*?</think>", _re.S | _re.I)
+_THINK_OPEN_RE = _re.compile(r"<think>.*$", _re.S | _re.I)
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK_CHAR_RE.search(str(text or "")))
+
+
+def _detect_target_lang(prompt: str, ui_lang: str = "ru") -> str:
+    txt = str(prompt or "")
+    if _has_cjk(txt):
+        return "cjk"
+    if _re.search(r"[іїєґІЇЄҐ]", txt):
+        return "uk"
+    if _re.search(r"[әғқңөұүһӘҒҚҢӨҰҮҺ]", txt):
+        return "kk"
+    if _re.search(r"[а-яА-ЯёЁ]", txt):
+        return "ru"
+    if len(_re.findall(r"[A-Za-z]{2,}", txt)) >= 2:
+        return "en"
+    lang = str(ui_lang or "ru").strip().lower()
+    return lang if lang in ("ru", "en", "uk", "kk", "de", "fr", "es") else "ru"
+
+
+def _lang_system_guard(lang: str) -> str:
+    guards = {
+        "ru": (
+            "ЯЗЫК ОТВЕТА: СТРОГО ТОЛЬКО РУССКИЙ (кириллица). "
+            "Категорически запрещено использовать китайские, японские или корейские иероглифы, "
+            "переключаться на другой язык в середине текста или писать мета-комментарии о переводе. "
+            "Выводи только готовый чистый текст без тегов <think>."
+        ),
+        "uk": (
+            "МОВА ВІДПОВІДІ: ЛИШЕ УКРАЇНСЬКА (кирилиця). "
+            "Суворо заборонено використовувати китайські, японські чи корейські ієрогліфи "
+            "та службові коментарі про переклад. Виводь лише чистий текст."
+        ),
+        "kk": (
+            "ЖАУАП ТІЛІ: ТЕК ҚАНА ҚАЗАҚ ТІЛІ. "
+            "Қытай, жапон немесе корей иероглифтерін және қызметтік түсіндірмелерді жазуға тыйым салынады."
+        ),
+        "en": (
+            "OUTPUT LANGUAGE: STRICTLY ENGLISH ONLY. "
+            "Never switch to Chinese, Japanese, or Korean characters mid-response "
+            "and never output translation meta-commentary or <think> tags."
+        ),
+    }
+    return guards.get(lang, guards["ru"])
+
+
+def _clean_studio_llm_text(text: str) -> str:
+    s = str(text or "")
+    s = _THINK_CLOSED_RE.sub("", s)
+    s = _THINK_OPEN_RE.sub("", s)
+    return s.strip()
+
+
+def _strip_unexpected_cjk(text: str, lang: str) -> tuple[str, bool]:
+    """Удалить CJK-срыв и китайские мета-блоки, если исходный запрос не был на CJK."""
+    s = _clean_studio_llm_text(text)
+    if lang == "cjk" or not _has_cjk(s):
+        return s, False
+    kept_lines: list[str] = []
+    for raw_ln in s.splitlines():
+        m = _CJK_CHAR_RE.search(raw_ln)
+        if not m:
+            kept_lines.append(raw_ln)
+            continue
+        # Если CJK появился в середине строки (например «ждал его反应过快，...»),
+        # оставляем только чистую часть до иероглифов.
+        prefix = raw_ln[:m.start()].rstrip(" \t*#-_—:,;([{«\"'")
+        if prefix and len(_re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]", prefix)) >= 3:
+            if not prefix.endswith((".", "!", "?", "…")):
+                prefix += "."
+            kept_lines.append(prefix)
+    cleaned = "\n".join(kept_lines)
+    cleaned = _re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, True
+
+
+def _studio_chat_with_lang_guard(router, messages: list[dict], source_prompt: str,
+                                 ui_lang: str = "ru", role: str = "main",
+                                 task_profile: str = "", unlimited: bool | None = None) -> str:
+    """Вызов Router.chat с жёсткой проверкой языка и автоматическим retry при срыве в CJK."""
+    target_lang = _detect_target_lang(source_prompt, ui_lang)
+
+    def _call(msgs: list[dict], temp: float | None = None) -> str:
+        kw = {"tools": None, "role": role}
+        if task_profile:
+            kw["task_profile"] = task_profile
+        if unlimited is not None:
+            kw["unlimited"] = unlimited
+        if temp is not None:
+            kw["temperature"] = temp
+        try:
+            ans, _, _ = router.chat(msgs, **kw)
+        except TypeError:
+            # На случай лёгких mock-роутеров в тестах, не принимающих temperature/task_profile
+            kw.pop("temperature", None)
+            try:
+                ans, _, _ = router.chat(msgs, **kw)
+            except TypeError:
+                ans, _, _ = router.chat(msgs, tools=None, role=role)
+        return str(ans or "").strip()
+
+    first_raw = _call(messages)
+    if not first_raw or first_raw.startswith("[ОШИБКА]"):
+        return first_raw
+    first_clean = _clean_studio_llm_text(first_raw)
+    if target_lang == "cjk" or not _has_cjk(first_clean):
+        return first_clean
+
+    # LLM сорвалась на китайские/японские/корейские иероглифы — перегенерируем один раз при низкой температуре
+    retry_msgs = list(messages) + [
+        {
+            "role": "user",
+            "content": (
+                "ОШИБКА ЯЗЫКА: твой предыдущий ответ содержал китайские или иные иероглифы. "
+                f"{_lang_system_guard(target_lang)} "
+                "Напиши ответ заново полностью с нуля без единого иероглифа."
+            ),
+        }
+    ]
+    second_raw = _call(retry_msgs, temp=0.35)
+    if second_raw and not second_raw.startswith("[ОШИБКА]"):
+        second_clean = _clean_studio_llm_text(second_raw)
+        if not _has_cjk(second_clean):
+            return second_clean
+        stripped2, _ = _strip_unexpected_cjk(second_clean, target_lang)
+        stripped1, _ = _strip_unexpected_cjk(first_clean, target_lang)
+        return stripped2 if len(stripped2) >= len(stripped1) else stripped1
+
+    stripped1, _ = _strip_unexpected_cjk(first_clean, target_lang)
+    return stripped1
 
 
 def studio_text(prompt: str, max_words: int = 500) -> str:
@@ -501,18 +873,22 @@ def studio_text(prompt: str, max_words: int = 500) -> str:
                     "Включите мозг для генерации текста/книг.")
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
         limit_words = max(10, int(max_words or 500))
-        answer, _, _ = router.chat(
+        ui_lang = str((cfg.get("ui") or {}).get("language") or "ru")
+        target_lang = _detect_target_lang(prompt, ui_lang)
+        sys_prompt = (
+            f"Напиши качественный текст по существу (ориентир объёма: до {limit_words} слов).\n"
+            f"{_lang_system_guard(target_lang)}"
+        ).strip()
+        answer_s = _studio_chat_with_lang_guard(
+            router,
             messages=[
-                {
-                    "role": "system",
-                    "content": f"Ответь по-русски и по существу (примерно до {limit_words} слов).",
-                },
+                {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": prompt},
             ],
-            tools=None,
+            source_prompt=prompt,
+            ui_lang=ui_lang,
             role="main",
         )
-        answer_s = str(answer or "").strip()
         if answer_s.startswith("[ОШИБКА]"):
             return f"Студия-текст: мозг недоступен — {answer_s}"
         if answer_s:
@@ -531,7 +907,7 @@ def studio_video(prompt: str, script: str = "", frames: int = 16,
 
     Построение LTX-Video workflow → POST /prompt → polling → файл.
     Нужен ComfyUI с LTX-Video (custom nodes). Если ComfyUI не запущен —
-    честный пропуск. MoneyPrinterTurbo — отдельный путь (планируется).
+    честный пропуск. MoneyPrinterTurbo — отдельный путь (фильмы).
     При указании style применяется сохранённый пресет стиля.
     """
     cfg = _cfg()
@@ -541,14 +917,23 @@ def studio_video(prompt: str, script: str = "", frames: int = 16,
     prompt = str(prompt or "").strip()
     if not prompt:
         return "Студия-видео: пустой промпт — ничего не сгенерировано."
+    ckpt, ckpt_err = _resolve_comfy_checkpoint(cfg, kind="video")
+    if ckpt_err:
+        return ckpt_err
+    has_ltx = _comfy_node_exists(cfg, "LTXVConditioning")
+    if has_ltx is False:
+        return (
+            "Студия-видео: в вашем ComfyUI отсутствуют ноды LTX-Video (`LTXVConditioning`). "
+            "Обновите ComfyUI или установите LTX-Video ноды и повторите."
+        )
     _maybe_auto_unload_vram(cfg)
     prompt, _, width, height, frames = _apply_style(
         prompt, style, 20, int(width or 768), int(height or 512),
         int(frames or 16))
     frames = max(2, min(int(frames or 16), 64))
-    width = max(64, min(int(width or 768), 1920))
-    height = max(64, min(int(height or 512), 1080))
-    workflow = _build_video_workflow(prompt, cfg["model"], frames, width, height)
+    width = max(64, (min(int(width or 768), 1920) // 32) * 32)
+    height = max(64, (min(int(height or 512), 1080) // 32) * 32)
+    workflow = _build_video_workflow(prompt, ckpt or cfg["video_model"] or cfg["model"], frames, width, height)
     return _run_workflow(cfg, workflow, "видео", wait_rounds=60, wait_sec=5)
 
 
@@ -724,7 +1109,7 @@ def _engines_dir() -> str:
 
 
 def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tuple[bool, str]:
-    """Вызвать мозг (studio профиль) с быстрым фолбэком, если локальная/облачная LLM недоступны."""
+    """Вызвать мозг (studio профиль) с языковой защитой и быстрым фолбэком, если LLM недоступны."""
     try:
         import socket as _sock
         from urllib.parse import urlparse as _up
@@ -751,18 +1136,23 @@ def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tupl
             return False, ""
         from noah.brains import Router
         router = Router(brains_cfg=brains, privacy_cfg=cfg.get("privacy") or {})
+        ui_lang = str((cfg.get("ui") or {}).get("language") or "ru")
+        target_lang = _detect_target_lang(prompt, ui_lang)
+        guard = _lang_system_guard(target_lang)
+        full_sys = f"{system}\n{guard}".strip() if system else guard
         msgs = []
-        if system:
-            msgs.append({"role": "system", "content": system})
+        if full_sys:
+            msgs.append({"role": "system", "content": full_sys})
         msgs.append({"role": "user", "content": prompt})
-        ans, _, _ = router.chat(
-            msgs,
-            tools=None,
+        ans_s = _studio_chat_with_lang_guard(
+            router,
+            messages=msgs,
+            source_prompt=prompt,
+            ui_lang=ui_lang,
             role="main",
             task_profile="studio",
             unlimited=unlimited,
         )
-        ans_s = str(ans or "").strip()
         if not ans_s or ans_s.startswith("[ОШИБКА]"):
             return False, ""
         return True, ans_s
@@ -770,25 +1160,59 @@ def _book_chat(prompt: str, system: str = "", *, unlimited: bool = True) -> tupl
         return False, ""
 
 
+def _strip_md_title(s: str) -> str:
+    txt = _re.sub(r"[*_`#]+", "", str(s or "")).strip()
+    return txt.strip(" \t«»\"':.-—") if len(txt) < 3 else txt.strip()
+
+
 def _parse_outline(raw: str, chapters_count: int, topic: str) -> list[tuple[str, str]]:
+    clean_topic = _strip_md_title(topic) or str(topic or "").strip()
     lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
     parsed: list[tuple[str, str]] = []
     for ln in lines:
-        if ln[0].isdigit() or ln.startswith(("-", "•", "*")):
-            cleaned = ln.lstrip("0123456789.-•*) ").strip()
-            if cleaned:
-                if "—" in cleaned:
-                    t, d = cleaned.split("—", 1)
-                elif ":" in cleaned:
-                    t, d = cleaned.split(":", 1)
-                else:
-                    t, d = cleaned, topic
-                parsed.append((t.strip()[:120], d.strip()[:300]))
+        ln_plain = _re.sub(r"[*_`#]+", "", ln).strip()
+        if not ln_plain:
+            continue
+        is_item = (
+            ln_plain[0].isdigit()
+            or ln.startswith(("-", "•", "*"))
+            or bool(_re.match(r"^(?:глава|chapter|часть)\s+\d+", ln_plain, _re.I))
+        )
+        if not is_item:
+            continue
+        cleaned = _re.sub(
+            r"^(?:(?:глава|chapter|часть)\s+\d+\s*[.:—-]?\s*|\d+\s*[.)—:-]\s*|[-•*]\s+)",
+            "",
+            ln_plain,
+            flags=_re.I,
+        ).strip()
+        if cleaned:
+            if "—" in cleaned:
+                t, d = cleaned.split("—", 1)
+            elif ":" in cleaned:
+                t, d = cleaned.split(":", 1)
+            else:
+                t, d = cleaned, clean_topic
+            t_clean = _strip_md_title(t)[:120]
+            d_clean = _strip_md_title(d)[:300] or clean_topic
+            if t_clean and not _has_cjk(t_clean):
+                parsed.append((t_clean, d_clean))
         if len(parsed) >= chapters_count:
             break
+
+    default_arcs = [
+        "Завязка истории",
+        "Новые испытания",
+        "Переломный момент",
+        "Развязка и итоги",
+    ]
     while len(parsed) < chapters_count:
         n = len(parsed) + 1
-        parsed.append((f"Глава {n}. Развитие темы «{topic[:60]}»", f"Ключевые события и выводы этапа {n} по теме: {topic}"))
+        if chapters_count == 1:
+            parsed.append((clean_topic[:80] or "Глава 1", f"Цельная история по теме: {clean_topic}"))
+        else:
+            arc = default_arcs[n - 1] if n <= len(default_arcs) else f"Этап {n}"
+            parsed.append((f"{arc}", f"Ключевые события этапа {n} по теме: {clean_topic}"))
     return parsed[:chapters_count]
 
 
@@ -849,7 +1273,12 @@ def generate_book_structured(
     if fmt_clean not in ("md", "docx", "pdf", "fb2"):
         fmt_clean = "md"
 
-    book_title = str(title or "").strip() or f"Книга: {clean_topic[:70]}"
+    raw_title = str(title or "").strip()
+    if not raw_title or (raw_title == "Книга Ноя" and clean_topic.lower() != "книга ноя"):
+        book_title = clean_topic[:70]
+    else:
+        book_title = raw_title
+    target_lang = _detect_target_lang(clean_topic)
     if progress_cb:
         progress_cb(5, "Составляю план книги…")
 
@@ -858,12 +1287,14 @@ def generate_book_structured(
     if use_llm:
         ok_p, ans_p = _book_chat(
             f"Составь чёткий план книги на тему «{clean_topic}» (жанр: {genre}) ровно из {ch_count} глав.\n"
-            "Формат каждой строки: `1. Название главы — краткий сюжет/содержание`.",
-            system="Ты опытный писатель и редактор. Пиши по-русски.",
+            "Формат каждой строки: 1. Название главы — краткий сюжет/содержание.\n"
+            "Не используй китайские, японские или корейские иероглифы.",
+            system=f"Ты опытный писатель и редактор. {_lang_system_guard(target_lang)}",
             unlimited=True,
         )
         if ok_p:
-            outline_raw = ans_p
+            ans_p_clean, _ = _strip_unexpected_cjk(ans_p, target_lang)
+            outline_raw = ans_p_clean
             llm_used = True
 
     plan = _parse_outline(outline_raw, ch_count, clean_topic)
@@ -883,11 +1314,29 @@ def generate_book_structured(
                 f"Память сюжета (предыдущие главы):\n{mem_ctx}\n\n"
                 f"Напиши ГЛАВУ {idx}: «{ch_title}».\n"
                 f"План этой главы: {ch_desc}.\n"
-                f"Ориентир объёма: ~{wpc} слов. Удерживай преемственность персонажей и фактов из памяти сюжета."
+                f"Ориентир объёма: ~{wpc} слов. Удерживай преемственность персонажей и фактов из памяти сюжета.\n"
+                "Пиши строго на одном языке без перехода на китайский/другие языки и без служебных комментариев."
             )
-            ok_c, ans_c = _book_chat(prompt_ch, system="Пиши целостный художественный/экспертный текст главы на русском языке.", unlimited=True)
+            ok_c, ans_c = _book_chat(
+                prompt_ch,
+                system=f"Пиши целостный художественный или экспертный текст главы. {_lang_system_guard(target_lang)}",
+                unlimited=True,
+            )
             if ok_c:
-                ch_text = ans_c
+                ch_clean, _ = _strip_unexpected_cjk(ans_c, target_lang)
+                # Если модель сорвалась слишком рано и после удаления CJK осталось мало текста — перегенерируем с жёсткой рамкой
+                if len(ch_clean.split()) < 25 and _has_cjk(ans_c):
+                    ok_c2, ans_c2 = _book_chat(
+                        f"Перепиши заново главу {idx} «{ch_title}» для книги «{book_title}» на тему «{clean_topic}». "
+                        f"Сюжет: {ch_desc}. ОБЯЗАТЕЛЬНО только кириллица / русский язык, без иероглифов!",
+                        system=_lang_system_guard(target_lang),
+                        unlimited=True,
+                    )
+                    if ok_c2:
+                        ch_clean2, _ = _strip_unexpected_cjk(ans_c2, target_lang)
+                        if len(ch_clean2) > len(ch_clean):
+                            ch_clean = ch_clean2
+                ch_text = ch_clean
 
         if not ch_text:
             ch_text = (
@@ -897,7 +1346,6 @@ def generate_book_structured(
                 f"герои и ключевые идеи переходят к следующему этапу повествования по теме «{clean_topic}»."
             )
 
-        # Краткая фиксация памяти сюжета (первое и ключевое предложение)
         first_sent = ch_text.replace("\n", " ").strip()[:220]
         summary_line = f"Глава {idx} ({ch_title}): {first_sent}"
         story_memory.append(summary_line)
@@ -920,8 +1368,10 @@ def generate_book_structured(
     for ch in built_chapters:
         md_lines.extend([f"## Глава {ch['index']}. {ch['title']}", "", ch["text"], ""])
     md_text = "\n".join(md_lines)
+    export_body = "\n".join(md_lines[2:])  # без дубля # book_title, т.к. title передаётся отдельно
 
     actual_fmt = fmt_clean
+    export_warn = ""
     if fmt_clean == "md":
         with open(out_path, "w", encoding="utf-8") as fh:
             fh.write(md_text)
@@ -932,8 +1382,12 @@ def generate_book_structured(
     elif fmt_clean == "docx":
         try:
             from noah.actions.office import office_docx_create
-            office_docx_create(path=out_path, title=book_title, content=md_text)
-        except Exception:
+            docx_res = office_docx_create(path=out_path, title=book_title, content=export_body)
+            if not os.path.isfile(out_path):
+                export_warn = f"DOCX не создан ({docx_res}); сохранён .md"
+        except Exception as _de:
+            export_warn = f"DOCX ошибка ({_de}); сохранён .md"
+        if not os.path.isfile(out_path):
             actual_fmt = "md"
             out_path = f"{out_base}.md"
             with open(out_path, "w", encoding="utf-8") as fh:
@@ -942,7 +1396,7 @@ def generate_book_structured(
         pdf_note = ""
         try:
             from noah.actions.office import office_pdf_create
-            pdf_res = office_pdf_create(path=out_path, title=book_title, content=md_text)
+            pdf_res = office_pdf_create(path=out_path, title=book_title, content=export_body)
             if not os.path.isfile(out_path):
                 pdf_note = pdf_res
         except Exception as _pe:
@@ -950,6 +1404,7 @@ def generate_book_structured(
         if not os.path.isfile(out_path):
             actual_fmt = "md"
             out_path = f"{out_base}.md"
+            export_warn = f"PDF не удалось создать ({pdf_note or 'неизвестная ошибка'}); сохранён .md"
             with open(out_path, "w", encoding="utf-8") as fh:
                 fh.write(md_text + (f"\n\n<!-- PDF fallback: {pdf_note} -->\n" if pdf_note else ""))
 
@@ -962,18 +1417,27 @@ def generate_book_structured(
     _record_gen("книга", book_title, f"book-{stamp}", os.path.basename(out_path), "books")
     if progress_cb:
         progress_cb(100, f"Книга готова: {out_path}")
+    preview = ""
+    if built_chapters:
+        ch1 = built_chapters[0]
+        preview = f"Глава 1. {ch1['title']}\n\n{ch1['text'][:700]}".strip()
+    msg = (
+        f"Студия-книга: «{book_title}» готова ({len(built_chapters)} глав, "
+        f"память сюжета сохранена, формат .{actual_fmt}) → {out_path}"
+    )
+    if export_warn:
+        msg += f"\n⚠️ {export_warn}"
     return {
         "ok": True,
         "title": book_title,
         "chapters": built_chapters,
         "story_memory": story_memory,
         "format": actual_fmt,
+        "fmt": actual_fmt,
         "path": out_path,
         "llm_used": llm_used,
-        "message": (
-            f"Студия-книга: «{book_title}» готова ({len(built_chapters)} глав, "
-            f"память сюжета сохранена, формат .{actual_fmt}) → {out_path}"
-        ),
+        "preview": preview,
+        "message": msg,
     }
 
 
@@ -1007,26 +1471,10 @@ def studio_book(
 
 def discover_studio_engines(cfg: dict | None = None) -> dict:
     """Автопоиск локальных установок ComfyUI и MoneyPrinterTurbo + проверка портов."""
-    from pathlib import Path
     c = cfg or _cfg()
-    eng_root = Path(_engines_dir())
-    home = Path.home()
-
-    comfy_candidates = [
-        eng_root / "ComfyUI",
-        home / "ComfyUI",
-        Path("C:/ComfyUI"),
-        Path("D:/ComfyUI"),
-    ]
-    mp_candidates = [
-        eng_root / "MoneyPrinterTurbo",
-        home / "MoneyPrinterTurbo",
-        Path("C:/MoneyPrinterTurbo"),
-        Path("D:/MoneyPrinterTurbo"),
-    ]
-
-    comfy_dir = next((str(p) for p in comfy_candidates if (p / "main.py").is_file()), "")
-    mp_dir = next((str(p) for p in mp_candidates if (p / "main.py").is_file() or (p / "webui.py").is_file()), "")
+    eng_root = _engines_dir()
+    comfy_dir = _find_installed_engine_dir("comfyui")
+    mp_dir = _find_installed_engine_dir("moneyprinter")
 
     comfy_running = _is_up(c)
     mp_running = _mp_up(c)
@@ -1050,6 +1498,51 @@ def discover_studio_engines(cfg: dict | None = None) -> dict:
         },
         "engines_root": str(eng_root),
     }
+
+
+def _engine_python(ep) -> str:
+    """Найти интерпретатор Python для запуска движка (сначала локальный venv/embeded, никогда не Noah.exe)."""
+    import shutil
+    import sys
+    for cand in (
+        ep / ".venv" / "Scripts" / "python.exe",
+        ep / "venv" / "Scripts" / "python.exe",
+        ep / ".venv" / "bin" / "python",
+        ep / "venv" / "bin" / "python",
+        ep.parent / "python_embeded" / "python.exe",
+        ep.parent / "python_embedded" / "python.exe",
+    ):
+        if cand.is_file():
+            return str(cand)
+    if getattr(sys, "frozen", False):
+        return shutil.which("python") or shutil.which("py") or shutil.which("python3") or ""
+    return sys.executable
+
+
+def _ensure_moneyprinter_port(ep, port: int) -> None:
+    """Настроить config.toml у MoneyPrinterTurbo на свободный порт (по умолчанию 8085, не 8080)."""
+    import shutil
+    cfg_toml = ep / "config.toml"
+    ex_toml = ep / "config.example.toml"
+    if not cfg_toml.is_file() and ex_toml.is_file():
+        try:
+            shutil.copyfile(ex_toml, cfg_toml)
+        except Exception:
+            return
+    if not cfg_toml.is_file():
+        return
+    try:
+        raw = cfg_toml.read_text(encoding="utf-8")
+        if _re.search(r"(?m)^\s*listen_port\s*=", raw):
+            updated = _re.sub(r"(?m)^(\s*listen_port\s*=\s*)\d+", rf"\g<1>{int(port)}", raw)
+        elif "[app]" in raw:
+            updated = raw.replace("[app]", f"[app]\nlisten_port = {int(port)}", 1)
+        else:
+            updated = raw + f"\n[app]\nlisten_port = {int(port)}\n"
+        if updated != raw:
+            cfg_toml.write_text(updated, encoding="utf-8")
+    except Exception:
+        pass
 
 
 def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run: bool = False) -> dict:
@@ -1110,6 +1603,10 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
             if r2.returncode != 0:
                 return {"ok": False, "path": str(dest),
                         "message": f"Репозиторий склонирован в {dest}, но pip install завершился с ошибкой: {(r2.stderr or r2.stdout)[:300]}"}
+        if eng == "moneyprinter":
+            from urllib.parse import urlparse as _up
+            mp_port = _up(_cfg()["moneyprinter"]).port or 8085
+            _ensure_moneyprinter_port(dest, mp_port)
         return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}."}
     except Exception as exc:
         return {"ok": False, "message": f"Ошибка установки {folder_name}: {exc}"}
@@ -1118,9 +1615,11 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
 def studio_engine_control(engine: str = "comfyui", command: str = "status",
                           auto_unload_llm: bool = True) -> dict:
     """Управление локальным движком студии: status | start | stop | unload_llm."""
+    import os
     import subprocess
-    import sys
+    import time as _time
     from pathlib import Path
+    from urllib.parse import urlparse as _up
 
     cmd = str(command or "status").strip().lower()
     if cmd == "unload_llm":
@@ -1168,14 +1667,52 @@ def studio_engine_control(engine: str = "comfyui", command: str = "status",
             if vr.get("freed"):
                 vram_note = f" ({vr['message']})"
         ep = Path(entry["path"])
+        py_exe = _engine_python(ep)
+        if not py_exe:
+            return {"ok": False, "message": f"Не найден Python для запуска {eng}. Установите Python или venv в {ep}."}
+        parsed_u = _up(str(entry["url"] or ""))
+        env = dict(os.environ)
         if eng == "comfyui":
-            argv = [sys.executable, str(ep / "main.py"), "--listen", "127.0.0.1", "--port", "8188"]
+            comfy_port = str(parsed_u.port or 8188)
+            argv = [py_exe, str(ep / "main.py"), "--listen", "127.0.0.1", "--port", comfy_port]
         else:
+            mp_port = int(parsed_u.port or 8085)
+            _ensure_moneyprinter_port(ep, mp_port)
+            env["LISTEN_PORT"] = str(mp_port)
+            env["PORT"] = str(mp_port)
             main_f = ep / "main.py"
-            argv = [sys.executable, str(main_f if main_f.is_file() else (ep / "webui.py"))]
+            if main_f.is_file():
+                argv = [py_exe, str(main_f)]
+            else:
+                argv = [py_exe, "-m", "streamlit", "run", str(ep / "webui.py"), "--server.port", str(mp_port)]
+        log_path = Path(_engines_dir()) / f"{eng}.log"
         try:
-            proc = subprocess.Popen(argv, cwd=str(ep), shell=False)
+            log_fh = open(log_path, "a", encoding="utf-8")
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=str(ep),
+                    env=env,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    shell=False,
+                )
+            finally:
+                log_fh.close()
             _STUDIO_PROCS[eng] = proc
+            _time.sleep(0.8)
+            rc = proc.poll()
+            if rc is not None:
+                _STUDIO_PROCS.pop(eng, None)
+                tail = ""
+                try:
+                    tail = log_path.read_text(encoding="utf-8", errors="replace")[-400:].strip()
+                except Exception:
+                    pass
+                return {
+                    "ok": False,
+                    "message": f"Движок {eng} завершился при запуске (код {rc}): {tail or 'см. лог ' + str(log_path)}",
+                }
             return {"ok": True, "pid": proc.pid,
                     "message": f"Движок {eng} запущен (PID {proc.pid}) на {entry['url']}{vram_note}."}
         except Exception as exc:

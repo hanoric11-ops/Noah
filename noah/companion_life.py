@@ -12,12 +12,37 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+
+def _safe_int(val: Any, default: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+        if not math.isfinite(num):
+            return default
+        return int(round(num))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_float(val: Any, default: float | None = None) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+        if not math.isfinite(num):
+            return default
+        return num
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 @dataclass
@@ -33,9 +58,9 @@ class MoodState:
     def from_dict(cls, raw: dict[str, Any] | None) -> "MoodState":
         d = raw if isinstance(raw, dict) else {}
         return cls(
-            energy=max(0, min(100, int(d.get("energy", 82)))),
-            warmth=max(0, min(100, int(d.get("warmth", 78)))),
-            focus=max(0, min(100, int(d.get("focus", 76)))),
+            energy=max(0, min(100, _safe_int(d.get("energy"), 82))),
+            warmth=max(0, min(100, _safe_int(d.get("warmth"), 78))),
+            focus=max(0, min(100, _safe_int(d.get("focus"), 76))),
             mood=str(d.get("mood") or "calm"),
             last_tone=str(d.get("last_tone") or "neutral"),
         )
@@ -112,11 +137,11 @@ class CompanionLifeConfig:
         d = raw if isinstance(raw, dict) else {}
         return cls(
             enabled=bool(d.get("enabled", True)),
-            quiet_start_hour=max(0, min(23, int(d.get("quiet_start_hour", 23) or 23))),
-            quiet_end_hour=max(0, min(23, int(d.get("quiet_end_hour", 8) or 8))),
-            min_cooldown_min=max(5, min(720, int(d.get("min_cooldown_min", 45) or 45))),
-            break_interval_min=max(15, min(480, int(d.get("break_interval_min", 90) or 90))),
-            daily_limit=max(1, min(30, int(d.get("daily_limit", 6) or 6))),
+            quiet_start_hour=max(0, min(23, _safe_int(d.get("quiet_start_hour"), 23))),
+            quiet_end_hour=max(0, min(23, _safe_int(d.get("quiet_end_hour"), 8))),
+            min_cooldown_min=max(5, min(720, _safe_int(d.get("min_cooldown_min"), 45))),
+            break_interval_min=max(15, min(480, _safe_int(d.get("break_interval_min"), 90))),
+            daily_limit=max(1, min(30, _safe_int(d.get("daily_limit"), 6))),
             allow_sound=bool(d.get("allow_sound", False)),
             proactive_chat_followups=bool(d.get("proactive_chat_followups", True)),
             proactive_avatar_initiative=bool(d.get("proactive_avatar_initiative", True)),
@@ -232,10 +257,11 @@ class CompanionLifeEngine:
     def set_dnd(self, minutes: int, now_ts: float | None = None) -> dict[str, Any]:
         ts = float(now_ts if now_ts is not None else time.time())
         with self._lock:
-            if minutes <= 0:
+            mins_dnd = _safe_int(minutes, 0)
+            if mins_dnd <= 0:
                 self._state["dnd_until_ts"] = 0.0
             else:
-                self._state["dnd_until_ts"] = ts + int(minutes) * 60.0
+                self._state["dnd_until_ts"] = ts + mins_dnd * 60.0
             self._save_state()
         return self.status(now_ts=ts)
 
@@ -383,14 +409,14 @@ class CompanionLifeEngine:
 
             # 1. Важная забота о системе (RAM/Диск/CPU)
             m = metrics if isinstance(metrics, dict) else {}
-            ram_pct = m.get("ram_pct")
-            disk_free_gb = m.get("disk_free_gb")
-            cpu_pct = m.get("cpu_pct")
-            if disk_free_gb is not None and float(disk_free_gb) < 4.0 and last_kind != "disk_low":
+            ram_pct = _safe_float(m.get("ram_pct"), None)
+            disk_free_gb = _safe_float(m.get("disk_free_gb"), None)
+            cpu_pct = _safe_float(m.get("cpu_pct"), None)
+            if disk_free_gb is not None and disk_free_gb < 4.0 and last_kind != "disk_low":
                 candidate = {
                     "kind": "disk_low",
                     "title": "Мало места на диске",
-                    "text": f"Свободно всего {float(disk_free_gb):.1f} ГБ — могу проверить временные файлы и загрузки.",
+                    "text": f"Свободно всего {disk_free_gb:.1f} ГБ — могу проверить временные файлы и загрузки.",
                     "emotion": "alert",
                     "suggested_action": {
                         "label": "Проверить очистку",
@@ -398,11 +424,11 @@ class CompanionLifeEngine:
                         "payload": {"prompt": "Проверь временные файлы и подскажи, что можно безопасно очистить на диске."},
                     },
                 }
-            elif ram_pct is not None and float(ram_pct) >= 92.0 and last_kind != "ram_high":
+            elif ram_pct is not None and ram_pct >= 92.0 and last_kind != "ram_high":
                 candidate = {
                     "kind": "ram_high",
                     "title": "Высокая загрузка памяти",
-                    "text": f"Оперативная память занята на {float(ram_pct):.0f}% — при желании подскажу, что нагружает систему.",
+                    "text": f"Оперативная память занята на {ram_pct:.0f}% — при желании подскажу, что нагружает систему.",
                     "emotion": "curious",
                     "suggested_action": {
                         "label": "Топ процессов",
@@ -410,11 +436,11 @@ class CompanionLifeEngine:
                         "payload": {"prompt": "Покажи топ процессов по потреблению ОЗУ и CPU прямо сейчас."},
                     },
                 }
-            elif cpu_pct is not None and float(cpu_pct) >= 95.0 and last_kind != "cpu_high":
+            elif cpu_pct is not None and cpu_pct >= 95.0 and last_kind != "cpu_high":
                 candidate = {
                     "kind": "cpu_high",
                     "title": "Пиковая нагрузка процессора",
-                    "text": f"Процессор загружен на {float(cpu_pct):.0f}%. Если это не фоновая сборка, могу посмотреть процессы.",
+                    "text": f"Процессор загружен на {cpu_pct:.0f}%. Если это не фоновая сборка, могу посмотреть процессы.",
                     "emotion": "focused",
                     "suggested_action": {
                         "label": "Кто грузит ЦП?",
@@ -432,7 +458,7 @@ class CompanionLifeEngine:
             ):
                 rid = str(upcoming_reminder.get("id") or upcoming_reminder.get("text") or "").strip()
                 rtxt = str(upcoming_reminder.get("text") or "").strip()
-                due_ts = float(upcoming_reminder.get("due_ts") or 0.0)
+                due_ts = _safe_float(upcoming_reminder.get("due_ts"), 0.0) or 0.0
                 delta_s = due_ts - ts
                 if rid and rtxt and rid not in reminded_ids and 180.0 <= delta_s <= 35.0 * 60.0:
                     mins_left = max(1, int(round(delta_s / 60.0)))
@@ -606,10 +632,11 @@ class CompanionLifeEngine:
                         },
                     }
 
+            peak_h_int = _safe_int(peak_hour, -1) if peak_hour is not None else -1
             if (
                 candidate is None
-                and peak_hour is not None
-                and hour == (int(peak_hour) % 24)
+                and peak_h_int >= 0
+                and hour == (peak_h_int % 24)
                 and "peak_hour_ritual" not in done_today
                 and not self._is_kind_muted_unlocked("peak_hour_ritual", ts)
             ):
@@ -766,8 +793,8 @@ class CompanionLifeEngine:
                 ms.mood = "calm"
 
             if isinstance(metrics, dict):
-                cpu = float(metrics.get("cpu_pct") or 0.0)
-                ram = float(metrics.get("ram_pct") or 0.0)
+                cpu = _safe_float(metrics.get("cpu_pct"), 0.0) or 0.0
+                ram = _safe_float(metrics.get("ram_pct"), 0.0) or 0.0
                 if cpu >= 90.0 or ram >= 90.0:
                     ms.energy = max(25, ms.energy - 5)
                     if ms.mood == "calm":

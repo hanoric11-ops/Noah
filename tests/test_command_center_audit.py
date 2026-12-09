@@ -123,6 +123,58 @@ def test_home_widgets_corrupt_json_and_adversarial(tmp_path: Path):
     assert st.delete_parked("missing")["ok"] is False
 
 
+def test_command_center_quick_palette_metrics_and_wiring_fixes(tmp_path: Path):
+    from noah.home_widgets import format_system_mood
+    from noah.quick_palette import safe_calc_expression, search_palette_commands
+
+    # 1. Защита AST-калькулятора от OverflowError на inf / nan и невалидных лимитов
+    assert safe_calc_expression("= 1e200 * 1e200") is None
+    assert safe_calc_expression("= 1e309") is None
+    assert safe_calc_expression("= 1 / 1e-310") is None
+    assert safe_calc_expression("= 1920 * 1080") == "2073600"
+    assert len(search_palette_commands("чат", limit=0)) == 1
+    assert len(search_palette_commands("чат", limit=-1)) == 1
+
+    # 2. Защита format_system_mood от NaN / Inf / нечисловых значений
+    mood_txt = format_system_mood({
+        "cpu_pct": "bad",
+        "ram_pct": float("nan"),
+        "disk_free_gb": float("inf"),
+        "gpu_vram_pct": "oops",
+    })
+    assert isinstance(mood_txt, str) and mood_txt
+    assert "nan" not in mood_txt.lower() and "inf" not in mood_txt.lower()
+
+    # 3. Проверка отсутствия ошибочной передачи Path вместо include_gpu: bool
+    for rel in ("noah/core.py", "noah/remote/pwa.py"):
+        src_c = (ROOT / rel).read_text(encoding="utf-8")
+        assert "collect_system_metrics(_data_dir)" not in src_c
+        assert "collect_system_metrics(ddir)" not in src_c
+
+    # 4. Проверка фиксов Командного центра и Палитры в panel.py
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    assert 'lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))' in panel_src
+    assert 'self._translate_screen_clicked("ru")' not in panel_src
+    assert 'if bmsg.get("type") == "teach.action" and not bmsg.get("lang"):' in panel_src
+    assert 'if act_name == "reminder_done" and msg.get("ok"):' in panel_src
+    assert 'self.bus.send({"type": "reminders.list"})' in panel_src
+    assert 'msg.get("action") == "bug_hunters"' in panel_src
+    assert 'if self.island is None and bool((self.cfg.get("ui") or {}).get("island_enabled", True)):' in panel_src
+
+    # 5. Совместимость get_now_playing / control_media в media_control и /api/media в pwa.py
+    from noah.media_control import control_media, get_now_playing
+    from noah.remote.pwa import build_remote_deck_snapshot, execute_remote_deck_action
+
+    np_st = get_now_playing()
+    assert isinstance(np_st, dict) and np_st.get("status") in ("playing", "paused", "idle")
+    ok_bad, err_bad = control_media("invalid_cmd_xyz")
+    assert ok_bad is False and err_bad
+    snap = build_remote_deck_snapshot(tmp_path)
+    assert snap["ok"] is True and snap["media"].get("status") in ("playing", "paused", "idle")
+    code_bad, res_bad = execute_remote_deck_action("/api/media", {"command": "invalid_cmd_xyz"}, data_dir=tmp_path)
+    assert code_bad == 400 and res_bad["ok"] is False and "status" in res_bad["media"]
+
+
 def test_command_center_e2e_exhaustive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Сквозной аудит Командного центра: виджеты, ошибки ввода, оффлайн, текст и программы."""
     import noah as noah_pkg
@@ -449,3 +501,132 @@ def test_command_center_e2e_exhaustive(tmp_path: Path, monkeypatch: pytest.Monke
             pmod.set_data_dir_override(None)
     finally:
         srv.shutdown()
+
+
+def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Регрессионные тесты 3-го раунда аудита Командного центра, Палитры и PWA."""
+    from noah.home_widgets import (
+        HomeWidgetsStore,
+        build_home_snapshot,
+        collect_system_metrics,
+        scan_cleanup_summary,
+    )
+    from noah.quick_palette import search_palette_commands
+    from noah.remote.pwa import execute_remote_deck_action
+
+    # 1. build_home_snapshot с внешним store возвращает фактический profile этого store
+    st_work = HomeWidgetsStore(data_dir=tmp_path, profile="work")
+    st_work.add_task("Сдать отчёт")
+    snap = build_home_snapshot(store=st_work, include_system=False)
+    assert snap["profile"] == "work" and snap["tasks_total"] == 1
+
+    # 2. scan_cleanup_summary учитывает max_age_days в ключе кэша
+    s7 = scan_cleanup_summary(max_age_days=7, force=True)
+    s30 = scan_cleanup_summary(max_age_days=30, force=False)
+    assert s7["max_age_days"] == 7 and s30["max_age_days"] == 30
+
+    # 3. collect_system_metrics при util_pct=None сохраняет gpu_util_pct=None вместо 0.0
+    import noah.home_widgets as hw_mod
+    monkeypatch.setattr(
+        hw_mod,
+        "_read_gpu_cached",
+        lambda: ("TestGPU", {"util_pct": None, "vram_used_mb": 1024.0, "vram_total_mb": 8192.0}),
+    )
+    met = collect_system_metrics(include_gpu=True, include_disk=False)
+    assert met["gpu_name"] == "TestGPU" and met["gpu_util_pct"] is None and met["gpu_vram_pct"] == 12.5
+
+    # 4. search_palette_commands не перекрывает команды на одиночных числах ('25', '60')
+    res_num = search_palette_commands("25")
+    assert all(it["id"] != "calc.result" for it in res_num)
+    res_eq = search_palette_commands("= 25")
+    assert res_eq and res_eq[0]["id"] == "calc.result" and res_eq[0]["payload"]["text"] == "25"
+
+    # 5. PWA execute_remote_deck_action: строковый boolean и невалидный set_dnd -> 400
+    c_bad, r_bad = execute_remote_deck_action("/api/companion_life", {"action": "set_dnd", "minutes": "bad"}, data_dir=tmp_path)
+    assert c_bad == 400 and r_bad["ok"] is False
+    c_fb, r_fb = execute_remote_deck_action("/api/companion_life", {"action": "feedback", "kind": "break", "accepted": "false"}, data_dir=tmp_path)
+    assert c_fb == 200 and r_fb["ok"] is True
+
+    # 6. panel.py & core.py: автосохранение Companion Life и безопасное закрытие ClipStore
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for marker in (
+        "self.cb_companion_life",
+        "self.cb_proactive_followups",
+        "self.cb_proactive_avatar",
+        'i18nmod.tr("home.proactive_idle_t", _lang)',
+        'self.bus.send({"type": "home.action", "action": "snapshot"})',
+    ):
+        assert marker in panel_src
+    core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    assert "st.close()" in core_src
+
+
+def test_command_center_audit_round4_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Регрессионные тесты 4-го раунда аудита Companion Life, Music actions, PWA и Panel."""
+    from noah.actions import music as music_act
+    from noah.companion_life import CompanionLifeConfig, CompanionLifeEngine, MoodState
+    from noah.core import NoahCore, _process_bus_message
+    from noah.remote.pwa import execute_remote_deck_action
+
+    # 1. CompanionLife устойчив к None / NaN / строкам в конфиге, метриках, напоминаниях и DND
+    ms = MoodState.from_dict({"energy": None, "warmth": float("nan"), "focus": "bad"})
+    assert (ms.energy, ms.warmth, ms.focus) == (82, 78, 76)
+    cfg = CompanionLifeConfig.from_dict({"quiet_start_hour": "nan", "daily_limit": None})
+    assert cfg.quiet_start_hour == 23 and cfg.daily_limit == 6
+
+    eng = CompanionLifeEngine(tmp_path)
+    st_dnd = eng.set_dnd(True)
+    assert st_dnd["dnd_active"] is False
+    ev = eng.evaluate(
+        metrics={"cpu_pct": float("nan"), "ram_pct": "bad", "disk_free_gb": 2.0},
+        upcoming_reminder={"id": "r1", "text": "Созвон", "due_ts": "bad"},
+        peak_hour="bad",
+        force=True,
+    )
+    assert ev is not None and ev["kind"] == "disk_low"
+    mood_out = eng.update_mood_from_interaction("норм", metrics={"cpu_pct": float("nan"), "ram_pct": None})
+    assert 0 <= mood_out["energy"] <= 100
+
+    # 2. music_control / set_brightness_action не падают на volume_only без volume и некорректных числах
+    assert "Укажите уровень" in music_act.music_control(command="volume_only", volume=None)
+    assert "Некорректная громкость" in music_act.music_control(command="volume_only", volume="bad")
+    assert "Некорректная громкость" in music_act.music_control(command="volume_only", volume=float("nan"))
+    assert "Некорректный уровень" in music_act.set_brightness_action(level="bad")
+    assert "Некорректное смещение" in music_act.set_brightness_action(delta=float("nan"))
+
+    # 3. PWA set_dnd отклоняет boolean minutes=true (400), а core translator.action отбрасывает битый region
+    c_bool, r_bool = execute_remote_deck_action("/api/companion_life", {"action": "set_dnd", "minutes": True}, data_dir=tmp_path)
+    assert c_bool == 400 and r_bool["ok"] is False
+
+    seen_regions: list = []
+    from noah import screen_translator as st_mod
+    monkeypatch.setattr(
+        st_mod,
+        "translate_screen",
+        lambda **kw: (seen_regions.append(kw.get("region")), {"ok": False, "error": "ocr empty", "source_text": "", "translated_text": ""})[1],
+    )
+    core = NoahCore.__new__(NoahCore)
+    core._config = {}
+    core._router = None
+    sent_msgs: list[dict] = []
+    bus = type("_B", (), {"send": lambda _s, m: sent_msgs.append(dict(m))})()
+    _process_bus_message(
+        core,
+        bus,
+        {"type": "translator.action", "action": "capture_translate", "region": ["bad", 0, 100, 100]},
+    )
+    assert seen_regions == [None] and sent_msgs[-1]["type"] == "translator.result"
+
+    # 4. Контракты panel.py и remote/__init__.py
+    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for marker in (
+        'QTimer.singleShot(450, lambda: self.setWindowOpacity(1.0))',
+        'not getattr(self.island, "_user_hidden", False)',
+        '_dmsg = str(msg.get("message") or msg.get("error") or "").strip()',
+        'd_tot = sys_m.get("disk_total_gb")',
+    ):
+        assert marker in panel_src
+    rem_src = (ROOT / "noah" / "remote" / "__init__.py").read_text(encoding="utf-8")
+    assert "Тихий режим выключен" in rem_src and "r.ok === false" in rem_src
+
+

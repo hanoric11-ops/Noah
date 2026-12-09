@@ -53,18 +53,30 @@ def music_now_playing() -> str:
 
 def music_control(command: str = "play_pause", volume: int | None = None) -> str:
     """Управление воспроизведением музыки (play_pause, next, prev, stop, mute, volume)."""
+    import math
     cmd_low = str(command or "play_pause").strip().lower()
     notes: list[str] = []
 
     if volume is not None:
+        try:
+            if isinstance(volume, bool):
+                return f"Некорректная громкость: {volume!r}"
+            vol_num = float(volume)
+            if not math.isfinite(vol_num):
+                return f"Некорректная громкость: {volume!r}"
+            vol_int = int(round(vol_num))
+        except (TypeError, ValueError, OverflowError):
+            return f"Некорректная громкость: {volume!r}"
         from noah.actions.system import set_volume
-        notes.append(set_volume(int(volume)))
+        notes.append(set_volume(vol_int))
 
     if cmd_low in ("mute", "тишина", "без звука"):
         from noah.actions.system import set_volume
         return set_volume(0)
-    if cmd_low in ("volume_only", "громкость") and volume is not None:
-        return " ".join(notes)
+    if cmd_low in ("volume_only", "громкость"):
+        if volume is not None:
+            return " ".join(notes)
+        return "Укажите уровень громкости (0–100)."
 
     from noah.media_control import send_media_command
     res = send_media_command(cmd_low)
@@ -131,12 +143,28 @@ def voice_dictation(mode: str = "status", target: str = "active_window", text: s
 
 def translate_screen_action(target_lang: str = "ru", image_path: str = "") -> str:
     """Сделать снимок экрана, распознать текст (OCR) и перевести на нужный язык."""
+    import os
     from noah.screen_translator import translate_screen
+
+    router = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from noah import config as cfgmod
+            from noah.brains import Router
+            cfg = cfgmod.load() or {}
+            brains_cfg = cfg.get("brains") if isinstance(cfg, dict) else None
+            if isinstance(brains_cfg, dict) and brains_cfg:
+                router = Router(
+                    brains_cfg=brains_cfg,
+                    privacy_cfg=cfg.get("privacy") if isinstance(cfg, dict) else None,
+                )
+        except Exception:
+            router = None
 
     res = translate_screen(
         target_lang=target_lang,
         image_path=image_path or None,
-        router=None,
+        router=router,
     )
     if res.get("ok"):
         return f"Перевод ({res['target_lang']}):\n{res['translated_text']}"
@@ -259,12 +287,31 @@ def app_volume_mixer(
 
 def set_brightness_action(level: int | None = None, delta: int | None = None) -> str:
     """Установить или сдвинуть яркость экрана (0–100%)."""
+    import math
     from noah.media_control import adjust_brightness, get_brightness, set_brightness
 
     if delta is not None and level is None:
-        res = adjust_brightness(int(delta))
+        try:
+            if isinstance(delta, bool):
+                return f"Некорректное смещение яркости: {delta!r}"
+            d_num = float(delta)
+            if not math.isfinite(d_num):
+                return f"Некорректное смещение яркости: {delta!r}"
+            d_int = int(round(d_num))
+        except (TypeError, ValueError, OverflowError):
+            return f"Некорректное смещение яркости: {delta!r}"
+        res = adjust_brightness(d_int)
     elif level is not None:
-        res = set_brightness(int(level))
+        try:
+            if isinstance(level, bool):
+                return f"Некорректный уровень яркости: {level!r}"
+            l_num = float(level)
+            if not math.isfinite(l_num):
+                return f"Некорректный уровень яркости: {level!r}"
+            l_int = int(round(l_num))
+        except (TypeError, ValueError, OverflowError):
+            return f"Некорректный уровень яркости: {level!r}"
+        res = set_brightness(l_int)
     else:
         cur = get_brightness()
         return (

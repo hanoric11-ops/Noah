@@ -219,14 +219,14 @@ def _enumerate_windows_linux(
 
     windows: list[DesktopWindow] = []
     for line in raw.splitlines():
-        parts = line.split(None, 7)
+        parts = line.split(None, 8)
         if len(parts) < 8:
             continue
         try:
             wid = int(parts[0], 16)
             pid = int(parts[2])
             x, y, w, h = int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6])
-            title = parts[7].strip()
+            title = (parts[8] if len(parts) >= 9 else parts[7]).strip()
         except Exception:
             continue
         if pid in exclude_pids or w < min_width or h < min_height:
@@ -289,11 +289,12 @@ def is_fullscreen_app_active(
         screen = ScreenBounds(0, 0, sw, sh)
     sw = screen.width
     sh = screen.height
+    any_fg = any(getattr(x, "is_foreground", False) for x in windows)
     for w in windows:
         t_low = str(w.title or "").lower()
         if any(k in t_low for k in ("noah", "ной", "noahisland")):
             continue
-        if not w.is_foreground and len(windows) > 1:
+        if any_fg and not w.is_foreground and len(windows) > 1:
             continue
         covers_x = w.left <= screen.left + tolerance and w.right >= screen.right - tolerance
         covers_y = w.top <= screen.top + tolerance and w.bottom >= screen.bottom - tolerance

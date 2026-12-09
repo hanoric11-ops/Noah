@@ -541,7 +541,18 @@ class Router:
                             confidence_threshold=float(sw_cfg.get("confidence_threshold", 0.65) or 0.65),
                         )
                         if esc:
-                            cap_content, cap_tcs = self.cloud.chat(messages, tools)
+                            import inspect as _insp2
+                            _cloud_sig = {}
+                            try:
+                                _cloud_sig = _insp2.signature(self.cloud.chat).parameters
+                            except Exception:
+                                pass
+                            _ckw = {}
+                            if "cancel_event" in _cloud_sig:
+                                _ckw["cancel_event"] = cancel_event
+                            if temperature is not None and "temperature" in _cloud_sig:
+                                _ckw["temperature"] = temperature
+                            cap_content, cap_tcs = self.cloud.chat(messages, tools, **_ckw)
                             if str(cap_content or "").strip() or cap_tcs:
                                 return cap_content, cap_tcs, f"{self.cloud.label()} (switchyard:escalated)"
                     except Exception:

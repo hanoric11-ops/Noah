@@ -280,7 +280,8 @@ class TeachGuideEngine:
                     parsed = json.loads(raw_key)
                 except Exception:
                     parsed = []
-                return self.start_guide(parsed, title=guide_title or ("Interactive Guide" if norm_lang == "en" else "Интерактивный гид"), lang=norm_lang)
+                def_title = "Интерактивный гид" if norm_lang in ("ru", "uk", "kk") else "Interactive Guide"
+                return self.start_guide(parsed, title=guide_title or def_title, lang=norm_lang)
             key = raw_key.lower() or "first_run"
             rec = BUILTIN_TEACH_RECIPES.get(key)
             if rec is None:
@@ -301,10 +302,10 @@ class TeachGuideEngine:
                         ))
                     else:
                         steps.append(st)
-                guide_title = guide_title or str(en_meta["title"])
+                guide_title = guide_title or localized_recipe_title(key, norm_lang)
             else:
                 steps = raw_steps
-                guide_title = guide_title or str(rec["title"])
+                guide_title = guide_title or localized_recipe_title(key, norm_lang)
         elif isinstance(recipe_or_steps, list):
             for idx, raw in enumerate(recipe_or_steps[:15]):
                 if isinstance(raw, TeachStep):
@@ -439,6 +440,8 @@ def create_spotlight_overlay(parent=None):
                 | Qt.Tool
             )
             self.setAttribute(Qt.WA_TranslucentBackground, True)
+            if hasattr(self, "setFocusPolicy") and hasattr(Qt, "StrongFocus"):
+                self.setFocusPolicy(Qt.StrongFocus)
 
             self._card = QFrame(self)
             self._card.setFixedWidth(372)
@@ -551,6 +554,11 @@ def create_spotlight_overlay(parent=None):
             self._card.move(cx, cy)
             self.show()
             self.raise_()
+            try:
+                self.activateWindow()
+                self.setFocus()
+            except Exception:
+                pass
             self.update()
 
         def paintEvent(self, event) -> None:  # noqa: N802

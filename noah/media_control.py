@@ -344,6 +344,31 @@ def send_media_command(command: str, timeout_s: float = 2.0) -> dict:
     }
 
 
+def get_now_playing(timeout_s: float = 2.0, cache_ttl: float = 3.0, force: bool = False) -> dict:
+    """Совместимая обёртка для PWA-пульта: возвращает словарь статуса трека со статусом 'playing'/'paused'/'idle'."""
+    d = dict(get_media_status(timeout_s=timeout_s, cache_ttl=cache_ttl, force=force) or {})
+    if "status" not in d:
+        if d.get("playing"):
+            d["status"] = "playing"
+        elif d.get("title"):
+            d["status"] = "paused"
+        else:
+            d["status"] = "idle"
+    return d
+
+
+def control_media(command: str, timeout_s: float = 2.0) -> tuple[bool, str]:
+    """Совместимая обёртка для PWA-пульта: выполняет медиа-команду и возвращает (ok, message)."""
+    res = send_media_command(command, timeout_s=timeout_s)
+    ok = bool(res.get("ok"))
+    msg = str(
+        res.get("error")
+        or (res.get("media") or {}).get("status_text")
+        or ("Выполнено" if ok else "Не удалось выполнить медиа-команду")
+    )
+    return ok, msg
+
+
 def _clamp_pct(val: int | float) -> int:
     return max(0, min(100, int(round(float(val)))))
 
@@ -504,9 +529,14 @@ def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
         if os.name == "nt":
             kw["creationflags"] = 0x08000000
         try:
+            ps_script = (
+                "$ErrorActionPreference='Stop'; "
+                "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1; "
+                "if ($null -eq $m) { throw 'WmiMonitorBrightnessMethods unavailable' }; "
+                f"$m.WmiSetBrightness(1, {target})"
+            )
             res = subprocess.run(
-                [ps, "-NoProfile", "-NonInteractive", "-Command",
-                 f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1).WmiSetBrightness(1, {target})"],
+                [ps, "-NoProfile", "-NonInteractive", "-Command", ps_script],
                 **kw,
             )
             if res.returncode == 0:
@@ -579,7 +609,7 @@ def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
     if sys.platform.startswith("win"):
         try:
             from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
-            out: list[dict] = []
+            by_name: dict[str, dict] = {}
             for sess in AudioUtilities.GetAllSessions() or []:
                 proc = getattr(sess, "Process", None)
                 if proc is None:
@@ -598,8 +628,12 @@ def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
                 except Exception:
                     vol_pct = 100
                     muted = False
-                out.append({"id": pid, "pid": pid, "name": name, "volume_pct": vol_pct, "muted": muted})
-            return out
+                entry = {"id": pid, "pid": pid, "name": name, "volume_pct": vol_pct, "muted": muted}
+                key = name.lower()
+                prev = by_name.get(key)
+                if prev is None or (prev["muted"] and not muted) or (prev["muted"] == muted and vol_pct > prev["volume_pct"]):
+                    by_name[key] = entry
+            return list(by_name.values())
         except Exception:
             return []
 

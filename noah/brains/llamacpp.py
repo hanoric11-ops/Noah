@@ -158,6 +158,7 @@ class LlamaCppProvider(OpenAICompatProvider):
 
         parts: list[str] = []
         tcs_raw: dict[int, dict] = {}
+        cancelled_stream = False
         try:
             for raw_item in r.iter_lines(decode_unicode=False):
                 if cancel_event is not None and cancel_event.is_set():
@@ -179,10 +180,18 @@ class LlamaCppProvider(OpenAICompatProvider):
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
+                if delta.get("tool_calls"):
+                    if not cancelled_stream:
+                        cancelled_stream = True
+                        if on_delta is not None:
+                            try:
+                                on_delta(None)
+                            except Exception:
+                                pass
                 txt = delta.get("content")
                 if txt:
                     parts.append(txt)
-                    if on_delta is not None:
+                    if on_delta is not None and not cancelled_stream:
                         try:
                             on_delta(txt)
                         except Exception:

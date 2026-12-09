@@ -51,12 +51,19 @@ def teach_me_guide(
 ) -> str:
     """Пошаговый визуальный прожектор Teach Me: list | start | next | prev | status | stop."""
     eng = _get_teach_engine()
+    ui_lang = "ru"
+    try:
+        from noah import config as cfgmod
+        cfg = cfgmod.load() or {}
+        ui_lang = str(((cfg.get("ui") or {}).get("language")) or "ru").strip().lower()[:2] or "ru"
+    except Exception:
+        ui_lang = "ru"
     act = str(action or "list").strip().lower()
     if act == "list":
-        return json.dumps(eng.list_recipes(), ensure_ascii=False, indent=2)
+        return json.dumps(eng.list_recipes(lang=ui_lang), ensure_ascii=False, indent=2)
     if act == "start":
         payload = steps_json.strip() if steps_json.strip() else (recipe.strip() or "first_run")
-        return json.dumps(eng.start_guide(payload), ensure_ascii=False, indent=2)
+        return json.dumps(eng.start_guide(payload, lang=ui_lang), ensure_ascii=False, indent=2)
     if act == "next":
         return json.dumps(eng.next_step(), ensure_ascii=False, indent=2)
     if act == "prev":

@@ -670,28 +670,39 @@ class _RemoteState:
 
     def ask_chat(self, text: str, rid: str, session_id: str = "") -> dict:
         """Отправить чат и подождать ответа (с тайм-аутом)."""
-        if session_id and self.bus.connected:
-            self.bus.send({"type": "chat.open_session", "session": str(session_id), "switch": True})
+        sid_clean = str(session_id or "").strip()
+        rid_clean = str(rid or "").strip() or f"mob-{int(time.time() * 1000)}"
+        if sid_clean and self.bus.connected:
+            self.bus.send({"type": "chat.open_session", "session": sid_clean, "switch": True})
         done = threading.Event()
         with self._lock:
-            self._pending[rid] = {"done": done, "msg": None}
-        self.bus.send({"type": "chat.user", "text": text, "rid": rid,
-                       "channel": "mobile"})
+            self._pending[rid_clean] = {"done": done, "msg": None}
+        chat_pkt: dict = {"type": "chat.user", "text": text, "rid": rid_clean,
+                          "channel": "mobile"}
+        if sid_clean:
+            chat_pkt["session"] = sid_clean
+        self.bus.send(chat_pkt)
         if done.wait(CHAT_WAIT_S):
             with self._lock:
-                p = self._pending.pop(rid, {})
+                p = self._pending.pop(rid_clean, {})
             m = p.get("msg") or {}
             if m.get("type") == "chat.assistant":
                 answer = str(m.get("text", ""))
                 max_chars = int(self._profile.get("max_chars", 900))
                 if self._profile.get("concise") and len(answer) > max_chars:
                     answer = answer[:max_chars].rstrip() + "…"
-                return {"ok": True, "answer": answer,
+                msg_ok = (
+                    bool(m.get("ok", True))
+                    and not bool(m.get("cancelled", False))
+                    and not answer.lstrip().startswith("[ОШИБКА]")
+                )
+                return {"ok": msg_ok, "answer": answer,
                         "brain": m.get("brain", ""),
+                        "session": m.get("session", sid_clean),
                         "device": self._profile.get("device", "")}
-            return {"ok": True, "answer": ""}
+            return {"ok": False, "answer": ""}
         with self._lock:
-            self._pending.pop(rid, None)
+            self._pending.pop(rid_clean, None)
         return {"ok": False, "answer": "Ной не ответил за 30 с — проверьте, что ядро работает."}
 
     def run_action(self, name: str, args: dict, confirmed: bool) -> str:
@@ -1253,6 +1264,7 @@ async function send(text) {{
   try {{
     const r = await api('/api/chat', {{text: t, rid: rid(), session_id: _curSession}});
     typ.remove();
+    if (!_curSession && r.session) _curSession = r.session;
     const ans = r.answer || '(нет ответа)';
     addLog(ans, r.ok ? 'noah' : 'sys');
     if (r.ok && document.getElementById('ttsAuto')?.checked) speakText(ans);
@@ -1322,7 +1334,7 @@ async function loadSyncSnapshot() {{
     }});
     sSel.onchange = async () => {{
       _curSession = sSel.value;
-      const h = await apiGet('/api/sessions/' + encodeURIComponent(_curSession) + '/messages');
+      const h = await api('/api/sessions', {{action: 'switch', session: _curSession}});
       const log = document.getElementById('log');
       log.innerHTML = '';
       (h.messages || []).forEach(m => addLog((m.role === 'user' ? 'Я: ' : '') + m.content, m.role === 'user' ? 'me' : 'noah'));
@@ -2074,6 +2086,10 @@ async function sendMediaCmd(command) {{
   const m = r.media || {{}};
   const mEl = document.getElementById('deckMediaTrack');
   if (mEl) {{
+    if (r.ok === false) {{
+      mEl.textContent = r.message || r.error || 'Не удалось выполнить команду';
+      return;
+    }}
     const ttl = (m.title || '').trim();
     mEl.textContent = ttl ? ttl + ' [' + (m.status || 'ok') + ']' : (r.message || 'Выполнено');
   }}
@@ -2109,7 +2125,15 @@ async function runRemoteCoach(mode) {{
 async function toggleRemoteDnd(minutes) {{
   const r = await api('/api/companion_life', {{action: 'set_dnd', minutes}});
   const out = document.getElementById('deckCoachOut');
-  if (out) out.textContent = r.ok ? ('🌙 Тихий режим включён на ' + minutes + ' мин.') : (r.error || 'Ошибка');
+  if (out) {{
+    if (!r.ok) {{
+      out.textContent = r.error || 'Ошибка';
+    }} else if (!minutes || !(r.status && r.status.dnd_active)) {{
+      out.textContent = '☀ Тихий режим выключен.';
+    }} else {{
+      out.textContent = '🌙 Тихий режим включён на ' + minutes + ' мин.';
+    }}
+  }}
 }}
 
 async function requestRemoteProactive() {{
@@ -2725,7 +2749,7 @@ class _Handler(BaseHTTPRequestHandler):
                 import uuid
                 new_sid = uuid.uuid4().hex[:12]
                 if self.state.bus.connected:
-                    self.state.bus.send({"type": "chat.new_session"})
+                    self.state.bus.send({"type": "chat.new_session", "session": new_sid})
                 self._json(200, {"ok": True, "session": new_sid})
                 return
             if act == "switch" and sid:
@@ -2902,7 +2926,25 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(msgs, list) or not msgs:
                 self._json(400, {"error": {"message": "messages array required"}})
                 return
-            user_msgs = [str(m.get("content") or "").strip() for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+            user_msgs = []
+            for m in msgs:
+                if not (isinstance(m, dict) and m.get("role") == "user"):
+                    continue
+                raw_mc = m.get("content")
+                if isinstance(raw_mc, list):
+                    parts = []
+                    for blk in raw_mc:
+                        if isinstance(blk, dict):
+                            t = blk.get("text") or blk.get("content") or ""
+                            if t:
+                                parts.append(str(t))
+                        elif isinstance(blk, str) and blk:
+                            parts.append(blk)
+                    txt_m = "\n".join(parts).strip()
+                else:
+                    txt_m = str(raw_mc or "").strip()
+                if txt_m:
+                    user_msgs.append(txt_m)
             prompt = user_msgs[-1] if user_msgs else ""
             if not prompt:
                 self._json(400, {"error": {"message": "empty user message"}})
@@ -2914,11 +2956,48 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
                 return
             ans = str(r.get("answer") or "")
+            mdl_name = str(body.get("model") or r.get("brain") or "noah-local")
+            if bool(body.get("stream")):
+                created_ts = int(time.time())
+                c1 = {
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": mdl_name,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": ans},
+                        "finish_reason": None,
+                    }],
+                }
+                c2 = {
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": mdl_name,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop",
+                    }],
+                }
+                sse_body = (
+                    f"data: {json.dumps(c1, ensure_ascii=False)}\n\n"
+                    f"data: {json.dumps(c2, ensure_ascii=False)}\n\n"
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(sse_body)))
+                self.end_headers()
+                self.wfile.write(sse_body)
+                return
             self._json(200, {
                 "id": req_id,
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": str(body.get("model") or r.get("brain") or "noah-local"),
+                "model": mdl_name,
                 "choices": [{
                     "index": 0,
                     "message": {"role": "assistant", "content": ans},
