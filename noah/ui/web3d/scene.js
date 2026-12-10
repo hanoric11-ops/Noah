@@ -82,6 +82,8 @@ const state = {
   sleeping: false,
   sitting: false,
   perched: false,
+  sitTransitionAt: -1.0,
+  sitTransitionTarget: false,
   actionName: '',
   actionUntil: 0.0,
   actionDuration: 1.8,
@@ -491,6 +493,8 @@ function clearModel() {
   fallbackRig = null;
   state.sitting = false;
   state.perched = false;
+  state.sitTransitionAt = -1.0;
+  state.sitTransitionTarget = false;
   state.shakeImpulse = 0.0;
   state.hovered = false;
   state.mouthSource = 'none';
@@ -1059,6 +1063,7 @@ function buildFaceRig(root, vrmObj, bones, _archInfo) {
     morphMouth: morphMouthCount,
     jawBone: Boolean(jawBoneRec),
     jawMesh: Boolean(jawMeshNode),
+    jawDriver: jawBoneRec ? 'bone' : (jawMeshNode ? 'mesh' : ((hasVrmMouth || morphMouthCount > 0) ? 'viseme' : 'head')),
     blinkMorphs: morphBlinkCount + (vrmExpr.blink.length ? 1 : 0),
     browMorphs: morphBrowCount,
     emotionMorphs: morphEmotionCount + (vrmExpr.happy.length ? 1 : 0),
@@ -2225,7 +2230,7 @@ function buildClipController(animations, animMixer) {
     ['no', /(?:^|\|)(no)/i],
     ['thumbs', /(?:^|\|)(thumbsup|thumbs_up|jump)/i],
     ['sit', /(?:^|\|)(sitting|sit|sleep)/i],
-    ['bite', /(?:^|\|)(bite_front|bite|talk|speak|chatter|headbutt)/i],
+    ['bite', /(?:^|\|)(bite_front|bite|talk|speak|chatter)/i],
   ];
   for (const clip of animations) {
     if (!clip || (clip.duration || 0) < 0.25) continue;
@@ -2233,7 +2238,10 @@ function buildClipController(animations, animMixer) {
     for (const [role, re] of matchers) {
       if (!byRole[role] && re.test(nm) && clipHasRealMotion(clip)) {
         const act = animMixer.clipAction(clip);
-        if (role === 'wave' || role === 'thumbs' || role === 'yes' || role === 'no') {
+        // Short "sit" clips are commonly transition moves, not idles: play them once and hold the landed pose.
+        const oneShot = role === 'wave' || role === 'thumbs' || role === 'yes' || role === 'no'
+          || (role === 'sit' && (clip.duration || 0) <= 1.2);
+        if (oneShot) {
           act.setLoop(THREE.LoopOnce, 1);
           act.clampWhenFinished = true;
         } else {
@@ -2696,6 +2704,37 @@ function smoothPoseVal(key, target, dt, speed = 10.0, snap = false) {
   return poseCur[key];
 }
 
+function setSittingState(sitting) {
+  const next = Boolean(sitting);
+  if (state.sitting !== next) {
+    state.sitTransitionAt = performance.now() / 1000;
+    state.sitTransitionTarget = next;
+    for (const key of ['sitBlend', 'mixerSeatedBlend', 'mixerSitDrop', 'perchBlend', 'mixerPerchBlend']) {
+      if (poseCur[key] === undefined) poseCur[key] = 0.0;
+    }
+  }
+  state.sitting = next;
+  if (!next) state.perched = false;
+}
+
+function sitTransitionAge(nowS) {
+  return state.sitTransitionAt < 0 ? Infinity : Math.max(0.0, nowS - state.sitTransitionAt);
+}
+
+function sitTransitionLead(nowS) {
+  const age = sitTransitionAge(nowS);
+  if (age > 0.55) return 0.0;
+  // Both lowering into a seat and rising from it begin with a small forward weight transfer.
+  return (1.0 - smoothstep(0.03, 0.30, age)) * 0.050;
+}
+
+function sitTransitionBounce(nowS) {
+  const age = sitTransitionAge(nowS);
+  if (age > 1.8) return 0.0;
+  const direction = state.sitTransitionTarget ? -1.0 : 1.0;
+  return direction * Math.exp(-age * 3.6) * Math.sin(age * 11.5) * 0.020;
+}
+
 const _fingerQ = new THREE.Quaternion();
 
 function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo) {
@@ -2744,6 +2783,49 @@ function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo) {
   stepSide(fingers.R, -1);
 }
 
+function seatedLegMotion(nowS) {
+  // A loose shared pendulum arc with a soft side-to-side lag and slowly changing activity, not mirrored metronome kicks.
+  const phaseL = nowS * 1.42 + 0.38;
+  const phaseR = nowS * 1.34 + 0.95;
+  const gateL = 0.22 + 0.78 * (0.5 + 0.5 * Math.sin(nowS * 0.34 + 0.65));
+  const gateR = 0.28 + 0.72 * (0.5 + 0.5 * Math.sin(nowS * 0.29 + 2.05));
+  return {
+    swingL: gateL * (0.13 * Math.sin(phaseL) + 0.024 * Math.sin(phaseL * 2.05 + 0.35)),
+    swingR: gateR * (0.11 * Math.sin(phaseR) + 0.019 * Math.sin(phaseR * 1.92 + 0.75)),
+    footL: gateL * (0.065 * Math.sin(phaseL - 0.48) + 0.012 * Math.sin(phaseL * 2.05 - 0.35)),
+    footR: gateR * (0.056 * Math.sin(phaseR - 0.43) + 0.010 * Math.sin(phaseR * 1.92 + 0.18)),
+  };
+}
+
+function stepMixerSeatedLegs(bones, nowS, dt) {
+  if (!bones) return { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
+  const transitionDt = Math.min(Math.max(0.0, dt), 0.08);
+  const sitBlend = smoothPoseVal('mixerSeatedBlend', state.sitting ? 1.0 : 0.0, transitionDt, state.sitting ? 4.6 : 6.0, false);
+  const perchBlend = smoothPoseVal('mixerPerchBlend', (state.sitting && state.perched) ? 1.0 : 0.0, transitionDt, 4.0, false);
+  const seatSway = Math.sin(nowS * 0.47 + 0.55) * 0.011 * sitBlend;
+  if (sitBlend <= 0.001) return { sitBlend, perchBlend, seatSway };
+
+  const leg = seatedLegMotion(nowS);
+  // Ordinary seated idles keep a restrained foot fidget; perching lets the lower legs swing more freely.
+  const legActivity = sitBlend * (0.28 + 0.72 * perchBlend);
+  if (bones.hips) setMixerAdditiveDelta(
+    bones.hips,
+    (leg.swingL + leg.swingR) * 0.035 * legActivity,
+    Math.sin(nowS * 0.39) * 0.008 * sitBlend,
+    seatSway,
+  );
+  if (bones.thighL) setMixerAdditiveDelta(bones.thighL, -leg.swingL * 0.12 * legActivity, 0, 0);
+  if (bones.shinL) setMixerAdditiveDelta(bones.shinL, leg.swingL * legActivity, 0, 0);
+  if (bones.footL) setMixerAdditiveDelta(bones.footL, leg.footL * legActivity, 0, 0);
+  if (bones.toeL) setMixerAdditiveDelta(bones.toeL, leg.footL * 0.28 * legActivity, 0, 0);
+
+  if (bones.thighR) setMixerAdditiveDelta(bones.thighR, -leg.swingR * 0.12 * legActivity, 0, 0);
+  if (bones.shinR) setMixerAdditiveDelta(bones.shinR, leg.swingR * legActivity, 0, 0);
+  if (bones.footR) setMixerAdditiveDelta(bones.footR, leg.footR * legActivity, 0, 0);
+  if (bones.toeR) setMixerAdditiveDelta(bones.toeR, leg.footR * 0.28 * legActivity, 0, 0);
+  return { sitBlend, perchBlend, seatSway };
+}
+
 function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
   if (!bones) return;
   const isThink = state.aiState === 'thinking';
@@ -2763,8 +2845,16 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   if (actInfo.name === 'sit' && actInfo.env > 0.01) {
     rawSitTarget = Math.max(rawSitTarget, actInfo.env);
   }
-  const sitBlend = smoothPoseVal('sitBlend', rawSitTarget, dt, 5.2, snapPose);
-  const perchBlend = smoothPoseVal('perchBlend', (state.perched && state.sitting) ? 1.0 : 0.0, dt, 4.8, snapPose);
+  const sitTransitionDt = Math.min(Math.max(0.0, dt), 0.08);
+  const sitBlend = smoothPoseVal('sitBlend', rawSitTarget, sitTransitionDt, rawSitTarget > 0.001 ? 4.6 : 6.0, false);
+  const perchBlend = smoothPoseVal('perchBlend', (state.perched && state.sitting) ? 1.0 : 0.0, sitTransitionDt, 3.8, false);
+  const sitSettle = sitTransitionBounce(nowS);
+  const sitLead = sitTransitionLead(nowS);
+  const seatSway = Math.sin(nowS * 0.47 + 0.55) * 0.010 * sitBlend;
+  const seatYaw = Math.sin(nowS * 0.39 + 0.2) * 0.012 * sitBlend;
+  const seatRoll = Math.sin(nowS * 0.41 + 0.95) * 0.009 * sitBlend;
+  const legMotion = seatedLegMotion(nowS);
+  const legActivity = sitBlend * (0.28 + 0.72 * perchBlend);
   const crouchBlend = smoothPoseVal(
     'crouchBlend',
     actInfo.name === 'crouch' ? actInfo.env : 0.0,
@@ -2774,6 +2864,15 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   );
   const standFactor = Math.max(0.0, 1.0 - Math.max(sitBlend, crouchBlend));
   const walkEff = walkAmt * standFactor;
+  const wavePhase = actInfo.name === 'wave' ? THREE.MathUtils.clamp(actInfo.phase, 0.0, 1.0) : 0.0;
+  const waveAnticipation = actInfo.name === 'wave'
+    ? Math.sin(Math.PI * Math.min(1.0, wavePhase / 0.24)) * (1.0 - smoothstep(0.20, 0.32, wavePhase))
+    : 0.0;
+  const waveFollowThrough = actInfo.name === 'wave'
+    ? smoothstep(0.70, 0.84, wavePhase) * (1.0 - smoothstep(0.96, 1.0, wavePhase))
+    : 0.0;
+  const waveCounterSway = -waveAnticipation * 0.022
+    + waveFollowThrough * Math.sin((wavePhase - 0.70) * Math.PI * 3.0) * 0.012;
 
   const poseWaveA = Math.max(0, Math.sin(nowS * 0.36));
   const poseWaveB = Math.max(0, -Math.sin(nowS * 0.36));
@@ -2784,7 +2883,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const tapBounce = Math.sin((state.tapImpulse || 0) * Math.PI) * (state.tapImpulse || 0) * 0.032 * standFactor;
   const shiftPhase = nowS * (isActing ? 0.90 : 0.52);
   const weightShift = (Math.sin(shiftPhase) * 0.015 + Math.cos(nowS * 0.27) * 0.005) * standFactor
-    + habitShift + walkEff * Math.cos(walkPhase) * 0.014;
+    + habitShift + walkEff * Math.cos(walkPhase) * 0.014 + waveCounterSway;
   const kneeBounce = (Math.abs(Math.sin(shiftPhase)) * 0.018
     + wHappy * Math.abs(Math.sin(nowS * 3.0)) * 0.026
     + (actInfo.name === 'celebrate' ? Math.abs(Math.sin(actInfo.phase * Math.PI * 2)) * 0.045 : 0)
@@ -2808,59 +2907,87 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const legDrop = sitBlend * 0.36 + crouchBlend * 0.28;
   const walkBounceY = walkEff * Math.abs(Math.sin(walkPhase)) * 0.022;
   if (bones.hips) {
-    bones.hips.node.position.x = bones.hips.basePos.x + weightShift * (1.0 - walkEff * 0.35);
-    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.07 + walkBounceY + tapBounce - legDrop;
+    bones.hips.node.position.x = bones.hips.basePos.x + weightShift * (1.0 - walkEff * 0.35) + seatSway;
+    bones.hips.node.position.y = bones.hips.basePos.y - kneeBounce * 0.07 + walkBounceY + tapBounce - legDrop + sitSettle;
     const hipsPitch = (isListen ? 0.022 : (isActing ? 0.032 : 0.0)) * standFactor
-      + walkEff * 0.038 - sitBlend * 0.08 + crouchBlend * 0.18
+      + walkEff * 0.038 - sitBlend * 0.08 + crouchBlend * 0.18 + sitSettle * 0.36 - sitLead * 0.18
       + (actInfo.name === 'bow' ? actInfo.env * 0.22 : 0);
-    const hipsYaw = Math.sin(shiftPhase) * 0.055 * standFactor + torsoTurnY * 0.28
-      + walkEff * strideSinL * 0.10 + (actInfo.name === 'dance' ? actInfo.env * Math.sin(nowS * 6.0) * 0.12 : 0);
+    const hipsYaw = Math.sin(shiftPhase) * 0.055 * standFactor + torsoTurnY * 0.28 + seatYaw
+      + walkEff * strideSinL * 0.10 - waveCounterSway * 0.70
+      + (actInfo.name === 'dance' ? actInfo.env * Math.sin(nowS * 6.0) * 0.12 : 0);
     const hipsRoll = Math.sin(shiftPhase) * 0.032 * standFactor + habitShift * 0.45 + walkEff * Math.cos(walkPhase) * 0.042
+      + seatRoll + waveCounterSway * 0.45
       + (actInfo.name === 'dance' ? actInfo.env * Math.cos(nowS * 6.0) * 0.06 : 0);
     applyWorldPoseDelta(bones.hips, hipsPitch, hipsYaw, hipsRoll);
   }
 
   // Ноги с анатомическими пределами и смешением сидения/приседа/свешивания на окне
-  const perchKickL = perchBlend * Math.sin(nowS * 2.15) * 0.14;
-  const perchKickR = perchBlend * Math.sin(nowS * 2.15 + Math.PI) * 0.14;
+  const perchKickL = legMotion.swingL * legActivity;
+  const perchKickR = legMotion.swingR * legActivity;
   const shinSitAngle = 1.48 - perchBlend * 0.44;
-  const thighPitchL = THREE.MathUtils.clamp(-standKneeL * 0.48 - strideL - sitBlend * 1.44 - crouchBlend * 1.18, -1.75, 0.45);
+  const thighPitchL = THREE.MathUtils.clamp(
+    -standKneeL * 0.48 - strideL - sitBlend * 1.44 - crouchBlend * 1.18 - perchKickL * 0.12,
+    -1.75,
+    0.45,
+  );
   const shinPitchL = THREE.MathUtils.clamp(standKneeL + sitBlend * shinSitAngle + crouchBlend * 1.65 + perchKickL, 0.02, 2.05);
-  const footPitchL = THREE.MathUtils.clamp(-standKneeL * 0.40 + strideL * 0.36 - swingL * walkEff * 0.14 + sitBlend * 0.12 + perchBlend * 0.18 + perchKickL * 0.45 - crouchBlend * 0.42, -0.65, 0.65);
+  const footPitchL = THREE.MathUtils.clamp(
+    -standKneeL * 0.40 + strideL * 0.36 - swingL * walkEff * 0.14 + sitBlend * 0.12 + perchBlend * 0.18
+      + (legMotion.footL * legActivity + perchKickL * 0.35) - crouchBlend * 0.42,
+    -0.65,
+    0.65,
+  );
 
-  const thighPitchR = THREE.MathUtils.clamp(-standKneeR * 0.48 - strideR - sitBlend * 1.44 - crouchBlend * 1.18, -1.75, 0.45);
+  const thighPitchR = THREE.MathUtils.clamp(
+    -standKneeR * 0.48 - strideR - sitBlend * 1.44 - crouchBlend * 1.18 - perchKickR * 0.12,
+    -1.75,
+    0.45,
+  );
   const shinPitchR = THREE.MathUtils.clamp(standKneeR + sitBlend * shinSitAngle + crouchBlend * 1.65 + perchKickR, 0.02, 2.05);
-  const footPitchR = THREE.MathUtils.clamp(-standKneeR * 0.40 + strideR * 0.36 - swingR * walkEff * 0.14 + sitBlend * 0.12 + perchBlend * 0.18 + perchKickR * 0.45 - crouchBlend * 0.42, -0.65, 0.65);
+  const footPitchR = THREE.MathUtils.clamp(
+    -standKneeR * 0.40 + strideR * 0.36 - swingR * walkEff * 0.14 + sitBlend * 0.12 + perchBlend * 0.18
+      + (legMotion.footR * legActivity + perchKickR * 0.35) - crouchBlend * 0.42,
+    -0.65,
+    0.65,
+  );
 
   if (bones.thighL) applyWorldPoseDelta(bones.thighL, thighPitchL, 0.035 + sitBlend * 0.06, 0.022 + sitBlend * 0.07);
   if (bones.shinL) applyWorldPoseDelta(bones.shinL, shinPitchL, 0, 0);
   if (bones.footL) applyWorldPoseDelta(bones.footL, footPitchL, 0, 0);
-  if (bones.toeL) applyWorldPoseDelta(bones.toeL, walkEff * stanceL * 0.36, 0, 0);
+  if (bones.toeL) applyWorldPoseDelta(bones.toeL, walkEff * stanceL * 0.36 + legMotion.footL * legActivity * 0.22, 0, 0);
 
   if (bones.thighR) applyWorldPoseDelta(bones.thighR, thighPitchR, -0.035 - sitBlend * 0.06, -0.022 - sitBlend * 0.07);
   if (bones.shinR) applyWorldPoseDelta(bones.shinR, shinPitchR, 0, 0);
   if (bones.footR) applyWorldPoseDelta(bones.footR, footPitchR, 0, 0);
-  if (bones.toeR) applyWorldPoseDelta(bones.toeR, walkEff * stanceR * 0.36, 0, 0);
+  if (bones.toeR) applyWorldPoseDelta(bones.toeR, walkEff * stanceR * 0.36 + legMotion.footR * legActivity * 0.22, 0, 0);
 
   const bowPitch = actInfo.name === 'bow' ? actInfo.env * 0.48 : 0.0;
   const leanFwd = (isListen ? 0.06 : (isActing ? 0.045 : (isThink ? -0.022 : 0.0)))
-    + wFocused * 0.055 - wAlert * 0.045 + sp * 0.025 + walkEff * 0.052 + bowPitch + crouchBlend * 0.18 - sitBlend * 0.04;
+    + wFocused * 0.055 - wAlert * 0.045 + sp * 0.025 + walkEff * 0.052 + bowPitch
+    + crouchBlend * 0.18 - sitBlend * 0.04 + sitLead * 0.90
+    - waveAnticipation * 0.010 + waveFollowThrough * 0.006;
   const lookAroundYaw = actInfo.name === 'look_around' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.24 : 0.0;
 
   if (bones.spine) {
     applyWorldPoseDelta(
       bones.spine,
-      THREE.MathUtils.clamp(breathCycle * 0.024 + leanFwd * 0.52 - (actInfo.name === 'stretch' ? actInfo.env * 0.14 : 0), -0.35, 0.65),
-      torsoTurnY * 0.38 - Math.sin(shiftPhase) * 0.04 * standFactor - walkEff * strideSinL * 0.08 + lookAroundYaw * 0.45,
-      torsoTiltZ * 0.45 - Math.sin(shiftPhase) * 0.026 * standFactor + (poseWaveA - poseWaveB) * 0.025,
+      THREE.MathUtils.clamp(breathCycle * 0.024 + leanFwd * 0.52 - (actInfo.name === 'stretch' ? actInfo.env * 0.14 : 0)
+        + waveCounterSway * 0.22 - sitSettle * 0.24 + seatSway * 0.18, -0.35, 0.65),
+      torsoTurnY * 0.38 - Math.sin(shiftPhase) * 0.04 * standFactor - walkEff * strideSinL * 0.08
+        + lookAroundYaw * 0.45 + seatYaw * 0.24,
+      torsoTiltZ * 0.45 - Math.sin(shiftPhase) * 0.026 * standFactor + (poseWaveA - poseWaveB) * 0.025
+        + seatRoll * 0.42,
     );
   }
   if (bones.chest) {
     applyWorldPoseDelta(
       bones.chest,
-      THREE.MathUtils.clamp(breathCycle * 0.036 + leanFwd * 0.48 - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0) + wHappy * 0.03 * Math.sin(nowS * 2.8), -0.35, 0.65),
-      torsoTurnY * 0.45 + (sp > 0 ? Math.sin(nowS * 1.9) * 0.055 * sp : Math.sin(nowS * 0.42) * 0.03) - walkEff * strideSinL * 0.06 + lookAroundYaw * 0.55,
-      torsoTiltZ * 0.55 + wCurious * 0.065 + wHappy * Math.sin(nowS * 2.2) * 0.04,
+      THREE.MathUtils.clamp(breathCycle * 0.036 + leanFwd * 0.48 - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0)
+        + wHappy * 0.03 * Math.sin(nowS * 2.8) + waveCounterSway * 0.32 - sitSettle * 0.34 + seatSway * 0.14, -0.35, 0.65),
+      torsoTurnY * 0.45 + (sp > 0 ? Math.sin(nowS * 1.9) * 0.055 * sp : Math.sin(nowS * 0.42) * 0.03)
+        - walkEff * strideSinL * 0.06 + lookAroundYaw * 0.55 + seatYaw * 0.18,
+      torsoTiltZ * 0.55 + wCurious * 0.065 + wHappy * Math.sin(nowS * 2.2) * 0.04
+        + seatRoll * 0.26,
     );
   }
 
@@ -3052,7 +3179,9 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     + (isThink ? -0.075 : (isListen ? 0.045 : 0.0))
     + wFocused * 0.05 - wAlert * 0.065
     - (actInfo.name === 'stretch' ? actInfo.env * 0.12 : 0)
-    + bowPitch * 0.25 + tapNod + hoverAttentive + sleepBob + tiredDroop;
+    + bowPitch * 0.25 + tapNod + hoverAttentive + sleepBob + tiredDroop
+    + sitSettle * 0.24 - sitLead * 0.14 + Math.sin(nowS * 0.47 + 1.2) * 0.004 * sitBlend
+    - waveAnticipation * 0.010 + waveFollowThrough * 0.008;
   const headYaw = swayY + (pointerActive ? state.lookX * 0.12 : 0.0)
     + (actInfo.name === 'look_around' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.36 : 0.0)
     + shakeWave;
@@ -3061,7 +3190,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     + (wHappy * Math.sin(nowS * 2.5) * 0.06)
     + hoverBlend * 0.045 * Math.sin(nowS * 0.9)
     + proBlend * 0.075 * Math.sin(nowS * 1.4)
-    + petRoll + shakeWave * 0.12;
+    + petRoll + shakeWave * 0.12 + waveCounterSway * 0.28 + seatRoll * 0.30;
 
   if (bones.neck) applyWorldPoseDelta(bones.neck, headPitch * 0.36, headYaw * 0.38, headRoll * 0.35);
   if (bones.head) applyWorldPoseDelta(bones.head, headPitch * 0.74, headYaw * 0.78, headRoll * 0.72);
@@ -3302,15 +3431,27 @@ function stepFaceExpression(nowS) {
     }
   }
 
-  // Кость/под-меш челюсти двигаем ТОЛЬКО если нет VRM- и morph-визем (иначе двойной ход рвёт подбородок)
-  if (!useVrmExprOnly && !hasMorphMouth) {
-    if (faceRig.jawBone) {
-      const jawAngle = faceRig.jawOpenSign * (mouthOpen * 0.30 + (wAlert > 0.3 ? wAlert * 0.06 : 0.0));
+  // Дублируем виземы небольшой физической артикуляцией челюсти, если риг даёт такой контроллер.
+  // Сама челюсть сильнее работает на открытых гласных; согласные оставляют рот почти закрытым.
+  const jawVowelDrive = Math.max(
+    mouthOpen * 0.48,
+    Math.min(1.0, vAa * 1.18 + vOh * 0.78 + vOu * 0.58),
+  );
+  const jawOpenDrive = state.speaking ? jawVowelDrive : 0.0;
+  const hasMorphArticulation = useVrmExprOnly || hasMorphMouth;
+  const jawGain = hasMorphArticulation ? 0.14 : 0.30;
+  const alertJaw = wAlert > 0.3 ? wAlert * 0.04 : 0.0;
+  if (faceRig.jawBone) {
+    const jawAngle = faceRig.jawOpenSign * Math.min(0.34, jawOpenDrive * jawGain + alertJaw);
+    if (mixer) {
+      // Сохраняем клиповую позу кости и добавляем челюсть поверх неё.
+      setMixerAdditiveDelta(faceRig.jawBone, jawAngle, 0, 0);
+    } else {
       applyWorldPoseDelta(faceRig.jawBone, jawAngle, 0, 0);
     }
-    if (faceRig.jawMesh && faceRig.jawMesh.node) {
-      faceRig.jawMesh.node.rotation.x = faceRig.jawMesh.baseRotX + mouthOpen * 0.24;
-    }
+  } else if (faceRig.jawMesh && faceRig.jawMesh.node) {
+    const meshGain = hasMorphArticulation ? 0.08 : 0.24;
+    faceRig.jawMesh.node.rotation.x = faceRig.jawMesh.baseRotX + jawOpenDrive * meshGain + alertJaw * 0.5;
   }
 }
 
@@ -3441,8 +3582,13 @@ function stepLiveness(nowS, dt) {
   const torsoTurnY = Math.sin(nowS * 0.47) * 0.032 * moodP.swayMul + state.lookX * (pointerActive ? 0.065 : 0.020) + beatRoll * 0.6;
   const torsoTiltZ = Math.sin(nowS * 0.37) * 0.018 * moodP.swayMul + beatRoll + petTilt * 0.4;
 
+  // Речь слегка вовлекает шею и череп: мягкий фразовый кивок следует за открытием рта,
+  // вместо одинакового резкого покачивания на каждом кадре.
+  const speechOpenPulse = state.speaking ? smoothstep(0.22, 0.88, state.mouth) : 0.0;
   const speakNod = state.speaking
-    ? (Math.sin(nowS * 5.2) * 0.028 + Math.cos(nowS * 2.9) * 0.016) * state.speakLevel
+    ? (Math.sin(nowS * 4.1 + 0.35) * 0.008
+      + Math.cos(nowS * 1.75 + 0.6) * 0.006
+      + speechOpenPulse * 0.018) * state.speakLevel
     : (state.aiState === 'listening' ? Math.sin(nowS * 2.4) * 0.009 : 0.0);
 
   const swayY = (Math.sin(nowS * 0.63) * 0.042 + Math.cos(nowS * 1.07) * 0.016) * moodP.swayMul
@@ -3520,6 +3666,11 @@ function stepLiveness(nowS, dt) {
 
       if (glbRig && glbRig.bones) undoMixerAdditives(glbRig.bones);
       mixer.update(dt);
+      const seatMotion = (glbRig && glbRig.isHumanoidRig)
+        ? stepMixerSeatedLegs(glbRig.bones, nowS, dt)
+        : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
+      const sitSettle = sitTransitionBounce(nowS);
+      const sitLead = sitTransitionLead(nowS);
       const bowEnvMix = (actInfo.name === 'bow' && !clipCtrl.actions.bow) ? actInfo.env : 0.0;
       const lookEnvMix = (actInfo.name === 'look_around' && !clipCtrl.actions.look_around)
         ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.44
@@ -3531,28 +3682,49 @@ function stepLiveness(nowS, dt) {
       const thinkEnvMix = (actInfo.name === 'think' && !clipCtrl.actions.think) ? actInfo.env : 0.0;
 
       if (glbRig && glbRig.bones) {
-        if (bowEnvMix > 0.005 || presEnvMix > 0.005) {
-          if (glbRig.bones.spine) setMixerAdditiveDelta(glbRig.bones.spine, bowEnvMix * 0.34 + presEnvMix * 0.08, presEnvMix * 0.14, 0);
-          if (glbRig.bones.chest) setMixerAdditiveDelta(glbRig.bones.chest, bowEnvMix * 0.22, presEnvMix * 0.08, 0);
+        if (bowEnvMix > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
+          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005) {
+          if (glbRig.bones.spine) {
+            setMixerAdditiveDelta(
+              glbRig.bones.spine,
+              bowEnvMix * 0.34 + presEnvMix * 0.08 - sitSettle * 0.18 + seatMotion.seatSway * 0.22 + sitLead * 0.40,
+              presEnvMix * 0.14,
+              -seatMotion.seatSway * 0.22,
+            );
+          }
+          if (glbRig.bones.chest) {
+            setMixerAdditiveDelta(
+              glbRig.bones.chest,
+              bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52,
+              presEnvMix * 0.08,
+              seatMotion.seatSway * 0.18,
+            );
+          }
         }
         if (presEnvMix > 0.005) {
           if (glbRig.bones.armR) setMixerAdditiveDelta(glbRig.bones.armR, -presEnvMix * 0.48, -presEnvMix * 0.20, -presEnvMix * 0.32);
           if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -presEnvMix * 0.42, 0, 0);
         }
-        const addPitch = swayX - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0);
-        const addYaw = swayY + lookEnvMix + shakeEnvMix;
-        const addRoll = thinkEnvMix * -0.14 + (state.emoWeights.curious || 0) * 0.14 + state.petImpulse * Math.sin(nowS * 5.0) * 0.12;
+        const addPitch = swayX - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
+          + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12;
+        const addYaw = swayY + lookEnvMix + shakeEnvMix
+          + Math.sin(nowS * 0.36 + 0.3) * 0.007 * seatMotion.sitBlend;
+        const addRoll = thinkEnvMix * -0.14 + (state.emoWeights.curious || 0) * 0.14
+          + state.petImpulse * Math.sin(nowS * 5.0) * 0.12 + seatMotion.seatSway * 0.42;
         if (glbRig.bones.neck) setMixerAdditiveDelta(glbRig.bones.neck, addPitch * 0.30, addYaw * 0.32, addRoll * 0.30);
         if (glbRig.bones.head) setMixerAdditiveDelta(glbRig.bones.head, addPitch * 0.65, addYaw * 0.72, addRoll * 0.65);
       }
-      if (state.sitting && !clipCtrl.actions.sit) {
-        const sitDrop = smoothPoseVal('mixerSitDrop', 1.0, dt, 8.0, snapPose);
+      if (!clipCtrl.actions.sit) {
+        const sitTransitionDt = Math.min(Math.max(0.0, dt), 0.08);
+        const sitDrop = smoothPoseVal(
+          'mixerSitDrop',
+          state.sitting ? 1.0 : 0.0,
+          sitTransitionDt,
+          state.sitting ? 8.0 : 9.0,
+          false,
+        );
         const baseY = (glbRig && glbRig.baseY !== undefined) ? glbRig.baseY : ((creatureRig && creatureRig.basePos) ? creatureRig.basePos.y : 0);
-        activeRoot.position.y = baseY - sitDrop * 0.10;
-      } else if (!clipCtrl.actions.sit && poseCur.mixerSitDrop) {
-        const sitDrop = smoothPoseVal('mixerSitDrop', 0.0, dt, 8.0, snapPose);
-        const baseY = (glbRig && glbRig.baseY !== undefined) ? glbRig.baseY : ((creatureRig && creatureRig.basePos) ? creatureRig.basePos.y : 0);
-        activeRoot.position.y = baseY - sitDrop * 0.10;
+        activeRoot.position.y = baseY - sitDrop * 0.10 + sitSettle;
       }
       if (creatureRig) {
         stepCreatureBehavior(creatureRig, modelArchetype, nowS, pointerActive, breathCycle, swayX, swayY, actInfo);
@@ -3756,12 +3928,18 @@ window.NoahAvatarAPI = {
     _markActive();
   },
   setSitting(sitting = false) {
-    state.sitting = Boolean(sitting);
+    setSittingState(sitting);
     _markActive();
   },
   setPerched(perched = false) {
-    state.perched = Boolean(perched);
-    state.sitting = Boolean(perched);
+    const next = Boolean(perched);
+    if (state.perched !== next && next) {
+      for (const key of ['perchBlend', 'mixerPerchBlend']) {
+        if (poseCur[key] === undefined) poseCur[key] = 0.0;
+      }
+    }
+    state.perched = next;
+    setSittingState(next);
     _markActive();
   },
   setPointer(nx, ny) {
@@ -3831,10 +4009,10 @@ window.NoahAvatarAPI = {
       return;
     }
     if (act === 'stand' || act === 'stand_up') {
-      state.sitting = false;
-      state.perched = false;
+      setSittingState(false);
       state.actionName = '';
       state.actionUntil = 0.0;
+      _markActive();
       return;
     }
     const dur = Math.max(0.6, Math.min(8.0, Number(duration) || 2.0));

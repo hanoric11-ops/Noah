@@ -127,7 +127,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -157,6 +157,8 @@ for (const [st, url] of [
     mouthSource: s.mouthSource,
     fingerCount: s.fingerCount,
     clips: s.clips,
+    shortSitClamped: Boolean(p.clipCtrl && p.clipCtrl.actions.sit
+      && p.clipCtrl.actions.sit.loop === THREE.LoopOnce && p.clipCtrl.actions.sit.clampWhenFinished),
     tailCount: p.creatureRig && p.creatureRig.tailChain ? p.creatureRig.tailChain.length : 0,
     wingCount: p.creatureRig ? (p.creatureRig.wingLChain.length + p.creatureRig.wingRChain.length) : 0,
   };
@@ -266,6 +268,148 @@ const jawBone = new THREE.Bone(); jawBone.name = 'Jaw'; jawBone.position.set(0, 
 jawParent.add(jawBone);
 synthJawRoot.add(jawParent);
 const jawFaceRig = probe().buildFaceRig(synthJawRoot, null, { jaw: { node: jawBone, baseQuat: jawBone.quaternion.clone(), axisX: new THREE.Vector3(1, 0, 0), axisY: new THREE.Vector3(0, 1, 0), axisZ: new THREE.Vector3(0, 0, 1) } }, { archetype: 'animal' });
+probe().state.speaking = true;
+probe().state.speakLevel = 0.85;
+probe().state.mouth = 0.82;
+probe().state.mouthWidth = 0.62;
+const jawBoneStart = jawBone.quaternion.clone();
+probe().setFaceRig(jawFaceRig);
+probe().stepFaceExpression(1.7);
+const jawBoneAngle = jawBoneStart.angleTo(jawBone.quaternion);
+
+const jawMorphRoot = new THREE.Group();
+const jawMorphFace = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.16, 0.04), new THREE.MeshBasicMaterial());
+jawMorphFace.name = 'Jaw_Morph_Face';
+jawMorphFace.morphTargetDictionary = { jawOpen: 0, viseme_aa: 1 };
+jawMorphFace.morphTargetInfluences = [0, 0];
+jawMorphRoot.add(jawMorphFace);
+const jawMorphParent = new THREE.Bone(); jawMorphParent.name = 'Head';
+const jawMorphBone = new THREE.Bone(); jawMorphBone.name = 'Jaw'; jawMorphBone.position.set(0, -0.05, 0.08);
+jawMorphParent.add(jawMorphBone);
+jawMorphRoot.add(jawMorphParent);
+const jawMorphRig = probe().buildFaceRig(jawMorphRoot, null, { jaw: { node: jawMorphBone, baseQuat: jawMorphBone.quaternion.clone(), axisX: new THREE.Vector3(1, 0, 0), axisY: new THREE.Vector3(0, 1, 0), axisZ: new THREE.Vector3(0, 0, 1) } }, { archetype: 'humanoid' });
+const jawMorphStart = jawMorphBone.quaternion.clone();
+probe().setFaceRig(jawMorphRig);
+probe().stepFaceExpression(1.9);
+const jawMorphAngle = jawMorphStart.angleTo(jawMorphBone.quaternion);
+const jawMorphWeight = jawMorphFace.morphTargetInfluences[0];
+probe().setFaceRig(savedFace);
+
+// Exercise speech, locomotion and glance turns on every built-in model in the offline WebGL harness.
+const motionSummary = {};
+for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
+  await api.setStyle(st);
+  api.setState('idle');
+  api.setSpeaking(false);
+  api.setMoving(0, 0, 0);
+  api.setSitting(false);
+  const q = probe();
+  q.state.actionName = '';
+  q.state.actionUntil = 0;
+  q.state.nextAutoActionAt = 10000;
+  step(0.02, 8);
+  const bones = (q.vrmRig && q.vrmRig.bones) || (q.glbRig && q.glbRig.bones) || {};
+  const head = (bones.head && bones.head.node) || (q.creatureRig && q.creatureRig.head && q.creatureRig.head.node);
+  const headStart = head ? head.quaternion.clone() : null;
+  const jawTip = st === 'cat-cc0' ? q.activeRoot.getObjectByName('Head3') : null;
+  const jawTipStart = jawTip ? jawTip.quaternion.clone() : null;
+  api.setSpeaking(true, 0.85);
+  let speechHeadDelta = 0;
+  let jawClipDelta = 0;
+  let mouthPeak = 0;
+  for (let i = 0; i < 24; i++) {
+    step(0.02, 1);
+    if (head && headStart) speechHeadDelta = Math.max(speechHeadDelta, headStart.angleTo(head.quaternion));
+    if (jawTip && jawTipStart) jawClipDelta = Math.max(jawClipDelta, jawTipStart.angleTo(jawTip.quaternion));
+    mouthPeak = Math.max(mouthPeak, q.state.mouth);
+  }
+  const talkRole = q.clipCtrl ? q.clipCtrl.currentRole : 'procedural';
+  api.setSpeaking(false);
+  const walkStart = q.state.walkCycle;
+  api.setMoving(0.78, 0.16, 82);
+  step(0.02, 20);
+  const walkAdvance = Math.abs(q.state.walkCycle - walkStart);
+  const walkRole = q.clipCtrl ? q.clipCtrl.currentRole : 'procedural';
+  api.setMoving(0, 0, 0);
+  const hips = bones.hips && bones.hips.node;
+  const waveStart = hips ? hips.quaternion.clone() : null;
+  api.triggerAction('wave', 1.4);
+  let waveHipDelta = 0;
+  for (let i = 0; i < 12; i++) {
+    step(0.02, 1);
+    if (hips && waveStart) waveHipDelta = Math.max(waveHipDelta, waveStart.angleTo(hips.quaternion));
+  }
+  const lookStart = head ? head.quaternion.clone() : null;
+  api.triggerAction('look_around', 1.4);
+  let lookHeadDelta = 0;
+  for (let i = 0; i < 25; i++) {
+    step(0.02, 1);
+    if (head && lookStart) lookHeadDelta = Math.max(lookHeadDelta, lookStart.angleTo(head.quaternion));
+  }
+  q.state.actionName = '';
+  q.state.actionUntil = 0;
+  if (q.clipCtrl) {
+    q.clipCtrl.oneshotUntil = t;
+    q.clipCtrl.currentRole = 'idle';
+  }
+
+  const seatedMotion = { supported: false };
+  if ((q.vrmRig && q.vrmRig.hasBones) || (q.glbRig && q.glbRig.isHumanoidRig)) {
+    const hipsNode = bones.hips && bones.hips.node;
+    const readHipsY = () => {
+      if (!hipsNode) return 0;
+      q.activeRoot.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      hipsNode.getWorldPosition(v);
+      return v.y;
+    };
+    const measureShinRange = (frames) => {
+      let minL = Infinity, maxL = -Infinity, minR = Infinity, maxR = -Infinity;
+      for (let i = 0; i < frames; i++) {
+        step(0.02, 1);
+        const left = bones.shinL ? bones.shinL.node.rotation.x : 0;
+        const right = bones.shinR ? bones.shinR.node.rotation.x : 0;
+        minL = Math.min(minL, left); maxL = Math.max(maxL, left);
+        minR = Math.min(minR, right); maxR = Math.max(maxR, right);
+      }
+      return { left: maxL - minL, right: maxR - minR };
+    };
+
+    let transitionMaxStep = 0;
+    let previousHipsY = readHipsY();
+    api.setSitting(true);
+    for (let i = 0; i < 45; i++) {
+      step(0.02, 1);
+      const currentHipsY = readHipsY();
+      transitionMaxStep = Math.max(transitionMaxStep, Math.abs(currentHipsY - previousHipsY));
+      previousHipsY = currentHipsY;
+    }
+    const sitSwing = measureShinRange(140);
+    api.setPerched(true);
+    step(0.02, 35);
+    const perchSwing = measureShinRange(140);
+    api.setPerched(false);
+    step(0.02, 40);
+    seatedMotion.supported = true;
+    seatedMotion.sitSwingLeft = Number(sitSwing.left.toFixed(4));
+    seatedMotion.sitSwingRight = Number(sitSwing.right.toFixed(4));
+    seatedMotion.perchSwingLeft = Number(perchSwing.left.toFixed(4));
+    seatedMotion.perchSwingRight = Number(perchSwing.right.toFixed(4));
+    seatedMotion.transitionMaxStep = Number(transitionMaxStep.toFixed(4));
+  }
+
+  motionSummary[st] = {
+    mouthPeak: Number(mouthPeak.toFixed(3)),
+    speechHeadDelta: Number(speechHeadDelta.toFixed(4)),
+    talkRole,
+    jawClipDelta: Number(jawClipDelta.toFixed(4)),
+    walkAdvance: Number(walkAdvance.toFixed(3)),
+    walkRole,
+    waveHipDelta: Number(waveHipDelta.toFixed(4)),
+    lookHeadDelta: Number(lookHeadDelta.toFixed(4)),
+    seatedMotion,
+  };
+}
 
 console.log(JSON.stringify({
   modelSummary,
@@ -292,7 +436,12 @@ console.log(JSON.stringify({
     arkitBlinkIdx: arkitRes.blinkIdx,
     jawMouthSource: jawFaceRig.mouthSource,
     hasJawBone: Boolean(jawFaceRig.jawBone),
+    jawBoneAngle: Number(jawBoneAngle.toFixed(4)),
+    jawMorphDriver: jawMorphRig.caps.jawDriver,
+    jawMorphAngle: Number(jawMorphAngle.toFixed(4)),
+    jawMorphWeight: Number(jawMorphWeight.toFixed(4)),
   },
+  motionSummary,
 }));
 """
     r = subprocess.run([node, "--input-type=module", "-e", script],
@@ -305,6 +454,7 @@ console.log(JSON.stringify({
     assert ms["android"]["mouthSource"] == "expressive-fallback"
     assert ms["android"]["fingerCount"] >= 12
     assert set(["idle", "walk", "sit", "wave", "dance"]).issubset(set(ms["android"]["clips"]))
+    assert ms["android"]["shortSitClamped"] is True
 
     for vrm_style in ("aria-3d", "seed-san"):
         assert ms[vrm_style]["archetype"] == "humanoid"
@@ -335,6 +485,31 @@ console.log(JSON.stringify({
     assert synth["arkitMouthSource"] == "morph" and synth["arkitMorphCount"] == 1
     assert synth["arkitMouthOpenIdx"] >= 2 and synth["arkitSmileIdx"] >= 1 and synth["arkitBlinkIdx"] >= 1
     assert synth["jawMouthSource"] == "jaw-bone" and synth["hasJawBone"] is True
+    assert synth["jawBoneAngle"] > 0.05
+    assert synth["jawMorphDriver"] == "bone"
+    assert synth["jawMorphAngle"] > 0.005 and synth["jawMorphWeight"] > 0.0
+
+    motion = data["motionSummary"]
+    assert set(motion) == {"android", "aria-3d", "seed-san", "cat-cc0", "dragon-cc0"}
+    for style, result in motion.items():
+        assert result["mouthPeak"] > 0.10, (style, result)
+        assert result["speechHeadDelta"] > 0.002, (style, result)
+        assert result["walkAdvance"] > 0.50, (style, result)
+        assert result["lookHeadDelta"] > 0.005, (style, result)
+    for style in ("android", "cat-cc0", "dragon-cc0"):
+        assert motion[style]["walkRole"] == "walk", (style, motion[style])
+    for style in ("android", "aria-3d", "seed-san"):
+        seated = motion[style]["seatedMotion"]
+        assert seated["supported"] is True, (style, seated)
+        assert seated["sitSwingLeft"] > 0.008 and seated["sitSwingRight"] > 0.008, (style, seated)
+        assert seated["perchSwingLeft"] > 0.02 and seated["perchSwingRight"] > 0.02, (style, seated)
+        assert seated["sitSwingLeft"] < 0.35 and seated["sitSwingRight"] < 0.35, (style, seated)
+        assert seated["perchSwingLeft"] < 0.45 and seated["perchSwingRight"] < 0.45, (style, seated)
+        assert seated["transitionMaxStep"] < 0.12, (style, seated)
+    assert motion["aria-3d"]["waveHipDelta"] > 0.005
+    assert motion["cat-cc0"]["talkRole"] == "bite"
+    assert motion["cat-cc0"]["jawClipDelta"] > 0.01
+    assert motion["dragon-cc0"]["talkRole"] != "bite"  # Headbutt is not a speech clip.
 
 
 def _write_fake_glb(path: Path, node_names: list[str], morph_names: list[str] | None = None, clip_names: list[str] | None = None) -> None:

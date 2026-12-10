@@ -36,3 +36,6 @@ hwprobe.json
 ci_artifacts/
 bin/
 
+# Downloaded Windows Visual Bench reports are user-local and never committed.
+/.arena/windows_visual_bench/reports/
+

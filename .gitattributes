@@ -7,3 +7,6 @@
 # in both directions: whatever is committed is what everyone receives.
 *.bat -text
 *.cmd -text
+
+# panel.py is intentionally kept CRLF by UI contract tests.
+noah/ui/panel.py whitespace=cr-at-eol
