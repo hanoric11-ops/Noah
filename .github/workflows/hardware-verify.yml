@@ -31,6 +31,21 @@ on:
         required: false
         type: boolean
         default: true
+      run_studio_diagnostics:
+        description: "Проверить установленные ComfyUI и MoneyPrinterTurbo на Windows runner: запуск, API и логи"
+        required: false
+        type: boolean
+        default: false
+      run_studio_smoke_generation:
+        description: "Если ComfyUI доступен и установлен чекпоинт, создать локальную тестовую картинку 256×256, 1 шаг"
+        required: false
+        type: boolean
+        default: true
+      studio_engine_paths:
+        description: 'Если движки не найдены: JSON с путями, например {"comfyui":"D:/ComfyUI","moneyprinter":"D:/MoneyPrinterTurbo"}'
+        required: false
+        type: string
+        default: ""
       verify_volume_step:
         description: "Временно выполнить шаг громкости ±5% и восстановить исходный уровень (пропустить, если звук заглушён)"
         required: false
@@ -61,10 +76,46 @@ jobs:
       PYTHONIOENCODING: "utf-8"
 
     steps:
+      - name: Preserve local config before diagnostic checkout (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
+        shell: powershell
+        run: |
+          if ($env:NOAH_DATA_DIR) {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::AppendAllText($env:GITHUB_ENV, "NOAH_DIAG_USER_DATA_DIR=$($env:NOAH_DATA_DIR)`n", $utf8NoBom)
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE "config.json"
+          if (Test-Path -LiteralPath $source) {
+            $backup = Join-Path $env:RUNNER_TEMP "noah-studio-diagnostic-config.json"
+            Copy-Item -LiteralPath $source -Destination $backup -Force
+            $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::AppendAllText($env:GITHUB_ENV, "NOAH_DIAG_CONFIG_BACKUP=$backup`n", $utf8NoBom)
+          }
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          clean: true
+          # In diagnostic mode preserve untracked local engine directories under the workspace.
+          clean: "${{ github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics }}"
+
+      - name: Restore local config after diagnostic checkout (Windows)
+        if: always() && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
+        shell: powershell
+        run: |
+          if ($env:NOAH_DIAG_CONFIG_BACKUP -and (Test-Path -LiteralPath $env:NOAH_DIAG_CONFIG_BACKUP)) {
+            $target = Join-Path $env:GITHUB_WORKSPACE "config.json"
+            Copy-Item -LiteralPath $env:NOAH_DIAG_CONFIG_BACKUP -Destination $target -Force
+            Remove-Item -LiteralPath $env:NOAH_DIAG_CONFIG_BACKUP -Force
+            Write-Host "Restored existing local Noah config; file contents were not printed."
+          }
+
+      - name: Clear stale CI artifacts before Studio diagnostic (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
+        shell: powershell
+        run: |
+          $art = Join-Path $env:GITHUB_WORKSPACE "ci_artifacts"
+          if (Test-Path -LiteralPath $art) { Remove-Item -LiteralPath $art -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $art | Out-Null
 
       - name: Prepare Python & dependencies (Windows PowerShell)
         if: runner.os == 'Windows'
@@ -314,7 +365,7 @@ jobs:
           fi
 
       - name: Run hardware verification & pytest (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics)
         shell: powershell
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
@@ -330,7 +381,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Run hardware verification & pytest (Linux)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && (github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics)
         shell: bash
         env:
           VERIFY_SETUP_PRISMML: "${{ (github.event_name != 'workflow_dispatch' || inputs.setup_prismml) && '1' || '0' }}"
@@ -343,6 +394,23 @@ jobs:
           VERIFY_RUN_HARDWARE: "${{ (github.event_name != 'workflow_dispatch' || !inputs.swarm_pass || inputs.swarm_pass == 'none' || inputs.swarm_pass == 'pass5' || inputs.swarm_pass == 'all') && '1' || '0' }}"
         run: |
           "$NOAH_PY" scripts/ci_runner.py
+
+      - name: Reject Studio diagnostics on non-Windows runner
+        if: github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics && runner.os != 'Windows'
+        shell: bash
+        run: |
+          echo "::error::Studio engine diagnostics require the Windows self-hosted runner."
+          exit 1
+
+      - name: Diagnose installed Studio engines (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
+        shell: powershell
+        env:
+          STUDIO_RUN_SMOKE_GENERATION: "${{ inputs.run_studio_smoke_generation && '1' || '0' }}"
+          STUDIO_ENGINE_PATHS: "${{ inputs.studio_engine_paths }}"
+        run: |
+          & $env:NOAH_PY scripts/diagnose_studio_engines.py
+          exit $LASTEXITCODE
 
       - name: Upload hardware screenshots & logs
         uses: actions/upload-artifact@v4
@@ -370,6 +438,10 @@ jobs:
             const prepErr = path.join(art, 'prepare_error.txt');
             if (fs.existsSync(prepErr)) {
               parts.push('#### Ошибка подготовки окружения:\n```\n' + fs.readFileSync(prepErr, 'utf8').slice(0, 4000) + '\n```');
+            }
+            const studioDiag = path.join(art, 'studio_engine_diagnostic.md');
+            if (fs.existsSync(studioDiag)) {
+              parts.push(fs.readFileSync(studioDiag, 'utf8').slice(0, 24000));
             }
             const repFile = path.join(art, 'verify_report.md');
             const outFile = path.join(art, 'verify_stdout.txt');

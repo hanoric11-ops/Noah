@@ -66,6 +66,7 @@ from noah.actions import Action, register
 
 DEFAULT_COMFY = "http://127.0.0.1:8188"
 DEFAULT_MONEYPRINTER = "http://127.0.0.1:8085"
+STUDIO_ENGINE_STARTUP_TIMEOUT_SECONDS = 120
 
 
 def _cfg() -> dict:
@@ -112,6 +113,31 @@ def _mp_up(cfg: dict) -> bool:
         return _is_mp_response(r)
     except Exception:
         return False
+
+
+def _engine_api_ready(engine: str, cfg: dict) -> bool:
+    """Проверить готовность HTTP/API, ограничивая один зонд коротким тайм-аутом."""
+    probe_cfg = dict(cfg or {})
+    try:
+        configured_timeout = float(probe_cfg.get("timeout") or 5)
+    except (TypeError, ValueError):
+        configured_timeout = 5.0
+    probe_cfg["timeout"] = max(0.5, min(configured_timeout, 5.0))
+    if engine == "comfyui":
+        return _is_up(probe_cfg)
+    if engine == "moneyprinter":
+        return _mp_up(probe_cfg)
+    return False
+
+
+def _engine_log_tail(engine: str, limit: int = 3000) -> str:
+    """Прочитать хвост журнала запуска движка, если он существует."""
+    from pathlib import Path
+    try:
+        path = Path(_engines_dir()) / f"{engine}.log"
+        return path.read_text(encoding="utf-8", errors="replace")[-max(1, int(limit)):].strip()
+    except Exception:
+        return ""
 
 
 def _find_installed_engine_dir(eng: str) -> str:
@@ -1483,25 +1509,33 @@ def discover_studio_engines(cfg: dict | None = None) -> dict:
     comfy_dir = _find_installed_engine_dir("comfyui")
     mp_dir = _find_installed_engine_dir("moneyprinter")
 
-    comfy_running = _is_up(c)
-    mp_running = _mp_up(c)
+    comfy_running = _engine_api_ready("comfyui", c)
+    mp_running = _engine_api_ready("moneyprinter", c)
 
     comfy_proc = _STUDIO_PROCS.get("comfyui")
     mp_proc = _STUDIO_PROCS.get("moneyprinter")
+    comfy_alive = comfy_proc is not None and comfy_proc.poll() is None
+    mp_alive = mp_proc is not None and mp_proc.poll() is None
     return {
         "comfyui": {
             "installed": bool(comfy_dir),
             "path": comfy_dir,
             "url": c["comfy"],
-            "running": comfy_running or (comfy_proc is not None and comfy_proc.poll() is None),
-            "pid": comfy_proc.pid if (comfy_proc is not None and comfy_proc.poll() is None) else None,
+            # `running` means the API responds; a live child without a healthy API
+            # is reported separately, so the UI never presents it as ready.
+            "running": comfy_running,
+            "api_ready": comfy_running,
+            "process_alive": comfy_alive,
+            "pid": comfy_proc.pid if comfy_alive else None,
         },
         "moneyprinter": {
             "installed": bool(mp_dir),
             "path": mp_dir,
             "url": c["moneyprinter"],
-            "running": mp_running or (mp_proc is not None and mp_proc.poll() is None),
-            "pid": mp_proc.pid if (mp_proc is not None and mp_proc.poll() is None) else None,
+            "running": mp_running,
+            "api_ready": mp_running,
+            "process_alive": mp_alive,
+            "pid": mp_proc.pid if mp_alive else None,
         },
         "engines_root": str(eng_root),
     }
@@ -1637,11 +1671,19 @@ def studio_engine_control(engine: str = "comfyui", command: str = "status",
     if cmd == "status":
         c = info["comfyui"]
         m = info["moneyprinter"]
+
+        def _engine_state(entry: dict) -> str:
+            if entry.get("api_ready", entry.get("running", False)):
+                return "API готов"
+            if entry.get("process_alive", False):
+                return "процесс жив, API не готов"
+            return "остановлен"
+
         msg = (
             f"ComfyUI: {'установлен (' + c['path'] + ')' if c['installed'] else 'не найден'}, "
-            f"{'ЗАПУЩЕН' if c['running'] else 'остановлен'} ({c['url']}).\n"
+            f"{_engine_state(c)} ({c['url']}).\n"
             f"MoneyPrinterTurbo: {'установлен (' + m['path'] + ')' if m['installed'] else 'не найден'}, "
-            f"{'ЗАПУЩЕН' if m['running'] else 'остановлен'} ({m['url']})."
+            f"{_engine_state(m)} ({m['url']})."
         )
         return {"ok": True, "engines": info, "message": msg}
 
@@ -1664,7 +1706,19 @@ def studio_engine_control(engine: str = "comfyui", command: str = "status",
     if cmd == "start":
         entry = info[eng]
         if entry["running"]:
-            return {"ok": True, "message": f"Движок {eng} уже запущен ({entry['url']})."}
+            return {"ok": True, "message": f"Движок {eng} уже доступен по API ({entry['url']})."}
+        if entry.get("process_alive", False):
+            tail = _engine_log_tail(eng, limit=1200)
+            return {
+                "ok": False,
+                "pid": entry.get("pid"),
+                "process_alive": True,
+                "message": (
+                    f"Движок {eng}: процесс работает, но API ещё не доступен ({entry['url']}); "
+                    f"повторный запуск не выполнен, чтобы не создать дубликат. "
+                    f"Лог: {tail or 'см. ' + str(Path(_engines_dir()) / f'{eng}.log')}"
+                ),
+            }
         if not entry["installed"]:
             return {"ok": False, "message": f"Движок {eng} не найден на ПК. Нажмите «Установить {eng}»."}
         vram_note = ""
@@ -1707,21 +1761,55 @@ def studio_engine_control(engine: str = "comfyui", command: str = "status",
             finally:
                 log_fh.close()
             _STUDIO_PROCS[eng] = proc
-            _time.sleep(0.8)
-            rc = proc.poll()
-            if rc is not None:
-                _STUDIO_PROCS.pop(eng, None)
-                tail = ""
-                try:
-                    tail = log_path.read_text(encoding="utf-8", errors="replace")[-400:].strip()
-                except Exception:
-                    pass
-                return {
-                    "ok": False,
-                    "message": f"Движок {eng} завершился при запуске (код {rc}): {tail or 'см. лог ' + str(log_path)}",
-                }
-            return {"ok": True, "pid": proc.pid,
-                    "message": f"Движок {eng} запущен (PID {proc.pid}) на {entry['url']}{vram_note}."}
+            startup_cfg = _cfg()
+            deadline = _time.monotonic() + max(1, int(STUDIO_ENGINE_STARTUP_TIMEOUT_SECONDS))
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    _STUDIO_PROCS.pop(eng, None)
+                    tail = _engine_log_tail(eng, limit=3000)
+                    return {
+                        "ok": False,
+                        "message": (
+                            f"Движок {eng} завершился при запуске (код {rc}): "
+                            f"{tail or 'см. лог ' + str(log_path)}"
+                        ),
+                    }
+                if _engine_api_ready(eng, startup_cfg):
+                    # API health, а не просто жизнь дочернего процесса — критерий успеха.
+                    rc = proc.poll()
+                    if rc is None:
+                        return {
+                            "ok": True,
+                            "pid": proc.pid,
+                            "api_ready": True,
+                            "message": f"Движок {eng} запущен и API готово (PID {proc.pid}) на {entry['url']}{vram_note}.",
+                        }
+                    _STUDIO_PROCS.pop(eng, None)
+                    tail = _engine_log_tail(eng, limit=3000)
+                    return {
+                        "ok": False,
+                        "message": (
+                            f"Движок {eng} ответил на проверку API, но процесс завершился "
+                            f"(код {rc}): {tail or 'см. лог ' + str(log_path)}"
+                        ),
+                    }
+                if _time.monotonic() >= deadline:
+                    tail = _engine_log_tail(eng, limit=3000)
+                    return {
+                        "ok": False,
+                        "pid": proc.pid,
+                        "process_alive": True,
+                        "api_ready": False,
+                        "message": (
+                            f"Движок {eng} запущен как процесс (PID {proc.pid}), но API "
+                            f"не стало доступно за {int(STUDIO_ENGINE_STARTUP_TIMEOUT_SECONDS)} с "
+                            f"({entry['url']}). Процесс оставлен работать; остановите его "
+                            f"командой studio_engine(command='stop', engine='{eng}') после изучения журнала: "
+                            f"{tail or str(log_path)}"
+                        ),
+                    }
+                _time.sleep(1.0)
         except Exception as exc:
             return {"ok": False, "message": f"Ошибка запуска {eng}: {exc}"}
 
