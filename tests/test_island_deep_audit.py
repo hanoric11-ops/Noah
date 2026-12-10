@@ -777,7 +777,17 @@ def test_core_live_island_shelf_timers_teach_and_chat_tools(tmp_path: Path):
                 with ev_lock:
                     sl = list(events[idx:])
                 for e in sl:
-                    if e.get("type") == expect_type and (match is None or match(e)):
+                    # Concurrent chat replies can arrive late on slower Windows
+                    # runners; match assistant completion to this request's rid.
+                    if (
+                        e.get("type") == expect_type
+                        and not (
+                            expect_type == "chat.assistant"
+                            and msg.get("rid") is not None
+                            and str(e.get("rid") or "") != str(msg.get("rid"))
+                        )
+                        and (match is None or match(e))
+                    ):
                         return e, sl
                 time.sleep(0.03)
             raise TimeoutError(f"Timeout waiting {expect_type}")
