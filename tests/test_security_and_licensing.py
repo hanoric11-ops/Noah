@@ -162,11 +162,15 @@ def test_android_manifest_and_webview_hardening():
 
 
 def test_license_compliance_and_no_tracked_runtime():
+    # Self-hosted Windows runners may check the worktree out under a different
+    # service-account SID. Trust only this repository for this read-only query,
+    # and tolerate localized/non-UTF8 Git diagnostics without losing the rc.
     out = subprocess.run(
-        ["git", "ls-files", "runtime/"],
-        capture_output=True, text=True, cwd=str(ROOT), timeout=15,
+        ["git", "-c", f"safe.directory={ROOT.resolve()}", "ls-files", "runtime/"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cwd=str(ROOT), timeout=15,
     )
-    assert out.returncode == 0
+    assert out.returncode == 0, f"git ls-files failed: {out.stderr[:300]}"
     assert out.stdout.strip() == "", f"runtime/ must not be tracked in Git: {out.stdout[:200]}"
     assert "runtime/" in (ROOT / ".gitignore").read_text(encoding="utf-8")
 

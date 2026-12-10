@@ -61,7 +61,7 @@ def panel():
 
         class _DummyBus:
             def __init__(self, *a, **k):
-                pass
+                self.sent = []
 
             def start(self):
                 pass
@@ -70,7 +70,7 @@ def panel():
                 pass
 
             def send(self, msg):
-                pass
+                self.sent.append(dict(msg))
 
         mp.setattr(panelmod, "BusClient", _DummyBus, raising=False)
         p = panelmod.Panel(0)   # порт 0: сборка окна, а не сеть
@@ -127,3 +127,185 @@ def test_tray_icon_and_sphere(panel):
     from noah.ui.panel import make_tray_icon, sphere_pixmap
     assert not make_tray_icon().isNull()
     assert sphere_pixmap(64).width() == 64
+
+
+def test_persona_picker_routes_import_select_and_reset(panel, monkeypatch, tmp_path):
+    """Карточки персонажа доходят из шины до списка, а действия UI — обратно в шину."""
+    from types import SimpleNamespace
+
+    from noah.ui import panel as panelmod
+
+    p, _app = panel
+    p.bus.sent.clear()
+    p._on_bus({
+        "type": "persona.list",
+        "active": "aurora",
+        "items": [
+            {"slug": "aurora", "name": "Аврора"},
+            {"slug": "sherlock", "name": "Шерлок"},
+        ],
+    })
+    assert p.cmb_persona.count() == 3
+    assert p.cmb_persona.currentData() == "aurora"
+    assert p.bus.sent == []  # обновление от ядра не должно циклически менять личность
+
+    p.cmb_persona.setCurrentIndex(p.cmb_persona.findData("sherlock"))
+    assert p.bus.sent[-1] == {"type": "persona.set", "slug": "sherlock"}
+    p.cmb_persona.setCurrentIndex(0)
+    assert p.bus.sent[-1] == {"type": "persona.off"}
+    p.bus.sent.clear()
+
+    picked = tmp_path / "cards" / "aurora.json"
+    monkeypatch.setattr(
+        panelmod,
+        "QFileDialog",
+        SimpleNamespace(getOpenFileName=lambda *_a, **_kw: (str(picked), "JSON")),
+    )
+    p._persona_import()
+    assert p.bus.sent == [{"type": "persona.import", "path": str(picked)}]
+
+
+def test_avatar_gallery_search_categories_ready_and_select(panel, monkeypatch):
+    """Видимая галерея фильтрует каталог и ведёт кнопку «Выбрать» в handler выбора."""
+    from noah.ui import panel as panelmod
+
+    p, _app = panel
+    rows = [
+        {
+            "style": "android", "name": "Встроенный Ной", "desc": "Робот-компаньон",
+            "ui_group": "builtin", "ready": True, "model_ready": True,
+            "rigged": True, "builtin": True, "custom": False,
+        },
+        {
+            "style": "aurora-vrm", "name": "Аврора VRM", "desc": "Аниме-компаньон",
+            "ui_group": "vrm", "ready": False, "model_ready": False,
+            "rigged": False, "builtin": False, "custom": False,
+        },
+        {
+            "style": "my-character", "name": "Своя модель", "desc": "Импортированный робот",
+            "ui_group": "custom", "ready": True, "model_ready": True,
+            "rigged": True, "builtin": False, "custom": True,
+        },
+    ]
+    monkeypatch.setattr(panelmod.alib, "list_models", lambda **_kw: rows)
+    monkeypatch.setattr(panelmod.alib, "profile_avatar_style", lambda *_a, **_kw: "android")
+    monkeypatch.setattr(panelmod.alib, "portrait_path", lambda _style: None)
+
+    p.avp_search.clear()
+    p.avp_cb_ready_only.setChecked(False)
+    p._set_avatar_gallery_cat("all")
+    assert len(p._avp_cards) == 3
+
+    p._set_avatar_gallery_cat("custom")
+    assert len(p._avp_cards) == 1
+    card = p._avp_cards[0]
+    labels = [w.text() for w in card.findChildren(panelmod.QLabel)]
+    assert any("Своя модель" in label for label in labels)
+    select_buttons = [b for b in card.findChildren(panelmod.QPushButton) if b.text() == "Выбрать"]
+    assert len(select_buttons) == 1
+    selected: list[str] = []
+    monkeypatch.setattr(p, "_select_avatar_style", lambda style: selected.append(style))
+    select_buttons[0].click()
+    assert selected == ["my-character"]
+
+    p._set_avatar_gallery_cat("all")
+    p.avp_cb_ready_only.setChecked(True)
+    assert len(p._avp_cards) == 2
+    p.avp_cb_ready_only.setChecked(False)
+    p.avp_search.setText("aurora")
+    assert len(p._avp_cards) == 1
+    searched = [w.text() for w in p._avp_cards[0].findChildren(panelmod.QLabel)]
+    assert any("Аврора VRM" in label for label in searched)
+
+
+def test_avatar_import_dialog_registers_and_refreshes_character(panel, monkeypatch, tmp_path):
+    """Импорт модели из UI закрепляет стиль за профилем и обновляет список/галерею."""
+    from types import SimpleNamespace
+
+    from noah.ui import panel as panelmod
+
+    p, _app = panel
+    model_path = tmp_path / "sky-orb.glb"
+    registered: list[str] = []
+    activated: list[str] = []
+    bound: list[tuple[str | None, str]] = []
+    refreshed: list[tuple[str, str]] = []
+    notices: list[tuple] = []
+
+    monkeypatch.setattr(
+        panelmod, "QFileDialog",
+        SimpleNamespace(getOpenFileName=lambda *_a, **_kw: (str(model_path), "GLB")),
+    )
+    monkeypatch.setattr(
+        panelmod.alib, "register_custom",
+        lambda path: (registered.append(str(path)) or {"style": "sky-orb", "format": "glb"}),
+    )
+    monkeypatch.setattr(panelmod.alib, "set_active", lambda style: activated.append(style) or True)
+    monkeypatch.setattr(
+        panelmod.alib, "bind_profile_avatar",
+        lambda _cfg, profile, style: bound.append((profile, style)) or style,
+    )
+    monkeypatch.setattr(p, "avatar", None)
+    monkeypatch.setattr(p, "_refresh_avatar_combo",
+                        lambda **kw: refreshed.append(("combo", kw["select_style"])))
+    monkeypatch.setattr(p, "_update_avatar_lib_label", lambda: refreshed.append(("label", "")))
+    monkeypatch.setattr(p, "_sync_avatar_preview", lambda: refreshed.append(("preview", "")))
+    monkeypatch.setattr(p, "_rebuild_avatar_gallery", lambda: refreshed.append(("gallery", "")))
+    monkeypatch.setattr(p, "_toast", lambda *args: notices.append(args))
+
+    p._avatar_import_vrm()
+
+    assert registered == [str(model_path)]
+    assert activated == ["sky-orb"]
+    assert bound == [(p._profile_v, "sky-orb"), (p._profile_v, "sky-orb")]
+    assert ("combo", "sky-orb") in refreshed
+    assert {name for name, _ in refreshed} >= {"combo", "label", "preview", "gallery"}
+    assert notices and "sky-orb" in notices[-1][1]
+
+
+def test_studio_ui_payload_progress_result_and_failure(panel):
+    """UI сериализует настройки генерации и показывает прогресс/галерею/ошибки ядра."""
+    from noah.ui import panel as panelmod
+
+    p, _app = panel
+    p._switch_page(p.PAGE_STUDIO)
+    p.bus.sent.clear()  # исключить status, который запрашивается при переходе на страницу
+    p.studio_prompt.setText("Светящийся кибер-орб")
+    p.studio_book_title.setText("Тихий город")
+    p.studio_chapters.setValue(6)
+    p.studio_book_fmt.setCurrentText("pdf")
+
+    p._studio_send("book")
+    assert p.bus.sent == [{
+        "type": "studio.action", "action": "book", "prompt": "Светящийся кибер-орб",
+        "script": "Светящийся кибер-орб", "title": "Тихий город", "chapters": 6, "fmt": "pdf",
+    }]
+    assert p.studio_prog.value() == 8 and not p.studio_prog.isHidden()
+    assert all(not button.isEnabled() for button in p._studio_action_btns)
+
+    p._on_bus({"type": "studio.progress", "pct": 43, "note": "Глава 2 из 6"})
+    assert p.studio_prog.value() == 43
+    assert "Глава 2 из 6" in p.studio_out.toPlainText()
+
+    artifact = "/tmp/noah-test-book.pdf"
+    p._on_bus({
+        "type": "studio.result", "action": "book", "ok": True,
+        "message": "Книга сохранена: Тихий город", "gallery": [
+            {"kind": "book", "name": "Тихий город", "path": artifact},
+        ],
+    })
+    assert p.studio_out.toPlainText() == "Книга сохранена: Тихий город"
+    assert p.studio_prog.value() == 100 and not p.studio_prog.isHidden()
+    assert all(button.isEnabled() for button in p._studio_action_btns)
+    assert p.studio_gallery_list.count() == 1
+    assert p.studio_gallery_list.item(0).data(panelmod.Qt.UserRole) == artifact
+
+    p._studio_send("image")
+    p._on_bus({
+        "type": "studio.result", "action": "image", "ok": False,
+        "message": "ComfyUI не доступен.", "gallery": [],
+    })
+    assert p.studio_out.toPlainText() == "ComfyUI не доступен."
+    assert p.studio_prog.value() == 0 and p.studio_prog.isHidden()
+    assert all(button.isEnabled() for button in p._studio_action_btns)
+    assert p.studio_gallery_list.count() == 0

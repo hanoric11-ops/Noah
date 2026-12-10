@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -629,6 +628,15 @@ def test_island_widget_studio_with_qt_stub(tmp_path):
                 "accept": lambda _s: None,
             },
         )()
+        ev_wheel_down = type(
+            "_WED", (),
+            {
+                "modifiers": lambda _s: 0,
+                "angleDelta": lambda _s: _Point(0, -120),
+                "position": lambda _s: _Point(20, 10),
+                "accept": lambda _s: None,
+            },
+        )()
         ev_wheel_tab = type(
             "_WET", (),
             {
@@ -641,7 +649,8 @@ def test_island_widget_studio_with_qt_stub(tmp_path):
         vol_events = []
         isl.volume_step_requested.connect(lambda d: vol_events.append(d))
         isl.wheelEvent(ev_wheel_vol)
-        assert vol_events == [5]
+        isl.wheelEvent(ev_wheel_down)
+        assert vol_events == [5, -5]
         isl._expanded = True
         isl.wheelEvent(ev_wheel_tab)
         assert isl.model.active_tab != "home"

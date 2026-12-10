@@ -801,8 +801,12 @@ def set_volume(level: int) -> str:
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
         device = AudioUtilities.GetSpeakers()
-        interface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = cast(interface, POINTER(IAudioEndpointVolume))
+        # pycaw's current AudioDevice exposes EndpointVolume directly;
+        # retain the Activate path for older IMMDevice versions.
+        volume = getattr(device, "EndpointVolume", None)
+        if volume is None:
+            interface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            volume = cast(interface, POINTER(IAudioEndpointVolume))
         volume.SetMasterVolumeLevelScalar(level / 100.0, None)
         muted = volume.GetMute()
         if muted:

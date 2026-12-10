@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
-
 import pytest
 
 
@@ -222,6 +220,175 @@ def test_core_home_action_shelf_and_mixer(tmp_path, monkeypatch):
     assert NoahCore._home_action(fake_core, {"action": "brightness_step", "delta": -5})["level"] == 70
 
 
+def test_adjust_volume_is_a_relative_five_point_step(monkeypatch):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    state = {"level": 63}
+    writes = []
+
+    def _read_volume():
+        return {"ok": True, "level": state["level"], "backend": "test"}
+
+    def _write_volume(level):
+        writes.append(level)
+        state["level"] = level
+        return f"Громкость установлена на {level}%."
+
+    monkeypatch.setattr(mc, "get_volume_level", _read_volume)
+    monkeypatch.setattr(system_actions, "set_volume", _write_volume)
+
+    up = mc.adjust_volume(5)
+    down = mc.adjust_volume(-5)
+
+    assert up["ok"] is True and up["level"] == 68 and up["delta"] == 5
+    assert down["ok"] is True and down["level"] == 63 and down["delta"] == -5
+    assert writes == [68, 63]
+
+
+@pytest.mark.parametrize(("current", "delta", "expected"), [(98, 5, 100), (3, -5, 0)])
+def test_adjust_volume_clamps_at_system_limits(monkeypatch, current, delta, expected):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    writes = []
+    monkeypatch.setattr(mc, "get_volume_level", lambda: {"ok": True, "level": current})
+    monkeypatch.setattr(system_actions, "set_volume", lambda level: writes.append(level) or "OK")
+
+    result = mc.adjust_volume(delta)
+
+    assert result["ok"] is True
+    assert result["level"] == expected
+    assert writes == [expected]
+
+
+def test_windows_volume_endpoint_supports_current_pycaw_audio_device(monkeypatch):
+    import sys
+    import types
+
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    class _EndpointVolume:
+        def __init__(self):
+            self.scalar = 0.63
+            self.muted = False
+            self.writes = []
+
+        def GetMasterVolumeLevelScalar(self):
+            return self.scalar
+
+        def GetMute(self):
+            return self.muted
+
+        def SetMasterVolumeLevelScalar(self, value, _context):
+            self.scalar = value
+            self.writes.append(value)
+
+        def SetMute(self, muted, _context):
+            self.muted = bool(muted)
+
+    endpoint = _EndpointVolume()
+    audio_utils = types.ModuleType("pycaw.pycaw")
+    audio_utils.AudioUtilities = types.SimpleNamespace(
+        GetSpeakers=lambda: types.SimpleNamespace(EndpointVolume=endpoint),
+    )
+    audio_utils.IAudioEndpointVolume = type("IAudioEndpointVolume", (), {"_iid_": object()})
+    pycaw_pkg = types.ModuleType("pycaw")
+    pycaw_pkg.__path__ = []
+    comtypes = types.ModuleType("comtypes")
+    comtypes.CLSCTX_ALL = 0
+
+    monkeypatch.setitem(sys.modules, "pycaw", pycaw_pkg)
+    monkeypatch.setitem(sys.modules, "pycaw.pycaw", audio_utils)
+    monkeypatch.setitem(sys.modules, "comtypes", comtypes)
+    monkeypatch.setattr(mc, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(system_actions, "_is_windows", lambda: True)
+
+    before = mc.get_volume_level()
+    result = system_actions.set_volume(68)
+
+    assert before == {"ok": True, "level": 63, "muted": False, "backend": "windows:pycaw"}
+    assert "установлена на 68%" in result
+    assert endpoint.writes == [0.68]
+
+
+def test_hardware_volume_step_probe_restores_the_starting_level():
+    from scripts.verify_hardware import verify_volume_step_roundtrip
+
+    state = {"level": 63, "muted": False}
+    writes = []
+
+    def get_level():
+        return {"ok": True, **state}
+
+    def adjust_step(delta):
+        state["level"] = max(0, min(100, state["level"] + delta))
+        return {"ok": True, "level": state["level"], "delta": delta}
+
+    def set_level(level):
+        writes.append(level)
+        state["level"] = level
+        return f"Громкость установлена на {level}%."
+
+    result = verify_volume_step_roundtrip(get_level, adjust_step, set_level)
+
+    assert result["ok"] is True
+    assert result["start"] == 63 and result["delta"] == 5
+    assert result["observed"] == 68 and result["restored_level"] == 63
+    assert writes == [63]
+    assert state["level"] == 63
+
+
+def test_hardware_volume_step_probe_never_unmutes_or_leaves_a_partial_change():
+    from scripts.verify_hardware import verify_volume_step_roundtrip
+
+    state = {"level": 42, "muted": True}
+    writes = []
+    skipped = verify_volume_step_roundtrip(
+        lambda: {"ok": True, **state},
+        lambda _delta: pytest.fail("must not adjust while muted"),
+        lambda level: writes.append(level) or f"Громкость установлена на {level}%.",
+    )
+    assert skipped["ok"] is True and skipped["skipped"] is True
+    assert writes == [] and state == {"level": 42, "muted": True}
+
+    state["muted"] = False
+
+    def partial_failure(delta):
+        state["level"] += delta  # model a write that changed the device then errored
+        return {"ok": False, "error": "simulated endpoint failure"}
+
+    failed = verify_volume_step_roundtrip(
+        lambda: {"ok": True, **state},
+        partial_failure,
+        lambda level: writes.append(level) or state.update(level=level) or f"Громкость установлена на {level}%.",
+    )
+    assert failed["ok"] is False
+    assert failed["restored"] is True and failed["restored_level"] == 42
+    assert state["level"] == 42
+
+
+def test_adjust_volume_does_not_jump_from_unknown_fallback_level(monkeypatch):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    writes = []
+    monkeypatch.setattr(
+        mc,
+        "get_volume_level",
+        lambda: {"ok": False, "level": 50, "backend": "test", "error": "device unavailable"},
+    )
+    monkeypatch.setattr(system_actions, "set_volume", lambda level: writes.append(level) or "OK")
+
+    result = mc.adjust_volume(5)
+
+    assert result["ok"] is False
+    assert result["level"] is None
+    assert "device unavailable" in result["error"]
+    assert writes == []
+
+
 def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
     import ast
 
@@ -254,9 +421,33 @@ def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
         assert isl.acceptDrops() is True
         assert hasattr(isl, "push_notification")
         assert hasattr(isl, "show_notification")
+
         isl.push_notification("Коуч", "Проверка уведомления", ttl_sec=5.0)
         d = isl.model.compute_display()
         assert d["mode"] == "alert"
         assert "Коуч" in d["title"]
+
+        # Send real Qt wheel events through QApplication.notify; this exercises
+        # Qt's event dispatch without QTest's extra input/timer side effects.
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+
+        steps = []
+        isl.volume_step_requested.connect(steps.append)
+        for angle in (120, -120):
+            pos = QPointF(20.0, 10.0)  # left side of the Island = volume
+            event = QWheelEvent(
+                pos,
+                pos,
+                QPoint(0, 0),
+                QPoint(0, angle),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            qt_widgets.QApplication.sendEvent(isl, event)
+            assert event.isAccepted()
+        assert steps == [5, -5]
     finally:
         isl.close()

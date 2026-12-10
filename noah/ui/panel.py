@@ -4701,15 +4701,16 @@ class Panel(QMainWindow):
 
         if self.island is not None:
             try:
-                if act_name == "volume_step" and msg.get("level") is not None:
-                    if msg.get("ok", True):
+                if act_name == "volume_step":
+                    if msg.get("ok", True) and msg.get("level") is not None:
                         self.island.model.push_hud(
                             "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
                             ttl_sec=2.0, accent="#38BDF8",
                         )
                     else:
+                        error = str(msg.get("error") or msg.get("message") or "Не удалось изменить громкость.")
                         self.island.model.push_hud(
-                            "⚠", "Громкость", str(msg.get("error") or "Недоступно")[:52],
+                            "⚠", "Громкость", error[:52],
                             ttl_sec=2.2, accent="#F59E0B",
                         )
                     self.island.refresh_display()
