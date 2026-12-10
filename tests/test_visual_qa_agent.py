@@ -1,0 +1,73 @@
+import pytest
+
+from scripts.windows_visual_bench.windows_agent import (
+    WindowsVisualQAAgent,
+    _confirm_on_this_pc,
+    _normalize_bench_url,
+    _normalize_local_noah_url,
+)
+
+
+def test_remote_agent_requires_https_but_loopback_http_is_permitted():
+    assert _normalize_bench_url("https://preview.example/") == "https://preview.example"
+    assert _normalize_bench_url("http://127.0.0.1:8891") == "http://127.0.0.1:8891"
+    with pytest.raises(ValueError, match="HTTPS"):
+        _normalize_bench_url("http://preview.example")
+    with pytest.raises(ValueError, match="query"):
+        _normalize_bench_url("https://preview.example/?token=secret")
+
+
+def test_noah_master_token_is_restricted_to_loopback_api():
+    assert _normalize_local_noah_url("http://localhost:8800/") == "http://localhost:8800"
+    with pytest.raises(ValueError, match="loopback"):
+        _normalize_local_noah_url("http://remote.example:8800")
+    with pytest.raises(ValueError, match="http://localhost"):
+        _normalize_local_noah_url("https://remote.example")
+
+
+def test_confirmation_fails_closed_outside_windows():
+    assert _confirm_on_this_pc("start_program", {"program": "notepad"}) is False
+
+
+def test_agent_heartbeat_preflight_uses_agent_token_and_fails_closed(monkeypatch):
+    from scripts.windows_visual_bench import windows_agent as agent_module
+
+    agent = WindowsVisualQAAgent(
+        "https://preview.example", "A" * 12, noah_url="http://127.0.0.1:8800",
+    )
+    agent.bridge_token = "agent-secret"
+    requests = []
+
+    def heartbeat(url, **kwargs):
+        requests.append((url, kwargs))
+        return {"ok": True}
+
+    monkeypatch.setattr(agent_module, "_http_json", heartbeat)
+    agent._ensure_agent_session()
+    assert requests[-1][0].endswith("/api/bridge/agent/heartbeat")
+    assert requests[-1][1]["headers"]["X-Bridge-Token"] == "agent-secret"
+
+    monkeypatch.setattr(agent_module, "_http_json", lambda *_args, **_kwargs: {"ok": False})
+    with pytest.raises(RuntimeError, match="отозвал"):
+        agent._ensure_agent_session()
+
+
+def test_agent_tags_local_chat_as_visual_qa_channel(monkeypatch):
+    agent = WindowsVisualQAAgent(
+        "https://preview.example", "A" * 12, noah_url="http://127.0.0.1:8800",
+    )
+    posted = {}
+    monkeypatch.setattr(agent, "_ensure_agent_session", lambda: None)
+
+    def post(path, payload, *, timeout):
+        posted.update(path=path, payload=payload, timeout=timeout)
+        return {"ok": True, "answer": "Hello from Noah"}
+
+    monkeypatch.setattr(agent.noah_api, "post", post)
+    status, message, output = agent._execute({"type": "chat.send", "text": "Say hello"})
+
+    assert status == "ok"
+    assert message == "Ответ Noah получен."
+    assert output == "Hello from Noah"
+    assert posted["path"] == "/api/chat"
+    assert posted["payload"]["channel"] == "visual_qa"

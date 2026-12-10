@@ -668,17 +668,18 @@ class _RemoteState:
             return st
         return {"ok": False, "buffered": self.usage.stats()["buffered"]}
 
-    def ask_chat(self, text: str, rid: str, session_id: str = "") -> dict:
+    def ask_chat(self, text: str, rid: str, session_id: str = "", channel: str = "mobile") -> dict:
         """Отправить чат и подождать ответа (с тайм-аутом)."""
         sid_clean = str(session_id or "").strip()
         rid_clean = str(rid or "").strip() or f"mob-{int(time.time() * 1000)}"
+        channel_clean = "visual_qa" if str(channel or "").strip().lower() == "visual_qa" else "mobile"
         if sid_clean and self.bus.connected:
             self.bus.send({"type": "chat.open_session", "session": sid_clean, "switch": True})
         done = threading.Event()
         with self._lock:
             self._pending[rid_clean] = {"done": done, "msg": None}
         chat_pkt: dict = {"type": "chat.user", "text": text, "rid": rid_clean,
-                          "channel": "mobile"}
+                          "channel": channel_clean}
         if sid_clean:
             chat_pkt["session"] = sid_clean
         self.bus.send(chat_pkt)
@@ -2735,10 +2736,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "answer": "пустой текст"})
                 return
             self.state.record_usage("chat", text[:60])
+            channel = "visual_qa" if str(body.get("channel") or "").strip().lower() == "visual_qa" else "mobile"
             r = self.state.ask_chat(
                 text,
                 str(body.get("rid") or "r"),
                 session_id=str(body.get("session_id") or ""),
+                channel=channel,
             )
             self._json(200, r)
             return

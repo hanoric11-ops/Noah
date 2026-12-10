@@ -12861,7 +12861,45 @@ class Panel(QMainWindow):
     # ================================================================== ШИНА
     def _on_bus(self, msg: dict) -> None:
         mtype = msg.get("type")
-        if mtype == "chat.assistant":
+        if mtype == "visual_qa.navigate":
+            request_id = str(msg.get("id") or "")[:80]
+            page = str(msg.get("page") or "").strip().lower()
+            page_map = {
+                "home": self.PAGE_HOME,
+                "chat": self.PAGE_CHAT,
+                "reminders": self.PAGE_REMIND,
+                "memory": self.PAGE_MEMORY,
+                "tools": self.PAGE_ACTIONS,
+                "settings": self.PAGE_SETTINGS,
+                "system": self.PAGE_LOG,
+                "profiles": self.PAGE_USERS,
+                "contacts": self.PAGE_CONTACTS,
+                "skills": self.PAGE_SKILLS,
+                "projects": self.PAGE_PROJECTS,
+                "files": self.PAGE_FILES,
+                "mind": self.PAGE_MIND,
+                "studio": self.PAGE_STUDIO,
+                "apps": self.PAGE_APPGEN,
+                "architecture": self.PAGE_ARCHMAP,
+                "security": self.PAGE_SECURITY,
+                "automation": self.PAGE_AUTOMATION,
+                "agents": self.PAGE_SEARCH_AGENTS,
+                "mind_pro": self.PAGE_MIND_PRO,
+                "avatar": self.PAGE_AVATAR,
+                "support": self.PAGE_SUPPORT,
+            }
+            ok = page in page_map
+            if ok:
+                self._switch_page(page_map[page])
+            if request_id and getattr(self, "bus", None) is not None:
+                self.bus.send({
+                    "type": "visual_qa.navigate_result",
+                    "id": request_id,
+                    "ok": ok,
+                    "page": page,
+                    "error": "Недопустимый раздел Noah." if not ok else "",
+                })
+        elif mtype == "chat.assistant":
             rid = str(msg.get("rid") or "").strip()
             if rid:
                 seen = getattr(self, "_seen_chat_rids", [])
