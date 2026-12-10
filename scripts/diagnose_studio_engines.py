@@ -51,6 +51,21 @@ def _redact_text(value: object) -> str:
     return text
 
 
+def _explicit_engine_dir(engine: str) -> str:
+    direct = os.environ.get(f"NOAH_STUDIO_{engine.upper()}_DIR", "").strip()
+    if direct:
+        return direct
+    raw = os.environ.get("STUDIO_ENGINE_PATHS", "").strip()
+    if not raw:
+        return ""
+    try:
+        paths = json.loads(raw)
+        value = paths.get(engine, "") if isinstance(paths, dict) else ""
+        return str(value).strip() if isinstance(value, str) else ""
+    except Exception:
+        return ""
+
+
 def _path_candidates(engine: str) -> list[Path]:
     """Search only conventional Noah/engine folders; do not recursively crawl disks."""
     found: list[Path] = []
@@ -63,7 +78,7 @@ def _path_candidates(engine: str) -> list[Path]:
         if all(os.path.normcase(str(resolved)) != os.path.normcase(str(p)) for p in found):
             found.append(resolved)
 
-    direct_env = os.environ.get(f"NOAH_STUDIO_{engine.upper()}_DIR", "").strip()
+    direct_env = _explicit_engine_dir(engine)
     if direct_env:
         add(Path(direct_env).expanduser())
 
@@ -292,7 +307,7 @@ def _clean_engine_environment():
         upper = key.upper()
         if upper.startswith(ci_prefixes) or any(marker in upper for marker in secret_markers):
             remove.append(key)
-    remove.extend(("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NOAH_CONFIG_PATH", "NOAH_PY", "NOAH_CI_CACHE", "NOAH_DIAG_CONFIG_BACKUP", "NOAH_DIAG_USER_DATA_DIR", "VERIFY_ARTIFACTS_DIR"))
+    remove.extend(("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NOAH_CONFIG_PATH", "NOAH_PY", "NOAH_CI_CACHE", "NOAH_DIAG_CONFIG_BACKUP", "NOAH_DIAG_USER_DATA_DIR", "STUDIO_ENGINE_PATHS", "VERIFY_ARTIFACTS_DIR"))
     for key in set(remove):
         os.environ.pop(key, None)
     try:

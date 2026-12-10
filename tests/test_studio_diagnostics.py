@@ -1,6 +1,8 @@
 """Safety tests for the opt-in live Studio engine diagnostic."""
 from __future__ import annotations
 
+import json
+
 from scripts import diagnose_studio_engines as diag
 
 
@@ -25,6 +27,15 @@ def test_diagnostic_path_override_finds_existing_engine(tmp_path, monkeypatch):
     engine.mkdir()
     (engine / "main.py").write_text("# test fixture\n", encoding="utf-8")
     monkeypatch.setenv("NOAH_STUDIO_COMFYUI_DIR", str(engine))
+
+    assert diag._find_engine("comfyui") == engine.resolve()
+
+
+def test_diagnostic_accepts_explicit_json_engine_path(tmp_path, monkeypatch):
+    engine = tmp_path / "ComfyUI"
+    engine.mkdir()
+    (engine / "main.py").write_text("# fixture\n", encoding="utf-8")
+    monkeypatch.setenv("STUDIO_ENGINE_PATHS", json.dumps({"comfyui": str(engine)}))
 
     assert diag._find_engine("comfyui") == engine.resolve()
 

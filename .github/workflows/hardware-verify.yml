@@ -41,6 +41,11 @@ on:
         required: false
         type: boolean
         default: true
+      studio_engine_paths:
+        description: 'Если движки не найдены: JSON с путями, например {"comfyui":"D:/ComfyUI","moneyprinter":"D:/MoneyPrinterTurbo"}'
+        required: false
+        type: string
+        default: ""
       verify_volume_step:
         description: "Временно выполнить шаг громкости ±5% и восстановить исходный уровень (пропустить, если звук заглушён)"
         required: false
@@ -394,6 +399,7 @@ jobs:
         shell: powershell
         env:
           STUDIO_RUN_SMOKE_GENERATION: "${{ inputs.run_studio_smoke_generation && '1' || '0' }}"
+          STUDIO_ENGINE_PATHS: "${{ inputs.studio_engine_paths }}"
         run: |
           & $env:NOAH_PY scripts/diagnose_studio_engines.py
           exit $LASTEXITCODE
