@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
-
 import pytest
 
 
@@ -222,6 +220,68 @@ def test_core_home_action_shelf_and_mixer(tmp_path, monkeypatch):
     assert NoahCore._home_action(fake_core, {"action": "brightness_step", "delta": -5})["level"] == 70
 
 
+def test_adjust_volume_is_a_relative_five_point_step(monkeypatch):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    state = {"level": 63}
+    writes = []
+
+    def _read_volume():
+        return {"ok": True, "level": state["level"], "backend": "test"}
+
+    def _write_volume(level):
+        writes.append(level)
+        state["level"] = level
+        return f"Громкость установлена на {level}%."
+
+    monkeypatch.setattr(mc, "get_volume_level", _read_volume)
+    monkeypatch.setattr(system_actions, "set_volume", _write_volume)
+
+    up = mc.adjust_volume(5)
+    down = mc.adjust_volume(-5)
+
+    assert up["ok"] is True and up["level"] == 68 and up["delta"] == 5
+    assert down["ok"] is True and down["level"] == 63 and down["delta"] == -5
+    assert writes == [68, 63]
+
+
+@pytest.mark.parametrize(("current", "delta", "expected"), [(98, 5, 100), (3, -5, 0)])
+def test_adjust_volume_clamps_at_system_limits(monkeypatch, current, delta, expected):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    writes = []
+    monkeypatch.setattr(mc, "get_volume_level", lambda: {"ok": True, "level": current})
+    monkeypatch.setattr(system_actions, "set_volume", lambda level: writes.append(level) or "OK")
+
+    result = mc.adjust_volume(delta)
+
+    assert result["ok"] is True
+    assert result["level"] == expected
+    assert writes == [expected]
+
+
+def test_adjust_volume_does_not_jump_from_unknown_fallback_level(monkeypatch):
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    writes = []
+    monkeypatch.setattr(
+        mc,
+        "get_volume_level",
+        lambda: {"ok": False, "level": 50, "backend": "test", "error": "device unavailable"},
+    )
+    monkeypatch.setattr(system_actions, "set_volume", lambda level: writes.append(level) or "OK")
+
+    result = mc.adjust_volume(5)
+
+    assert result["ok"] is False
+    assert result["level"] is None
+    assert "device unavailable" in result["error"]
+    assert writes == []
+
+
 def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
     import ast
 
@@ -254,6 +314,7 @@ def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
         assert isl.acceptDrops() is True
         assert hasattr(isl, "push_notification")
         assert hasattr(isl, "show_notification")
+
         isl.push_notification("Коуч", "Проверка уведомления", ttl_sec=5.0)
         d = isl.model.compute_display()
         assert d["mode"] == "alert"

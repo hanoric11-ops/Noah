@@ -16,6 +16,7 @@ import time
 from dataclasses import asdict, dataclass
 
 _CACHE_LOCK = threading.Lock()
+_VOLUME_ADJUST_LOCK = threading.Lock()
 _STATUS_CACHE: dict[str, object] = {"ts": 0.0, "data": None}
 
 _CMD_ALIASES: dict[str, str] = {
@@ -460,17 +461,65 @@ def get_volume_level(timeout_s: float = 1.5) -> dict:
 
 
 def adjust_volume(delta_pct: int) -> dict:
-    """Изменить мастер-громкость относительно текущего уровня на delta_pct."""
-    cur = get_volume_level()
-    base = int(cur.get("level", 50))
-    target = _clamp_pct(base + int(delta_pct))
+    """Изменить мастер-громкость относительно прочитанного текущего уровня."""
     try:
-        from noah.actions.system import set_volume
-        msg = set_volume(target)
-        ok = not msg.lower().startswith(("ошибка", "не удалось"))
-        return {"ok": ok, "level": target, "delta": int(delta_pct), "message": msg}
-    except Exception as exc:
-        return {"ok": False, "level": base, "delta": int(delta_pct), "error": str(exc)}
+        delta = int(delta_pct)
+    except (TypeError, ValueError):
+        return {"ok": False, "level": None, "delta": 0, "error": "Некорректный шаг громкости."}
+
+    # Колесо может прислать несколько событий почти одновременно. Сериализуем
+    # чтение + запись, чтобы шаги не терялись (например, два раза +5 не стали +5).
+    with _VOLUME_ADJUST_LOCK:
+        try:
+            cur = get_volume_level()
+        except Exception as exc:
+            cur = {"ok": False, "error": str(exc)}
+        if not isinstance(cur, dict) or not cur.get("ok"):
+            detail = str((cur or {}).get("error") or "уровень не прочитан") if isinstance(cur, dict) else "уровень не прочитан"
+            backend = str(cur.get("backend") or "") if isinstance(cur, dict) else ""
+            result = {
+                "ok": False,
+                "level": None,
+                "delta": delta,
+                "error": f"Не удалось прочитать текущую громкость: {detail}",
+            }
+            if backend:
+                result["backend"] = backend
+            return result
+
+        try:
+            base = _clamp_pct(cur.get("level"))
+        except (TypeError, ValueError, OverflowError):
+            return {
+                "ok": False,
+                "level": None,
+                "delta": delta,
+                "error": "Не удалось определить текущую громкость.",
+            }
+
+        if delta == 0:
+            return {"ok": True, "level": base, "delta": 0, "message": "Громкость без изменений."}
+
+        target = _clamp_pct(base + delta)
+        try:
+            from noah.actions.system import set_volume
+            msg = str(set_volume(target) or "")
+        except Exception as exc:
+            return {"ok": False, "level": base, "delta": delta, "error": str(exc)}
+
+        ok = bool(msg.strip()) and not msg.strip().lower().startswith(("ошибка", "не удалось"))
+        result = {
+            "ok": ok,
+            # При ошибке показываем фактически прочитанное значение, а не
+            # целевое, которое система не подтвердила.
+            "level": target if ok else base,
+            "delta": delta,
+        }
+        result["message" if ok else "error"] = msg or "Не удалось изменить громкость."
+        backend = str(cur.get("backend") or "")
+        if backend:
+            result["backend"] = backend
+        return result
 
 
 def get_brightness(timeout_s: float = 1.5) -> dict:

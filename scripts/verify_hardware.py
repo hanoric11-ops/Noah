@@ -558,6 +558,19 @@ def check_audio_and_voice(lines: list[str]) -> bool:
     except Exception as exc:
         sd_err = f"{type(exc).__name__}: {exc}"
 
+    try:
+        from noah.media_control import get_volume_level
+        volume = get_volume_level()
+        if volume.get("ok"):
+            volume_probe = f"OK ({volume.get('backend') or 'default backend'})"
+        else:
+            volume_probe = (
+                f"недоступно ({volume.get('backend') or 'no backend'}: "
+                f"{str(volume.get('error') or 'не удалось прочитать')[:100]})"
+            )
+    except Exception as exc:
+        volume_probe = f"ошибка чтения: {type(exc).__name__}: {exc}"
+
     g2p = RuG2P()
     ipa, _misses = g2p.phonemize("Привет, меня зовут Ной. На связи проверка!")
     acc = accents.apply_accents("Привет, меня зовут Ной. На связи проверка.")
@@ -571,6 +584,7 @@ def check_audio_and_voice(lines: list[str]) -> bool:
         lines.append(f"- `sounddevice`: `{sd_err}`")
     else:
         lines.append(f"- Аудио ПК (`sounddevice`): входов `{len(in_devs)}` (`{', '.join(in_devs[:2])}`), выходов `{len(out_devs)}` (`{', '.join(out_devs[:2])}`)")
+    lines.append(f"- Мастер-громкость (read-only, уровень не менялся): `{volume_probe}`")
     lines.append(f"- `RuG2P` + `accents`: `'{acc}'` -> IPA `{ipa!r}`")
     lines.append(f"- `BlueMouth` нарезка={len(segs)}, `VoiceDirector`={len(vd_segs)}, фильтр ```код```=`'{clean_speech}'`\n")
     return bool(ipa and acc and len(segs) >= 2 and "print(1)" not in clean_speech)
