@@ -25,7 +25,14 @@ def test_noah_master_token_is_restricted_to_loopback_api():
         _normalize_local_noah_url("https://remote.example")
 
 
-def test_confirmation_fails_closed_outside_windows():
+def test_confirmation_fails_closed_outside_windows(monkeypatch):
+    from scripts.windows_visual_bench import windows_agent as agent_module
+
+    # This test also runs on the Windows hardware runner. Force the non-Windows
+    # branch so it never opens a real confirmation dialog or blocks CI.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(agent_module, "os", SimpleNamespace(name="posix"))
     assert _confirm_on_this_pc("start_program", {"program": "notepad"}) is False
 
 

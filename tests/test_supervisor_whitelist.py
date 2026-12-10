@@ -34,7 +34,11 @@ def _project_hosts() -> set[str]:
                 except Exception:
                     continue
                 for m in _HOST_RE.finditer(text):
-                    hosts.add(m.group(1).lower().rstrip("."))
+                    host = m.group(1).lower().rstrip(".")
+                    # Human-facing examples such as "https://…" have no host
+                    # and must not be treated as an unapproved network target.
+                    if host:
+                        hosts.add(host)
     return hosts
 
 
