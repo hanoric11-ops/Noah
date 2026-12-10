@@ -45,6 +45,11 @@ def test_wave2_2_every_single_skill_activates_and_injects_in_core(tmp_path, monk
     set_data_dir_override(str(tmp_path))
     reg = SkillRegistry()
     skills = reg.list_skills()
+    # Дерево навыков неизменно в этом тесте. Зафиксируем его сигнатуру после
+    # первичного сканирования, чтобы context_block проверял подбор навыка,
+    # а не повторно обходил тысячи файлов для каждой из 422 строк на Windows.
+    unchanged_signature = reg._last_sig
+    monkeypatch.setattr(reg, "_dir_signature", lambda: unchanged_signature)
 
     # Отключаем попытку обращения к ollama embeddings в тесте
     monkeypatch.setattr("noah.config.load", lambda: {"brains": {"local": {"provider": "llamacpp"}}})

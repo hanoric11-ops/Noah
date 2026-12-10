@@ -313,6 +313,62 @@ def test_windows_volume_endpoint_supports_current_pycaw_audio_device(monkeypatch
     assert endpoint.writes == [0.68]
 
 
+def test_hardware_volume_step_probe_restores_the_starting_level():
+    from scripts.verify_hardware import verify_volume_step_roundtrip
+
+    state = {"level": 63, "muted": False}
+    writes = []
+
+    def get_level():
+        return {"ok": True, **state}
+
+    def adjust_step(delta):
+        state["level"] = max(0, min(100, state["level"] + delta))
+        return {"ok": True, "level": state["level"], "delta": delta}
+
+    def set_level(level):
+        writes.append(level)
+        state["level"] = level
+        return f"Громкость установлена на {level}%."
+
+    result = verify_volume_step_roundtrip(get_level, adjust_step, set_level)
+
+    assert result["ok"] is True
+    assert result["start"] == 63 and result["delta"] == 5
+    assert result["observed"] == 68 and result["restored_level"] == 63
+    assert writes == [63]
+    assert state["level"] == 63
+
+
+def test_hardware_volume_step_probe_never_unmutes_or_leaves_a_partial_change():
+    from scripts.verify_hardware import verify_volume_step_roundtrip
+
+    state = {"level": 42, "muted": True}
+    writes = []
+    skipped = verify_volume_step_roundtrip(
+        lambda: {"ok": True, **state},
+        lambda _delta: pytest.fail("must not adjust while muted"),
+        lambda level: writes.append(level) or f"Громкость установлена на {level}%.",
+    )
+    assert skipped["ok"] is True and skipped["skipped"] is True
+    assert writes == [] and state == {"level": 42, "muted": True}
+
+    state["muted"] = False
+
+    def partial_failure(delta):
+        state["level"] += delta  # model a write that changed the device then errored
+        return {"ok": False, "error": "simulated endpoint failure"}
+
+    failed = verify_volume_step_roundtrip(
+        lambda: {"ok": True, **state},
+        partial_failure,
+        lambda level: writes.append(level) or state.update(level=level) or f"Громкость установлена на {level}%.",
+    )
+    assert failed["ok"] is False
+    assert failed["restored"] is True and failed["restored_level"] == 42
+    assert state["level"] == 42
+
+
 def test_adjust_volume_does_not_jump_from_unknown_fallback_level(monkeypatch):
     from noah import media_control as mc
     from noah.actions import system as system_actions
@@ -370,5 +426,28 @@ def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
         d = isl.model.compute_display()
         assert d["mode"] == "alert"
         assert "Коуч" in d["title"]
+
+        # Send real Qt wheel events through QApplication.notify; this exercises
+        # Qt's event dispatch without QTest's extra input/timer side effects.
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+
+        steps = []
+        isl.volume_step_requested.connect(steps.append)
+        for angle in (120, -120):
+            pos = QPointF(20.0, 10.0)  # left side of the Island = volume
+            event = QWheelEvent(
+                pos,
+                pos,
+                QPoint(0, 0),
+                QPoint(0, angle),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            qt_widgets.QApplication.sendEvent(isl, event)
+            assert event.isAccepted()
+        assert steps == [5, -5]
     finally:
         isl.close()

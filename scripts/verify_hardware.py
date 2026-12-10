@@ -13,6 +13,8 @@ self-hosted runner. Все настройки/БД пишутся в изоли�
                           и замерить реальный VRAM/RAM offload
   VERIFY_RUN_SERVER_TEST  "1" (по умолч.) — если в кэше есть .gguf, поднять
                           llama-server и замерить nvidia-smi + /v1/chat/completions
+  VERIFY_VOLUME_STEP_PROBE "1" — временно выполнить реальный шаг громкости ±5%
+                          и восстановить исходный уровень (пропускает mute)
   VERIFY_ARTIFACTS_DIR    Куда сохранять отчёт и PNG-скриншоты (по умолч. ci_artifacts)
 """
 from __future__ import annotations
@@ -43,6 +45,94 @@ def _free_port() -> int:
 
 def _flag(name: str, default: str = "0") -> bool:
     return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+def verify_volume_step_roundtrip(get_level, adjust_step, set_level) -> dict:
+    """Проверить реальный шаг ±5 и вернуть системную громкость к исходной.
+
+    Функция вызывается только при явном VERIFY_VOLUME_STEP_PROBE=1. Если звук
+    заглушён, тест пропускается: set_volume может снять mute, и это было бы
+    нежелательным побочным эффектом.
+    """
+    try:
+        before = get_level()
+    except Exception as exc:
+        return {"ok": False, "error": f"не удалось прочитать исходный уровень: {exc}"}
+    if not isinstance(before, dict) or not before.get("ok"):
+        error = before.get("error", "не удалось прочитать") if isinstance(before, dict) else "не удалось прочитать"
+        return {"ok": False, "error": f"не удалось прочитать исходный уровень: {error}"}
+    try:
+        original = int(before.get("level"))
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "исходный уровень не является числом"}
+    if not 0 <= original <= 100:
+        return {"ok": False, "error": f"исходный уровень вне 0..100: {original}"}
+    if bool(before.get("muted")):
+        return {
+            "ok": True,
+            "skipped": True,
+            "start": original,
+            "error": "система заглушена; изменение пропущено, чтобы сохранить mute",
+        }
+
+    delta = 5 if original <= 95 else -5
+    target = max(0, min(100, original + delta))
+    step_ok = False
+    observed = None
+    step_error = ""
+    try:
+        result = adjust_step(delta)
+        after = get_level()
+        if isinstance(after, dict) and after.get("ok"):
+            observed = int(after.get("level"))
+        step_ok = bool(
+            isinstance(result, dict)
+            and result.get("ok")
+            and int(result.get("level")) == target
+            and observed == target
+        )
+        if not step_ok:
+            detail = result.get("error") if isinstance(result, dict) else "нет результата шага"
+            step_error = str(detail or f"ожидалось {target}%, прочитано {observed}%")
+    except Exception as exc:
+        step_error = f"{type(exc).__name__}: {exc}"
+
+    restore_ok = False
+    restored_level = None
+    restore_error = ""
+    # Даже если шаг сообщил об ошибке, он мог успеть изменить устройство;
+    # поэтому безусловно восстанавливаем исходный целочисленный уровень.
+    for _attempt in range(2):
+        try:
+            write_result = set_level(original)
+            write_text = str(write_result or "").strip().lower()
+            write_ok = bool(write_text) and not write_text.startswith(("ошибка", "не удалось"))
+            restored = get_level()
+            if isinstance(restored, dict) and restored.get("ok"):
+                restored_level = int(restored.get("level"))
+                if write_ok and restored_level == original:
+                    restore_ok = True
+                    break
+            restore_error = str(
+                (restored.get("error") if isinstance(restored, dict) else "")
+                or write_result
+                or f"уровень после восстановления: {restored_level}%"
+            )
+        except Exception as exc:
+            restore_error = f"{type(exc).__name__}: {exc}"
+
+    return {
+        "ok": step_ok and restore_ok,
+        "skipped": False,
+        "start": original,
+        "delta": delta,
+        "target": target,
+        "observed": observed,
+        "restored": restore_ok,
+        "restored_level": restored_level,
+        "step_error": step_error,
+        "restore_error": restore_error,
+    }
 
 
 def _run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str]:
@@ -558,18 +648,44 @@ def check_audio_and_voice(lines: list[str]) -> bool:
     except Exception as exc:
         sd_err = f"{type(exc).__name__}: {exc}"
 
+    volume_step_ok = True
     try:
-        from noah.media_control import get_volume_level
+        from noah.media_control import adjust_volume, get_volume_level
         volume = get_volume_level()
         if volume.get("ok"):
-            volume_probe = f"OK ({volume.get('backend') or 'default backend'})"
+            volume_probe = (
+                f"OK ({volume.get('backend') or 'default backend'}, "
+                f"{volume.get('level')}%, muted={bool(volume.get('muted'))})"
+            )
         else:
             volume_probe = (
                 f"недоступно ({volume.get('backend') or 'no backend'}: "
                 f"{str(volume.get('error') or 'не удалось прочитать')[:100]})"
             )
+        if _flag("VERIFY_VOLUME_STEP_PROBE"):
+            from noah.actions.system import set_volume
+
+            step = verify_volume_step_roundtrip(get_volume_level, adjust_volume, set_volume)
+            if step.get("skipped"):
+                lines.append(f"- Живой шаг громкости ±5%: пропущен — `{step.get('error')}`")
+            elif step.get("ok"):
+                lines.append(
+                    f"- Живой шаг громкости: `{step['start']}% {step['delta']:+d} → "
+                    f"{step['observed']}%`, исходный уровень восстановлен (`{step['restored_level']}%`)."
+                )
+            else:
+                volume_step_ok = False
+                lines.append(
+                    f"- Живой шаг громкости: **FAIL**; start=`{step.get('start')}`, "
+                    f"delta=`{step.get('delta')}`, observed=`{step.get('observed')}`, "
+                    f"restored=`{step.get('restored_level')}`; "
+                    f"step_error=`{step.get('step_error')}`, restore_error=`{step.get('restore_error')}`"
+                )
     except Exception as exc:
         volume_probe = f"ошибка чтения: {type(exc).__name__}: {exc}"
+        if _flag("VERIFY_VOLUME_STEP_PROBE"):
+            volume_step_ok = False
+            lines.append(f"- Живой шаг громкости: **FAIL** — `{type(exc).__name__}: {exc}`")
 
     g2p = RuG2P()
     ipa, _misses = g2p.phonemize("Привет, меня зовут Ной. На связи проверка!")
@@ -584,10 +700,10 @@ def check_audio_and_voice(lines: list[str]) -> bool:
         lines.append(f"- `sounddevice`: `{sd_err}`")
     else:
         lines.append(f"- Аудио ПК (`sounddevice`): входов `{len(in_devs)}` (`{', '.join(in_devs[:2])}`), выходов `{len(out_devs)}` (`{', '.join(out_devs[:2])}`)")
-    lines.append(f"- Мастер-громкость (read-only, уровень не менялся): `{volume_probe}`")
+    lines.append(f"- Проверка чтения мастер-громкости: `{volume_probe}`")
     lines.append(f"- `RuG2P` + `accents`: `'{acc}'` -> IPA `{ipa!r}`")
     lines.append(f"- `BlueMouth` нарезка={len(segs)}, `VoiceDirector`={len(vd_segs)}, фильтр ```код```=`'{clean_speech}'`\n")
-    return bool(ipa and acc and len(segs) >= 2 and "print(1)" not in clean_speech)
+    return bool(ipa and acc and len(segs) >= 2 and "print(1)" not in clean_speech and volume_step_ok)
 
 
 def check_all_subsystems(lines: list[str], data_dir: Path) -> bool:
