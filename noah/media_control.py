@@ -382,8 +382,12 @@ def get_volume_level(timeout_s: float = 1.5) -> dict:
             from comtypes import CLSCTX_ALL
             from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
             device = AudioUtilities.GetSpeakers()
-            iface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            vol = cast(iface, POINTER(IAudioEndpointVolume))
+            # Новые версии pycaw возвращают AudioDevice с готовым
+            # EndpointVolume; старые IMMDevice нужно активировать вручную.
+            vol = getattr(device, "EndpointVolume", None)
+            if vol is None:
+                iface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                vol = cast(iface, POINTER(IAudioEndpointVolume))
             level = _clamp_pct(vol.GetMasterVolumeLevelScalar() * 100.0)
             muted = bool(vol.GetMute())
             return {"ok": True, "level": level, "muted": muted, "backend": "windows:pycaw"}

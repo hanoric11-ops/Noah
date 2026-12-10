@@ -262,6 +262,57 @@ def test_adjust_volume_clamps_at_system_limits(monkeypatch, current, delta, expe
     assert writes == [expected]
 
 
+def test_windows_volume_endpoint_supports_current_pycaw_audio_device(monkeypatch):
+    import sys
+    import types
+
+    from noah import media_control as mc
+    from noah.actions import system as system_actions
+
+    class _EndpointVolume:
+        def __init__(self):
+            self.scalar = 0.63
+            self.muted = False
+            self.writes = []
+
+        def GetMasterVolumeLevelScalar(self):
+            return self.scalar
+
+        def GetMute(self):
+            return self.muted
+
+        def SetMasterVolumeLevelScalar(self, value, _context):
+            self.scalar = value
+            self.writes.append(value)
+
+        def SetMute(self, muted, _context):
+            self.muted = bool(muted)
+
+    endpoint = _EndpointVolume()
+    audio_utils = types.ModuleType("pycaw.pycaw")
+    audio_utils.AudioUtilities = types.SimpleNamespace(
+        GetSpeakers=lambda: types.SimpleNamespace(EndpointVolume=endpoint),
+    )
+    audio_utils.IAudioEndpointVolume = type("IAudioEndpointVolume", (), {"_iid_": object()})
+    pycaw_pkg = types.ModuleType("pycaw")
+    pycaw_pkg.__path__ = []
+    comtypes = types.ModuleType("comtypes")
+    comtypes.CLSCTX_ALL = 0
+
+    monkeypatch.setitem(sys.modules, "pycaw", pycaw_pkg)
+    monkeypatch.setitem(sys.modules, "pycaw.pycaw", audio_utils)
+    monkeypatch.setitem(sys.modules, "comtypes", comtypes)
+    monkeypatch.setattr(mc, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(system_actions, "_is_windows", lambda: True)
+
+    before = mc.get_volume_level()
+    result = system_actions.set_volume(68)
+
+    assert before == {"ok": True, "level": 63, "muted": False, "backend": "windows:pycaw"}
+    assert "установлена на 68%" in result
+    assert endpoint.writes == [0.68]
+
+
 def test_adjust_volume_does_not_jump_from_unknown_fallback_level(monkeypatch):
     from noah import media_control as mc
     from noah.actions import system as system_actions
