@@ -1542,22 +1542,73 @@ def discover_studio_engines(cfg: dict | None = None) -> dict:
 
 
 def _engine_python(ep) -> str:
-    """Найти интерпретатор Python для запуска движка (сначала локальный venv/embeded, никогда не Noah.exe)."""
+    """Найти Python движка: его venv/runtime, затем проверенный системный Python; не возвращать Noah.exe или пустой py-launcher."""
+    import os
     import shutil
+    import subprocess
     import sys
-    for cand in (
+    from pathlib import Path
+
+    ep = Path(ep)
+    candidates = [
         ep / ".venv" / "Scripts" / "python.exe",
         ep / "venv" / "Scripts" / "python.exe",
         ep / ".venv" / "bin" / "python",
         ep / "venv" / "bin" / "python",
         ep.parent / "python_embeded" / "python.exe",
         ep.parent / "python_embedded" / "python.exe",
-    ):
+    ]
+    # Studio engines are normally installed below <Noah>/data/studio/engines.
+    # In a portable/source install the usable interpreter may therefore live in
+    # an ancestor's runtime/ or project venv, not beside the engine folder.
+    for parent in ep.parents:
+        candidates.extend((
+            parent / "runtime" / "python.exe",
+            parent / ".venv" / "Scripts" / "python.exe",
+            parent / "venv" / "Scripts" / "python.exe",
+            parent / ".venv" / "bin" / "python",
+            parent / "venv" / "bin" / "python",
+        ))
+    explicit = str(os.environ.get("NOAH_ENGINE_PYTHON") or "").strip()
+    if explicit:
+        candidates.insert(0, Path(explicit).expanduser())
+    for cand in candidates:
         if cand.is_file():
             return str(cand)
-    if getattr(sys, "frozen", False):
-        return shutil.which("python") or shutil.which("py") or shutil.which("python3") or ""
-    return sys.executable
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+
+    def _probe_python(executable: str, prefix_args: tuple[str, ...] = ()) -> str:
+        try:
+            probe = subprocess.run(
+                [executable, *prefix_args, "-c", "import sys; print(sys.executable)"],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            lines = (probe.stdout or "").strip().splitlines()
+            resolved = lines[-1].strip() if lines else ""
+            if probe.returncode == 0 and resolved and Path(resolved).is_file():
+                return resolved
+        except Exception:
+            pass
+        return ""
+
+    # Probe executables rather than trusting aliases/shims on PATH.
+    for command in ("python", "python3"):
+        exe = shutil.which(command)
+        if exe and "windowsapps" not in exe.lower():
+            resolved = _probe_python(exe)
+            if resolved:
+                return resolved
+
+    # Do not treat the Windows `py.exe` launcher as an interpreter: it can be
+    # present even when it has no registered Python runtime (exit code 112).
+    py_launcher = shutil.which("py")
+    if py_launcher:
+        for prefix_args in (("-3",), ()):
+            resolved = _probe_python(py_launcher, prefix_args)
+            if resolved:
+                return resolved
+    return ""
 
 
 def _ensure_moneyprinter_port(ep, port: int) -> None:

@@ -49,6 +49,44 @@ def test_diagnostic_searches_the_users_preserved_data_dir(tmp_path, monkeypatch)
     assert diag._find_engine("comfyui") == engine.resolve()
 
 
+def test_diagnostic_uses_runner_python_only_as_last_resort(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    runner_python = tmp_path / "ci-python.exe"
+    runner_python.write_bytes(b"python fixture")
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    monkeypatch.setenv("NOAH_PY", str(runner_python))
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+
+    with diag._diagnostic_engine_python(
+        engine_path, SimpleNamespace(_engine_python=lambda _path: "")
+    ):
+        assert os.environ["NOAH_ENGINE_PYTHON"] == str(runner_python)
+        with diag._clean_engine_environment():
+            assert os.environ["NOAH_ENGINE_PYTHON"] == str(runner_python)
+            assert "NOAH_PY" not in os.environ
+    assert "NOAH_ENGINE_PYTHON" not in os.environ
+
+
+def test_diagnostic_does_not_override_engine_virtual_environment(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    runner_python = tmp_path / "ci-python.exe"
+    runner_python.write_bytes(b"python fixture")
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    monkeypatch.setenv("NOAH_PY", str(runner_python))
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+
+    with diag._diagnostic_engine_python(
+        engine_path, SimpleNamespace(_engine_python=lambda _path: "engine-venv-python")
+    ):
+        assert "NOAH_ENGINE_PYTHON" not in os.environ
+
+
 def test_diagnostic_config_snapshot_restores_original_or_removes_temporary_file(tmp_path):
     config = tmp_path / "config.toml"
     config.write_bytes(b"[app]\nlisten_port = 8080\n")

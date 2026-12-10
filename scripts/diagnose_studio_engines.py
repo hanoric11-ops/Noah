@@ -297,8 +297,29 @@ def _gpu_summary() -> str:
 
 
 @contextlib.contextmanager
+def _diagnostic_engine_python(engine_path: Path | None, studio):
+    """Use CI's selected interpreter only when the install has no usable Python."""
+    previous = os.environ.get("NOAH_ENGINE_PYTHON")
+    runner_python = str(os.environ.get("NOAH_PY") or "").strip()
+    if not previous and engine_path and runner_python and Path(runner_python).is_file():
+        try:
+            installed_python = studio._engine_python(engine_path)
+        except Exception:
+            installed_python = ""
+        if not installed_python:
+            os.environ["NOAH_ENGINE_PYTHON"] = runner_python
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("NOAH_ENGINE_PYTHON", None)
+        else:
+            os.environ["NOAH_ENGINE_PYTHON"] = previous
+
+
+@contextlib.contextmanager
 def _clean_engine_environment():
-    """Do not pass CI tokens, secrets, or the CI venv's import path to installed code."""
+    """Avoid inheriting CI secrets and import paths into installed engine processes."""
     original = dict(os.environ)
     secret_markers = ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY", "ACCESS_KEY")
     ci_prefixes = ("GITHUB_", "ACTIONS_", "RUNNER_", "GH_")
@@ -411,10 +432,11 @@ def _engine_run(engine: str, path: Path | None, settings: dict, studio, *, keep_
         if unsafe_config:
             result["message"] = "MoneyPrinterTurbo start skipped: config.toml could not be safely backed up; no file was changed."
         else:
-            with _clean_engine_environment():
-                start_result = studio.studio_engine_control(
-                    engine=engine, command="start", auto_unload_llm=False,
-                )
+            with _diagnostic_engine_python(path, studio):
+                with _clean_engine_environment():
+                    start_result = studio.studio_engine_control(
+                        engine=engine, command="start", auto_unload_llm=False,
+                    )
             proc = studio._STUDIO_PROCS.get(engine)
             result["started_by_diagnostic"] = before_proc is None and proc is not None
             result["message"] = _redact_text(start_result.get("message", start_result))

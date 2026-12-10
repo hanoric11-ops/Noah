@@ -630,6 +630,91 @@ def test_engine_start_timeout_is_not_reported_as_success(tmp_path, monkeypatch):
     assert studio_mod._STUDIO_PROCS["comfyui"].pid == 12346
 
 
+def test_engine_python_finds_noah_runtime_for_nested_engine(tmp_path, monkeypatch):
+    from noah.actions import studio as studio_mod
+
+    app_root = tmp_path / "Noah"
+    engine_dir = app_root / "data" / "studio" / "engines" / "MoneyPrinterTurbo"
+    engine_dir.mkdir(parents=True)
+    python = app_root / "runtime" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"runtime fixture")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    assert studio_mod._engine_python(engine_dir) == str(python)
+
+
+def test_engine_python_honors_explicit_override(tmp_path, monkeypatch):
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    python = tmp_path / "selected-python.exe"
+    python.write_bytes(b"runtime fixture")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("NOAH_ENGINE_PYTHON", str(python))
+
+    assert studio_mod._engine_python(engine_dir) == str(python)
+
+
+def test_engine_python_probes_system_python_before_returning_it(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    python = tmp_path / "system-python.exe"
+    python.write_bytes(b"runtime fixture")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/Python/python.exe" if name == "python" else None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=f"{python}\n", stderr="",
+    ))
+
+    assert studio_mod._engine_python(engine_dir) == str(python)
+
+
+def test_engine_python_resolves_a_working_py_launcher(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    python = tmp_path / "installed-python.exe"
+    python.write_bytes(b"runtime fixture")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/Windows/py.exe" if name == "py" else None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=f"{python}\n", stderr="",
+    ))
+
+    assert studio_mod._engine_python(engine_dir) == str(python)
+
+
+def test_engine_python_rejects_py_launcher_without_registered_runtime(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/Windows/py.exe" if name == "py" else None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=112, stdout="No installed Python found!\n", stderr="",
+    ))
+
+    assert studio_mod._engine_python(engine_dir) == ""
+
+
 def test_discovery_distinguishes_live_process_from_ready_api(tmp_path, monkeypatch):
     """Доступность сервиса не выводится только из того, что его PID ещё жив."""
     from noah.actions import studio as studio_mod
