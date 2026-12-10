@@ -49,6 +49,88 @@ def test_diagnostic_searches_the_users_preserved_data_dir(tmp_path, monkeypatch)
     assert diag._find_engine("comfyui") == engine.resolve()
 
 
+def test_diagnostic_uses_runner_python_only_as_last_resort(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    runner_python = tmp_path / "ci-python.exe"
+    runner_python.write_bytes(b"python fixture")
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    monkeypatch.setenv("NOAH_PY", str(runner_python))
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+
+    with diag._diagnostic_engine_python(
+        engine_path, SimpleNamespace(_engine_python=lambda _path: "")
+    ):
+        assert os.environ["NOAH_ENGINE_PYTHON"] == str(runner_python)
+        with diag._clean_engine_environment():
+            assert os.environ["NOAH_ENGINE_PYTHON"] == str(runner_python)
+            assert "NOAH_PY" not in os.environ
+    assert "NOAH_ENGINE_PYTHON" not in os.environ
+
+
+def test_diagnostic_does_not_override_engine_virtual_environment(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    runner_python = tmp_path / "ci-python.exe"
+    runner_python.write_bytes(b"python fixture")
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    monkeypatch.setenv("NOAH_PY", str(runner_python))
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+
+    with diag._diagnostic_engine_python(
+        engine_path, SimpleNamespace(_engine_python=lambda _path: "engine-venv-python")
+    ):
+        assert "NOAH_ENGINE_PYTHON" not in os.environ
+
+
+def test_optional_moneyprinter_dependency_install_restores_config(tmp_path):
+    from types import SimpleNamespace
+
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    config = engine_path / "config.toml"
+    config.write_text("[app]\nlisten_port = 8085\n", encoding="utf-8")
+
+    def install(**kwargs):
+        assert kwargs == {"engine": "moneyprinter", "target_dir": str(engine_path)}
+        config.write_text("temporary installer config", encoding="utf-8")
+        return {"ok": True, "message": "dependencies installed"}
+
+    fake = SimpleNamespace(
+        _engine_api_ready=lambda *_args: False,
+        studio_engine_install=install,
+    )
+    result = diag._install_moneyprinter_dependencies(
+        engine_path, {"moneyprinter": "http://127.0.0.1:8085"}, fake,
+    )
+
+    assert result["ok"] is True
+    assert result["config_restore"] == "restored"
+    assert config.read_text(encoding="utf-8") == "[app]\nlisten_port = 8085\n"
+
+
+def test_optional_moneyprinter_dependency_install_skips_ready_api(tmp_path):
+    from types import SimpleNamespace
+
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    called = []
+    fake = SimpleNamespace(
+        _engine_api_ready=lambda *_args: True,
+        studio_engine_install=lambda **_kwargs: called.append(True),
+    )
+    result = diag._install_moneyprinter_dependencies(
+        engine_path, {"moneyprinter": "http://127.0.0.1:8085"}, fake,
+    )
+
+    assert result["ok"] is True and result["skipped"] is True
+    assert called == []
+
+
 def test_diagnostic_config_snapshot_restores_original_or_removes_temporary_file(tmp_path):
     config = tmp_path / "config.toml"
     config.write_bytes(b"[app]\nlisten_port = 8080\n")

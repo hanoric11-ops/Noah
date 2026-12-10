@@ -104,13 +104,28 @@ def _is_mp_response(r) -> bool:
 
 
 def _mp_up(cfg: dict) -> bool:
-    """Проверить доступность MoneyPrinterTurbo (фильмы)."""
+    """Проверить readiness MoneyPrinterTurbo через ping (новый API) или legacy config."""
     if requests is None:
         return False
+    base_url = str(cfg.get("moneyprinter") or "").rstrip("/")
     try:
-        r = requests.get(cfg["moneyprinter"] + "/api/v1/config",
-                         timeout=min(cfg["timeout"], 10))
-        return _is_mp_response(r)
+        timeout = min(float(cfg.get("timeout") or 5), 10)
+    except (TypeError, ValueError):
+        timeout = 5
+    try:
+        ping = requests.get(base_url + "/ping", timeout=timeout)
+        if getattr(ping, "status_code", 500) == 200:
+            try:
+                ping_data = ping.json()
+            except Exception:
+                ping_data = str(getattr(ping, "text", "") or "").strip().strip('"')
+            if ping_data == "pong":
+                return True
+    except Exception:
+        pass
+    try:
+        legacy = requests.get(base_url + "/api/v1/config", timeout=timeout)
+        return _is_mp_response(legacy)
     except Exception:
         return False
 
@@ -1542,22 +1557,73 @@ def discover_studio_engines(cfg: dict | None = None) -> dict:
 
 
 def _engine_python(ep) -> str:
-    """Найти интерпретатор Python для запуска движка (сначала локальный venv/embeded, никогда не Noah.exe)."""
+    """Найти Python движка: его venv/runtime, затем проверенный системный Python; не возвращать Noah.exe или пустой py-launcher."""
+    import os
     import shutil
+    import subprocess
     import sys
-    for cand in (
+    from pathlib import Path
+
+    ep = Path(ep)
+    candidates = [
         ep / ".venv" / "Scripts" / "python.exe",
         ep / "venv" / "Scripts" / "python.exe",
         ep / ".venv" / "bin" / "python",
         ep / "venv" / "bin" / "python",
         ep.parent / "python_embeded" / "python.exe",
         ep.parent / "python_embedded" / "python.exe",
-    ):
+    ]
+    # Studio engines are normally installed below <Noah>/data/studio/engines.
+    # In a portable/source install the usable interpreter may therefore live in
+    # an ancestor's runtime/ or project venv, not beside the engine folder.
+    for parent in ep.parents:
+        candidates.extend((
+            parent / "runtime" / "python.exe",
+            parent / ".venv" / "Scripts" / "python.exe",
+            parent / "venv" / "Scripts" / "python.exe",
+            parent / ".venv" / "bin" / "python",
+            parent / "venv" / "bin" / "python",
+        ))
+    explicit = str(os.environ.get("NOAH_ENGINE_PYTHON") or "").strip()
+    if explicit:
+        candidates.insert(0, Path(explicit).expanduser())
+    for cand in candidates:
         if cand.is_file():
             return str(cand)
-    if getattr(sys, "frozen", False):
-        return shutil.which("python") or shutil.which("py") or shutil.which("python3") or ""
-    return sys.executable
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+
+    def _probe_python(executable: str, prefix_args: tuple[str, ...] = ()) -> str:
+        try:
+            probe = subprocess.run(
+                [executable, *prefix_args, "-c", "import sys; print(sys.executable)"],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            lines = (probe.stdout or "").strip().splitlines()
+            resolved = lines[-1].strip() if lines else ""
+            if probe.returncode == 0 and resolved and Path(resolved).is_file():
+                return resolved
+        except Exception:
+            pass
+        return ""
+
+    # Probe executables rather than trusting aliases/shims on PATH.
+    for command in ("python", "python3"):
+        exe = shutil.which(command)
+        if exe and "windowsapps" not in exe.lower():
+            resolved = _probe_python(exe)
+            if resolved:
+                return resolved
+
+    # Do not treat the Windows `py.exe` launcher as an interpreter: it can be
+    # present even when it has no registered Python runtime (exit code 112).
+    py_launcher = shutil.which("py")
+    if py_launcher:
+        for prefix_args in (("-3",), ()):
+            resolved = _probe_python(py_launcher, prefix_args)
+            if resolved:
+                return resolved
+    return ""
 
 
 def _ensure_moneyprinter_port(ep, port: int) -> None:
@@ -1587,10 +1653,10 @@ def _ensure_moneyprinter_port(ep, port: int) -> None:
 
 
 def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run: bool = False) -> dict:
-    """Мастер установки ComfyUI или MoneyPrinterTurbo в 1 клик (через git clone + pip)."""
+    """Установить ComfyUI или MoneyPrinterTurbo; зависимости MPT изолировать в .venv, если возможно."""
+    import os
     import shutil
     import subprocess
-    import sys
     from pathlib import Path
 
     eng = str(engine or "comfyui").strip().lower()
@@ -1607,17 +1673,44 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
     if not git_exe:
         return {"ok": False, "message": f"Для установки {folder_name} нужен git. Установите Git и повторите."}
 
-    py_exe = (
-        (shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
-        if getattr(sys, "frozen", False)
-        else sys.executable
+    py_exe = _engine_python(dest)
+    requirements = dest / "requirements.txt"
+    engine_venv_python = next((
+        candidate for candidate in (
+            dest / ".venv" / "Scripts" / "python.exe",
+            dest / ".venv" / "bin" / "python",
+            dest / "venv" / "Scripts" / "python.exe",
+            dest / "venv" / "bin" / "python",
+        ) if candidate.is_file()
+    ), None)
+    create_engine_venv = bool(
+        eng == "moneyprinter" and engine_venv_python is None and py_exe
+        and (requirements.is_file() or not dest.exists())
     )
-    steps_plan = [
-        [git_exe, "clone", "--depth", "1", repo_url, str(dest)],
-        ([py_exe, "-m", "pip", "install", "-r", str(dest / "requirements.txt")] if py_exe else []),
-    ]
+    venv_dir = dest / ".venv"
+    if create_engine_venv:
+        venv_python = (
+            venv_dir / "Scripts" / "python.exe" if os.name == "nt"
+            else venv_dir / "bin" / "python"
+        )
+        venv_command = [py_exe, "-m", "venv", "--clear", str(venv_dir)]
+        install_python = str(venv_python)
+    else:
+        venv_python = engine_venv_python
+        venv_command = []
+        install_python = str(engine_venv_python) if engine_venv_python else py_exe
+    clone_command = [git_exe, "clone", "--depth", "1", repo_url, str(dest)]
+    pip_command = (
+        [install_python, "-m", "pip", "install", "-r", str(requirements)]
+        if install_python else []
+    )
+    steps_plan = [clone_command]
+    if venv_command:
+        steps_plan.append(venv_command)
+    if pip_command:
+        steps_plan.append(pip_command)
     if dry_run:
-        return {"ok": True, "dry_run": True, "path": str(dest), "commands": [s for s in steps_plan if s],
+        return {"ok": True, "dry_run": True, "path": str(dest), "commands": steps_plan,
                 "message": f"План установки {folder_name} в {dest} готов."}
 
     try:
@@ -1630,17 +1723,34 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
         pass
 
     dest.parent.mkdir(parents=True, exist_ok=True)
+    venv_fallback = False
     try:
         if not dest.exists():
-            r1 = subprocess.run(steps_plan[0], capture_output=True, text=True, timeout=300, shell=False)
+            r1 = subprocess.run(clone_command, capture_output=True, text=True, timeout=300, shell=False)
             if r1.returncode != 0:
                 return {"ok": False, "message": f"Ошибка git clone {folder_name}: {(r1.stderr or r1.stdout)[:300]}"}
         req_f = dest / "requirements.txt"
         if req_f.is_file():
-            if not steps_plan[1]:
+            if not pip_command:
                 return {"ok": False, "path": str(dest),
-                        "message": f"Репозиторий склонирован в {dest}, но для установки зависимостей требуется Python в PATH."}
-            r2 = subprocess.run(steps_plan[1], capture_output=True, text=True, timeout=600, shell=False)
+                        "message": (f"Репозиторий склонирован в {dest}, но не найден рабочий Python "
+                                    "для установки зависимостей. Установите Python 3 или задайте "
+                                    "NOAH_ENGINE_PYTHON.")}
+            if venv_command:
+                venv_result = subprocess.run(
+                    venv_command, capture_output=True, text=True, timeout=300, shell=False,
+                )
+                if venv_result.returncode != 0 or not venv_python.is_file():
+                    venv_fallback = True
+                    shutil.rmtree(venv_dir, ignore_errors=True)
+                    if not py_exe:
+                        return {"ok": False, "path": str(dest),
+                                "message": ("Не удалось создать .venv для MoneyPrinterTurbo и "
+                                            "нет рабочего Python для запасной установки.")}
+                    pip_command = [py_exe, "-m", "pip", "install", "-r", str(req_f)]
+                else:
+                    engine_venv_python = venv_python
+            r2 = subprocess.run(pip_command, capture_output=True, text=True, timeout=600, shell=False)
             if r2.returncode != 0:
                 return {"ok": False, "path": str(dest),
                         "message": f"Репозиторий склонирован в {dest}, но pip install завершился с ошибкой: {(r2.stderr or r2.stdout)[:300]}"}
@@ -1648,7 +1758,12 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
             from urllib.parse import urlparse as _up
             mp_port = _up(_cfg()["moneyprinter"]).port or 8085
             _ensure_moneyprinter_port(dest, mp_port)
-        return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}."}
+        install_note = ""
+        if req_f.is_file() and engine_venv_python and not venv_fallback:
+            install_note = " Зависимости установлены в изолированное окружение движка."
+        elif req_f.is_file() and venv_fallback:
+            install_note = " .venv недоступно; зависимости установлены в Python приложения."
+        return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}.{install_note}"}
     except Exception as exc:
         return {"ok": False, "message": f"Ошибка установки {folder_name}: {exc}"}
 

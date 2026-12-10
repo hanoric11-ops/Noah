@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Safely start and verify already-installed Studio engines on the Windows runner.
 
-This deliberately does not install packages or issue MoneyPrinterTurbo generation
-requests (that endpoint may call paid/external providers). A tiny ComfyUI image
-smoke test is optional and uses only the local ComfyUI API and an existing model.
+This does not install packages unless the workflow's explicit dependency-install
+input is enabled. It never submits MoneyPrinterTurbo generation requests (that
+endpoint may call paid/external providers). A tiny ComfyUI image smoke test is
+optional and uses only the local ComfyUI API and an existing model.
 """
 from __future__ import annotations
 
@@ -297,8 +298,29 @@ def _gpu_summary() -> str:
 
 
 @contextlib.contextmanager
+def _diagnostic_engine_python(engine_path: Path | None, studio):
+    """Use CI's selected interpreter only when the install has no usable Python."""
+    previous = os.environ.get("NOAH_ENGINE_PYTHON")
+    runner_python = str(os.environ.get("NOAH_PY") or "").strip()
+    if not previous and engine_path and runner_python and Path(runner_python).is_file():
+        try:
+            installed_python = studio._engine_python(engine_path)
+        except Exception:
+            installed_python = ""
+        if not installed_python:
+            os.environ["NOAH_ENGINE_PYTHON"] = runner_python
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("NOAH_ENGINE_PYTHON", None)
+        else:
+            os.environ["NOAH_ENGINE_PYTHON"] = previous
+
+
+@contextlib.contextmanager
 def _clean_engine_environment():
-    """Do not pass CI tokens, secrets, or the CI venv's import path to installed code."""
+    """Avoid inheriting CI secrets and import paths into installed engine processes."""
     original = dict(os.environ)
     secret_markers = ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY", "ACCESS_KEY")
     ci_prefixes = ("GITHUB_", "ACTIONS_", "RUNNER_", "GH_")
@@ -307,7 +329,11 @@ def _clean_engine_environment():
         upper = key.upper()
         if upper.startswith(ci_prefixes) or any(marker in upper for marker in secret_markers):
             remove.append(key)
-    remove.extend(("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NOAH_CONFIG_PATH", "NOAH_PY", "NOAH_CI_CACHE", "NOAH_DIAG_CONFIG_BACKUP", "NOAH_DIAG_USER_DATA_DIR", "STUDIO_ENGINE_PATHS", "VERIFY_ARTIFACTS_DIR"))
+    remove.extend((
+        "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NOAH_CONFIG_PATH", "NOAH_PY",
+        "NOAH_CI_CACHE", "NOAH_DIAG_CONFIG_BACKUP", "NOAH_DIAG_USER_DATA_DIR",
+        "STUDIO_ENGINE_PATHS", "STUDIO_INSTALL_ENGINE_DEPENDENCIES", "VERIFY_ARTIFACTS_DIR",
+    ))
     for key in set(remove):
         os.environ.pop(key, None)
     try:
@@ -315,6 +341,47 @@ def _clean_engine_environment():
     finally:
         os.environ.clear()
         os.environ.update(original)
+
+
+def _install_moneyprinter_dependencies(path: Path | None, settings: dict, studio) -> dict:
+    """Install a requested MoneyPrinterTurbo requirements file and restore config.toml."""
+    if path is None:
+        return {"ok": False, "message": "MoneyPrinterTurbo install path was not found."}
+    url, note = _local_endpoint("moneyprinter", settings["moneyprinter"])
+    if not url:
+        return {"ok": False, "message": note}
+    engine_cfg = dict(settings)
+    engine_cfg["moneyprinter"] = url
+    try:
+        if studio._engine_api_ready("moneyprinter", engine_cfg):
+            return {
+                "ok": True,
+                "skipped": True,
+                "message": "MoneyPrinterTurbo API is already ready; dependency install skipped.",
+            }
+    except Exception:
+        pass
+
+    config_path = path / "config.toml"
+    snapshot = _snapshot_file(config_path)
+    if snapshot is None:
+        return {
+            "ok": False,
+            "config_restore": "FAILED to back up config.toml",
+            "message": "Dependency install skipped because config.toml could not be safely backed up.",
+        }
+    try:
+        with _clean_engine_environment():
+            outcome = studio.studio_engine_install(engine="moneyprinter", target_dir=str(path))
+    except Exception as exc:
+        outcome = {"ok": False, "message": f"Install exception: {type(exc).__name__}: {_redact_text(exc)}"}
+    restored = _restore_file(config_path, snapshot)
+    outcome = dict(outcome) if isinstance(outcome, dict) else {"ok": False, "message": str(outcome)}
+    outcome["config_restore"] = "restored" if restored else "FAILED to restore original config.toml"
+    if not restored:
+        outcome["ok"] = False
+        outcome["message"] = f"{outcome.get('message', 'Dependency install finished')}; config.toml restore failed."
+    return outcome
 
 
 def _snapshot_file(path: Path) -> tuple[bool, bytes, tuple[int, int, int] | None] | None:
@@ -411,10 +478,11 @@ def _engine_run(engine: str, path: Path | None, settings: dict, studio, *, keep_
         if unsafe_config:
             result["message"] = "MoneyPrinterTurbo start skipped: config.toml could not be safely backed up; no file was changed."
         else:
-            with _clean_engine_environment():
-                start_result = studio.studio_engine_control(
-                    engine=engine, command="start", auto_unload_llm=False,
-                )
+            with _diagnostic_engine_python(path, studio):
+                with _clean_engine_environment():
+                    start_result = studio.studio_engine_control(
+                        engine=engine, command="start", auto_unload_llm=False,
+                    )
             proc = studio._STUDIO_PROCS.get(engine)
             result["started_by_diagnostic"] = before_proc is None and proc is not None
             result["message"] = _redact_text(start_result.get("message", start_result))
@@ -569,13 +637,22 @@ def _run_comfy_smoke(studio, settings: dict, artifacts: Path, engine_path: Path 
 
 def main() -> int:
     artifacts = _artifact_dir()
+    install_dependencies = (
+        str(os.environ.get("STUDIO_INSTALL_ENGINE_DEPENDENCIES", "0")).strip().lower()
+        not in {"0", "false", "no"}
+    )
+    scope = (
+        "- Scope: existing installs only; no engine dependencies/models downloaded; no MoneyPrinter generation job submitted."
+        if not install_dependencies else
+        "- Scope: explicitly requested MoneyPrinterTurbo requirements install (engine .venv preferred); no models downloaded or generation jobs submitted."
+    )
     report: list[str] = [
         "# Studio engine runtime diagnosis",
         "",
         f"- Time (UTC): {_dt.datetime.now(_dt.timezone.utc).isoformat(timespec='seconds')}",
         f"- Runner: {os.environ.get('RUNNER_OS') or platform.system()} / {platform.machine()}",
         f"- GPU: {_gpu_summary()}",
-        "- Scope: existing installs only; no engine dependencies/models downloaded; no MoneyPrinter generation job submitted.",
+        scope,
     ]
     settings, config_source = _load_studio_settings()
     report.extend([f"- Studio settings source: {_redact_text(config_source)} (only loopback endpoints are contacted)", ""])
@@ -590,7 +667,26 @@ def main() -> int:
         return 1
 
     engine_paths = {engine: _find_engine(engine) for engine in ("comfyui", "moneyprinter")}
-    run_generation = str(os.environ.get("STUDIO_RUN_SMOKE_GENERATION", "1")).strip().lower() not in {"0", "false", "no"}
+    dependency_install = None
+    if install_dependencies:
+        dependency_install = _install_moneyprinter_dependencies(
+            engine_paths["moneyprinter"], settings, studio,
+        )
+        install_status = (
+            "SKIPPED" if dependency_install.get("skipped")
+            else ("PASS" if dependency_install.get("ok") else "FAIL")
+        )
+        report.extend([
+            "## Optional MoneyPrinterTurbo dependency install",
+            "",
+            f"- Result: **{install_status}** — {_redact_text(dependency_install.get('message', 'no install result'))}",
+            f"- config.toml: {_redact_text(dependency_install.get('config_restore', 'not modified'))}",
+            "",
+        ])
+    run_generation = (
+        str(os.environ.get("STUDIO_RUN_SMOKE_GENERATION", "1")).strip().lower()
+        not in {"0", "false", "no"}
+    )
     report.append("## Startup and API health")
     outcomes: dict[str, dict] = {}
     for engine in ("comfyui", "moneyprinter"):
@@ -652,7 +748,7 @@ def main() -> int:
         "",
         "## MoneyPrinterTurbo generation",
         "",
-        "**Not submitted.** Its video-generation route may invoke configured external LLM, TTS, or media providers and create billable jobs. Startup and the read-only `/api/v1/config` health check are the safe boundary used here.",
+        "**Not submitted.** Its video-generation route may invoke configured external LLM, TTS, or media providers and create billable jobs. Startup and the read-only loopback API health check are the safe boundary used here.",
         "",
     ])
 
@@ -663,6 +759,8 @@ def main() -> int:
     if outcomes["comfyui"].get("generation") == "FAIL":
         overall_ok = False
     if outcomes["moneyprinter"].get("config_restore", "").startswith("FAILED"):
+        overall_ok = False
+    if dependency_install is not None and not dependency_install.get("ok"):
         overall_ok = False
     report.append(f"## Overall\n\n**{'PASS' if overall_ok else 'FAIL / INCOMPLETE'}** — both configured loopback APIs must answer; ComfyUI generation is reported separately when a local checkpoint exists.")
 
