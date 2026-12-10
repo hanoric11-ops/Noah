@@ -515,3 +515,143 @@ def test_core_studio_action_dispatch_book_and_error_flags(tmp_path, monkeypatch)
     assert any(str(item.get("file", "")).endswith(".pdf") for item in (res_ok.get("gallery") or []))
 
 
+def test_engine_start_waits_for_api_health(tmp_path, monkeypatch):
+    """Дочерний процесс считается запущенным только после готовности его API."""
+    import subprocess
+    import time
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "ComfyUI"
+    engine_dir.mkdir()
+    (engine_dir / "main.py").write_text("", encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    monkeypatch.setattr(studio_mod, "_engines_dir", lambda: str(log_dir))
+    monkeypatch.setattr(studio_mod, "_cfg", lambda: {
+        "comfy": "http://127.0.0.1:8188", "moneyprinter": "http://127.0.0.1:8085",
+        "timeout": 5, "model": "", "video_model": "", "mp_custom": False,
+    })
+    monkeypatch.setattr(studio_mod, "_engine_python", lambda _ep: "python")
+    monkeypatch.setattr(studio_mod, "discover_studio_engines", lambda: {
+        "comfyui": {
+            "installed": True, "running": False, "process_alive": False,
+            "path": str(engine_dir), "url": "http://127.0.0.1:8188",
+        },
+        "moneyprinter": {
+            "installed": False, "running": False, "process_alive": False,
+            "path": "", "url": "http://127.0.0.1:8085",
+        },
+    })
+
+    class _Proc:
+        pid = 12345
+
+        @staticmethod
+        def poll():
+            return None
+
+        @staticmethod
+        def terminate():
+            pass
+
+        @staticmethod
+        def wait(timeout=None):
+            return 0
+
+        @staticmethod
+        def kill():
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: _Proc())
+    health = iter((False, True))
+    monkeypatch.setattr(studio_mod, "_engine_api_ready", lambda *_a: next(health))
+    monkeypatch.setattr(studio_mod, "_STUDIO_PROCS", {})
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    result = studio_mod.studio_engine_control(
+        engine="comfyui", command="start", auto_unload_llm=False,
+    )
+    assert result["ok"] is True
+    assert result["api_ready"] is True
+    assert "API готово" in result["message"]
+    assert studio_mod._STUDIO_PROCS["comfyui"].pid == 12345
+
+
+def test_engine_start_timeout_is_not_reported_as_success(tmp_path, monkeypatch):
+    """Живой, но не отвечающий процесс даёт явную ошибку API-ready, а не ложный успех."""
+    import subprocess
+    import time
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "ComfyUI"
+    engine_dir.mkdir()
+    (engine_dir / "main.py").write_text("", encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    monkeypatch.setattr(studio_mod, "_engines_dir", lambda: str(log_dir))
+    monkeypatch.setattr(studio_mod, "_cfg", lambda: {
+        "comfy": "http://127.0.0.1:8188", "moneyprinter": "http://127.0.0.1:8085",
+        "timeout": 5, "model": "", "video_model": "", "mp_custom": False,
+    })
+    monkeypatch.setattr(studio_mod, "_engine_python", lambda _ep: "python")
+    monkeypatch.setattr(studio_mod, "discover_studio_engines", lambda: {
+        "comfyui": {
+            "installed": True, "running": False, "process_alive": False,
+            "path": str(engine_dir), "url": "http://127.0.0.1:8188",
+        },
+        "moneyprinter": {
+            "installed": False, "running": False, "process_alive": False,
+            "path": "", "url": "http://127.0.0.1:8085",
+        },
+    })
+
+    class _Proc:
+        pid = 12346
+
+        @staticmethod
+        def poll():
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: _Proc())
+    monkeypatch.setattr(studio_mod, "_engine_api_ready", lambda *_a: False)
+    monkeypatch.setattr(studio_mod, "_STUDIO_PROCS", {})
+    monkeypatch.setattr(studio_mod, "STUDIO_ENGINE_STARTUP_TIMEOUT_SECONDS", 1)
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    result = studio_mod.studio_engine_control(
+        engine="comfyui", command="start", auto_unload_llm=False,
+    )
+    assert result["ok"] is False
+    assert result["api_ready"] is False
+    assert result["process_alive"] is True
+    assert "не стало доступно" in result["message"]
+    assert studio_mod._STUDIO_PROCS["comfyui"].pid == 12346
+
+
+def test_discovery_distinguishes_live_process_from_ready_api(tmp_path, monkeypatch):
+    """Доступность сервиса не выводится только из того, что его PID ещё жив."""
+    from noah.actions import studio as studio_mod
+
+    class _Proc:
+        pid = 54321
+
+        @staticmethod
+        def poll():
+            return None
+
+    monkeypatch.setattr(studio_mod, "_engines_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(studio_mod, "_cfg", lambda: {
+        "comfy": "http://127.0.0.1:8188", "moneyprinter": "http://127.0.0.1:8085",
+        "timeout": 5, "model": "", "video_model": "", "mp_custom": False,
+    })
+    monkeypatch.setattr(studio_mod, "_find_installed_engine_dir", lambda _engine: "")
+    monkeypatch.setattr(studio_mod, "_engine_api_ready", lambda *_args: False)
+    monkeypatch.setattr(studio_mod, "_STUDIO_PROCS", {"comfyui": _Proc()})
+
+    result = studio_mod.discover_studio_engines()
+    assert result["comfyui"]["running"] is False
+    assert result["comfyui"]["api_ready"] is False
+    assert result["comfyui"]["process_alive"] is True
+    assert result["comfyui"]["pid"] == 54321
