@@ -149,9 +149,19 @@ def test_automation_search_agents_archmap_and_mind_pro_core_fixes(tmp_path, monk
     assert auto_res["active_workflow"]["name"] == "Мой аудит"
     assert auto_res["kanban"]["total"] == 1
 
-    # 2) automation.action office_url detects closed port cleanly
+    # 2) automation.action office_url reports a closed port deterministically.
+    # Self-hosted Windows runners may already have a service bound to 8765, so
+    # isolate this probe instead of depending on the runner's loopback state.
+    import socket
+
     bus.sent.clear()
-    _process_bus_message(core, bus, {"type": "automation.action", "action": "office_url"})
+
+    def _connection_refused(*_args, **_kwargs):
+        raise ConnectionRefusedError("closed-port test fixture")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "create_connection", _connection_refused)
+        _process_bus_message(core, bus, {"type": "automation.action", "action": "office_url"})
     off_res = bus.sent[-1]
     assert off_res["office_ready"] is False
     assert "не запущен" in off_res["message"].lower()
