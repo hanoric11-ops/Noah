@@ -383,6 +383,28 @@ def test_moneyprinter_port_separation_and_llama_404_isolation(tmp_path, monkeypa
     monkeypatch.setattr(sys, "frozen", False, raising=False)
 
 
+def test_moneyprinter_health_check_accepts_modern_ping_endpoint(monkeypatch):
+    from noah.actions import studio as studio_mod
+
+    calls = []
+
+    class _PingResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return "pong"
+
+    def fake_get(url, **_kwargs):
+        calls.append(url)
+        return _PingResp()
+
+    monkeypatch.setattr(studio_mod.requests, "get", fake_get)
+
+    assert studio_mod._mp_up({"moneyprinter": "http://127.0.0.1:8085/", "timeout": 5}) is True
+    assert calls == ["http://127.0.0.1:8085/ping"]
+
+
 def test_studio_text_and_book_cjk_guard_and_pdf_export(tmp_path, monkeypatch):
     """Защита от срыва на китайский язык в studio_text/book, чистые заголовки и гарантированный .pdf экспорт."""
     from noah.paths import set_data_dir_override

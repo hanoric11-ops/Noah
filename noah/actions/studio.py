@@ -104,13 +104,28 @@ def _is_mp_response(r) -> bool:
 
 
 def _mp_up(cfg: dict) -> bool:
-    """Проверить доступность MoneyPrinterTurbo (фильмы)."""
+    """Проверить readiness MoneyPrinterTurbo через ping (новый API) или legacy config."""
     if requests is None:
         return False
+    base_url = str(cfg.get("moneyprinter") or "").rstrip("/")
     try:
-        r = requests.get(cfg["moneyprinter"] + "/api/v1/config",
-                         timeout=min(cfg["timeout"], 10))
-        return _is_mp_response(r)
+        timeout = min(float(cfg.get("timeout") or 5), 10)
+    except (TypeError, ValueError):
+        timeout = 5
+    try:
+        ping = requests.get(base_url + "/ping", timeout=timeout)
+        if getattr(ping, "status_code", 500) == 200:
+            try:
+                ping_data = ping.json()
+            except Exception:
+                ping_data = str(getattr(ping, "text", "") or "").strip().strip('"')
+            if ping_data == "pong":
+                return True
+    except Exception:
+        pass
+    try:
+        legacy = requests.get(base_url + "/api/v1/config", timeout=timeout)
+        return _is_mp_response(legacy)
     except Exception:
         return False
 
