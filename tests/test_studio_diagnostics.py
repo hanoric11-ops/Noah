@@ -87,6 +87,50 @@ def test_diagnostic_does_not_override_engine_virtual_environment(tmp_path, monke
         assert "NOAH_ENGINE_PYTHON" not in os.environ
 
 
+def test_optional_moneyprinter_dependency_install_restores_config(tmp_path):
+    from types import SimpleNamespace
+
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    config = engine_path / "config.toml"
+    config.write_text("[app]\nlisten_port = 8085\n", encoding="utf-8")
+
+    def install(**kwargs):
+        assert kwargs == {"engine": "moneyprinter", "target_dir": str(engine_path)}
+        config.write_text("temporary installer config", encoding="utf-8")
+        return {"ok": True, "message": "dependencies installed"}
+
+    fake = SimpleNamespace(
+        _engine_api_ready=lambda *_args: False,
+        studio_engine_install=install,
+    )
+    result = diag._install_moneyprinter_dependencies(
+        engine_path, {"moneyprinter": "http://127.0.0.1:8085"}, fake,
+    )
+
+    assert result["ok"] is True
+    assert result["config_restore"] == "restored"
+    assert config.read_text(encoding="utf-8") == "[app]\nlisten_port = 8085\n"
+
+
+def test_optional_moneyprinter_dependency_install_skips_ready_api(tmp_path):
+    from types import SimpleNamespace
+
+    engine_path = tmp_path / "MoneyPrinterTurbo"
+    engine_path.mkdir()
+    called = []
+    fake = SimpleNamespace(
+        _engine_api_ready=lambda *_args: True,
+        studio_engine_install=lambda **_kwargs: called.append(True),
+    )
+    result = diag._install_moneyprinter_dependencies(
+        engine_path, {"moneyprinter": "http://127.0.0.1:8085"}, fake,
+    )
+
+    assert result["ok"] is True and result["skipped"] is True
+    assert called == []
+
+
 def test_diagnostic_config_snapshot_restores_original_or_removes_temporary_file(tmp_path):
     config = tmp_path / "config.toml"
     config.write_bytes(b"[app]\nlisten_port = 8080\n")

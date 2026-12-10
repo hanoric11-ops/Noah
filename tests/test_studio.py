@@ -715,6 +715,117 @@ def test_engine_python_rejects_py_launcher_without_registered_runtime(tmp_path, 
     assert studio_mod._engine_python(engine_dir) == ""
 
 
+def test_engine_install_uses_resolved_python_for_moneyprinter_dependencies(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    requirements = engine_dir / "requirements.txt"
+    requirements.write_text("uvicorn==0.32.1\n", encoding="utf-8")
+    python = tmp_path / "selected-python.exe"
+    python.write_bytes(b"runtime fixture")
+    calls = []
+    venv_python = (
+        engine_dir / ".venv" / "Scripts" / "python.exe" if os.name == "nt"
+        else engine_dir / ".venv" / "bin" / "python"
+    )
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("NOAH_ENGINE_PYTHON", str(python))
+    monkeypatch.setattr(shutil, "which", lambda name: "git.exe" if name == "git" else None)
+
+    def run(command, **_kw):
+        calls.append(command)
+        if "venv" in command:
+            venv_python.parent.mkdir(parents=True, exist_ok=True)
+            venv_python.write_bytes(b"venv fixture")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("noah.supervisor.guard_outbound_url", lambda *_a, **_kw: (True, "allowed"))
+
+    result = studio_mod.studio_engine_install("moneyprinter", target_dir=str(engine_dir))
+
+    assert result["ok"] is True
+    assert calls == [
+        [str(python), "-m", "venv", "--clear", str(engine_dir / ".venv")],
+        [str(venv_python), "-m", "pip", "install", "-r", str(requirements)],
+    ]
+
+
+def test_engine_install_falls_back_if_moneyprinter_venv_creation_fails(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    requirements = engine_dir / "requirements.txt"
+    requirements.write_text("uvicorn\n", encoding="utf-8")
+    python = tmp_path / "selected-python.exe"
+    python.write_bytes(b"runtime fixture")
+    venv_python = (
+        engine_dir / ".venv" / "Scripts" / "python.exe" if os.name == "nt"
+        else engine_dir / ".venv" / "bin" / "python"
+    )
+    calls = []
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("NOAH_ENGINE_PYTHON", str(python))
+    monkeypatch.setattr(shutil, "which", lambda name: "git.exe" if name == "git" else None)
+
+    def run(command, **_kw):
+        calls.append(command)
+        if "venv" in command:
+            venv_python.parent.mkdir(parents=True, exist_ok=True)
+            venv_python.write_bytes(b"partial venv")
+            return SimpleNamespace(returncode=1, stdout="", stderr="venv unavailable")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("noah.supervisor.guard_outbound_url", lambda *_a, **_kw: (True, "allowed"))
+
+    result = studio_mod.studio_engine_install("moneyprinter", target_dir=str(engine_dir))
+
+    assert result["ok"] is True
+    assert result["message"].endswith(".venv недоступно; зависимости установлены в Python приложения.")
+    assert calls[-1] == [str(python), "-m", "pip", "install", "-r", str(requirements)]
+    assert not (engine_dir / ".venv").exists()
+
+
+def test_engine_install_does_not_use_py_launcher_without_a_runtime(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from noah.actions import studio as studio_mod
+
+    engine_dir = tmp_path / "MoneyPrinterTurbo"
+    engine_dir.mkdir()
+    (engine_dir / "requirements.txt").write_text("uvicorn\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("NOAH_ENGINE_PYTHON", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: {
+        "git": "git.exe", "py": "C:/Windows/py.exe",
+    }.get(name))
+    monkeypatch.setattr(subprocess, "run", lambda command, **_kw: (
+        calls.append(command) or SimpleNamespace(
+            returncode=112, stdout="No installed Python found!\n", stderr="",
+        )
+    ))
+    monkeypatch.setattr("noah.supervisor.guard_outbound_url", lambda *_a, **_kw: (True, "allowed"))
+
+    result = studio_mod.studio_engine_install("moneyprinter", target_dir=str(engine_dir))
+
+    assert result["ok"] is False
+    assert "NOAH_ENGINE_PYTHON" in result["message"]
+    assert calls and all("pip" not in command for command in calls)
+
+
 def test_discovery_distinguishes_live_process_from_ready_api(tmp_path, monkeypatch):
     """Доступность сервиса не выводится только из того, что его PID ещё жив."""
     from noah.actions import studio as studio_mod

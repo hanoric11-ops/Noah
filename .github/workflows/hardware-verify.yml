@@ -41,6 +41,11 @@ on:
         required: false
         type: boolean
         default: true
+      install_studio_dependencies:
+        description: "По запросу установить MoneyPrinterTurbo requirements.txt: сначала в .venv движка, с fallback в выбранный Python"
+        required: false
+        type: boolean
+        default: false
       studio_engine_paths:
         description: 'Если движки не найдены: JSON с путями, например {"comfyui":"D:/ComfyUI","moneyprinter":"D:/MoneyPrinterTurbo"}'
         required: false
@@ -407,6 +412,7 @@ jobs:
         shell: powershell
         env:
           STUDIO_RUN_SMOKE_GENERATION: "${{ inputs.run_studio_smoke_generation && '1' || '0' }}"
+          STUDIO_INSTALL_ENGINE_DEPENDENCIES: "${{ inputs.install_studio_dependencies && '1' || '0' }}"
           STUDIO_ENGINE_PATHS: "${{ inputs.studio_engine_paths }}"
         run: |
           & $env:NOAH_PY scripts/diagnose_studio_engines.py

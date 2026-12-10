@@ -1638,10 +1638,10 @@ def _ensure_moneyprinter_port(ep, port: int) -> None:
 
 
 def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run: bool = False) -> dict:
-    """Мастер установки ComfyUI или MoneyPrinterTurbo в 1 клик (через git clone + pip)."""
+    """Установить ComfyUI или MoneyPrinterTurbo; зависимости MPT изолировать в .venv, если возможно."""
+    import os
     import shutil
     import subprocess
-    import sys
     from pathlib import Path
 
     eng = str(engine or "comfyui").strip().lower()
@@ -1658,17 +1658,44 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
     if not git_exe:
         return {"ok": False, "message": f"Для установки {folder_name} нужен git. Установите Git и повторите."}
 
-    py_exe = (
-        (shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
-        if getattr(sys, "frozen", False)
-        else sys.executable
+    py_exe = _engine_python(dest)
+    requirements = dest / "requirements.txt"
+    engine_venv_python = next((
+        candidate for candidate in (
+            dest / ".venv" / "Scripts" / "python.exe",
+            dest / ".venv" / "bin" / "python",
+            dest / "venv" / "Scripts" / "python.exe",
+            dest / "venv" / "bin" / "python",
+        ) if candidate.is_file()
+    ), None)
+    create_engine_venv = bool(
+        eng == "moneyprinter" and engine_venv_python is None and py_exe
+        and (requirements.is_file() or not dest.exists())
     )
-    steps_plan = [
-        [git_exe, "clone", "--depth", "1", repo_url, str(dest)],
-        ([py_exe, "-m", "pip", "install", "-r", str(dest / "requirements.txt")] if py_exe else []),
-    ]
+    venv_dir = dest / ".venv"
+    if create_engine_venv:
+        venv_python = (
+            venv_dir / "Scripts" / "python.exe" if os.name == "nt"
+            else venv_dir / "bin" / "python"
+        )
+        venv_command = [py_exe, "-m", "venv", "--clear", str(venv_dir)]
+        install_python = str(venv_python)
+    else:
+        venv_python = engine_venv_python
+        venv_command = []
+        install_python = str(engine_venv_python) if engine_venv_python else py_exe
+    clone_command = [git_exe, "clone", "--depth", "1", repo_url, str(dest)]
+    pip_command = (
+        [install_python, "-m", "pip", "install", "-r", str(requirements)]
+        if install_python else []
+    )
+    steps_plan = [clone_command]
+    if venv_command:
+        steps_plan.append(venv_command)
+    if pip_command:
+        steps_plan.append(pip_command)
     if dry_run:
-        return {"ok": True, "dry_run": True, "path": str(dest), "commands": [s for s in steps_plan if s],
+        return {"ok": True, "dry_run": True, "path": str(dest), "commands": steps_plan,
                 "message": f"План установки {folder_name} в {dest} готов."}
 
     try:
@@ -1681,17 +1708,34 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
         pass
 
     dest.parent.mkdir(parents=True, exist_ok=True)
+    venv_fallback = False
     try:
         if not dest.exists():
-            r1 = subprocess.run(steps_plan[0], capture_output=True, text=True, timeout=300, shell=False)
+            r1 = subprocess.run(clone_command, capture_output=True, text=True, timeout=300, shell=False)
             if r1.returncode != 0:
                 return {"ok": False, "message": f"Ошибка git clone {folder_name}: {(r1.stderr or r1.stdout)[:300]}"}
         req_f = dest / "requirements.txt"
         if req_f.is_file():
-            if not steps_plan[1]:
+            if not pip_command:
                 return {"ok": False, "path": str(dest),
-                        "message": f"Репозиторий склонирован в {dest}, но для установки зависимостей требуется Python в PATH."}
-            r2 = subprocess.run(steps_plan[1], capture_output=True, text=True, timeout=600, shell=False)
+                        "message": (f"Репозиторий склонирован в {dest}, но не найден рабочий Python "
+                                    "для установки зависимостей. Установите Python 3 или задайте "
+                                    "NOAH_ENGINE_PYTHON.")}
+            if venv_command:
+                venv_result = subprocess.run(
+                    venv_command, capture_output=True, text=True, timeout=300, shell=False,
+                )
+                if venv_result.returncode != 0 or not venv_python.is_file():
+                    venv_fallback = True
+                    shutil.rmtree(venv_dir, ignore_errors=True)
+                    if not py_exe:
+                        return {"ok": False, "path": str(dest),
+                                "message": ("Не удалось создать .venv для MoneyPrinterTurbo и "
+                                            "нет рабочего Python для запасной установки.")}
+                    pip_command = [py_exe, "-m", "pip", "install", "-r", str(req_f)]
+                else:
+                    engine_venv_python = venv_python
+            r2 = subprocess.run(pip_command, capture_output=True, text=True, timeout=600, shell=False)
             if r2.returncode != 0:
                 return {"ok": False, "path": str(dest),
                         "message": f"Репозиторий склонирован в {dest}, но pip install завершился с ошибкой: {(r2.stderr or r2.stdout)[:300]}"}
@@ -1699,7 +1743,12 @@ def studio_engine_install(engine: str = "comfyui", target_dir: str = "", dry_run
             from urllib.parse import urlparse as _up
             mp_port = _up(_cfg()["moneyprinter"]).port or 8085
             _ensure_moneyprinter_port(dest, mp_port)
-        return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}."}
+        install_note = ""
+        if req_f.is_file() and engine_venv_python and not venv_fallback:
+            install_note = " Зависимости установлены в изолированное окружение движка."
+        elif req_f.is_file() and venv_fallback:
+            install_note = " .venv недоступно; зависимости установлены в Python приложения."
+        return {"ok": True, "path": str(dest), "message": f"Движок {folder_name} установлен в {dest}.{install_note}"}
     except Exception as exc:
         return {"ok": False, "message": f"Ошибка установки {folder_name}: {exc}"}
 
