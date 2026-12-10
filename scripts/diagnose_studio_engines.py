@@ -748,7 +748,7 @@ def main() -> int:
         "",
         "## MoneyPrinterTurbo generation",
         "",
-        "**Not submitted.** Its video-generation route may invoke configured external LLM, TTS, or media providers and create billable jobs. Startup and the read-only `/api/v1/config` health check are the safe boundary used here.",
+        "**Not submitted.** Its video-generation route may invoke configured external LLM, TTS, or media providers and create billable jobs. Startup and the read-only loopback API health check are the safe boundary used here.",
         "",
     ])
 
