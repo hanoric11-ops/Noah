@@ -15,7 +15,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 try:
     from send2trash import send2trash

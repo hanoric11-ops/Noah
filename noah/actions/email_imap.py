@@ -22,7 +22,7 @@ import imaplib
 import re
 import smtplib
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 MAIL_PRESETS: dict[str, dict] = {
     "yandex": {

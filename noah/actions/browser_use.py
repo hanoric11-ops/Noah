@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 from noah.config import load as _load_cfg
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется

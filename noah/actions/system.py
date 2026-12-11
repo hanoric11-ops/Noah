@@ -26,7 +26,7 @@ def _resource_file(*parts: str) -> Path:
     if cand_res.exists():
         return cand_res
     return BASE_DIR.joinpath(*parts)
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.actions.files import _norm, _fmt_size
 
 try:

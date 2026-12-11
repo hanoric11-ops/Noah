@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import quote_plus
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 _MUSIC_SERVICES: dict[str, str] = {
     "yandex": "https://music.yandex.ru/search?text={q}",

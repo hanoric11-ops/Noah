@@ -21,7 +21,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Подозреваемые паттерны (без shell-вызовов)

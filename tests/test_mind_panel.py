@@ -64,13 +64,16 @@ def test_panel_mind_graph_block():
 
 def test_core_mind_protocol():
     text = _read(CORE)
-    # протокол в списке известных типов
+    handler = _read("noah/core_handlers/mind.py")
+    # протокол в списке известных типов и делегирование в feature handler
     for mtype in ("mind.status", "mind.list", "mind.action"):
         assert mtype in text
     assert '"mind.status",' in text and '"mind.list",' in text
     assert '"mind.action",' in text
-    # обработка в _process_bus_message
-    assert 'if msg_type == "mind.status":' in text
-    assert 'if msg_type == "mind.list":' in text
-    assert 'if msg_type == "mind.action":' in text
-    assert "evolve_enabled()" in text  # флаг саморазвития для панели
+    assert 'if msg_type in {"mind.status", "mind.list", "mind.action"}:' in text
+    assert "handle_mind(core, bus, message)" in text
+    # обработка находится в выделенном handler, контракт ответов не изменился
+    assert 'if msg_type == "mind.status":' in handler
+    assert 'if msg_type == "mind.list":' in handler
+    assert 'if msg_type == "mind.action":' in handler
+    assert "evolve_enabled()" in handler  # флаг саморазвития для панели

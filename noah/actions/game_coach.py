@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from noah import DATA_DIR
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def game_coach(

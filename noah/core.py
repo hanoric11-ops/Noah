@@ -5661,324 +5661,61 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             bus.send(core._stats_payload())
             return
 
-        if msg_type in ("skills.plugins", "skills.reload", "skills.toggle",
-                        "skills.install", "skills.uninstall"):
-            from noah.skills import _registry as _sk_reg, reload_registry as _sk_reload
-            if msg_type == "skills.plugins":
-                reg = _sk_reg()
-                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
-                          "total_skills": len(reg.list_skills())})
-                return
-            if msg_type == "skills.reload":
-                reg = _sk_reload()
-                bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
-                          "total_skills": len(reg.list_skills())})
-                bus.send({"type": "skills.hotplug_result", "ok": True,
-                          "message": f"Реестр навыков перезагружен ({len(reg.list_skills())})."})
-                return
-            from noah.user_isolation import resolve_memory_scope
-            _sk_scope = resolve_memory_scope(
-                message,
-                default_profile=getattr(core, "_profile", "default"),
-                data_dir=app_data_dir(),
-            )
-            if _sk_scope.tier != "owner":
-                bus.send({"type": "skills.hotplug_result", "ok": False,
-                          "message": "Управление плагинами навыков доступно только владельцу."})
-                return
-            reg = _sk_reg()
-            ok = False
-            msg_out = ""
-            if msg_type == "skills.toggle":
-                ok, msg_out = reg.set_enabled(
-                    str(message.get("name", "") or ""),
-                    bool(message.get("enabled", True)),
-                )
-            elif msg_type == "skills.install":
-                ok, msg_out = reg.install_plugin(str(message.get("path", "") or ""))
-            elif msg_type == "skills.uninstall":
-                ok, msg_out = reg.uninstall_plugin(str(message.get("name", "") or ""))
-            bus.send({"type": "skills.hotplug_result", "ok": ok, "message": msg_out})
-            bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
-                      "total_skills": len(reg.list_skills())})
+        if msg_type in {
+            "skills.plugins", "skills.reload", "skills.toggle",
+            "skills.install", "skills.uninstall",
+        }:
+            from noah.core_handlers.skills import handle_skills
+            handle_skills(core, bus, message)
             return
 
-        if msg_type in ("game.status", "game.connect", "game.command",
-                        "game.state", "game.disconnect"):
-            from noah.game_bridge import get_bridge as _get_game_bridge
-            gb = _get_game_bridge()
-            if msg_type == "game.status":
-                bus.send({"type": "game.status", "state": gb.status()})
-                return
-            if msg_type == "game.state":
-                st = gb.update_state(message.get("state") or message)
-                bus.send({"type": "game.status", "state": st})
-                return
-            if msg_type == "game.disconnect":
-                ok, msg_out = gb.disconnect()
-                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
-                bus.send({"type": "game.status", "state": gb.status()})
-                return
-            from noah.user_isolation import resolve_memory_scope
-            _g_scope = resolve_memory_scope(
-                message,
-                default_profile=getattr(core, "_profile", "default"),
-                data_dir=app_data_dir(),
-            )
-            if _g_scope.tier != "owner":
-                bus.send({"type": "game.result", "ok": False,
-                          "message": "Управление игровым мостом доступно только владельцу."})
-                return
-            if msg_type == "game.connect":
-                ok, msg_out = gb.connect(
-                    game=str(message.get("game", "minecraft") or "minecraft"),
-                    host=str(message.get("host", "127.0.0.1") or "127.0.0.1"),
-                    port=int(message.get("port", 25575) or 25575),
-                )
-                bus.send({"type": "game.result", "ok": ok, "message": msg_out})
-                bus.send({"type": "game.status", "state": gb.status()})
-                return
-            if msg_type == "game.command":
-                ok, msg_out, item = gb.enqueue_command(
-                    command=str(message.get("command", "") or ""),
-                    args=message.get("args") if isinstance(message.get("args"), dict) else None,
-                )
-                bus.send({"type": "game.result", "ok": ok, "message": msg_out, "item": item})
-                bus.send({"type": "game.status", "state": gb.status()})
-                return
-
-        if msg_type in ("gateway.status", "gateway.inbound", "a2a.message"):
-            from noah.gateway import get_gateway as _get_gw, handle_a2a_envelope as _handle_a2a
-            gw = _get_gw(data_dir=app_data_dir())
-            if msg_type == "gateway.status":
-                bus.send({"type": "gateway.status", "state": gw.status()})
-                return
-            if msg_type == "gateway.inbound":
-                res = gw.dispatch_incoming(
-                    channel=str(message.get("channel") or "external"),
-                    sender_id=str(message.get("sender_id") or ""),
-                    text=str(message.get("text") or message.get("content") or ""),
-                    core=core,
-                    profile=str(message.get("profile") or ""),
-                    chat_id=str(message.get("chat_id") or ""),
-                    data_dir=app_data_dir(),
-                )
-                bus.send({"type": "gateway.reply", **res})
-                return
-            if msg_type == "a2a.message":
-                env = message.get("envelope") if isinstance(message.get("envelope"), dict) else message
-                sec = message.get("secret")
-                res = _handle_a2a(
-                    env,
-                    secret=str(sec) if sec is not None else None,
-                    core=core,
-                    data_dir=app_data_dir(),
-                    gateway=gw,
-                )
-                bus.send({"type": "a2a.reply", **res})
-                return
-
-        if msg_type == "reminders.list":
-            items = core._reminders.pending(limit=30) if core._reminders else []
-            bus.send({"type": "reminders.list", "items": items})
+        if msg_type in {
+            "game.status", "game.connect", "game.command",
+            "game.state", "game.disconnect",
+        }:
+            from noah.core_handlers.game import handle_game
+            handle_game(core, bus, message)
             return
 
-        if msg_type in ("reminders.add", "reminders.remove"):
-            _r = core._reminder_mutate(msg_type, message)
-            bus.send({"type": "reminders.result", **_r})
-            items = core._reminders.pending(limit=30) if core._reminders else []
-            bus.send({"type": "reminders.list", "items": items})
-            bus.send(core._stats_payload())
+        if msg_type in {"gateway.status", "gateway.inbound", "a2a.message"}:
+            from noah.core_handlers.gateway import handle_gateway
+            handle_gateway(core, bus, message)
             return
 
-        if msg_type == "notifications.list":
-            items = (core._reminders.notifications(limit=60)
-                     if core._reminders else [])
-            bus.send({"type": "notifications.list", "items": items})
+        if msg_type in {
+            "reminders.list", "reminders.add", "reminders.remove",
+            "notifications.list", "notifications.clear",
+        }:
+            from noah.core_handlers.reminders import handle_reminders
+            handle_reminders(core, bus, message)
             return
 
-        if msg_type == "notifications.clear":
-            n = core._reminders.clear_notifications() if core._reminders else 0
-            bus.send({"type": "notifications.list", "items": [],
-                      "cleared": n})
-            return
-
-        if msg_type == "profile.switch":
-            _r = core._switch_profile(str(message.get("name", "") or ""))
-            if hasattr(core, "_clear_answer_cache"):
-                core._clear_answer_cache()
-            bus.send({"type": "profile.changed", **_r})
-            if getattr(core, "_memory", None) is not None:
-                try:
-                    bus.send({"type": "memory.sessions",
-                              "items": core._memory.list_sessions(limit=40),
-                              "current": core._memory.session})
-                except Exception:
-                    pass
-            return
-
-        if msg_type == "profiles.edit":
-            _r = core._edit_profile(message)
-            bus.send({"type": "profiles.edited", **_r})
-            if _r.get("ok"):
-                bus.send(core._stats_payload())
-            return
-
-        if msg_type == "profiles.delete":
-            _r = core._delete_profile(str(message.get("name", "") or ""))
-            bus.send({"type": "profiles.deleted", **_r})
-            if _r.get("ok"):
-                bus.send(core._stats_payload())
+        if msg_type in {"profile.switch", "profiles.edit", "profiles.delete"}:
+            from noah.core_handlers.profiles import handle_profiles
+            handle_profiles(core, bus, message)
             return
 
         if msg_type == "quick.run":
-            _r = core._quick_run(str(message.get("name", "") or ""),
-                                 message.get("args") if isinstance(message.get("args"), dict) else None)
-            bus.send({"type": "action.executed", **_r})
+            from noah.core_handlers.quick_actions import handle_quick_action
+            handle_quick_action(core, bus, message)
             return
 
-        if msg_type in ("files.open", "files.search", "files.smart_search",
-                        "files.rescan", "files.status"):
-            _r = core._files_action(msg_type, message)
-            if msg_type == "files.status":
-                bus.send({"type": "files.status", "status": _r.get("status", {})})
-            else:
-                bus.send({"type": "files.results", **_r})
-                if msg_type == "files.rescan":
-                    bus.send({"type": "files.status", "status": _r.get("status", {})})
-                    bus.send(core._stats_payload())
+        if msg_type in {
+            "files.open", "files.search", "files.smart_search",
+            "files.rescan", "files.status",
+        }:
+            from noah.core_handlers.files import handle_files
+            handle_files(core, bus, message)
             return
 
         if msg_type == "clip.copied":
-            txt = str(message.get("text", "") or "")
-            if txt and core._cliplog_path:
-                try:
-                    from noah.cliplog import ClipStore
-                    st = ClipStore(str(core._cliplog_path))
-                    try:
-                        st.add(txt)
-                    finally:
-                        st.close()
-                except Exception:
-                    pass
+            from noah.core_handlers.clipboard import handle_clipboard
+            handle_clipboard(core, bus, message)
             return
 
-        # ---- v0.33.13: панель «Разум» — память/идеи/модули ----
-        if msg_type == "mind.status":
-            if core._mind is None:
-                bus.send({"type": "mind.status", "ok": False,
-                          "message": "Разум недоступен"})
-            else:
-                _r = core._mind.mind_action("status")
-                # явный флаг саморазвития — для переключателя на панели
-                try:
-                    _r["evolve"] = bool(core._mind.evolution.evolve_enabled())
-                except Exception:
-                    _r["evolve"] = False
-                bus.send({"type": "mind.status", "ok": True, "data": _r})
-            return
-        if msg_type == "mind.list":
-            kind = str(message.get("kind", "") or "").lower()
-            if core._mind is None:
-                bus.send({"type": "mind.list", "kind": kind, "ok": False,
-                          "items": [], "message": "Разум недоступен"})
-            else:
-                _r = core._mind.mind_action("status")
-                _items = []
-                if kind in ("notes", "memory"):
-                    _items = core._mind.knowledge.notes(limit=int(message.get("limit", 100)))
-                elif kind == "ideas":
-                    _items = core._mind.evolution.ideas(
-                        status=message.get("status"),
-                        limit=int(message.get("limit", 50)))
-                elif kind == "reflections":
-                    _items = core._mind.knowledge.reflections(
-                        limit=int(message.get("limit", 10)))
-                elif kind == "modules":
-                    _items = core._mind.modules.list_modules()
-                bus.send({"type": "mind.list", "kind": kind, "ok": True,
-                          "items": _items, "summary": _r})
-            return
-        if msg_type == "mind.action":
-            action = str(message.get("action", "") or "").lower()
-            if core._mind is None:
-                bus.send({"type": "mind.result", "action": action, "ok": False,
-                          "message": "Разум недоступен"})
-            elif action in ("graph_snapshot", "graph_sync"):
-                from noah.knowledge_graph_view import (
-                    collect_graph_snapshot,
-                    sync_personal_to_graph,
-                )
-                q = str(message.get("query") or message.get("name") or "").strip()
-                personal = getattr(core, "_personal", None)
-                semantic = getattr(core._mind, "semantic", None)
-                sync_res = {"added_edges": 0, "notes_scanned": 0}
-                if action == "graph_sync":
-                    sync_res = sync_personal_to_graph(
-                        core._mind.knowledge, personal=personal, semantic=semantic
-                    )
-                snap = collect_graph_snapshot(
-                    core._mind.knowledge,
-                    personal=personal,
-                    semantic=semantic,
-                    query=q,
-                    auto_sync=(action == "graph_snapshot"),
-                )
-                if action == "graph_sync":
-                    snap["synced"] = sync_res
-                bus.send({
-                    "type": "mind.result",
-                    "action": action,
-                    "ok": True,
-                    "result": {"status": "ok", "snapshot": snap},
-                })
-            else:
-                # передаём аргументы Разума (без action/type/origin/kind)
-                kw = {k: v for k, v in message.items()
-                      if k not in ("type", "origin", "action")}
-                if action == "daily_digest":
-                    try:
-                        from noah.home_widgets import HomeWidgetsStore
-                        hw = HomeWidgetsStore(
-                            data_dir=getattr(core, "_home_widgets_dir", None),
-                            profile=str(getattr(core, "_profile", "default") or "default"),
-                        )
-                        kw.setdefault("parked_tasks", hw.list_parked())
-                    except Exception:
-                        pass
-                    if getattr(core, "_reminders", None) is not None:
-                        try:
-                            kw.setdefault("reminders", core._reminders.pending(limit=10))
-                        except Exception:
-                            pass
-                if action == "review_now" or (action == "run_module" and kw.get("confirmed")):
-                    kw.setdefault("sync", True)
-                _r = core._mind.mind_action(action, **kw)
-                # Сразу освежаем состояние, заметки и идеи для панели Разума
-                # (до mind.result, чтобы последним сообщением шины всегда был mind.result)
-                if action in ("remember", "edit", "forget", "idea_add", "approve_idea",
-                              "done_idea", "reject_idea", "evolve_on", "evolve_off",
-                              "review_now", "run_module"):
-                    try:
-                        _st = core._mind.mind_action("status")
-                        try:
-                            _st["evolve"] = bool(core._mind.evolution.evolve_enabled())
-                        except Exception:
-                            _st["evolve"] = False
-                        bus.send({"type": "mind.status", "ok": True, "data": _st})
-                        bus.send({"type": "mind.list", "kind": "notes", "ok": True,
-                                  "items": core._mind.knowledge.notes(limit=100),
-                                  "summary": _st})
-                        bus.send({"type": "mind.list", "kind": "ideas", "ok": True,
-                                  "items": core._mind.evolution.ideas(limit=50),
-                                  "summary": _st})
-                        bus.send({"type": "mind.list", "kind": "modules", "ok": True,
-                                  "items": core._mind.modules.list_modules(),
-                                  "summary": _st})
-                    except Exception:
-                        pass
-                bus.send({"type": "mind.result", "action": action,
-                          "ok": _r.get("status") == "ok", "result": _r})
+        if msg_type in {"mind.status", "mind.list", "mind.action"}:
+            from noah.core_handlers.mind import handle_mind
+            handle_mind(core, bus, message)
             return
 
         # ---- Пул агентов, IPW-метрики, MCP-мост ----
@@ -6380,27 +6117,8 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             return
 
         if msg_type == "archmap.action":
-            act = str(message.get("action", "status") or "status").strip().lower()
-            from noah.actions.archmap import archmap_generate, archmap_status
-            if act == "generate":
-                msg_out = archmap_generate(
-                    fmt=str(message.get("fmt", "svg") or "svg"),
-                    repo_path=str(message.get("repo_path", "") or ""),
-                    description=str(message.get("description", "") or ""),
-                )
-            else:
-                msg_out = archmap_status()
-            from noah.actions.archmap import _out_dir
-            out_dir = _out_dir()
-            arch_ok = not ("ошибка" in msg_out.lower())
-            bus.send({
-                "type": "archmap.result",
-                "ok": arch_ok,
-                "action": act,
-                "message": msg_out,
-                "svg_path": os.path.join(out_dir, "archmap.svg"),
-                "html_path": os.path.join(out_dir, "archmap.html"),
-            })
+            from noah.core_handlers.archmap import handle_archmap
+            handle_archmap(core, bus, message)
             return
 
         if msg_type == "security.action":

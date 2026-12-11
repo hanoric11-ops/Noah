@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def helix_status() -> str:

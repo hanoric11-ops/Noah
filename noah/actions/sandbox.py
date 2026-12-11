@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
 
 TIMEOUT_S = 20

@@ -22,7 +22,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.backup import backups_dir, resolve_backup_root
 from noah.paths import app_data_dir, safe_zip_write
 

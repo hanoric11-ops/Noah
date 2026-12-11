@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.voice_director import EMOTION_PRESETS, Qwen3TTSStudio, get_latency_profiler, parse_speech_script
 from noah.voice_engine import BLUE_VOICES
 

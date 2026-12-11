@@ -36,7 +36,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) NoahAssistant/0.6 Chrome/124.0 Safari/537.36")

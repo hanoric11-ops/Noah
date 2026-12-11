@@ -45,7 +45,7 @@ import re
 import shutil
 import time
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
 
 _SLUG_RE = re.compile(r"[^a-zA-Zа-яА-Я0-9_-]+")

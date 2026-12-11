@@ -7,7 +7,7 @@
 from datetime import datetime
 
 from noah import DATA_DIR
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah import config as cfgmod
 from noah.screensense import ScreenWatcher
 

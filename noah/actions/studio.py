@@ -62,7 +62,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 DEFAULT_COMFY = "http://127.0.0.1:8188"
 DEFAULT_MONEYPRINTER = "http://127.0.0.1:8085"

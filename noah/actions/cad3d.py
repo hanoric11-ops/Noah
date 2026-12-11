@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.cad3d import CAD_PRESETS, eval_pipe, export_glb, export_obj, export_stl, export_svg
 from noah.paths import app_data_dir
 

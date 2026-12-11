@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from noah import DATA_DIR
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def companion_life_status(action: str = "status", minutes: int = 60) -> str:

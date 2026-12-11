@@ -17,7 +17,7 @@ import json
 import os
 import re
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
 
 _IMPORT_RE = re.compile(r"^\s*(?:from\s+([a-zA-Z0-9_\.]*)\s+import|import\s+([a-zA-Z0-9_\.]+))")
