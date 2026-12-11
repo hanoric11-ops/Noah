@@ -24,6 +24,30 @@ def _stub_library(abi_symbol: str, required_symbols: tuple[str, ...], version: i
     return lib
 
 
+def test_native_file_count_falls_back_for_non_utf8_posix_paths(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    import pytest
+    from noah import native_core
+
+    if os.name == "nt":
+        pytest.skip("Windows paths are Unicode; POSIX-only surrogateescape case")
+
+    root_bytes = os.fsencode(tmp_path) + b"/invalid_\xff_name"
+    os.mkdir(root_bytes)
+    with open(root_bytes + b"/item.txt", "wb") as stream:
+        stream.write(b"x")
+    root = Path(os.fsdecode(root_bytes))
+
+    class _UnexpectedNativeCall:
+        def noah_index_count_files(self, *_args):
+            pytest.fail("non-UTF-8 paths must use the Python fallback")
+
+    monkeypatch.setattr(native_core._NAT, "index", _UnexpectedNativeCall())
+    assert native_core.count_files_fast(root) == 1
+
+
 def test_native_loader_requires_matching_abi_and_core_entrypoints(tmp_path, monkeypatch):
     from noah import native_core
 

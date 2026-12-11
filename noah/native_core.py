@@ -415,9 +415,21 @@ def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     if not p.is_dir():
         return -1
     if _NAT.index is not None:
-        res = int(_NAT.index.noah_index_count_files(str(p).encode("utf-8"), int(max_depth)))
-        if res >= 0:
-            return res
+        try:
+            root_utf8 = str(p).encode("utf-8")
+        except UnicodeEncodeError:
+            # POSIX permits filenames that are not valid UTF-8; the Python
+            # filesystem walker can still enumerate them via surrogateescape.
+            root_utf8 = None
+        if root_utf8 is not None:
+            try:
+                res = int(_NAT.index.noah_index_count_files(
+                    root_utf8, int(max_depth),
+                ))
+                if res >= 0:
+                    return res
+            except (OverflowError, TypeError, ValueError):
+                pass
     total = 0
     base_depth = len(p.resolve().parts)
     for cur_root, dirs, files in os.walk(p):

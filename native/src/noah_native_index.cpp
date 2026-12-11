@@ -5,14 +5,17 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 namespace fs = std::filesystem;
 
 namespace {
-bool is_ignored_dir(std::string_view name) noexcept {
-    return name == ".git" || name == ".venv" || name == "node_modules" ||
-           name == "__pycache__" || name == ".pytest_cache" || name == "build" || name == "dist";
+bool is_ignored_dir(std::u8string_view name) noexcept {
+    return name == u8".git" || name == u8".venv" || name == u8"node_modules" ||
+           name == u8"__pycache__" || name == u8".pytest_cache" ||
+           name == u8"build" || name == u8"dist";
 }
 }  // namespace
 
@@ -50,37 +53,49 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_contains_ci_ascii(const char* haystac
     return 0;
 }
 
-NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(const char* root_utf8, std::int32_t max_depth) noexcept {
+NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(
+    const char* root_utf8,
+    std::int32_t max_depth
+) noexcept {
     if (!root_utf8 || !*root_utf8) return -1;
-    std::error_code ec;
-    const fs::path root = fs::u8path(root_utf8);
-    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return -1;
+    try {
+        std::error_code ec;
+        const fs::path root = fs::u8path(root_utf8);
+        if (!fs::exists(root, ec) || ec || !fs::is_directory(root, ec) || ec) return -1;
 
-    std::int64_t total = 0;
-    fs::recursive_directory_iterator it(
-        root,
-        fs::directory_options::skip_permission_denied,
-        ec
-    );
-    fs::recursive_directory_iterator end;
-    for (; it != end; it.increment(ec)) {
-        if (ec) {
-            ec.clear();
-            continue;
-        }
-        if (max_depth > 0 && it.depth() > max_depth) {
-            it.disable_recursion_pending();
-            continue;
-        }
-        const fs::directory_entry& ent = *it;
-        if (ent.is_directory(ec)) {
-            const std::string fname = ent.path().filename().string();
-            if (is_ignored_dir(fname)) {
-                it.disable_recursion_pending();
+        std::int64_t total = 0;
+        fs::recursive_directory_iterator it(
+            root,
+            fs::directory_options::skip_permission_denied,
+            ec
+        );
+        if (ec) return -1;
+        const fs::recursive_directory_iterator end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) {
+                ec.clear();
+                continue;
             }
-        } else if (ent.is_regular_file(ec)) {
-            ++total;
+
+            const fs::directory_entry& ent = *it;
+            std::error_code type_ec;
+            if (ent.is_directory(type_ec)) {
+                if (type_ec) continue;
+                const std::u8string filename = ent.path().filename().u8string();
+                // Python's os.walk fallback counts files at max_depth, but
+                // does not descend into directories at that depth.
+                if (is_ignored_dir(filename) ||
+                    (max_depth > 0 && it.depth() >= max_depth)) {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            if (type_ec) continue;
+            if (ent.is_regular_file(type_ec) && !type_ec) ++total;
         }
+        return total;
+    } catch (...) {
+        // Exceptions must not cross the optional C ABI boundary.
+        return -1;
     }
-    return total;
 }
