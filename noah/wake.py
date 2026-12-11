@@ -345,6 +345,21 @@ class WakeListener:
         a = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
         return a
 
+    def _to_float_with_rms(self, raw: bytes):
+        """Decode a 16 kHz PCM16 frame and compute its RMS in one native pass."""
+        from noah import native_core
+        return native_core.pcm16le_to_float32_with_rms(raw)
+
+    def _decode_frame(self, raw: bytes):
+        """Return a 16 kHz float32 frame and its RMS in signed-16-bit units."""
+        if int(self._rate) == 16000:
+            return self._to_float_with_rms(raw)
+
+        import numpy as np
+        audio = self._resample(self._to_float(raw), self._rate, 16000)
+        rms = float(np.sqrt(np.mean(audio * audio)) * 32768.0) if len(audio) else 0.0
+        return audio, rms
+
     def _resample(self, a, src: int, dst: int = 16000):
         import numpy as np
         m = len(a)
@@ -840,15 +855,13 @@ class WakeListener:
                                        f"{len(raw)} байт/кадр, {self._rate} Гц")
             if frame_bytes is None:
                 frame_bytes = max(64, int(self._rate * _FRAME_MS / 1000)) * 2
-            a = self._to_float(raw)
-            if self._rate != 16000:
-                a = self._resample(a, self._rate, 16000)
+            a, frame_rms = self._decode_frame(raw)
             # Пока рот занят: обычные команды не слушаем (анти-эхо), но ловим явный перебой «Стоп / Хватит!»
             if voice_engine.ENGINE.mouth_busy.is_set():
                 was_mouth_busy = True
                 last_mouth_busy_t = time.time()
                 if self._on_barge_in is not None:
-                    b_rms = (float(np.sqrt(np.mean(a * a)) * 32768.0) if len(a) else 0.0)
+                    b_rms = frame_rms
                     b_noise = noise if noise is not None else max(b_rms, 5.0)
                     b_thr = max(b_noise * max(min(self._noise_factor, 2.2), 1.9), abs_min * 0.80)
                     if b_rms > b_thr:
@@ -904,8 +917,7 @@ class WakeListener:
             # речью: на живой записи хозяина 09.11 «речью» оказались 97 %
             # кадров (шум 51–66 ед. × гейн 3.4 > порог 120).
             raw_a = a
-            rms = (float(np.sqrt(np.mean(raw_a * raw_a)) * 32768.0)
-                   if len(raw_a) else 0.0)
+            rms = frame_rms
             # v0.25.1: в Whisper уходит СЫРОЙ фрагмент, а громкость выравнивает
             # _normalize_segment() на целом фрагменте. Покадровый гейн с
             # оглядкой на пик «дышал» (×1.0 на громком слоге, ×1.7 на тихом)
