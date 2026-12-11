@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Opt-in benchmark of Native Core PCM16LE decode/decimation plus RMS.
+"""Opt-in benchmark of Native Core PCM16LE decode, decimation, and resampling.
 
-Measures the full Python wrapper path, including ctypes/NumPy allocation. It
-checks native/fallback output parity before timing. It does not access audio
-devices or change system volume.
+Measures Python-facing native paths and NumPy fallbacks, including the cached
+WakeListener resampler. It checks output parity before timing. It does not
+access audio devices or change system volume.
 """
 from __future__ import annotations
 
@@ -41,7 +41,15 @@ def _parser() -> argparse.ArgumentParser:
         nargs="+",
         default=[2, 3],
         metavar="STEP",
-        help="additional input-to-16 kHz ratios to benchmark (default: 2 3)",
+        help="input-to-16 kHz integer decimation ratios (default: 2 3)",
+    )
+    parser.add_argument(
+        "--linear-resample-rates",
+        type=int,
+        nargs="+",
+        default=[22050, 44100],
+        metavar="HZ",
+        help="non-integer source rates to benchmark (default: 22050 44100)",
     )
     parser.add_argument(
         "--iterations",
@@ -77,6 +85,14 @@ def _set_native_enabled(native_core, enabled: bool) -> dict:
     else:
         os.environ["NOAH_DISABLE_NATIVE"] = "1"
     return native_core.reload_native()
+
+
+def _wake_numpy_linear_resample(listener, frame: bytes, source_rate: int, np):
+    """Measure the existing cached WakeListener NumPy fallback path."""
+    source = listener._to_float(frame)
+    audio = listener._resample(source, source_rate, 16000)
+    rms = float(np.sqrt(np.mean(audio * audio)) * 32768.0) if len(audio) else 0.0
+    return audio, rms
 
 
 def _median_ns_per_call(
@@ -115,10 +131,16 @@ def main(argv: list[str] | None = None) -> int:
     if any(count * step > MAX_SAMPLE_COUNT
            for count in args.sample_counts for step in args.decimation_steps):
         parser.error(f"decimated source frames must not exceed {MAX_SAMPLE_COUNT} samples")
+    if any(rate <= 16000 or rate % 16000 == 0 for rate in args.linear_resample_rates):
+        parser.error("--linear-resample-rates must be >16000 and not divisible by 16000")
+    if any(round(count * rate / 16000) > MAX_SAMPLE_COUNT
+           for count in args.sample_counts for rate in args.linear_resample_rates):
+        parser.error(f"linearly resampled source frames must not exceed {MAX_SAMPLE_COUNT} samples")
 
     try:
         import numpy as np
         from noah import native_core
+        from noah.wake import WakeListener
     except ImportError as exc:
         print(
             f"Native Core benchmark requires NumPy in the active Python environment: {exc}",
@@ -129,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     original_disable = os.environ.get("NOAH_DISABLE_NATIVE")
     rows: list[tuple[int, float, float]] = []
     decimation_rows: list[tuple[int, int, float, float]] = []
+    resample_rows: list[tuple[int, int, int, float, float]] = []
     try:
         native_status = _set_native_enabled(native_core, True)
         if not native_status.get("io_pcm16le_decode_loaded"):
@@ -139,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         if not native_status.get("io_pcm16le_decimate_loaded"):
             raise RuntimeError("Native PCM16LE decimator is unavailable; rebuild Native Core")
+        if not native_status.get("io_pcm16le_resample_loaded"):
+            raise RuntimeError("Native PCM16LE resampler is unavailable; rebuild Native Core")
 
         for sample_count in args.sample_counts:
             frame = _make_pcm16le(sample_count)
@@ -211,6 +236,58 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 decimation_rows.append((output_samples, step, native_ns, python_ns))
 
+        for requested_output_samples in args.sample_counts:
+            for source_rate in args.linear_resample_rates:
+                source_samples = max(
+                    1, int(round(requested_output_samples * source_rate / 16000)),
+                )
+                frame = _make_pcm16le(source_samples)
+                native_resample = lambda data, rate=source_rate: (
+                    native_core.pcm16le_resample_linear_to_float32_with_rms(
+                        data, rate, 16000,
+                    )
+                )
+                native_audio, native_rms = native_resample(frame)
+                actual_output_samples = len(native_audio)
+
+                _set_native_enabled(native_core, False)
+                fallback_listener = WakeListener.__new__(WakeListener)
+                python_resample = lambda data, rate=source_rate, listener=fallback_listener: (
+                    _wake_numpy_linear_resample(listener, data, rate, np)
+                )
+                python_audio, python_rms = python_resample(frame)
+                if not np.allclose(native_audio, python_audio, rtol=0.0, atol=1e-7):
+                    raise RuntimeError(
+                        f"Linear resample parity failed for {source_rate} Hz, "
+                        f"{source_samples} input samples"
+                    )
+                if not math.isclose(native_rms, python_rms, rel_tol=0.0, abs_tol=0.002):
+                    raise RuntimeError(
+                        f"Resampled RMS parity failed for {source_rate} Hz, "
+                        f"{source_samples} input samples"
+                    )
+
+                _set_native_enabled(native_core, True)
+                native_ns = _median_ns_per_call(
+                    native_resample,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
+                _set_native_enabled(native_core, False)
+                python_ns = _median_ns_per_call(
+                    python_resample,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
+                resample_rows.append((
+                    source_rate, source_samples, actual_output_samples,
+                    native_ns, python_ns,
+                ))
+
         print("Native Core PCM16LE decode + RMS (median; full wrapper path)")
         print(f"iterations/repeat={args.iterations}, repeats={args.repeats}, warmup={args.warmup}")
         print("samples  frame_ms  native_us/call  fallback_us/call  speedup")
@@ -232,6 +309,17 @@ def main(argv: list[str] | None = None) -> int:
                 f"{output_samples:11d}  {16 * step:9d}  {frame_ms:8.2f}  "
                 f"{native_ns / 1000:14.3f}  {python_ns / 1000:16.3f}  "
                 f"{speedup:6.2f}x"
+            )
+
+        print("\nNative Core linear PCM16LE resampling to 16 kHz")
+        print("input_khz  in_samples  out_samples  frame_ms  native_us/call  fallback_us/call  speedup")
+        for source_rate, source_samples, output_samples, native_ns, python_ns in resample_rows:
+            frame_ms = output_samples / 16.0
+            speedup = python_ns / native_ns if native_ns else math.inf
+            print(
+                f"{source_rate / 1000:9.2f}  {source_samples:10d}  {output_samples:11d}  "
+                f"{frame_ms:8.2f}  {native_ns / 1000:14.3f}  "
+                f"{python_ns / 1000:16.3f}  {speedup:6.2f}x"
             )
         print("Informational only: timings vary by host; no performance threshold is enforced.")
         return 0

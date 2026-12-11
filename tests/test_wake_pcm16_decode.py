@@ -40,3 +40,42 @@ def test_wake_non_16khz_integer_ratio_decode_keeps_resampling_semantics():
         expected_rms = float(np.sqrt(np.mean(expected * expected)) * 32768.0)
         assert np.array_equal(audio, expected)
         assert abs(rms - expected_rms) < 0.002
+
+
+def test_wake_44100_decode_uses_linear_resample_contract():
+    import os
+
+    import numpy as np
+
+    from noah import native_core
+    from noah.wake import WakeListener
+
+    listener = WakeListener.__new__(WakeListener)
+    listener._rate = 44100
+    samples = np.arange(-441, 441, dtype=np.int16)
+    raw = samples.astype("<i2").tobytes() + b"\x7f"
+    old_disable = os.environ.get("NOAH_DISABLE_NATIVE")
+    try:
+        os.environ.pop("NOAH_DISABLE_NATIVE", None)
+        native_core.reload_native()
+        audio_native, rms_native = listener._decode_frame(raw)
+
+        os.environ["NOAH_DISABLE_NATIVE"] = "1"
+        native_core.reload_native()
+        audio_python, rms_python = listener._decode_frame(raw)
+    finally:
+        if old_disable is None:
+            os.environ.pop("NOAH_DISABLE_NATIVE", None)
+        else:
+            os.environ["NOAH_DISABLE_NATIVE"] = old_disable
+        native_core.reload_native()
+
+    source = samples.astype(np.float32) / 32768.0
+    output_count = max(1, int(round(len(samples) * 16000 / 44100.0)))
+    positions = np.linspace(0, len(samples) - 1, output_count)
+    expected = np.interp(positions, np.arange(len(samples)), source).astype(np.float32)
+    expected_rms = float(np.sqrt(np.mean(expected * expected)) * 32768.0)
+    assert np.allclose(audio_native, expected, rtol=0.0, atol=1e-7)
+    assert abs(rms_native - expected_rms) < 0.002
+    assert np.array_equal(audio_python, expected)
+    assert rms_python == expected_rms

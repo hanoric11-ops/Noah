@@ -66,6 +66,7 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert st_nat["io_pcm16le_loaded"] is True
     assert st_nat["io_pcm16le_decode_loaded"] is True
     assert st_nat["io_pcm16le_decimate_loaded"] is True
+    assert st_nat["io_pcm16le_resample_loaded"] is True
     assert st_nat["index_loaded"] is True
     assert st_nat["game_loaded"] is True
 
@@ -79,6 +80,12 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     selected_samples = samples[::3]
     assert decimated_nat.tolist() == [sample / 32768.0 for sample in selected_samples]
     assert abs(decimated_rms_nat - nc.rms_i16(selected_samples)) < 1e-9
+    resampled_nat, resampled_rms_nat = nc.pcm16le_resample_linear_to_float32_with_rms(
+        pcm16le, source_rate=44100,
+    )
+    assert resampled_nat.size == 3
+    assert resampled_nat[0] == samples[0] / 32768.0
+    assert abs(resampled_rms_nat - nc.rms_i16([0, 0, samples[-1]])) < 1e-9
     assert nc.pcm16le_decimate_to_float32_with_rms(bytes([0x7F]), step=3)[0].size == 0
     with pytest.raises(ValueError, match="positive integer"):
         nc.pcm16le_decimate_to_float32_with_rms(pcm16le, step=0)
@@ -100,6 +107,7 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert st_py["io_pcm16le_loaded"] is False
     assert st_py["io_pcm16le_decode_loaded"] is False
     assert st_py["io_pcm16le_decimate_loaded"] is False
+    assert st_py["io_pcm16le_resample_loaded"] is False
     assert st_py["index_loaded"] is False
     assert st_py["game_loaded"] is False
 
@@ -111,6 +119,14 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     )
     assert decimated_nat.tolist() == decimated_py.tolist()
     assert abs(decimated_rms_nat - decimated_rms_py) < 0.002
+    resampled_py, resampled_rms_py = nc.pcm16le_resample_linear_to_float32_with_rms(
+        pcm16le, source_rate=44100,
+    )
+    assert resampled_nat.size == resampled_py.size
+    assert max(abs(float(a) - float(b)) for a, b in zip(resampled_nat, resampled_py)) < 1e-7
+    assert abs(resampled_rms_nat - resampled_rms_py) < 0.002
+    with pytest.raises(ValueError, match="sample rates must be positive"):
+        nc.pcm16le_resample_linear_to_float32_with_rms(pcm16le, source_rate=0)
     assert nc.pcm16le_decimate_to_float32_with_rms(bytes([0x7F]), step=3)[0].size == 0
     assert nc.pcm16le_to_float32_with_rms(bytes([0x7F]))[0].size == 0
     assert abs(pcm_rms_nat - nc.rms_pcm16le(pcm16le)) < 1e-6

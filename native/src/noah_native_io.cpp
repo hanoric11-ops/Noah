@@ -110,6 +110,45 @@ NOAH_EXPORT std::int32_t noah_io_pcm16le_decimate_to_float32_with_rms(
     return output_count;
 }
 
+// Linear PCM16LE resampling for non-integer sample-rate ratios. output_count
+// is chosen by the caller to preserve Python's round/linspace sizing contract.
+NOAH_EXPORT std::int32_t noah_io_pcm16le_resample_linear_to_float32_with_rms(
+    const std::uint8_t* bytes,
+    std::int32_t byte_count,
+    std::int32_t output_count,
+    float* output,
+    std::int32_t output_capacity,
+    double* rms_i16
+) noexcept {
+    if (!rms_i16 || byte_count < 0 || output_count < 0 || output_capacity < 0) return -1;
+    const std::int32_t sample_count = byte_count / 2;
+    if (output_count > output_capacity ||
+        (output_count > 0 && (sample_count <= 0 || !bytes || !output))) return -1;
+
+    double acc = 0.0;
+    const double scale = output_count > 1
+        ? static_cast<double>(sample_count - 1) / static_cast<double>(output_count - 1)
+        : 0.0;
+    for (std::int32_t out_index = 0; out_index < output_count; ++out_index) {
+        const double source_pos = out_index + 1 == output_count
+            ? static_cast<double>(sample_count - 1)
+            : static_cast<double>(out_index) * scale;
+        const std::int32_t left_index = static_cast<std::int32_t>(source_pos);
+        const std::int32_t right_index = std::min(left_index + 1, sample_count - 1);
+        const double fraction = source_pos - static_cast<double>(left_index);
+        const double left = static_cast<double>(decode_pcm16le_sample(bytes, left_index)) / 32768.0;
+        const double right = static_cast<double>(decode_pcm16le_sample(bytes, right_index)) / 32768.0;
+        const float value = static_cast<float>(left + (right - left) * fraction);
+        output[out_index] = value;
+        const double value_d = static_cast<double>(value);
+        acc += value_d * value_d;
+    }
+    *rms_i16 = output_count > 0
+        ? std::sqrt(acc / static_cast<double>(output_count)) * 32768.0
+        : 0.0;
+    return output_count;
+}
+
 NOAH_EXPORT std::int32_t noah_io_vad_active_i16(
     const std::int16_t* samples,
     std::int32_t count,
