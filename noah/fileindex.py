@@ -533,7 +533,9 @@ class FileIndex:
         if ext.lower() not in FileIndex._TEXT_CONTENT_EXTS or size <= 0 or size > 65536:
             return ""
         try:
-            return Path(path).read_text(encoding="utf-8", errors="ignore")[:8000].replace("ё", "е").replace("Ё", "Е")
+            with open(path, "r", encoding="utf-8", errors="ignore") as stream:
+                snippet = stream.read(8000)
+            return snippet.replace("ё", "е").replace("Ё", "Е")
         except Exception:
             return ""
 
@@ -722,7 +724,7 @@ class FileIndex:
                 self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         self.scanned = count
 
-    def _scan_dir(self, d: Path, depth: int, seen: set[str] | None = None,
+    def _scan_dir(self, d: str | Path, depth: int, seen: set[str] | None = None,
                   done_roots: set[str] | None = None,
                   existing_mtimes: dict[str, float] | None = None,
                   batch: list[tuple] | None = None) -> int:
@@ -746,7 +748,7 @@ class FileIndex:
                             prev_mt = mt_map.get(entry.path)
                             if prev_mt is None or abs(prev_mt - st.st_mtime) >= 1.0:
                                 if batch is not None:
-                                    parent = str(Path(entry.path).parent)
+                                    parent = os.path.dirname(entry.path)
                                     batch.append((
                                         entry.path, entry.name,
                                         entry.name.lower().replace("ё", "е"),
@@ -769,7 +771,7 @@ class FileIndex:
                                 if norm_d in done_roots:
                                     continue
                             n += self._scan_dir(
-                                Path(entry.path), depth + 1, seen=seen,
+                                entry.path, depth + 1, seen=seen,
                                 done_roots=done_roots, existing_mtimes=mt_map, batch=batch,
                             )
                             if self._max_files > 0 and self._count >= self._max_files:
@@ -785,6 +787,9 @@ class FileIndex:
             return int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
 
     def _upsert(self, path: str, name: str, st: os.stat_result) -> None:
+        parent = os.path.dirname(path)
+        name_low = name.lower().replace("ё", "е")
+        ext = os.path.splitext(name)[1][:12]
         with self._lock:
             row = self._conn.execute(
                 "SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
@@ -797,11 +802,9 @@ class FileIndex:
                 "name_low = excluded.name_low, ext = excluded.ext, "
                 "dir = excluded.dir, dir_low = excluded.dir_low, "
                 "size = excluded.size, mtime = excluded.mtime",
-                (path, name, name.lower().replace("ё", "е"), os.path.splitext(name)[1][:12],
-                 str(Path(path).parent), str(Path(path).parent).lower(),
+                (path, name, name_low, ext, parent, parent.lower(),
                  int(st.st_size), st.st_mtime))
             if self._has_fts5:
-                ext = os.path.splitext(name)[1][:12]
                 body = self._read_snippet_for_fts(path, ext, int(st.st_size))
                 self._conn.execute("DELETE FROM files_fts WHERE path = ?", (path,))
                 self._conn.execute(

@@ -7,6 +7,23 @@ import time
 import pytest
 
 
+def test_fts_snippet_reads_only_the_same_unicode_prefix(tmp_path):
+    from noah.fileindex import FileIndex
+
+    snippet_file = tmp_path / "unicode.txt"
+    content = ("Ёлка\r\n" + "Привет мир! " * 900).encode("utf-8")
+    snippet_file.write_bytes(b"\xff" + content + b"\xff")
+    expected = snippet_file.read_text(encoding="utf-8", errors="ignore")[:8000]
+    expected = expected.replace("ё", "е").replace("Ё", "Е")
+
+    actual = FileIndex._read_snippet_for_fts(
+        str(snippet_file), ".txt", snippet_file.stat().st_size,
+    )
+
+    assert len(actual) == 8000
+    assert actual == expected
+
+
 def test_batch_fts_skips_delete_for_new_rows_and_replaces_changed_content(
     tmp_path, monkeypatch,
 ):
