@@ -265,6 +265,22 @@ class NoahCore:
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir.
         _data_dir = app_data_dir()
+        self._selfdev_usage = None
+        try:
+            _mind_cfg = self._config.get("mind") or {}
+            _usage_cfg = _mind_cfg.get("usage_patterns") or {}
+            if (bool(_mind_cfg.get("enabled", True))
+                    and bool(_usage_cfg.get("enabled", False))):
+                from noah.selfdev_core import SelfDevCoreClient
+                self._selfdev_usage = SelfDevCoreClient(
+                    _data_dir,
+                    self._profile,
+                    enabled=True,
+                    retention_days=int(_usage_cfg.get("retention_days", 90) or 90),
+                )
+        except Exception as exc:
+            journal_log("ядро", "selfdev_worker_init_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
         # v0.30.1 «Интерфейс работает»: PersonalStore (предпочтения/контакты/
         # навыки/проекты) и ReminderStore (напоминания) — как память диалогов,
         # принадлежат профилю. Раньше ядро их совсем не открывало — панель
@@ -396,7 +412,7 @@ class NoahCore:
         try:
             from noah.actions import execute as _action_execute
             from noah.actions import get_tools_schema as _tools_schema_fn
-            self._action_execute = _action_execute
+            self._action_execute = self._track_action_usage(_action_execute)
             self._tools_schema = _tools_schema_fn()
         except Exception as exc:
             journal_log("ядро", "actions_registry_error",
@@ -604,6 +620,24 @@ class NoahCore:
         except Exception:
             pass
 
+    def _track_action_usage(self, executor):
+        """Считать только ID вызванной функции, не arguments/result/content."""
+        if not callable(executor) or getattr(self, "_selfdev_usage", None) is None:
+            return executor
+
+        def _tracked(name, args):
+            try:
+                return executor(name, args)
+            finally:
+                usage_core = getattr(self, "_selfdev_usage", None)
+                if usage_core is not None:
+                    try:
+                        usage_core.record_usage("noah_function", str(name or ""))
+                    except Exception:
+                        pass
+
+        return _tracked
+
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
         try:
@@ -682,6 +716,12 @@ class NoahCore:
             except Exception:
                 pass
             self._supervisor_proc = None
+        if getattr(self, "_selfdev_usage", None) is not None:
+            try:
+                self._selfdev_usage.close()
+            except Exception:
+                pass
+            self._selfdev_usage = None
         for _store in (getattr(self, "_personal", None),
                        getattr(self, "_reminders", None)):
             if _store is not None:

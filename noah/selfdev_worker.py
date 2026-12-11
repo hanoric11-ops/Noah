@@ -1,0 +1,318 @@
+"""Изолированный worker ядра саморазвития для агрегирования usage-метаданных.
+
+Обмен с родителем идёт только JSONL по stdin/stdout (без сокета и pickle).
+Сырые события не сохраняются: SQLite хранит дневные агрегаты по функции/
+идентификатору приложения и крупному времени суток.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from typing import BinaryIO
+
+try:
+    from .selfdev_protocol import (
+        ALLOWED_SOURCES as _ALLOWED_SOURCES,
+        MAX_MESSAGE_BYTES,
+        MAX_REQUEST_ID,
+        PROTOCOL,
+        PROTOCOL_VERSION,
+        normalise_identifier as _normalise_identifier,
+    )
+except ImportError:  # direct source execution: python noah/selfdev_worker.py
+    from selfdev_protocol import (
+        ALLOWED_SOURCES as _ALLOWED_SOURCES,
+        MAX_MESSAGE_BYTES,
+        MAX_REQUEST_ID,
+        PROTOCOL,
+        PROTOCOL_VERSION,
+        normalise_identifier as _normalise_identifier,
+    )
+
+
+def _time_bucket(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "morning"
+    if 12 <= hour < 17:
+        return "afternoon"
+    if 17 <= hour < 22:
+        return "evening"
+    return "night"
+
+
+class UsagePatternStore:
+    """Хранит только локальные дневные агрегаты по одному профилю Noah."""
+
+    def __init__(self, db_path: str | Path, retention_days: int = 90) -> None:
+        self.path = Path(db_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.retention_days = max(7, min(365, int(retention_days)))
+        if os.name != "nt":
+            try:
+                os.chmod(self.path.parent, 0o700)
+            except OSError:
+                pass
+        self._conn = sqlite3.connect(str(self.path), timeout=5.0)
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.execute("PRAGMA secure_delete=ON")
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS usage_daily (
+                   day TEXT NOT NULL,
+                   time_bucket TEXT NOT NULL,
+                   source TEXT NOT NULL,
+                   subject_id TEXT NOT NULL,
+                   event_count INTEGER NOT NULL DEFAULT 0,
+                   active_seconds INTEGER NOT NULL DEFAULT 0,
+                   PRIMARY KEY (day, time_bucket, source, subject_id)
+               )"""
+        )
+        self._conn.commit()
+        self.prune()
+        self._last_prune_day = dt.date.today()
+        if os.name != "nt":
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+
+    def _prune_if_due(self) -> None:
+        today = dt.date.today()
+        if today != self._last_prune_day:
+            self.prune(today=today)
+            self._last_prune_day = today
+
+    def record(
+        self,
+        source: str,
+        subject_id: str,
+        active_seconds: int = 0,
+        *,
+        now: dt.datetime | None = None,
+    ) -> None:
+        self._prune_if_due()
+        local_now = now.astimezone() if now is not None else dt.datetime.now().astimezone()
+        day = local_now.date().isoformat()
+        bucket = _time_bucket(local_now.hour)
+        self._conn.execute(
+            """INSERT INTO usage_daily
+                   (day, time_bucket, source, subject_id, event_count, active_seconds)
+               VALUES (?, ?, ?, ?, 1, ?)
+               ON CONFLICT(day, time_bucket, source, subject_id) DO UPDATE SET
+                   event_count = event_count + 1,
+                   active_seconds = active_seconds + excluded.active_seconds""",
+            (day, bucket, source, subject_id, active_seconds),
+        )
+        self._conn.commit()
+
+    def summary(self, limit: int = 30) -> list[dict]:
+        self._prune_if_due()
+        limit = max(1, min(50, int(limit)))
+        rows = self._conn.execute(
+            """SELECT source, subject_id, time_bucket,
+                      SUM(event_count), SUM(active_seconds), COUNT(DISTINCT day)
+                 FROM usage_daily
+                GROUP BY source, subject_id, time_bucket
+                ORDER BY SUM(event_count) DESC, SUM(active_seconds) DESC,
+                         source, subject_id, time_bucket
+                LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "source": str(row[0]),
+                "subject_id": str(row[1]),
+                "time_bucket": str(row[2]),
+                "uses": int(row[3]),
+                "active_seconds": int(row[4]),
+                "days": int(row[5]),
+            }
+            for row in rows
+        ]
+
+    def clear(self) -> None:
+        self._conn.execute("DELETE FROM usage_daily")
+        self._conn.commit()
+
+    def prune(self, *, today: dt.date | None = None) -> None:
+        cutoff = (today or dt.date.today()) - dt.timedelta(days=self.retention_days)
+        self._conn.execute("DELETE FROM usage_daily WHERE day < ?", (cutoff.isoformat(),))
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _reply(request_id: int | None, *, ok: bool, result=None, error: str = "") -> dict:
+    response = {
+        "protocol": PROTOCOL,
+        "version": PROTOCOL_VERSION,
+        "id": request_id,
+        "ok": bool(ok),
+    }
+    if ok:
+        response["result"] = result if result is not None else {}
+    else:
+        response["error"] = error or "request_failed"
+    return response
+
+
+def _handle_request(message: object, store: UsagePatternStore) -> tuple[dict, bool]:
+    if not isinstance(message, dict):
+        return _reply(None, ok=False, error="invalid_request"), False
+    request_id = message.get("id")
+    if (type(request_id) is not int or request_id <= 0
+            or request_id > MAX_REQUEST_ID):
+        request_id = None
+    expected_keys = {"protocol", "version", "id", "cmd", "payload"}
+    if set(message) != expected_keys:
+        return _reply(request_id, ok=False, error="invalid_request"), False
+    if (message.get("protocol") != PROTOCOL
+            or type(message.get("version")) is not int
+            or message.get("version") != PROTOCOL_VERSION
+            or request_id is None):
+        return _reply(request_id, ok=False, error="protocol_mismatch"), False
+
+    command = message.get("cmd")
+    payload = message.get("payload")
+    if not isinstance(command, str) or not isinstance(payload, dict):
+        return _reply(request_id, ok=False, error="invalid_request"), False
+    try:
+        if command == "ping" and not payload:
+            return _reply(request_id, ok=True, result={"state": "ready"}), False
+        if command == "record_usage":
+            source = payload.get("source")
+            if source not in _ALLOWED_SOURCES:
+                raise ValueError("usage source is not allowed")
+            expected_payload = {"source", "function_id"} if source == "noah_function" else {
+                "source", "app_id", "active_seconds",
+            }
+            if set(payload) != expected_payload:
+                raise ValueError("usage payload contains unsupported fields")
+            identifier_key = "function_id" if source == "noah_function" else "app_id"
+            subject_id = _normalise_identifier(payload.get(identifier_key), source=source)
+            active_seconds = payload.get("active_seconds", 0)
+            if (type(active_seconds) not in (int, float)
+                    or not math.isfinite(float(active_seconds))
+                    or active_seconds < 0 or active_seconds > 3600):
+                raise ValueError("active_seconds is outside the accepted range")
+            if source == "noah_function" and active_seconds != 0:
+                raise ValueError("function events cannot include durations")
+            store.record(source, subject_id, int(round(active_seconds)))
+            return _reply(request_id, ok=True, result={"stored": True}), False
+        if command == "summary":
+            if set(payload) - {"limit"}:
+                raise ValueError("summary payload contains unsupported fields")
+            limit = payload.get("limit", 30)
+            if type(limit) is not int or not 1 <= limit <= 50:
+                raise ValueError("summary limit is invalid")
+            return _reply(request_id, ok=True, result={"items": store.summary(limit)}), False
+        if command == "clear" and not payload:
+            store.clear()
+            return _reply(request_id, ok=True, result={"cleared": True}), False
+        if command == "shutdown" and not payload:
+            return _reply(request_id, ok=True, result={"state": "stopping"}), True
+        return _reply(request_id, ok=False, error="unknown_command"), False
+    except (OverflowError, TypeError, ValueError):
+        return _reply(request_id, ok=False, error="invalid_payload"), False
+    except sqlite3.Error:
+        return _reply(request_id, ok=False, error="storage_error"), False
+
+
+def serve(input_stream: BinaryIO, output_stream: BinaryIO, store: UsagePatternStore) -> None:
+    while True:
+        raw = input_stream.readline(MAX_MESSAGE_BYTES + 1)
+        if not raw:
+            break
+        if len(raw) > MAX_MESSAGE_BYTES:
+            output_stream.write(json.dumps(
+                _reply(None, ok=False, error="message_too_large"),
+                separators=(",", ":"),
+            ).encode("utf-8") + b"\n")
+            output_stream.flush()
+            break
+        request_id = None
+        try:
+            message = json.loads(raw.decode("utf-8"))
+            if (isinstance(message, dict)
+                    and type(message.get("id")) is int
+                    and 0 < message["id"] <= MAX_REQUEST_ID):
+                request_id = int(message["id"])
+        except (RecursionError, UnicodeDecodeError, ValueError):
+            response, stop = _reply(None, ok=False, error="invalid_json"), False
+        else:
+            response, stop = _handle_request(message, store)
+        encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_MESSAGE_BYTES:
+            encoded = json.dumps(
+                _reply(request_id, ok=False, error="response_too_large"),
+                separators=(",", ":"),
+            ).encode("utf-8")
+        output_stream.write(encoded + b"\n")
+        output_stream.flush()
+        if stop:
+            break
+
+
+def _binary_stdio() -> tuple[BinaryIO, BinaryIO]:
+    input_stream = getattr(sys.stdin, "buffer", None) if sys.stdin is not None else None
+    output_stream = getattr(sys.stdout, "buffer", None) if sys.stdout is not None else None
+    if input_stream is not None and output_stream is not None:
+        return input_stream, output_stream
+
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [ctypes.c_ulong]
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+
+        def _open_handle(std_id: int, flags: int, mode: str):
+            handle = kernel32.GetStdHandle(std_id)
+            invalid = ctypes.c_void_p(-1).value
+            if handle in (None, 0, invalid):
+                raise OSError("worker stdio handle is unavailable")
+            fd = msvcrt.open_osfhandle(int(handle), flags | os.O_BINARY)
+            return os.fdopen(fd, mode, buffering=0)
+
+        if input_stream is None:
+            input_stream = _open_handle(0xFFFFFFF6, os.O_RDONLY, "rb")
+        if output_stream is None:
+            output_stream = _open_handle(0xFFFFFFF5, os.O_WRONLY, "wb")
+        return input_stream, output_stream
+
+    if input_stream is None:
+        input_stream = os.fdopen(0, "rb", buffering=0, closefd=False)
+    if output_stream is None:
+        output_stream = os.fdopen(1, "wb", buffering=0, closefd=False)
+    return input_stream, output_stream
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Изолированное ядро саморазвития Noah")
+    parser.add_argument("--db-path", required=True)
+    parser.add_argument("--retention-days", type=int, default=90)
+    args = parser.parse_args(argv)
+    try:
+        store = UsagePatternStore(args.db_path, args.retention_days)
+    except Exception as exc:
+        if sys.stderr is not None:
+            print(f"selfdev worker init failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        input_stream, output_stream = _binary_stdio()
+        serve(input_stream, output_stream, store)
+    finally:
+        store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

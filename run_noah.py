@@ -691,6 +691,12 @@ def _run_smoke_check() -> int:
 
 
 def main() -> None:
+    # Packaged builds route the isolated JSONL worker through the same exe;
+    # source builds invoke selfdev_worker.py directly.
+    if len(sys.argv) > 1 and sys.argv[1] == "--selfdev-worker":
+        from noah.selfdev_worker import main as _selfdev_worker_main
+        raise SystemExit(_selfdev_worker_main(sys.argv[2:]))
+
     parser = argparse.ArgumentParser(description="Лаунчер Ной")
     parser.add_argument("--console", action="store_true", help="консольный режим без графики")
     parser.add_argument("--hidden", action="store_true", help="скрытый старт: панель спрятана, Ной в трее")
