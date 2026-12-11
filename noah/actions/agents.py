@@ -1,7 +1,7 @@
 """Действие agent_plan — планировщик задач и пул под-агентов Ноя."""
 from __future__ import annotations
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.agents import AgentBudget, get_agent_pool
 
 

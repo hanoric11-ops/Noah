@@ -310,7 +310,10 @@ def test_core_bus_stage2_protocol(tmp_path):
         assert res_msg["ok"] is True
         assert any(m["type"] == "agents.status" and m["ok"] is True for m in bus.sent)
 
-        # Внешний гость не может запускать пул по шине
+        _process_bus_message(core, bus, {"type": "agents.status", "limit": 999})
+        assert bus.sent[-1]["type"] == "agents.status" and bus.sent[-1]["ok"] is True
+
+        # Внешний гость не может запускать или отменять задачи пула по шине
         _process_bus_message(core, bus, {
             "type": "agents.run",
             "goal": "что-нибудь",
@@ -319,6 +322,17 @@ def test_core_bus_stage2_protocol(tmp_path):
             "channel": "telegram",
         })
         assert bus.sent[-1]["type"] == "agents.result" and bus.sent[-1]["ok"] is False
+
+        _process_bus_message(core, bus, {
+            "type": "agents.cancel",
+            "task_id": "task-owned-by-someone-else",
+            "sender_id": "tg:stranger99",
+            "tier": "owner",
+            "channel": "telegram",
+        })
+        assert bus.sent[-1]["type"] == "agents.result"
+        assert bus.sent[-1]["action"] == "cancel" and bus.sent[-1]["ok"] is False
+        assert "только владельцу" in bus.sent[-1]["message"]
 
         _process_bus_message(core, bus, {"type": "ipw.status"})
         assert bus.sent[-1]["type"] == "ipw.status" and "IPW" in bus.sent[-1]["report"]

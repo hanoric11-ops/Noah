@@ -45,7 +45,7 @@ requests = _LazyRequests()
 
 
 from noah.config import load as _load_cfg
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 DEFAULT_BASE = "http://127.0.0.1:5678"
 

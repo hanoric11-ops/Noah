@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.secrets_vault import get_vault, scan_project_leaks
 
 _SAFE_VAULT_SUBS = {"envs", "list", "audit", "scan_leaks", "check_expiry", "get_masked"}

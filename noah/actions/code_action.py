@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.code_action import CodeActionExecutor
 
 _EXECUTOR = CodeActionExecutor()

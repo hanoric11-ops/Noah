@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
 
 VALID_STATUSES = ("saved", "applied", "interview", "offer", "rejected")

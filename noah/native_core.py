@@ -1,7 +1,8 @@
 """Python-обёртка C++20 Native Core со строгим 100% Python fallback.
 
 Пытается загрузить скомпилированные библиотеки из ``native/build/``:
-  • ``noah_native_io.{dll,so}`` — быстрый VAD (RMS int16), AEC subtract, сигнатура хоткеев;
+  • ``noah_native_io.{dll,so}`` — PCM16LE decode/RMS/VAD, AEC subtract,
+    сигнатура хоткеев;
   • ``noah_native_index.{dll,so}`` — рекурсивный подсчёт файлов и FNV-1a;
   • ``noah_game_layer.{dll,so}`` — сглаживание координат оверлея/аватара и зажим к экрану.
 
@@ -50,16 +51,36 @@ def _load_lib(stem: str) -> ctypes.CDLL | None:
 class _NativeRegistry:
     def __init__(self) -> None:
         self.io = None
+        self.io_rms_pcm16le = None
+        self.io_pcm16le_to_float32_with_rms = None
         self.index = None
         self.game = None
         self.reload()
 
     def reload(self) -> None:
+        self.io_rms_pcm16le = None
+        self.io_pcm16le_to_float32_with_rms = None
         self.io = _load_lib("noah_native_io")
         if self.io is not None:
             self.io.noah_io_abi_version.restype = ctypes.c_int32
             self.io.noah_io_rms_i16.argtypes = [ctypes.POINTER(ctypes.c_int16), ctypes.c_int32]
             self.io.noah_io_rms_i16.restype = ctypes.c_double
+            self.io_rms_pcm16le = getattr(self.io, "noah_io_rms_pcm16le", None)
+            if self.io_rms_pcm16le is not None:
+                self.io_rms_pcm16le.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32,
+                ]
+                self.io_rms_pcm16le.restype = ctypes.c_double
+            self.io_pcm16le_to_float32_with_rms = getattr(
+                self.io, "noah_io_pcm16le_to_float32_with_rms", None,
+            )
+            if self.io_pcm16le_to_float32_with_rms is not None:
+                self.io_pcm16le_to_float32_with_rms.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                self.io_pcm16le_to_float32_with_rms.restype = ctypes.c_int32
             self.io.noah_io_vad_active_i16.argtypes = [
                 ctypes.POINTER(ctypes.c_int16), ctypes.c_int32, ctypes.c_double,
             ]
@@ -116,6 +137,8 @@ def reload_native() -> dict[str, bool]:
 def native_status() -> dict[str, Any]:
     return {
         "io_loaded": _NAT.io is not None,
+        "io_pcm16le_loaded": _NAT.io_rms_pcm16le is not None,
+        "io_pcm16le_decode_loaded": _NAT.io_pcm16le_to_float32_with_rms is not None,
         "index_loaded": _NAT.index is not None,
         "game_loaded": _NAT.game is not None,
         "build_dir": str(_NATIVE_BUILD),
@@ -131,6 +154,59 @@ def rms_i16(samples: list[int] | tuple[int, ...]) -> float:
         return float(_NAT.io.noah_io_rms_i16(arr, n))
     acc = sum(float(int(x)) * float(int(x)) for x in samples)
     return math.sqrt(acc / n)
+
+
+def rms_pcm16le(data: bytes | bytearray | memoryview) -> float:
+    """RMS для little-endian PCM16 без Python-массива/list на нативном пути."""
+    raw = data if isinstance(data, bytes) else bytes(data)
+    byte_count = len(raw) - (len(raw) % 2)
+    if byte_count <= 0:
+        return 0.0
+    if _NAT.io_rms_pcm16le is not None:
+        ptr = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
+        return float(_NAT.io_rms_pcm16le(ptr, byte_count))
+    import struct
+    count = byte_count // 2
+    acc = sum(float(sample) * float(sample)
+              for (sample,) in struct.iter_unpack("<h", raw[:byte_count]))
+    return math.sqrt(acc / count)
+
+
+def pcm16le_to_float32_with_rms(
+    data: bytes | bytearray | memoryview,
+):
+    """Decode PCM16LE to normalized float32 and return RMS in int16 units.
+
+    The optional native path combines conversion and RMS in one pass. The
+    NumPy fallback keeps identical sample values and ignores an odd final byte.
+    """
+    import numpy as np
+
+    raw = data if isinstance(data, bytes) else bytes(data)
+    byte_count = len(raw) - (len(raw) % 2)
+    count = byte_count // 2
+    if count <= 0:
+        return np.empty(0, dtype=np.float32), 0.0
+
+    if (_NAT.io_pcm16le_to_float32_with_rms is not None
+            and byte_count <= 0x7FFFFFFF):
+        output = np.empty(count, dtype=np.float32)
+        rms = ctypes.c_double()
+        source = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
+        written = _NAT.io_pcm16le_to_float32_with_rms(
+            source, byte_count,
+            output.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), count,
+            ctypes.byref(rms),
+        )
+        if written == count:
+            return output, float(rms.value)
+
+    output = np.frombuffer(raw[:byte_count], dtype="<i2").astype(np.float32) / 32768.0
+    frame_rms = (
+        float(np.sqrt(np.mean(output * output)) * 32768.0)
+        if output.size else 0.0
+    )
+    return output, frame_rms
 
 
 def vad_active_i16(samples: list[int] | tuple[int, ...], threshold_rms: float = 350.0) -> bool:

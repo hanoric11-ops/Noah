@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.gateway import get_gateway, send_a2a_task
 
 

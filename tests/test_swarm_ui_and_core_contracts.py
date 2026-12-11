@@ -141,6 +141,10 @@ def test_panel_bus_contract_and_crlf_and_plugin_widgets():
 
     panel_src = raw.decode("utf-8")
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    handler_src = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "noah" / "core_handlers").glob("*.py"))
+    )
     hub_src = (ROOT / "noah" / "hub.py").read_text(encoding="utf-8")
 
     m = re.search(r"_KNOWN_TYPES\s*=\s*frozenset\(\((.*?)\)\)", core_src, re.S)
@@ -152,7 +156,7 @@ def test_panel_bus_contract_and_crlf_and_plugin_widgets():
     on_bus_types = set(re.findall(r'mtype\s*==\s*"([^"]+)"', panel_src))
     for grp in re.findall(r'mtype\s+in\s*\(([^)]+)\)', panel_src):
         on_bus_types.update(re.findall(r'"([^"]+)"', grp))
-    emitted = set(re.findall(r'"type"\s*:\s*"([^"]+)"', core_src + "\n" + hub_src))
+    emitted = set(re.findall(r'"type"\s*:\s*"([^"]+)"', core_src + "\n" + handler_src + "\n" + hub_src))
     assert not (on_bus_types - emitted), f"Unemitted _on_bus types: {on_bus_types - emitted}"
 
     tree = ast.parse(panel_src)

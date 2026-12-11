@@ -1724,7 +1724,7 @@ def list_skills(name_query: str = "", category: str = "", purpose: str = "") -> 
     return "\n".join(lines)
 
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 register(Action(
     name="list_skills",

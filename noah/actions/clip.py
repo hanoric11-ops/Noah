@@ -13,7 +13,7 @@ import sys
 import time
 
 from noah import DATA_DIR
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.cliplog import ClipStore
 
 _store: ClipStore | None = None

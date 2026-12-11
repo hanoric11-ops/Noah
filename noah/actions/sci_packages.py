@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 # Категории и отображение pip-пакет -> Python-модуль для импорта
 SCI_PACKAGE_CATALOG: dict[str, list[tuple[str, str, str]]] = {

@@ -1,6 +1,6 @@
 """Чистые алгоритмы живости аватара (clean-room, Блок 10, без зависимости от Qt).
 
-• compute_audio_beat(samples_i16) -> 0.0..1.0 через C++20 native_core.rms_i16 (или Python fallback)
+• compute_audio_beat(samples_i16) -> 0.0..1.0 через C++20 native_core.rms_pcm16le/rms_i16 (или Python fallback)
 • PettingTracker — детектор поглаживания курсором по верхней части аватара
 • is_edge_docked — проверка прилипания оверлей-аватара к боковому краю экрана (для Edge-Sleep)
 """
@@ -54,7 +54,7 @@ def classify_reply_reaction(text: str, *, ok: bool = True) -> tuple[str, str, fl
 
 
 def compute_audio_beat(
-    samples_i16: list[int] | tuple[int, ...] | bytes,
+    samples_i16: list[int] | tuple[int, ...] | bytes | bytearray | memoryview,
     *,
     noise_floor: float = 0.018,
     gain: float = 3.2,
@@ -62,19 +62,15 @@ def compute_audio_beat(
     """Рассчитать нормализованный бит/энергию (0.0..1.0) для танца аватара."""
     if not samples_i16:
         return 0.0
-    if isinstance(samples_i16, (bytes, bytearray)):
-        import array
-        arr = array.array("h")
-        even_len = len(samples_i16) - (len(samples_i16) % 2)
-        if even_len <= 0:
-            return 0.0
-        arr.frombytes(samples_i16[:even_len])
-        seq = list(arr)
+    if isinstance(samples_i16, (bytes, bytearray, memoryview)):
+        # C++ fast path читает PCM16LE прямо из буфера; Python fallback сохраняет
+        # ту же семантику, не материализуя промежуточный список сэмплов.
+        rms = float(native_core.rms_pcm16le(samples_i16))
     else:
         seq = list(samples_i16)
-    if not seq:
-        return 0.0
-    rms = float(native_core.rms_i16(seq))
+        if not seq:
+            return 0.0
+        rms = float(native_core.rms_i16(seq))
     if rms <= noise_floor:
         return 0.0
     norm = (rms - noise_floor) * gain

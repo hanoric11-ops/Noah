@@ -15,7 +15,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.backup import _sanitize_config
 from noah.paths import app_data_dir, safe_zip_write
 

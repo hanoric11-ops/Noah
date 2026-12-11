@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.skill_forge import SkillForge
 from noah.skills import _registry, reload_registry
 

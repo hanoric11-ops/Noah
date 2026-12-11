@@ -4,7 +4,7 @@
 Реализация — в Router.routes (brains.routes / brains.task_models в config.json).
 Действие `brain_route` — просмотр/применение адаптивной ротации.
 """
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def _router():

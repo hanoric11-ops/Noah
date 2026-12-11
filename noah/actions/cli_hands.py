@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.cli_hands import CLIHands, is_safe_cli_invocation
 
 _HANDS = CLIHands()

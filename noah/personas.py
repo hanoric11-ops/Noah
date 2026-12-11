@@ -516,7 +516,7 @@ def persona_delete(name: str = "") -> str:
     return f"Личность «{name}» не найдена. Есть: {known}."
 
 
-from noah.actions import Action, register  # noqa: E402
+from noah.actions.registry import Action, register  # noqa: E402
 
 register(Action(
     name="persona_list",

@@ -22,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.actions.code_review import _SHELL_DANGER_RE, _analyze_python
 
 _MAX_AUDIT_BYTES = 16 * 1024 * 1024  # 16 МБ для статического разбора

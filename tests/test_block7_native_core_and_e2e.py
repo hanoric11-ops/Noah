@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +51,7 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     # Тестовые данные
     samples = [0, 500, -500, 1200, -1200, 3000, -3000, 1500]
     ref = [0, 100, -100, 200, -200, 500, -500, 300]
+    pcm16le = struct.pack("<8h", *samples) + bytes([0x7F])  # odd trailing byte is ignored
     probe_dir = tmp_path / "scan_tree"
     (probe_dir / "sub").mkdir(parents=True)
     (probe_dir / ".git").mkdir()
@@ -61,9 +63,18 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     st_nat = nc.reload_native()
     assert st_nat["io_loaded"] is True
+    assert st_nat["io_pcm16le_loaded"] is True
+    assert st_nat["io_pcm16le_decode_loaded"] is True
     assert st_nat["index_loaded"] is True
     assert st_nat["game_loaded"] is True
 
+    pcm_rms_nat = nc.rms_pcm16le(pcm16le)
+    pcm_float_nat, pcm_decode_rms_nat = nc.pcm16le_to_float32_with_rms(pcm16le)
+    assert pcm_float_nat.tolist() == [sample / 32768.0 for sample in samples]
+    assert abs(pcm_decode_rms_nat - pcm_rms_nat) < 1e-9
+    assert nc.pcm16le_to_float32_with_rms(bytes([0x7F]))[0].size == 0
+    assert abs(pcm_rms_nat - nc.rms_i16(samples)) < 1e-6
+    assert nc.rms_pcm16le(bytes([0x7F])) == 0.0
     rms_nat = nc.rms_i16(samples)
     vad_nat = nc.vad_active_i16(samples, threshold_rms=800.0)
     aec_nat = nc.aec_subtract_i16(samples, ref, gain=0.8)
@@ -76,9 +87,16 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
     st_py = nc.reload_native()
     assert st_py["io_loaded"] is False
+    assert st_py["io_pcm16le_loaded"] is False
+    assert st_py["io_pcm16le_decode_loaded"] is False
     assert st_py["index_loaded"] is False
     assert st_py["game_loaded"] is False
 
+    pcm_float_py, pcm_decode_rms_py = nc.pcm16le_to_float32_with_rms(pcm16le)
+    assert pcm_float_nat.tolist() == pcm_float_py.tolist()
+    assert abs(pcm_decode_rms_nat - pcm_decode_rms_py) < 0.002
+    assert nc.pcm16le_to_float32_with_rms(bytes([0x7F]))[0].size == 0
+    assert abs(pcm_rms_nat - nc.rms_pcm16le(pcm16le)) < 1e-6
     assert abs(rms_nat - nc.rms_i16(samples)) < 1e-6
     assert vad_nat is nc.vad_active_i16(samples, threshold_rms=800.0)
     assert aec_nat == nc.aec_subtract_i16(samples, ref, gain=0.8)

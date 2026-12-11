@@ -47,7 +47,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 DEFAULT_BASE = "https://gmail.googleapis.com/gmail/v1"
 

@@ -26,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 from noah.backup import backups_dir, resolve_backup_root
 
 _HEX_COLOR_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")

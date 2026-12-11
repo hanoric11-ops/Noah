@@ -10,7 +10,7 @@
 Встроенные 3D-персонажи (CC0 / VRM 1.0) — «android», «aria-3d», «seed-san», «cat-cc0», «dragon-cc0»;
 плюс опциональные онлайн-модели (VRoid Samples, Quaternius, 39 моделей Grab3D CC0 — скачиваются по выбору пользователя) и свои локальные 3D-файлы.
 """
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def avatar_list() -> str:

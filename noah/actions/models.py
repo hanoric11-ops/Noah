@@ -15,7 +15,7 @@
 зону ДПИ это не отправка данных, а приём — но по правилам actions
 ипотека confirm (изменяет систему и потребляет ресурсы).
 """
-from noah.actions import Action, register
+from noah.actions.registry import Action, register
 
 
 def models_status() -> str:
