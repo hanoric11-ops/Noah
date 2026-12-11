@@ -633,6 +633,22 @@ class FileIndex:
                 body = self._read_snippet_for_fts(path, ext, int(size or 0))
                 fts_rows.append((path, name, body))
         with self._lock:
+            preexisting_paths = {
+                row[0] for row in fts_rows
+                if row[0] in existing_mtimes
+            }
+            untracked_paths = [
+                row[0] for row in fts_rows
+                if row[0] not in existing_mtimes
+            ]
+            if untracked_paths:
+                placeholders = ",".join("?" for _ in untracked_paths)
+                preexisting_paths.update(
+                    row[0] for row in self._conn.execute(
+                        f"SELECT path FROM files WHERE path IN ({placeholders})",
+                        untracked_paths,
+                    ).fetchall()
+                )
             self._conn.executemany(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -643,8 +659,15 @@ class FileIndex:
                 rows_snapshot,
             )
             if self._has_fts5 and fts_rows:
-                paths = [(r[0],) for r in fts_rows]
-                self._conn.executemany("DELETE FROM files_fts WHERE path = ?", paths)
+                # New files have no FTS row to replace; only delete for paths
+                # already present in the index before inserting their refresh.
+                paths_to_refresh = [
+                    (r[0],) for r in fts_rows if r[0] in preexisting_paths
+                ]
+                if paths_to_refresh:
+                    self._conn.executemany(
+                        "DELETE FROM files_fts WHERE path = ?", paths_to_refresh,
+                    )
                 self._conn.executemany(
                     "INSERT INTO files_fts (path, name, body) VALUES (?, ?, ?)",
                     fts_rows,
