@@ -130,9 +130,11 @@ NOAH_EXPORT std::int32_t noah_io_pcm16le_resample_linear_to_float32_with_rms(
         ? static_cast<double>(sample_count - 1) / static_cast<double>(output_count - 1)
         : 0.0;
     for (std::int32_t out_index = 0; out_index < output_count; ++out_index) {
-        const double source_pos = out_index + 1 == output_count
-            ? static_cast<double>(sample_count - 1)
-            : static_cast<double>(out_index) * scale;
+        const double source_pos = output_count == 1
+            ? 0.0
+            : (out_index + 1 == output_count
+                ? static_cast<double>(sample_count - 1)
+                : static_cast<double>(out_index) * scale);
         const std::int32_t left_index = static_cast<std::int32_t>(source_pos);
         const std::int32_t right_index = std::min(left_index + 1, sample_count - 1);
         const double fraction = source_pos - static_cast<double>(left_index);
