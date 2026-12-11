@@ -3,7 +3,8 @@
 Пытается загрузить скомпилированные библиотеки из ``native/build/``:
   • ``noah_native_io.{dll,so}`` — PCM16LE decode/decimation/resampling/RMS/VAD,
     AEC subtract, сигнатура хоткеев;
-  • ``noah_native_index.{dll,so}`` — рекурсивный подсчёт файлов и FNV-1a;
+  • ``noah_native_index.{dll,so}`` — рекурсивный подсчёт файлов, FNV-1a и
+    необязательный UTF-8 prefilter нечёткого поиска;
   • ``noah_game_layer.{dll,so}`` — сглаживание координат оверлея/аватара и зажим к экрану.
 
 Если бинарники ещё не собраны или выставлен ``NOAH_DISABLE_NATIVE=1``,
@@ -97,6 +98,7 @@ class _NativeRegistry:
         self.io_pcm16le_decimate_to_float32_with_rms = None
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index = None
+        self.index_fuzzy_prefilter = None
         self.game = None
         self.reload()
 
@@ -105,6 +107,7 @@ class _NativeRegistry:
         self.io_pcm16le_to_float32_with_rms = None
         self.io_pcm16le_decimate_to_float32_with_rms = None
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
+        self.index_fuzzy_prefilter = None
         self.io = _load_lib("noah_native_io")
         if self.io is not None:
             self.io.noah_io_abi_version.restype = ctypes.c_int32
@@ -168,6 +171,20 @@ class _NativeRegistry:
             self.index.noah_index_fast_fnv1a.restype = ctypes.c_uint64
             self.index.noah_index_count_files.argtypes = [ctypes.c_char_p, ctypes.c_int32]
             self.index.noah_index_count_files.restype = ctypes.c_int64
+            self.index_fuzzy_prefilter = getattr(
+                self.index, "noah_index_fuzzy_prefilter_utf8", None,
+            )
+            if self.index_fuzzy_prefilter is not None:
+                int32_ptr = ctypes.POINTER(ctypes.c_int32)
+                uint8_ptr = ctypes.POINTER(ctypes.c_uint8)
+                self.index_fuzzy_prefilter.argtypes = [
+                    uint8_ptr, ctypes.c_int32,
+                    uint8_ptr, ctypes.c_int32,
+                    int32_ptr, int32_ptr, ctypes.c_int32,
+                    ctypes.c_double, ctypes.c_double,
+                    uint8_ptr, ctypes.c_int32,
+                ]
+                self.index_fuzzy_prefilter.restype = ctypes.c_int32
 
         self.game = _load_lib("noah_game_layer")
         if self.game is not None:
@@ -207,6 +224,7 @@ def native_status() -> dict[str, Any]:
         "io_pcm16le_decimate_loaded": _NAT.io_pcm16le_decimate_to_float32_with_rms is not None,
         "io_pcm16le_resample_loaded": _NAT.io_pcm16le_resample_linear_to_float32_with_rms is not None,
         "index_loaded": _NAT.index is not None,
+        "index_fuzzy_prefilter_loaded": _NAT.index_fuzzy_prefilter is not None,
         "game_loaded": _NAT.game is not None,
         "build_dir": str(_NATIVE_BUILD),
     }
@@ -408,6 +426,66 @@ def fast_fnv1a(data: bytes | str) -> int:
         h ^= b
         h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
     return h
+
+
+def fuzzy_upper_bound_mask(
+    query: str,
+    candidates: list[str] | tuple[str, ...],
+    *,
+    min_length_ratio: float = 0.62,
+    min_ratio: float = 0.72,
+) -> list[bool] | None:
+    """Optionally prefilter fuzzy candidates via Native Core.
+
+    The returned booleans are the length and multiset upper-bound checks used
+    by ``SequenceMatcher``. ``None`` means the optional ABI operation is absent
+    or could not safely process the input; callers should use their Python
+    fallback. This deliberately does not replace the exact ratio calculation.
+    """
+    native_fn = _NAT.index_fuzzy_prefilter
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_uint8 * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.POINTER(ctypes.c_uint8)),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.POINTER(ctypes.c_uint8)),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            float(min_length_ratio),
+            float(min_ratio),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [bool(value) for value in output]
+    except Exception:
+        # Any encoding/ctypes/native issue should leave the Python path intact.
+        return None
 
 
 def count_files_fast(root: str | Path, max_depth: int = 0) -> int:

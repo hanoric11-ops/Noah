@@ -110,6 +110,8 @@ MAX_DEPTH = 32
 SCAN_PAUSE_S = 0.08
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
+_FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
+_FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense matches.
 
 
 # ================================================================ v0.9.2: умный запрос
@@ -509,40 +511,104 @@ class FileIndex:
         sm = difflib.SequenceMatcher(None, q_low, "")
         query_counts = dict(Counter(q_low))
         query_length = len(q_low)
+        native_module = None
+        try:
+            from noah import native_core as native_core_module
+
+            if native_core_module.native_status().get("index_fuzzy_prefilter_loaded"):
+                native_module = native_core_module
+        except Exception:
+            # Native Core is optional; the Python upper-bound path below is exact.
+            pass
+
+        if native_module is None:
+            row_chunks = (rows,)
+        else:
+            first_batch_rows = min(
+                _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS, max(1, limit + 1),
+            )
+
+            def _native_row_chunks():
+                yield rows[:first_batch_rows]
+                for start in range(first_batch_rows, len(rows), _FUZZY_NATIVE_BATCH_ROWS):
+                    yield rows[start:start + _FUZZY_NATIVE_BATCH_ROWS]
+
+            row_chunks = _native_row_chunks()
         out: list[tuple] = []
-        for path, name, ext, dir_, size, mtime, nl in rows:
-            if not nl:
-                continue
-            base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
-            best = ""
-            for cand in (base, nl):
-                candidate_length = len(cand)
-                denominator = query_length + candidate_length
-                if not denominator:
+        for chunk_index, chunk in enumerate(row_chunks):
+            native_mask: list[bool] | None = None
+            native_bases: list[str] | None = None
+            if native_module is not None and chunk_index > 0:
+                native_candidates: list[str] = []
+                native_bases = []
+                try:
+                    for row in chunk:
+                        nl = row[6]
+                        if nl:
+                            base = nl[: -len(row[2])] if row[2] and nl.endswith(row[2]) else nl
+                            native_bases.append(base)
+                            native_candidates.extend((base, nl))
+                    native_mask = native_module.fuzzy_upper_bound_mask(
+                        q_low, native_candidates,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                    )
+                    if native_mask is not None and len(native_mask) != len(native_candidates):
+                        native_mask = None
+                    if native_mask is None:
+                        native_module = None
+                except Exception:
+                    # A failed optional batch falls back exactly for this and later rows.
+                    native_mask = None
+                    native_bases = None
+                    native_module = None
+
+            native_row_index = 0
+            for path, name, ext, dir_, size, mtime, nl in chunk:
+                if not nl:
                     continue
-                # Length ratio is a cheap upper bound; reject strings that
-                # cannot reach the original quick-ratio threshold first.
-                if 2 * min(query_length, candidate_length) / denominator < 0.62:
-                    continue
-                remaining_counts = query_counts.copy()
-                common = 0
-                for char in cand:
-                    available = remaining_counts.get(char, 0)
-                    if available:
-                        common += 1
-                        remaining_counts[char] = available - 1
-                # The multiset overlap is SequenceMatcher.quick_ratio's exact
-                # upper bound, computed without building its per-char index.
-                if 2 * common / denominator < 0.72:
-                    continue
-                sm.set_seq2(cand)
-                if sm.ratio() >= 0.72:
-                    best = cand
-                    break
-            if best:
-                out.append((path, name, ext, dir_, size, mtime))
-            if len(out) > limit:
-                break
+                if native_bases is not None:
+                    base = native_bases[native_row_index]
+                    native_passes = None
+                    if native_mask is not None:
+                        mask_offset = native_row_index * 2
+                        native_passes = native_mask[mask_offset:mask_offset + 2]
+                    native_row_index += 1
+                else:
+                    base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+                    native_passes = None
+                best = ""
+                for candidate_index, cand in enumerate((base, nl)):
+                    if native_passes is not None:
+                        if not native_passes[candidate_index]:
+                            continue
+                    else:
+                        candidate_length = len(cand)
+                        denominator = query_length + candidate_length
+                        if not denominator:
+                            continue
+                        # Length ratio is a cheap upper bound; reject strings that
+                        # cannot reach the original quick-ratio threshold first.
+                        if 2 * min(query_length, candidate_length) / denominator < 0.62:
+                            continue
+                        remaining_counts = query_counts.copy()
+                        common = 0
+                        for char in cand:
+                            available = remaining_counts.get(char, 0)
+                            if available:
+                                common += 1
+                                remaining_counts[char] = available - 1
+                        # The multiset overlap is SequenceMatcher.quick_ratio's exact
+                        # upper bound, computed without building its per-char index.
+                        if 2 * common / denominator < 0.72:
+                            continue
+                    sm.set_seq2(cand)
+                    if sm.ratio() >= 0.72:
+                        best = cand
+                        break
+                if best:
+                    out.append((path, name, ext, dir_, size, mtime))
+                if len(out) > limit:
+                    return out
         return out
 
     _TEXT_CONTENT_EXTS = frozenset({
