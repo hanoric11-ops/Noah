@@ -3,6 +3,7 @@ import pytest
 from scripts.windows_visual_bench.windows_agent import (
     WindowsVisualQAAgent,
     _confirm_on_this_pc,
+    _matches_noah_window_title,
     _normalize_bench_url,
     _normalize_local_noah_url,
 )
@@ -15,6 +16,14 @@ def test_remote_agent_requires_https_but_loopback_http_is_permitted():
         _normalize_bench_url("http://preview.example")
     with pytest.raises(ValueError, match="query"):
         _normalize_bench_url("https://preview.example/?token=secret")
+
+
+def test_default_agent_window_filter_accepts_russian_localized_noah_title():
+    assert _matches_noah_window_title("Ной — голосовой ИИ-помощник")
+    assert _matches_noah_window_title("Noah — Voice AI Assistant")
+    assert _matches_noah_window_title("Administrator: Noah - GUI")
+    assert not _matches_noah_window_title("NOAH v1.0 — Windows-style visual bench")
+    assert not _matches_noah_window_title("Ной — командный центр", "other")
 
 
 def test_noah_master_token_is_restricted_to_loopback_api():
