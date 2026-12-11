@@ -23,6 +23,7 @@ from noah.selfdev_protocol import (
     MAX_MESSAGE_BYTES,
     PROTOCOL,
     PROTOCOL_VERSION,
+    normalise_app_exclusions,
     normalise_identifier,
 )
 
@@ -35,6 +36,16 @@ _ALLOWED_ENV = (
 )
 
 
+def _bounded_int(value: object, default: int, low: int, high: int) -> int:
+    try:
+        if isinstance(value, bool):
+            raise ValueError("boolean is not an integer setting")
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        parsed = default
+    return max(low, min(high, parsed))
+
+
 class SelfDevCoreClient:
     """Запускает worker по необходимости и общается с ним через JSONL stdio."""
 
@@ -44,19 +55,23 @@ class SelfDevCoreClient:
         profile: str,
         *,
         enabled: bool = False,
+        paused: bool = False,
         monitor_os: bool = False,
         idle_after_seconds: int = 120,
         retention_days: int = 90,
+        excluded_apps: object = (),
         timeout_s: float = 1.0,
     ) -> None:
         self.enabled = bool(enabled)
+        self.paused = bool(paused)
         self.monitor_os = bool(monitor_os)
-        self.idle_after_seconds = max(30, min(3600, int(idle_after_seconds)))
+        self.idle_after_seconds = _bounded_int(idle_after_seconds, 120, 30, 3600)
         self.timeout_s = max(0.1, min(5.0, float(timeout_s)))
         self._data_dir = Path(data_dir).expanduser().resolve()
         self._profile = str(profile or "default").strip() or "default"
         self.db_path = self._db_path_for(self._profile)
-        self.retention_days = max(7, min(365, int(retention_days)))
+        self.retention_days = _bounded_int(retention_days, 90, 7, 365)
+        self.excluded_apps = normalise_app_exclusions(excluded_apps)
         self._proc: subprocess.Popen | None = None
         self._reader: threading.Thread | None = None
         self._request_lock = threading.Lock()
@@ -76,6 +91,21 @@ class SelfDevCoreClient:
             str(profile or "default").strip().casefold().encode("utf-8")
         ).hexdigest()
         return self._data_dir / "mind" / "selfdev_usage" / f"{profile_key}.sqlite3"
+
+    def _worker_settings(
+        self,
+        *,
+        enabled_override: bool | None = None,
+        paused_override: bool | None = None,
+    ) -> dict:
+        return {
+            "enabled": self.enabled if enabled_override is None else bool(enabled_override),
+            "paused": self.paused if paused_override is None else bool(paused_override),
+            "monitor_os_apps": self.monitor_os,
+            "idle_after_seconds": self.idle_after_seconds,
+            "retention_days": self.retention_days,
+            "excluded_apps": list(self.excluded_apps),
+        }
 
     @staticmethod
     def _merge_usage_databases(source: Path, destination: Path) -> None:
@@ -132,8 +162,84 @@ class SelfDevCoreClient:
             self._stop_locked()
             self._profile = new_profile
             self.db_path = new_path
-            restart = self.enabled and self.monitor_os
+            restart = self.enabled and self.monitor_os and not self.paused
         return self._ensure_started() if restart else True
+
+    def configure(
+        self,
+        *,
+        enabled: bool | None = None,
+        paused: bool | None = None,
+        monitor_os: bool | None = None,
+        idle_after_seconds: int | None = None,
+        retention_days: int | None = None,
+        excluded_apps: object | None = None,
+    ) -> bool:
+        """Apply consent and sampler settings to a live worker immediately."""
+        with self._lifecycle_lock:
+            if self._closed:
+                return False
+            old_settings = (
+                self.enabled, self.paused, self.monitor_os,
+                self.idle_after_seconds, self.retention_days, self.excluded_apps,
+            )
+            old_retention_days = self.retention_days
+            if enabled is not None:
+                self.enabled = bool(enabled)
+            if paused is not None:
+                self.paused = bool(paused)
+            if monitor_os is not None:
+                self.monitor_os = bool(monitor_os)
+            if idle_after_seconds is not None:
+                self.idle_after_seconds = _bounded_int(
+                    idle_after_seconds, self.idle_after_seconds, 30, 3600,
+                )
+            if retention_days is not None:
+                self.retention_days = _bounded_int(
+                    retention_days, self.retention_days, 7, 365,
+                )
+            if excluded_apps is not None:
+                self.excluded_apps = normalise_app_exclusions(excluded_apps)
+
+            new_settings = (
+                self.enabled, self.paused, self.monitor_os,
+                self.idle_after_seconds, self.retention_days, self.excluded_apps,
+            )
+            if new_settings == old_settings:
+                if self.enabled and self.monitor_os and not self.paused and not self.running:
+                    return self._ensure_started()
+                return True
+
+            if self.running:
+                response = self._exchange(
+                    "configure", self._worker_settings(), wait=True,
+                )
+                if response is None:
+                    self._stop_locked(force=True)
+                    return False
+                if not self.enabled:
+                    self._stop_locked()
+                    return True
+                return True
+
+            retention_changed = self.retention_days != old_retention_days
+            if self.enabled and self.monitor_os and not self.paused:
+                return self._ensure_started()
+
+            if retention_changed and self.db_path.exists():
+                if not self._ensure_started(
+                    allow_disabled=True, paused_override=True,
+                ):
+                    return False
+                if self.enabled:
+                    if self._exchange(
+                        "configure", self._worker_settings(), wait=True,
+                    ) is None:
+                        self._stop_locked(force=True)
+                        return False
+                else:
+                    self._stop_locked()
+            return True
 
     def rename_profile(self, old_profile: str, new_profile: str) -> bool:
         """Переименовать историю использования вместе с профилем Noah."""
@@ -160,11 +266,11 @@ class SelfDevCoreClient:
                 if is_current:
                     self._profile = str(new_profile or "default").strip() or "default"
                     self.db_path = new_path
-                    restart = self.enabled and self.monitor_os
+                    restart = self.enabled and self.monitor_os and not self.paused
                 else:
                     restart = False
             except (OSError, sqlite3.Error, ValueError):
-                restart = is_current and self.enabled and self.monitor_os
+                restart = is_current and self.enabled and self.monitor_os and not self.paused
                 result = False
             else:
                 result = True
@@ -177,6 +283,8 @@ class SelfDevCoreClient:
         path = self._db_path_for(profile)
         is_current = path == self.db_path
         with self._lifecycle_lock:
+            if self._closed:
+                return False
             if is_current:
                 self._stop_locked()
             try:
@@ -195,10 +303,7 @@ class SelfDevCoreClient:
         args = [
             "--db-path", str(self.db_path),
             "--retention-days", str(self.retention_days),
-            "--idle-after-seconds", str(self.idle_after_seconds),
         ]
-        if self.monitor_os:
-            args.append("--monitor-os")
         if getattr(sys, "frozen", False):
             command = [sys.executable, "--selfdev-worker", *args]
         else:
@@ -320,8 +425,13 @@ class SelfDevCoreClient:
                 return None
             return response
 
-    def _ensure_started(self) -> bool:
-        if not self.enabled:
+    def _ensure_started(
+        self,
+        *,
+        allow_disabled: bool = False,
+        paused_override: bool | None = None,
+    ) -> bool:
+        if not self.enabled and not allow_disabled:
             return False
         with self._lifecycle_lock:
             if self._closed:
@@ -332,7 +442,9 @@ class SelfDevCoreClient:
                 self._stop_locked(force=True)
             if not self._spawn():
                 return False
-            if self._exchange("ping", {}, wait=True) is not None:
+            settings = self._worker_settings(paused_override=paused_override)
+            if (self._exchange("configure", settings, wait=True) is not None
+                    and self._exchange("ping", {}, wait=True) is not None):
                 return True
             self._stop_locked(force=True)
             return False
@@ -348,10 +460,14 @@ class SelfDevCoreClient:
         *,
         active_seconds: int | float = 0,
     ) -> bool:
-        if not self.enabled or self._closed or source not in ("noah_function", "os_app"):
+        if (not self.enabled or self.paused or self._closed
+                or source not in ("noah_function", "os_app")
+                or (source == "os_app" and not self.monitor_os)):
             return False
         try:
             subject_id = normalise_identifier(identifier, source=source)
+            if source == "os_app" and subject_id in self.excluded_apps:
+                return False
             if type(active_seconds) not in (int, float):
                 return False
             seconds = float(active_seconds)
@@ -370,12 +486,17 @@ class SelfDevCoreClient:
         except (TypeError, ValueError, OverflowError):
             return False
         with self._lifecycle_lock:
-            if self._closed or not self._ensure_started():
+            if (self._closed or not self.enabled or self.paused
+                    or (source == "os_app" and (
+                        not self.monitor_os or subject_id in self.excluded_apps
+                    ))
+                    or not self._ensure_started()):
                 return False
             return self._exchange("record_usage", payload, wait=False) is not None
 
     def summary(self, limit: int = 30) -> list[dict]:
-        if type(limit) is not int or not 1 <= limit <= 50:
+        if (not self.enabled or self._closed
+                or type(limit) is not int or not 1 <= limit <= 50):
             return []
         with self._lifecycle_lock:
             if not self._ensure_started():
@@ -386,12 +507,44 @@ class SelfDevCoreClient:
         return items if isinstance(items, list) else []
 
     def clear(self) -> bool:
+        """Delete current-profile aggregates even when consent is currently off."""
         with self._lifecycle_lock:
-            if not self._ensure_started():
+            if self._closed:
                 return False
+            if not self.running and not self.db_path.exists():
+                return True
+
+            started_here = not self.running
+            if started_here:
+                if not self._ensure_started(
+                    allow_disabled=True, paused_override=True,
+                ):
+                    return False
+            else:
+                # Stop the sampler before clearing so a buffered segment cannot
+                # immediately repopulate the database being erased.
+                response = self._exchange(
+                    "configure",
+                    self._worker_settings(paused_override=True),
+                    wait=True,
+                )
+                if response is None:
+                    self._stop_locked(force=True)
+                    return False
+
             response = self._exchange("clear", {}, wait=True)
-        result = response.get("result") if response else None
-        return bool(isinstance(result, dict) and result.get("cleared") is True)
+            result = response.get("result") if response else None
+            cleared = bool(isinstance(result, dict) and result.get("cleared") is True)
+
+            if self.enabled and not self._closed:
+                resumed = self._exchange(
+                    "configure", self._worker_settings(), wait=True,
+                )
+                if resumed is None:
+                    self._stop_locked(force=True)
+            else:
+                self._stop_locked()
+            return cleared
 
     def _stop_locked(self, *, force: bool = False) -> None:
         proc = self._proc

@@ -479,6 +479,17 @@ class KnowledgeStore:
             self._conn.commit()
         return int(cur.rowcount or 0)
 
+    def clear_usage_reflections(self, profile: str | None = None) -> int:
+        """Delete all usage-derived insights for one profile only."""
+        target = str(profile or self.profile)
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM reflections WHERE profile = ? AND kind = 'usage_selfdev'",
+                (target,),
+            )
+            self._conn.commit()
+        return int(cur.rowcount or 0)
+
     # ------------------------------------------------------------------ служебное
     def rename_profile(self, old: str, new: str) -> None:
         with self._lock:

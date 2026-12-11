@@ -25,6 +25,7 @@ try:
         MAX_REQUEST_ID,
         PROTOCOL,
         PROTOCOL_VERSION,
+        normalise_app_exclusions as _normalise_app_exclusions,
         normalise_identifier as _normalise_identifier,
     )
     from .os_activity import DesktopActivityMonitor
@@ -35,6 +36,7 @@ except ImportError:  # direct source execution: python noah/selfdev_worker.py
         MAX_REQUEST_ID,
         PROTOCOL,
         PROTOCOL_VERSION,
+        normalise_app_exclusions as _normalise_app_exclusions,
         normalise_identifier as _normalise_identifier,
     )
     from os_activity import DesktopActivityMonitor
@@ -221,7 +223,43 @@ def _reply(request_id: int | None, *, ok: bool, result=None, error: str = "") ->
     return response
 
 
-def _handle_request(message: object, store: UsagePatternStore) -> tuple[dict, bool]:
+def _normalise_worker_settings(payload: dict) -> dict:
+    """Validate a runtime settings update at the worker IPC boundary."""
+    expected = {
+        "enabled", "paused", "monitor_os_apps", "idle_after_seconds",
+        "retention_days", "excluded_apps",
+    }
+    if set(payload) != expected:
+        raise ValueError("worker settings contain unsupported fields")
+    if any(type(payload[key]) is not bool for key in (
+        "enabled", "paused", "monitor_os_apps",
+    )):
+        raise ValueError("worker settings flags must be booleans")
+    idle_after = payload.get("idle_after_seconds")
+    retention_days = payload.get("retention_days")
+    if type(idle_after) is not int or not 30 <= idle_after <= 3600:
+        raise ValueError("idle threshold is outside the accepted range")
+    if type(retention_days) is not int or not 7 <= retention_days <= 365:
+        raise ValueError("retention is outside the accepted range")
+    excluded_apps = _normalise_app_exclusions(payload.get("excluded_apps"), strict=True)
+    return {
+        "enabled": payload["enabled"],
+        "paused": payload["paused"],
+        "monitor_os_apps": payload["monitor_os_apps"],
+        "idle_after_seconds": idle_after,
+        "retention_days": retention_days,
+        "excluded_apps": excluded_apps,
+    }
+
+
+def _handle_request(
+    message: object,
+    store: UsagePatternStore,
+    *,
+    collection_enabled: bool = True,
+    monitor_os_enabled: bool = True,
+    excluded_apps: object = (),
+) -> tuple[dict, bool]:
     if not isinstance(message, dict):
         return _reply(None, ok=False, error="invalid_request"), False
     request_id = message.get("id")
@@ -244,8 +282,15 @@ def _handle_request(message: object, store: UsagePatternStore) -> tuple[dict, bo
     try:
         if command == "ping" and not payload:
             return _reply(request_id, ok=True, result={"state": "ready"}), False
+        if command == "configure":
+            _normalise_worker_settings(payload)
+            return _reply(request_id, ok=True, result={"configured": True}), False
         if command == "record_usage":
+            if not collection_enabled:
+                return _reply(request_id, ok=False, error="collection_disabled"), False
             source = payload.get("source")
+            if source == "os_app" and not monitor_os_enabled:
+                return _reply(request_id, ok=False, error="app_monitoring_disabled"), False
             if source not in _ALLOWED_SOURCES:
                 raise ValueError("usage source is not allowed")
             expected_payload = {"source", "function_id"} if source == "noah_function" else {
@@ -255,6 +300,9 @@ def _handle_request(message: object, store: UsagePatternStore) -> tuple[dict, bo
                 raise ValueError("usage payload contains unsupported fields")
             identifier_key = "function_id" if source == "noah_function" else "app_id"
             subject_id = _normalise_identifier(payload.get(identifier_key), source=source)
+            if (source == "os_app"
+                    and subject_id in _normalise_app_exclusions(excluded_apps)):
+                return _reply(request_id, ok=False, error="application_excluded"), False
             active_seconds = payload.get("active_seconds", 0)
             if (type(active_seconds) not in (int, float)
                     or not math.isfinite(float(active_seconds))
@@ -290,31 +338,63 @@ def serve(
     *,
     monitor_os: bool = False,
     idle_after_seconds: int = 120,
+    excluded_apps: object = (),
 ) -> None:
     monitor = None
-    if monitor_os:
-        try:
-            def _record_app_segment(
-                app_id: str,
-                active_seconds: int,
-                new_session: bool,
-                when: dt.datetime,
-            ) -> None:
+    collection_enabled = bool(monitor_os)
+    active_settings = {
+        "enabled": bool(monitor_os),
+        "paused": False,
+        "monitor_os_apps": bool(monitor_os),
+        "idle_after_seconds": max(30, min(3600, int(idle_after_seconds))),
+        "retention_days": store.retention_days,
+        "excluded_apps": _normalise_app_exclusions(excluded_apps),
+    }
+    monitor_lock = threading.RLock()
+    monitor_generation = 0
+
+    def _make_monitor(settings: dict):
+        nonlocal monitor_generation
+        with monitor_lock:
+            monitor_generation += 1
+            generation = monitor_generation
+
+        def _record_app_segment(
+            app_id: str,
+            active_seconds: int,
+            new_session: bool,
+            when: dt.datetime,
+        ) -> None:
+            try:
+                safe_app_id = _normalise_identifier(app_id, source="os_app")
+            except (TypeError, ValueError):
+                return
+            with monitor_lock:
+                if (generation != monitor_generation
+                        or not collection_enabled
+                        or not active_settings["monitor_os_apps"]
+                        or safe_app_id in active_settings["excluded_apps"]):
+                    return
                 store.record(
                     "os_app",
-                    app_id,
+                    safe_app_id,
                     active_seconds,
                     event_count=1 if new_session else 0,
                     now=when,
                 )
 
+        try:
             candidate = DesktopActivityMonitor(
                 _record_app_segment,
-                idle_after_seconds=idle_after_seconds,
+                idle_after_seconds=settings["idle_after_seconds"],
+                excluded_apps=settings["excluded_apps"],
             )
-            monitor = candidate if candidate.start() else None
+            return candidate if candidate.start() else None
         except Exception:
-            monitor = None
+            return None
+
+    if active_settings["monitor_os_apps"]:
+        monitor = _make_monitor(active_settings)
 
     try:
         while True:
@@ -329,6 +409,7 @@ def serve(
                 output_stream.flush()
                 break
             request_id = None
+            message = None
             try:
                 message = json.loads(raw.decode("utf-8"))
                 if (isinstance(message, dict)
@@ -338,7 +419,59 @@ def serve(
             except (RecursionError, UnicodeDecodeError, ValueError):
                 response, stop = _reply(None, ok=False, error="invalid_json"), False
             else:
-                response, stop = _handle_request(message, store)
+                response, stop = _handle_request(
+                    message,
+                    store,
+                    collection_enabled=collection_enabled,
+                    monitor_os_enabled=active_settings["monitor_os_apps"],
+                    excluded_apps=active_settings["excluded_apps"],
+                )
+                if (isinstance(message, dict)
+                        and message.get("cmd") == "configure"
+                        and response.get("ok") is True):
+                    try:
+                        settings = _normalise_worker_settings(message["payload"])
+                        # Invalidate any in-flight sampler callback before
+                        # stopping it: stop() may flush a buffered segment, and
+                        # it must not repopulate a paused, excluded, or cleared DB.
+                        with monitor_lock:
+                            monitor_generation += 1
+                            collection_enabled = False
+                        if monitor is not None:
+                            monitor.stop()
+                            monitor = None
+                        store.retention_days = settings["retention_days"]
+                        store.prune(today=dt.date.today())
+                        with monitor_lock:
+                            collection_enabled = bool(
+                                settings["enabled"] and not settings["paused"]
+                            )
+                            active_settings = settings
+                        if (collection_enabled
+                                and settings["monitor_os_apps"]):
+                            monitor = _make_monitor(settings)
+                        response = _reply(
+                            request_id,
+                            ok=True,
+                            result={
+                                "configured": True,
+                                "collecting": collection_enabled,
+                                "monitoring": bool(monitor and monitor.running),
+                            },
+                        )
+                    except (OSError, sqlite3.Error, TypeError, ValueError):
+                        with monitor_lock:
+                            monitor_generation += 1
+                            collection_enabled = False
+                        if monitor is not None:
+                            try:
+                                monitor.stop()
+                            except Exception:
+                                pass
+                            monitor = None
+                        response = _reply(
+                            request_id, ok=False, error="configuration_failed",
+                        )
             encoded = json.dumps(
                 response, ensure_ascii=False, separators=(",", ":"),
             ).encode("utf-8")
@@ -353,7 +486,13 @@ def serve(
                 break
     finally:
         if monitor is not None:
-            monitor.stop()
+            stopped = monitor.stop()
+            if not stopped:
+                # A timed-out observer must not write to the store after its
+                # owner closes SQLite on worker exit.
+                with monitor_lock:
+                    monitor_generation += 1
+                    collection_enabled = False
 
 
 def _binary_stdio() -> tuple[BinaryIO, BinaryIO]:

@@ -71,3 +71,23 @@ def test_desktop_activity_monitor_aggregates_foreground_sessions_and_idle(tmp_pa
     finally:
         monitor.stop()
         store.close()
+
+
+def test_desktop_activity_monitor_skips_excluded_application_ids():
+    from noah.os_activity import DesktopActivityMonitor
+
+    recorded = []
+    wall = dt.datetime.now().astimezone()
+    monitor = DesktopActivityMonitor(
+        lambda *args: recorded.append(args),
+        excluded_apps=["Browser.EXE", "../not-a-process"],
+    )
+    monitor.step("browser.exe", 0, monotonic_now=10, wall_now=wall)
+    monitor.step(
+        "browser.exe", 0, monotonic_now=15,
+        wall_now=wall + dt.timedelta(seconds=5),
+    )
+    monitor.stop()
+
+    assert monitor.excluded_apps == frozenset({"browser.exe"})
+    assert recorded == []

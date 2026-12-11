@@ -178,6 +178,164 @@ def test_usage_derived_reflections_follow_configured_retention(tmp_path):
         knowledge.close()
 
 
+def test_evolution_usage_opt_in_can_be_reconfigured_live(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+    from noah.mind.memory import KnowledgeStore
+
+    knowledge = KnowledgeStore(tmp_path / "memory.db", profile="alice")
+    provider_rows = [{
+        "source": "noah_function",
+        "subject_id": "files_search",
+        "time_bucket": "morning",
+        "uses": 2,
+        "active_seconds": 0,
+        "days": 1,
+    }]
+    engine = EvolutionEngine(
+        tmp_path / "mind",
+        knowledge=knowledge,
+        cfg={"usage_patterns": {"enabled": False, "retention_days": 90}},
+        usage_patterns_enabled=False,
+    )
+    try:
+        assert engine._collect_usage_patterns() is None
+        engine.configure_usage_patterns(
+            enabled=True,
+            retention_days=7,
+            usage_provider=lambda **_kwargs: provider_rows,
+        )
+        assert engine._collect_usage_patterns() == provider_rows
+        assert engine._usage_retention_days == 7
+
+        engine.configure_usage_patterns(
+            enabled=False,
+            retention_days=7,
+            usage_provider=lambda **_kwargs: provider_rows,
+        )
+        assert engine._collect_usage_patterns() is None
+        assert engine._usage_provider is None
+    finally:
+        engine._ideas_conn.close()
+        knowledge.close()
+
+
+def test_revoking_consent_during_local_usage_analysis_prevents_persistence(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+    from noah.mind.memory import KnowledgeStore
+
+    knowledge = KnowledgeStore(tmp_path / "memory.db", profile="alice")
+    usage_rows = [{
+        "source": "noah_function",
+        "subject_id": "files_search",
+        "time_bucket": "morning",
+        "uses": 2,
+        "active_seconds": 0,
+        "days": 1,
+    }]
+    engine = None
+
+    def local_brain(_system, _user, **kwargs):
+        assert kwargs.get("local_only") is True
+        engine.configure_usage_patterns(
+            enabled=False, retention_days=90, usage_provider=None,
+        )
+        return "ВЫВОД: локальная проверка завершена."
+
+    engine = EvolutionEngine(
+        tmp_path / "mind",
+        knowledge=knowledge,
+        brain=local_brain,
+        cfg={"usage_patterns": {"enabled": True, "retention_days": 90}},
+        usage_provider=lambda **_kwargs: usage_rows,
+        usage_patterns_enabled=True,
+        brain_local_only=True,
+    )
+    engine.collect_facts = lambda: {"usage_patterns": usage_rows}
+    try:
+        result = engine._run_cycle_safe("test")
+        assert "не сохранен" in result
+        assert knowledge.reflections(limit=10) == []
+        assert list(engine.reviews_dir.glob("*.md")) == []
+    finally:
+        engine._ideas_conn.close()
+        knowledge.close()
+
+
+def test_consent_revocation_wins_if_it_arrives_before_usage_reflection_commit(tmp_path):
+    import threading
+
+    from noah.mind.evolution import EvolutionEngine
+    from noah.mind.memory import KnowledgeStore
+
+    knowledge = KnowledgeStore(tmp_path / "memory.db", profile="alice")
+    usage_rows = [{
+        "source": "noah_function",
+        "subject_id": "files_search",
+        "time_bucket": "morning",
+        "uses": 2,
+        "active_seconds": 0,
+        "days": 1,
+    }]
+    engine = EvolutionEngine(
+        tmp_path / "mind",
+        knowledge=knowledge,
+        brain=lambda *_args, **_kwargs: "ВЫВОД: локальный анализ выполнен.",
+        cfg={"usage_patterns": {"enabled": True, "retention_days": 90}},
+        usage_provider=lambda **_kwargs: usage_rows,
+        usage_patterns_enabled=True,
+        brain_local_only=True,
+    )
+    engine.collect_facts = lambda: {"usage_patterns": usage_rows}
+    reached_archive = threading.Event()
+    continue_cycle = threading.Event()
+    engine._prune_reviews = lambda *_args, **_kwargs: (
+        reached_archive.set(), continue_cycle.wait(timeout=5),
+    )
+    result = []
+    thread = threading.Thread(
+        target=lambda: result.append(engine._run_cycle_safe("test")),
+    )
+    try:
+        thread.start()
+        assert reached_archive.wait(timeout=5)
+        engine.configure_usage_patterns(
+            enabled=False, retention_days=90, usage_provider=None,
+        )
+        continue_cycle.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert result and "не сохранен" in result[0]
+        assert knowledge.reflections(limit=10) == []
+    finally:
+        continue_cycle.set()
+        thread.join(timeout=5)
+        engine._ideas_conn.close()
+        knowledge.close()
+
+
+def test_clearing_usage_reflections_is_profile_scoped(tmp_path):
+    from noah.mind.memory import KnowledgeStore
+
+    knowledge = KnowledgeStore(tmp_path / "memory.db", profile="alice")
+    try:
+        alice_id = knowledge.add_reflection("usage_selfdev", "alice", "usage insight")
+        bob_id = knowledge.add_reflection(
+            "usage_selfdev", "bob", "another insight", profile="bob",
+        )
+        ordinary_id = knowledge.add_reflection("самоанализ", "alice", "ordinary")
+
+        assert knowledge.clear_usage_reflections(profile="alice") == 1
+        remaining = {item["id"] for item in knowledge.reflections(limit=20)}
+        assert alice_id not in remaining
+        assert bob_id not in remaining
+        assert ordinary_id in remaining
+
+        knowledge.profile = "bob"
+        assert {item["id"] for item in knowledge.reflections(limit=20)} == {bob_id}
+    finally:
+        knowledge.close()
+
+
 def test_scoped_profiles_do_not_retain_the_mutated_default_mind(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -9,6 +9,7 @@ PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16_384
 MAX_REQUEST_ID = (1 << 63) - 1
 ALLOWED_SOURCES = frozenset({"noah_function", "os_app"})
+MAX_EXCLUDED_APPS = 100
 
 
 def normalise_identifier(value: object, *, source: str) -> str:
@@ -36,3 +37,34 @@ def normalise_identifier(value: object, *, source: str) -> str:
     if len(normalised.encode("utf-8")) > 96:
         raise ValueError("identifier is too long when encoded")
     return normalised
+
+
+def normalise_app_exclusions(
+    values: object,
+    *,
+    strict: bool = False,
+) -> tuple[str, ...]:
+    """Return a bounded set of process-name IDs to skip in OS sampling.
+
+    Config parsing is deliberately forgiving by default: malformed legacy
+    entries are ignored rather than allowing a bad exclusion to stop the
+    worker. The IPC boundary uses ``strict=True`` and rejects malformed or
+    oversized payloads.
+    """
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        if strict:
+            raise ValueError("excluded applications must be a list")
+        return ()
+    if len(values) > MAX_EXCLUDED_APPS:
+        if strict:
+            raise ValueError("too many excluded applications")
+        values = list(values)[:MAX_EXCLUDED_APPS]
+
+    result: set[str] = set()
+    for value in values:
+        try:
+            result.add(normalise_identifier(value, source="os_app"))
+        except (TypeError, ValueError):
+            if strict:
+                raise ValueError("excluded application identifier is invalid") from None
+    return tuple(sorted(result))

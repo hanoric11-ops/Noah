@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Callable
 
 try:
-    from .selfdev_protocol import normalise_identifier
+    from .selfdev_protocol import normalise_app_exclusions, normalise_identifier
 except ImportError:  # direct source execution by selfdev_worker.py
-    from selfdev_protocol import normalise_identifier
+    from selfdev_protocol import normalise_app_exclusions, normalise_identifier
 
 _IGNORED_APP_IDS = frozenset({
     "lockapp.exe",
@@ -184,12 +184,14 @@ class DesktopActivityMonitor:
         poll_interval_s: float = 5.0,
         flush_interval_s: float = 30.0,
         observer: Callable[[], tuple[str | None, float | None]] | None = None,
+        excluded_apps: object = (),
     ) -> None:
         self.record_segment = record_segment
         self.idle_after_seconds = max(30, min(3600, int(idle_after_seconds)))
         self.poll_interval_s = max(1.0, min(30.0, float(poll_interval_s)))
         self.flush_interval_s = max(self.poll_interval_s, min(300.0, float(flush_interval_s)))
         self.observer = observer or read_foreground_activity
+        self.excluded_apps = frozenset(normalise_app_exclusions(excluded_apps))
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_monotonic: float | None = None
@@ -255,7 +257,8 @@ class DesktopActivityMonitor:
             idle = math.inf
         active_app = (
             normalised
-            if normalised is not None and math.isfinite(idle)
+            if normalised is not None and normalised not in self.excluded_apps
+            and math.isfinite(idle)
             and 0 <= idle < self.idle_after_seconds
             else None
         )
@@ -314,10 +317,14 @@ class DesktopActivityMonitor:
         self._segment_seconds = 0.0
         self._session_pending = False
 
-    def stop(self, timeout_s: float = 2.0) -> None:
+    def stop(self, timeout_s: float = 2.0) -> bool:
+        """Stop sampling and report whether its thread fully terminated."""
         self._stop_event.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(0.0, float(timeout_s)))
-        elif thread is None:
+            return not thread.is_alive()
+        if thread is None:
             self._flush()
+            return True
+        return False

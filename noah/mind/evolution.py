@@ -152,6 +152,37 @@ class EvolutionEngine:
         except Exception:
             pass
 
+    def configure_usage_patterns(
+        self,
+        *,
+        enabled: bool,
+        retention_days: int,
+        usage_provider: Callable[..., list[dict]] | None,
+    ) -> None:
+        """Apply opt-in and retention changes without rebuilding the Mind."""
+        try:
+            days = max(7, min(365, int(retention_days)))
+        except (TypeError, ValueError, OverflowError):
+            days = 90
+        enabled = bool(enabled)
+        with self._state_lock:
+            self._usage_retention_days = days
+            usage_cfg = self._cfg.get("usage_patterns")
+            if not isinstance(usage_cfg, dict):
+                usage_cfg = {}
+                self._cfg["usage_patterns"] = usage_cfg
+            usage_cfg.update({
+                "enabled": enabled,
+                "retention_days": days,
+            })
+            if enabled:
+                self._usage_provider = usage_provider
+                self._usage_patterns_enabled = True
+            else:
+                self._usage_patterns_enabled = False
+                self._usage_provider = None
+        self._prune_usage_reflections()
+
     def _collect_usage_patterns(self) -> list[dict] | None:
         """Получить только ограниченные, повторно проверенные агрегаты по opt-in."""
         if not self._usage_patterns_enabled or self._usage_provider is None:
@@ -504,6 +535,11 @@ class EvolutionEngine:
             report_body = ("ВЫВОД: мозг недоступен — собраны только факты, "
                            "размышление будет в следующий раз, когда мозг ответит.")
 
+        if use_usage_patterns and not self._usage_patterns_enabled:
+            # Consent may be revoked while a local model is working. Do not
+            # persist a result derived from the previously collected aggregates.
+            return "Согласие на учет активности отключено; вывод цикла не сохранен."
+
         # В архиве оставляем только факт обработки агрегатов, но не копируем
         # идентификаторы и ряды usage за пределы БД со сроком хранения.
         archived_facts = dict(facts)
@@ -559,12 +595,17 @@ class EvolutionEngine:
                 if iid:
                     added_titles.append(str(title or "").strip()[:120])
 
-        # летопись размышлений в памяти
+        # Serialize the final consent check with the profile-scoped write. A
+        # runtime opt-out that wins this lock prevents a late result from being
+        # committed after the earlier post-inference check.
         try:
             if self.knowledge is not None:
-                self.knowledge.add_reflection(
-                    "usage_selfdev" if use_usage_patterns else "самоанализ",
-                    f"Цикл саморазвития ({trigger})", report_body)
+                with self._state_lock:
+                    if use_usage_patterns and not self._usage_patterns_enabled:
+                        return "Согласие на учет активности отключено; вывод цикла не сохранен."
+                    self.knowledge.add_reflection(
+                        "usage_selfdev" if use_usage_patterns else "самоанализ",
+                        f"Цикл саморазвития ({trigger})", report_body)
         except Exception:
             pass
 
