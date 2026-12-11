@@ -1,8 +1,8 @@
 """Python-обёртка C++20 Native Core со строгим 100% Python fallback.
 
 Пытается загрузить скомпилированные библиотеки из ``native/build/``:
-  • ``noah_native_io.{dll,so}`` — PCM16LE decode/RMS/VAD, AEC subtract,
-    сигнатура хоткеев;
+  • ``noah_native_io.{dll,so}`` — PCM16LE decode/decimation/resampling/RMS/VAD,
+    AEC subtract, сигнатура хоткеев;
   • ``noah_native_index.{dll,so}`` — рекурсивный подсчёт файлов и FNV-1a;
   • ``noah_game_layer.{dll,so}`` — сглаживание координат оверлея/аватара и зажим к экрану.
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import operator
 import os
 import sys
 from pathlib import Path
@@ -53,6 +54,8 @@ class _NativeRegistry:
         self.io = None
         self.io_rms_pcm16le = None
         self.io_pcm16le_to_float32_with_rms = None
+        self.io_pcm16le_decimate_to_float32_with_rms = None
+        self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index = None
         self.game = None
         self.reload()
@@ -60,6 +63,8 @@ class _NativeRegistry:
     def reload(self) -> None:
         self.io_rms_pcm16le = None
         self.io_pcm16le_to_float32_with_rms = None
+        self.io_pcm16le_decimate_to_float32_with_rms = None
+        self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.io = _load_lib("noah_native_io")
         if self.io is not None:
             self.io.noah_io_abi_version.restype = ctypes.c_int32
@@ -81,6 +86,26 @@ class _NativeRegistry:
                     ctypes.POINTER(ctypes.c_double),
                 ]
                 self.io_pcm16le_to_float32_with_rms.restype = ctypes.c_int32
+            self.io_pcm16le_decimate_to_float32_with_rms = getattr(
+                self.io, "noah_io_pcm16le_decimate_to_float32_with_rms", None,
+            )
+            if self.io_pcm16le_decimate_to_float32_with_rms is not None:
+                self.io_pcm16le_decimate_to_float32_with_rms.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32, ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                self.io_pcm16le_decimate_to_float32_with_rms.restype = ctypes.c_int32
+            self.io_pcm16le_resample_linear_to_float32_with_rms = getattr(
+                self.io, "noah_io_pcm16le_resample_linear_to_float32_with_rms", None,
+            )
+            if self.io_pcm16le_resample_linear_to_float32_with_rms is not None:
+                self.io_pcm16le_resample_linear_to_float32_with_rms.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32, ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                self.io_pcm16le_resample_linear_to_float32_with_rms.restype = ctypes.c_int32
             self.io.noah_io_vad_active_i16.argtypes = [
                 ctypes.POINTER(ctypes.c_int16), ctypes.c_int32, ctypes.c_double,
             ]
@@ -139,6 +164,8 @@ def native_status() -> dict[str, Any]:
         "io_loaded": _NAT.io is not None,
         "io_pcm16le_loaded": _NAT.io_rms_pcm16le is not None,
         "io_pcm16le_decode_loaded": _NAT.io_pcm16le_to_float32_with_rms is not None,
+        "io_pcm16le_decimate_loaded": _NAT.io_pcm16le_decimate_to_float32_with_rms is not None,
+        "io_pcm16le_resample_loaded": _NAT.io_pcm16le_resample_linear_to_float32_with_rms is not None,
         "index_loaded": _NAT.index is not None,
         "game_loaded": _NAT.game is not None,
         "build_dir": str(_NATIVE_BUILD),
@@ -206,6 +233,97 @@ def pcm16le_to_float32_with_rms(
         float(np.sqrt(np.mean(output * output)) * 32768.0)
         if output.size else 0.0
     )
+    return output, frame_rms
+
+
+def pcm16le_decimate_to_float32_with_rms(
+    data: bytes | bytearray | memoryview,
+    step: int,
+):
+    """Decode every ``step``-th PCM16LE sample and return its float32 frame/RMS.
+
+    This is intended for integer-ratio downsampling (for example, 48 kHz to
+    16 kHz). The native implementation selects samples and computes RMS in one
+    pass; NumPy remains the fallback. An odd final byte is ignored.
+    """
+    import numpy as np
+
+    stride = operator.index(step)
+    if stride <= 0:
+        raise ValueError("step must be a positive integer")
+    if stride == 1:
+        return pcm16le_to_float32_with_rms(data)
+
+    raw = data if isinstance(data, bytes) else bytes(data)
+    byte_count = len(raw) - (len(raw) % 2)
+    sample_count = byte_count // 2
+    output_count = (sample_count + stride - 1) // stride
+    if output_count <= 0:
+        return np.empty(0, dtype=np.float32), 0.0
+
+    if (_NAT.io_pcm16le_decimate_to_float32_with_rms is not None
+            and byte_count <= 0x7FFFFFFF and stride <= 0x7FFFFFFF):
+        output = np.empty(output_count, dtype=np.float32)
+        rms = ctypes.c_double()
+        source = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
+        written = _NAT.io_pcm16le_decimate_to_float32_with_rms(
+            source, byte_count, stride,
+            output.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), output_count,
+            ctypes.byref(rms),
+        )
+        if written == output_count:
+            return output, float(rms.value)
+
+    selected = np.frombuffer(raw[:byte_count], dtype="<i2")[::stride]
+    output = selected.astype(np.float32) / 32768.0
+    frame_rms = float(np.sqrt(np.mean(output * output)) * 32768.0)
+    return output, frame_rms
+
+
+def pcm16le_resample_linear_to_float32_with_rms(
+    data: bytes | bytearray | memoryview,
+    source_rate: int,
+    target_rate: int = 16000,
+):
+    """Linearly resample PCM16LE to float32 and report RMS in int16 units.
+
+    Output sizing follows ``round(sample_count * target_rate / source_rate)``
+    and interpolation uses evenly spaced endpoints, matching WakeListener's
+    NumPy implementation. Older native libraries retain the NumPy fallback.
+    """
+    import numpy as np
+
+    source_hz = operator.index(source_rate)
+    target_hz = operator.index(target_rate)
+    if source_hz <= 0 or target_hz <= 0:
+        raise ValueError("sample rates must be positive integers")
+
+    raw = data if isinstance(data, bytes) else bytes(data)
+    byte_count = len(raw) - (len(raw) % 2)
+    sample_count = byte_count // 2
+    if sample_count <= 0:
+        return np.empty(0, dtype=np.float32), 0.0
+    if source_hz == target_hz:
+        return pcm16le_to_float32_with_rms(raw[:byte_count])
+
+    output_count = max(1, int(round(sample_count * target_hz / float(source_hz))))
+    if (_NAT.io_pcm16le_resample_linear_to_float32_with_rms is not None
+            and byte_count <= 0x7FFFFFFF and output_count <= 0x7FFFFFFF):
+        output = np.empty(output_count, dtype=np.float32)
+        rms = ctypes.c_double()
+        source = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
+        written = _NAT.io_pcm16le_resample_linear_to_float32_with_rms(
+            source, byte_count, output_count,
+            output.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), output_count,
+            ctypes.byref(rms),
+        )
+        if written == output_count:
+            return output, float(rms.value)
+
+    source = np.frombuffer(raw[:byte_count], dtype="<i2").astype(np.float32) / 32768.0
+    target_x = np.linspace(0, sample_count - 1, output_count)
+    output = np.interp(target_x, np.arange(sample_count), source).astype(np.float32)
+    frame_rms = float(np.sqrt(np.mean(output * output)) * 32768.0)
     return output, frame_rms
 
 

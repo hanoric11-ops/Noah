@@ -1673,8 +1673,7 @@ class NoahCore:
     def _do_chat(self, messages: list[dict], scope_profile: str | None = None,
                  scope_tier: str | None = None, has_attachments: bool = False,
                  bypass_cache: bool = False, temperature: float | None = None,
-                 bus_rid: str | None = None, bus_session: str | None = None,
-                 origin_channel: str = "") -> str | dict:
+                 bus_rid: str | None = None, bus_session: str | None = None) -> str | dict:
         """Вызов к мозгу через Router.chat().
 
         v0.29.8 «Руки подключены»: мозгу передаются СХЕМЫ ДЕЙСТВИЙ (tools)
@@ -1690,7 +1689,6 @@ class NoahCore:
         не казалось, что модель «прервалась» посередине.
         """
         bus = getattr(self, "_bus", None)
-        visual_qa_channel = str(origin_channel or "").strip().lower() == "visual_qa"
 
         # v0.32.0 «Скорость как у Алисы»: быстрый путь для простых фраз
         # (приветствие, благодарность, подтверждение) — без вызова мозга,
@@ -1724,7 +1722,7 @@ class NoahCore:
             quick = _quick_reply(query_user, has_prev_assistant=_has_prev_asst)
             if quick:
                 return {"role": "assistant", "content": quick}
-        if not visual_qa_channel and not bypass_cache and scope_tier in (None, "owner") and query_user and not _persona_slug and not has_attachments:
+        if not bypass_cache and scope_tier in (None, "owner") and query_user and not _persona_slug and not has_attachments:
             try:
                 from noah.offline_commands import match_and_execute_offline
                 from noah.home_widgets import HomeWidgetsStore
@@ -1768,7 +1766,7 @@ class NoahCore:
             except Exception:
                 pass
         # Обновить настроение/тон компаньона по живому сообщению (только владелец)
-        if scope_tier in (None, "owner") and query_user and not _persona_slug and not visual_qa_channel:
+        if scope_tier in (None, "owner") and query_user and not _persona_slug:
             try:
                 from noah.companion_life import CompanionLifeEngine
                 _cl_cfg = (self._config.get("companion_life") if isinstance(getattr(self, "_config", None), dict) else None)
@@ -1893,20 +1891,6 @@ class NoahCore:
                 tools = [t for t in tools if (t.get("function") or {}).get("name") in _allowed_names] or None
             elif tools:
                 tools = self._select_tools_for_query(tools, query_user, has_attachments=has_attachments)
-            if visual_qa_channel and tools:
-                # Do not even expose full-desktop, clipboard, shell, or blocked
-                # actions to the model on this channel. If policy loading fails,
-                # fail closed and answer without tools.
-                try:
-                    from noah.remote.visual_qa_policy import classify_action as _qa_classify_action
-                    tools = [
-                        t for t in tools
-                        if _qa_classify_action(
-                            str((t.get("function") or {}).get("name") or ""), {}, self._config
-                        ).get("decision") != "deny"
-                    ] or None
-                except Exception:
-                    tools = None
             # v0.33.25 «Адаптивный мозг» (§6): если в конфиге заданы
             # routes, переключаем модель под задачу (код→llama3,
             # сложное→qwen, простое→glm). Без routes — без изменений.
@@ -1958,9 +1942,7 @@ class NoahCore:
                 tool_results = []
                 for tc in tcs:
                     name = str(tc.get("name") or "")
-                    args = tc.get("args", {})
-                    if args is None:
-                        args = {}
+                    args = tc.get("args") or {}
                     if not name:
                         continue
                     if _allowed_names is not None and name not in _allowed_names:
@@ -1981,45 +1963,19 @@ class NoahCore:
                             "content": out,
                         })
                         continue
-                    policy_reason = ""
-                    policy_decision = None
-                    if visual_qa_channel:
-                        if not isinstance(args, dict):
-                            policy_decision = "deny"
-                            policy_reason = "Параметры действия должны быть JSON-объектом."
-                        else:
-                            try:
-                                from noah.remote.visual_qa_policy import classify_action as _qa_classify_action
-                                policy = _qa_classify_action(name, args, self._config)
-                                policy_decision = str(policy.get("decision") or "deny")
-                                policy_reason = str(policy.get("reason") or "")
-                            except Exception:
-                                policy_decision = "deny"
-                                policy_reason = "Не удалось проверить политику Visual QA; действие заблокировано."
-                    if policy_decision == "deny":
-                        risk = "deny"
-                    elif policy_decision == "confirm":
-                        risk = "confirm"
-                    elif policy_decision == "allow":
-                        # The bridge policy is more restrictive than Noah's
-                        # legacy registry. In particular, owner-approved install
-                        # actions may have registry risk=confirm but are allowed
-                        # by the explicit Visual QA policy (unless confirm_all).
-                        risk = "safe"
-                    else:
+                    try:
+                        from noah.actions import effective_risk
+                        risk = effective_risk(name, args, self._config)
+                    except Exception:
                         try:
-                            from noah.actions import effective_risk
-                            risk = effective_risk(name, args, self._config)
+                            from noah.actions import REGISTRY
+                            act = REGISTRY.get(name)
+                            risk = act.risk_for(args) if act is not None else "safe"
                         except Exception:
-                            try:
-                                from noah.actions import REGISTRY
-                                act = REGISTRY.get(name)
-                                risk = act.risk_for(args) if act is not None else "safe"
-                            except Exception:
-                                risk = "safe"
+                            risk = "safe"
                     if risk == "deny":
                         denied_in_turn.add(name)
-                        out = policy_reason or f"Действие «{name}» запрещено настройками разрешений пользователя."
+                        out = (f"Действие «{name}» запрещено настройками разрешений пользователя.")
                         journal_log("ядро", "tool_denied_policy", detail=name)
                     elif risk == "confirm":
                         approved = self._request_confirm_via_bus(name, args)
@@ -2561,7 +2517,6 @@ class NoahCore:
                 content = "\n".join(_parts)
             elif not isinstance(content, str):
                 content = str(content)
-        visual_qa_channel = str(message.get("channel") or "").strip().lower() == "visual_qa"
         # При обработке сообщения фоновые службы переходят в активный режим.
         self._set_bg_active(True)
         scope = None
@@ -2633,13 +2588,13 @@ class NoahCore:
                         "сформируй отчет надзирателя", "статус надзирателя",
                     )
                 )
-                if _sup_fast and not visual_qa_channel:
+                if _sup_fast:
                     mind_reply = self._supervisor_report_text()
-                elif not visual_qa_channel and not _msg_atts and is_default_owner:
+                elif not _msg_atts and is_default_owner:
                     mind_reply = self._personal_chat_fast(str(content or ""))
                     if mind_reply is None:
                         mind_reply = self._mind_preprocess(str(content or ""))
-                elif not visual_qa_channel and not _msg_atts and active_mind is not None:
+                elif not _msg_atts and active_mind is not None:
                     try:
                         mind_reply = active_mind.preprocess(str(content or ""))
                     except Exception:
@@ -2653,7 +2608,7 @@ class NoahCore:
                         _hcfg = (self._config or {}).get("helix") or {}
                         _gmode = str(_hcfg.get("guardrails_mode", "standard") or "standard")
                         _ch_name = str(message.get("channel") or "chat").lower()
-                        _untrusted_ch = (not is_default_owner) or (_ch_name in ("telegram", "discord", "a2a", "email", "visual_qa"))
+                        _untrusted_ch = (not is_default_owner) or (_ch_name in ("telegram", "discord", "a2a", "email"))
                         if _hcfg.get("block_jailbreaks", True) and _gmode != "off" and (_untrusted_ch or _gmode == "strict"):
                             from noah.helix.guardrails import check_input as _hx_check_input
                             _gv = _hx_check_input(
@@ -2687,7 +2642,7 @@ class NoahCore:
                         pass
 
                 # Автономный режим Planner + AgentPool для явных агентных/многошаговых целей
-                if mind_reply is None and is_default_owner and not visual_qa_channel and not (message.get("attachments") or []):
+                if mind_reply is None and is_default_owner and not (message.get("attachments") or []):
                     _use_pool, _pool_goal = self._should_use_agent_pool(str(content or ""), message)
                     if _use_pool and _pool_goal:
                         mind_reply = self._run_agent_pool_in_chat(
@@ -2697,7 +2652,7 @@ class NoahCore:
                         )
 
                 # Авто-извлечение предпочтений и привычек из живых фраз владельца
-                if is_default_owner and not visual_qa_channel and self._personal is not None:
+                if is_default_owner and self._personal is not None:
                     try:
                         from noah.personal import extract_prefs_from_text
                         _auto_prefs = extract_prefs_from_text(str(content or "")[:2000])
@@ -2905,8 +2860,6 @@ class NoahCore:
                             _dc_kw["bus_rid"] = str(message.get("rid"))
                         if "bus_session" in _dc_params and pinned_sid:
                             _dc_kw["bus_session"] = str(pinned_sid)
-                        if "origin_channel" in _dc_params:
-                            _dc_kw["origin_channel"] = str(message.get("channel") or "")
                     except Exception:
                         pass
                     response = self._do_chat(chat_msgs, **_dc_kw)
@@ -4847,8 +4800,6 @@ _KNOWN_TYPES = frozenset((
     "gateway.status", "gateway.inbound", "a2a.message",
     # чат и 7 специализированных разделов UI
     "chat.regen", "chat.model_switch",
-    # Temporary visual-QA semantic navigation; the agent emits {"type": "visual_qa.navigate"} and the UI handles it directly.
-    "visual_qa.navigate", "visual_qa.navigate_result",
     "studio.action", "appgen.action", "archmap.action",
     "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",
     # Блок 1, Блок 2, Блок 3 и Блок 5: Командный центр, переводчик, диктовка, Companion Life, Игровой коуч и Палитра
@@ -4920,8 +4871,6 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
     if str(message.get("origin", "")) == "core" and not (
         msg_type == "chat.user" and str(message.get("channel", "")) == "voice"
     ):
-        return
-    if msg_type in {"visual_qa.navigate", "visual_qa.navigate_result"}:
         return
     if str(message.get("origin", "")) in ("ui", "ui-console"):
         core._ui_bus_seen = True
