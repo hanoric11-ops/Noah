@@ -228,6 +228,15 @@ class ScopedMemoryManager:
                             default_mind=None) -> None:
         prof = sanitize_profile_id(profile, default="default")
         with self._lock:
+            old = self.default_profile
+            if old != prof:
+                # The active core mutates these default stores in place when a
+                # profile changes. Do not leave their old objects cached under
+                # the previous key, where a scoped user could see new-profile data.
+                if default_memory is not None and self._memories.get(old) is default_memory:
+                    self._memories.pop(old, None)
+                if default_mind is not None and self._minds.get(old) is default_mind:
+                    self._minds.pop(old, None)
             self.default_profile = prof
             if default_memory is not None:
                 self._memories[prof] = default_memory

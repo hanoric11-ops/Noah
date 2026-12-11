@@ -131,30 +131,64 @@ class UsagePatternStore:
             self._conn.commit()
 
     def summary(self, limit: int = 30) -> list[dict]:
+        """Вернуть короткую сводку, не вытесняя один источник другим."""
         limit = max(1, min(50, int(limit)))
+        by_source: dict[str, list[dict]] = {}
         with self._lock:
             self._prune_if_due()
-            rows = self._conn.execute(
-                """SELECT source, subject_id, time_bucket,
-                          SUM(event_count), SUM(active_seconds), COUNT(DISTINCT day)
-                     FROM usage_daily
-                    GROUP BY source, subject_id, time_bucket
-                    ORDER BY SUM(event_count) DESC, SUM(active_seconds) DESC,
-                             source, subject_id, time_bucket
-                    LIMIT ?""",
-                (limit,),
-            ).fetchall()
-        return [
-            {
-                "source": str(row[0]),
-                "subject_id": str(row[1]),
-                "time_bucket": str(row[2]),
-                "uses": int(row[3]),
-                "active_seconds": int(row[4]),
-                "days": int(row[5]),
-            }
-            for row in rows
+            for source in sorted(_ALLOWED_SOURCES):
+                rows = self._conn.execute(
+                    """SELECT source, subject_id, time_bucket,
+                              SUM(event_count), SUM(active_seconds), COUNT(DISTINCT day)
+                         FROM usage_daily
+                        WHERE source = ?
+                        GROUP BY source, subject_id, time_bucket
+                        ORDER BY SUM(event_count) DESC, SUM(active_seconds) DESC,
+                                 source, subject_id, time_bucket
+                        LIMIT ?""",
+                    (source, limit),
+                ).fetchall()
+                by_source[source] = [
+                    {
+                        "source": str(row[0]),
+                        "subject_id": str(row[1]),
+                        "time_bucket": str(row[2]),
+                        "uses": int(row[3]),
+                        "active_seconds": int(row[4]),
+                        "days": int(row[5]),
+                    }
+                    for row in rows
+                ]
+
+        quota = limit // max(1, len(by_source))
+        selected = [
+            item
+            for source in sorted(by_source)
+            for item in by_source[source][:quota]
         ]
+        selected_keys = {
+            (item["source"], item["subject_id"], item["time_bucket"])
+            for item in selected
+        }
+        remaining = limit - len(selected)
+        if remaining > 0:
+            extras = [
+                item
+                for source in sorted(by_source)
+                for item in by_source[source][quota:]
+                if (item["source"], item["subject_id"], item["time_bucket"])
+                not in selected_keys
+            ]
+            extras.sort(key=lambda item: (
+                -item["uses"], -item["active_seconds"], item["source"],
+                item["subject_id"], item["time_bucket"],
+            ))
+            selected.extend(extras[:remaining])
+        selected.sort(key=lambda item: (
+            -item["uses"], -item["active_seconds"], item["source"],
+            item["subject_id"], item["time_bucket"],
+        ))
+        return selected
 
     def clear(self) -> None:
         with self._lock:

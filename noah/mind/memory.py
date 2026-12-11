@@ -464,6 +464,21 @@ class KnowledgeStore:
         return [{"id": r[0], "kind": r[1], "title": r[2], "body": r[3], "ts": r[4]}
                 for r in rows]
 
+    def prune_usage_reflections(self, retention_days: int = 90) -> int:
+        """Удалить истёкшие выводы, полученные из desktop usage-агрегатов."""
+        try:
+            days = max(7, min(365, int(retention_days)))
+        except (TypeError, ValueError, OverflowError):
+            days = 90
+        cutoff = time.time() - days * 24 * 60 * 60
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM reflections WHERE kind = 'usage_selfdev' AND ts < ?",
+                (cutoff,),
+            )
+            self._conn.commit()
+        return int(cur.rowcount or 0)
+
     # ------------------------------------------------------------------ служебное
     def rename_profile(self, old: str, new: str) -> None:
         with self._lock:

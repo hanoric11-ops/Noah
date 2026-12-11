@@ -334,6 +334,12 @@ class NoahCore:
                     data_dir=app_data_dir() / "mind",
                     profile=self._profile,
                     cfg=self._config,
+                    # Только активный профиль получает свой opt-in summary;
+                    # scoped-гостевые Mind без этого провайдера остаются отделены.
+                    usage_provider=(
+                        getattr(self._selfdev_usage, "summary", None)
+                        if self._selfdev_usage is not None else None
+                    ),
                 )
                 self._mind.set_dialogue_memory(self._memory)
                 try:

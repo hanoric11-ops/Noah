@@ -12,10 +12,12 @@ OpenAI-совместимые мозги по ролям:
   • selfdev — самоанализ, отчёты о развитии.
 Если специалист не настроен или сбойнул — запрос идёт по обычному пути.
 """
+import ipaddress
 import logging
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 from noah.brains.ollama_local import OllamaProvider, FallbackNeeded, GenerationCancelled
 from noah.brains.llamacpp import LlamaCppProvider
@@ -389,6 +391,20 @@ class Router:
         """Грубая, но консервативная проверка: длинные числовые последовательности."""
         return bool(text and _CARD_RE.search(text))
 
+    @staticmethod
+    def _is_loopback_provider(provider) -> bool:
+        """Разрешить для чувствительных данных только endpoint текущего устройства."""
+        try:
+            parsed = urlsplit(str(getattr(provider, "base_url", "") or "").strip())
+            host = str(parsed.hostname or "").casefold()
+            if parsed.scheme.lower() not in ("http", "https") or not host:
+                return False
+            if host == "localhost" or host.endswith(".localhost"):
+                return True
+            return ipaddress.ip_address(host).is_loopback
+        except (TypeError, ValueError):
+            return False
+
     def _cloud_for_profile(self, task_profile: str):
         """Облачный провайдер для профиля задачи (если задан отдельный provider/model)."""
         if not task_profile:
@@ -440,12 +456,17 @@ class Router:
              role: str = "main", on_delta=None,
              cancel_event=None, task_profile: str = "",
              unlimited: bool | None = None,
-             temperature: float | None = None) -> tuple[str, list[dict], str]:
+             temperature: float | None = None,
+             local_only: bool = False) -> tuple[str, list[dict], str]:
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelled("Остановлено пользователем")
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         user_text = str(last_user.get("content", ""))
-        force_local = self.privacy_block_cards and self.has_card_data(user_text)
+        # Sensitive aggregates (e.g. opt-in desktop usage) can request a strict
+        # local-only path; cloud specialists and cloud fallbacks are then excluded.
+        force_local = bool(local_only) or (
+            self.privacy_block_cards and self.has_card_data(user_text)
+        )
 
         prof = str(task_profile or "").strip().lower()
         is_heavy = prof in ("code", "appgen", "studio", "rag", "planner", "selfdev") or role in ("selfdev", "planner")
@@ -473,6 +494,8 @@ class Router:
             except Exception:
                 sw_decision = None
         order += base_order
+        if local_only:
+            order = [p for p in order if self._is_loopback_provider(p)]
 
         if not order:
             raise BrainError(
@@ -579,6 +602,8 @@ class Router:
             from noah.supervisor import WhitelistBlockedError
             raise WhitelistBlockedError(reason=errors[0])
         hint = ""
-        if force_local:
+        if local_only:
+            hint = " (для этого запроса облачные модели отключены)"
+        elif force_local:
             hint = " (сообщение содержит конфиденциальные данные — облако заблокировано защитой)"
         raise BrainError("Не удалось получить ответ: " + " | ".join(errors) + hint)
