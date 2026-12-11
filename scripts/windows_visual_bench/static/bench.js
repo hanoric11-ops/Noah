@@ -404,7 +404,10 @@
   }
 
   async function qaHeartbeat() {
-    if (!qaViewerToken || document.hidden) return;
+    if (!qaViewerToken) return;
+    // Keep the short-lived local session alive while the owner switches to the
+    // Windows confirmation dialog or another app. The server still expires it
+    // after a bounded idle grace and the hard session TTL.
     try { await qaRequest('/api/bridge/heartbeat'); }
     catch (error) {
       if (/401|410|token|expired|closed/i.test(error.message)) clearQaViewerToken('Сессия завершена или отозвана.');

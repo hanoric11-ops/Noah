@@ -82,6 +82,27 @@ def test_pairing_heartbeat_frame_results_and_revocation():
     assert not bridge.authenticate(agent_token, "agent")
 
 
+def test_viewer_idle_grace_handles_background_timer_throttling(monkeypatch):
+    from scripts.windows_visual_bench import bridge as bridge_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(bridge_module.time, "monotonic", lambda: clock[0])
+    bridge = VisualQABridge(session_seconds=600)
+    code = bridge.pairing_code_for_console
+    paired, viewer = bridge.pair("viewer", code, "browser-test")
+    assert paired
+
+    # A browser tab may throttle its heartbeat while a local Windows dialog or
+    # another app is in front; the bounded grace tolerates brief throttling.
+    clock[0] += 120
+    assert bridge.info()["enabled"] is True
+    assert bridge.info()["viewerPaired"] is True
+
+    clock[0] += 60
+    assert bridge.info()["enabled"] is False
+    assert bridge.info()["viewerPaired"] is False
+
+
 def test_http_bridge_routes_enforce_pairing_and_confirm_flag():
     import json
     import threading
