@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -336,7 +337,7 @@ class BenchHandler(BaseHTTPRequestHandler):
             if not bridge.authenticate(token, "agent"):
                 self._send_json({"ok": False, "error": "Windows-agent token required."}, 401)
                 return
-            body = self._read_json(12000)
+            body = self._read_json(32000)
             if body is None:
                 return
             ok, message = bridge.complete(token, str(body.get("id") or ""), body.get("result") or {})
@@ -360,12 +361,127 @@ class BenchHandler(BaseHTTPRequestHandler):
         print(f"[visual-bench] {self.address_string()} {fmt % args}", flush=True)
 
 
+class LocalControlHandler(BaseHTTPRequestHandler):
+    """Loopback-only control API for the Arena-side QA agent.
+
+    The public preview cannot reach this listener because it binds exclusively
+    to 127.0.0.1. It exposes no files, credentials, or general command runner.
+    """
+
+    protocol_version = "HTTP/1.1"
+    server_version = "NoahVisualBenchLocalControl/1.0"
+
+    @property
+    def bridge(self) -> VisualQABridge | None:
+        return getattr(self.server, "bridge", None)
+
+    def _send(self, body: bytes, content_type: str = "application/json; charset=utf-8", status: int = 200) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _send_json(self, value: object, status: int = 200) -> None:
+        self._send(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), status=status)
+
+    def _is_local(self) -> bool:
+        return str(self.client_address[0]) in {"127.0.0.1", "::1"}
+
+    def _read_json(self, limit: int = 20000) -> dict | None:
+        if self.headers.get("Transfer-Encoding"):
+            self._send_json({"ok": False, "error": "Chunked requests are not accepted."}, 400)
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except (TypeError, ValueError):
+            self._send_json({"ok": False, "error": "Invalid Content-Length."}, 400)
+            return None
+        if length < 0 or length > limit:
+            self._send_json({"ok": False, "error": "Request body is too large or invalid."}, 413)
+            return None
+        try:
+            raw = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
+            return None
+        if not isinstance(payload, dict):
+            self._send_json({"ok": False, "error": "JSON object required."}, 400)
+            return None
+        return payload
+
+    def _require_local_bridge(self) -> VisualQABridge | None:
+        if not self._is_local():
+            self._send_json({"ok": False, "error": "Loopback access only."}, 403)
+            return None
+        bridge = self.bridge
+        if bridge is None or not bridge.info().get("enabled"):
+            self._send_json({"ok": False, "error": "The temporary bridge is disabled or expired."}, 410)
+            return None
+        return bridge
+
+    def do_GET(self) -> None:  # noqa: N802
+        bridge = self._require_local_bridge()
+        if bridge is None:
+            return
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/bridge/info":
+            self._send_json(bridge.info())
+            return
+        if parsed.path == "/api/bridge/frame":
+            png, _metadata = bridge.local_frame()
+            if png is None:
+                self._send_json({"ok": False, "error": "No Windows window frame received yet."}, 404)
+                return
+            self._send(png, "image/png")
+            return
+        if parsed.path == "/api/bridge/meta":
+            _png, metadata = bridge.local_frame()
+            self._send_json({"ok": True, "metadata": metadata, "frameAvailable": _png is not None})
+            return
+        if parsed.path == "/api/bridge/results":
+            query = parse_qs(parsed.query)
+            try:
+                since = int((query.get("since") or ["0"])[0])
+            except (TypeError, ValueError):
+                since = 0
+            self._send_json({"ok": True, "results": bridge.local_results_since(since)})
+            return
+        self._send_json({"ok": False, "error": "Not found."}, 404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        bridge = self._require_local_bridge()
+        if bridge is None:
+            return
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/bridge/commands":
+            payload = self._read_json()
+            if payload is None:
+                return
+            ok, result = bridge.enqueue_local(payload)
+            self._send_json(result, 202 if ok else 400)
+            return
+        if parsed.path == "/api/bridge/close":
+            closed = bridge.revoke_local()
+            self._send_json({"ok": closed, "closed": closed}, 200 if closed else 410)
+            return
+        self._send_json({"ok": False, "error": "Not found."}, 404)
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        print(f"[visual-bench-local] {fmt % args}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=os.environ.get("NOAH_BENCH_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("NOAH_BENCH_PORT", "8891")))
     parser.add_argument("--enable-bridge", action="store_true", help="Enable a temporary paired Windows read/control bridge.")
-    parser.add_argument("--bridge-session-seconds", type=int, default=6 * 60 * 60)
+    parser.add_argument("--bridge-session-seconds", type=int, default=60 * 60)
+    parser.add_argument("--control-port", type=int, default=0, help="Loopback-only Arena controller port (0 = choose an ephemeral port).")
     args = parser.parse_args()
 
     if not (STATIC_ROOT / "index.html").is_file():
@@ -374,11 +490,25 @@ def main() -> int:
     server.daemon_threads = True
     server.started_at = time.time()
     server.bridge = VisualQABridge(session_seconds=args.bridge_session_seconds) if args.enable_bridge else None
+    local_control = None
+    local_control_thread = None
+    if server.bridge:
+        local_control = ThreadingHTTPServer(("127.0.0.1", args.control_port), LocalControlHandler)
+        local_control.daemon_threads = True
+        local_control.bridge = server.bridge
+        local_control_thread = threading.Thread(
+            target=local_control.serve_forever,
+            name="visual-bench-local-control",
+            daemon=True,
+        )
+        local_control_thread.start()
     print(f"NOAH_WINDOWS_VISUAL_BENCH_READY http://{args.host}:{server.server_address[1]}", flush=True)
     if server.bridge:
         print("NOAH_VISUAL_QA_BRIDGE_TEMPORARY=enabled", flush=True)
         print(f"NOAH_VISUAL_QA_BRIDGE_PAIRING_CODE={server.bridge.pairing_code_for_console}", flush=True)
-        print("Bridge expires automatically; it accepts only window frames and allowlisted semantic commands.", flush=True)
+        print("NOAH_VISUAL_QA_SESSION_SECONDS=" + str(server.bridge.info()["expiresInSeconds"]), flush=True)
+        print("NOAH_VISUAL_QA_CONTROL_URL=" + f"http://127.0.0.1:{local_control.server_address[1]}", flush=True)
+        print("Bridge captures only the Noah window; tests use fixed, locally confirmed profiles.", flush=True)
     else:
         print("Read-only UI shell; enable --enable-bridge only for an explicitly paired live session.", flush=True)
     try:
@@ -387,7 +517,12 @@ def main() -> int:
         pass
     finally:
         if server.bridge:
-            server.bridge.close(server.bridge._viewer_token or "")
+            server.bridge.revoke_local()
+        if local_control is not None:
+            local_control.shutdown()
+            local_control.server_close()
+            if local_control_thread is not None:
+                local_control_thread.join(timeout=2.0)
         server.server_close()
     return 0
 

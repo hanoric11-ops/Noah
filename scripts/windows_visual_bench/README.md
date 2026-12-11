@@ -19,7 +19,7 @@ Use this only for an explicitly paired, short-lived QA session. The bench host m
 1. Start the server with `--enable-bridge`; it prints a one-time code to the server console:
 
    ```bash
-   python scripts/windows_visual_bench/server.py --host 0.0.0.0 --port 8891 --enable-bridge
+   python scripts/windows_visual_bench/server.py --host 0.0.0.0 --port 8891 --enable-bridge --bridge-session-seconds 3600
    ```
 
 2. Open the bench's **Live QA** page and enter that code to pair the browser.
@@ -29,11 +29,13 @@ Use this only for an explicitly paired, short-lived QA session. The bench host m
    python scripts/windows_visual_bench/windows_agent.py --bench-url https://<bench-preview-host> --code <12-character-code>
    ```
 
-   The agent requires Pillow (already listed in `requirements.txt`). Noah must be running. Navigation uses Noah's local authenticated bus; chat and direct actions use the optional local Remote API (default `http://127.0.0.1:8800`). If the token is stored outside this checkout's default `data/noah.token`, pass its local path with `--token-file`; the token is never sent to the bench.
+   The agent requires Pillow (already listed in `requirements.txt`). Live screenshots/navigation/chat/actions need a running Noah window, its authenticated local bus, and the local Remote API (default `http://127.0.0.1:8800`). Fixed test profiles run against this checkout and do not need Noah's API. If the token is stored outside this checkout's default `data/noah.token`, pass its local path with `--token-file`; the token is never sent to the bench.
 
-The Windows agent captures only a visible top-level Noah window with Win32 `PrintWindow`. It never falls back to whole-screen capture. The bridge blocks full-screen/screen-history/clipboard tools, shell/OS commands, code-execution paths, destructive actions, and workflow triggers that could hide unsafe steps. Messages are screened before entering Noah's `visual_qa` chat channel; model-requested tools are filtered and evaluated again in Noah Core. The direct-action allowlist is deliberately small (`models_status` plus explicitly authorized installation actions); every other action, even if the legacy registry calls it `safe`, requires a default-No confirmation on the Windows PC. If the native confirmation UI is unavailable, the action is denied. The session itself has a hard expiry, and losing the browser heartbeat revokes the session. Frames and bridge credentials remain in process memory and are not written to disk.
+The Windows agent captures only a visible top-level Noah window with Win32 `PrintWindow`. It never falls back to whole-screen capture. The bridge blocks full-screen/screen-history/clipboard tools, arbitrary shell/OS commands, arbitrary code-execution paths, destructive actions, and workflow triggers. Messages are screened before entering Noah's `visual_qa` chat channel; model-requested tools are filtered and evaluated again in Noah Core. The direct-action allowlist is deliberately small (`models_status` plus explicitly authorized installation actions); every other action, even if the legacy registry calls it `safe`, requires a default-No confirmation on the Windows PC. If the native confirmation UI is unavailable, the action is denied.
 
-The bridge is temporary and uses in-memory state; restarting the server revokes its pairing. Do not enable it on a public or untrusted network. The UI preview remains a shell around the real Windows screenshot; its local demo pages are not live Noah state.
+Live QA also exposes four **fixed test profiles**: `supervisor_ipc`, `wake_native`, `full_pytest`, and `full_check`. Each profile has a hard-coded argv vector; no shell command, pytest selector, path, or environment value comes from the browser. The Windows agent shows a separate default-No confirmation on the PC for every test run. Test children receive a reduced environment with secret-like variables removed and an isolated temporary `NOAH_DATA_DIR`/home. `full_check` retains its report under the ignored `ci_artifacts/windows_visual_qa_*` folder, but disables model downloads, llama-server inference, and system-volume changes. It still executes the checked-out repository's test code as the local account, so only approve a checkout you trust.
+
+The session has a hard expiry; closing the Live QA page or losing its heartbeat revokes it, and `Ctrl+C` stops the Windows agent. Frames and bridge credentials remain in process memory and are not written to disk. The Arena-side control endpoint binds to `127.0.0.1` on a separate ephemeral port; it is not exposed through the public preview. Restarting the server revokes its pairing. Do not enable it on an untrusted network, and do not share the preview URL or pairing code. The UI preview remains a shell around the real Windows screenshot; its local demo pages are not live Noah state.
 
 ## Windows runner reports
 

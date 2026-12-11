@@ -339,7 +339,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .qa-frame-placeholder { max-width: 500px; padding: 28px; color: var(--muted); text-align: center; line-height: 1.6; }
 .qa-control-card .qa-command-line select { flex: 1; }
 .qa-action-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-bottom: 12px; }
-.qa-action-grid > .panel-card { min-width: 0; padding: 15px 17px; }
+.qa-action-grid > .panel-card, .qa-test-card { min-width: 0; padding: 15px 17px; }
+#qaTestForm { max-width: 820px; }
+#qaTestProfile { flex: 1; }
 .qa-results { display: flex; flex-direction: column; gap: 7px; }
 .qa-result { padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: rgba(7,11,18,.65); color: var(--text1); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .qa-result b { color: var(--accent-light); margin-right: 7px; }

@@ -373,6 +373,7 @@
         qaExpiry.textContent = info.pairingAvailable ? `Код действует ещё ${info.pairingExpiresInSeconds || 0} с` : 'Сессия не подключена';
       } else {
         qaConnection.textContent = info.agentConnected ? 'Windows-агент онлайн' : (info.agentPaired ? 'Агент подключён · ждём сигнал' : 'Браузер связан · ждём Windows-агент');
+        if (info.testRunning) qaConnection.textContent += ' · тест выполняется';
         qaExpiry.textContent = `Сессия истечёт через ${Math.ceil((info.expiresInSeconds || 0) / 60)} мин`;
       }
     } catch (_) {
@@ -495,6 +496,20 @@
     try { args = JSON.parse($('#qaActionArgs').value || '{}'); } catch (_) { showToast('Параметры должны быть корректным JSON'); return; }
     if (!name || !args || typeof args !== 'object' || Array.isArray(args)) { showToast('Укажи имя действия и JSON-объект аргументов'); return; }
     queueQaCommand({ type: 'action.run', name, args });
+  });
+  $('#qaTestForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const profile = $('#qaTestProfile').value;
+    if (!Object.prototype.hasOwnProperty.call(TEST_PROFILE_LABELS, profile)) { showToast('Неизвестный профиль проверки'); return; }
+    const label = TEST_PROFILE_LABELS[profile];
+    if (!window.confirm(`Запросить запуск «${label}» на Windows-ПК?\n\nНа самом ПК появится отдельное подтверждение. Код запуска не меняется.`)) return;
+    queueQaCommand({ type: 'test.run', profile });
+  });
+  const TEST_PROFILE_LABELS = Object.freeze({
+    supervisor_ipc: 'IPC Надзирателя',
+    wake_native: 'Native Core и wake PCM',
+    full_pytest: 'Полный pytest',
+    full_check: 'Аппаратная проверка + lint + pytest',
   });
   $('#qaCloseSession').addEventListener('click', async () => {
     if (!qaViewerToken || !window.confirm('Завершить live-мост и отозвать токены браузера и Windows-агента?')) return;

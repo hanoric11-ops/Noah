@@ -1,8 +1,9 @@
 """In-memory, short-lived pairing/command bridge for Windows visual QA.
 
-Only a paired viewer can enqueue semantic commands; only a paired agent can
-publish a Noah-window image or execute those commands locally. Credentials are
-random per server process and are never persisted by this module.
+A paired viewer can enqueue semantic commands, and a separate loopback-only
+Arena controller can inspect frames/results and queue the same validated tasks.
+Only a paired Windows agent can publish a Noah-window image or execute commands.
+Credentials are random per server process and are never persisted by this module.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import uuid
 from typing import Any
 
 from noah.remote.visual_qa_policy import classify_action, validate_chat_command
+from scripts.windows_visual_bench.test_profiles import get_test_profile
 
 
 PAGES = frozenset({
@@ -53,6 +55,7 @@ class VisualQABridge:
         self._pair_slots: set[str] = set()
         self._pair_attempts: dict[str, deque[float]] = {}
         self._commands: deque[dict[str, Any]] = deque(maxlen=_MAX_COMMANDS)
+        self._active_test_id: str | None = None
         self._results: deque[dict[str, Any]] = deque(maxlen=_MAX_RESULTS)
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._result_seq = 0
@@ -77,6 +80,7 @@ class VisualQABridge:
             self._viewer_token = None
             self._agent_token = None
             self._commands.clear()
+            self._active_test_id = None
             self._latest_png = None
             self._metadata = {}
         elif now >= self._pair_deadline:
@@ -89,6 +93,7 @@ class VisualQABridge:
             self._viewer_token = None
             self._agent_token = None
             self._commands.clear()
+            self._active_test_id = None
             self._latest_png = None
             self._metadata = {}
 
@@ -107,6 +112,7 @@ class VisualQABridge:
                 "pairingAvailable": bool(self._pair_code and now < self._pair_deadline),
                 "pairingExpiresInSeconds": max(0, int(self._pair_deadline - now)) if self._pair_code else 0,
                 "queuedCommands": len(self._commands),
+                "testRunning": self._active_test_id is not None,
             }
 
     def pair(self, role: str, code: str, peer: str = "") -> tuple[bool, dict[str, Any]]:
@@ -206,25 +212,26 @@ class VisualQABridge:
                 return None, {}
             return self._latest_png, dict(self._metadata)
 
-    def enqueue(self, token: str, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    @staticmethod
+    def _prepare_command(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         body = _plain_dict(payload)
         kind = str(body.get("type") or "").strip().lower()
         command: dict[str, Any]
         if kind == "navigate":
             page = str(body.get("page") or "").strip().lower()
             if page not in PAGES:
-                return False, {"error": "Недопустимый раздел Noah."}
+                return None, "Недопустимый раздел Noah."
             command = {"type": kind, "page": page}
         elif kind == "scroll":
             delta = body.get("delta")
             if isinstance(delta, bool) or not isinstance(delta, int) or delta == 0 or abs(delta) > 1600:
-                return False, {"error": "Прокрутка должна быть целым числом от -1600 до 1600."}
+                return None, "Прокрутка должна быть целым числом от -1600 до 1600."
             command = {"type": kind, "delta": delta}
         elif kind == "chat.send":
             text = str(body.get("text") or "")
             ok, reason = validate_chat_command(text, max_chars=2000)
             if not ok:
-                return False, {"error": reason}
+                return None, reason
             command = {"type": kind, "text": text.strip()}
             session = str(body.get("session") or "").strip()
             if session:
@@ -233,33 +240,97 @@ class VisualQABridge:
             name = str(body.get("name") or "").strip()
             raw_args = body.get("args", {})
             if not isinstance(raw_args, dict):
-                return False, {"error": "Параметры действия должны быть JSON-объектом."}
+                return None, "Параметры действия должны быть JSON-объектом."
             args = raw_args
             if len(json.dumps(args, ensure_ascii=False, separators=(",", ":"))) > 16000:
-                return False, {"error": "Параметры действия слишком велики."}
+                return None, "Параметры действия слишком велики."
             decision = classify_action(name, args, {})
             if decision["decision"] == "deny":
-                return False, {"error": decision["reason"]}
+                return None, decision["reason"]
             command = {"type": kind, "name": name, "args": args}
             if decision["decision"] == "confirm":
                 command["approvalRequired"] = True
+        elif kind == "test.run":
+            if set(body) - {"type", "profile"}:
+                return None, "Для тестового прогона разрешён только фиксированный профиль."
+            profile = body.get("profile")
+            if get_test_profile(profile) is None:
+                return None, "Неизвестный профиль проверки."
+            command = {"type": kind, "profile": profile, "approvalRequired": True}
         else:
-            return False, {"error": "Этот тип удалённой команды не разрешён."}
+            return None, "Этот тип удалённой команды не разрешён."
+        return command, ""
+
+    def _enqueue(self, payload: dict[str, Any], *, token: str = "", local: bool = False) -> tuple[bool, dict[str, Any]]:
+        command, error = self._prepare_command(payload)
+        if command is None:
+            return False, {"error": error}
 
         with self._lock:
             self._expire_if_needed()
-            if self._revoked or not self._viewer_token or not token or not hmac.compare_digest(str(token), self._viewer_token):
+            if self._revoked:
+                return False, {"error": "QA-мост завершён или истёк."}
+            if not local and (
+                not self._viewer_token or not token
+                or not hmac.compare_digest(str(token), self._viewer_token)
+            ):
                 return False, {"error": "Нет авторизации просмотрщика."}
             if not self._agent_token or self._last_agent_seen and time.monotonic() - self._last_agent_seen >= 45:
                 return False, {"error": "Windows-агент не подключён."}
             if len(self._commands) >= _MAX_COMMANDS:
                 return False, {"error": "Очередь команд заполнена."}
+            if command["type"] == "test.run" and self._active_test_id is not None:
+                return False, {"error": "Тестовый прогон уже ожидает выполнения или выполняется."}
             command_id = uuid.uuid4().hex[:16]
             command["id"] = command_id
             command["expiresAt"] = round(time.time() + 120, 3)
             self._commands.append(command)
+            if command["type"] == "test.run":
+                self._active_test_id = command_id
             self._lock.notify_all()
             return True, {"ok": True, "id": command_id, "queued": True}
+
+    def enqueue(self, token: str, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        return self._enqueue(payload, token=token)
+
+    def enqueue_local(self, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        """Queue a validated command for the loopback-only sandbox controller."""
+        return self._enqueue(payload, local=True)
+
+    def local_frame(self) -> tuple[bytes | None, dict[str, Any]]:
+        with self._lock:
+            self._expire_if_needed()
+            if self._revoked:
+                return None, {}
+            return self._latest_png, dict(self._metadata)
+
+    def local_results_since(self, since: int = 0) -> list[dict[str, Any]]:
+        with self._lock:
+            self._expire_if_needed()
+            if self._revoked:
+                return []
+            try:
+                marker = max(0, int(since))
+            except (TypeError, ValueError):
+                marker = 0
+            return [dict(item) for item in self._results if int(item.get("seq") or 0) > marker]
+
+    def revoke_local(self) -> bool:
+        """Revoke from the separate listener bound exclusively to loopback."""
+        with self._lock:
+            self._expire_if_needed()
+            if self._revoked:
+                return False
+            self._revoked = True
+            self._pair_code = None
+            self._viewer_token = None
+            self._agent_token = None
+            self._commands.clear()
+            self._active_test_id = None
+            self._latest_png = None
+            self._metadata = {}
+            self._lock.notify_all()
+            return True
 
     def next_command(self, token: str, wait_s: float = 15.0) -> tuple[bool, dict[str, Any] | None, str]:
         deadline = time.monotonic() + max(0.0, min(float(wait_s), 20.0))
@@ -274,6 +345,8 @@ class VisualQABridge:
                     item = self._commands.popleft()
                     if float(item.get("expiresAt") or 0) >= time.time():
                         return True, dict(item), ""
+                    if self._active_test_id == item.get("id"):
+                        self._active_test_id = None
                 remaining = deadline - now
                 if remaining <= 0:
                     return True, None, ""
@@ -297,6 +370,8 @@ class VisualQABridge:
             self._result_seq += 1
             clean_result["seq"] = self._result_seq
             self._results.append(clean_result)
+            if self._active_test_id == clean_id:
+                self._active_test_id = None
             self._lock.notify_all()
             return True, "Результат принят."
 
@@ -321,6 +396,7 @@ class VisualQABridge:
             self._viewer_token = None
             self._agent_token = None
             self._commands.clear()
+            self._active_test_id = None
             self._latest_png = None
             self._metadata = {}
             self._lock.notify_all()

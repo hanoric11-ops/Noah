@@ -3,8 +3,8 @@
 
 The agent captures only a top-level Noah application window with PrintWindow;
 it never falls back to desktop/full-screen capture. It accepts only the bridge's
-semantic navigation, scroll, chat, and action commands. The Noah API token is
-read locally and is never sent to the visual-bench server.
+semantic navigation, scroll, chat, fixed test-profile, and policy-checked action
+commands. The Noah API token is read locally and never sent to the bench server.
 """
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -29,6 +32,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from noah.remote.visual_qa_policy import classify_action, validate_chat_command
+from scripts.windows_visual_bench.test_profiles import (
+    build_test_command,
+    build_test_environment,
+    get_test_profile,
+)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -47,6 +55,10 @@ class BridgeRequestError(RuntimeError):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
+
+
+class BridgeClosedError(RuntimeError):
+    """The owner closed or the one-hour bridge session expired."""
 
 
 def _normalize_bench_url(raw: str) -> str:
@@ -463,6 +475,197 @@ class NoahBusNavigator:
             self._client = None
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_TEST_LOG_TAIL_BYTES = 96 * 1024
+_TEST_RESULT_TAIL_CHARS = 5600
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Best-effort termination for a fixed test profile and its children."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            )
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _redact_test_output(text: str) -> str:
+    clean = _ANSI_ESCAPE_RE.sub("", str(text or ""))
+    replacements = ((str(ROOT), "<repo>"), (str(Path.home()), "<user-home>"))
+    for original, replacement in replacements:
+        if original:
+            clean = clean.replace(original, replacement)
+    return clean
+
+
+def run_fixed_test_profile(
+    profile: str,
+    *,
+    closing_event: threading.Event,
+    process_callback=None,
+) -> tuple[str, str, str]:
+    """Run one hard-coded test profile with isolated data and no shell."""
+    spec = get_test_profile(profile)
+    if spec is None:
+        return "denied", "Неизвестный профиль тестирования.", ""
+    if not ((ROOT / ".git").exists() and (ROOT / "tests").is_dir()):
+        return "error", "Корень checkout Noah не прошёл проверку.", ""
+
+    artifact_dir = ROOT / "ci_artifacts" / f"windows_visual_qa_{uuid.uuid4().hex[:12]}" if spec.full_check else None
+    start = time.monotonic()
+    proc = None
+    timed_out = False
+    cancelled = False
+    return_code = -1
+    try:
+        with tempfile.TemporaryDirectory(prefix="noah-visual-qa-test-") as temp_name:
+            run_root = Path(temp_name)
+            if artifact_dir is None:
+                artifact_dir = run_root / "artifacts"
+            command = build_test_command(profile, sys.executable)
+            env = build_test_environment(
+                profile,
+                base_env=os.environ,
+                repo_root=ROOT,
+                run_root=run_root,
+                artifacts_dir=artifact_dir,
+            )
+            if command is None or env is None:
+                return "denied", "Профиль не прошёл локальную проверку allowlist.", ""
+
+            with tempfile.TemporaryFile(mode="w+b") as log_file:
+                try:
+                    creationflags = (
+                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                        if os.name == "nt" else 0
+                    )
+                    proc = subprocess.Popen(
+                        command,
+                        cwd=str(ROOT),
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_file,
+                        stderr=subprocess.STDOUT,
+                        shell=False,
+                        creationflags=creationflags,
+                    )
+                except (OSError, ValueError) as exc:
+                    return "error", f"Не удалось запустить профиль: {type(exc).__name__}: {exc}", ""
+                if process_callback is not None:
+                    process_callback(proc)
+
+                deadline = start + spec.timeout_seconds
+                while True:
+                    if closing_event.is_set():
+                        cancelled = True
+                        _terminate_process_tree(proc)
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        _terminate_process_tree(proc)
+                        break
+                    try:
+                        return_code = proc.wait(timeout=min(0.5, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+
+                if proc.poll() is None:
+                    try:
+                        return_code = proc.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        _terminate_process_tree(proc)
+                        return_code = proc.poll() if proc.poll() is not None else -1
+                log_file.flush()
+                log_file.seek(0, os.SEEK_END)
+                end = log_file.tell()
+                log_file.seek(max(0, end - _TEST_LOG_TAIL_BYTES))
+                log_tail = _redact_test_output(log_file.read().decode("utf-8", errors="replace"))
+
+            elapsed = int(time.monotonic() - start)
+            report_excerpt = ""
+            if spec.full_check and artifact_dir is not None:
+                report_file = artifact_dir / "verify_report.md"
+                try:
+                    report_excerpt = _redact_test_output(report_file.read_text(encoding="utf-8", errors="replace"))
+                    report_excerpt = report_excerpt[:1800]
+                except OSError:
+                    report_excerpt = "Аппаратный отчёт не создан; подробности — в логе прогона."
+            output_parts = []
+            if report_excerpt:
+                output_parts.append("Отчёт verify_report.md (фрагмент):\n" + report_excerpt)
+            if log_tail:
+                output_parts.append("Хвост вывода:\n" + log_tail[-_TEST_RESULT_TAIL_CHARS:])
+            output = "\n\n".join(output_parts)[-_TEST_RESULT_TAIL_CHARS - 2200:]
+            if cancelled:
+                return "denied", "Прогон остановлен при закрытии временной сессии.", output
+            if timed_out:
+                return "error", f"Профиль превысил лимит {spec.timeout_seconds} с; процесс остановлен. Время: {elapsed} с.", output
+            if return_code == 0:
+                message = f"Профиль «{spec.label}» завершён успешно за {elapsed} с."
+                if spec.full_check and artifact_dir is not None:
+                    message += f" Отчёты сохранены в {artifact_dir.relative_to(ROOT)}."
+                return "ok", message, output
+            return "error", f"Профиль «{spec.label}» завершился с кодом {return_code} за {elapsed} с.", output
+    finally:
+        if proc is not None and proc.poll() is None:
+            _terminate_process_tree(proc)
+        if process_callback is not None:
+            process_callback(None)
+
+
+def _confirm_test_run(profile: str) -> bool:
+    """Show a local default-No confirmation for each fixed test profile."""
+    if os.name != "nt":
+        return False
+    spec = get_test_profile(profile)
+    if spec is None:
+        return False
+    from ctypes import wintypes
+    message = (
+        "Временный Visual QA-мост запрашивает запуск фиксированной проверки.\n\n"
+        f"Профиль: {spec.label}\n{spec.description}\n\n"
+        "Будет запущен код из текущего checkout Noah от имени этой учётной записи. "
+        "Произвольные команды и аргументы не принимаются; для Noah создаётся временная папка данных, "
+        "а переменные с секретами не передаются. Полный профиль может загрузить CPU/GPU и открыть UI.\n\n"
+        "Разрешить этот прогон один раз?"
+    )
+    MB_YESNO = 0x00000004
+    MB_ICONWARNING = 0x00000030
+    MB_DEFBUTTON2 = 0x00000100
+    MB_SETFOREGROUND = 0x00010000
+    MB_TOPMOST = 0x00040000
+    IDYES = 6
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+        user32.MessageBoxW.restype = ctypes.c_int
+        flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
+        return int(user32.MessageBoxW(None, message, "Noah — подтверждение тестового прогона", flags)) == IDYES
+    except Exception:
+        return False
+
+
 class WindowsVisualQAAgent:
     def __init__(self, bench_url: str, code: str, *, noah_url: str,
                  token_file: str = "", window_title: str = "Noah",
@@ -478,9 +681,17 @@ class WindowsVisualQAAgent:
         self.bridge_token = ""
         self.navigator: NoahBusNavigator | None = None
         self._last_window_notice = 0.0
+        self._closing = threading.Event()
+        self._test_lock = threading.Lock()
+        self._test_process: subprocess.Popen | None = None
+        self._test_thread: threading.Thread | None = None
 
     def _bridge_headers(self) -> dict[str, str]:
         return {"X-Bridge-Token": self.bridge_token} if self.bridge_token else {}
+
+    def _set_test_process(self, proc: subprocess.Popen | None) -> None:
+        with self._test_lock:
+            self._test_process = proc
 
     def pair(self) -> None:
         reply = _http_json(
@@ -540,7 +751,7 @@ class WindowsVisualQAAgent:
             )
         except BridgeRequestError as exc:
             if exc.status in {401, 404, 410}:
-                raise RuntimeError(f"Live-мост завершён: {exc}") from None
+                raise BridgeClosedError(f"Live-мост завершён: {exc}") from None
             raise
         command = reply.get("command")
         return command if isinstance(command, dict) else None
@@ -552,7 +763,7 @@ class WindowsVisualQAAgent:
             timeout=8.0,
         )
         if not reply.get("ok"):
-            raise RuntimeError("Live-мост отозвал Windows-агента.")
+            raise BridgeClosedError("Live-мост отозвал Windows-агента.")
 
     def _complete(self, command_id: str, status: str, message: str, output: str = "") -> None:
         try:
@@ -571,6 +782,18 @@ class WindowsVisualQAAgent:
     def _execute(self, command: dict[str, Any]) -> tuple[str, str, str]:
         self._ensure_agent_session()
         kind = str(command.get("type") or "").strip().lower()
+        if kind == "test.run":
+            profile = command.get("profile")
+            if get_test_profile(profile) is None or command.get("approvalRequired") is not True:
+                return "denied", "Профиль или обязательное подтверждение теста недействительны.", ""
+            if not _confirm_test_run(profile):
+                return "denied", "Тестовый прогон отклонён на Windows-ПК или окно подтверждения недоступно.", ""
+            self._ensure_agent_session()
+            return run_fixed_test_profile(
+                profile,
+                closing_event=self._closing,
+                process_callback=self._set_test_process,
+            )
         if kind == "navigate":
             page = str(command.get("page") or "").strip().lower()
             if self.navigator is None:
@@ -628,13 +851,33 @@ class WindowsVisualQAAgent:
             return "ok", f"Действие «{name}» передано локальному Noah.", output
         return "denied", "Этот тип команды не разрешён агентом.", ""
 
+    def _execute_and_complete(self, command_id: str, command: dict[str, Any]) -> None:
+        try:
+            status, message, output = self._execute(command)
+        except BridgeClosedError as exc:
+            self._closing.set()
+            status, message, output = "denied", str(exc), ""
+        except BridgeRequestError as exc:
+            if exc.status in {401, 404, 410}:
+                self._closing.set()
+                status, message, output = "denied", f"Live-мост завершён: {exc}", ""
+            else:
+                status, message, output = "error", f"Запрос к live-мосту отклонён: {exc}", ""
+        except Exception as exc:
+            status, message, output = "error", f"Команда не выполнена: {type(exc).__name__}: {exc}", ""
+        self._complete(command_id, status, message, output)
+        if str(command.get("type") or "").strip().lower() == "test.run":
+            with self._test_lock:
+                if self._test_thread is threading.current_thread():
+                    self._test_thread = None
+
     def run(self) -> None:
         if os.name != "nt":
             raise RuntimeError("Windows-агент запускается только в Windows.")
         self.pair()
         print("[agent] Windows-агент сопряжён. Токен стенда хранится только в памяти; Ctrl+C завершает сессию.", flush=True)
         last_frame = 0.0
-        while True:
+        while not self._closing.is_set():
             now = time.monotonic()
             if now - last_frame >= self.frame_interval:
                 last_frame = now
@@ -648,7 +891,8 @@ class WindowsVisualQAAgent:
                         print("[agent] Окно Noah не найдено или свёрнуто; весь экран не снимается.", flush=True)
                 except BridgeRequestError as exc:
                     if exc.status in {401, 404, 410}:
-                        raise RuntimeError(f"Live-мост завершён: {exc}") from None
+                        self._closing.set()
+                        raise BridgeClosedError(f"Live-мост завершён: {exc}") from None
                     if now - self._last_window_notice >= 15:
                         self._last_window_notice = now
                         print(f"[agent] Кадр пока не передан: {exc}", flush=True)
@@ -659,9 +903,13 @@ class WindowsVisualQAAgent:
 
             try:
                 command = self._next_command()
+            except BridgeClosedError:
+                self._closing.set()
+                raise
             except BridgeRequestError as exc:
                 if exc.status in {401, 404, 410}:
-                    raise RuntimeError(f"Live-мост завершён: {exc}") from None
+                    self._closing.set()
+                    raise BridgeClosedError(f"Live-мост завершён: {exc}") from None
                 if now - self._last_window_notice >= 15:
                     self._last_window_notice = now
                     print(f"[agent] Временная ошибка связи со стендом: {exc}", flush=True)
@@ -676,17 +924,30 @@ class WindowsVisualQAAgent:
             if not command:
                 continue
             command_id = str(command.get("id") or "")[:32]
-            try:
-                status, message, output = self._execute(command)
-            except BridgeRequestError as exc:
-                if exc.status in {401, 404, 410}:
-                    raise RuntimeError(f"Live-мост завершён: {exc}") from None
-                status, message, output = "error", f"Запрос к live-мосту отклонён: {exc}", ""
-            except Exception as exc:
-                status, message, output = "error", f"Команда не выполнена: {type(exc).__name__}: {exc}", ""
-            self._complete(command_id, status, message, output)
+            if str(command.get("type") or "").strip().lower() == "test.run":
+                with self._test_lock:
+                    if self._test_thread is not None and self._test_thread.is_alive():
+                        self._complete(command_id, "denied", "Тестовый профиль уже выполняется.")
+                        continue
+                    worker = threading.Thread(
+                        target=self._execute_and_complete,
+                        args=(command_id, command),
+                        name="noah-visual-qa-test",
+                        daemon=True,
+                    )
+                    self._test_thread = worker
+                    worker.start()
+                continue
+            self._execute_and_complete(command_id, command)
 
     def close(self) -> None:
+        self._closing.set()
+        with self._test_lock:
+            proc = self._test_process
+        if proc is not None:
+            _terminate_process_tree(proc)
+        if self._test_thread is not None and self._test_thread is not threading.current_thread():
+            self._test_thread.join(timeout=5.0)
         if self.navigator is not None:
             self.navigator.close()
         self.bridge_token = ""

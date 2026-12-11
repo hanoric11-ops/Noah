@@ -323,6 +323,19 @@
                 <article class="panel-card"><h2>СООБЩЕНИЕ В ДИАЛОГ</h2><form id="qaChatForm"><textarea id="qaChatText" maxlength="2000" rows="3" placeholder="Отправить сообщение в Noah…"></textarea><button class="primary-button" type="submit">Отправить в диалог</button></form><p class="muted-copy">Удаление и команды оболочки блокируются и в самом Noah; подтверждаемые действия требуют согласия на Windows-ПК.</p></article>
                 <article class="panel-card"><h2>ЗАПУСК ДЕЙСТВИЯ</h2><form id="qaActionForm"><input id="qaActionName" autocomplete="off" placeholder="Имя действия, например models_status"><textarea id="qaActionArgs" rows="3" spellcheck="false">{}</textarea><button class="subtle-button" type="submit">Поставить в очередь</button></form><p class="muted-copy">Без подтверждения доступны только models_status и явно разрешённые установки. Любое другое действие — даже помеченное safe в старом реестре — требует локального подтверждения на Windows. Удаление, shell/PowerShell, запуск кода, команды вне окна Noah и опасные workflow запрещены.</p></article>
               </div>
+              <article class="panel-card qa-test-card">
+                <h2>ЗАПУСК ПРОВЕРОК НА WINDOWS-ПК</h2>
+                <form id="qaTestForm" class="qa-command-line">
+                  <select id="qaTestProfile" aria-label="Профиль проверки">
+                    <option value="supervisor_ipc">IPC Надзирателя · целевые тесты</option>
+                    <option value="wake_native">Native Core и wake PCM</option>
+                    <option value="full_pytest">Полный pytest tests/</option>
+                    <option value="full_check">Аппаратная проверка + lint + полный pytest</option>
+                  </select>
+                  <button class="primary-button" type="submit">Запросить запуск</button>
+                </form>
+                <p class="muted-copy">Перед каждым прогоном Windows покажет системное подтверждение с кнопками «Да/Нет» (по умолчанию — «Нет»). Запускаются только фиксированные профили из checkout, без shell и произвольных аргументов. Для тестов используется отдельный временный профиль данных и очищенное окружение; полный чек отключает загрузку моделей, llama-server и изменение громкости.</p>
+              </article>
               <article class="panel-card qa-results-card"><div class="card-heading"><div><h2>РЕЗУЛЬТАТЫ УПРАВЛЕНИЯ</h2><p class="muted-copy">Последние ответы Windows-агента.</p></div><button id="qaCloseSession" class="danger-button" type="button">Завершить и отозвать мост</button></div><div id="qaResults" class="qa-results"><p class="muted-copy">Команд пока нет.</p></div></article>
               <article class="panel-card qa-runner-card"><h2>WINDOWS RUNNER · ОТЧЁТЫ</h2><p>GitHub Hardware Verify уже сохраняет скриншоты и диагностические отчёты в Actions artifacts. Чтобы скачать их в краткоживущее хранилище workspace, после завершения workflow выполни:</p><code class="qa-code">python scripts/windows_visual_bench/fetch_ci_reports.py --latest</code><p class="muted-copy">Отчёты сохраняются под .arena/windows_visual_bench/reports и не коммитятся.</p></article>
             </div>
