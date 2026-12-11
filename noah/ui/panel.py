@@ -9485,6 +9485,115 @@ class Panel(QMainWindow):
         iv.addWidget(gb_selfdev)
         self._settings_extra.append(gb_selfdev)
 
+        # Учёт активности требует отдельного явного согласия пользователя.
+        _usage_cfg = _mcfg.get("usage_patterns") or {}
+        if not isinstance(_usage_cfg, dict):
+            _usage_cfg = {}
+        gb_usage = QGroupBox("Учёт активности (отдельное согласие, по умолчанию выключен)")
+        fl_usage = QFormLayout(gb_usage)
+        self.cb_usage_enabled = QCheckBox(
+            "Даю согласие на локальный учёт использования Noah и приложений"
+        )
+        self.cb_usage_enabled.setChecked(bool(_usage_cfg.get("enabled", False)))
+        self.cb_usage_enabled.setToolTip(
+            "Без этого согласия новые данные не собираются."
+        )
+        fl_usage.addRow(self.cb_usage_enabled)
+
+        self.cb_usage_paused = QCheckBox(
+            "Пауза: временно прекратить новый сбор, сохранив уже собранные сводки"
+        )
+        self.cb_usage_paused.setChecked(bool(_usage_cfg.get("paused", False)))
+        fl_usage.addRow(self.cb_usage_paused)
+
+        self.cb_usage_monitor_apps = QCheckBox(
+            "Учитывать активные приложения (имя процесса и активное время)"
+        )
+        self.cb_usage_monitor_apps.setChecked(
+            bool(_usage_cfg.get("monitor_os_apps", True))
+        )
+        fl_usage.addRow(self.cb_usage_monitor_apps)
+
+        _excluded_apps = _usage_cfg.get("excluded_apps", [])
+        if isinstance(_excluded_apps, str):
+            _excluded_apps = _excluded_apps.split(",")
+        if not isinstance(_excluded_apps, (list, tuple, set)):
+            _excluded_apps = []
+        self.ed_usage_excluded_apps = QLineEdit(
+            ", ".join(str(app).strip() for app in _excluded_apps if str(app).strip())
+        )
+        self.ed_usage_excluded_apps.setPlaceholderText(
+            "например: firefox.exe, chrome.exe, code"
+        )
+        self.ed_usage_excluded_apps.setToolTip(
+            "Имена процессов через запятую; исключения влияют на новый учёт приложений, "
+            "а сохранённую историю не удаляют."
+        )
+        fl_usage.addRow("Не учитывать приложения:", self.ed_usage_excluded_apps)
+
+        self.sp_usage_idle = QSpinBox()
+        self.sp_usage_idle.setRange(30, 3600)
+        self.sp_usage_idle.setSuffix(" с")
+        try:
+            self.sp_usage_idle.setValue(
+                max(30, min(3600, int(_usage_cfg.get("idle_after_seconds", 120))))
+            )
+        except (TypeError, ValueError, OverflowError):
+            self.sp_usage_idle.setValue(120)
+        fl_usage.addRow("Порог простоя:", self.sp_usage_idle)
+
+        self.sp_usage_retention = QSpinBox()
+        self.sp_usage_retention.setRange(7, 365)
+        self.sp_usage_retention.setSuffix(" дней")
+        try:
+            self.sp_usage_retention.setValue(
+                max(7, min(365, int(_usage_cfg.get("retention_days", 90))))
+            )
+        except (TypeError, ValueError, OverflowError):
+            self.sp_usage_retention.setValue(90)
+        fl_usage.addRow("Срок хранения:", self.sp_usage_retention)
+
+        _usage_hint = QLabel(
+            "Сохраняются только ID используемых функций Noah и, если включено, "
+            "имя foreground-процесса с грубой оценкой активного времени. Не читаются "
+            "заголовки окон, сайты/URL, нажатия клавиш, файлы, переписки, буфер обмена "
+            "или снимки экрана. Данные хранятся отдельно для каждого профиля; анализ "
+            "агрегатов выполняется только локальной моделью. Пауза оставляет историю; "
+            "отключение согласия прекращает новый сбор и анализ, а сохранённая история "
+            "остаётся до срока хранения или ручного удаления."
+        )
+        _usage_hint.setObjectName("pageSub")
+        _usage_hint.setWordWrap(True)
+        fl_usage.addRow(_usage_hint)
+
+        self.lbl_usage_status = QLabel("")
+        self.lbl_usage_status.setObjectName("pageSub")
+        self.lbl_usage_status.setWordWrap(True)
+        fl_usage.addRow(self.lbl_usage_status)
+
+        self.btn_usage_clear = QPushButton("Удалить сохранённые данные…")
+        self.btn_usage_clear.setObjectName("ghost")
+        self.btn_usage_clear.setCursor(Qt.PointingHandCursor)
+        self.btn_usage_clear.clicked.connect(self._usage_clear_clicked)
+        fl_usage.addRow("Удаление:", self.btn_usage_clear)
+
+        def _refresh_usage_status(*_args) -> None:
+            if not self.cb_usage_enabled.isChecked():
+                status = "Статус: согласие выключено — новые данные не собираются."
+            elif self.cb_usage_paused.isChecked():
+                status = "Статус: пауза — сохранённая история остаётся доступна локальному анализу."
+            elif self.cb_usage_monitor_apps.isChecked():
+                status = "Статус: сбор включён — учитываются функции Noah и активные приложения."
+            else:
+                status = "Статус: сбор включён — учитываются только ID функций Noah."
+            self.lbl_usage_status.setText(status)
+
+        self.cb_usage_enabled.toggled.connect(_refresh_usage_status)
+        self.cb_usage_paused.toggled.connect(_refresh_usage_status)
+        self.cb_usage_monitor_apps.toggled.connect(_refresh_usage_status)
+        _refresh_usage_status()
+        iv.addWidget(gb_usage)
+
         # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru, Gmail, несколько ящиков) и VirusTotal API
         _ecfg = self.cfg.get("email", {})
         _sec_vt = (self.cfg.get("security", {}) or {}).get("virustotal", {}) or {}
@@ -10426,7 +10535,7 @@ class Panel(QMainWindow):
             if _g_mv in self._settings_extra:
                 self._settings_extra.remove(_g_mv)
 
-        for _g_mv in (*_spec_boxes, gb_selfdev, gb_integ, gb_files, gb_super, gb_bak, gb_hosts):
+        for _g_mv in (*_spec_boxes, gb_selfdev, gb_usage, gb_integ, gb_files, gb_super, gb_bak, gb_hosts):
             iv.removeWidget(_g_mv)
             iv_sys.addWidget(_g_mv)
 
@@ -10474,6 +10583,7 @@ class Panel(QMainWindow):
             self.ed_user_name, self.ed_vram_cap, self.ed_base_url, self.ed_num_ctx,
             self.ed_num_predict, self.ed_api_key, self.ed_cloud_model,
             self.ed_selfdev_idle, self.ed_selfdev_port,
+            self.ed_usage_excluded_apps,
             self.ed_email_addr, self.ed_email_pass, self.ed_email_imap, self.ed_email_smtp,
             self.ed_vt_key,
             self.ed_ss_interval, self.ed_wake_word, self.ed_silence,
@@ -10489,6 +10599,7 @@ class Panel(QMainWindow):
 
         checks = [
             self.cb_ask_profile, self.cb_wizard, self.cb_fast, self.cb_cloud_on,
+            self.cb_usage_enabled, self.cb_usage_paused, self.cb_usage_monitor_apps,
             self.cb_email_on,
             self.cb_confirm_all, self.cb_privacy, self.cb_auto_adapt, self.cb_allow_safe_sites, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
@@ -10520,10 +10631,36 @@ class Panel(QMainWindow):
             cmb.currentIndexChanged.connect(self._schedule_settings_save)
             if cmb.isEditable():
                 cmb.editTextChanged.connect(self._schedule_settings_save)
+        for spin in (self.sp_usage_idle, self.sp_usage_retention):
+            spin.valueChanged.connect(self._schedule_settings_save)
 
     def _schedule_settings_save(self, *_args) -> None:
         if hasattr(self, "_settings_autosave"):
             self._settings_autosave.start()
+
+    def _usage_clear_clicked(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Удалить данные активности")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(
+            "Удалить сохранённые сводки активности и выводы текущего профиля?"
+        )
+        box.setInformativeText(
+            "Это действие нельзя отменить. Согласие и настройки не меняются; "
+            "если учёт включён, новый сбор продолжится после удаления."
+        )
+        delete_button = box.addButton("Удалить данные", QMessageBox.YesRole)
+        box.addButton("Отмена", QMessageBox.NoRole)
+        box.exec()
+        if box.clickedButton() is not delete_button:
+            return
+        if hasattr(self, "lbl_usage_status"):
+            self.lbl_usage_status.setText("Удаляю данные активности текущего профиля…")
+        if not self.bus.send({"type": "usage.clear"}):
+            if hasattr(self, "lbl_usage_status"):
+                self.lbl_usage_status.setText(
+                    "Не удалось отправить запрос ядру. Повторите попытку."
+                )
 
     # ================================================================== ЖУРНАЛ
     def _log_page(self) -> QWidget:
@@ -13852,6 +13989,14 @@ class Panel(QMainWindow):
                     self.lbl_relay_status.setText(f"Статус релея: ожидание подключения ({rel.get('ws_url') or ''}){lan_hint}.")
                 else:
                     self.lbl_relay_status.setText(f"Статус релея: выключен (резерв — Telegram Bot API){lan_hint}.")
+        elif mtype == "usage.clear_result":
+            status_text = str(msg.get("message") or "")
+            if hasattr(self, "lbl_usage_status") and status_text:
+                self.lbl_usage_status.setText(status_text)
+            if msg.get("ok"):
+                self._toast(APP_NAME, status_text or "Данные активности удалены.", 5000)
+            else:
+                self._toast(APP_NAME, status_text or "Не удалось удалить данные активности.", 6000)
         elif mtype == "config.updated":
             if msg.get("from") == "core":
                 try:
@@ -14660,6 +14805,24 @@ class Panel(QMainWindow):
             _mind["idle_wait_sec"] = max(15, int(self.ed_selfdev_idle.text()))
         except ValueError:
             pass
+        _usage = _mind.setdefault("usage_patterns", {})
+        if not isinstance(_usage, dict):
+            _usage = {}
+            _mind["usage_patterns"] = _usage
+        _usage.update({
+            "enabled": self.cb_usage_enabled.isChecked(),
+            "paused": self.cb_usage_paused.isChecked(),
+            "monitor_os_apps": self.cb_usage_monitor_apps.isChecked(),
+            "idle_after_seconds": self.sp_usage_idle.value(),
+            "retention_days": self.sp_usage_retention.value(),
+        })
+        try:
+            from noah.selfdev_protocol import normalise_app_exclusions
+            _usage["excluded_apps"] = list(normalise_app_exclusions(
+                self.ed_usage_excluded_apps.text().split(",")
+            ))
+        except Exception:
+            _usage["excluded_apps"] = []
         _em = cfg.setdefault("email", {})
         _em["enabled"] = self.cb_email_on.isChecked()
         _em["preset"] = self.cmb_email_preset.currentText().strip() or "yandex"

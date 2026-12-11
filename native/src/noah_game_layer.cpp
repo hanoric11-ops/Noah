@@ -1,18 +1,14 @@
 // noah_game_layer.cpp — Clean-room C++20 overlay/avatar frame math & platform probe.
+#include "noah_native_abi.h"
+
 #include <algorithm>
 #include <cstdint>
 
-#ifdef _WIN32
-  #define NOAH_EXPORT extern "C" __declspec(dllexport)
-#else
-  #define NOAH_EXPORT extern "C" __attribute__((visibility("default")))
-#endif
-
-NOAH_EXPORT std::int32_t noah_game_abi_version() noexcept {
-    return 20260701;
+NOAH_NATIVE_EXPORT std::int32_t noah_game_abi_version() noexcept {
+    return NOAH_NATIVE_ABI_VERSION;
 }
 
-NOAH_EXPORT std::int32_t noah_game_layer_probe() noexcept {
+NOAH_NATIVE_EXPORT std::int32_t noah_game_layer_probe() noexcept {
 #ifdef _WIN32
     return 1;  // Windows DXGI/D3D11 target
 #elif defined(__linux__)
@@ -22,7 +18,7 @@ NOAH_EXPORT std::int32_t noah_game_layer_probe() noexcept {
 #endif
 }
 
-NOAH_EXPORT void noah_game_smooth_pos(
+NOAH_NATIVE_EXPORT void noah_game_smooth_pos(
     double cur_x,
     double cur_y,
     double target_x,
@@ -37,7 +33,7 @@ NOAH_EXPORT void noah_game_smooth_pos(
     *out_y = cur_y + (target_y - cur_y) * a;
 }
 
-NOAH_EXPORT void noah_game_clamp_frame(
+NOAH_NATIVE_EXPORT void noah_game_clamp_frame(
     std::int32_t x,
     std::int32_t y,
     std::int32_t w,

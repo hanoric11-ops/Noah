@@ -23,6 +23,9 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from typing import Callable
+
+from noah.selfdev_protocol import normalise_identifier
 
 try:                                    # журнал Ной — не критичен
     from noah.journal import log as _jlog
@@ -31,6 +34,10 @@ except Exception:                       # pragma: no cover — песочниц�
         pass
 
 _STATUSES = ("новая", "одобрена", "отклонена", "сделана")
+_USAGE_TIME_BUCKETS = frozenset({"morning", "afternoon", "evening", "night"})
+_USAGE_MAX_ITEMS = 20
+_USAGE_MAX_USES = 1_000_000_000
+_USAGE_MAX_SECONDS = 365 * 24 * 60 * 60
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
 
 
@@ -54,7 +61,10 @@ class EvolutionEngine:
 
     def __init__(self, mind_dir: str | Path, knowledge=None, brain=None,
                  cfg: dict | None = None, version: str = "",
-                 base_dir: str | Path | None = None):
+                 base_dir: str | Path | None = None,
+                 usage_provider: Callable[..., list[dict]] | None = None,
+                 usage_patterns_enabled: bool = False,
+                 brain_local_only: bool = False):
         self.dir = Path(mind_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.reviews_dir = self.dir / "reviews"
@@ -65,7 +75,16 @@ class EvolutionEngine:
         self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
         self.knowledge = knowledge
         self._brain = brain                      # callable(system, user) -> str|None
+        self._brain_local_only = bool(brain_local_only)
         self._cfg = dict(cfg or {})
+        usage_cfg = self._cfg.get("usage_patterns") or {}
+        try:
+            retention_days = int(usage_cfg.get("retention_days", 90) or 90)
+        except (TypeError, ValueError, OverflowError):
+            retention_days = 90
+        self._usage_retention_days = max(7, min(365, retention_days))
+        self._usage_patterns_enabled = bool(usage_patterns_enabled)
+        self._usage_provider = usage_provider if self._usage_patterns_enabled else None
         self.version = str(version or "")
         self.base_dir = Path(base_dir) if base_dir else None
         self.recovery = UpdateRecovery(self)
@@ -87,6 +106,7 @@ class EvolutionEngine:
                 note TEXT NOT NULL DEFAULT ''
             )""")
         self._ideas_conn.commit()
+        self._prune_usage_reflections()
 
     # ------------------------------------------------------------------ состояние
     def _state_path(self) -> Path:
@@ -122,8 +142,108 @@ class EvolutionEngine:
         return bool(self._load_state().get("evolve", False))
 
     # ------------------------------------------------------------------ факты
+    def _prune_usage_reflections(self) -> None:
+        if self.knowledge is None:
+            return
+        try:
+            prune = getattr(self.knowledge, "prune_usage_reflections", None)
+            if callable(prune):
+                prune(self._usage_retention_days)
+        except Exception:
+            pass
+
+    def configure_usage_patterns(
+        self,
+        *,
+        enabled: bool,
+        retention_days: int,
+        usage_provider: Callable[..., list[dict]] | None,
+    ) -> None:
+        """Apply opt-in and retention changes without rebuilding the Mind."""
+        try:
+            days = max(7, min(365, int(retention_days)))
+        except (TypeError, ValueError, OverflowError):
+            days = 90
+        enabled = bool(enabled)
+        with self._state_lock:
+            self._usage_retention_days = days
+            usage_cfg = self._cfg.get("usage_patterns")
+            if not isinstance(usage_cfg, dict):
+                usage_cfg = {}
+                self._cfg["usage_patterns"] = usage_cfg
+            usage_cfg.update({
+                "enabled": enabled,
+                "retention_days": days,
+            })
+            if enabled:
+                self._usage_provider = usage_provider
+                self._usage_patterns_enabled = True
+            else:
+                self._usage_patterns_enabled = False
+                self._usage_provider = None
+        self._prune_usage_reflections()
+
+    def _collect_usage_patterns(self) -> list[dict] | None:
+        """Получить только ограниченные, повторно проверенные агрегаты по opt-in."""
+        if not self._usage_patterns_enabled or self._usage_provider is None:
+            return None
+        try:
+            rows = self._usage_provider(limit=_USAGE_MAX_ITEMS)
+        except Exception:
+            return None
+        if not isinstance(rows, list):
+            return None
+
+        safe_items: dict[tuple[str, str, str], dict] = {}
+        for row in rows[:_USAGE_MAX_ITEMS]:
+            if not isinstance(row, dict):
+                continue
+            source = row.get("source")
+            bucket = row.get("time_bucket")
+            if (not isinstance(source, str)
+                    or source not in ("noah_function", "os_app")
+                    or not isinstance(bucket, str)
+                    or bucket not in _USAGE_TIME_BUCKETS):
+                continue
+            try:
+                subject_id = normalise_identifier(
+                    row.get("subject_id"), source=source,
+                )
+            except (TypeError, ValueError):
+                continue
+            uses = row.get("uses")
+            active_seconds = row.get("active_seconds")
+            days = row.get("days")
+            if (type(uses) is not int or not 0 <= uses <= _USAGE_MAX_USES
+                    or type(active_seconds) is not int
+                    or not 0 <= active_seconds <= _USAGE_MAX_SECONDS
+                    or type(days) is not int or not 1 <= days <= 365
+                    or (source == "noah_function" and active_seconds != 0)
+                    or (uses == 0 and active_seconds == 0)):
+                continue
+            key = (source, subject_id, bucket)
+            current = safe_items.get(key)
+            if current is None:
+                safe_items[key] = {
+                    "source": source,
+                    "subject_id": subject_id,
+                    "time_bucket": bucket,
+                    "uses": uses,
+                    "active_seconds": active_seconds,
+                    "days": days,
+                }
+            else:
+                current["uses"] = min(_USAGE_MAX_USES, current["uses"] + uses)
+                current["active_seconds"] = min(
+                    _USAGE_MAX_SECONDS,
+                    current["active_seconds"] + active_seconds,
+                )
+                current["days"] = max(current["days"], days)
+        return list(safe_items.values())[:_USAGE_MAX_ITEMS]
+
     def collect_facts(self) -> dict:
         """Сбор диагностических фактов о состоянии проекта и окружения."""
+        self._prune_usage_reflections()
         facts: dict = {
             "version": self.version,
             "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -159,6 +279,11 @@ class EvolutionEngine:
             facts["ideas"] = self.ideas_stats()
         except Exception:
             pass
+        # Агрегаты пользовательской активности доступны только при явном opt-in.
+        # Внутри сохраняются лишь ID, грубая временная корзина и счётчики.
+        usage_patterns = self._collect_usage_patterns()
+        if usage_patterns is not None:
+            facts["usage_patterns"] = usage_patterns
         # пульс задач (если рядом лежит selfdev_heartbeat.json)
         hb = self.dir.parent / "selfdev_heartbeat.json"
         try:
@@ -180,7 +305,38 @@ class EvolutionEngine:
             pass
         return facts
 
-    def _facts_text(self, facts: dict, lessons: list[str]) -> str:
+    @staticmethod
+    def _redact_usage_identifiers(text: str, items: list[dict]) -> str:
+        """Не переносить буквальные IDs из телеметрии в долговечные выводы."""
+        result = str(text or "")
+        tokens: list[tuple[str, str]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            identifier = str(item.get("subject_id") or "").strip()
+            if not identifier:
+                continue
+            replacement = (
+                "функция Noah" if item.get("source") == "noah_function"
+                else "приложение"
+            )
+            variants = {identifier}
+            if item.get("source") == "os_app" and "." in identifier:
+                stem = identifier.rsplit(".", 1)[0]
+                if stem:
+                    variants.add(stem)
+            tokens.extend((token, replacement) for token in variants)
+        for token, replacement in sorted(tokens, key=lambda pair: len(pair[0]), reverse=True):
+            result = re.sub(
+                rf"(?<!\w){re.escape(token)}(?!\w)",
+                replacement,
+                result,
+                flags=re.IGNORECASE,
+            )
+        return result
+
+    def _facts_text(self, facts: dict, lessons: list[str], *,
+                    include_usage_patterns: bool = False) -> str:
         lines = ["ФАКТЫ О СОСТОЯНИИ НОЙ (реальные показатели):"]
         if facts.get("version"):
             lines.append(f"- Версия: {facts['version']}")
@@ -218,6 +374,35 @@ class EvolutionEngine:
                 f"устойчивых инсайтов={len(ins)}"
                 + (f" ({'; '.join(ins)})" if ins else "")
             )
+        if include_usage_patterns and isinstance(facts.get("usage_patterns"), list):
+            items = facts["usage_patterns"]
+            lines.append(
+                "- Opt-in агрегаты использования ПК (только локальная обработка; "
+                "ID, грубая временная корзина, число использований и активное время; "
+                "без содержимого действий):"
+            )
+            if not items:
+                lines.append("  - За срок хранения пока нет агрегированных наблюдений.")
+            bucket_names = {
+                "morning": "утро", "afternoon": "день",
+                "evening": "вечер", "night": "ночь",
+            }
+            for item in items[:_USAGE_MAX_ITEMS]:
+                bucket = bucket_names.get(item.get("time_bucket"), "")
+                days = int(item.get("days", 0) or 0)
+                uses = int(item.get("uses", 0) or 0)
+                if item.get("source") == "noah_function":
+                    lines.append(
+                        f"  - Функция Noah {item.get('subject_id')}: {uses} использований, "
+                        f"{days} дн., чаще: {bucket}."
+                    )
+                elif item.get("source") == "os_app":
+                    seconds = int(item.get("active_seconds", 0) or 0)
+                    lines.append(
+                        f"  - Приложение {item.get('subject_id')}: "
+                        f"активно {seconds} сек., запусков {uses}, "
+                        f"{days} дн., чаще: {bucket}."
+                    )
         if lessons:
             lines.append("Последние уроки из памяти:")
             lines += [f"- {l}" for l in lessons[:8]]
@@ -257,6 +442,14 @@ class EvolutionEngine:
         report_body = ""
         new_lessons: list[str] = []
         new_ideas: list[tuple[str, str]] = []
+        usage_items = facts.get("usage_patterns")
+        use_usage_patterns = bool(
+            self._usage_patterns_enabled
+            and self._brain_local_only
+            and self._brain is not None
+            and isinstance(usage_items, list)
+            and usage_items
+        )
         if self._brain is not None:
             system = (
                 "Ты — внутренний наблюдатель Ной. Тебе дают реальные показатели "
@@ -271,21 +464,45 @@ class EvolutionEngine:
                 "ИДЕЯ: <конкретное улучшение на русском | детали на русском>\n"
                 "Максимум 3 УРОКА и 3 ИДЕИ."
             )
-            facts_prompt = self._facts_text(facts, lessons)
+            if use_usage_patterns:
+                system += (
+                    "\nСтатистика активности дана только для локальной обработки. "
+                    "Используй её исключительно для обобщённых улучшений Noah; не "
+                    "делай выводов о личности или частной жизни пользователя. Не "
+                    "повторяй названия приложений, ID функций, счётчики и длительности "
+                    "в выводе, уроках или идеях."
+                )
+            facts_prompt = self._facts_text(
+                facts, lessons, include_usage_patterns=use_usage_patterns,
+            )
             try:
-                report_body = str(self._brain(system, facts_prompt) or "")
+                if use_usage_patterns:
+                    report_body = str(self._brain(
+                        system, facts_prompt, local_only=True,
+                    ) or "")
+                else:
+                    report_body = str(self._brain(system, facts_prompt) or "")
             except Exception as exc:
                 report_body = ""
                 _jlog("разум", "brain_error",
                       detail=f"{type(exc).__name__}: {exc}", level="e")
             if report_body and _has_bad_lang(report_body):
                 try:
-                    fixed = str(self._brain(
+                    correction_system = (
                         "Перепиши и переведи следующий отчёт СТРОГО НА РУССКИЙ ЯЗЫК "
                         "(только кириллица, сохраняя строки ВЫВОД:, УРОК:, ИДЕЯ: и формат `название | детали`). "
-                        "Ни одного китайского иероглифа и английских фраз быть не должно.",
-                        report_body,
-                    ) or "")
+                        "Ни одного китайского иероглифа и английских фраз быть не должно."
+                    )
+                    if use_usage_patterns:
+                        correction_system += (
+                            " Не воспроизводи названия приложений, ID функций, "
+                            "счётчики или длительности."
+                        )
+                        fixed = str(self._brain(
+                            correction_system, report_body, local_only=True,
+                        ) or "")
+                    else:
+                        fixed = str(self._brain(correction_system, report_body) or "")
                     if fixed and not _has_bad_lang(fixed):
                         report_body = fixed
                     else:
@@ -298,6 +515,8 @@ class EvolutionEngine:
                     f"(ошибок в хвосте журнала: {facts.get('journal_errors_tail', 0)}, "
                     f"заметок памяти: {(facts.get('memory') or {}).get('notes', 0)})."
                 )
+            if use_usage_patterns:
+                report_body = self._redact_usage_identifiers(report_body, usage_items)
             for raw in report_body.splitlines():
                 line = _CJK_RE.sub("", raw).strip()
                 if not line:
@@ -316,28 +535,55 @@ class EvolutionEngine:
             report_body = ("ВЫВОД: мозг недоступен — собраны только факты, "
                            "размышление будет в следующий раз, когда мозг ответит.")
 
+        if use_usage_patterns and not self._usage_patterns_enabled:
+            # Consent may be revoked while a local model is working. Do not
+            # persist a result derived from the previously collected aggregates.
+            return "Согласие на учет активности отключено; вывод цикла не сохранен."
+
+        # В архиве оставляем только факт обработки агрегатов, но не копируем
+        # идентификаторы и ряды usage за пределы БД со сроком хранения.
+        archived_facts = dict(facts)
+        if isinstance(archived_facts.get("usage_patterns"), list):
+            archived_facts["usage_patterns"] = {
+                "included_in_local_only_request": use_usage_patterns,
+                "details_archived": False,
+            }
         # отчёт с датой в файл (летопись на диске)
         now = time.time()
         stamp = _dt.datetime.fromtimestamp(now).strftime("%Y-%m-%d_%H%M%S")
+        archived_report_body = report_body
+        if use_usage_patterns:
+            # Общая папка reviews не является профильно-изолированной.
+            # Подробный ответ уже сохранится ниже в профильной летописи знаний.
+            archived_report_body = (
+                "ВЫВОД: выполнен локальный самоанализ с профильно-изолированными "
+                "агрегатами; подробности находятся в летописи активного профиля."
+            )
         path = self.reviews_dir / f"{stamp}.md"
         path.write_text(
             f"# Самоанализ Ной — {stamp}\n\n- триггер: {trigger}\n"
             f"- версия: {self.version}\n\n## Факты\n```json\n"
-            + json.dumps(facts, ensure_ascii=False, indent=1)
-            + "\n```\n\n## Размышление\n" + report_body + "\n",
+            + json.dumps(archived_facts, ensure_ascii=False, indent=1)
+            + "\n```\n\n## Размышление\n" + archived_report_body + "\n",
             encoding="utf-8")
         self._prune_reviews()
 
-        # уроки → долговременная память; идеи → бэклог
-        for lesson in new_lessons:
-            try:
-                if self.knowledge is not None:
-                    self.knowledge.remember(lesson, topic="урок", kind="урок",
-                                            importance=2, source="самоанализ")
-            except Exception:
-                pass
+        # Обычные уроки → долговременная память. Usage-инсайты остаются только
+        # в профильно-изолированной reflection с тем же TTL, что и агрегаты.
+        if not use_usage_patterns:
+            for lesson in new_lessons:
+                try:
+                    if self.knowledge is not None:
+                        self.knowledge.remember(lesson, topic="урок", kind="урок",
+                                                importance=2, source="самоанализ")
+                except Exception:
+                    pass
         added_titles: list[str] = []
         for title, detail in new_ideas:
+            if use_usage_patterns:
+                # ideas.db is shared by Mind instances; keep usage-driven ideas
+                # only in the active profile's reflection, never in that backlog.
+                continue
             existed = False
             with self._state_lock:
                 existed = bool(self._ideas_conn.execute(
@@ -349,18 +595,25 @@ class EvolutionEngine:
                 if iid:
                     added_titles.append(str(title or "").strip()[:120])
 
-        # летопись размышлений в памяти
+        # Serialize the final consent check with the profile-scoped write. A
+        # runtime opt-out that wins this lock prevents a late result from being
+        # committed after the earlier post-inference check.
         try:
             if self.knowledge is not None:
-                self.knowledge.add_reflection(
-                    "самоанализ", f"Цикл саморазвития ({trigger})", report_body)
+                with self._state_lock:
+                    if use_usage_patterns and not self._usage_patterns_enabled:
+                        return "Согласие на учет активности отключено; вывод цикла не сохранен."
+                    self.knowledge.add_reflection(
+                        "usage_selfdev" if use_usage_patterns else "самоанализ",
+                        f"Цикл саморазвития ({trigger})", report_body)
         except Exception:
             pass
 
         with self._state_lock:
             st = self._load_state()
             last_cons = float(st.get("last_consolidation", 0.0) or 0.0)
-            if self.knowledge is not None and (now - last_cons) >= 12 * 3600:
+            if (self.knowledge is not None and not use_usage_patterns
+                    and (now - last_cons) >= 12 * 3600):
                 try:
                     from noah.mind.memory import MemoryConsolidator
                     MemoryConsolidator().consolidate(self.knowledge)

@@ -53,9 +53,13 @@ class Mind:
 
     def __init__(self, data_dir: str | Path | None = None,
                  profile: str = "default", cfg: dict | None = None,
-                 version: str = ""):
+                 version: str = "", usage_provider=None):
         cfg = dict(cfg or {})
         mcfg = dict(cfg.get("mind") or {})
+        usage_cfg = dict(mcfg.get("usage_patterns") or {})
+        usage_patterns_enabled = bool(usage_cfg.get("enabled", False))
+        if not usage_patterns_enabled:
+            usage_provider = None
         root = Path(data_dir) if data_dir else Path(data_root()) / "mind"
         root.mkdir(parents=True, exist_ok=True)
         self.dir = root
@@ -64,7 +68,11 @@ class Mind:
         self.semantic = SemanticLayer(self.knowledge, profile=self.profile)
         self.evolution = EvolutionEngine(
             root, knowledge=self.knowledge, brain=self._ask_brain,
-            cfg=mcfg, version=version, base_dir=BASE_DIR)
+            cfg=mcfg, version=version, base_dir=BASE_DIR,
+            usage_provider=usage_provider,
+            usage_patterns_enabled=usage_patterns_enabled,
+            brain_local_only=True,
+        )
         self.modules = ModuleRegistry(
             root, base_dir=BASE_DIR,
             modules_dir=(mcfg.get("modules_dir") or None),
@@ -100,9 +108,9 @@ class Mind:
             pass
 
     # ------------------------------------------------------------ мозг (роль selfdev)
-    def _ask_brain(self, system: str, user: str) -> str | None:
-        """Вызов мозга Ной ролью selfdev; при изменении настроек — пересобирает Router
-        и при необходимости поднимает локальный llama-server для модели selfdev."""
+    def _ask_brain(self, system: str, user: str, *,
+                   local_only: bool = False) -> str | None:
+        """Вызов selfdev; при анализе desktop-агрегатов принудительно исключает облако."""
         import json as _json
         _cfg: dict = {}
         try:
@@ -142,10 +150,13 @@ class Mind:
                   detail=f"{type(exc).__name__}: {exc}", level="w")
 
         try:
+            chat_kwargs = {"tools": None, "role": "selfdev", "on_delta": None}
+            if local_only:
+                chat_kwargs["local_only"] = True
             content, _tcs, _label = router.chat(
                 [{"role": "system", "content": system},
                  {"role": "user", "content": user}],
-                tools=None, role="selfdev", on_delta=None)
+                **chat_kwargs)
             return content
         except Exception as exc:
             _jlog("разум", "brain_error",

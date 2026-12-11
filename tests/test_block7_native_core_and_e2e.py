@@ -52,11 +52,12 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     samples = [0, 500, -500, 1200, -1200, 3000, -3000, 1500]
     ref = [0, 100, -100, 200, -200, 500, -500, 300]
     pcm16le = struct.pack("<8h", *samples) + bytes([0x7F])  # odd trailing byte is ignored
-    probe_dir = tmp_path / "scan_tree"
-    (probe_dir / "sub").mkdir(parents=True)
+    probe_dir = tmp_path / "проверка_сканера"
+    (probe_dir / "sub" / "deep").mkdir(parents=True)
     (probe_dir / ".git").mkdir()
-    (probe_dir / "a.txt").write_text("hello", encoding="utf-8")
+    (probe_dir / "корень.txt").write_text("hello", encoding="utf-8")
     (probe_dir / "sub" / "b.md").write_text("world", encoding="utf-8")
+    (probe_dir / "sub" / "deep" / "c.txt").write_text("deep", encoding="utf-8")
     (probe_dir / ".git" / "ignored.txt").write_text("x", encoding="utf-8")
 
     # 1) Нативный C++20 режим
@@ -105,6 +106,7 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     aec_nat = nc.aec_subtract_i16(samples, ref, gain=0.8)
     fnv_nat = nc.fast_fnv1a("Ной Native Core 2026")
     cnt_nat = nc.count_files_fast(probe_dir)
+    cnt_depth1_nat = nc.count_files_fast(probe_dir, max_depth=1)
     pos_nat = nc.smooth_pos(10.0, 20.0, 110.0, 220.0, alpha=0.25)
     clamped_nat = nc.clamp_frame(-50, 2000, 300, 400, 1920, 1080)
 
@@ -149,8 +151,10 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert vad_nat is nc.vad_active_i16(samples, threshold_rms=800.0)
     assert aec_nat == nc.aec_subtract_i16(samples, ref, gain=0.8)
     assert fnv_nat == nc.fast_fnv1a("Ной Native Core 2026")
-    assert cnt_nat == 2
+    assert cnt_nat == 3
     assert cnt_nat == nc.count_files_fast(probe_dir)
+    assert cnt_depth1_nat == 2
+    assert cnt_depth1_nat == nc.count_files_fast(probe_dir, max_depth=1)
     assert pos_nat == nc.smooth_pos(10.0, 20.0, 110.0, 220.0, alpha=0.25)
     assert clamped_nat == (0, 680)
     assert clamped_nat == nc.clamp_frame(-50, 2000, 300, 400, 1920, 1080)

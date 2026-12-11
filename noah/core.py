@@ -265,6 +265,9 @@ class NoahCore:
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir.
         _data_dir = app_data_dir()
+        self._usage_data_dir = _data_dir
+        self._selfdev_usage = None
+        self._configure_usage_runtime(self._config)
         # v0.30.1 «Интерфейс работает»: PersonalStore (предпочтения/контакты/
         # навыки/проекты) и ReminderStore (напоминания) — как память диалогов,
         # принадлежат профилю. Раньше ядро их совсем не открывало — панель
@@ -311,6 +314,12 @@ class NoahCore:
                     data_dir=app_data_dir() / "mind",
                     profile=self._profile,
                     cfg=self._config,
+                    # Только активный профиль получает свой opt-in summary;
+                    # scoped-гостевые Mind без этого провайдера остаются отделены.
+                    usage_provider=(
+                        getattr(self._selfdev_usage, "summary", None)
+                        if self._selfdev_usage is not None else None
+                    ),
                 )
                 self._mind.set_dialogue_memory(self._memory)
                 try:
@@ -396,7 +405,7 @@ class NoahCore:
         try:
             from noah.actions import execute as _action_execute
             from noah.actions import get_tools_schema as _tools_schema_fn
-            self._action_execute = _action_execute
+            self._action_execute = self._track_action_usage(_action_execute)
             self._tools_schema = _tools_schema_fn()
         except Exception as exc:
             journal_log("ядро", "actions_registry_error",
@@ -604,6 +613,178 @@ class NoahCore:
         except Exception:
             pass
 
+    def _track_action_usage(self, executor):
+        """Считать только ID вызванной функции, не arguments/result/content."""
+        if not callable(executor) or getattr(self, "_selfdev_usage", None) is None:
+            return executor
+
+        def _tracked(name, args):
+            try:
+                return executor(name, args)
+            finally:
+                usage_core = getattr(self, "_selfdev_usage", None)
+                if usage_core is not None:
+                    try:
+                        usage_core.record_usage("noah_function", str(name or ""))
+                    except Exception:
+                        pass
+
+        return _tracked
+
+    def _configure_usage_runtime(self, cfg: dict) -> None:
+        """Apply consent, pause, exclusions and TTL to the active worker/Mind."""
+        mind_cfg = cfg.get("mind") or {}
+        if not isinstance(mind_cfg, dict):
+            mind_cfg = {}
+        usage_cfg = mind_cfg.get("usage_patterns") or {}
+        if not isinstance(usage_cfg, dict):
+            usage_cfg = {}
+        enabled = bool(mind_cfg.get("enabled", True)
+                       and usage_cfg.get("enabled", False))
+        paused = bool(usage_cfg.get("paused", False))
+        monitor_os = bool(usage_cfg.get("monitor_os_apps", True))
+
+        def _setting_int(key: str, default: int, low: int, high: int) -> int:
+            try:
+                value = int(usage_cfg.get(key, default) or default)
+            except (TypeError, ValueError, OverflowError):
+                value = default
+            return max(low, min(high, value))
+
+        idle_after = _setting_int("idle_after_seconds", 120, 30, 3600)
+        retention_days = _setting_int("retention_days", 90, 7, 365)
+        excluded_apps = usage_cfg.get("excluded_apps", [])
+        mind = getattr(self, "_mind", None)
+        evolution = getattr(mind, "evolution", None) if mind is not None else None
+        update_usage = getattr(evolution, "configure_usage_patterns", None)
+
+        def _configure_mind_usage(provider) -> None:
+            if not callable(update_usage):
+                return
+            try:
+                update_usage(
+                    enabled=enabled,
+                    retention_days=retention_days,
+                    usage_provider=provider,
+                )
+            except Exception as exc:
+                journal_log("ядро", "selfdev_mind_config_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+
+        # Revoke analysis consent before waiting on the worker IPC. That stops
+        # an in-flight self-analysis from starting a new usage-derived request.
+        if not enabled:
+            _configure_mind_usage(None)
+
+        client = getattr(self, "_selfdev_usage", None)
+        try:
+            if client is None:
+                from noah.selfdev_core import SelfDevCoreClient
+                data_dir = getattr(self, "_usage_data_dir", None) or app_data_dir()
+                client = SelfDevCoreClient(
+                    data_dir,
+                    getattr(self, "_profile", "default"),
+                    enabled=enabled,
+                    paused=paused,
+                    monitor_os=monitor_os,
+                    idle_after_seconds=idle_after,
+                    retention_days=retention_days,
+                    excluded_apps=excluded_apps,
+                )
+                self._selfdev_usage = client
+                if enabled and monitor_os and not paused and not client.start():
+                    journal_log("ядро", "selfdev_worker_start_error",
+                                detail="worker не запустился; учёт активности пока остановлен",
+                                level="w")
+            else:
+                configure = getattr(client, "configure", None)
+                if callable(configure) and not configure(
+                    enabled=enabled,
+                    paused=paused,
+                    monitor_os=monitor_os,
+                    idle_after_seconds=idle_after,
+                    retention_days=retention_days,
+                    excluded_apps=excluded_apps,
+                ):
+                    journal_log("ядро", "selfdev_worker_config_error",
+                                detail="не удалось применить параметры учёта активности",
+                                level="w")
+        except Exception as exc:
+            journal_log("ядро", "selfdev_worker_config_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
+            client = getattr(self, "_selfdev_usage", None)
+
+        if enabled:
+            _configure_mind_usage(
+                getattr(client, "summary", None) if client is not None else None
+            )
+
+    def _clear_usage_data(self) -> tuple[bool, int]:
+        """Erase active-profile aggregates and reflections as one guarded operation."""
+        mind = getattr(self, "_mind", None)
+        evolution = getattr(mind, "evolution", None) if mind is not None else None
+        busy_lock = getattr(evolution, "_busy", None)
+        acquired = False
+        if busy_lock is not None:
+            try:
+                acquired = busy_lock.acquire(timeout=30.0)
+            except TypeError:
+                acquired = busy_lock.acquire(False)
+            if not acquired:
+                return False, 0
+        try:
+            client = getattr(self, "_selfdev_usage", None)
+            try:
+                aggregates_cleared = bool(client is not None and client.clear())
+            except Exception as exc:
+                journal_log("ядро", "selfdev_aggregates_clear_error",
+                            detail=f"{type(exc).__name__}: {exc}", level="w")
+                aggregates_cleared = False
+            reflections_cleared = 0
+            knowledge = getattr(mind, "knowledge", None) if mind is not None else None
+            temporary_knowledge = None
+            if knowledge is None:
+                try:
+                    memory_db = (
+                        Path(getattr(self, "_usage_data_dir", None) or app_data_dir())
+                        / "mind" / "memory.db"
+                    )
+                    memory_profile = str(getattr(self, "_profile", "default") or "default")
+                    if memory_db.is_file():
+                        from noah.mind.memory import KnowledgeStore
+                        temporary_knowledge = KnowledgeStore(
+                            memory_db, profile=memory_profile,
+                        )
+                        knowledge = temporary_knowledge
+                except Exception as exc:
+                    journal_log("ядро", "selfdev_reflections_open_error",
+                                detail=f"{type(exc).__name__}: {exc}", level="w")
+                    aggregates_cleared = False
+            clear_reflections = getattr(knowledge, "clear_usage_reflections", None)
+            if callable(clear_reflections):
+                try:
+                    reflections_cleared = int(
+                        clear_reflections(profile=getattr(self, "_profile", None)) or 0
+                    )
+                except Exception as exc:
+                    journal_log("ядро", "selfdev_reflections_clear_error",
+                                detail=f"{type(exc).__name__}: {exc}", level="w")
+                    aggregates_cleared = False
+            if temporary_knowledge is not None:
+                try:
+                    temporary_knowledge.close()
+                except Exception as exc:
+                    journal_log("ядро", "selfdev_reflections_close_error",
+                                detail=f"{type(exc).__name__}: {exc}", level="w")
+                    aggregates_cleared = False
+            return aggregates_cleared, reflections_cleared
+        finally:
+            if acquired:
+                try:
+                    busy_lock.release()
+                except RuntimeError:
+                    pass
+
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
         try:
@@ -682,6 +863,12 @@ class NoahCore:
             except Exception:
                 pass
             self._supervisor_proc = None
+        if getattr(self, "_selfdev_usage", None) is not None:
+            try:
+                self._selfdev_usage.close()
+            except Exception:
+                pass
+            self._selfdev_usage = None
         for _store in (getattr(self, "_personal", None),
                        getattr(self, "_reminders", None)):
             if _store is not None:
@@ -845,6 +1032,11 @@ class NoahCore:
         """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
         cfg = load_config()
         self._config = cfg
+        try:
+            self._configure_usage_runtime(cfg)
+        except Exception as exc:
+            journal_log("ядро", "selfdev_worker_config_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
         try:
             self._router = Router(
                 cfg.get("brains"),
@@ -4082,6 +4274,11 @@ class NoahCore:
         """Переоткрыть memory/personal/reminders под новым профилем."""
         old_profile = str(getattr(self, "_profile", "default") or "default")
         self._profile = str(profile or "default")
+        if getattr(self, "_selfdev_usage", None) is not None:
+            try:
+                self._selfdev_usage.set_profile(self._profile)
+            except Exception:
+                pass
         try:
             self._memory.profile = self._profile
             if old_profile != self._profile:
@@ -4191,6 +4388,14 @@ class NoahCore:
                     pass
             if old != new:
                 try:
+                    if (getattr(self, "_selfdev_usage", None) is not None
+                            and not self._selfdev_usage.rename_profile(old, new)):
+                        journal_log("ядро", "selfdev_profile_rename_error",
+                                    detail="не удалось перенести агрегаты профиля саморазвития",
+                                    level="w")
+                except Exception:
+                    pass
+                try:
                     from noah.home_widgets import HomeWidgetsStore
                     HomeWidgetsStore.rename_profile(
                         getattr(self, "_home_widgets_dir", None), old, new
@@ -4232,6 +4437,14 @@ class NoahCore:
                 data.setdefault(new_active, {})
             else:
                 new_active = str(prof.get("active", "") or (known[0] if known else "default"))
+            if getattr(self, "_selfdev_usage", None) is not None:
+                try:
+                    if not self._selfdev_usage.delete_profile(name):
+                        journal_log("ядро", "selfdev_profile_delete_error",
+                                    detail="не удалось удалить агрегаты удаляемого профиля",
+                                    level="w")
+                except Exception:
+                    pass
             if self._memory is not None:
                 try:
                     self._memory.delete_profile(name)
@@ -4771,7 +4984,7 @@ _KNOWN_TYPES = frozenset((
     # эти запросы падали в пустоту (не в _KNOWN_TYPES), и интерфейс показывал
     # пустоту/заглушки.
     "stats.get", "memory.sessions", "memory.history",
-    "memory.session.delete", "memory.clear",
+    "memory.session.delete", "memory.clear", "usage.clear",
     "wizard.save", "actions.list",
     "personal.list", "prefs.add", "prefs.delete",
     "contacts.add", "contacts.delete", "contacts.import", "contacts.export",
@@ -4918,6 +5131,26 @@ def _process_bus_message(core: "NoahCore", bus, message: dict) -> None:
             "setup": st.check_qwen3_setup(),
         })
         return
+    if msg_type == "usage.clear":
+        try:
+            cleared, reflections_cleared = core._clear_usage_data()
+        except Exception as exc:
+            journal_log("ядро", "selfdev_clear_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w")
+            cleared, reflections_cleared = False, 0
+        bus.send({
+            "type": "usage.clear_result",
+            "ok": bool(cleared),
+            "reflections_cleared": int(reflections_cleared),
+            "message": (
+                "Сохранённые сводки активности и выводы активного профиля удалены. "
+                "Если учёт включён, новый сбор продолжится."
+                if cleared else
+                "Не удалось полностью удалить данные активности. Проверьте, что worker и память доступны."
+            ),
+        })
+        return
+
     if msg_type == "config.updated":
         core.reload_runtime_config()
         if hasattr(core, "_clear_answer_cache"):
@@ -6749,7 +6982,7 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
         "chat.user", "chat", "chat.regen", "agents.run",
         "files.rescan", "files.status", "files.search", "files.smart_search", "files.open",
         "quick.run", "stats.get",
-        "mind.status", "mind.list", "mind.action",
+        "mind.status", "mind.list", "mind.action", "usage.clear",
         "gateway.inbound", "a2a.message",
         "studio.action", "appgen.action", "archmap.action",
         "security.action", "helix.action", "automation.action", "search_agents.action", "mind_pro.action",

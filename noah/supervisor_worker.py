@@ -606,7 +606,7 @@ def spawn_isolated_supervisor(
     strict: bool = False,
 ) -> subprocess.Popen:
     """Запустить изолированный процесс supervisor_worker с санитизированной средой."""
-    dd = Path(data_dir)
+    dd = Path(data_dir).expanduser().resolve()
     dd.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parent.parent
     cmd = [
@@ -623,9 +623,13 @@ def spawn_isolated_supervisor(
     if strict:
         cmd += ["--strict"]
 
+    worker_env = _sanitized_env(strict=strict)
+    # Scope package-level path resolution to this worker's explicit data root,
+    # rather than inheriting the caller's possibly different NOAH_DATA_DIR.
+    worker_env["NOAH_DATA_DIR"] = str(dd)
     kw: dict = {
         "cwd": str(repo_root),
-        "env": _sanitized_env(strict=strict),
+        "env": worker_env,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
     }

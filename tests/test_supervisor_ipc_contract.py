@@ -122,6 +122,35 @@ def test_metadata_and_client_are_loopback_only_and_version_checked(tmp_path):
     assert legacy is not None and legacy.protocol_version == 0
 
 
+def test_spawn_worker_pins_resolved_data_dir_in_child_environment(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from noah import supervisor_worker
+
+    launch_dir = tmp_path / "launcher"
+    launch_dir.mkdir()
+    monkeypatch.chdir(launch_dir)
+    parent_data = tmp_path / "parent-data"
+    monkeypatch.setenv("NOAH_DATA_DIR", str(parent_data))
+
+    captured: dict = {}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(supervisor_worker.subprocess, "Popen", fake_popen)
+    expected_data_dir = (launch_dir / "worker-data").resolve()
+    process = supervisor_worker.spawn_isolated_supervisor(Path("worker-data"))
+
+    assert process is not None
+    assert str(expected_data_dir) in captured["command"]
+    child_env = captured["kwargs"]["env"]
+    assert child_env["NOAH_DATA_DIR"] == str(expected_data_dir)
+    assert child_env["NOAH_DATA_DIR"] != str(parent_data)
+
+
 def test_request_and_response_frame_limits_are_enforced(tmp_path):
     server = SupervisorIpcServer(_StubSupervisor(), tmp_path)
     client = SupervisorIpcClient("127.0.0.1", 12345, server.token)

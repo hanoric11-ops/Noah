@@ -22,6 +22,30 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parent.parent
 _NATIVE_BUILD = _ROOT / "native" / "build"
 _IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "build", "dist"}
+_NATIVE_ABI_VERSION = 20260701
+_NATIVE_ABI_CONTRACTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "noah_native_io": (
+        "noah_io_abi_version",
+        (
+            "noah_io_rms_i16",
+            "noah_io_vad_active_i16",
+            "noah_io_aec_subtract_i16",
+            "noah_io_hotkey_signature",
+        ),
+    ),
+    "noah_native_index": (
+        "noah_index_abi_version",
+        ("noah_index_fast_fnv1a", "noah_index_count_files"),
+    ),
+    "noah_game_layer": (
+        "noah_game_abi_version",
+        (
+            "noah_game_layer_probe",
+            "noah_game_smooth_pos",
+            "noah_game_clamp_frame",
+        ),
+    ),
+}
 
 
 def _ext() -> str:
@@ -35,17 +59,33 @@ def _ext() -> str:
 def _load_lib(stem: str) -> ctypes.CDLL | None:
     if os.environ.get("NOAH_DISABLE_NATIVE", "").strip() in ("1", "true", "yes"):
         return None
+    contract = _NATIVE_ABI_CONTRACTS.get(stem)
+    if contract is None:
+        return None
+    abi_symbol, required_symbols = contract
     ext = _ext()
     for cand in (
         _NATIVE_BUILD / f"{stem}{ext}",
         _NATIVE_BUILD / "Release" / f"{stem}{ext}",
         _NATIVE_BUILD / f"lib{stem}{ext}",
     ):
-        if cand.is_file():
-            try:
-                return ctypes.CDLL(str(cand))
-            except OSError:
-                return None
+        if not cand.is_file():
+            continue
+        try:
+            lib = ctypes.CDLL(str(cand))
+            abi_fn = getattr(lib, abi_symbol, None)
+            if abi_fn is None:
+                continue
+            abi_fn.restype = ctypes.c_int32
+            if int(abi_fn()) != _NATIVE_ABI_VERSION:
+                continue
+            if any(getattr(lib, symbol, None) is None for symbol in required_symbols):
+                continue
+            return lib
+        except Exception:
+            # A stale, partial, or unloadable optional library must never
+            # prevent importing Noah; callers retain their Python fallback.
+            continue
     return None
 
 
@@ -375,9 +415,21 @@ def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     if not p.is_dir():
         return -1
     if _NAT.index is not None:
-        res = int(_NAT.index.noah_index_count_files(str(p).encode("utf-8"), int(max_depth)))
-        if res >= 0:
-            return res
+        try:
+            root_utf8 = str(p).encode("utf-8")
+        except UnicodeEncodeError:
+            # POSIX permits filenames that are not valid UTF-8; the Python
+            # filesystem walker can still enumerate them via surrogateescape.
+            root_utf8 = None
+        if root_utf8 is not None:
+            try:
+                res = int(_NAT.index.noah_index_count_files(
+                    root_utf8, int(max_depth),
+                ))
+                if res >= 0:
+                    return res
+            except (OverflowError, TypeError, ValueError):
+                pass
     total = 0
     base_depth = len(p.resolve().parts)
     for cur_root, dirs, files in os.walk(p):
