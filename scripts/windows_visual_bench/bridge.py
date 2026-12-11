@@ -29,6 +29,8 @@ PAGES = frozenset({
 _MAX_COMMANDS = 24
 _MAX_RESULTS = 80
 _FRAME_MAX_BYTES = 5 * 1024 * 1024
+_VIEWER_IDLE_TIMEOUT_SECONDS = 180
+_AGENT_STALE_TIMEOUT_SECONDS = 45
 
 
 def _pair_code() -> str:
@@ -85,9 +87,14 @@ class VisualQABridge:
             self._metadata = {}
         elif now >= self._pair_deadline:
             self._pair_code = None
-        if not self._revoked and self._viewer_token and self._last_viewer_seen and now - self._last_viewer_seen >= 45:
-            # Closing the browser or losing its heartbeat shuts down screenshot
-            # streaming and command delivery without waiting for the hard TTL.
+        if (
+            not self._revoked
+            and self._viewer_token
+            and self._last_viewer_seen
+            and now - self._last_viewer_seen >= _VIEWER_IDLE_TIMEOUT_SECONDS
+        ):
+            # Background tabs throttle timers. Keep a short grace window so a
+            # temporary browser scheduling pause does not revoke an active QA run.
             self._revoked = True
             self._pair_code = None
             self._viewer_token = None
@@ -275,7 +282,11 @@ class VisualQABridge:
                 or not hmac.compare_digest(str(token), self._viewer_token)
             ):
                 return False, {"error": "Нет авторизации просмотрщика."}
-            if not self._agent_token or self._last_agent_seen and time.monotonic() - self._last_agent_seen >= 45:
+            if (
+                not self._agent_token
+                or self._last_agent_seen
+                and time.monotonic() - self._last_agent_seen >= _AGENT_STALE_TIMEOUT_SECONDS
+            ):
                 return False, {"error": "Windows-агент не подключён."}
             if len(self._commands) >= _MAX_COMMANDS:
                 return False, {"error": "Очередь команд заполнена."}

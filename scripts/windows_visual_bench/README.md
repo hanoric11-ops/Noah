@@ -12,6 +12,18 @@ python scripts/windows_visual_bench/server.py --host 0.0.0.0 --port 8891
 
 The server serves the UI at `/`, the bundled Web3D page under `/web3d/`, and same-origin model routes at `/builtin-models/`. The latter is important when running behind the Arena preview proxy. The live bridge is **off by default**.
 
+## One-command local Windows QA
+
+For a PC-local review, no E2B sandbox, public URL, or port-forward is needed. From the current Noah checkout, run:
+
+```powershell
+python scripts\windows_visual_bench\run_local_qa.py
+```
+
+Start Noah separately in its normal Windows desktop session first; the launcher starts only the QA bench and agent, not the Noah application itself. The launcher binds the bench exclusively to `127.0.0.1` on an automatically selected port, starts the Windows agent, and opens the browser. Enter the one-time code printed in that PowerShell window under **Live QA**. Test requests still use only the fixed profiles and each run still requires a separate default-No confirmation on Windows. `Ctrl+C` stops the local agent and server. The assistant cannot access this loopback page directly; share the resulting screenshot/log in chat for review.
+
+The local viewer heartbeat continues while the tab is backgrounded; browser timer throttling is tolerated for up to three minutes. The bridge still has a hard one-hour limit and revokes after the idle grace if its browser heartbeat disappears.
+
 ## Temporary live Windows bridge
 
 Use this only for an explicitly paired, short-lived QA session. The bench host must be reachable from the Windows PC. For a remote host, open the bench through HTTPS (the Windows agent rejects remote plain HTTP). Do not expose the bridge on an untrusted network, and do not share the preview URL or pairing code.
