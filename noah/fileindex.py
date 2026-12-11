@@ -20,6 +20,7 @@ v0.9.2 «Внимательный Ной» — поиск понимает хо�
   • опечатки: нечёткое сравнение (difflib) по всему индексу;
   • если совсем ничего — ядро может подключить мозг (files.smart_search).
 """
+from collections import Counter
 import difflib
 import os
 import re
@@ -506,6 +507,8 @@ class FileIndex:
         except Exception:
             return []
         sm = difflib.SequenceMatcher(None, q_low, "")
+        query_counts = dict(Counter(q_low))
+        query_length = len(q_low)
         out: list[tuple] = []
         for path, name, ext, dir_, size, mtime, nl in rows:
             if not nl:
@@ -513,8 +516,27 @@ class FileIndex:
             base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
             best = ""
             for cand in (base, nl):
+                candidate_length = len(cand)
+                denominator = query_length + candidate_length
+                if not denominator:
+                    continue
+                # Length ratio is a cheap upper bound; reject strings that
+                # cannot reach the original quick-ratio threshold first.
+                if 2 * min(query_length, candidate_length) / denominator < 0.62:
+                    continue
+                remaining_counts = query_counts.copy()
+                common = 0
+                for char in cand:
+                    available = remaining_counts.get(char, 0)
+                    if available:
+                        common += 1
+                        remaining_counts[char] = available - 1
+                # The multiset overlap is SequenceMatcher.quick_ratio's exact
+                # upper bound, computed without building its per-char index.
+                if 2 * common / denominator < 0.72:
+                    continue
                 sm.set_seq2(cand)
-                if sm.real_quick_ratio() >= 0.62 and sm.ratio() >= 0.72:
+                if sm.ratio() >= 0.72:
                     best = cand
                     break
             if best:
