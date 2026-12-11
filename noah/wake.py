@@ -355,13 +355,14 @@ class WakeListener:
         rate = int(self._rate)
         if rate == 16000:
             return self._to_float_with_rms(raw)
-        if rate > 16000:
+        if rate != 16000:
             from noah import native_core
-            if rate % 16000 == 0:
+            if rate > 16000 and rate % 16000 == 0:
                 return native_core.pcm16le_decimate_to_float32_with_rms(
                     raw, rate // 16000,
                 )
-            if native_core.native_status().get("io_pcm16le_resample_loaded"):
+            if (rate > 0
+                    and native_core.native_status().get("io_pcm16le_resample_loaded")):
                 return native_core.pcm16le_resample_linear_to_float32_with_rms(
                     raw, rate, 16000,
                 )

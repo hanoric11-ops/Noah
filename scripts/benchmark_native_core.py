@@ -47,9 +47,9 @@ def _parser() -> argparse.ArgumentParser:
         "--linear-resample-rates",
         type=int,
         nargs="+",
-        default=[22050, 44100],
+        default=[8000, 11025, 22050, 44100],
         metavar="HZ",
-        help="non-integer source rates to benchmark (default: 22050 44100)",
+        help="source rates for linear resampling (default: 8000 11025 22050 44100)",
     )
     parser.add_argument(
         "--iterations",
@@ -131,8 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     if any(count * step > MAX_SAMPLE_COUNT
            for count in args.sample_counts for step in args.decimation_steps):
         parser.error(f"decimated source frames must not exceed {MAX_SAMPLE_COUNT} samples")
-    if any(rate <= 16000 or rate % 16000 == 0 for rate in args.linear_resample_rates):
-        parser.error("--linear-resample-rates must be >16000 and not divisible by 16000")
+    if any(
+        rate <= 0 or rate == 16000 or (rate > 16000 and rate % 16000 == 0)
+        for rate in args.linear_resample_rates
+    ):
+        parser.error(
+            "--linear-resample-rates must be positive, exclude 16000, and leave "
+            "integer multiples above 16000 to --decimation-steps"
+        )
     if any(round(count * rate / 16000) > MAX_SAMPLE_COUNT
            for count in args.sample_counts for rate in args.linear_resample_rates):
         parser.error(f"linearly resampled source frames must not exceed {MAX_SAMPLE_COUNT} samples")
