@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in benchmark of Native Core PCM16LE decode plus RMS.
+"""Opt-in benchmark of Native Core PCM16LE decode/decimation plus RMS.
 
 Measures the full Python wrapper path, including ctypes/NumPy allocation. It
 checks native/fallback output parity before timing. It does not access audio
@@ -33,7 +33,15 @@ def _parser() -> argparse.ArgumentParser:
         nargs="+",
         default=list(DEFAULT_SAMPLE_COUNTS),
         metavar="N",
-        help="PCM16 samples per frame (default: 160 320 640 1600 at 16 kHz)",
+        help="output samples per 16 kHz frame (default: 160 320 640 1600)",
+    )
+    parser.add_argument(
+        "--decimation-steps",
+        type=int,
+        nargs="+",
+        default=[2, 3],
+        metavar="STEP",
+        help="additional input-to-16 kHz ratios to benchmark (default: 2 3)",
     )
     parser.add_argument(
         "--iterations",
@@ -102,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--warmup cannot be negative")
     if any(count < 1 or count > MAX_SAMPLE_COUNT for count in args.sample_counts):
         parser.error(f"sample counts must be between 1 and {MAX_SAMPLE_COUNT}")
+    if any(step < 2 for step in args.decimation_steps):
+        parser.error("--decimation-steps values must be at least 2")
+    if any(count * step > MAX_SAMPLE_COUNT
+           for count in args.sample_counts for step in args.decimation_steps):
+        parser.error(f"decimated source frames must not exceed {MAX_SAMPLE_COUNT} samples")
 
     try:
         import numpy as np
@@ -115,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
 
     original_disable = os.environ.get("NOAH_DISABLE_NATIVE")
     rows: list[tuple[int, float, float]] = []
+    decimation_rows: list[tuple[int, int, float, float]] = []
     try:
         native_status = _set_native_enabled(native_core, True)
         if not native_status.get("io_pcm16le_decode_loaded"):
@@ -123,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
                 "for example: cmake -S native -B native/build "
                 "-DCMAKE_BUILD_TYPE=Release && cmake --build native/build --config Release"
             )
+        if not native_status.get("io_pcm16le_decimate_loaded"):
+            raise RuntimeError("Native PCM16LE decimator is unavailable; rebuild Native Core")
 
         for sample_count in args.sample_counts:
             frame = _make_pcm16le(sample_count)
@@ -153,6 +169,48 @@ def main(argv: list[str] | None = None) -> int:
             )
             rows.append((sample_count, native_ns, python_ns))
 
+        for output_samples in args.sample_counts:
+            for step in args.decimation_steps:
+                frame = _make_pcm16le(output_samples * step)
+                native_decode = lambda data, stride=step: (
+                    native_core.pcm16le_decimate_to_float32_with_rms(data, stride)
+                )
+                native_audio, native_rms = native_decode(frame)
+
+                _set_native_enabled(native_core, False)
+                python_decode = lambda data, stride=step: (
+                    native_core.pcm16le_decimate_to_float32_with_rms(data, stride)
+                )
+                python_audio, python_rms = python_decode(frame)
+                if not np.array_equal(native_audio, python_audio):
+                    raise RuntimeError(
+                        f"PCM decimation parity failed for step={step}, "
+                        f"output_samples={output_samples}"
+                    )
+                if not math.isclose(native_rms, python_rms, rel_tol=0.0, abs_tol=0.002):
+                    raise RuntimeError(
+                        f"Decimated RMS parity failed for step={step}, "
+                        f"output_samples={output_samples}"
+                    )
+
+                _set_native_enabled(native_core, True)
+                native_ns = _median_ns_per_call(
+                    native_decode,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
+                _set_native_enabled(native_core, False)
+                python_ns = _median_ns_per_call(
+                    python_decode,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
+                decimation_rows.append((output_samples, step, native_ns, python_ns))
+
         print("Native Core PCM16LE decode + RMS (median; full wrapper path)")
         print(f"iterations/repeat={args.iterations}, repeats={args.repeats}, warmup={args.warmup}")
         print("samples  frame_ms  native_us/call  fallback_us/call  speedup")
@@ -161,6 +219,17 @@ def main(argv: list[str] | None = None) -> int:
             speedup = python_ns / native_ns if native_ns else math.inf
             print(
                 f"{sample_count:7d}  {frame_ms:8.2f}  "
+                f"{native_ns / 1000:14.3f}  {python_ns / 1000:16.3f}  "
+                f"{speedup:6.2f}x"
+            )
+
+        print("\nNative Core integer-ratio PCM16LE decimation to 16 kHz")
+        print("out_samples  input_khz  frame_ms  native_us/call  fallback_us/call  speedup")
+        for output_samples, step, native_ns, python_ns in decimation_rows:
+            frame_ms = output_samples / 16.0
+            speedup = python_ns / native_ns if native_ns else math.inf
+            print(
+                f"{output_samples:11d}  {16 * step:9d}  {frame_ms:8.2f}  "
                 f"{native_ns / 1000:14.3f}  {python_ns / 1000:16.3f}  "
                 f"{speedup:6.2f}x"
             )

@@ -352,11 +352,15 @@ class WakeListener:
 
     def _decode_frame(self, raw: bytes):
         """Return a 16 kHz float32 frame and its RMS in signed-16-bit units."""
-        if int(self._rate) == 16000:
+        rate = int(self._rate)
+        if rate == 16000:
             return self._to_float_with_rms(raw)
+        if rate > 16000 and rate % 16000 == 0:
+            from noah import native_core
+            return native_core.pcm16le_decimate_to_float32_with_rms(raw, rate // 16000)
 
         import numpy as np
-        audio = self._resample(self._to_float(raw), self._rate, 16000)
+        audio = self._resample(self._to_float(raw), rate, 16000)
         rms = float(np.sqrt(np.mean(audio * audio)) * 32768.0) if len(audio) else 0.0
         return audio, rms
 

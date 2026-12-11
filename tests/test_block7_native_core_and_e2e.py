@@ -65,6 +65,7 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert st_nat["io_loaded"] is True
     assert st_nat["io_pcm16le_loaded"] is True
     assert st_nat["io_pcm16le_decode_loaded"] is True
+    assert st_nat["io_pcm16le_decimate_loaded"] is True
     assert st_nat["index_loaded"] is True
     assert st_nat["game_loaded"] is True
 
@@ -72,6 +73,15 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     pcm_float_nat, pcm_decode_rms_nat = nc.pcm16le_to_float32_with_rms(pcm16le)
     assert pcm_float_nat.tolist() == [sample / 32768.0 for sample in samples]
     assert abs(pcm_decode_rms_nat - pcm_rms_nat) < 1e-9
+    decimated_nat, decimated_rms_nat = nc.pcm16le_decimate_to_float32_with_rms(
+        pcm16le, step=3,
+    )
+    selected_samples = samples[::3]
+    assert decimated_nat.tolist() == [sample / 32768.0 for sample in selected_samples]
+    assert abs(decimated_rms_nat - nc.rms_i16(selected_samples)) < 1e-9
+    assert nc.pcm16le_decimate_to_float32_with_rms(bytes([0x7F]), step=3)[0].size == 0
+    with pytest.raises(ValueError, match="positive integer"):
+        nc.pcm16le_decimate_to_float32_with_rms(pcm16le, step=0)
     assert nc.pcm16le_to_float32_with_rms(bytes([0x7F]))[0].size == 0
     assert abs(pcm_rms_nat - nc.rms_i16(samples)) < 1e-6
     assert nc.rms_pcm16le(bytes([0x7F])) == 0.0
@@ -89,12 +99,19 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert st_py["io_loaded"] is False
     assert st_py["io_pcm16le_loaded"] is False
     assert st_py["io_pcm16le_decode_loaded"] is False
+    assert st_py["io_pcm16le_decimate_loaded"] is False
     assert st_py["index_loaded"] is False
     assert st_py["game_loaded"] is False
 
     pcm_float_py, pcm_decode_rms_py = nc.pcm16le_to_float32_with_rms(pcm16le)
     assert pcm_float_nat.tolist() == pcm_float_py.tolist()
     assert abs(pcm_decode_rms_nat - pcm_decode_rms_py) < 0.002
+    decimated_py, decimated_rms_py = nc.pcm16le_decimate_to_float32_with_rms(
+        pcm16le, step=3,
+    )
+    assert decimated_nat.tolist() == decimated_py.tolist()
+    assert abs(decimated_rms_nat - decimated_rms_py) < 0.002
+    assert nc.pcm16le_decimate_to_float32_with_rms(bytes([0x7F]), step=3)[0].size == 0
     assert nc.pcm16le_to_float32_with_rms(bytes([0x7F]))[0].size == 0
     assert abs(pcm_rms_nat - nc.rms_pcm16le(pcm16le)) < 1e-6
     assert abs(rms_nat - nc.rms_i16(samples)) < 1e-6
