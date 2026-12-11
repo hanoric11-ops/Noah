@@ -23,6 +23,100 @@ def test_wake_16khz_decode_matches_pcm_and_reports_rms():
     assert abs(rms - native_core.rms_pcm16le(raw)) < 0.002
 
 
+def test_vectorized_native_pcm_sums_match_numpy_for_full_range_samples():
+    import numpy as np
+
+    from noah import native_core
+
+    status = native_core.reload_native()
+    if not (
+        status.get("io_pcm16le_decode_loaded")
+        and status.get("io_pcm16le_decimate_loaded")
+    ):
+        import pytest
+
+        pytest.skip("native PCM decode kernels are not built")
+
+    sample_count = 8000
+    pattern = (-32768, -30001, -1, 0, 1, 12345, 32767)
+    samples = (pattern * (sample_count // len(pattern) + 1))[:sample_count]
+    raw = struct.pack(f"<{len(samples)}h", *samples)
+    decoded, decoded_rms = native_core.pcm16le_to_float32_with_rms(raw)
+    expected = np.asarray(samples, dtype=np.float32) / 32768.0
+    expected_rms = float(np.sqrt(np.mean(expected * expected)) * 32768.0)
+    assert np.array_equal(decoded, expected)
+    assert abs(decoded_rms - expected_rms) < 0.002
+    assert abs(native_core.rms_pcm16le(raw) - expected_rms) < 0.002
+
+    decimated_sample_count = sample_count * 3 - 1
+    input_samples = (
+        pattern * (decimated_sample_count // len(pattern) + 1)
+    )[:decimated_sample_count]
+    raw_input = struct.pack(f"<{len(input_samples)}h", *input_samples)
+    decimated, decimated_rms = native_core.pcm16le_decimate_to_float32_with_rms(
+        raw_input, step=3,
+    )
+    expected_decimated = (np.asarray(input_samples, dtype=np.float32) / 32768.0)[::3]
+    expected_decimated_rms = float(
+        np.sqrt(np.mean(expected_decimated * expected_decimated)) * 32768.0
+    )
+    assert np.array_equal(decimated, expected_decimated)
+    assert abs(decimated_rms - expected_decimated_rms) < 0.002
+
+
+def test_oversized_pcm_frames_use_numpy_instead_of_scalar_native_kernels(monkeypatch):
+    import numpy as np
+
+    from noah import native_core
+
+    def _unexpected_native_call(*_args):
+        raise AssertionError("oversized PCM frame should use the NumPy path")
+
+    decode_count = native_core._NATIVE_PCM_DECODE_MAX_SAMPLES + 1
+    monkeypatch.setattr(
+        native_core._NAT,
+        "io_pcm16le_to_float32_with_rms",
+        _unexpected_native_call,
+    )
+    decode_raw = b"\x01\x00" * decode_count
+    decoded, decoded_rms = native_core.pcm16le_to_float32_with_rms(decode_raw)
+    expected = np.full(decode_count, 1.0 / 32768.0, dtype=np.float32)
+    assert np.array_equal(decoded, expected)
+    assert abs(decoded_rms - 1.0) < 0.002
+
+    rms_count = native_core._RMS_NATIVE_MAX_SAMPLES + 1
+    monkeypatch.setattr(
+        native_core._NAT, "io_rms_pcm16le", _unexpected_native_call,
+    )
+    assert abs(native_core.rms_pcm16le(b"\x01\x00" * rms_count) - 1.0) < 0.002
+
+    decimate_count = native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES + 1
+    monkeypatch.setattr(
+        native_core._NAT,
+        "io_pcm16le_decimate_to_float32_with_rms",
+        _unexpected_native_call,
+    )
+    input_samples = decimate_count * 2 - 1
+    decimated, decimated_rms = native_core.pcm16le_decimate_to_float32_with_rms(
+        b"\x01\x00" * input_samples,
+        step=2,
+    )
+    assert np.array_equal(
+        decimated, np.full(decimate_count, 1.0 / 32768.0, dtype=np.float32),
+    )
+    assert abs(decimated_rms - 1.0) < 0.002
+
+
+def test_pcm_rms_keeps_stdlib_fallback_when_numpy_is_not_loaded(monkeypatch):
+    import sys
+
+    from noah import native_core
+
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    monkeypatch.setattr(native_core._NAT, "io_rms_pcm16le", None)
+    assert abs(native_core.rms_pcm16le(b"\x01\x00" * 128) - 1.0) < 0.002
+
+
 def test_wake_non_16khz_integer_ratio_decode_keeps_resampling_semantics():
     import numpy as np
 

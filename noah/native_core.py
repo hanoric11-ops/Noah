@@ -24,6 +24,12 @@ _ROOT = Path(__file__).resolve().parent.parent
 _NATIVE_BUILD = _ROOT / "native" / "build"
 _IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "build", "dist"}
 _NATIVE_ABI_VERSION = 20260701
+# Measured backend crossovers differ by kernel; keep normal wake chunks native
+# and route oversized buffers through NumPy when it is already loaded.
+_NATIVE_PCM_DECODE_MAX_SAMPLES = 12_288
+_NATIVE_PCM_DECIMATE_MAX_SAMPLES = 16_384
+_RMS_NATIVE_MAX_SAMPLES = 12_288
+_RMS_NUMPY_MIN_SAMPLES = 64
 _NATIVE_ABI_CONTRACTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "noah_native_io": (
         "noah_io_abi_version",
@@ -241,17 +247,41 @@ def rms_i16(samples: list[int] | tuple[int, ...]) -> float:
     return math.sqrt(acc / n)
 
 
+def _numpy_rms_pcm16le_if_loaded(
+    raw: bytes,
+    byte_count: int,
+    count: int,
+) -> float | None:
+    """Use the vectorized RMS fallback without importing NumPy on audio callbacks."""
+    np = sys.modules.get("numpy")
+    if np is None:
+        return None
+    try:
+        samples = np.frombuffer(raw[:byte_count], dtype="<i2")
+        squares = np.square(samples, dtype=np.int32)
+        sum_squares = int(np.sum(squares, dtype=np.uint64))
+        return math.sqrt(sum_squares / count)
+    except Exception:
+        return None
+
+
 def rms_pcm16le(data: bytes | bytearray | memoryview) -> float:
-    """RMS для little-endian PCM16 без Python-массива/list на нативном пути."""
+    """RMS for little-endian PCM16 without a Python sample list."""
     raw = data if isinstance(data, bytes) else bytes(data)
     byte_count = len(raw) - (len(raw) % 2)
     if byte_count <= 0:
         return 0.0
-    if _NAT.io_rms_pcm16le is not None:
+    count = byte_count // 2
+    if count >= _RMS_NUMPY_MIN_SAMPLES and (
+        _NAT.io_rms_pcm16le is None or count > _RMS_NATIVE_MAX_SAMPLES
+    ):
+        numpy_rms = _numpy_rms_pcm16le_if_loaded(raw, byte_count, count)
+        if numpy_rms is not None:
+            return numpy_rms
+    if _NAT.io_rms_pcm16le is not None and byte_count <= 0x7FFFFFFF:
         ptr = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
         return float(_NAT.io_rms_pcm16le(ptr, byte_count))
     import struct
-    count = byte_count // 2
     acc = sum(float(sample) * float(sample)
               for (sample,) in struct.iter_unpack("<h", raw[:byte_count]))
     return math.sqrt(acc / count)
@@ -262,8 +292,9 @@ def pcm16le_to_float32_with_rms(
 ):
     """Decode PCM16LE to normalized float32 and return RMS in int16 units.
 
-    The optional native path combines conversion and RMS in one pass. The
-    NumPy fallback keeps identical sample values and ignores an odd final byte.
+    The native path combines conversion and RMS in one pass for ordinary wake
+    frames. Very large arrays use NumPy's vectorized fallback when it benchmarks
+    faster; both paths ignore an odd trailing byte.
     """
     import numpy as np
 
@@ -274,7 +305,8 @@ def pcm16le_to_float32_with_rms(
         return np.empty(0, dtype=np.float32), 0.0
 
     if (_NAT.io_pcm16le_to_float32_with_rms is not None
-            and byte_count <= 0x7FFFFFFF):
+            and byte_count <= 0x7FFFFFFF
+            and count <= _NATIVE_PCM_DECODE_MAX_SAMPLES):
         output = np.empty(count, dtype=np.float32)
         rms = ctypes.c_double()
         source = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))
@@ -302,7 +334,8 @@ def pcm16le_decimate_to_float32_with_rms(
 
     This is intended for integer-ratio downsampling (for example, 48 kHz to
     16 kHz). The native implementation selects samples and computes RMS in one
-    pass; NumPy remains the fallback. An odd final byte is ignored.
+    pass for normal frames; large outputs use NumPy when its vectorized path is
+    faster. An odd final byte is ignored.
     """
     import numpy as np
 
@@ -320,7 +353,8 @@ def pcm16le_decimate_to_float32_with_rms(
         return np.empty(0, dtype=np.float32), 0.0
 
     if (_NAT.io_pcm16le_decimate_to_float32_with_rms is not None
-            and byte_count <= 0x7FFFFFFF and stride <= 0x7FFFFFFF):
+            and byte_count <= 0x7FFFFFFF and stride <= 0x7FFFFFFF
+            and output_count <= _NATIVE_PCM_DECIMATE_MAX_SAMPLES):
         output = np.empty(output_count, dtype=np.float32)
         rms = ctypes.c_double()
         source = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_uint8))

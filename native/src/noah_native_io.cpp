@@ -23,14 +23,16 @@ NOAH_NATIVE_EXPORT std::int32_t noah_io_abi_version() noexcept {
     return NOAH_NATIVE_ABI_VERSION;
 }
 
+// PCM16 squares fit in 32-bit signed integers and their sum fits uint64_t at
+// the int32 C ABI count limit; integer accumulation avoids scalar double work.
 NOAH_NATIVE_EXPORT double noah_io_rms_i16(const std::int16_t* samples, std::int32_t count) noexcept {
     if (!samples || count <= 0) return 0.0;
-    double acc = 0.0;
+    std::uint64_t sum_squares = 0;
     for (std::int32_t i = 0; i < count; ++i) {
-        const double v = static_cast<double>(samples[i]);
-        acc += v * v;
+        const std::int32_t sample = samples[i];
+        sum_squares += static_cast<std::uint32_t>(sample * sample);
     }
-    return std::sqrt(acc / static_cast<double>(count));
+    return std::sqrt(static_cast<double>(sum_squares) / static_cast<double>(count));
 }
 
 // Process little-endian PCM16 directly from the Python bytes buffer. This keeps
@@ -41,12 +43,14 @@ NOAH_NATIVE_EXPORT double noah_io_rms_pcm16le(
 ) noexcept {
     if (!bytes || byte_count < 2) return 0.0;
     const std::int32_t count = byte_count / 2;
-    double acc = 0.0;
+    std::uint64_t sum_squares = 0;
     for (std::int32_t i = 0; i < count; ++i) {
-        const double value = static_cast<double>(decode_pcm16le_sample(bytes, i));
-        acc += value * value;
+        const std::int32_t sample = decode_pcm16le_sample(bytes, i);
+        sum_squares += static_cast<std::uint32_t>(sample * sample);
     }
-    return count > 0 ? std::sqrt(acc / static_cast<double>(count)) : 0.0;
+    return count > 0
+        ? std::sqrt(static_cast<double>(sum_squares) / static_cast<double>(count))
+        : 0.0;
 }
 
 // Decode one PCM16LE frame and calculate its RMS in signed-16-bit units in a
@@ -62,14 +66,15 @@ NOAH_NATIVE_EXPORT std::int32_t noah_io_pcm16le_to_float32_with_rms(
     const std::int32_t count = byte_count / 2;
     if (count > output_capacity || (count > 0 && (!bytes || !output))) return -1;
 
-    double acc = 0.0;
+    std::uint64_t sum_squares = 0;
     for (std::int32_t i = 0; i < count; ++i) {
         const std::int32_t sample = decode_pcm16le_sample(bytes, i);
         output[i] = static_cast<float>(sample) / 32768.0f;
-        const double value = static_cast<double>(sample);
-        acc += value * value;
+        sum_squares += static_cast<std::uint32_t>(sample * sample);
     }
-    *rms_i16 = count > 0 ? std::sqrt(acc / static_cast<double>(count)) : 0.0;
+    *rms_i16 = count > 0
+        ? std::sqrt(static_cast<double>(sum_squares) / static_cast<double>(count))
+        : 0.0;
     return count;
 }
 
@@ -91,17 +96,15 @@ NOAH_NATIVE_EXPORT std::int32_t noah_io_pcm16le_decimate_to_float32_with_rms(
     if (output_count > output_capacity ||
         (output_count > 0 && (!bytes || !output))) return -1;
 
-    double acc = 0.0;
-    std::int32_t source_index = 0;
+    std::uint64_t sum_squares = 0;
     for (std::int32_t out_index = 0; out_index < output_count; ++out_index) {
+        const std::int32_t source_index = out_index * step;
         const std::int32_t sample = decode_pcm16le_sample(bytes, source_index);
         output[out_index] = static_cast<float>(sample) / 32768.0f;
-        const double value = static_cast<double>(sample);
-        acc += value * value;
-        if (out_index + 1 < output_count) source_index += step;
+        sum_squares += static_cast<std::uint32_t>(sample * sample);
     }
     *rms_i16 = output_count > 0
-        ? std::sqrt(acc / static_cast<double>(output_count))
+        ? std::sqrt(static_cast<double>(sum_squares) / static_cast<double>(output_count))
         : 0.0;
     return output_count;
 }
