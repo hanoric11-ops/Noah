@@ -1,13 +1,9 @@
 // noah_native_io.cpp — Clean-room C++20 I/O & Audio DSP (VAD, AEC subtract, hotkey hash).
+#include "noah_native_abi.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <algorithm>
-
-#ifdef _WIN32
-  #define NOAH_EXPORT extern "C" __declspec(dllexport)
-#else
-  #define NOAH_EXPORT extern "C" __attribute__((visibility("default")))
-#endif
 
 namespace {
 std::int32_t decode_pcm16le_sample(
@@ -23,11 +19,11 @@ std::int32_t decode_pcm16le_sample(
 }
 }  // namespace
 
-NOAH_EXPORT std::int32_t noah_io_abi_version() noexcept {
-    return 20260701;
+NOAH_NATIVE_EXPORT std::int32_t noah_io_abi_version() noexcept {
+    return NOAH_NATIVE_ABI_VERSION;
 }
 
-NOAH_EXPORT double noah_io_rms_i16(const std::int16_t* samples, std::int32_t count) noexcept {
+NOAH_NATIVE_EXPORT double noah_io_rms_i16(const std::int16_t* samples, std::int32_t count) noexcept {
     if (!samples || count <= 0) return 0.0;
     double acc = 0.0;
     for (std::int32_t i = 0; i < count; ++i) {
@@ -39,7 +35,7 @@ NOAH_EXPORT double noah_io_rms_i16(const std::int16_t* samples, std::int32_t cou
 
 // Process little-endian PCM16 directly from the Python bytes buffer. This keeps
 // the audio-beat path from materializing an array/list before calculating RMS.
-NOAH_EXPORT double noah_io_rms_pcm16le(
+NOAH_NATIVE_EXPORT double noah_io_rms_pcm16le(
     const std::uint8_t* bytes,
     std::int32_t byte_count
 ) noexcept {
@@ -55,7 +51,7 @@ NOAH_EXPORT double noah_io_rms_pcm16le(
 
 // Decode one PCM16LE frame and calculate its RMS in signed-16-bit units in a
 // single pass. The caller owns the output buffer; odd trailing bytes are ignored.
-NOAH_EXPORT std::int32_t noah_io_pcm16le_to_float32_with_rms(
+NOAH_NATIVE_EXPORT std::int32_t noah_io_pcm16le_to_float32_with_rms(
     const std::uint8_t* bytes,
     std::int32_t byte_count,
     float* output,
@@ -80,7 +76,7 @@ NOAH_EXPORT std::int32_t noah_io_pcm16le_to_float32_with_rms(
 // Decode and decimate PCM16LE in one pass for integer-ratio sample-rate
 // conversion (for example, 48 kHz to 16 kHz). The final partial stride is kept,
 // matching NumPy's input[::step] slicing semantics.
-NOAH_EXPORT std::int32_t noah_io_pcm16le_decimate_to_float32_with_rms(
+NOAH_NATIVE_EXPORT std::int32_t noah_io_pcm16le_decimate_to_float32_with_rms(
     const std::uint8_t* bytes,
     std::int32_t byte_count,
     std::int32_t step,
@@ -112,7 +108,7 @@ NOAH_EXPORT std::int32_t noah_io_pcm16le_decimate_to_float32_with_rms(
 
 // Linear PCM16LE resampling for non-integer sample-rate ratios. output_count
 // is chosen by the caller to preserve Python's round/linspace sizing contract.
-NOAH_EXPORT std::int32_t noah_io_pcm16le_resample_linear_to_float32_with_rms(
+NOAH_NATIVE_EXPORT std::int32_t noah_io_pcm16le_resample_linear_to_float32_with_rms(
     const std::uint8_t* bytes,
     std::int32_t byte_count,
     std::int32_t output_count,
@@ -151,7 +147,7 @@ NOAH_EXPORT std::int32_t noah_io_pcm16le_resample_linear_to_float32_with_rms(
     return output_count;
 }
 
-NOAH_EXPORT std::int32_t noah_io_vad_active_i16(
+NOAH_NATIVE_EXPORT std::int32_t noah_io_vad_active_i16(
     const std::int16_t* samples,
     std::int32_t count,
     double threshold_rms
@@ -160,7 +156,7 @@ NOAH_EXPORT std::int32_t noah_io_vad_active_i16(
     return rms >= threshold_rms ? 1 : 0;
 }
 
-NOAH_EXPORT void noah_io_aec_subtract_i16(
+NOAH_NATIVE_EXPORT void noah_io_aec_subtract_i16(
     const std::int16_t* mic,
     const std::int16_t* ref,
     std::int16_t* out,
@@ -176,7 +172,7 @@ NOAH_EXPORT void noah_io_aec_subtract_i16(
     }
 }
 
-NOAH_EXPORT std::uint64_t noah_io_hotkey_signature(
+NOAH_NATIVE_EXPORT std::uint64_t noah_io_hotkey_signature(
     std::uint32_t modifiers,
     std::uint32_t vk_code
 ) noexcept {

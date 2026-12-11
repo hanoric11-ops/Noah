@@ -1,4 +1,5 @@
 CXX ?= g++
+CPPFLAGS += -Iinclude
 CXXFLAGS ?= -std=c++20 -O3 -fPIC -Wall -Wextra
 BUILD_DIR := build
 
@@ -21,13 +22,13 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 $(BUILD_DIR)/noah_native_io$(EXT): src/noah_native_io.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -shared $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
 
 $(BUILD_DIR)/noah_native_index$(EXT): src/noah_native_index.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -shared $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
 
 $(BUILD_DIR)/noah_game_layer$(EXT): src/noah_game_layer.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -shared $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
 
 clean:
 	rm -rf $(BUILD_DIR)

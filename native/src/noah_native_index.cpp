@@ -1,15 +1,11 @@
 // noah_native_index.cpp — Clean-room C++20 fast filesystem scanner & string matcher.
+#include "noah_native_abi.h"
+
 #include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <string_view>
-
-#ifdef _WIN32
-  #define NOAH_EXPORT extern "C" __declspec(dllexport)
-#else
-  #define NOAH_EXPORT extern "C" __attribute__((visibility("default")))
-#endif
 
 namespace fs = std::filesystem;
 
@@ -20,11 +16,11 @@ bool is_ignored_dir(std::string_view name) noexcept {
 }
 }  // namespace
 
-NOAH_EXPORT std::int32_t noah_index_abi_version() noexcept {
-    return 20260701;
+NOAH_NATIVE_EXPORT std::int32_t noah_index_abi_version() noexcept {
+    return NOAH_NATIVE_ABI_VERSION;
 }
 
-NOAH_EXPORT std::uint64_t noah_index_fast_fnv1a(const char* data, std::int32_t length) noexcept {
+NOAH_NATIVE_EXPORT std::uint64_t noah_index_fast_fnv1a(const char* data, std::int32_t length) noexcept {
     std::uint64_t h = 14695981039346656037ULL;
     if (!data || length <= 0) return h;
     for (std::int32_t i = 0; i < length; ++i) {
@@ -34,7 +30,7 @@ NOAH_EXPORT std::uint64_t noah_index_fast_fnv1a(const char* data, std::int32_t l
     return h;
 }
 
-NOAH_EXPORT std::int32_t noah_index_contains_ci_ascii(const char* haystack, const char* needle) noexcept {
+NOAH_NATIVE_EXPORT std::int32_t noah_index_contains_ci_ascii(const char* haystack, const char* needle) noexcept {
     if (!haystack || !needle) return 0;
     const std::size_t nlen = std::strlen(needle);
     if (nlen == 0) return 1;
@@ -54,7 +50,7 @@ NOAH_EXPORT std::int32_t noah_index_contains_ci_ascii(const char* haystack, cons
     return 0;
 }
 
-NOAH_EXPORT std::int64_t noah_index_count_files(const char* root_utf8, std::int32_t max_depth) noexcept {
+NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(const char* root_utf8, std::int32_t max_depth) noexcept {
     if (!root_utf8 || !*root_utf8) return -1;
     std::error_code ec;
     const fs::path root = fs::u8path(root_utf8);

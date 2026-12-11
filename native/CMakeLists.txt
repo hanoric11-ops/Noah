@@ -19,5 +19,6 @@ add_library(noah_native_index SHARED src/noah_native_index.cpp)
 add_library(noah_game_layer SHARED src/noah_game_layer.cpp)
 
 foreach(tgt IN ITEMS noah_native_io noah_native_index noah_game_layer)
+    target_include_directories(${tgt} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     set_target_properties(${tgt} PROPERTIES PREFIX "")
 endforeach()
