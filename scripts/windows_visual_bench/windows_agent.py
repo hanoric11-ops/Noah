@@ -143,6 +143,21 @@ class WindowInfo:
     minimized: bool
 
 
+def _matches_noah_window_title(title: str, title_contains: str = "Noah") -> bool:
+    folded = str(title or "").strip().casefold()
+    if not ("noah" in folded or "ной" in folded):
+        return False
+    if any(marker in folded for marker in ("visual bench", "windows-style", "live qa")):
+        return False
+
+    needle = str(title_contains or "Noah").strip().casefold()
+    if not needle or needle in folded:
+        return True
+    # The app localizes its Russian window title to "Ной …", while the agent's
+    # default filter is the English brand "Noah". Treat those as equivalent.
+    return needle == "noah" and "ной" in folded
+
+
 def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
     """Find a visible Noah main window; never chooses the browser bench itself."""
     if os.name != "nt":
@@ -174,7 +189,6 @@ def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
     user32.IsIconic.argtypes = [wintypes.HWND]
     user32.IsIconic.restype = wintypes.BOOL
 
-    needle = str(title_contains or "Noah").strip().casefold()
     found: list[WindowInfo] = []
 
     @enum_proc_type
@@ -185,14 +199,7 @@ def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
         if user32.GetWindowTextW(hwnd, title_buf, len(title_buf)) <= 0:
             return True
         title = title_buf.value.strip()
-        folded = title.casefold()
-        # The Noah application branding is mandatory, even with a custom
-        # title filter, and our own HTML visual bench is never a target.
-        if not ("noah" in folded or "ной" in folded):
-            return True
-        if needle and needle not in folded:
-            return True
-        if any(marker in folded for marker in ("visual bench", "windows-style", "live qa")):
+        if not _matches_noah_window_title(title, title_contains):
             return True
         rect = RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
