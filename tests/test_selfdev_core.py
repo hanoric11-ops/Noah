@@ -10,6 +10,8 @@ def test_usage_patterns_require_explicit_opt_in_by_default():
     from noah.config import DEFAULTS
 
     assert DEFAULTS["mind"]["usage_patterns"]["enabled"] is False
+    assert DEFAULTS["mind"]["usage_patterns"]["monitor_os_apps"] is True
+    assert DEFAULTS["mind"]["usage_patterns"]["idle_after_seconds"] == 120
 
 
 def test_usage_pattern_core_is_opt_in_and_profile_scoped(tmp_path):
@@ -59,6 +61,35 @@ def test_usage_pattern_core_is_opt_in_and_profile_scoped(tmp_path):
         client.close()
     assert client.running is False
     assert client.record_usage("noah_function", "files_search") is False
+
+
+def test_selfdev_usage_history_tracks_profile_switch_rename_and_delete(tmp_path):
+    from noah.selfdev_core import SelfDevCoreClient
+
+    client = SelfDevCoreClient(tmp_path, "Alice", enabled=True)
+    try:
+        assert client.record_usage("noah_function", "files_search") is True
+        assert client.summary()[0]["subject_id"] == "files_search"
+        alice_path = client.db_path
+
+        assert client.set_profile("Bob") is True
+        assert client.summary() == []
+        assert client.record_usage("os_app", "browser.exe", active_seconds=30) is True
+        assert client.summary()[0]["subject_id"] == "browser.exe"
+        bob_path = client.db_path
+        assert bob_path != alice_path
+
+        assert client.rename_profile("Bob", "Robert") is True
+        assert client.db_path != bob_path
+        assert bob_path.exists() is False
+        assert client.summary()[0]["active_seconds"] == 30
+
+        assert client.delete_profile("Robert") is True
+        assert client.summary() == []
+        assert client.set_profile("Alice") is True
+        assert client.summary()[0]["subject_id"] == "files_search"
+    finally:
+        client.close()
 
 
 def test_main_core_records_function_id_without_arguments():

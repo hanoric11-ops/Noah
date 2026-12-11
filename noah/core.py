@@ -272,12 +272,19 @@ class NoahCore:
             if (bool(_mind_cfg.get("enabled", True))
                     and bool(_usage_cfg.get("enabled", False))):
                 from noah.selfdev_core import SelfDevCoreClient
+                _monitor_os_apps = bool(_usage_cfg.get("monitor_os_apps", True))
                 self._selfdev_usage = SelfDevCoreClient(
                     _data_dir,
                     self._profile,
                     enabled=True,
+                    monitor_os=_monitor_os_apps,
+                    idle_after_seconds=int(_usage_cfg.get("idle_after_seconds", 120) or 120),
                     retention_days=int(_usage_cfg.get("retention_days", 90) or 90),
                 )
+                if _monitor_os_apps and not self._selfdev_usage.start():
+                    journal_log("ядро", "selfdev_worker_start_error",
+                                detail="worker не запустился; системный учёт активности отключён",
+                                level="w")
         except Exception as exc:
             journal_log("ядро", "selfdev_worker_init_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
@@ -4122,6 +4129,11 @@ class NoahCore:
         """Переоткрыть memory/personal/reminders под новым профилем."""
         old_profile = str(getattr(self, "_profile", "default") or "default")
         self._profile = str(profile or "default")
+        if getattr(self, "_selfdev_usage", None) is not None:
+            try:
+                self._selfdev_usage.set_profile(self._profile)
+            except Exception:
+                pass
         try:
             self._memory.profile = self._profile
             if old_profile != self._profile:
@@ -4231,6 +4243,14 @@ class NoahCore:
                     pass
             if old != new:
                 try:
+                    if (getattr(self, "_selfdev_usage", None) is not None
+                            and not self._selfdev_usage.rename_profile(old, new)):
+                        journal_log("ядро", "selfdev_profile_rename_error",
+                                    detail="не удалось перенести агрегаты профиля саморазвития",
+                                    level="w")
+                except Exception:
+                    pass
+                try:
                     from noah.home_widgets import HomeWidgetsStore
                     HomeWidgetsStore.rename_profile(
                         getattr(self, "_home_widgets_dir", None), old, new
@@ -4272,6 +4292,14 @@ class NoahCore:
                 data.setdefault(new_active, {})
             else:
                 new_active = str(prof.get("active", "") or (known[0] if known else "default"))
+            if getattr(self, "_selfdev_usage", None) is not None:
+                try:
+                    if not self._selfdev_usage.delete_profile(name):
+                        journal_log("ядро", "selfdev_profile_delete_error",
+                                    detail="не удалось удалить агрегаты удаляемого профиля",
+                                    level="w")
+                except Exception:
+                    pass
             if self._memory is not None:
                 try:
                     self._memory.delete_profile(name)

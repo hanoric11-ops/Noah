@@ -2,7 +2,8 @@
 
 Обмен с родителем идёт только JSONL по stdin/stdout (без сокета и pickle).
 Сырые события не сохраняются: SQLite хранит дневные агрегаты по функции/
-идентификатору приложения и крупному времени суток.
+идентификатору foreground-приложения и крупному времени суток. Опциональный
+сэмплер ОС читает только имя foreground-процесса и время простоя, не контент.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import math
 import os
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
@@ -25,6 +27,7 @@ try:
         PROTOCOL_VERSION,
         normalise_identifier as _normalise_identifier,
     )
+    from .os_activity import DesktopActivityMonitor
 except ImportError:  # direct source execution: python noah/selfdev_worker.py
     from selfdev_protocol import (
         ALLOWED_SOURCES as _ALLOWED_SOURCES,
@@ -34,6 +37,7 @@ except ImportError:  # direct source execution: python noah/selfdev_worker.py
         PROTOCOL_VERSION,
         normalise_identifier as _normalise_identifier,
     )
+    from os_activity import DesktopActivityMonitor
 
 
 def _time_bucket(hour: int) -> str:
@@ -53,12 +57,15 @@ class UsagePatternStore:
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.retention_days = max(7, min(365, int(retention_days)))
+        self._lock = threading.RLock()
         if os.name != "nt":
             try:
                 os.chmod(self.path.parent, 0o700)
             except OSError:
                 pass
-        self._conn = sqlite3.connect(str(self.path), timeout=5.0)
+        self._conn = sqlite3.connect(
+            str(self.path), timeout=5.0, check_same_thread=False,
+        )
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA secure_delete=ON")
@@ -74,8 +81,8 @@ class UsagePatternStore:
                )"""
         )
         self._conn.commit()
-        self.prune()
         self._last_prune_day = dt.date.today()
+        self.prune(today=self._last_prune_day)
         if os.name != "nt":
             try:
                 os.chmod(self.path, 0o600)
@@ -85,8 +92,13 @@ class UsagePatternStore:
     def _prune_if_due(self) -> None:
         today = dt.date.today()
         if today != self._last_prune_day:
-            self.prune(today=today)
+            self._prune_locked(today)
             self._last_prune_day = today
+
+    def _prune_locked(self, today: dt.date) -> None:
+        cutoff = today - dt.timedelta(days=self.retention_days)
+        self._conn.execute("DELETE FROM usage_daily WHERE day < ?", (cutoff.isoformat(),))
+        self._conn.commit()
 
     def record(
         self,
@@ -94,36 +106,44 @@ class UsagePatternStore:
         subject_id: str,
         active_seconds: int = 0,
         *,
+        event_count: int = 1,
         now: dt.datetime | None = None,
     ) -> None:
-        self._prune_if_due()
-        local_now = now.astimezone() if now is not None else dt.datetime.now().astimezone()
-        day = local_now.date().isoformat()
-        bucket = _time_bucket(local_now.hour)
-        self._conn.execute(
-            """INSERT INTO usage_daily
-                   (day, time_bucket, source, subject_id, event_count, active_seconds)
-               VALUES (?, ?, ?, ?, 1, ?)
-               ON CONFLICT(day, time_bucket, source, subject_id) DO UPDATE SET
-                   event_count = event_count + 1,
-                   active_seconds = active_seconds + excluded.active_seconds""",
-            (day, bucket, source, subject_id, active_seconds),
-        )
-        self._conn.commit()
+        if (type(active_seconds) is not int or not 0 <= active_seconds <= 3600
+                or type(event_count) is not int or event_count < 0):
+            raise ValueError("usage counters are outside the accepted range")
+        if event_count == 0 and active_seconds == 0:
+            return
+        with self._lock:
+            self._prune_if_due()
+            local_now = now.astimezone() if now is not None else dt.datetime.now().astimezone()
+            day = local_now.date().isoformat()
+            bucket = _time_bucket(local_now.hour)
+            self._conn.execute(
+                """INSERT INTO usage_daily
+                       (day, time_bucket, source, subject_id, event_count, active_seconds)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(day, time_bucket, source, subject_id) DO UPDATE SET
+                       event_count = event_count + excluded.event_count,
+                       active_seconds = active_seconds + excluded.active_seconds""",
+                (day, bucket, source, subject_id, event_count, active_seconds),
+            )
+            self._conn.commit()
 
     def summary(self, limit: int = 30) -> list[dict]:
-        self._prune_if_due()
         limit = max(1, min(50, int(limit)))
-        rows = self._conn.execute(
-            """SELECT source, subject_id, time_bucket,
-                      SUM(event_count), SUM(active_seconds), COUNT(DISTINCT day)
-                 FROM usage_daily
-                GROUP BY source, subject_id, time_bucket
-                ORDER BY SUM(event_count) DESC, SUM(active_seconds) DESC,
-                         source, subject_id, time_bucket
-                LIMIT ?""",
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            self._prune_if_due()
+            rows = self._conn.execute(
+                """SELECT source, subject_id, time_bucket,
+                          SUM(event_count), SUM(active_seconds), COUNT(DISTINCT day)
+                     FROM usage_daily
+                    GROUP BY source, subject_id, time_bucket
+                    ORDER BY SUM(event_count) DESC, SUM(active_seconds) DESC,
+                             source, subject_id, time_bucket
+                    LIMIT ?""",
+                (limit,),
+            ).fetchall()
         return [
             {
                 "source": str(row[0]),
@@ -137,16 +157,20 @@ class UsagePatternStore:
         ]
 
     def clear(self) -> None:
-        self._conn.execute("DELETE FROM usage_daily")
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("DELETE FROM usage_daily")
+            self._conn.commit()
 
     def prune(self, *, today: dt.date | None = None) -> None:
-        cutoff = (today or dt.date.today()) - dt.timedelta(days=self.retention_days)
-        self._conn.execute("DELETE FROM usage_daily WHERE day < ?", (cutoff.isoformat(),))
-        self._conn.commit()
+        target_day = today or dt.date.today()
+        with self._lock:
+            self._prune_locked(target_day)
+            if target_day == dt.date.today():
+                self._last_prune_day = target_day
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
 
 def _reply(request_id: int | None, *, ok: bool, result=None, error: str = "") -> dict:
@@ -225,39 +249,77 @@ def _handle_request(message: object, store: UsagePatternStore) -> tuple[dict, bo
         return _reply(request_id, ok=False, error="storage_error"), False
 
 
-def serve(input_stream: BinaryIO, output_stream: BinaryIO, store: UsagePatternStore) -> None:
-    while True:
-        raw = input_stream.readline(MAX_MESSAGE_BYTES + 1)
-        if not raw:
-            break
-        if len(raw) > MAX_MESSAGE_BYTES:
-            output_stream.write(json.dumps(
-                _reply(None, ok=False, error="message_too_large"),
-                separators=(",", ":"),
-            ).encode("utf-8") + b"\n")
-            output_stream.flush()
-            break
-        request_id = None
+def serve(
+    input_stream: BinaryIO,
+    output_stream: BinaryIO,
+    store: UsagePatternStore,
+    *,
+    monitor_os: bool = False,
+    idle_after_seconds: int = 120,
+) -> None:
+    monitor = None
+    if monitor_os:
         try:
-            message = json.loads(raw.decode("utf-8"))
-            if (isinstance(message, dict)
-                    and type(message.get("id")) is int
-                    and 0 < message["id"] <= MAX_REQUEST_ID):
-                request_id = int(message["id"])
-        except (RecursionError, UnicodeDecodeError, ValueError):
-            response, stop = _reply(None, ok=False, error="invalid_json"), False
-        else:
-            response, stop = _handle_request(message, store)
-        encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(encoded) > MAX_MESSAGE_BYTES:
+            def _record_app_segment(
+                app_id: str,
+                active_seconds: int,
+                new_session: bool,
+                when: dt.datetime,
+            ) -> None:
+                store.record(
+                    "os_app",
+                    app_id,
+                    active_seconds,
+                    event_count=1 if new_session else 0,
+                    now=when,
+                )
+
+            candidate = DesktopActivityMonitor(
+                _record_app_segment,
+                idle_after_seconds=idle_after_seconds,
+            )
+            monitor = candidate if candidate.start() else None
+        except Exception:
+            monitor = None
+
+    try:
+        while True:
+            raw = input_stream.readline(MAX_MESSAGE_BYTES + 1)
+            if not raw:
+                break
+            if len(raw) > MAX_MESSAGE_BYTES:
+                output_stream.write(json.dumps(
+                    _reply(None, ok=False, error="message_too_large"),
+                    separators=(",", ":"),
+                ).encode("utf-8") + b"\n")
+                output_stream.flush()
+                break
+            request_id = None
+            try:
+                message = json.loads(raw.decode("utf-8"))
+                if (isinstance(message, dict)
+                        and type(message.get("id")) is int
+                        and 0 < message["id"] <= MAX_REQUEST_ID):
+                    request_id = int(message["id"])
+            except (RecursionError, UnicodeDecodeError, ValueError):
+                response, stop = _reply(None, ok=False, error="invalid_json"), False
+            else:
+                response, stop = _handle_request(message, store)
             encoded = json.dumps(
-                _reply(request_id, ok=False, error="response_too_large"),
-                separators=(",", ":"),
+                response, ensure_ascii=False, separators=(",", ":"),
             ).encode("utf-8")
-        output_stream.write(encoded + b"\n")
-        output_stream.flush()
-        if stop:
-            break
+            if len(encoded) > MAX_MESSAGE_BYTES:
+                encoded = json.dumps(
+                    _reply(request_id, ok=False, error="response_too_large"),
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            output_stream.write(encoded + b"\n")
+            output_stream.flush()
+            if stop:
+                break
+    finally:
+        if monitor is not None:
+            monitor.stop()
 
 
 def _binary_stdio() -> tuple[BinaryIO, BinaryIO]:
@@ -299,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Изолированное ядро саморазвития Noah")
     parser.add_argument("--db-path", required=True)
     parser.add_argument("--retention-days", type=int, default=90)
+    parser.add_argument("--monitor-os", action="store_true")
+    parser.add_argument("--idle-after-seconds", type=int, default=120)
     args = parser.parse_args(argv)
     try:
         store = UsagePatternStore(args.db_path, args.retention_days)
@@ -308,7 +372,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         input_stream, output_stream = _binary_stdio()
-        serve(input_stream, output_stream, store)
+        serve(
+            input_stream,
+            output_stream,
+            store,
+            monitor_os=args.monitor_os,
+            idle_after_seconds=args.idle_after_seconds,
+        )
     finally:
         store.close()
     return 0
