@@ -136,6 +136,7 @@ def _http_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None 
 class WindowInfo:
     hwnd: int
     title: str
+    class_name: str
     left: int
     top: int
     width: int
@@ -156,6 +157,16 @@ def _matches_noah_window_title(title: str, title_contains: str = "Noah") -> bool
     # The app localizes its Russian window title to "Ной …", while the agent's
     # default filter is the English brand "Noah". Treat those as equivalent.
     return needle == "noah" and "ной" in folded
+
+
+def _matches_noah_window_target(
+    title: str, class_name: str, title_contains: str = "Noah",
+) -> bool:
+    # Only capture Noah's native Qt top-level window. A matching title alone is
+    # not enough: console and browser windows can contain "Noah" in the title.
+    if not str(class_name or "").strip().casefold().startswith("qt"):
+        return False
+    return _matches_noah_window_title(title, title_contains)
 
 
 def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
@@ -199,7 +210,11 @@ def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
         if user32.GetWindowTextW(hwnd, title_buf, len(title_buf)) <= 0:
             return True
         title = title_buf.value.strip()
-        if not _matches_noah_window_title(title, title_contains):
+        class_buf = ctypes.create_unicode_buffer(256)
+        if user32.GetClassNameW(hwnd, class_buf, len(class_buf)) <= 0:
+            return True
+        class_name = class_buf.value.strip()
+        if not _matches_noah_window_target(title, class_name, title_contains):
             return True
         rect = RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
@@ -209,7 +224,7 @@ def find_noah_window(title_contains: str = "Noah") -> WindowInfo | None:
         if width < 160 or height < 120 or width > 8192 or height > 8192:
             return True
         found.append(WindowInfo(
-            hwnd=int(hwnd), title=title,
+            hwnd=int(hwnd), title=title, class_name=class_name,
             left=int(rect.left), top=int(rect.top), width=width, height=height,
             minimized=bool(user32.IsIconic(hwnd)),
         ))
@@ -884,6 +899,7 @@ class WindowsVisualQAAgent:
         self.pair()
         print("[agent] Windows-агент сопряжён. Токен стенда хранится только в памяти; Ctrl+C завершает сессию.", flush=True)
         last_frame = 0.0
+        last_target: tuple[int, str] | None = None
         while not self._closing.is_set():
             now = time.monotonic()
             if now - last_frame >= self.frame_interval:
@@ -891,11 +907,23 @@ class WindowsVisualQAAgent:
                 try:
                     window = find_noah_window(self.window_title)
                     if window is not None and not window.minimized:
+                        target = (window.hwnd, window.title)
+                        if target != last_target:
+                            print(
+                                f"[agent] Захватываю только Qt-окно Noah: {window.title!r} "
+                                f"[{window.class_name}], {window.width}×{window.height}.",
+                                flush=True,
+                            )
+                            last_target = target
                         png = capture_noah_window(window)
                         self._push_frame(window, png)
-                    elif now - self._last_window_notice >= 15:
-                        self._last_window_notice = now
-                        print("[agent] Окно Noah не найдено или свёрнуто; весь экран не снимается.", flush=True)
+                    else:
+                        if last_target is not None:
+                            print("[agent] Окно Noah скрыто или свёрнуто; новые кадры не отправляются.", flush=True)
+                            last_target = None
+                        if now - self._last_window_notice >= 15:
+                            self._last_window_notice = now
+                            print("[agent] Видимое Qt-окно Noah не найдено; консоль и полный экран не снимаются.", flush=True)
                 except BridgeRequestError as exc:
                     if exc.status in {401, 404, 410}:
                         self._closing.set()

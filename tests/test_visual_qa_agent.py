@@ -1,8 +1,11 @@
+import os
+
 import pytest
 
 from scripts.windows_visual_bench.windows_agent import (
     WindowsVisualQAAgent,
     _confirm_on_this_pc,
+    _matches_noah_window_target,
     _matches_noah_window_title,
     _normalize_bench_url,
     _normalize_local_noah_url,
@@ -24,6 +27,43 @@ def test_default_agent_window_filter_accepts_russian_localized_noah_title():
     assert _matches_noah_window_title("Administrator: Noah - GUI")
     assert not _matches_noah_window_title("NOAH v1.0 — Windows-style visual bench")
     assert not _matches_noah_window_title("Ной — командный центр", "other")
+
+
+def test_agent_capture_requires_a_qt_noah_window_not_console_or_browser():
+    assert _matches_noah_window_target("Ной — голосовой ИИ-помощник", "Qt6QWindowIcon")
+    assert _matches_noah_window_target("Noah — Voice AI Assistant", "Qt5152QWindowIcon")
+    assert not _matches_noah_window_target("Administrator: Noah - GUI", "ConsoleWindowClass")
+    assert not _matches_noah_window_target("Noah", "Chrome_WidgetWin_1")
+    assert not _matches_noah_window_target("Noah", "Qt6QWindowIcon", "other")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Qt HWND class check")
+def test_agent_target_filter_accepts_native_qt_window_class():
+    import ctypes
+    from ctypes import wintypes
+
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    app = QApplication.instance() or QApplication([])
+    window = QWidget()
+    window.setWindowTitle("Ной — голосовой ИИ-помощник")
+    window.resize(320, 240)
+    window.show()
+    app.processEvents()
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    class_buf = ctypes.create_unicode_buffer(256)
+    hwnd = wintypes.HWND(int(window.winId()))
+    try:
+        if user32.GetClassNameW(hwnd, class_buf, len(class_buf)) <= 0:
+            pytest.skip("This Qt platform did not expose a native HWND to the test.")
+        assert class_buf.value.casefold().startswith("qt"), class_buf.value
+        assert _matches_noah_window_target(window.windowTitle(), class_buf.value)
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_noah_master_token_is_restricted_to_loopback_api():

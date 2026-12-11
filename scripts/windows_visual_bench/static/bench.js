@@ -433,8 +433,12 @@
       qaFramePlaceholder.hidden = true;
       const m = meta.metadata || {};
       const dims = m.width && m.height ? `${m.width}×${m.height}` : 'размер не указан';
-      const captured = m.capturedAt ? new Date(Number(m.capturedAt) * 1000).toLocaleTimeString() : 'время не указано';
-      qaFrameMeta.textContent = `Реальный кадр окна Noah · ${dims} · получен ${captured}`;
+      const capturedAt = Number(m.capturedAt);
+      const hasCaptureTime = Number.isFinite(capturedAt) && capturedAt > 0;
+      const captured = hasCaptureTime ? new Date(capturedAt * 1000).toLocaleTimeString() : 'время не указано';
+      const ageSeconds = hasCaptureTime ? Math.max(0, Math.floor(Date.now() / 1000 - capturedAt)) : null;
+      const freshness = ageSeconds === null ? '' : ageSeconds > 5 ? ` · УСТАРЕЛ: ${ageSeconds} с` : ` · ${ageSeconds} с назад`;
+      qaFrameMeta.textContent = `Реальный кадр окна Noah · ${dims} · снят ${captured}${freshness}`;
     } catch (error) {
       if (/401|410|token|expired|closed/i.test(error.message)) clearQaViewerToken('Сессия завершена или отозвана.');
     }
