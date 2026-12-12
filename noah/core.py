@@ -61,6 +61,7 @@ from noah.core_chat_routing import (
     should_use_agent_pool,
 )
 from noah.core_message_runtime import process_non_chat_message
+from noah.core_dispatch_runtime import handle_message as _handle_message_runtime
 from noah.core_home_runtime import dispatch_home_action
 from noah.core_personal_runtime import (
     personal_chat_fast,
@@ -738,110 +739,24 @@ class NoahCore:
         только писался в память, и служба ядра не могла отправить его
         обратно в шину). Прежние вызовы, игнорировавшие возвращаемое
         значение, продолжают работать как раньше.
+
+        Общая координация жизненного цикла сообщения находится в
+        ``noah.core_dispatch_runtime``; эта оболочка сохраняет прежний API и
+        точки monkeypatch модуля ``noah.core``.
         """
-        if getattr(self, "_stopped", False):
-            return {"ok": False, "stopped": True}
-        msg_type = message.get("type", "")
-        content = message.get("content", "")
-        if msg_type == "chat":
-            if content is None:
-                content = ""
-            elif isinstance(content, list):
-                _parts = []
-                for _blk in content:
-                    if isinstance(_blk, dict):
-                        _t = _blk.get("text") or _blk.get("content") or ""
-                        if _t:
-                            _parts.append(str(_t))
-                    elif isinstance(_blk, str) and _blk:
-                        _parts.append(_blk)
-                content = "\n".join(_parts)
-            elif not isinstance(content, str):
-                content = str(content)
-        # При обработке сообщения фоновые службы переходят в активный режим.
-        self._set_bg_active(True)
-        scope = None
-        scoped_mgr = getattr(self, "_scoped_mem", None)
-        is_default_owner = True
+        return _handle_message_runtime(
+            self,
+            message,
+            process_chat_turn=process_chat_turn,
+            process_non_chat_message=process_non_chat_message,
+            app_data_dir=app_data_dir,
+            journal_log=journal_log,
+            path_class=Path,
+            datetime_module=datetime,
+            clip_store_class=ClipStore,
+            screen_reader=whats_on_screen,
+        )
 
-        try:
-            # Дефолтное значение для обработки ответа
-            result = ""
-            try:
-                from noah.user_isolation import resolve_memory_scope
-                scope = resolve_memory_scope(
-                    message,
-                    default_profile=getattr(self, "_profile", "default"),
-                    data_dir=app_data_dir(),
-                )
-            except Exception:
-                scope = None
-
-            is_default_owner = (
-                scope is None
-                or (scope.tier == "owner" and scope.profile == getattr(self, "_profile", "default"))
-            )
-
-            pinned_sid: str | None = None
-            _mem_obj = getattr(self, "_memory", None)
-            if msg_type == "chat":
-                result, _chat_early_return = process_chat_turn(
-                    self,
-                    message,
-                    content,
-                    scope=scope,
-                    scoped_mgr=scoped_mgr,
-                    is_default_owner=is_default_owner,
-                    pinned_sid=pinned_sid,
-                    memory=_mem_obj,
-                    journal_log=journal_log,
-                )
-                if _chat_early_return:
-                    return result
-
-            else:
-                result = process_non_chat_message(
-                    self,
-                    message,
-                    msg_type,
-                    content,
-                    scope,
-                    scoped_mgr,
-                    is_default_owner,
-                    journal_log=journal_log,
-                    path_class=Path,
-                    datetime_module=datetime,
-                    clip_store_class=ClipStore,
-                    screen_reader=whats_on_screen,
-                )
-            response = result if isinstance(result, dict) else {"status": "unknown"}
-            response_text = response.get("content", str(result)) if isinstance(response, dict) else str(result)
-            if msg_type != "chat":
-                if is_default_owner or scoped_mgr is None:
-                    self._memory.add(
-                        "response",
-                        response_text,
-                        brain="main"
-                    )
-                elif scope is not None and scope.can_write_long_term:
-                    scoped_mgr.record_turn(scope, "response", response_text, brain="main")
-            return result
-
-        except Exception as exc:
-            error_msg = f"Ошибка ядра при обработке: {type(exc).__name__}: {exc}"
-            if self._journal_file:
-                journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
-            return {"role": "assistant",
-                    "ok": False,
-                    "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
-        finally:
-            if _mem_obj is not None and hasattr(_mem_obj, "unpin"):
-                try:
-                    _mem_obj.unpin()
-                except Exception:
-                    pass
-            self._set_bg_active(False)
-    
     # ========================================== v0.30.1 «Интерфейс работает»
     # Вспомогательные методы для запросов панели (история, профиль, память,
     # напоминания, действия, файлы). Раньше эти запросы не обрабатывались

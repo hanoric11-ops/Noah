@@ -195,6 +195,7 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_lifecycle_runtime.py",
         "core_mind_runtime.py",
         "core_state_init_runtime.py",
+        "core_dispatch_runtime.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -202,6 +203,52 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
             module == "noah.ui" or module.startswith("noah.ui.")
             for module in imports
         ), name
+
+
+def test_handle_message_facade_preserves_core_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    result = object()
+    monkeypatch.setattr(
+        core,
+        "_handle_message_runtime",
+        lambda instance, message, **ports: captured.update(
+            instance=instance,
+            message=message,
+            ports=ports,
+        ) or result,
+    )
+    patched = {
+        "process_chat_turn": object(),
+        "process_non_chat_message": object(),
+        "app_data_dir": object(),
+        "journal_log": object(),
+        "Path": object(),
+        "datetime": object(),
+        "ClipStore": object(),
+        "whats_on_screen": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    message = {"type": "chat", "content": "hello"}
+    assert core.NoahCore.handle_message(fake_core, message) is result
+    assert captured == {
+        "instance": fake_core,
+        "message": message,
+        "ports": {
+            "process_chat_turn": patched["process_chat_turn"],
+            "process_non_chat_message": patched["process_non_chat_message"],
+            "app_data_dir": patched["app_data_dir"],
+            "journal_log": patched["journal_log"],
+            "path_class": patched["Path"],
+            "datetime_module": patched["datetime"],
+            "clip_store_class": patched["ClipStore"],
+            "screen_reader": patched["whats_on_screen"],
+        },
+    }
 
 
 def test_core_storage_init_facade_preserves_core_patch_points(monkeypatch):
