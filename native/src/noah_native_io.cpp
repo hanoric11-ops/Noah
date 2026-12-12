@@ -17,6 +17,17 @@ std::int32_t decode_pcm16le_sample(
         ? static_cast<std::int32_t>(bits)
         : static_cast<std::int32_t>(bits) - 0x10000;
 }
+
+// Python round() uses ties-to-even, unlike std::llround()'s ties-away rule.
+double round_ties_to_even(double value) noexcept {
+    if (!std::isfinite(value)) return 0.0;
+    const double lower = std::floor(value);
+    const double fraction = value - lower;
+    if (fraction < 0.5) return lower;
+    if (fraction > 0.5) return lower + 1.0;
+    const auto lower_integer = static_cast<std::int64_t>(lower);
+    return lower_integer % 2 == 0 ? lower : lower + 1.0;
+}
 }  // namespace
 
 NOAH_NATIVE_EXPORT std::int32_t noah_io_abi_version() noexcept {
@@ -167,11 +178,12 @@ NOAH_NATIVE_EXPORT void noah_io_aec_subtract_i16(
     double gain
 ) noexcept {
     if (!mic || !ref || !out || count <= 0) return;
-    const double g = std::clamp(gain, 0.0, 2.0);
+    // Match Python's max(0.0, min(2.0, gain)) ordering for NaN as well.
+    const double g = std::isnan(gain) ? 2.0 : std::clamp(gain, 0.0, 2.0);
     for (std::int32_t i = 0; i < count; ++i) {
         const double cleaned = static_cast<double>(mic[i]) - g * static_cast<double>(ref[i]);
         const double clamped = std::clamp(cleaned, -32768.0, 32767.0);
-        out[i] = static_cast<std::int16_t>(std::llround(clamped));
+        out[i] = static_cast<std::int16_t>(round_ties_to_even(clamped));
     }
 }
 

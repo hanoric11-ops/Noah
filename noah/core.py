@@ -34,6 +34,12 @@ from noah.web import weather_response
 from noah.paths import app_data_dir
 from noah.actions.vision import whats_on_screen
 from noah.core_chat import process_chat_turn
+from noah.core_chat_language import (
+    CJK_RE as _CJK_RE_CORE,
+    needs_russian_retry as _needs_russian_retry_impl,
+    quick_reply as _quick_reply_impl,
+    user_asked_cjk as _user_asked_cjk,
+)
 from noah.core_chat_cache import (
     answer_cache_get,
     answer_cache_put,
@@ -66,8 +72,12 @@ from noah.core_personal_runtime import (
 from noah.core_background_runtime import (
     collect_proactive_context,
     poll_companion_life,
-    poll_due_reminders,
     poll_workflows,
+)
+from noah.core_reminder_runtime import (
+    mutate_reminder,
+    parse_reminder_time,
+    poll_due_reminders,
 )
 from noah.core_usage_runtime import (
     clear_usage_data,
@@ -93,6 +103,11 @@ from noah.core_bus import (
     process_bus_message as _process_bus_message_impl,
 )
 from noah.core_voice_runtime import VoiceService as _VoiceServiceRuntime
+from noah.core_service_runtime import (
+    run_core_service_loop as _run_core_service_loop,
+    serve_forever as _serve_forever_runtime,
+    start_core_service as _start_core_service,
+)
 
 # Модуль «Разум»: долговременная память, саморазвитие, модули по запросу.
 # Импорт защищён: даже если Разум сломается, ядро продолжит работать.
@@ -158,10 +173,6 @@ def _migrate_mind_db(data_dir) -> None:
 
 
 
-
-_CJK_RE_CORE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
-
-
 def _save_action_override_to_config(name: str, approved: bool) -> dict:
     """Сохранить политику подтверждения действия ('safe' / 'deny') в config.json."""
     cfg = load_config()
@@ -170,108 +181,23 @@ def _save_action_override_to_config(name: str, approved: bool) -> dict:
     return cfg
 
 
-
-
-
-def _user_asked_cjk(user_text: str) -> bool:
-    """True, если пользователь явно просил китайский/японский/корейский ответ."""
-    q_low = str(user_text or "").lower().replace("ё", "е")
-    return any(k in q_low for k in (
-        "китайск", "японск", "корейск", "иероглиф",
-        "chinese", "japanese", "korean", "kanji", "hanzi",
-    ))
-
-
 def _needs_russian_retry(reply: str, user_text: str, want_lang: str = "ru") -> bool:
-    """True, если ответ при ru-режиме уехал в китайский или чистый английский."""
-    if str(want_lang or "ru").lower() != "ru":
-        return False
-    s = str(reply or "").strip()
-    if not s:
-        return False
-    q = str(user_text or "")
-    q_low = q.lower().replace("ё", "е")
-    if _CJK_RE_CORE.search(s):
-        return not _user_asked_cjk(q)
-    # Не трогаем, если пользователь сам попросил перевод или ответ на другом языке
-    if any(k in q_low for k in (
-        "на английск", "по-английски", "in english",
-        "на немецк", "по-немецки", "in german",
-        "на французск", "по-французски", "in french",
-        "на испанск", "по-испански", "in spanish",
-        "на итальянск", "по-итальянски", "in italian",
-        "на китайск", "по-китайски", "in chinese",
-        "на японск", "по-японски", "in japanese",
-        "на корейск", "по-корейски", "in korean",
-        "на латын", "translate", "переведи", "перевод",
-    )):
-        return False
-    # Не трогаем, если пользователь сам написал вопрос полностью на латинице
-    q_cyr = len(re.findall(r"[а-яА-ЯёЁ]", q))
-    q_lat = len(re.findall(r"[A-Za-z]", q))
-    if q_cyr == 0 and q_lat >= 4:
-        return False
-    # Игнорируем fenced code blocks и инлайн-код (код обязан оставаться на языке программирования)
-    s_plain = re.sub(r"```[\s\S]*?```|`[^`\n]+`", " ", s)
-    cyr = len(re.findall(r"[а-яА-ЯёЁ]", s_plain))
-    lat = len(re.findall(r"[A-Za-z]", s_plain))
-    if cyr < 8 and lat >= 20:
-        return True
-    return False
+    """Compatibility facade for the extracted Russian-language guard."""
+    return _needs_russian_retry_impl(
+        reply,
+        user_text,
+        want_lang,
+        cjk_regex=_CJK_RE_CORE,
+        user_asked_cjk_fn=_user_asked_cjk,
+        regex_module=re,
+    )
 
 
 def _quick_reply(text: str, has_prev_assistant: bool = False) -> str | None:
-    """v0.32.0 «Скорость как у Алисы»: быстрый ответ без вызова мозга.
-
-    Простые фразы (приветствие, благодарность, подтверждение, короткие
-    вопросы о состояниях) обрабатываются напрямую — мгновенный ответ,
-    как у голосовых помощников. Возвращает None, если фраза требует мозга.
-    """
-    raw = (text or "").strip().lower().replace("ё", "е")
-    if not raw:
-        return None
-    t = re.sub(r"[,!?;:—–\-.\"'«»]+", " ", raw)
-    t = re.sub(r"\s+", " ", t).strip()
-    if not t:
-        return None
-    # Приветствие + «как дела»
-    if t in ("привет как дела", "привет нои как дела", "привет ной как дела", "привет как ты",
-             "здравствуй как дела", "здравствуйте как дела",
-             "хай как дела", "приветствую как дела"):
-        return "Привет! Всё отлично, готов помочь. Что сделаем?"
-    # Приветствие
-    if t in ("привет", "привет нои", "привет ной", "здравствуй", "здравствуй нои", "здравствуй ной",
-             "здравствуйте", "хай", "хей", "приветствую",
-             "добрый день", "добрый вечер", "доброе утро",
-             "доброго утра", "доброго дня", "доброго вечера"):
-        return "Привет! Я Ной — готов помочь: задайте вопрос, попросите вспомнить что-либо или выполнить действие."
-    # Благодарность
-    if t in ("спасибо", "спасибо большое", "благодарствую"):
-        return "Всегда пожалуйста! Если что-то ещё понадобится — обращайтесь."
-    # Оценочные/поддерживающие реплики — в середине живого диалога передаём в мозг
-    if t in ("хорошо", "хорош", "отлично", "great", "супер", "класс"):
-        if has_prev_assistant:
-            return None
-        return "Всегда пожалуйста! Если что-то ещё понадобится — обращайтесь."
-    # Прощание
-    if t in ("пока", "до свидания", "до встречи", "бай", "увидимся"):
-        return "До встречи! Я здесь, когда понадоблюсь."
-    # Краткие вопросы о состоянии
-    if t in ("как дела", "как ты", "как сам", "что нового", "что происходит"):
-        return "Всё в порядке — готов к работе. Задайте вопрос или попросите что-то сделать."
-    if t in ("что умеешь", "какие функции", "что ты умеешь"):
-        return "Я могу разговаривать, запоминать, напоминать, искать информацию, управлять программами и файлами — спросите, что вам нужно."
-    if t in ("как тебя зовут", "кто ты"):
-        return "Я Ной — личный ИИ-помощник, работающий локально на вашем компьютере."
-    # Короткие подтверждения и отказы: в активном диалоге (после реплики ассистента)
-    # это ответ на предыдущий вопрос Ноя — его нельзя перехватывать заглушкой «Понял.»
-    if has_prev_assistant:
-        return None
-    if t in ("да", "ок", "окей", "верно", "так", "ага", "угу"):
-        return "Понял."
-    if t in ("нет", "нет не нужно", "не надо"):
-        return "Хорошо, как вы пожелаете."
-    return None
+    """Compatibility facade for the extracted lightweight chat replies."""
+    return _quick_reply_impl(
+        text, has_prev_assistant, regex_module=re,
+    )
 
 
 class NoahCore:
@@ -558,108 +484,25 @@ class NoahCore:
             bind_address: IP-адрес для вебсокета (по умолчанию 127.0.0.1)
             socket_path: путь к файловому сокету WebSocket (опционально)
 
-        v0.33.3: ядро САМО подключается к шине (аудит п.1.3). Раньше
-        NoahCore.start() только сообщал порт, а обрабатывал сообщения только
-        serve_forever — если ядро запускалось через start(), handle_message()
-        никто не вызывал. Теперь start() создаёт BusClient, стартует его и
-        пускает фоновый цикл обработки сообщений (_process_bus_message),
-        так что ядро отвечает на шину независимо от способа запуска.
+        Ядро само подключается к шине и запускает фоновый цикл обработки
+        сообщений; реализация находится в ``noah.core_service_runtime``.
         """
-        import os
-        import threading as _threading
-
-        if self._port is None:
-            from noah.config import load as load_config
-            cfg = load_config()
-            self._port = cfg.get("websocket", {}).get("port", 8765)
-
-        # Подготовка пути к сокету, если указан
-        if socket_path:
-            os.makedirs(os.path.dirname(socket_path), exist_ok=True)
-
-        print(f"[NoahCore] Ядро Noah запущено. Порт: {self._port}")
-        print(f"[NoahCore] Путь к WebSocket: ws://{bind_address}:{self._port}")
-
-        # v0.33.3: самоподключение к шине (аудит п.1.3).
-        if getattr(self, "_bus", None) is None:
-            try:
-                from noah.bus import BusClient
-                import queue as _queue
-
-                inbox: "_queue.Queue[dict]" = _queue.Queue()
-
-                def _on_msg(m: dict) -> None:
-                    self._on_bus_early(m)
-                    inbox.put(m)
-
-                bus = BusClient(f"ws://{bind_address}:{self._port}",
-                                origin="core", on_message=_on_msg)
-                bus.start()
-                self._bus = bus
-                self._inbox = inbox
-                self._serve_thread = _threading.Thread(
-                    target=self._serve_loop, daemon=True, name="noah-core-serve")
-                self._serve_thread.start()
-                journal_log("ядро", "start_bus_connected",
-                            detail=f"ядро подключилось к шине ws://{bind_address}:{self._port}")
-                print(f"[NoahCore] Подключено к шине ws://{bind_address}:{self._port}")
-            except RuntimeError as _no_ws:
-                journal_log("ядро", "start_no_websockets",
-                            detail=str(_no_ws), level="e")
-                print(f"[NoahCore] {_CORE_BUS_HINT}")
-            except Exception as exc:
-                journal_log("ядро", "start_bus_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="e")
-                print(f"[NoahCore] Ошибка подключения к шине: {exc}")
+        return _start_core_service(
+            self,
+            bind_address,
+            socket_path,
+            journal_log_fn=journal_log,
+            core_bus_hint=_CORE_BUS_HINT,
+        )
 
     def _serve_loop(self) -> None:
         """Фоновый цикл ядра: сообщения из шины -> обработка -> ответ."""
-        import queue as _queue
-        import time as _time
-
-        bus = getattr(self, "_bus", None)
-        if bus is None:
-            return
-        last_announce = _time.time()
-        last_rem_poll = 0.0
-        last_life_poll = _time.time()
-        try:
-            while not getattr(self, "_stopped", False):
-                inbox = getattr(self, "_inbox", None)
-                if inbox is None:
-                    break
-                message = None
-                try:
-                    message = inbox.get(timeout=0.4)
-                except _queue.Empty:
-                    pass
-                if getattr(self, "_stopped", False):
-                    break
-                if message is not None:
-                    try:
-                        _dispatch_bus_message(self, bus, message)
-                    except Exception:
-                        journal_log("ядро", "serve_message_error",
-                                    detail="ошибка обработки сообщения ядра",
-                                    level="e")
-                if getattr(self, "_stopped", False):
-                    break
-                now = _time.time()
-                if now - last_rem_poll >= 1.0:
-                    last_rem_poll = now
-                    self._poll_due_reminders(bus)
-                if now - last_life_poll >= 60.0:
-                    last_life_poll = now
-                    self._poll_companion_life(bus)
-                    self._poll_workflows(bus)
-                if now - last_announce >= 30.0:
-                    last_announce = now
-                    try:
-                        bus.send(_core_info_payload(self))
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+        return _run_core_service_loop(
+            self,
+            journal_log_fn=journal_log,
+            dispatch_bus_message=_dispatch_bus_message,
+            core_info_payload=_core_info_payload,
+        )
 
     def _track_action_usage(self, executor):
         """Считать только ID вызванной функции, не arguments/result/content."""
@@ -1364,32 +1207,8 @@ class NoahCore:
         return steps
 
     def _reminder_mutate(self, action: str, message: dict) -> dict:
-        if self._reminders is None:
-            return {"ok": False, "message": "напоминания не доступны"}
-        try:
-            if action == "reminders.add":
-                text = str(message.get("text", "") or "").strip()
-                if not text:
-                    return {"ok": False, "message": "Укажите текст напоминания."}
-                when = message.get("when", "")
-                due_ts = self._parse_when(when)
-                if due_ts is None:
-                    return {"ok": False, "message": "Не удалось распознать время."}
-                rid = self._reminders.add(text, due_ts)
-                return {"ok": True, "id": rid,
-                        "message": f"Напоминание #{rid} поставлено."}
-            if action == "reminders.remove":
-                rid = int(message.get("id", 0) or 0)
-                ok = self._reminders.delete(rid)
-                return {"ok": bool(ok),
-                        "message": "Напоминание удалено." if ok
-                                   else "Не удалось удалить."}
-        except Exception as exc:
-            journal_log("ядро", "reminder_mutate_error",
-                        detail=f"{action}: {type(exc).__name__}: {exc}",
-                        level="e")
-            return {"ok": False, "message": f"Ошибка: {exc}"}
-        return {"ok": False, "message": "неизвестное действие"}
+        """Compatibility facade for reminder add/remove operations."""
+        return mutate_reminder(self, action, message, journal_log=journal_log)
 
     def _home_action(self, message: dict) -> dict:
         """Compatibility facade for the modular home-action router."""
@@ -1408,34 +1227,7 @@ class NoahCore:
     @staticmethod
     def _parse_when(when) -> float | None:
         """«18:30», «+30s», «+30m», «+2h», ISO → unix timestamp."""
-        import re as _re
-        w = str(when or "").strip()
-        if not w:
-            return None
-        now = time.time()
-        m = _re.fullmatch(r"\+(\d+)([smhd])", w)
-        if m:
-            n = int(m.group(1))
-            mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
-            return now + n * mult
-        try:
-            from noah.reminders import parse_due
-            parsed = parse_due(w)
-            if parsed is not None:
-                return parsed
-        except Exception:
-            pass
-        m = _re.fullmatch(r"(\d{1,2}):(\d{2})", w)
-        if m:
-            hh, mm = int(m.group(1)), int(m.group(2))
-            lt = time.localtime(now)
-            ts = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0,
-                              lt.tm_wday, lt.tm_yday, lt.tm_isdst))
-            return ts if ts > now else ts + 86400
-        try:
-            return float(w)
-        except (TypeError, ValueError):
-            return None
+        return parse_reminder_time(when, time_module=time)
 
     def _active_language(self) -> str:
         """Вернуть активный язык для текущего профиля (noah.i18n.get_language)."""
@@ -1716,318 +1508,28 @@ def _dispatch_bus_message(core: "NoahCore", bus, message: dict) -> None:
 
 
 def serve_forever(port: int) -> int:
-    """Служба ядра: живёт, слушает шину и отвечает на вопросы (v0.29.6).
+    """Run the core bus service until shutdown.
 
-    Код возврата: 0 — работа завершена (закрыт лаунчером), 2 — подключиться
-    к шине не удалось (нет библиотеки websockets или шина не поднялась).
+    Return 0 after normal shutdown or 2 when the message bus is unavailable.
+    The runtime lives in ``noah.core_service_runtime``; this facade keeps the
+    historical ``noah.core`` dependency patch points intact.
     """
-    from noah.bus import BusClient
-
-    if port is None or int(port) <= 0:
-        port = int(load_config().get("hub_port", 8765))
-
-    # Шина обязана слушать ДО подключения: лаунчер поднимает хаб на долю
-    # секунды раньше нас, но если шина не поднялась вовсе (например, в том
-    # процессе нет библиотеки websockets) — служба честно сообщает об этом
-    # и завершается, а не висит в вечных переподключениях без следа.
-    listening = False
-    import socket as _socket
-    for _ in range(24):
-        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as _s:
-            _s.settimeout(0.4)
-            if _s.connect_ex(("127.0.0.1", int(port))) == 0:
-                listening = True
-                break
-        time.sleep(0.25)
-    if not listening:
-        print(f"[NoahCore] Шина на порту {port} не поднялась — служба ядра "
-              "завершается (см. data/boot/hub.log).")
-        journal_log("ядро", "serve_no_bus",
-                    detail=f"шина ws://127.0.0.1:{port} не поднялась", level="e")
-        return 2
-
-    try:
-        from noah import __version__ as _NOAH_VER
-        from noah import backup as _bk
-        _bk_root = _bk.resolve_backup_root()
-        _bk.apply_pending(_bk_root)
-        _bk_cfg = load_config()
-        _bk_keep = int((_bk_cfg.get("backup") or {}).get("keep", _bk.MAX_AUTO_KEEP))
-        _bk.ensure_version_backup(_bk_root, _NOAH_VER, keep=_bk_keep)
-    except Exception:
-        pass
-
-    core = NoahCore(int(port))
-    # Авто-подхват уже установленных локальных GGUF (или оптимального диска),
-    # если config всё ещё указывает на отключённую Ollama/gemma3:4b-it-qat
-    try:
-        from noah import firstrun as _fr_boot, modelstore as _ms_boot
-        _loc_boot = ((core._config.get("brains") or {}).get("local") or {})
-        if (
-            _loc_boot.get("enabled", True)
-            and str(_loc_boot.get("provider") or "").lower() == "ollama"
-            and not _fr_boot._ollama_reachable(0.25)
-        ):
-            _chat_inst = [
-                s for s in _ms_boot.installed_models()
-                if getattr(_ms_boot.model(s.model_id), "role_hint", getattr(s, "role_hint", "main")) != "vision"
-            ]
-            if _chat_inst:
-                _ms_boot.select(_chat_inst[0].model_id)
-                core.reload_runtime_config()
-    except Exception:
-        pass
-    # Локальная модель может запускаться без Ollama: встроенный llama.cpp сервер
-    # (noah/llama_server.py) стартует автоматически в фоне, без блокировки.
-    # При cloud_first (если preload_on_start не включён явно) не загружаем 10+ ГБ
-    # модель в ОЗУ/VRAM на старте — запустится по первому локальному запросу.
-    _llama_starting_bg = False
-    _brains_boot = (core._config.get("brains") or {}) if hasattr(core, "_config") else {}
-    _loc_boot_cfg = (_brains_boot.get("local") or {}) if isinstance(_brains_boot, dict) else {}
-    _route_boot = str((_brains_boot.get("route_mode") if isinstance(_brains_boot, dict) else None) or "local_first").strip().lower()
-    _preload_boot = _loc_boot_cfg.get("preload_on_start") if isinstance(_loc_boot_cfg, dict) else None
-    if _route_boot == "cloud_first" and _preload_boot is not True:
-        journal_log("ядро", "llama_server",
-                    detail="route_mode=cloud_first — отложенный запуск llama.cpp до первого запроса")
-    else:
-        def _boot_llama_delayed() -> None:
-            if not os.environ.get("PYTEST_CURRENT_TEST"):
-                time.sleep(3.0)
-            try:
-                from noah.llama_server import ensure_for_config as _ensure_llama
-                _llama_info = _ensure_llama()
-                if _llama_info.get("started"):
-                    journal_log("ядро", "llama_server",
-                                detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
-                                       f"(порт {_llama_info.get('port')})")
-            except Exception as _le:
-                journal_log("ядро", "llama_server_error",
-                            detail=f"{type(_le).__name__}: {_le}", level="w")
-
-        _llama_starting_bg = True
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            _boot_llama_delayed()
-        else:
-            threading.Thread(target=_boot_llama_delayed, daemon=True,
-                             name="noah-llama-boot").start()
-    _loc_prov = str(_loc_boot_cfg.get("provider") or "").strip().lower() if isinstance(_loc_boot_cfg, dict) else ""
-    if not _llama_starting_bg and _loc_prov != "llamacpp" and getattr(core, "_router", None) is not None:
-        try:
-            core._router.warmup_async(delay_s=2.0)
-        except Exception:
-            pass
-    # Фоновые службы (надзиратель, наблюдатель, контроль нагрузки) в адаптивном режиме.
-    try:
-        from noah.bgops import get_bgops as _get_bgops
-        _bgops = _get_bgops(supervisor=getattr(core, "_supervisor", None),
-                            syswatch=getattr(core, "_syswatch", None))
-        _bgops.start()
-        core._bgops = _bgops
-    except Exception as _be:
-        journal_log("ядро", "bgops_error",
-                    detail=f"{type(_be).__name__}: {_be}", level="w")
-    inbox: "queue.Queue[dict]" = queue.Queue()
-
-    def _on_bus_msg(m: dict) -> None:
-        core._on_bus_early(m)
-        inbox.put(m)
-
-    bus = BusClient(f"ws://127.0.0.1:{int(port)}", origin="core",
-                    on_message=_on_bus_msg)
-
-    try:
-        bus.start()
-        core._bus = bus
-    except RuntimeError as _no_ws:
-        print(f"[NoahCore] {_CORE_BUS_HINT}")
-        journal_log("ядро", "serve_no_websockets", detail=str(_no_ws), level="e")
-        return 2
-
-    # v0.30.0 «Голос и уши из интерфейса»: голосовой тракт (будилка,
-    # анти-эхо, follow-up) живёт в службе ядра — уши работают сразу
-    # после старта и не зависят от открытой панели.
-    voice = VoiceService(core._config, bus.send, local_dispatch=inbox.put)
-    core.voice = voice
-
-    label = _chat_model_label(core)
-    journal_log("ядро", "serve_started",
-                detail=f"служба ядра отвечает на шине ws://127.0.0.1:{port} "
-                       f"(мозг: {label})")
-    bus.send(_core_info_payload(core, include_profile=True))
-    print(f"[NoahCore] Служба ядра на шине ws://127.0.0.1:{port} (мозг: {label})")
-
-    # уши поднимаются С ядром, если в конфиге включена будилка
-    if bool(core._config.get("voice", {}).get("wake_enabled", True)):
-        journal_log("ядро", "voice_wake_autostart",
-                    detail="voice.wake_enabled — поднимаю будилку")
-        voice.start_wake()
-
-    # v0.30.4: запускаем менеджер задач (системный наблюдатель, надзиратель,
-    # пульс саморазвития + Stage 1 фоновый опрос мессенджеров/почты)
-    if core._tasks is not None:
-        try:
-            if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_GATEWAY_DAEMON")):
-                from noah.gateway import GatewayDaemon, get_gateway
-                def _on_gateway_notice(ev: dict) -> None:
-                    try:
-                        bus.send({
-                            "type": "notify.show",
-                            "title": str(ev.get("title") or f"Канал {ev.get('channel', '')}"),
-                            "text": str(ev.get("text") or ""),
-                            "channel": str(ev.get("channel") or ""),
-                        })
-                    except Exception:
-                        pass
-                core._tasks.gateway_daemon = GatewayDaemon(
-                    gateway=get_gateway(data_dir=app_data_dir()),
-                    core=core,
-                    on_notice=_on_gateway_notice,
-                )
-            core._tasks.start(version=core._config.get("_version", ""))
-            journal_log("ядро", "tasks_started",
-                        detail="менеджер задач запущен (systemwatch, "
-                               "supervisor, selfdev, gateway)")
-        except Exception as exc:
-            journal_log("ядро", "tasks_start_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-
-    # v0.30.5: запускаем Наблюдатель экрана (зрение) и подключаем к
-    # действиям зрения — раньше ScreenWatcher создавался только формально,
-    # но не стартовал, поэтому «что на экране?» всегда отвечало «не активировано».
-    if core._screenwatcher is not None:
-        try:
-            from noah.actions.vision import set_watcher
-            set_watcher(core._screenwatcher)
-            core._screenwatcher.start()
-            journal_log("ядро", "screensense_started",
-                        detail=f"наблюдатель экрана запущен (каждые "
-                               f"{core._screenwatcher.interval} с)")
-        except Exception as exc:
-            journal_log("ядро", "screensense_start_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-
-    # Фоновый автоподбор и загрузка моделей под железо (если панель не перехватила)
-    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_AUTO_DOWNLOAD")):
-        def _headless_autoprovision_check() -> None:
-            time.sleep(6.0)
-            try:
-                from noah import firstrun as _fr
-                if _fr.is_provision_running() or not _fr.needs_auto_provision():
-                    return
-                def _on_core_prov_done(res: dict) -> None:
-                    if not (isinstance(res, dict) and res.get("skipped")):
-                        try:
-                            inbox.put({"type": "config.updated"})
-                        except Exception:
-                            pass
-                _fr.auto_provision_async(on_done=_on_core_prov_done)
-            except Exception as exc:
-                journal_log("ядро", "autoprovision_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        threading.Thread(
-            target=_headless_autoprovision_check,
-            daemon=True,
-            name="noah-core-autoprovision",
-        ).start()
-
-    # Запускаем фоновый файловый индекс (Проводник) при включённой опции
-    if getattr(core, "_fileindex", None) is not None and bool((core._config.get("files") or {}).get("index_enabled", True)):
-        try:
-            core._fileindex.start()
-            journal_log("ядро", "fileindex_started",
-                        detail="фоновый индекс файлов запущен")
-        except Exception as exc:
-            journal_log("ядро", "fileindex_start_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-
-    # Stage 1 (п. 1.3): автостарт RemoteServer (локальный веб-пульт и телефон) по умолчанию
-    remote_srv = None
-    _rcfg = dict((core._config.get("remote") or {}))
-    if bool(_rcfg.get("enabled", True)) and not (
-        os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_SKIP_REMOTE")
-    ):
-        try:
-            from noah.hub import _TOKEN as _HUB_TOKEN
-            from noah.remote import DEFAULT_PORT as _REM_DEF_PORT, RemoteServer
-            _rport = int(_rcfg.get("port") or _REM_DEF_PORT)
-            remote_srv = RemoteServer(
-                port=_rport,
-                bus_url=f"ws://127.0.0.1:{int(port)}",
-                token=_HUB_TOKEN,
-            )
-            _r_msg = remote_srv.start()
-            core._remote_srv = remote_srv
-            journal_log("ядро", "remote_started", detail=_r_msg)
-        except Exception as _re:
-            journal_log("ядро", "remote_start_error",
-                        detail=f"{type(_re).__name__}: {_re}", level="w")
-
-    # Stage 1 (п. 1.1): все службы ядра живы — сбрасываем счётчик аварийных стартов
-    try:
-        from noah import backup as _bk
-        _bk.mark_boot_healthy(_bk.resolve_backup_root())
-    except Exception:
-        pass
-
-    try:
-        # core.info повторяется раз в 30 секунд: панель или консоль могут
-        # подключиться к шине позже службы, и объявка «ядро на связи: мозг …»
-        # должна до них всё-таки дойти.
-        last_announce = time.time()
-        last_rem_poll = 0.0
-        while True:
-            message = None
-            try:
-                message = inbox.get(timeout=1.0)
-            except queue.Empty:
-                pass
-            if message is not None:
-                try:
-                    _dispatch_bus_message(core, bus, message)
-                except Exception:
-                    journal_log("ядро", "serve_message_error",
-                                detail="ошибка обработки сообщения службы ядра",
-                                level="e")
-            now = time.time()
-            if now - last_rem_poll >= 1.0:
-                last_rem_poll = now
-                core._poll_due_reminders(bus)
-            if now - last_announce >= 30.0:
-                last_announce = now
-                bus.send(_core_info_payload(core))
-    except KeyboardInterrupt:
-        pass
-    finally:
-        try:
-            voice.shutdown()
-        except Exception:
-            pass
-        try:
-            if core._tasks is not None:
-                core._tasks.stop()
-        except Exception:
-            pass
-        try:
-            if core._screenwatcher is not None:
-                from noah.actions.vision import set_watcher
-                set_watcher(None)
-                core._screenwatcher.stop()
-        except Exception:
-            pass
-        try:
-            if remote_srv is not None:
-                remote_srv.stop()
-        except Exception:
-            pass
-        try:
-            core.stop()
-        except Exception:
-            pass
-        try:
-            bus.stop()
-        except Exception:
-            pass
-    return 0
+    return _serve_forever_runtime(
+        port,
+        core_factory=NoahCore,
+        voice_service_factory=VoiceService,
+        load_config_fn=load_config,
+        journal_log_fn=journal_log,
+        app_data_dir=app_data_dir,
+        chat_model_label=_chat_model_label,
+        core_info_payload=_core_info_payload,
+        dispatch_bus_message=_dispatch_bus_message,
+        core_bus_hint=_CORE_BUS_HINT,
+        os_module=os,
+        queue_module=queue,
+        time_module=time,
+        threading_module=threading,
+    )
 
 
 def _selftest() -> None:

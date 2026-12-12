@@ -1,0 +1,187 @@
+"""Rebuilds must not prune rows from incomplete or unavailable scans."""
+from __future__ import annotations
+
+
+def test_capped_rebuild_preserves_existing_rows_over_limit(tmp_path, monkeypatch):
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    root = tmp_path / "docs"
+    root.mkdir()
+    for number in range(3):
+        (root / f"doc-{number}.txt").write_text(str(number), encoding="utf-8")
+
+    db_path = tmp_path / "fileindex.db"
+    full_index = fileindex.FileIndex(
+        db_path,
+        cfg={"index_enabled": False, "index_roots": [str(root)]},
+    )
+    try:
+        full_index._scan_all()
+        assert full_index._total() == 3
+    finally:
+        full_index.close()
+
+    # Model a user lowering the configured cap after a complete index already
+    # exists. The rebuilt scan must preserve indexed paths even when the old
+    # database is already above the newly configured cap.
+    capped_index = fileindex.FileIndex(
+        db_path,
+        cfg={
+            "index_enabled": False,
+            "index_roots": [str(root)],
+            "index_max_files": 2,
+        },
+    )
+    try:
+        capped_index._scan_all(prune=True)
+        assert capped_index._total() == 3
+    finally:
+        capped_index.close()
+
+
+def test_initial_scan_does_not_exceed_configured_file_cap(tmp_path, monkeypatch):
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    root = tmp_path / "docs"
+    root.mkdir()
+    for number in range(5):
+        (root / f"doc-{number}.txt").write_text(str(number), encoding="utf-8")
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={
+            "index_enabled": False,
+            "index_roots": [str(root)],
+            "index_max_files": 2,
+        },
+    )
+    try:
+        index._scan_all()
+        assert index._total() == 2
+    finally:
+        index.close()
+
+
+def test_capped_rebuild_updates_known_rows_and_prunes_deleted_files(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    root = tmp_path / "docs"
+    root.mkdir()
+    stale = root / "stale.txt"
+    current = root / "current.txt"
+    stale.write_text("stale", encoding="utf-8")
+    current.write_text("before", encoding="utf-8")
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={
+            "index_enabled": False,
+            "index_roots": [str(root)],
+            "index_max_files": 2,
+        },
+    )
+    try:
+        index._scan_all()
+        assert index._total() == 2
+        old_mtime = index._conn.execute(
+            "SELECT mtime FROM files WHERE path = ?", (str(current),),
+        ).fetchone()[0]
+        stale.unlink()
+        current.write_text("after", encoding="utf-8")
+        new_mtime = max(time.time(), old_mtime + 2.0) + 2.0
+        os.utime(current, (new_mtime, new_mtime))
+
+        index._scan_all(prune=True)
+        assert index._total() == 1
+        updated_mtime = index._conn.execute(
+            "SELECT mtime FROM files WHERE path = ?", (str(current),),
+        ).fetchone()[0]
+        assert updated_mtime == new_mtime
+        assert index._conn.execute(
+            "SELECT 1 FROM files WHERE path = ?", (str(stale),),
+        ).fetchone() is None
+    finally:
+        index.close()
+
+
+def test_inaccessible_subdirectory_disables_pruning(tmp_path, monkeypatch):
+    import os
+
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    root = tmp_path / "docs"
+    hidden = root / "restricted"
+    hidden.mkdir(parents=True)
+    (root / "visible.txt").write_text("visible", encoding="utf-8")
+    restricted_file = hidden / "restricted.txt"
+    restricted_file.write_text("restricted", encoding="utf-8")
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={"index_enabled": False, "index_roots": [str(root)]},
+    )
+    index._scan_all()
+    assert index._total() == 2
+    (root / "visible.txt").unlink()
+
+    original_scandir = os.scandir
+
+    def _scandir(path):
+        if os.fspath(path) == str(hidden):
+            raise PermissionError("simulated inaccessible directory")
+        return original_scandir(path)
+
+    monkeypatch.setattr(fileindex.os, "scandir", _scandir)
+    try:
+        index._scan_all(prune=True)
+        # Both the inaccessible entry and the otherwise-stale visible row are
+        # retained: a partial traversal cannot safely identify stale records.
+        assert index._total() == 2
+        assert index._conn.execute(
+            "SELECT 1 FROM files WHERE path = ?", (str(restricted_file),),
+        ).fetchone()
+    finally:
+        index.close()
+
+
+def test_rebuild_preserves_rows_for_a_temporarily_missing_root(tmp_path, monkeypatch):
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    live_root = tmp_path / "live"
+    offline_root = tmp_path / "removable"
+    live_root.mkdir()
+    offline_root.mkdir()
+    (live_root / "live.txt").write_text("live", encoding="utf-8")
+    offline_file = offline_root / "offline.txt"
+    offline_file.write_text("offline", encoding="utf-8")
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={
+            "index_enabled": False,
+            "index_roots": [str(live_root), str(offline_root)],
+        },
+    )
+    index._scan_all()
+    assert index._total() == 2
+    offline_file.unlink()
+    offline_root.rmdir()
+
+    try:
+        index._scan_all(prune=True)
+        # Keep the row while its root is unavailable; a later successful scan
+        # will remove it if the file is still absent.
+        assert index._total() == 2
+        assert index._conn.execute(
+            "SELECT 1 FROM files WHERE path = ?", (str(offline_file),),
+        ).fetchone()
+    finally:
+        index.close()
