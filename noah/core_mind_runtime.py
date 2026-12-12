@@ -1,4 +1,4 @@
-"""Optional Mind initialization and startup recovery handshake."""
+"""Mind runtime bridges, initialization, and startup recovery handshake."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -60,3 +60,81 @@ def confirm_mind_startup(core: Any) -> None:
             UpdateRecovery(self._mind.evolution).confirm_boot_ok()
         except Exception:
             pass
+
+
+def preprocess_mind(
+    core: Any,
+    text: str,
+    *,
+    journal_log_fn: Callable[..., Any],
+) -> str | None:
+    """Return a quick Mind response before model orchestration, if available."""
+    self = core
+    if self._mind is None:
+        return None
+    try:
+        return self._mind.preprocess(text)
+    except Exception as exc:
+        if self._journal_file:
+            journal_log_fn(
+                "ядро",
+                "mind_preprocess_error",
+                detail=f"{type(exc).__name__}: {exc}",
+                level="e",
+            )
+        return None
+
+
+def mind_context(core: Any, text: str) -> str | None:
+    """Build the long-term knowledge block for an incoming user message."""
+    self = core
+    if self._mind is None:
+        return None
+    try:
+        return self._mind.context_block(text)
+    except Exception:
+        return None
+
+
+def sync_preference_to_mind(core: Any, category: str, value: str) -> None:
+    """Store a personal preference or habit in the active Mind's knowledge."""
+    self = core
+    if getattr(self, "_mind", None) is None:
+        return
+    cat = str(category or "").strip()
+    val = str(value or "").strip()
+    if not val:
+        return
+    try:
+        note_text = f"{cat}: {val}" if cat else val
+        note_id = self._mind.knowledge.remember(
+            note_text,
+            topic=cat or None,
+            kind="привычка" if cat == "привычки" else "предпочтение",
+            importance=2,
+            source="личные_данные",
+        )
+        if note_id:
+            try:
+                self._mind.semantic.index_note(
+                    note_id, note_text, source="личные_данные", topic=cat or None,
+                )
+                self._mind.semantic.cognify(
+                    val,
+                    source="личные_данные",
+                    topic=cat or None,
+                    store_note=False,
+                    note_id=note_id,
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def handle_mind_tool(core: Any, action: str = "status", **kwargs: Any) -> dict:
+    """Dispatch the public ``mind`` tool action to the active Mind instance."""
+    self = core
+    if self._mind is None:
+        return {"status": "error", "message": "Разум недоступен"}
+    return self._mind.mind_action(action, **kwargs)

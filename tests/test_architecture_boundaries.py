@@ -450,6 +450,54 @@ def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
     ]
 
 
+def test_mind_runtime_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    patched_log = object()
+    monkeypatch.setattr(core, "journal_log", patched_log)
+    monkeypatch.setattr(
+        core,
+        "_preprocess_mind_runtime",
+        lambda instance, text, **ports: calls.append(
+            ("preprocess", instance, text, ports)
+        ) or "quick reply",
+    )
+    monkeypatch.setattr(
+        core,
+        "_mind_context_runtime",
+        lambda instance, text: calls.append(("context", instance, text)) or "facts",
+    )
+    monkeypatch.setattr(
+        core,
+        "_sync_preference_to_mind_runtime",
+        lambda instance, category, value: calls.append(
+            ("sync", instance, category, value)
+        ),
+    )
+    monkeypatch.setattr(
+        core,
+        "_handle_mind_tool_runtime",
+        lambda instance, action, **kwargs: calls.append(
+            ("tool", instance, action, kwargs)
+        ) or {"ok": True},
+    )
+
+    fake_core = object()
+    assert core.NoahCore._mind_preprocess(fake_core, "hello") == "quick reply"
+    assert core.NoahCore._mind_context(fake_core, "question") == "facts"
+    assert core.NoahCore._sync_pref_to_mind(fake_core, "habits", "tea") is None
+    assert core.NoahCore._handle_mind_tool(
+        fake_core, "search", topic="habits"
+    ) == {"ok": True}
+    assert calls == [
+        ("preprocess", fake_core, "hello", {"journal_log_fn": patched_log}),
+        ("context", fake_core, "question"),
+        ("sync", fake_core, "habits", "tea"),
+        ("tool", fake_core, "search", {"topic": "habits"}),
+    ]
+
+
 def test_stop_facade_preserves_core_lifecycle_patch_points(monkeypatch):
     from noah import core
 

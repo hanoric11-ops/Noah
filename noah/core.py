@@ -110,7 +110,11 @@ from noah.core_infrastructure_runtime import (
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
 from noah.core_mind_runtime import (
     confirm_mind_startup as _confirm_mind_startup_runtime,
+    handle_mind_tool as _handle_mind_tool_runtime,
     initialize_mind as _initialize_mind_runtime,
+    mind_context as _mind_context_runtime,
+    preprocess_mind as _preprocess_mind_runtime,
+    sync_preference_to_mind as _sync_preference_to_mind_runtime,
 )
 from noah.core_profile_runtime import (
     apply_profile_bindings,
@@ -658,55 +662,17 @@ class NoahCore:
     # ------------------------------------------------------ v0.29.0: Разум
     def _mind_preprocess(self, text: str) -> str | None:
         """Быстрые ответы Разума до мозга (память/саморазвитие/модули)."""
-        if self._mind is None:
-            return None
-        try:
-            return self._mind.preprocess(text)
-        except Exception as exc:
-            if self._journal_file:
-                journal_log("ядро", "mind_preprocess_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="e")
-            return None
+        return _preprocess_mind_runtime(
+            self, text, journal_log_fn=journal_log,
+        )
 
     def _mind_context(self, text: str) -> str | None:
         """Блок «Память Ной» для контекста мозга (долговременные факты)."""
-        if self._mind is None:
-            return None
-        try:
-            return self._mind.context_block(text)
-        except Exception:
-            return None
+        return _mind_context_runtime(self, text)
 
     def _sync_pref_to_mind(self, category: str, value: str) -> None:
         """Синхронизировать предпочтение/привычку из PersonalStore в долговременную память Mind."""
-        if getattr(self, "_mind", None) is None:
-            return
-        cat = str(category or "").strip()
-        val = str(value or "").strip()
-        if not val:
-            return
-        try:
-            note_txt = f"{cat}: {val}" if cat else val
-            nid = self._mind.knowledge.remember(
-                note_txt,
-                topic=cat or None,
-                kind="привычка" if cat == "привычки" else "предпочтение",
-                importance=2,
-                source="личные_данные",
-            )
-            if nid:
-                try:
-                    self._mind.semantic.index_note(
-                        nid, note_txt, source="личные_данные", topic=cat or None,
-                    )
-                    self._mind.semantic.cognify(
-                        val, source="личные_данные", topic=cat or None,
-                        store_note=False, note_id=nid,
-                    )
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        _sync_preference_to_mind_runtime(self, category, value)
 
     def _skills_context(self, text: str) -> str | None:
         """Блок системных навыков SKILL.md для контекста мозга.
@@ -728,9 +694,7 @@ class NoahCore:
 
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
-        if self._mind is None:
-            return {"status": "error", "message": "Разум недоступен"}
-        return self._mind.mind_action(action, **kwargs)
+        return _handle_mind_tool_runtime(self, action, **kwargs)
 
     def handle_message(self, message: dict) -> dict:
         """Обработка входящих сообщений от шины.
