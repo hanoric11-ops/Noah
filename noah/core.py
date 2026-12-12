@@ -131,6 +131,7 @@ from noah.core_bus import (
     process_bus_message as _process_bus_message_impl,
 )
 from noah.core_voice_runtime import VoiceService as _VoiceServiceRuntime
+from noah.core_state_init_runtime import initialize_core_state as _initialize_core_state_runtime
 from noah.core_service_runtime import (
     run_core_service_loop as _run_core_service_loop,
     serve_forever as _serve_forever_runtime,
@@ -278,16 +279,7 @@ class NoahCore:
         # infrastructure runtime, preserving their historical startup order.
         self._initialize_infrastructure_services(_data_dir)
 
-        self._chat_cancel_event = threading.Event()
-        self._chat_lock = threading.Lock()
-        self._chat_seq = 0
-        self._stopped = False
-        self._bus_workers_lock = threading.Lock()
-        self._bus_workers: set[threading.Thread] = set()
-        self._confirm_lock = threading.Lock()
-        self._pending_confirms: dict[str, dict] = {}
-        self._ui_bus_seen = False
-        self._confirm_timeout_s = 45.0
+        self._initialize_runtime_state()
         self._confirm_mind_startup()
 
     def _initialize_storage(self) -> Path:
@@ -328,6 +320,10 @@ class NoahCore:
     def _initialize_action_registry(self) -> None:
         """Compatibility facade for the built-in action executor and schemas."""
         _initialize_action_registry_runtime(self, journal_log_fn=journal_log)
+
+    def _initialize_runtime_state(self) -> None:
+        """Compatibility facade for chat, worker, and confirmation state."""
+        _initialize_core_state_runtime(self, threading_module=threading)
 
     def _initialize_mind(self) -> None:
         """Compatibility facade for optional Mind and boot recovery setup."""

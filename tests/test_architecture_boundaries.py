@@ -194,6 +194,7 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_capability_init_runtime.py",
         "core_lifecycle_runtime.py",
         "core_mind_runtime.py",
+        "core_state_init_runtime.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -306,6 +307,27 @@ def test_capability_init_facades_preserve_core_patch_points(monkeypatch):
             {"journal_log_fn": patched["journal_log"]},
         ),
     ]
+
+
+def test_runtime_state_facade_preserves_core_threading_patch_point(monkeypatch):
+    from noah import core
+
+    captured = {}
+    patched_threading = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_core_state_runtime",
+        lambda instance, **ports: captured.update(instance=instance, ports=ports),
+    )
+    monkeypatch.setattr(core, "threading", patched_threading)
+
+    fake_core = object()
+    core.NoahCore._initialize_runtime_state(fake_core)
+
+    assert captured == {
+        "instance": fake_core,
+        "ports": {"threading_module": patched_threading},
+    }
 
 
 def test_infrastructure_init_facade_preserves_core_patch_points(monkeypatch, tmp_path):
