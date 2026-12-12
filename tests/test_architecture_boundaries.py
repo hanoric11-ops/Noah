@@ -191,6 +191,7 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_init_runtime.py",
         "core_integrations_runtime.py",
         "core_infrastructure_runtime.py",
+        "core_capability_init_runtime.py",
         "core_lifecycle_runtime.py",
         "core_mind_runtime.py",
     ):
@@ -263,6 +264,48 @@ def test_optional_integration_facade_preserves_core_app_data_dir_patch_point(mon
         "instance": fake_core,
         "ports": {"app_data_dir": patched_data_dir},
     }
+
+
+def test_capability_init_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    monkeypatch.setattr(
+        core,
+        "_initialize_skills_runtime",
+        lambda instance, **ports: calls.append(("skills", instance, ports)),
+    )
+    monkeypatch.setattr(
+        core,
+        "_initialize_action_registry_runtime",
+        lambda instance, **ports: calls.append(("actions", instance, ports)),
+    )
+    patched = {
+        "SkillRegistry": object(),
+        "journal_log": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    core.NoahCore._initialize_skills(fake_core)
+    core.NoahCore._initialize_action_registry(fake_core)
+
+    assert calls == [
+        (
+            "skills",
+            fake_core,
+            {
+                "skill_registry_factory": patched["SkillRegistry"],
+                "journal_log_fn": patched["journal_log"],
+            },
+        ),
+        (
+            "actions",
+            fake_core,
+            {"journal_log_fn": patched["journal_log"]},
+        ),
+    ]
 
 
 def test_infrastructure_init_facade_preserves_core_patch_points(monkeypatch, tmp_path):

@@ -74,6 +74,10 @@ from noah.core_background_runtime import (
     poll_companion_life,
     poll_workflows,
 )
+from noah.core_capability_init_runtime import (
+    initialize_action_registry as _initialize_action_registry_runtime,
+    initialize_skills as _initialize_skills_runtime,
+)
 from noah.core_reminder_runtime import (
     mutate_reminder,
     parse_reminder_time,
@@ -258,15 +262,7 @@ class NoahCore:
         self._initialize_optional_integrations()
 
         # Системные навыки SKILL.md.
-        self._skills = None
-        if SkillRegistry is not None:
-            try:
-                self._skills = SkillRegistry()
-            except Exception as exc:
-                if self._journal_file:
-                    journal_log("ядро", "skills_init_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="e")
-                self._skills = None
+        self._initialize_skills()
 
         # v0.29.8 «Руки подключены»: реестр действий noah.actions
         # (напоминания, файлы, система, поиск, погода, буфер, зрение)
@@ -276,16 +272,7 @@ class NoahCore:
         # действий, а мозг получает схемы действий (tools) — модель может
         # сама вызывать их (function calling). Импорт защищён: без реестра
         # ядро продолжает отвечать в чате, как раньше.
-        self._action_execute = None
-        self._tools_schema: list[dict] = []
-        try:
-            from noah.actions import execute as _action_execute
-            from noah.actions import get_tools_schema as _tools_schema_fn
-            self._action_execute = self._track_action_usage(_action_execute)
-            self._tools_schema = _tools_schema_fn()
-        except Exception as exc:
-            journal_log("ядро", "actions_registry_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        self._initialize_action_registry()
 
         # Optional monitoring and background services are initialized by the
         # infrastructure runtime, preserving their historical startup order.
@@ -329,6 +316,18 @@ class NoahCore:
             file_index_factory=FileIndex,
             journal_log_fn=journal_log,
         )
+
+    def _initialize_skills(self) -> None:
+        """Compatibility facade for the optional system-skill registry."""
+        _initialize_skills_runtime(
+            self,
+            skill_registry_factory=SkillRegistry,
+            journal_log_fn=journal_log,
+        )
+
+    def _initialize_action_registry(self) -> None:
+        """Compatibility facade for the built-in action executor and schemas."""
+        _initialize_action_registry_runtime(self, journal_log_fn=journal_log)
 
     def _initialize_mind(self) -> None:
         """Compatibility facade for optional Mind and boot recovery setup."""
