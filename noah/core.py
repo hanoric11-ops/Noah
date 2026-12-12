@@ -43,6 +43,17 @@ from noah.core_personal_runtime import (
     personal_mutate,
     save_wizard,
 )
+from noah.core_background_runtime import (
+    collect_proactive_context,
+    poll_companion_life,
+    poll_due_reminders,
+    poll_workflows,
+)
+from noah.core_usage_runtime import (
+    clear_usage_data,
+    configure_usage_runtime,
+    track_action_usage,
+)
 from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
@@ -631,175 +642,19 @@ class NoahCore:
 
     def _track_action_usage(self, executor):
         """Считать только ID вызванной функции, не arguments/result/content."""
-        if not callable(executor) or getattr(self, "_selfdev_usage", None) is None:
-            return executor
-
-        def _tracked(name, args):
-            try:
-                return executor(name, args)
-            finally:
-                usage_core = getattr(self, "_selfdev_usage", None)
-                if usage_core is not None:
-                    try:
-                        usage_core.record_usage("noah_function", str(name or ""))
-                    except Exception:
-                        pass
-
-        return _tracked
+        return track_action_usage(self, executor)
 
     def _configure_usage_runtime(self, cfg: dict) -> None:
         """Apply consent, pause, exclusions and TTL to the active worker/Mind."""
-        mind_cfg = cfg.get("mind") or {}
-        if not isinstance(mind_cfg, dict):
-            mind_cfg = {}
-        usage_cfg = mind_cfg.get("usage_patterns") or {}
-        if not isinstance(usage_cfg, dict):
-            usage_cfg = {}
-        enabled = bool(mind_cfg.get("enabled", True)
-                       and usage_cfg.get("enabled", False))
-        paused = bool(usage_cfg.get("paused", False))
-        monitor_os = bool(usage_cfg.get("monitor_os_apps", True))
-
-        def _setting_int(key: str, default: int, low: int, high: int) -> int:
-            try:
-                value = int(usage_cfg.get(key, default) or default)
-            except (TypeError, ValueError, OverflowError):
-                value = default
-            return max(low, min(high, value))
-
-        idle_after = _setting_int("idle_after_seconds", 120, 30, 3600)
-        retention_days = _setting_int("retention_days", 90, 7, 365)
-        excluded_apps = usage_cfg.get("excluded_apps", [])
-        mind = getattr(self, "_mind", None)
-        evolution = getattr(mind, "evolution", None) if mind is not None else None
-        update_usage = getattr(evolution, "configure_usage_patterns", None)
-
-        def _configure_mind_usage(provider) -> None:
-            if not callable(update_usage):
-                return
-            try:
-                update_usage(
-                    enabled=enabled,
-                    retention_days=retention_days,
-                    usage_provider=provider,
-                )
-            except Exception as exc:
-                journal_log("ядро", "selfdev_mind_config_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-
-        # Revoke analysis consent before waiting on the worker IPC. That stops
-        # an in-flight self-analysis from starting a new usage-derived request.
-        if not enabled:
-            _configure_mind_usage(None)
-
-        client = getattr(self, "_selfdev_usage", None)
-        try:
-            if client is None:
-                from noah.selfdev_core import SelfDevCoreClient
-                data_dir = getattr(self, "_usage_data_dir", None) or app_data_dir()
-                client = SelfDevCoreClient(
-                    data_dir,
-                    getattr(self, "_profile", "default"),
-                    enabled=enabled,
-                    paused=paused,
-                    monitor_os=monitor_os,
-                    idle_after_seconds=idle_after,
-                    retention_days=retention_days,
-                    excluded_apps=excluded_apps,
-                )
-                self._selfdev_usage = client
-                if enabled and monitor_os and not paused and not client.start():
-                    journal_log("ядро", "selfdev_worker_start_error",
-                                detail="worker не запустился; учёт активности пока остановлен",
-                                level="w")
-            else:
-                configure = getattr(client, "configure", None)
-                if callable(configure) and not configure(
-                    enabled=enabled,
-                    paused=paused,
-                    monitor_os=monitor_os,
-                    idle_after_seconds=idle_after,
-                    retention_days=retention_days,
-                    excluded_apps=excluded_apps,
-                ):
-                    journal_log("ядро", "selfdev_worker_config_error",
-                                detail="не удалось применить параметры учёта активности",
-                                level="w")
-        except Exception as exc:
-            journal_log("ядро", "selfdev_worker_config_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-            client = getattr(self, "_selfdev_usage", None)
-
-        if enabled:
-            _configure_mind_usage(
-                getattr(client, "summary", None) if client is not None else None
-            )
+        return configure_usage_runtime(
+            self, cfg, app_data_dir=app_data_dir, journal_log=journal_log,
+        )
 
     def _clear_usage_data(self) -> tuple[bool, int]:
         """Erase active-profile aggregates and reflections as one guarded operation."""
-        mind = getattr(self, "_mind", None)
-        evolution = getattr(mind, "evolution", None) if mind is not None else None
-        busy_lock = getattr(evolution, "_busy", None)
-        acquired = False
-        if busy_lock is not None:
-            try:
-                acquired = busy_lock.acquire(timeout=30.0)
-            except TypeError:
-                acquired = busy_lock.acquire(False)
-            if not acquired:
-                return False, 0
-        try:
-            client = getattr(self, "_selfdev_usage", None)
-            try:
-                aggregates_cleared = bool(client is not None and client.clear())
-            except Exception as exc:
-                journal_log("ядро", "selfdev_aggregates_clear_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-                aggregates_cleared = False
-            reflections_cleared = 0
-            knowledge = getattr(mind, "knowledge", None) if mind is not None else None
-            temporary_knowledge = None
-            if knowledge is None:
-                try:
-                    memory_db = (
-                        Path(getattr(self, "_usage_data_dir", None) or app_data_dir())
-                        / "mind" / "memory.db"
-                    )
-                    memory_profile = str(getattr(self, "_profile", "default") or "default")
-                    if memory_db.is_file():
-                        from noah.mind.memory import KnowledgeStore
-                        temporary_knowledge = KnowledgeStore(
-                            memory_db, profile=memory_profile,
-                        )
-                        knowledge = temporary_knowledge
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_open_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            clear_reflections = getattr(knowledge, "clear_usage_reflections", None)
-            if callable(clear_reflections):
-                try:
-                    reflections_cleared = int(
-                        clear_reflections(profile=getattr(self, "_profile", None)) or 0
-                    )
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_clear_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            if temporary_knowledge is not None:
-                try:
-                    temporary_knowledge.close()
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_close_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            return aggregates_cleared, reflections_cleared
-        finally:
-            if acquired:
-                try:
-                    busy_lock.release()
-                except RuntimeError:
-                    pass
+        return clear_usage_data(
+            self, path_class=Path, app_data_dir=app_data_dir, journal_log=journal_log,
+        )
 
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
@@ -1193,278 +1048,51 @@ class NoahCore:
 
     def _collect_proactive_context(self) -> dict:
         """Собрать срез обстановки для проактивной заботы (ПК, задачи, экран, привычки, полноэкран)."""
-        from noah import DATA_DIR as _data_dir
-
-        prof = self._active_profile()
-        fullscreen_active = False
-        try:
-            from noah.ui.window_perch import (
-                ScreenBounds,
-                enumerate_desktop_windows,
-                is_fullscreen_app_active,
-            )
-            wins = enumerate_desktop_windows()
-            if wins:
+        def _fullscreen_probe() -> bool:
+            try:
+                from noah.ui.window_perch import (
+                    ScreenBounds,
+                    enumerate_desktop_windows,
+                    is_fullscreen_app_active,
+                )
+                wins = enumerate_desktop_windows()
+                if not wins:
+                    return False
                 max_r = max(w.right for w in wins)
                 max_b = max(w.bottom for w in wins)
                 min_l = min(w.left for w in wins)
                 min_t = min(w.top for w in wins)
                 if max_r - min_l >= 800 and max_b - min_t >= 600:
-                    fullscreen_active = is_fullscreen_app_active(
+                    return bool(is_fullscreen_app_active(
                         wins, ScreenBounds(min_l, min_t, max_r, max_b)
-                    )
-        except Exception:
-            pass
+                    ))
+            except Exception:
+                pass
+            return False
 
-        metrics = None
-        try:
-            from noah.home_widgets import collect_system_metrics
-            metrics = collect_system_metrics()
-            self._last_proactive_metrics = metrics
-        except Exception:
-            pass
-
-        pending_cnt = 0
-        upcoming_reminder = None
-        try:
-            if getattr(self, "_reminders", None) is not None:
-                pend_items = self._reminders.pending(limit=20) or []
-                pending_cnt = len(pend_items)
-                if pend_items and isinstance(pend_items[0], dict):
-                    upcoming_reminder = dict(pend_items[0])
-        except Exception:
-            pass
-
-        open_tasks = 0
-        top_task_title = ""
-        parked_title = ""
-        try:
-            from noah.home_widgets import HomeWidgetsStore
-            hw = HomeWidgetsStore(_data_dir, profile=prof).snapshot()
-            open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
-            for tk in (hw.get("tasks") or []):
-                if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):
-                    top_task_title = str(tk.get("title") or "")
-                    break
-            for pk in (hw.get("parked") or []):
-                if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
-                    parked_title = str(pk.get("title") or "")
-                    break
-        except Exception:
-            pass
-
-        screen_activity = None
-        try:
-            if getattr(self, "_screenwatcher", None) is not None and hasattr(self._screenwatcher, "activity_profile"):
-                screen_activity = self._screenwatcher.activity_profile()
-        except Exception:
-            pass
-
-        peak_hour = None
-        try:
-            if getattr(self, "_syswatch", None) is not None and hasattr(self._syswatch, "habits_report"):
-                hr = self._syswatch.habits_report(prof)
-                hrs = hr.get("hours") or {}
-                if int(hr.get("total", 0) or 0) >= 5 and hrs:
-                    peak_hour = int(max(hrs.items(), key=lambda kv: kv[1])[0])
-        except Exception:
-            pass
-
-        uname = ""
-        try:
-            uname = str(self._profile_user_name() or "")
-        except Exception:
-            uname = ""
-
-        return {
-            "metrics": metrics,
-            "fullscreen_active": fullscreen_active,
-            "pending_reminders": pending_cnt,
-            "upcoming_reminder": upcoming_reminder,
-            "open_tasks": open_tasks,
-            "top_task_title": top_task_title,
-            "parked_title": parked_title,
-            "screen_activity": screen_activity,
-            "peak_hour": peak_hour,
-            "user_name": uname,
-            "user_busy": bool(getattr(self, "_chat_busy", False)),
-        }
+        return collect_proactive_context(self, fullscreen_probe=_fullscreen_probe)
 
     def _poll_due_reminders(self, bus) -> None:
         """Проверить наступившие напоминания, занести в архив и отправить уведомление."""
-        if self._reminders is None or bus is None:
-            return
-        try:
-            due_items = self._reminders.due()
-        except Exception:
-            return
-        if not due_items:
-            return
-        for r in due_items:
-            rid = r.get("id")
-            rtext = str(r.get("text", "") or "").strip()
-            rprof = str(r.get("profile", "") or "")
-            try:
-                self._reminders.mark_done(int(rid))
-            except Exception:
-                pass
-            try:
-                self._reminders.notify("Напоминание", rtext, profile=rprof)
-            except Exception:
-                pass
-            journal_log("напоминания", "triggered", detail=f"#{rid}: {rtext[:80]}")
-            bus.send({
-                "type": "notify.show",
-                "title": "Напоминание",
-                "text": rtext,
-                "id": rid,
-                "profile": rprof,
-            })
-        try:
-            bus.send({"type": "reminders.list",
-                      "items": self._reminders.pending(limit=30)})
-            bus.send({"type": "notifications.list",
-                      "items": self._reminders.notifications(limit=60)})
-            bus.send(self._stats_payload())
-        except Exception:
-            pass
+        return poll_due_reminders(self, bus, journal_log=journal_log)
 
     def _poll_companion_life(self, bus) -> None:
         """Фоновая бережная оценка обстановки (Companion Life) с учётом полноэкранных приложений."""
-        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
-            return
-        try:
-            cfg = getattr(self, "_config", None) or {}
-            life_cfg = cfg.get("companion_life") if isinstance(cfg, dict) else {}
-            if not isinstance(life_cfg, dict) or not bool(life_cfg.get("enabled", True)):
-                return
-
-            from noah import DATA_DIR as _data_dir
-            from noah.companion_life import CompanionLifeEngine
-            engine = CompanionLifeEngine(
-                _data_dir,
-                profile=self._active_profile(),
-                config=life_cfg,
-            )
-            ctx = self._collect_proactive_context()
-            ev = engine.evaluate(
-                metrics=ctx.get("metrics"),
-                fullscreen_active=bool(ctx.get("fullscreen_active", False)),
-                pending_reminders=int(ctx.get("pending_reminders", 0) or 0),
-                upcoming_reminder=ctx.get("upcoming_reminder"),
-                user_busy=bool(ctx.get("user_busy", False)),
-                open_tasks=int(ctx.get("open_tasks", 0) or 0),
-                top_task_title=str(ctx.get("top_task_title") or ""),
-                parked_title=str(ctx.get("parked_title") or ""),
-                screen_activity=ctx.get("screen_activity"),
-                peak_hour=ctx.get("peak_hour"),
-                user_name=str(ctx.get("user_name") or ""),
-                force=False,
-            )
-            if ev:
-                journal_log("жизнь", "companion_pulse", detail=f"{ev.get('kind')}: {ev.get('title')}")
-                bus.send({
-                    "type": "companion_life.pulse",
-                    "event": ev,
-                    "mood_state": engine.mood_snapshot(),
-                    "status": engine.status(),
-                })
-            # Фоновый проактивный самоанализ (если пользователь включил evolve и сейчас не занят)
-            if (
-                not ctx.get("user_busy")
-                and not ctx.get("fullscreen_active")
-                and getattr(self, "_mind", None) is not None
-                and hasattr(self._mind, "evolution")
-                and not getattr(self, "_proactive_evo_running", False)
-            ):
-                evo = self._mind.evolution
-                if evo.evolve_enabled():
-                    self._proactive_evo_running = True
-
-                    def _bg_evo() -> None:
-                        try:
-                            res = evo.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
-                            if isinstance(res, dict) and bus is not None:
-                                journal_log("разум", "proactive_evolution_pulse", detail=str(res.get("mode") or "bg"))
-                                new_cnt = int(res.get("new_ideas_count", 0) or 0)
-                                idea_ttl = str(res.get("latest_idea_title") or "").strip()
-                                st_cur = engine.status()
-                                if (
-                                    new_cnt > 0
-                                    and not st_cur.get("quiet_now")
-                                    and not st_cur.get("dnd_active")
-                                ):
-                                    ev_idea = {
-                                        "kind": "selfdev_idea",
-                                        "title": f"Новая идея саморазвития ({new_cnt})" if new_cnt > 1 else "Новая идея саморазвития",
-                                        "text": (
-                                            f"В фоновом самоанализе родилась идея: «{idea_ttl}»."
-                                            if idea_ttl
-                                            else "Фоновый самоанализ подготовил предложения по улучшению в разделе «Разум»."
-                                        ),
-                                        "emotion": "curious",
-                                        "ts": time.time(),
-                                        "suggested_action": {
-                                            "label": "Открыть Разум",
-                                            "action_type": "switch_page",
-                                            "payload": {"page": "mind"},
-                                        },
-                                    }
-                                    bus.send({
-                                        "type": "companion_life.pulse",
-                                        "event": ev_idea,
-                                        "mood_state": engine.mood_snapshot(),
-                                        "status": st_cur,
-                                    })
-                        except Exception:
-                            pass
-                        finally:
-                            self._proactive_evo_running = False
-
-                    threading.Thread(target=_bg_evo, daemon=True, name="noah-proactive-evo").start()
-        except Exception:
-            pass
+        return poll_companion_life(
+            self,
+            bus,
+            journal_log=journal_log,
+            os_module=os,
+            threading_module=threading,
+            time_module=time,
+        )
 
     def _poll_workflows(self, bus) -> None:
         """Тихий неблокирующий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
-        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
-            return
-        if getattr(self, "_workflows_polling", False):
-            return
-        self._workflows_polling = True
-
-        def _run_wf_poll() -> None:
-            try:
-                from noah import DATA_DIR as _data_dir
-                from noah.workflow_builder import WorkflowEngine
-
-                eng = WorkflowEngine(_data_dir)
-                wfs = eng.list_workflows()
-                if not wfs:
-                    return
-                metrics = None
-                try:
-                    from noah.home_widgets import collect_system_metrics
-                    metrics = collect_system_metrics()
-                except Exception:
-                    pass
-                runs = eng.poll_triggers(metrics=metrics)
-                for r in runs:
-                    journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
-                    bus.send({
-                        "type": "automation.result",
-                        "ok": bool(r.get("ok")),
-                        "action": "wf_trigger",
-                        "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
-                        "workflows": eng.list_workflows(),
-                        "last_run": r,
-                    })
-            except Exception:
-                pass
-            finally:
-                self._workflows_polling = False
-
-        threading.Thread(target=_run_wf_poll, daemon=True, name="noah-workflows-poll").start()
+        return poll_workflows(
+            self, bus, journal_log=journal_log, os_module=os,
+            threading_module=threading,
+        )
 
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
