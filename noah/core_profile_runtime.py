@@ -1,4 +1,4 @@
-"""Profile bindings, switching, editing, and deletion."""
+"""Profile resolution, bindings, switching, editing, and deletion."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,6 +23,14 @@ def profile_user_name(core: Any) -> str:
         return str(data.get(self._profile, {}).get("user_name", "") or "")
     except Exception:
         return ""
+
+
+def get_active_profile(core: Any) -> str:
+    """Resolve the profile ID configured as active, preserving its stored value."""
+    self = core
+    profiles = self._config.get("profiles", {})
+    active_name = str(profiles.get("active", "default"))
+    return active_name
 
 
 def profile_bindings(core: Any, name: str | None = None) -> dict:

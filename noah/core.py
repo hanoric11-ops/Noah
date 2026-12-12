@@ -121,6 +121,7 @@ from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
     edit_profile,
+    get_active_profile as _get_active_profile_runtime,
     profile_bindings,
     profile_user_name,
     profiles_known,
@@ -525,15 +526,13 @@ class NoahCore:
         и напоминания снова попадают в профиль «default», а не в мусорный
         «_default», который не совпадает ни с одним профилем из config.json.
         """
-        profiles = self._config.get("profiles", {})
-        active_name = str(profiles.get("active", "default"))
         # v0.30.1: профиль — это ИМЯ профиля из config (active), а не
         # «имя_актив». Раньше возвращалось f"{name}_{active_name}" — и
         # память диалогов клалась под личным именем профиля, а панель смотрела в
         # profiles.data["default"] и в memory.sessions под своим ключом —
         # профили не сходились, знакомство не запоминалось. Теперь имя
         # хозяина живёт В config (user_name), а ключ памяти — active.
-        return active_name
+        return _get_active_profile_runtime(self)
     
     def _get_context_messages(self, raw_msgs) -> list[dict]:
         """Преобразует сырые сообщения в формат контекста для модели."""

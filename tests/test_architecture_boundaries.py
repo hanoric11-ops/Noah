@@ -441,6 +441,21 @@ def test_isolated_supervisor_facade_preserves_core_os_patch_point(
     }
 
 
+def test_get_active_profile_facade_preserves_runtime_patch_point(monkeypatch):
+    from noah import core
+
+    captured = {}
+    monkeypatch.setattr(
+        core,
+        "_get_active_profile_runtime",
+        lambda instance: captured.update(instance=instance) or "profile-x",
+    )
+    fake_core = object()
+
+    assert core.NoahCore._get_active_profile(fake_core) == "profile-x"
+    assert captured == {"instance": fake_core}
+
+
 def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
     from noah import core
 
