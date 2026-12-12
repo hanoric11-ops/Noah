@@ -190,6 +190,7 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_file_runtime.py",
         "core_init_runtime.py",
         "core_integrations_runtime.py",
+        "core_infrastructure_runtime.py",
         "core_lifecycle_runtime.py",
         "core_mind_runtime.py",
     ):
@@ -261,6 +262,37 @@ def test_optional_integration_facade_preserves_core_app_data_dir_patch_point(mon
     assert captured == {
         "instance": fake_core,
         "ports": {"app_data_dir": patched_data_dir},
+    }
+
+
+def test_infrastructure_init_facade_preserves_core_patch_points(monkeypatch, tmp_path):
+    from noah import core
+
+    captured = {}
+    patched_factory = object()
+    patched_log = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_infrastructure_runtime",
+        lambda instance, data_dir, **ports: captured.update(
+            instance=instance,
+            data_dir=data_dir,
+            ports=ports,
+        ),
+    )
+    monkeypatch.setattr(core, "FileIndex", patched_factory)
+    monkeypatch.setattr(core, "journal_log", patched_log)
+
+    fake_core = object()
+    core.NoahCore._initialize_infrastructure_services(fake_core, tmp_path)
+
+    assert captured == {
+        "instance": fake_core,
+        "data_dir": tmp_path,
+        "ports": {
+            "file_index_factory": patched_factory,
+            "journal_log_fn": patched_log,
+        },
     }
 
 

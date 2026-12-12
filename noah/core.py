@@ -99,6 +99,9 @@ from noah.core_file_runtime import (
 )
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
 from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
+from noah.core_infrastructure_runtime import (
+    initialize_infrastructure as _initialize_infrastructure_runtime,
+)
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
 from noah.core_mind_runtime import (
     confirm_mind_startup as _confirm_mind_startup_runtime,
@@ -284,80 +287,9 @@ class NoahCore:
             journal_log("ядро", "actions_registry_error",
                         detail=f"{type(exc).__name__}: {exc}", level="e")
 
-        # v0.30.4 «Задачи подключены»: TaskManager (4 параллельные задачи
-        # по закону хозяина) определялся, но НИКОГДА не создавался —
-        # SystemWatcher (мониторинг CPU/RAM/сети), Supervisor (белый
-        # список сети + DLP) и пульс саморазвития (selfdev) жили как
-        # мёртвый код. Теперь ядро создаёт все три и передаёт в
-        # TaskManager, который запускает их и следит за живучестью.
-        self._supervisor = None
-        self._supervisor_proc = None
-        self._supervisor_ipc = None
-        self._syswatch = None
-        self._tasks = None
-        self._screenwatcher = None
-        try:
-            from noah.supervisor import Supervisor, adapt_whitelist_from_config
-            self._supervisor = Supervisor(data_dir=_data_dir)
-            self._supervisor_ipc = self._connect_isolated_supervisor(_data_dir)
-            try:
-                adapt_whitelist_from_config(self._config, who="core_startup")
-            except Exception:
-                pass
-        except Exception as exc:
-            journal_log("ядро", "supervisor_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        try:
-            from noah.systemwatch import SystemWatcher
-            self._syswatch = SystemWatcher(data_dir=_data_dir)
-        except Exception as exc:
-            journal_log("ядро", "systemwatch_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        try:
-            from noah.tasks import TaskManager
-            self._tasks = TaskManager(
-                supervisor=self._supervisor,
-                systemwatch=self._syswatch,
-                data_dir=_data_dir,
-                mind=self._mind,
-            )
-        except Exception as exc:
-            journal_log("ядро", "taskmanager_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        # v0.30.5: запускаем Наблюдатель экрана (зрение) — раньше он никогда
-        # не создавался в ядре, поэтому «что на экране?» и журнал изменений
-        # всегда говорили «не активировано». Теперь при старте ядра
-        # ScreenWatcher запускается и подхватывается действиями зрения.
-        try:
-            from noah.screensense import ScreenWatcher
-            self._screenwatcher = ScreenWatcher(
-                cfg=self._config,
-                data_dir=_data_dir,
-                on_change=lambda ts, diff: (
-                    self._bus.send({
-                        "type": "screen.changed",
-                        "ts": ts, "diff": round(diff, 1),
-                    }) if getattr(self, "_bus", None) is not None else None
-                ),
-            )
-        except Exception as exc:
-            journal_log("ядро", "screensense_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-
-        self._fileindex = None
-        try:
-            self._fileindex = FileIndex(
-                _data_dir / "fileindex.db",
-                cfg=self._config.get("files"),
-            )
-            try:
-                from noah.actions.files import set_file_index
-                set_file_index(self._fileindex)
-            except Exception:
-                pass
-        except Exception as exc:
-            journal_log("ядро", "fileindex_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
+        # Optional monitoring and background services are initialized by the
+        # infrastructure runtime, preserving their historical startup order.
+        self._initialize_infrastructure_services(_data_dir)
 
         self._chat_cancel_event = threading.Event()
         self._chat_lock = threading.Lock()
@@ -388,6 +320,15 @@ class NoahCore:
     def _initialize_optional_integrations(self) -> None:
         """Compatibility facade for optional context and agent integrations."""
         _initialize_integrations_runtime(self, app_data_dir=app_data_dir)
+
+    def _initialize_infrastructure_services(self, data_dir: Path) -> None:
+        """Compatibility facade for supervisor, watchers, tasks, and FileIndex."""
+        _initialize_infrastructure_runtime(
+            self,
+            data_dir,
+            file_index_factory=FileIndex,
+            journal_log_fn=journal_log,
+        )
 
     def _initialize_mind(self) -> None:
         """Compatibility facade for optional Mind and boot recovery setup."""
