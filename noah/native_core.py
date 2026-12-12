@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import array
 import ctypes
 import math
 import operator
@@ -236,12 +237,32 @@ def native_status() -> dict[str, Any]:
     }
 
 
+def _ctypes_i16_array(
+    values: list[int] | tuple[int, ...],
+    count: int | None = None,
+):
+    """Build a native int16 buffer without per-sample ctypes argument packing."""
+    n = len(values) if count is None else count
+    if n <= 0:
+        return (ctypes.c_int16 * 0)()
+    source = values if n == len(values) else values[:n]
+    try:
+        packed = array.array("h", source)
+    except (OverflowError, TypeError, ValueError):
+        packed = None
+    if packed is not None and packed.itemsize == ctypes.sizeof(ctypes.c_int16):
+        return (ctypes.c_int16 * n).from_buffer(packed)
+    # Preserve ctypes' existing coercion/wrapping for out-of-range or unusual
+    # int-convertible inputs; the fast path covers the normal signed-PCM16 case.
+    return (ctypes.c_int16 * n)(*[int(source[i]) for i in range(n)])
+
+
 def rms_i16(samples: list[int] | tuple[int, ...]) -> float:
     n = len(samples)
     if n == 0:
         return 0.0
     if _NAT.io is not None:
-        arr = (ctypes.c_int16 * n)(*[int(x) for x in samples])
+        arr = _ctypes_i16_array(samples)
         return float(_NAT.io.noah_io_rms_i16(arr, n))
     acc = sum(float(int(x)) * float(int(x)) for x in samples)
     return math.sqrt(acc / n)
@@ -424,7 +445,7 @@ def vad_active_i16(samples: list[int] | tuple[int, ...], threshold_rms: float = 
         return False
     if _NAT.io is not None:
         n = len(samples)
-        arr = (ctypes.c_int16 * n)(*[int(x) for x in samples])
+        arr = _ctypes_i16_array(samples)
         return bool(_NAT.io.noah_io_vad_active_i16(arr, n, float(threshold_rms)))
     return rms_i16(samples) >= float(threshold_rms)
 
@@ -439,8 +460,8 @@ def aec_subtract_i16(
         return []
     g = max(0.0, min(2.0, float(gain)))
     if _NAT.io is not None:
-        a_m = (ctypes.c_int16 * n)(*[int(mic[i]) for i in range(n)])
-        a_r = (ctypes.c_int16 * n)(*[int(ref[i]) for i in range(n)])
+        a_m = _ctypes_i16_array(mic, n)
+        a_r = _ctypes_i16_array(ref, n)
         a_o = (ctypes.c_int16 * n)()
         _NAT.io.noah_io_aec_subtract_i16(a_m, a_r, a_o, n, g)
         return [int(a_o[i]) for i in range(n)]

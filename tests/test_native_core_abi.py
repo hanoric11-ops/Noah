@@ -24,6 +24,17 @@ def _stub_library(abi_symbol: str, required_symbols: tuple[str, ...], version: i
     return lib
 
 
+def test_native_i16_buffer_preserves_ctypes_coercion():
+    from noah import native_core
+
+    assert list(native_core._ctypes_i16_array([0, -1, 32767, -32768])) == [
+        0, -1, 32767, -32768,
+    ]
+    assert list(native_core._ctypes_i16_array([32768, -32769])) == [-32768, 32767]
+    assert list(native_core._ctypes_i16_array([1.9, -2.9])) == [1, -2]
+    assert list(native_core._ctypes_i16_array((10, 20, 30), count=2)) == [10, 20]
+
+
 def test_python_file_count_fallback_preserves_relative_walk_depth(tmp_path, monkeypatch):
     from pathlib import Path
 
