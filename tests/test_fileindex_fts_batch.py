@@ -143,6 +143,7 @@ def test_batch_fts_detects_rows_added_after_scan_snapshot(tmp_path, monkeypatch)
     monkeypatch.setattr(index, "_scan_dir", _scan_after_external_insert)
     try:
         index._scan_all()
+        assert index._count == 1
         with index._lock:
             fts_rows = index._conn.execute(
                 "SELECT COUNT(*) FROM files_fts WHERE path = ?", (str(report),),

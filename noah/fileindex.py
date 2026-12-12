@@ -6,10 +6,9 @@
 и не нагружает систему (хозяин просил «не нагружая»).
 
 Как строится без нагрузки:
-  • фоновой поток-демон, по одной папке за шаг, с паузами (0.12 с);
-  • os.scandir вместо рекурсивного walk — минимум системных вызовов;
+  • фоновый поток-демон, os.scandir и небольшие паузы между каталогами;
   • известные «тяжёлые» папки пропускаем (Windows, AppData, node_modules…);
-  • предел количества файлов (index_max_files, по умолчанию 80 000);
+  • index_max_files ограничивает число сохранённых записей (0 по умолчанию — без потолка);
   • повторное сканирование — только новые/изменившиеся пути (mtime);
   • при запуске индекс читается из data/fileindex.db — мгновенный старт.
 
@@ -114,6 +113,16 @@ RESCHEDULE_S = 1800.0        # полная «перепроверка» раз 
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
 _FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
 _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense matches.
+
+
+def _path_is_within(path: str | Path, root: str | Path) -> bool:
+    """Return whether path is lexically beneath root, without touching the filesystem."""
+    try:
+        root_abs = os.path.normcase(os.path.abspath(os.fspath(root)))
+        path_abs = os.path.normcase(os.path.abspath(os.fspath(path)))
+        return os.path.commonpath((root_abs, path_abs)) == root_abs
+    except (OSError, ValueError):
+        return False
 
 
 # ================================================================ v0.9.2: умный запрос
@@ -331,7 +340,8 @@ class FileIndex:
 
         При rebuild не обнуляем таблицу до окончания прохода — поиск
         продолжает отвечать мгновенно, а пропавшие с диска пути удаляются
-        после завершения обхода (prune).
+        после полного обхода. При ошибке или остановке удаление пропускается;
+        для временно недоступного корня его прежние записи сохраняются.
         """
         if rebuild:
             self._rebuild_pending = True
@@ -725,22 +735,23 @@ class FileIndex:
                 body = self._read_snippet_for_fts(path, ext, int(size or 0))
                 fts_rows.append((path, name, body))
         with self._lock:
-            preexisting_paths = {
-                row[0] for row in fts_rows
-                if row[0] in existing_mtimes
-            }
             untracked_paths = [
-                row[0] for row in fts_rows
+                row[0] for row in rows_snapshot
                 if row[0] not in existing_mtimes
             ]
+            preexisting_db_paths: set[str] = set()
             if untracked_paths:
                 placeholders = ",".join("?" for _ in untracked_paths)
-                preexisting_paths.update(
+                preexisting_db_paths.update(
                     row[0] for row in self._conn.execute(
                         f"SELECT path FROM files WHERE path IN ({placeholders})",
                         untracked_paths,
                     ).fetchall()
                 )
+            preexisting_paths = {
+                row[0] for row in fts_rows
+                if row[0] in existing_mtimes or row[0] in preexisting_db_paths
+            }
             self._conn.executemany(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -765,44 +776,64 @@ class FileIndex:
                     fts_rows,
                 )
             self._conn.commit()
-        for row in rows_snapshot:
-            p = row[0]
-            if p not in existing_mtimes:
-                self._count += 1
-            existing_mtimes[p] = float(row[7])
+            for row in rows_snapshot:
+                p = row[0]
+                if p not in existing_mtimes and p not in preexisting_db_paths:
+                    self._count += 1
+                existing_mtimes[p] = float(row[7])
 
     def _scan_all(self, prune: bool = False) -> None:
         self._roots_cache = self.roots()
         with self._lock:
             rows_mt = self._conn.execute("SELECT path, mtime FROM files").fetchall()
-        existing_mtimes: dict[str, float] = {r[0]: float(r[1] or 0.0) for r in rows_mt}
-        self._count = len(existing_mtimes)
+            existing_mtimes: dict[str, float] = {
+                r[0]: float(r[1] or 0.0) for r in rows_mt
+            }
+            self._count = len(existing_mtimes)
         count = 0
         seen: set[str] | None = set() if prune else None
         done_roots: set[str] = set()
         batch: list[tuple] = []
+        pending_new_paths: set[str] = set()
         scanned_any_root = False
+        scan_complete = [True] if prune else None
         for root in self._roots_cache:
             if self._stop.is_set():
+                if scan_complete is not None:
+                    scan_complete[0] = False
                 return
             try:
                 if not root.exists():
+                    # A temporarily unavailable drive/root must not make its
+                    # previously indexed files look stale during a rebuild.
+                    if seen is not None:
+                        seen.update(
+                            indexed_path for indexed_path in existing_mtimes
+                            if _path_is_within(indexed_path, root)
+                        )
                     continue
             except OSError:
+                if scan_complete is not None:
+                    scan_complete[0] = False
                 continue
             scanned_any_root = True
             count += self._scan_dir(
                 root, depth=0, seen=seen,
                 done_roots=done_roots, existing_mtimes=existing_mtimes, batch=batch,
+                scan_complete=scan_complete, pending_new_paths=pending_new_paths,
             )
             try:
                 done_roots.add(os.path.normcase(os.path.abspath(str(root))))
             except Exception:
                 pass
             self._flush_batch(batch, existing_mtimes)
+            pending_new_paths.clear()
             time.sleep(SCAN_PAUSE_S)
         self._flush_batch(batch, existing_mtimes)
-        if prune and scanned_any_root and seen is not None and not self._stop.is_set():
+        pending_new_paths.clear()
+        if (prune and scanned_any_root and seen is not None
+                and scan_complete is not None and scan_complete[0]
+                and not self._stop.is_set()):
             with self._lock:
                 rows = self._conn.execute("SELECT path FROM files").fetchall()
                 stale = [(r[0],) for r in rows if r[0] not in seen]
@@ -817,11 +848,18 @@ class FileIndex:
     def _scan_dir(self, d: str | Path, depth: int, seen: set[str] | None = None,
                   done_roots: set[str] | None = None,
                   existing_mtimes: dict[str, float] | None = None,
-                  batch: list[tuple] | None = None) -> int:
-        if self._stop.is_set() or depth > self._depth:
+                  batch: list[tuple] | None = None,
+                  scan_complete: list[bool] | None = None,
+                  pending_new_paths: set[str] | None = None) -> int:
+        if self._stop.is_set():
+            if scan_complete is not None:
+                scan_complete[0] = False
+            return 0
+        if depth > self._depth:
             return 0
         n = 0
         mt_map = existing_mtimes if existing_mtimes is not None else {}
+        pending_paths = pending_new_paths if pending_new_paths is not None else set()
         try:
             with os.scandir(d) as it:
                 for entry in it:
@@ -836,7 +874,19 @@ class FileIndex:
                             if seen is not None:
                                 seen.add(entry.path)
                             prev_mt = mt_map.get(entry.path)
-                            if prev_mt is None or abs(prev_mt - st.st_mtime) >= 1.0:
+                            is_new = prev_mt is None
+                            within_file_limit = not (
+                                is_new
+                                and entry.path not in pending_paths
+                                and self._max_files > 0
+                                and self._count + len(pending_paths) >= self._max_files
+                            )
+                            if (is_new and entry.path in pending_paths):
+                                # The same path can be reached through overlapping roots.
+                                within_file_limit = False
+                            if within_file_limit and (
+                                is_new or abs(prev_mt - st.st_mtime) >= 1.0
+                            ):
                                 if batch is not None:
                                     parent = os.path.dirname(entry.path)
                                     batch.append((
@@ -846,15 +896,16 @@ class FileIndex:
                                         parent, parent.lower(),
                                         int(st.st_size), st.st_mtime,
                                     ))
+                                    if is_new:
+                                        pending_paths.add(entry.path)
                                     if len(batch) >= _INDEX_WRITE_BATCH_ROWS:
                                         self._flush_batch(batch, mt_map)
+                                        pending_paths.clear()
                                 else:
                                     self._upsert(entry.path, entry.name, st)
                             n += 1
                             if n % 250 == 0:
                                 time.sleep(SCAN_PAUSE_S)
-                            if self._max_files > 0 and self._count >= self._max_files:
-                                return n
                         elif is_dir:
                             if done_roots:
                                 norm_d = os.path.normcase(os.path.abspath(entry.path))
@@ -862,13 +913,17 @@ class FileIndex:
                                     continue
                             n += self._scan_dir(
                                 entry.path, depth + 1, seen=seen,
-                                done_roots=done_roots, existing_mtimes=mt_map, batch=batch,
+                                done_roots=done_roots, existing_mtimes=mt_map,
+                                batch=batch, scan_complete=scan_complete,
+                                pending_new_paths=pending_paths,
                             )
-                            if self._max_files > 0 and self._count >= self._max_files:
-                                return n
                     except OSError:
+                        if scan_complete is not None:
+                            scan_complete[0] = False
                         continue
         except OSError:
+            if scan_complete is not None:
+                scan_complete[0] = False
             return n
         return n
 

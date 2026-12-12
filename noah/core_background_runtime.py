@@ -92,47 +92,6 @@ def collect_proactive_context(core: Any, *, fullscreen_probe: Callable[[], bool]
     }
 
 
-def poll_due_reminders(core: Any, bus: Any, *, journal_log: Callable[..., Any]) -> None:
-    """Implementation delegated by the compatible NoahCore method."""
-    self = core
-    if self._reminders is None or bus is None:
-        return
-    try:
-        due_items = self._reminders.due()
-    except Exception:
-        return
-    if not due_items:
-        return
-    for r in due_items:
-        rid = r.get("id")
-        rtext = str(r.get("text", "") or "").strip()
-        rprof = str(r.get("profile", "") or "")
-        try:
-            self._reminders.mark_done(int(rid))
-        except Exception:
-            pass
-        try:
-            self._reminders.notify("Напоминание", rtext, profile=rprof)
-        except Exception:
-            pass
-        journal_log("напоминания", "triggered", detail=f"#{rid}: {rtext[:80]}")
-        bus.send({
-            "type": "notify.show",
-            "title": "Напоминание",
-            "text": rtext,
-            "id": rid,
-            "profile": rprof,
-        })
-    try:
-        bus.send({"type": "reminders.list",
-                  "items": self._reminders.pending(limit=30)})
-        bus.send({"type": "notifications.list",
-                  "items": self._reminders.notifications(limit=60)})
-        bus.send(self._stats_payload())
-    except Exception:
-        pass
-
-
 def poll_companion_life(core: Any, bus: Any, *, journal_log: Callable[..., Any], os_module: Any, threading_module: Any, time_module: Any) -> None:
     """Implementation delegated by the compatible NoahCore method."""
     self = core

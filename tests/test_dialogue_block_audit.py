@@ -934,6 +934,20 @@ def test_all_query_types_language_code_cjk_quick_reply_and_tool_limit(tmp_path, 
     assert _needs_russian_retry("你好！", "переведи на китайский слово привет", "ru") is False
     assert _needs_russian_retry("这是一个错误的中文回复。", "какая сегодня погода", "ru") is True
 
+    # Legacy core-level patch seams still feed the extracted implementation.
+    class _AlwaysCjk:
+        def search(self, _text):
+            return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core_mod, "_CJK_RE_CORE", _AlwaysCjk())
+        patch.setattr(core_mod, "_user_asked_cjk", lambda _text: True)
+        assert _needs_russian_retry(
+            "A sufficiently long English answer with many letters.",
+            "какой-то русский вопрос",
+            "ru",
+        ) is False
+
     # 2) _quick_reply: "привет, Ной" срабатывает; "да"/"нет"/"ок" после реплики ассистента не заглушаются
     assert _quick_reply("привет ной") is not None
     assert _quick_reply("да", has_prev_assistant=False) == "Понял."

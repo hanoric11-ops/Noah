@@ -104,6 +104,17 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     rms_nat = nc.rms_i16(samples)
     vad_nat = nc.vad_active_i16(samples, threshold_rms=800.0)
     aec_nat = nc.aec_subtract_i16(samples, ref, gain=0.8)
+    # Python's round() uses ties-to-even; the native AEC path must match at
+    # exact half-integer results instead of std::llround()'s ties-away rule.
+    tie_mic = [0, 0, 1, 1, 2, 2, 3, 3]
+    tie_ref = [1, -1, 1, -1, 1, -1, 1, -1]
+    aec_ties_nat = nc.aec_subtract_i16(tie_mic, tie_ref, gain=0.5)
+    assert aec_ties_nat == [0, 0, 0, 2, 2, 2, 2, 4]
+    edge_gains = (float("nan"), float("inf"), -float("inf"))
+    aec_gain_edges_nat = [
+        nc.aec_subtract_i16(tie_mic, tie_ref, gain=gain)
+        for gain in edge_gains
+    ]
     fnv_nat = nc.fast_fnv1a("Ной Native Core 2026")
     cnt_nat = nc.count_files_fast(probe_dir)
     cnt_depth1_nat = nc.count_files_fast(probe_dir, max_depth=1)
@@ -150,6 +161,11 @@ def test_native_core_build_and_parity_with_python_fallback(tmp_path, monkeypatch
     assert abs(rms_nat - nc.rms_i16(samples)) < 1e-6
     assert vad_nat is nc.vad_active_i16(samples, threshold_rms=800.0)
     assert aec_nat == nc.aec_subtract_i16(samples, ref, gain=0.8)
+    assert aec_ties_nat == nc.aec_subtract_i16(tie_mic, tie_ref, gain=0.5)
+    assert aec_gain_edges_nat == [
+        nc.aec_subtract_i16(tie_mic, tie_ref, gain=gain)
+        for gain in edge_gains
+    ]
     assert fnv_nat == nc.fast_fnv1a("Ной Native Core 2026")
     assert cnt_nat == 3
     assert cnt_nat == nc.count_files_fast(probe_dir)

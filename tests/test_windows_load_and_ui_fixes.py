@@ -535,9 +535,9 @@ def test_llama_server_no_warmup_low_priority_and_cloud_first_defer(tmp_path, mon
     assert ls.should_warmup_on_start(heavy, {"mode": "gpu"}, {"warmup_on_start": False}) is False
     assert ls.should_warmup_on_start(heavy, {"mode": "gpu"}, {"warmup_on_start": True}) is True
 
-    core_src = Path("noah/core.py").read_text(encoding="utf-8")
-    assert 'route_mode=cloud_first' in core_src
-    assert 'os.environ.get("PYTEST_CURRENT_TEST")' in core_src
+    service_src = Path("noah/core_service_runtime.py").read_text(encoding="utf-8")
+    assert 'route_mode=cloud_first' in service_src
+    assert 'os.environ.get("PYTEST_CURRENT_TEST")' in service_src
 
     tasks_src = Path("noah/tasks.py").read_text(encoding="utf-8")
     assert "30.0" in tasks_src
