@@ -1110,6 +1110,57 @@ def test_chat_language_policy_uses_legacy_core_monkeypatch_seams(tmp_path, monke
     core._memory.close()
 
 
+def test_chat_error_recovery_uses_legacy_journal_hook_and_keeps_guardian_block(tmp_path, monkeypatch):
+    import noah.core as core_mod
+    import noah.supervisor as supervisor_mod
+
+    core, _cfgmod = _make_stub_core(tmp_path, monkeypatch)
+    core._config.setdefault("helix", {})["trace_enabled"] = False
+    core._journal_file = "journal.log"
+    logged = []
+    monkeypatch.setattr(
+        core_mod,
+        "journal_log",
+        lambda *args, **kwargs: logged.append((args, kwargs)),
+    )
+
+    def _overflow(*_args, **_kwargs):
+        raise RuntimeError("Контекст переполнен")
+
+    core._router.chat = _overflow
+    response = core._do_chat(
+        [{"role": "user", "content": "Проверь отображение ошибки переполнения контекста"}],
+        scope_profile="guest",
+        scope_tier="verified",
+        bypass_cache=True,
+    )
+    assert response["ok"] is False
+    assert "num_ctx) = 4096" in response["content"]
+    assert len(logged) == 1
+    assert logged[0][0] == ("ядро", "error_router_chat")
+    assert logged[0][1]["detail"].endswith("RuntimeError: Контекст переполнен")
+
+    def _guardian_error(*_args, **_kwargs):
+        raise RuntimeError("tool not in the guardian whitelist")
+
+    core._router.chat = _guardian_error
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            supervisor_mod,
+            "find_whitelist_block_in_exception",
+            lambda _exc: "Заблокировано Надзирателем",
+        )
+        blocked = core._do_chat(
+            [{"role": "user", "content": "Проверь границу политики Надзирателя"}],
+            scope_profile="guest",
+            scope_tier="verified",
+            bypass_cache=True,
+        )
+    assert blocked == {"role": "assistant", "content": "Заблокировано Надзирателем"}
+    assert len(logged) == 1
+    core._memory.close()
+
+
 def test_mind_preprocess_idea_id_and_ollama_json_tool_filter(tmp_path):
     """Проверка Mind preprocess выбора точного номера идеи и фильтра _json_tool_calls в Ollama."""
     from noah.mind import Mind
