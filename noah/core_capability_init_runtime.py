@@ -74,3 +74,45 @@ def action_registry_entries() -> list:
         return list(REGISTRY.values())
     except Exception:
         return []
+
+
+def quick_run(core: Any, name: str, args: dict | None = None) -> dict:
+    """Execute a quick action after applying its configured permission risk."""
+    self = core
+    act_args = dict(args or {})
+    try:
+        from noah.actions import effective_risk, execute as execute_action
+        if effective_risk(str(name), act_args, self._config) == "deny":
+            return {
+                "ok": False,
+                "action": str(name),
+                "args": act_args,
+                "quick": True,
+                "result": f"Действие «{name}» запрещено настройками разрешений.",
+            }
+        result = execute_action(str(name), act_args)
+        result_text = str(result)
+        lowered_result = result_text.lower()
+        ok = not (
+            result_text.startswith((
+                "Неизвестное действие", "Ошибка выполнения", "Неверные параметры",
+                "Не удалось ", "Ошибка:", "Пути «",
+            ))
+            or "не найдена:" in lowered_result
+            or "не установлен" in lowered_result
+        )
+        return {
+            "ok": ok,
+            "action": str(name),
+            "args": act_args,
+            "quick": True,
+            "result": result_text[:300],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "action": str(name),
+            "args": act_args,
+            "quick": True,
+            "result": f"Ошибка: {exc}",
+        }

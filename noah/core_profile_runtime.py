@@ -33,6 +33,16 @@ def get_active_profile(core: Any) -> str:
     return active_name
 
 
+def active_language(core: Any) -> str:
+    """Resolve the active profile language, falling back to the voice setting."""
+    self = core
+    try:
+        from noah.i18n import get_language
+        return get_language(self._config, profile=self._profile)
+    except Exception:
+        return str(((self._config.get("voice") or {}).get("language") or "ru")).strip() or "ru"
+
+
 def profile_bindings(core: Any, name: str | None = None) -> dict:
     """Implementation delegated by the compatible NoahCore method."""
     self = core

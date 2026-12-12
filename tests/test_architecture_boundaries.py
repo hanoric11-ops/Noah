@@ -390,6 +390,50 @@ def test_capability_runtime_facades_preserve_core_patch_points(monkeypatch):
     ]
 
 
+def test_remaining_helper_facades_preserve_runtime_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    quick_result = {"ok": True}
+    language_result = "fr"
+    parsed_steps = [{"text": "step", "target": "step"}]
+    args = {"url": "https://example.test"}
+    monkeypatch.setattr(
+        core,
+        "_quick_run_runtime",
+        lambda instance, name, values=None: calls.append(
+            ("quick_run", instance, name, values)
+        ) or quick_result,
+    )
+    monkeypatch.setattr(
+        core,
+        "_active_language_runtime",
+        lambda instance: calls.append(("active_language", instance)) or language_result,
+    )
+    monkeypatch.setattr(
+        core,
+        "_parse_steps_runtime",
+        lambda raw: calls.append(("parse_steps", raw)) or parsed_steps,
+    )
+    monkeypatch.setattr(
+        core,
+        "_set_bg_active_runtime",
+        lambda instance, active: calls.append(("background_active", instance, active)),
+    )
+
+    fake_core = object()
+    assert core.NoahCore._quick_run(fake_core, "open_url", args) is quick_result
+    assert core.NoahCore._active_language(fake_core) == language_result
+    assert core.NoahCore._parse_steps("legacy steps") is parsed_steps
+    assert core.NoahCore._set_bg_active(fake_core, True) is None
+    assert calls == [
+        ("quick_run", fake_core, "open_url", args),
+        ("active_language", fake_core),
+        ("parse_steps", "legacy steps"),
+        ("background_active", fake_core, True),
+    ]
+
+
 def test_runtime_state_facade_preserves_core_threading_patch_point(monkeypatch):
     from noah import core
 

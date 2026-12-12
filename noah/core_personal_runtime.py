@@ -333,6 +333,16 @@ def personal_mutate(core: Any, action: str, message: dict, *, app_data_dir: Call
                 "message": f"Ошибка: {exc}"}
 
 
+def parse_steps(raw) -> list[dict]:
+    """Split the legacy newline-separated skill steps into text/target items."""
+    steps = []
+    for line in str(raw or "").splitlines():
+        line = line.strip()
+        if line:
+            steps.append({"text": line, "target": line})
+    return steps
+
+
 def run_skill_steps(core: Any, sk: dict) -> list[str]:
     """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
     self = core
