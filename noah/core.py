@@ -64,6 +64,7 @@ from noah.core_message_runtime import process_non_chat_message
 from noah.core_dispatch_runtime import handle_message as _handle_message_runtime
 from noah.core_home_runtime import dispatch_home_action
 from noah.core_personal_runtime import (
+    parse_steps as _parse_steps_runtime,
     personal_chat_fast,
     personal_list,
     personal_mutate,
@@ -72,12 +73,16 @@ from noah.core_personal_runtime import (
 )
 from noah.core_background_runtime import (
     collect_proactive_context,
+    set_background_active as _set_bg_active_runtime,
     poll_companion_life,
     poll_workflows,
 )
 from noah.core_capability_init_runtime import (
+    action_registry_entries as _actions_registry_runtime,
     initialize_action_registry as _initialize_action_registry_runtime,
     initialize_skills as _initialize_skills_runtime,
+    quick_run as _quick_run_runtime,
+    skills_context as _skills_context_runtime,
 )
 from noah.core_reminder_runtime import (
     mutate_reminder,
@@ -113,14 +118,17 @@ from noah.core_mind_runtime import (
     confirm_mind_startup as _confirm_mind_startup_runtime,
     handle_mind_tool as _handle_mind_tool_runtime,
     initialize_mind as _initialize_mind_runtime,
+    migrate_mind_database as _migrate_mind_db_runtime,
     mind_context as _mind_context_runtime,
     preprocess_mind as _preprocess_mind_runtime,
     sync_preference_to_mind as _sync_preference_to_mind_runtime,
 )
 from noah.core_profile_runtime import (
+    active_language as _active_language_runtime,
     apply_profile_bindings,
     delete_profile,
     edit_profile,
+    get_active_profile as _get_active_profile_runtime,
     profile_bindings,
     profile_user_name,
     profiles_known,
@@ -159,53 +167,11 @@ except Exception:                                       # pragma: no cover
 
 
 def _migrate_mind_db(data_dir) -> None:
-    """v0.30.0: Разум — в data/mind/memory.db, память диалогов — в
-    data/memory.db. Раньше Разум делил файл с памятью (data/memory.db
-    содержал и messages, и notes/note_versions/reflections). Если старый
-    объединённый файл есть, а новый Разума ещё нет — переносим таблицы
-    Разума один раз (старыя память диалогов остаётся на месте).
-    """
-    try:
-        import sqlite3 as _sq
-        from pathlib import Path as _P
-        old_db = _P(data_dir) / "memory.db"
-        new_db = _P(data_dir) / "mind" / "memory.db"
-        if not old_db.is_file() or new_db.is_file():
-            return
-        old_conn = _sq.connect(str(old_db))
-        tables = {r[0] for r in old_conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        mind_tables = {"notes", "note_versions", "reflections"} & tables
-        if not mind_tables:
-            old_conn.close()
-            return
-        new_db.parent.mkdir(parents=True, exist_ok=True)
-        new_conn = _sq.connect(str(new_db))
-        # присоединяем старую базу к новой — чтобы INSERT..SELECT увидел
-        # старые таблицы (два отдельных соединения не видят друг друга).
-        new_conn.execute("ATTACH DATABASE ? AS olddb", (str(old_db),))
-        for t in sorted(mind_tables):
-            info = old_conn.execute(f"PRAGMA table_info({t})").fetchall()
-            # (cid, name, type, notnull, dflt_value, pk)
-            col_defs = []
-            col_names = []
-            for _cid, name, ctype, _nn, _dflt, pk in info:
-                q = '"' + str(name).replace('"', '""') + '"'
-                col_names.append(q)
-                pk_part = " PRIMARY KEY" if pk else ""
-                col_defs.append(f"{q} {ctype or 'TEXT'}{pk_part}")
-            if not col_defs:
-                continue
-            new_conn.execute(f"CREATE TABLE {t} ({', '.join(col_defs)})")
-            new_conn.execute(f"INSERT INTO {t} SELECT * FROM olddb.{t}")
-        new_conn.commit()
-        old_conn.close()
-        new_conn.close()
-        journal_log("ядро", "mind_db_migrated",
-                    detail=f"Разум → {new_db} (таблицы: {sorted(mind_tables)})")
-    except Exception:
-        pass
-
+    """Compatibility facade for migration from the legacy shared Mind database."""
+    return _migrate_mind_db_runtime(
+        data_dir,
+        journal_log_fn=journal_log,
+    )
 
 
 def _save_action_override_to_config(name: str, approved: bool) -> dict:
@@ -525,15 +491,13 @@ class NoahCore:
         и напоминания снова попадают в профиль «default», а не в мусорный
         «_default», который не совпадает ни с одним профилем из config.json.
         """
-        profiles = self._config.get("profiles", {})
-        active_name = str(profiles.get("active", "default"))
         # v0.30.1: профиль — это ИМЯ профиля из config (active), а не
         # «имя_актив». Раньше возвращалось f"{name}_{active_name}" — и
         # память диалогов клалась под личным именем профиля, а панель смотрела в
         # profiles.data["default"] и в memory.sessions под своим ключом —
         # профили не сходились, знакомство не запоминалось. Теперь имя
         # хозяина живёт В config (user_name), а ключ памяти — active.
-        return active_name
+        return _get_active_profile_runtime(self)
     
     def _get_context_messages(self, raw_msgs) -> list[dict]:
         """Преобразует сырые сообщения в формат контекста для модели."""
@@ -662,12 +626,11 @@ class NoahCore:
         system-сообщение, чтобы мозг знал, что есть, и мог вызвать
         list_skills для полных инструкций.
         """
-        if SkillRegistry is None or self._skills is None:
-            return None
-        try:
-            return self._skills.context_block(text)
-        except Exception:
-            return None
+        return _skills_context_runtime(
+            self,
+            text,
+            skill_registry_factory=SkillRegistry,
+        )
 
     def _personal_chat_fast(self, text: str) -> str | None:
         'Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).\n\nИсключает галлюцинации LLM на коротких прямых командах:\n«открой проект …», «мои проекты», «запусти навык …», «мои навыки»,\n«найди файл …», «открой файл …».'
@@ -713,12 +676,7 @@ class NoahCore:
         Не бросает — если bgops не запущен, просто игнорируем (функция
         не критична для обработки сообщения).
         """
-        try:
-            from noah.bgops import get_bgops
-            get_bgops(supervisor=getattr(self, "_supervisor", None),
-                      syswatch=getattr(self, "_syswatch", None)).set_active(active)
-        except Exception:
-            pass
+        return _set_bg_active_runtime(self, active)
 
     def _profiles_known(self) -> list[str]:
         return profiles_known(self)
@@ -727,11 +685,7 @@ class NoahCore:
         return profile_user_name(self)
 
     def _actions_registry(self) -> list:
-        try:
-            from noah.actions import REGISTRY
-            return list(REGISTRY.values())
-        except Exception:
-            return []
+        return _actions_registry_runtime()
 
     def _save_wizard(self, message: dict) -> bool:
         'Анкета-знакомство: имя/город → профиль, предпочтения → память.\n\nv0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство\nне запоминалось, профиль не ставился. Теперь: имя/город записываются\nв config profiles.data[active], wizard_done ставится, предпочтения\nидут в PersonalStore (prefs), и возвращается ok.'
@@ -752,12 +706,7 @@ class NoahCore:
     @staticmethod
     def _parse_steps(raw) -> list[dict]:
         """Текст steps («шаг1\nшаг2») → [{text/target}, …]."""
-        steps = []
-        for line in str(raw or "").splitlines():
-            line = line.strip()
-            if line:
-                steps.append({"text": line, "target": line})
-        return steps
+        return _parse_steps_runtime(raw)
 
     def _reminder_mutate(self, action: str, message: dict) -> dict:
         """Compatibility facade for reminder add/remove operations."""
@@ -784,11 +733,7 @@ class NoahCore:
 
     def _active_language(self) -> str:
         """Вернуть активный язык для текущего профиля (noah.i18n.get_language)."""
-        try:
-            from noah.i18n import get_language
-            return get_language(self._config, profile=self._profile)
-        except Exception:
-            return str(((self._config.get("voice") or {}).get("language") or "ru")).strip() or "ru"
+        return _active_language_runtime(self)
 
     def _profile_bindings(self, name: str | None = None) -> dict:
         'Прочитать/нормализовать привязки профиля: avatar_style, tts_voice, language.'
@@ -828,29 +773,7 @@ class NoahCore:
 
     def _quick_run(self, name: str, args: dict | None = None) -> dict:
         """Быстрое действие из панели (скриншот, блокировка, сон, браузер, n8n…)."""
-        act_args = dict(args or {})
-        try:
-            from noah.actions import effective_risk, execute as _exec
-            if effective_risk(str(name), act_args, self._config) == "deny":
-                return {"ok": False, "action": str(name), "args": act_args,
-                        "quick": True,
-                        "result": f"Действие «{name}» запрещено настройками разрешений."}
-            result = _exec(str(name), act_args)
-            res_s = str(result)
-            _low_res = res_s.lower()
-            ok = not (
-                res_s.startswith((
-                    "Неизвестное действие", "Ошибка выполнения", "Неверные параметры",
-                    "Не удалось ", "Ошибка:", "Пути «",
-                ))
-                or "не найдена:" in _low_res
-                or "не установлен" in _low_res
-            )
-            return {"ok": ok, "action": str(name), "args": act_args,
-                    "quick": True, "result": res_s[:300]}
-        except Exception as exc:
-            return {"ok": False, "action": str(name), "args": act_args,
-                    "quick": True, "result": f"Ошибка: {exc}"}
+        return _quick_run_runtime(self, name, args)
 
     def _get_fileindex(self):
         """Compatibility facade for lazy FileIndex initialization."""

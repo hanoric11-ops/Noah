@@ -90,3 +90,114 @@ def test_initialize_action_registry_retains_partial_state_on_schema_error(monkey
         ("ядро", "actions_registry_error"),
         {"detail": "RuntimeError: schema unavailable", "level": "e"},
     )]
+
+
+def test_skills_context_respects_optional_registry_and_swallows_context_errors():
+    from noah.core_capability_init_runtime import skills_context
+
+    no_skills = SimpleNamespace(_skills=None)
+    assert skills_context(
+        no_skills,
+        "query",
+        skill_registry_factory=object,
+    ) is None
+
+    class _WorkingSkills:
+        def context_block(self, text):
+            return f"skills:{text}"
+
+    core = SimpleNamespace(_skills=_WorkingSkills())
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=object,
+    ) == "skills:query"
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=None,
+    ) is None
+
+    class _BrokenSkills:
+        def context_block(self, _text):
+            raise RuntimeError("context unavailable")
+
+    core._skills = _BrokenSkills()
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=object,
+    ) is None
+
+
+def test_action_registry_entries_returns_registered_actions(monkeypatch):
+    from noah import actions
+    from noah.core_capability_init_runtime import action_registry_entries
+
+    first, second = object(), object()
+    monkeypatch.setattr(actions, "REGISTRY", {"first": first, "second": second})
+
+    assert action_registry_entries() == [first, second]
+
+
+def test_quick_run_checks_permission_before_execution(monkeypatch):
+    from noah import actions
+    from noah.core_capability_init_runtime import quick_run
+
+    core = SimpleNamespace(_config={"actions": {}})
+    source_args = {"program": "calc"}
+    calls = []
+    monkeypatch.setattr(
+        actions,
+        "effective_risk",
+        lambda name, args, config: calls.append((name, args, config)) or "deny",
+    )
+    monkeypatch.setattr(
+        actions,
+        "execute",
+        lambda *_args: calls.append(("execute",)),
+    )
+
+    result = quick_run(core, "start_program", source_args)
+
+    assert result == {
+        "ok": False,
+        "action": "start_program",
+        "args": {"program": "calc"},
+        "quick": True,
+        "result": "Действие «start_program» запрещено настройками разрешений.",
+    }
+    assert result["args"] is not source_args
+    assert calls == [("start_program", {"program": "calc"}, core._config)]
+
+
+def test_quick_run_preserves_result_classification_and_exception_shape(monkeypatch):
+    from noah import actions
+    from noah.core_capability_init_runtime import quick_run
+
+    core = SimpleNamespace(_config={})
+    monkeypatch.setattr(actions, "effective_risk", lambda *_args: "safe")
+    monkeypatch.setattr(actions, "execute", lambda *_args: "Готово")
+
+    assert quick_run(core, "lock_screen") == {
+        "ok": True,
+        "action": "lock_screen",
+        "args": {},
+        "quick": True,
+        "result": "Готово",
+    }
+
+    monkeypatch.setattr(actions, "execute", lambda *_args: "Ошибка выполнения")
+    assert quick_run(core, "lock_screen")["ok"] is False
+
+    def _fail_risk(*_args):
+        raise RuntimeError("risk unavailable")
+
+    monkeypatch.setattr(actions, "effective_risk", _fail_risk)
+    assert quick_run(core, "lock_screen") == {
+        "ok": False,
+        "action": "lock_screen",
+        "args": {},
+        "quick": True,
+        "result": "Ошибка: risk unavailable",
+    }

@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from noah.core_chat_errors import build_chat_error_response
+from noah.core_chat_language import repair_chat_response
 from noah.core_chat_prepare import prepare_chat_turn
 from noah.core_chat_tools import run_tool_rounds
 
@@ -193,41 +195,19 @@ def run_chat_turn(
         text_response = _tool_result.text_response
         tcs = _tool_result.tool_calls
 
-        # Языковая защита: при языке "ru" переводим свалившийся английский/китайский ответ,
-        # при другом языке очищаем случайные CJK-артефакты (если пользователь не просил CJK)
-        if (text_response and _needs_russian_retry(text_response, query_user, want_lang)
-                and not (_cancel_ev is not None and _cancel_ev.is_set())):
-            try:
-                _on_delta(None)
-                fix_msgs = [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Ты отвечаешь пользователю СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
-                            "Перепиши следующий черновик ответа на живом, понятном русском языке. "
-                            "Нельзя оставлять китайские иероглифы или целые фразы на английском."
-                        ),
-                    },
-                    {"role": "user", "content": f"Вопрос пользователя: {query_user[:300]}\n\nЧерновик ответа: {text_response[:1500]}"},
-                ]
-                fixed_resp = self._router.chat(
-                    messages=fix_msgs,
-                    tools=None,
-                    role="main",
-                    on_delta=_on_delta,
-                    **_chat_kw,
-                )
-                if fixed_resp and str(fixed_resp[0] or "").strip():
-                    text_response = str(fixed_resp[0])
-            except Exception:
-                pass
-        if want_lang != "zh" and not _user_asked_cjk(query_user) and text_response and _CJK_RE_CORE.search(text_response):
-            _fallback_msg = (
-                "Готов помочь — уточните запрос по-русски."
-                if want_lang == "ru"
-                else "Ready to help — please clarify your request."
-            )
-            text_response = _CJK_RE_CORE.sub("", text_response).strip() or _fallback_msg
+        # Apply the shared language policy after tool execution and before caching.
+        text_response = repair_chat_response(
+            text_response,
+            query_user,
+            want_lang,
+            router_chat=self._router.chat,
+            chat_kwargs=_chat_kw,
+            on_delta=_on_delta,
+            cancel_event=_cancel_ev,
+            needs_russian_retry_fn=_needs_russian_retry,
+            user_asked_cjk_fn=_user_asked_cjk,
+            cjk_regex=_CJK_RE_CORE,
+        )
 
         if not str(text_response or "").strip():
             _record_helix_trace(status="error", err="empty_model_response")
@@ -266,49 +246,9 @@ def run_chat_turn(
         _exc_str = str(exc)
         if "не внесён в белые списки" in _exc_str.lower() or "not in the guardian whitelist" in _exc_str.lower():
             return {"role": "assistant", "content": _exc_str}
-        error_msg = f"Ошибка ядра при обращении к мозгу: {type(exc).__name__}: {exc}"
-        if self._journal_file:
-            journal_log("ядро", "error_router_chat", detail=error_msg, level="e")
-        # v0.29.6: хозяин должен видеть ПРИЧИНУ молчания прямо в чате.
-        _s = str(exc)
-        _low = _s.lower()
-        hint = ""
-        if "ни один мозг" in _low:
-            hint = ("\n\nВключите мозг в настройках: локальный (Ollama) или "
-                    "облачный провайдер, затем задайте вопрос снова.")
-        elif "переполнен" in _low or "context" in _low and "переполн" in _low:
-            # v0.32.0: контекст переполнен — автопродолжение не удалось.
-            # Показываем причину и рекомендации, чтобы пользователь
-            # мог продолжить без потери процесса.
-            cur_ctx = 0
-            cur_pred = 0
-            try:
-                cur_ctx = int(self._config.get("brains", {}).get("local", {}).get("num_ctx", 4096))
-                cur_pred = int(self._config.get("brains", {}).get("local", {}).get("num_predict", 16384))
-            except Exception:
-                pass
-            hint = (
-                "\n\n**Контекст переполнен** — модель физически не может "
-                "принять весь диалог. Автопродолжение не удалось.\n\n"
-                f"Текущие значения: контекст (num_ctx) = {cur_ctx}, "
-                f"лимит ответа (num_predict) = {cur_pred}.\n\n"
-                "**Что сделать, чтобы продолжить:**\n"
-                "1. **Увеличьте контекст** — в Настройки → Локальный мозг → "
-                "«Контекст (num_ctx)» поставьте 32768 или 65536.\n"
-                "2. **Используйте «Новый диалог»** — очистит контекст, и "
-                "Ной продолжит с чистого листа (старые факты остаются в "
-                "долговременной памяти).\n"
-                "3. **Разбейте задачу** — если пишите книгу или большой код, "
-                "давайте Нойу по частям: «напиши следующую главу», "
-                "«продолжи код с того места, где оборвался».\n"
-                "4. **Включите сжатие контекста** — Ной автоматически "
-                "суммирует старые сообщения, но при очень длинном диалоге "
-                "может не хватить места — новый диалог решает это."
-            )
-        elif any(k in _low for k in ("connection", "refused", "отказано",
-                                     "max retries", "timed out", "timeout",
-                                     "11434", "failed to establish")):
-            hint = ("\n\nПохоже, локальный мозг (Ollama) не запущен. "
-                    "Откройте программу Ollama и проверьте модель командой "
-                    "`ollama list` (нужна qwen3.5:9b), затем задайте вопрос снова.")
-        return {"role": "assistant", "content": f"[ОШИБКА] {error_msg[:500]}{hint}", "ok": False}
+        return build_chat_error_response(
+            exc,
+            config=self._config,
+            journal_file=self._journal_file,
+            journal_log=journal_log,
+        )

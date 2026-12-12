@@ -1,4 +1,4 @@
-"""Profile bindings, switching, editing, and deletion."""
+"""Profile resolution, bindings, switching, editing, and deletion."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,6 +23,24 @@ def profile_user_name(core: Any) -> str:
         return str(data.get(self._profile, {}).get("user_name", "") or "")
     except Exception:
         return ""
+
+
+def get_active_profile(core: Any) -> str:
+    """Resolve the profile ID configured as active, preserving its stored value."""
+    self = core
+    profiles = self._config.get("profiles", {})
+    active_name = str(profiles.get("active", "default"))
+    return active_name
+
+
+def active_language(core: Any) -> str:
+    """Resolve the active profile language, falling back to the voice setting."""
+    self = core
+    try:
+        from noah.i18n import get_language
+        return get_language(self._config, profile=self._profile)
+    except Exception:
+        return str(((self._config.get("voice") or {}).get("language") or "ru")).strip() or "ru"
 
 
 def profile_bindings(core: Any, name: str | None = None) -> dict:

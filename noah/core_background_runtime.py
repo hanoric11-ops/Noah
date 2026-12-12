@@ -5,6 +5,19 @@ from collections.abc import Callable
 from typing import Any
 
 
+def set_background_active(core: Any, active: bool) -> None:
+    """Signal foreground/background activity to optional background services."""
+    self = core
+    try:
+        from noah.bgops import get_bgops
+        get_bgops(
+            supervisor=getattr(self, "_supervisor", None),
+            syswatch=getattr(self, "_syswatch", None),
+        ).set_active(active)
+    except Exception:
+        pass
+
+
 def collect_proactive_context(core: Any, *, fullscreen_probe: Callable[[], bool]) -> dict:
     """Implementation delegated by the compatible NoahCore method."""
     self = core

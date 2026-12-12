@@ -100,11 +100,14 @@ def test_chat_runtime_has_no_back_edge_to_core_or_ui():
 def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
     for name in (
         "core_chat_prepare.py",
+        "core_chat_preflight.py",
+        "core_chat_prompt.py",
         "core_chat_tools.py",
         "core_chat_routing.py",
         "core_chat_context.py",
         "core_chat_cache.py",
         "core_chat_language.py",
+        "core_chat_errors.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -356,6 +359,84 @@ def test_capability_init_facades_preserve_core_patch_points(monkeypatch):
     ]
 
 
+def test_capability_runtime_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    registry_factory = object()
+    action_entries = [object()]
+    monkeypatch.setattr(core, "SkillRegistry", registry_factory)
+    monkeypatch.setattr(
+        core,
+        "_skills_context_runtime",
+        lambda instance, text, **ports: calls.append(
+            ("skills_context", instance, text, ports)
+        ) or "skill block",
+    )
+    monkeypatch.setattr(
+        core,
+        "_actions_registry_runtime",
+        lambda: calls.append(("actions_registry",)) or action_entries,
+    )
+
+    fake_core = object()
+    assert core.NoahCore._skills_context(fake_core, "query") == "skill block"
+    assert core.NoahCore._actions_registry(fake_core) is action_entries
+    assert calls == [
+        (
+            "skills_context",
+            fake_core,
+            "query",
+            {"skill_registry_factory": registry_factory},
+        ),
+        ("actions_registry",),
+    ]
+
+
+def test_remaining_helper_facades_preserve_runtime_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    quick_result = {"ok": True}
+    language_result = "fr"
+    parsed_steps = [{"text": "step", "target": "step"}]
+    args = {"url": "https://example.test"}
+    monkeypatch.setattr(
+        core,
+        "_quick_run_runtime",
+        lambda instance, name, values=None: calls.append(
+            ("quick_run", instance, name, values)
+        ) or quick_result,
+    )
+    monkeypatch.setattr(
+        core,
+        "_active_language_runtime",
+        lambda instance: calls.append(("active_language", instance)) or language_result,
+    )
+    monkeypatch.setattr(
+        core,
+        "_parse_steps_runtime",
+        lambda raw: calls.append(("parse_steps", raw)) or parsed_steps,
+    )
+    monkeypatch.setattr(
+        core,
+        "_set_bg_active_runtime",
+        lambda instance, active: calls.append(("background_active", instance, active)),
+    )
+
+    fake_core = object()
+    assert core.NoahCore._quick_run(fake_core, "open_url", args) is quick_result
+    assert core.NoahCore._active_language(fake_core) == language_result
+    assert core.NoahCore._parse_steps("legacy steps") is parsed_steps
+    assert core.NoahCore._set_bg_active(fake_core, True) is None
+    assert calls == [
+        ("quick_run", fake_core, "open_url", args),
+        ("active_language", fake_core),
+        ("parse_steps", "legacy steps"),
+        ("background_active", fake_core, True),
+    ]
+
+
 def test_runtime_state_facade_preserves_core_threading_patch_point(monkeypatch):
     from noah import core
 
@@ -438,6 +519,41 @@ def test_isolated_supervisor_facade_preserves_core_os_patch_point(
             "spawn_if_missing": False,
             "os_module": patched_os,
         },
+    }
+
+
+def test_get_active_profile_facade_preserves_runtime_patch_point(monkeypatch):
+    from noah import core
+
+    captured = {}
+    monkeypatch.setattr(
+        core,
+        "_get_active_profile_runtime",
+        lambda instance: captured.update(instance=instance) or "profile-x",
+    )
+    fake_core = object()
+
+    assert core.NoahCore._get_active_profile(fake_core) == "profile-x"
+    assert captured == {"instance": fake_core}
+
+
+def test_mind_database_migration_facade_preserves_runtime_and_logger_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    data_dir = object()
+    patched_log = object()
+    monkeypatch.setattr(core, "journal_log", patched_log)
+    monkeypatch.setattr(
+        core,
+        "_migrate_mind_db_runtime",
+        lambda path, **ports: captured.update(data_dir=path, ports=ports),
+    )
+
+    assert core._migrate_mind_db(data_dir) is None
+    assert captured == {
+        "data_dir": data_dir,
+        "ports": {"journal_log_fn": patched_log},
     }
 
 

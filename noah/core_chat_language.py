@@ -63,6 +63,66 @@ def needs_russian_retry(
     return cyr < 8 and lat >= 20
 
 
+def repair_chat_response(
+    text_response: Any,
+    query_user: str,
+    want_lang: str,
+    *,
+    router_chat: Callable[..., Any],
+    chat_kwargs: dict[str, Any],
+    on_delta: Callable[[str | None], None],
+    cancel_event: Any,
+    needs_russian_retry_fn: Callable[[str, str, str], bool],
+    user_asked_cjk_fn: Callable[[str], bool],
+    cjk_regex: Any,
+) -> Any:
+    """Retry or clean a model reply that violates the user's language mode."""
+    if (text_response
+            and needs_russian_retry_fn(text_response, query_user, want_lang)
+            and not (cancel_event is not None and cancel_event.is_set())):
+        try:
+            on_delta(None)
+            fix_msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Ты отвечаешь пользователю СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
+                        "Перепиши следующий черновик ответа на живом, понятном русском языке. "
+                        "Нельзя оставлять китайские иероглифы или целые фразы на английском."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Вопрос пользователя: {query_user[:300]}\n\n"
+                        f"Черновик ответа: {text_response[:1500]}"
+                    ),
+                },
+            ]
+            fixed_response = router_chat(
+                messages=fix_msgs,
+                tools=None,
+                role="main",
+                on_delta=on_delta,
+                **chat_kwargs,
+            )
+            if fixed_response and str(fixed_response[0] or "").strip():
+                text_response = str(fixed_response[0])
+        except Exception:
+            pass
+    if (want_lang != "zh"
+            and not user_asked_cjk_fn(query_user)
+            and text_response
+            and cjk_regex.search(text_response)):
+        fallback_msg = (
+            "Готов помочь — уточните запрос по-русски."
+            if want_lang == "ru"
+            else "Ready to help — please clarify your request."
+        )
+        text_response = cjk_regex.sub("", text_response).strip() or fallback_msg
+    return text_response
+
+
 def quick_reply(
     text: str,
     has_prev_assistant: bool = False,
