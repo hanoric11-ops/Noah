@@ -107,6 +107,12 @@ def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
         ), name
 
 
+def test_non_chat_message_runtime_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_message_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
+
+
 def test_core_reexports_shared_bus_protocol_contracts():
     from noah import core, core_bus
 
