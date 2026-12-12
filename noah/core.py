@@ -97,6 +97,8 @@ from noah.core_file_runtime import (
     get_fileindex as _get_fileindex_runtime,
     open_path as _open_path_runtime,
 )
+from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
+from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
 from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
@@ -218,65 +220,7 @@ class NoahCore:
     """Основной класс ядра системы Noah."""
     
     def __init__(self, port=None):
-        self._config = load_config()
-        # v0.30.0: config paths.data_dir — переопределение папки данных.
-        # Применяем ДО первого app_data_dir() и пересваиваем noah.DATA_DIR
-        # (у потребителей from noah import DATA_DIR — увидят новую папку).
-        _cfg_data = str(self._config.get("paths", {}).get("data_dir") or "").strip()
-        if _cfg_data and not os.environ.get("NOAH_DATA_DIR"):
-            from noah.paths import set_data_dir_override
-            set_data_dir_override(_cfg_data)
-            import noah as _noah_mod
-            _noah_mod.DATA_DIR = app_data_dir()
-        self._profile = self._get_active_profile()
-        # v0.30.0: db_path из конфига — относительный путь. Раньше он
-        # трактовался как data/memory.db относительно РАБОЧЕЙ ПАПКИ
-        # (запуск из другой папки — база в другом месте). Теперь
-        # относительная часть считается против ЕДИНОЙ папки данных
-        # app_data_dir() — данных больше не расползается.
-        _mem_db = str(self._config["memory"]["db_path"] or "memory.db")
-        _mem_path = Path(_mem_db)
-        if not _mem_path.is_absolute():
-            # обратная совместимость: старый конфиг вёл "data/memory.db"
-            # (относительно РАБОЧЕЙ ПАПКИ). Теперь папка данных — одна
-            # (app_data_dir), "data/memory.db" уже живёт внутри неё —
-            # убираем дублирующий "data/", чтобы не было data/data/memory.db.
-            _parts = _mem_path.parts
-            if len(_parts) > 1 and _parts[0] == "data":
-                _mem_path = Path(*_parts[1:])
-            _mem_path = app_data_dir() / _mem_path
-        self._memory_db_path = _mem_path
-        self._memory = Memory(
-            str(_mem_path),
-            profile=self._profile
-        )
-        # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
-        # папка данных ОДНА — из noah/paths.py::app_data_dir.
-        _data_dir = app_data_dir()
-        self._usage_data_dir = _data_dir
-        self._selfdev_usage = None
-        self._configure_usage_runtime(self._config)
-        # v0.30.1 «Интерфейс работает»: PersonalStore (предпочтения/контакты/
-        # навыки/проекты) и ReminderStore (напоминания) — как память диалогов,
-        # принадлежат профилю. Раньше ядро их совсем не открывало — панель
-        # просила personal.list / reminders.list, а ответа не было.
-        # Пути к БД ОПРЕДЕЛЯЮТСЯ ДО открытия магазинов.
-        self._personal_path = _data_dir / "personal.db"
-        self._reminders_path = _data_dir / "reminders.db"
-        try:
-            self._personal = PersonalStore(str(self._personal_path),
-                                           profile=self._profile)
-        except Exception as exc:
-            journal_log("ядро", "personal_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            self._personal = None
-        try:
-            self._reminders = ReminderStore(str(self._reminders_path),
-                                            profile=self._profile)
-        except Exception as exc:
-            journal_log("ядро", "reminders_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            self._reminders = None
+        _data_dir = self._initialize_storage()
         self._handlers: dict[str, Callable] = {}
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir (data/ рядом
@@ -491,6 +435,20 @@ class NoahCore:
             except Exception:
                 pass
 
+    def _initialize_storage(self) -> Path:
+        """Compatibility facade for configuration and primary-store bootstrap."""
+        return _initialize_core_storage_runtime(
+            self,
+            load_config_fn=load_config,
+            app_data_dir=app_data_dir,
+            os_module=os,
+            path_class=Path,
+            memory_factory=Memory,
+            personal_store_factory=PersonalStore,
+            reminder_store_factory=ReminderStore,
+            journal_log_fn=journal_log,
+        )
+
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
 
@@ -565,96 +523,12 @@ class NoahCore:
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
-        self._stopped = True
-        try:
-            self.cancel_chat()
-        except Exception:
-            pass
-        # v0.33.3: сначала останавливаем шину и будим _serve_loop, ждём потоки,
-        # и только потом закрываем SQLite-хранилища (иначе гонка write/execute vs close).
-        inbox = getattr(self, "_inbox", None)
-        if inbox is not None:
-            try:
-                inbox.put_nowait(None)
-            except Exception:
-                pass
-        if getattr(self, "_bus", None) is not None:
-            try:
-                self._bus.stop()
-            except Exception:
-                pass
-            self._bus = None
-        serve_th = getattr(self, "_serve_thread", None)
-        if serve_th is not None and serve_th is not threading.current_thread():
-            try:
-                serve_th.join(timeout=3.0)
-            except Exception:
-                pass
-        self._inbox = None
-        workers_lock = getattr(self, "_bus_workers_lock", None)
-        workers_set = getattr(self, "_bus_workers", None)
-        if workers_lock is not None and workers_set is not None:
-            with workers_lock:
-                pending = list(workers_set)
-            deadline = time.time() + 2.0
-            for th in pending:
-                rem = max(0.0, deadline - time.time())
-                if rem <= 0.0:
-                    break
-                try:
-                    th.join(timeout=rem)
-                except Exception:
-                    pass
-        if getattr(self, "_supervisor_proc", None) is not None:
-            try:
-                if self._supervisor_proc.poll() is None:
-                    self._supervisor_proc.terminate()
-            except Exception:
-                pass
-            self._supervisor_proc = None
-        if getattr(self, "_selfdev_usage", None) is not None:
-            try:
-                self._selfdev_usage.close()
-            except Exception:
-                pass
-            self._selfdev_usage = None
-        for _store in (getattr(self, "_personal", None),
-                       getattr(self, "_reminders", None)):
-            if _store is not None:
-                try:
-                    _store.close()
-                except Exception:
-                    pass
-        if getattr(self, "_scoped_mem", None) is not None:
-            try:
-                self._scoped_mem.close_all()
-            except Exception:
-                pass
-            self._scoped_mem = None
-        if self._mind is not None:
-            try:
-                self._mind.close()
-            except Exception:
-                pass
-            self._mind = None
-        try:
-            from noah.helix.traces import close_all_trace_recorders
-            close_all_trace_recorders()
-        except Exception:
-            pass
-        if getattr(self, "_fileindex", None) is not None:
-            try:
-                self._fileindex.stop()
-            except Exception:
-                pass
-        if getattr(self, "_screenwatcher", None) is not None:
-            try:
-                self._screenwatcher.stop()
-            except Exception:
-                pass
-        if self._journal_file:
-            journal_log("ядро", "core_stopped")
-        print("[NoahCore] Ядро Noah остановлено.")
+        _stop_core_runtime(
+            self,
+            journal_log_fn=journal_log,
+            threading_module=threading,
+            time_module=time,
+        )
 
     def _on_bus_early(self, m: dict) -> None:
         """Ранний перехват отмены и ответа подтверждения до очереди serve_loop."""

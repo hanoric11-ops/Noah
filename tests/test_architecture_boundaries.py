@@ -188,6 +188,8 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_reminder_runtime.py",
         "core_confirmation_runtime.py",
         "core_file_runtime.py",
+        "core_init_runtime.py",
+        "core_lifecycle_runtime.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -195,6 +197,78 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
             module == "noah.ui" or module.startswith("noah.ui.")
             for module in imports
         ), name
+
+
+def test_core_storage_init_facade_preserves_core_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    result = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_core_storage_runtime",
+        lambda instance, **ports: captured.update(
+            instance=instance,
+            ports=ports,
+        ) or result,
+    )
+    patched = {
+        "load_config": object(),
+        "app_data_dir": object(),
+        "os": object(),
+        "Path": object(),
+        "Memory": object(),
+        "PersonalStore": object(),
+        "ReminderStore": object(),
+        "journal_log": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    assert core.NoahCore._initialize_storage(fake_core) is result
+    assert captured == {
+        "instance": fake_core,
+        "ports": {
+            "load_config_fn": patched["load_config"],
+            "app_data_dir": patched["app_data_dir"],
+            "os_module": patched["os"],
+            "path_class": patched["Path"],
+            "memory_factory": patched["Memory"],
+            "personal_store_factory": patched["PersonalStore"],
+            "reminder_store_factory": patched["ReminderStore"],
+            "journal_log_fn": patched["journal_log"],
+        },
+    }
+
+
+def test_stop_facade_preserves_core_lifecycle_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    monkeypatch.setattr(
+        core,
+        "_stop_core_runtime",
+        lambda instance, **ports: captured.update(instance=instance, ports=ports),
+    )
+    patched = {
+        "journal_log": object(),
+        "threading": object(),
+        "time": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    assert core.NoahCore.stop(fake_core) is None
+    assert captured == {
+        "instance": fake_core,
+        "ports": {
+            "journal_log_fn": patched["journal_log"],
+            "threading_module": patched["threading"],
+            "time_module": patched["time"],
+        },
+    }
 
 
 def test_serve_forever_facade_preserves_core_patch_points(monkeypatch):
