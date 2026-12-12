@@ -37,6 +37,22 @@ from noah.core_chat import process_chat_turn
 from noah.core_chat_runtime import run_chat_turn
 from noah.core_message_runtime import process_non_chat_message
 from noah.core_home_runtime import dispatch_home_action
+from noah.core_personal_runtime import (
+    personal_chat_fast,
+    personal_list,
+    personal_mutate,
+    save_wizard,
+)
+from noah.core_profile_runtime import (
+    apply_profile_bindings,
+    delete_profile,
+    edit_profile,
+    profile_bindings,
+    profile_user_name,
+    profiles_known,
+    save_active_profile_bindings,
+    switch_profile,
+)
 from noah.core_bus import (
     _KNOWN_TYPES,
     _chat_model_label,
@@ -1968,158 +1984,8 @@ class NoahCore:
             return None
 
     def _personal_chat_fast(self, text: str) -> str | None:
-        """Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).
-
-        Исключает галлюцинации LLM на коротких прямых командах:
-        «открой проект …», «мои проекты», «запусти навык …», «мои навыки»,
-        «найди файл …», «открой файл …».
-        """
-        import difflib
-        import re as _re
-        raw = str(text or "").strip()
-        if not raw:
-            return None
-        low = _re.sub(r"\s+", " ", raw.lower().replace("ё", "е")).strip()
-
-        # 1) Мои проекты
-        if _re.fullmatch(
-            r"(?:покажи\s+)?(?:мои\s+проекты|список\s+проектов|какие\s+(?:у\s+меня\s+)?проекты)\s*[?.!]*",
-            low,
-        ):
-            if self._personal is None:
-                return "Раздел проектов сейчас недоступен."
-            items = self._personal.projects_list(profile=self._profile)
-            if not items:
-                return ("Сохранённых проектов пока нет. Добавьте папку в разделе "
-                        "«Проекты» — и сможете открывать её фразой «открой проект Имя».")
-            lines = [f"Ваши проекты ({len(items)}):"]
-            for p in items[:20]:
-                mark = "✓" if Path(str(p.get("path", ""))).exists() else "?"
-                lines.append(f"• {p.get('name', '?')} — {p.get('path', '')} [{mark}]")
-            lines.append("Открыть: «открой проект Имя».")
-            return "\n".join(lines)
-
-        # 2) Открой проект [имя] (в т.ч. «открой proect» / «да, открой проект ...»)
-        m_proj = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:да[,!\s]+)?(?:открой|открыть)\s+"
-            r"(?:мой\s+)?(?:проект|proect|project)(?:\s+(.+?))?\s*[.!?]*",
-            low,
-        )
-        if m_proj and not _re.search(r"\bи\s+(?:проверь|напиши|сделай|создай|перескажи|объясни)\b", low):
-            if self._personal is None:
-                return "Раздел проектов сейчас недоступен."
-            items = self._personal.projects_list(profile=self._profile)
-            q_orig = (m_proj.group(1) or "").strip(" «»\"'")
-            # очищаем хвост вроде «proect»/«проект» если дублируется
-            q = _re.sub(r"^(?:проект|proect|project)\s+", "", q_orig).strip()
-            if not items:
-                return ("Проектов пока нет. Откройте раздел «Проекты» и добавьте папку проекта — "
-                        "после этого фраза «открой проект Имя» откроет её сразу.")
-            proj = None
-            if q:
-                proj = self._personal.projects_find(q, profile=self._profile)
-                if proj is None:
-                    # нечёткий подбор по имени проекта (опечатки/латиница)
-                    names = [str(p.get("name", "")) for p in items]
-                    close = difflib.get_close_matches(q, [n.lower() for n in names], n=1, cutoff=0.5)
-                    if close:
-                        proj = next((p for p in items if str(p.get("name", "")).lower() == close[0]), None)
-                    elif q in ("proect", "project") and len(items) == 1:
-                        proj = items[0]
-            elif len(items) == 1:
-                proj = items[0]
-            else:
-                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
-                return f"У вас несколько проектов: {names_txt}. Напишите: «открой проект <имя>»."
-
-            if proj is None:
-                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
-                return f"Проект «{q or q_orig}» не найден. Сохранённые проекты: {names_txt}."
-            path = str(proj.get("path", "") or "")
-            if path and Path(path).exists():
-                self._open_path(path)
-                return f"Открыл папку проекта «{proj.get('name', '?')}»: {path}"
-            return f"Проект «{proj.get('name', '?')}» есть в списке, но путь на диске не найден: {path}"
-
-        # 3) Мои навыки / Запусти навык <имя>
-        if _re.fullmatch(
-            r"(?:покажи\s+)?(?:мои\s+навыки|список\s+навыков|какие\s+(?:у\s+меня\s+)?навыки)\s*[?.!]*",
-            low,
-        ):
-            if self._personal is None:
-                return "Раздел навыков сейчас недоступен."
-            items = self._personal.skills_list(profile=self._profile)
-            if not items:
-                return ("Пользовательских навыков пока нет. Создайте навык в разделе «Навыки» — "
-                        "затем запускайте его командой «запусти навык Имя».")
-            lines = [f"Ваши навыки ({len(items)}):"]
-            for s in items[:20]:
-                lines.append(f"• {s.get('name', '?')} (#{s.get('id', '?')})")
-            lines.append("Запуск: «запусти навык Имя».")
-            return "\n".join(lines)
-
-        m_skill = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:запусти(?:ть)?|выполни(?:ть)?)\s+навык\s+(.+?)\s*[.!?]*",
-            low,
-        )
-        if m_skill:
-            if self._personal is None:
-                return "Раздел навыков сейчас недоступен."
-            q = m_skill.group(1).strip(" «»\"'")
-            sk = self._personal.skills_find(q, profile=self._profile)
-            if sk is None:
-                items = self._personal.skills_list(profile=self._profile)
-                known = ", ".join(str(s.get("name", "?")) for s in items[:10]) or "пока нет"
-                return f"Навык «{q}» не найден. Доступные навыки: {known}."
-            logs = self._run_skill_steps(sk)
-            return f"Навык «{sk.get('name', q)}» выполнен: " + ("; ".join(logs) if logs else "готово.")
-
-        # 4) Найди / Открой файл <имя>
-        m_file = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
-            low,
-        )
-        if m_file and not _re.search(
-            r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй|объясни|дополни|исправь|отредактируй|переведи|посчитай)\b",
-            low,
-        ):
-            verb = m_file.group(1)
-            q = m_file.group(2).strip(" «»\"'")
-            if not q:
-                return None
-            idx = self._get_fileindex()
-            items = idx.search(q, limit=10)
-            if not items:
-                st = idx.status() or {}
-                note = " Индекс ещё строится в фоне." if st.get("scanning") else ""
-                return f"Файл по запросу «{q}» в индексе не найден (проиндексировано файлов: {st.get('files', 0)}).{note}"
-            if verb in ("открой", "открыть"):
-                top = items[0]
-                p = str(top.get("path", "") or "")
-                if p and Path(p).exists():
-                    self._open_path(p)
-                    return f"Открыл файл: {p}"
-                return f"Нашёл запись «{top.get('name', q)}» ({p}), но файл больше не существует на диске."
-            lines = [f"Нашёл по запросу «{q}» ({len(items)}):"]
-            for it in items[:8]:
-                lines.append(f"• {it.get('name', '?')} — {it.get('path', '')}")
-            return "\n".join(lines)
-
-        # 5) Закрыть облачко уведомления / напоминания («закрой это напоминание»)
-        if _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:закрой|убери|скрой|спрячь)\s+"
-            r"(?:это\s+|все\s+|всё\s+)?(?:напоминани[ея]|уведомлени[ея]|облачко|баннер)\s*[.!?]*",
-            low,
-        ):
-            bus = getattr(self, "_bus", None)
-            if bus is not None:
-                try:
-                    bus.send({"type": "notify.close_all"})
-                except Exception:
-                    pass
-            return "Закрыл уведомление на экране."
-
-        return None
+        'Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).\n\nИсключает галлюцинации LLM на коротких прямых командах:\n«открой проект …», «мои проекты», «запусти навык …», «мои навыки»,\n«найди файл …», «открой файл …».'
+        return personal_chat_fast(self, text, path_class=Path)
 
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
@@ -2257,18 +2123,10 @@ class NoahCore:
             pass
 
     def _profiles_known(self) -> list[str]:
-        try:
-            return [str(k) for k in (self._config.get("profiles", {})
-                                     .get("known") or ["default"])]
-        except Exception:
-            return ["default"]
+        return profiles_known(self)
 
     def _profile_user_name(self) -> str:
-        try:
-            data = (self._config.get("profiles", {}).get("data", {}) or {})
-            return str(data.get(self._profile, {}).get("user_name", "") or "")
-        except Exception:
-            return ""
+        return profile_user_name(self)
 
     def _actions_registry(self) -> list:
         try:
@@ -2278,179 +2136,15 @@ class NoahCore:
             return []
 
     def _save_wizard(self, message: dict) -> bool:
-        """Анкета-знакомство: имя/город → профиль, предпочтения → память.
-
-        v0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство
-        не запоминалось, профиль не ставился. Теперь: имя/город записываются
-        в config profiles.data[active], wizard_done ставится, предпочтения
-        идут в PersonalStore (prefs), и возвращается ok.
-        """
-        try:
-            name = str(message.get("name", "") or "").strip()
-            city = str(message.get("city", "") or "").strip()
-            prefs = message.get("prefs") or {}
-            prof = self._config.setdefault("profiles", {})
-            data = prof.setdefault("data", {}).setdefault(self._profile, {})
-            data["user_name"] = name
-            data["user_city"] = city
-            data["wizard_done"] = True
-            # глобальные user_name/user_city (для мозга и погоды)
-            self._config["user_name"] = name
-            self._config["user_city"] = city
-            from noah.config import save as _save
-            _save(self._config)
-            # предпочтения → PersonalStore
-            n = 0
-            if prefs and self._personal is not None:
-                for cat, vals in prefs.items():
-                    for v in vals:
-                        try:
-                            self._personal.prefs_add(str(cat), str(v),
-                                                     profile=self._profile)
-                            self._sync_pref_to_mind(str(cat), str(v))
-                            n += 1
-                        except Exception:
-                            pass
-            message["_prefs_saved"] = n
-            journal_log("ядро", "wizard_saved",
-                        detail=f"профиль {self._profile!r} имя={name!r} "
-                               f"город={city!r} предпочтений={n}")
-            return True
-        except Exception as exc:
-            journal_log("ядро", "wizard_save_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return False
+        'Анкета-знакомство: имя/город → профиль, предпочтения → память.\n\nv0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство\nне запоминалось, профиль не ставился. Теперь: имя/город записываются\nв config profiles.data[active], wizard_done ставится, предпочтения\nидут в PersonalStore (prefs), и возвращается ok.'
+        return save_wizard(self, message, journal_log=journal_log)
 
     def _personal_list(self, kind: str) -> list[dict]:
-        if self._personal is None:
-            return []
-        try:
-            if kind == "prefs":
-                return self._personal.prefs_list(profile=self._profile)
-            if kind == "contacts":
-                return self._personal.contacts_list(profile=self._profile)
-            if kind == "skills":
-                return self._personal.skills_list(profile=self._profile)
-            if kind == "projects":
-                return self._personal.projects_list(profile=self._profile)
-        except Exception as exc:
-            journal_log("ядро", "personal_list_error",
-                        detail=f"{kind}: {type(exc).__name__}: {exc}",
-                        level="e")
-        return []
+        return personal_list(self, kind, journal_log=journal_log)
 
     def _personal_mutate(self, action: str, message: dict) -> dict:
-        """Изменение личных данных (предпочтения/контакты/навыки/проекты)."""
-        if self._personal is None:
-            return {"ok": False, "kind": action,
-                    "message": "личная база не доступна"}
-        try:
-            if action == "prefs.add":
-                _pcat = str(message.get("category", ""))
-                _pval = str(message.get("value", ""))
-                self._personal.prefs_add(_pcat, _pval,
-                                         profile=self._profile)
-                self._sync_pref_to_mind(_pcat, _pval)
-                return {"ok": True, "kind": "prefs",
-                        "message": "Предпочтение добавлено."}
-            if action == "prefs.delete":
-                ok = self._personal.prefs_delete(int(message.get("id", 0)),
-                                                 profile=self._profile)
-                return {"ok": bool(ok), "kind": "prefs",
-                        "message": "Предпочтение удалено." if ok
-                                   else "Не удалось удалить."}
-            if action == "contacts.add":
-                raw_cid = message.get("id")
-                cid = int(raw_cid) if raw_cid else None
-                saved_id = self._personal.contacts_add(
-                    str(message.get("name", "")),
-                    str(message.get("phone", "")),
-                    str(message.get("email", "")),
-                    str(message.get("note", "")),
-                    profile=self._profile,
-                    item_id=cid,
-                )
-                return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id,
-                        "message": ("Контакт обновлён." if cid else "Контакт добавлен.")
-                        if saved_id > 0 else "Укажите имя контакта."}
-            if action == "contacts.delete":
-                ok = self._personal.contacts_delete(int(message.get("id", 0)),
-                                                    profile=self._profile)
-                return {"ok": bool(ok), "kind": "contacts",
-                        "message": "Контакт удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "contacts.import":
-                imp_path = str(message.get("path", "") or "").strip()
-                if imp_path.lower().endswith(".json"):
-                    n = self._personal.contacts_import_json(imp_path, profile=self._profile)
-                else:
-                    n = self._personal.contacts_import_vcf(imp_path, profile=self._profile)
-                return {"ok": n > 0, "kind": "contacts",
-                        "message": f"Импортировано контактов: {n}."}
-            if action == "contacts.export":
-                fmt = str(message.get("format", "vcf") or "vcf").strip().lower()
-                if fmt not in ("vcf", "json"):
-                    fmt = "vcf"
-                exp_dir = app_data_dir() / "exports"
-                exp_dir.mkdir(parents=True, exist_ok=True)
-                target = exp_dir / f"contacts_{self._profile}.{fmt}"
-                if fmt == "json":
-                    n, out_p = self._personal.contacts_export_json(target, profile=self._profile)
-                else:
-                    n, out_p = self._personal.contacts_export_vcf(target, profile=self._profile)
-                return {"ok": True, "kind": "contacts", "path": str(out_p),
-                        "message": f"Экспортировано контактов: {n} → {out_p}"}
-            if action == "skills.add":
-                self._personal.skills_add(str(message.get("name", "")),
-                                          self._parse_steps(message.get("steps")),
-                                          str(message.get("author", "вы")),
-                                          profile=self._profile)
-                return {"ok": True, "kind": "skills",
-                        "message": "Навык сохранён."}
-            if action == "skills.delete":
-                ok = self._personal.skills_delete(int(message.get("id", 0)),
-                                                  profile=self._profile)
-                return {"ok": bool(ok), "kind": "skills",
-                        "message": "Навык удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "skills.run":
-                sk = self._personal.skills_find(str(message.get("id", "")),
-                                                profile=self._profile)
-                if not sk:
-                    return {"ok": False, "kind": "skills",
-                            "message": "Навык не найден."}
-                step_logs = self._run_skill_steps(sk)
-                summary = "; ".join(step_logs) if step_logs else "шагов нет"
-                return {"ok": True, "kind": "skills", "skill": sk,
-                        "message": f"Навык «{sk.get('name')}» выполнен: {summary[:220]}"}
-            if action == "projects.add":
-                self._personal.projects_add(str(message.get("name", "")),
-                                            str(message.get("path", "")),
-                                            str(message.get("note", "")),
-                                            profile=self._profile)
-                return {"ok": True, "kind": "projects",
-                        "message": "Проект добавлен."}
-            if action == "projects.delete":
-                ok = self._personal.projects_delete(int(message.get("id", 0)),
-                                                    profile=self._profile)
-                return {"ok": bool(ok), "kind": "projects",
-                        "message": "Проект удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "projects.open":
-                p = self._personal.projects_find(str(message.get("id", "")),
-                                                 profile=self._profile)
-                if p:
-                    self._open_path(str(p.get("path", "")))
-                    return {"ok": True, "kind": "projects",
-                            "message": f"Открыт проект «{p.get('name')}»."}
-                return {"ok": False, "kind": "projects",
-                        "message": "Проект не найден."}
-        except Exception as exc:
-            journal_log("ядро", "personal_mutate_error",
-                        detail=f"{action}: {type(exc).__name__}: {exc}",
-                        level="e")
-            return {"ok": False, "kind": action,
-                    "message": f"Ошибка: {exc}"}
+        'Изменение личных данных (предпочтения/контакты/навыки/проекты).'
+        return personal_mutate(self, action, message, app_data_dir=app_data_dir, journal_log=journal_log)
 
     def _run_skill_steps(self, sk: dict) -> list[str]:
         """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
@@ -2608,91 +2302,20 @@ class NoahCore:
             return str(((self._config.get("voice") or {}).get("language") or "ru")).strip() or "ru"
 
     def _profile_bindings(self, name: str | None = None) -> dict:
-        """Прочитать/нормализовать привязки профиля: avatar_style, tts_voice, language."""
-        pname = str(name or self._profile or "default").strip() or "default"
-        profs = self._config.setdefault("profiles", {})
-        entry = profs.setdefault("data", {}).setdefault(pname, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        return {
-            "avatar_style": str(entry.get("avatar_style") or ui.get("avatar_style") or "android"),
-            "tts_voice": str(entry.get("tts_voice") or voice.get("tts_voice") or "maya"),
-            "language": str(entry.get("language") or ui.get("language") or voice.get("language") or "ru"),
-        }
+        'Прочитать/нормализовать привязки профиля: avatar_style, tts_voice, language.'
+        return profile_bindings(self, name)
 
     def _save_active_profile_bindings(self) -> None:
-        """Сохранить текущие ui.avatar_style / voice.tts_voice / language в активный профиль."""
-        profs = self._config.setdefault("profiles", {})
-        pname = str(profs.get("active") or self._profile or "default").strip() or "default"
-        entry = profs.setdefault("data", {}).setdefault(pname, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        if ui.get("avatar_style"):
-            entry["avatar_style"] = str(ui["avatar_style"])
-        if voice.get("tts_voice"):
-            entry["tts_voice"] = str(voice["tts_voice"])
-        lang = str(ui.get("language") or voice.get("language") or "ru").strip() or "ru"
-        entry["language"] = lang
-        ui["language"] = lang
-        voice["language"] = lang
+        'Сохранить текущие ui.avatar_style / voice.tts_voice / language в активный профиль.'
+        return save_active_profile_bindings(self)
 
     def _apply_profile_bindings(self, name: str) -> dict:
-        """Применить avatar_style / tts_voice / language при переключении на профиль `name`."""
-        profs = self._config.setdefault("profiles", {})
-        entry = profs.setdefault("data", {}).setdefault(name, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        avatar_style = str(entry.get("avatar_style") or ui.get("avatar_style") or "android")
-        tts_voice = str(entry.get("tts_voice") or voice.get("tts_voice") or "maya")
-        language = str(entry.get("language") or ui.get("language") or voice.get("language") or "ru")
-        entry.setdefault("avatar_style", avatar_style)
-        entry.setdefault("tts_voice", tts_voice)
-        entry.setdefault("language", language)
-        ui["avatar_style"] = avatar_style
-        ui["language"] = language
-        voice["tts_voice"] = tts_voice
-        voice["language"] = language
-        if getattr(self, "voice", None) is not None:
-            try:
-                self.voice.on_config_updated(self._config)
-            except Exception:
-                pass
-        try:
-            from noah import voice_engine as _ve
-            _ve.ENGINE.reconfigure(self._config)
-        except Exception:
-            pass
-        return {"avatar_style": avatar_style, "tts_voice": tts_voice, "language": language}
+        'Применить avatar_style / tts_voice / language при переключении на профиль `name`.'
+        return apply_profile_bindings(self, name)
 
     def _switch_profile(self, name: str) -> dict:
-        """Сменить активный профиль — память/напоминания/голос/язык/аватар следуют за ним."""
-        try:
-            name = str(name or "").strip()
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", ["default"])
-            is_new = bool(name) and name not in known
-            if name and name not in known:
-                known.append(name)
-            data = prof.setdefault("data", {})
-            data.setdefault(name, {})
-            prof["active"] = name
-            # переоткрыть магазины под новым профилем
-            self._reopen_stores(name)
-            bindings = self._apply_profile_bindings(name)
-            from noah.config import save as _save
-            _save(self._config)
-            journal_log("ядро", "profile_switched",
-                        detail=f"профиль → {name!r} (было {self._profile!r}, "
-                               f"lang={bindings.get('language')}, voice={bindings.get('tts_voice')}, "
-                               f"avatar={bindings.get('avatar_style')})")
-            return {"profile": name, "known": self._profiles_known(),
-                    "user_name": self._profile_user_name(), "is_new": is_new, **bindings}
-        except Exception as exc:
-            journal_log("ядро", "profile_switch_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"profile": self._profile, "known": self._profiles_known(),
-                    "user_name": self._profile_user_name(), "is_new": False,
-                    **self._profile_bindings()}
+        'Сменить активный профиль — память/напоминания/голос/язык/аватар следуют за ним.'
+        return switch_profile(self, name, journal_log=journal_log)
 
     def switch_profile(self, name: str) -> str:
         """Удобная текстовая обёртка переключения профиля (для мостов/ботов)."""
@@ -2754,171 +2377,10 @@ class NoahCore:
                 pass
 
     def _edit_profile(self, message: dict) -> dict:
-        try:
-            old = str(message.get("old", "") or "")
-            new = str(message.get("new", "") or "").strip()
-            if not new:
-                return {"ok": False, "known": self._profiles_known(),
-                        "message": "Имя профиля не может быть пустым."}
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", [])
-            data = prof.setdefault("data", {})
-            if old in known:
-                known.remove(old)
-            if new not in known:
-                known.append(new)
-            if old in data and old != new:
-                data[new] = data.pop(old)
-            else:
-                data.setdefault(new, {})
-            entry = data.setdefault(new, {})
-            if "user_name" in message:
-                entry["user_name"] = str(message.get("user_name") or "").strip()
-            if "user_city" in message:
-                entry["user_city"] = str(message.get("user_city") or "").strip()
-            if "avatar_style" in message and message.get("avatar_style"):
-                entry["avatar_style"] = str(message.get("avatar_style")).strip()
-            if "tts_voice" in message and message.get("tts_voice"):
-                entry["tts_voice"] = str(message.get("tts_voice")).strip()
-            if "language" in message and message.get("language"):
-                from noah.i18n import normalize_lang as _nl
-                entry["language"] = _nl(str(message.get("language")))
-            is_active = (str(prof.get("active", "")) == old or str(prof.get("active", "")) == new)
-            if str(prof.get("active", "")) == old:
-                prof["active"] = new
-            if is_active:
-                self._profile = new
-                if "user_name" in message:
-                    self._config["user_name"] = entry.get("user_name", "")
-                if "user_city" in message:
-                    self._config["user_city"] = entry.get("user_city", "")
-                self._apply_profile_bindings(new)
-            from noah.config import save as _save
-            _save(self._config)
-            if self._memory is not None and old != new:
-                try:
-                    self._memory.rename_profile(old, new)
-                except Exception:
-                    pass
-            if self._personal is not None and old != new:
-                try:
-                    self._personal.rename_profile(old, new)
-                except Exception:
-                    pass
-            if self._reminders is not None and old != new:
-                try:
-                    self._reminders.rename_profile(old, new)
-                except Exception:
-                    pass
-            if getattr(self, "_mind", None) is not None and old != new:
-                try:
-                    self._mind.knowledge.rename_profile(old, new)
-                except Exception:
-                    pass
-            if old != new:
-                try:
-                    if (getattr(self, "_selfdev_usage", None) is not None
-                            and not self._selfdev_usage.rename_profile(old, new)):
-                        journal_log("ядро", "selfdev_profile_rename_error",
-                                    detail="не удалось перенести агрегаты профиля саморазвития",
-                                    level="w")
-                except Exception:
-                    pass
-                try:
-                    from noah.home_widgets import HomeWidgetsStore
-                    HomeWidgetsStore.rename_profile(
-                        getattr(self, "_home_widgets_dir", None), old, new
-                    )
-                except Exception:
-                    pass
-            if is_active and old != new:
-                self._reopen_stores(new)
-            return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", new),
-                    "user_name": entry.get("user_name", ""),
-                    "user_city": entry.get("user_city", ""),
-                    "message": (f"Профиль «{new}» обновлён."
-                                if old == new else f"Профиль переименован в «{new}».")}
-        except Exception as exc:
-            journal_log("ядро", "profile_edit_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"ok": False, "known": self._profiles_known(),
-                    "message": f"Ошибка: {exc}"}
+        return edit_profile(self, message, journal_log=journal_log)
 
     def _delete_profile(self, name: str) -> dict:
-        try:
-            name = str(name or "").strip()
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", [])
-            if name not in known:
-                return {"ok": False, "known": self._profiles_known(),
-                        "active": prof.get("active", "default"),
-                        "message": "Профиль не найден."}
-            known.remove(name)
-            data = prof.setdefault("data", {})
-            data.pop(name, None)
-            if not known:
-                known.append("default")
-            was_active = (str(prof.get("active", "")) == name)
-            if was_active:
-                new_active = known[0] if known else "default"
-                prof["active"] = new_active
-                data.setdefault(new_active, {})
-            else:
-                new_active = str(prof.get("active", "") or (known[0] if known else "default"))
-            if getattr(self, "_selfdev_usage", None) is not None:
-                try:
-                    if not self._selfdev_usage.delete_profile(name):
-                        journal_log("ядро", "selfdev_profile_delete_error",
-                                    detail="не удалось удалить агрегаты удаляемого профиля",
-                                    level="w")
-                except Exception:
-                    pass
-            if self._memory is not None:
-                try:
-                    self._memory.delete_profile(name)
-                except Exception:
-                    pass
-            if self._personal is not None:
-                try:
-                    self._personal.delete_profile(name)
-                except Exception:
-                    pass
-            if self._reminders is not None:
-                try:
-                    self._reminders.delete_profile(name)
-                except Exception:
-                    pass
-            if getattr(self, "_mind", None) is not None:
-                try:
-                    self._mind.knowledge.delete_profile(name)
-                except Exception:
-                    pass
-            try:
-                from noah.home_widgets import HomeWidgetsStore
-                HomeWidgetsStore.delete_profile(
-                    getattr(self, "_home_widgets_dir", None), name
-                )
-            except Exception:
-                pass
-            bindings: dict = {}
-            if was_active:
-                self._reopen_stores(new_active)
-                bindings = self._apply_profile_bindings(new_active)
-            from noah.config import save as _save
-            _save(self._config)
-            return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", new_active),
-                    "was_active": was_active,
-                    "user_name": self._profile_user_name(),
-                    **bindings,
-                    "message": f"Профиль «{name}» удалён."}
-        except Exception as exc:
-            journal_log("ядро", "profile_delete_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"ok": False, "known": self._profiles_known(),
-                    "active": self._profile,
-                    "message": f"Ошибка: {exc}"}
+        return delete_profile(self, name, journal_log=journal_log)
 
     def _quick_run(self, name: str, args: dict | None = None) -> dict:
         """Быстрое действие из панели (скриншот, блокировка, сон, браузер, n8n…)."""
