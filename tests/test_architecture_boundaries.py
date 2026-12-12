@@ -191,6 +191,7 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_init_runtime.py",
         "core_integrations_runtime.py",
         "core_lifecycle_runtime.py",
+        "core_mind_runtime.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -261,6 +262,48 @@ def test_optional_integration_facade_preserves_core_app_data_dir_patch_point(mon
         "instance": fake_core,
         "ports": {"app_data_dir": patched_data_dir},
     }
+
+
+def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    monkeypatch.setattr(
+        core,
+        "_initialize_mind_runtime",
+        lambda instance, **ports: calls.append(("initialize", instance, ports)),
+    )
+    monkeypatch.setattr(
+        core,
+        "_confirm_mind_startup_runtime",
+        lambda instance: calls.append(("confirm", instance)),
+    )
+    patched = {
+        "Mind": object(),
+        "_migrate_mind_db": object(),
+        "app_data_dir": object(),
+        "journal_log": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    core.NoahCore._initialize_mind(fake_core)
+    core.NoahCore._confirm_mind_startup(fake_core)
+
+    assert calls == [
+        (
+            "initialize",
+            fake_core,
+            {
+                "mind_factory": patched["Mind"],
+                "migrate_mind_db": patched["_migrate_mind_db"],
+                "app_data_dir": patched["app_data_dir"],
+                "journal_log_fn": patched["journal_log"],
+            },
+        ),
+        ("confirm", fake_core),
+    ]
 
 
 def test_stop_facade_preserves_core_lifecycle_patch_points(monkeypatch):

@@ -100,6 +100,10 @@ from noah.core_file_runtime import (
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
 from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
+from noah.core_mind_runtime import (
+    confirm_mind_startup as _confirm_mind_startup_runtime,
+    initialize_mind as _initialize_mind_runtime,
+)
 from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
@@ -238,33 +242,7 @@ class NoahCore:
 
         # Модуль «Разум»: долговременная память, саморазвитие,
         # модули по запросу. Данные Разума — в data/mind/.
-        self._mind = None
-        if Mind is not None \
-                and bool(self._config.get("mind", {}).get("enabled", True)):
-            try:
-                _migrate_mind_db(app_data_dir())
-                self._mind = Mind(
-                    data_dir=app_data_dir() / "mind",
-                    profile=self._profile,
-                    cfg=self._config,
-                    # Только активный профиль получает свой opt-in summary;
-                    # scoped-гостевые Mind без этого провайдера остаются отделены.
-                    usage_provider=(
-                        getattr(self._selfdev_usage, "summary", None)
-                        if self._selfdev_usage is not None else None
-                    ),
-                )
-                self._mind.set_dialogue_memory(self._memory)
-                try:
-                    from noah.mind.evolution import UpdateRecovery
-                    self._recovery_startup = UpdateRecovery(self._mind.evolution).startup_begin_boot()
-                except Exception:
-                    self._recovery_startup = None
-            except Exception as exc:
-                if self._journal_file:
-                    journal_log("ядро", "mind_init_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="e")
-                self._mind = None
+        self._initialize_mind()
 
         # Разум доступен и как tool-обработчик (имя "mind"): ядро вызывает
         # его через msg_type "tool" {name: "mind", arguments: {action: ...}}
@@ -391,12 +369,7 @@ class NoahCore:
         self._pending_confirms: dict[str, dict] = {}
         self._ui_bus_seen = False
         self._confirm_timeout_s = 45.0
-        if self._mind is not None:
-            try:
-                from noah.mind.evolution import UpdateRecovery
-                UpdateRecovery(self._mind.evolution).confirm_boot_ok()
-            except Exception:
-                pass
+        self._confirm_mind_startup()
 
     def _initialize_storage(self) -> Path:
         """Compatibility facade for configuration and primary-store bootstrap."""
@@ -415,6 +388,20 @@ class NoahCore:
     def _initialize_optional_integrations(self) -> None:
         """Compatibility facade for optional context and agent integrations."""
         _initialize_integrations_runtime(self, app_data_dir=app_data_dir)
+
+    def _initialize_mind(self) -> None:
+        """Compatibility facade for optional Mind and boot recovery setup."""
+        _initialize_mind_runtime(
+            self,
+            mind_factory=Mind,
+            migrate_mind_db=_migrate_mind_db,
+            app_data_dir=app_data_dir,
+            journal_log_fn=journal_log,
+        )
+
+    def _confirm_mind_startup(self) -> None:
+        """Confirm successful boot only after all core services initialize."""
+        _confirm_mind_startup_runtime(self)
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
