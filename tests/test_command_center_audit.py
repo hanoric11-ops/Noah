@@ -45,6 +45,50 @@ def test_select_tools_for_program_creation_and_profile():
     assert "appgen_generate" not in open_names
 
 
+def test_agent_pool_chat_facade_preserves_budget_and_status_contract():
+    from types import SimpleNamespace
+
+    from noah.core import NoahCore
+
+    calls = []
+    sent = []
+
+    class _Pool:
+        def run_task(self, goal, **kwargs):
+            calls.append((goal, kwargs))
+            return SimpleNamespace(
+                task_id="task-1",
+                status="done",
+                steps=[SimpleNamespace(
+                    status="done", role="researcher", goal="Find facts", output="Found them",
+                )],
+                final_answer="Plan result",
+            )
+
+        def status_snapshot(self, limit=0):
+            return {"limit": limit, "active": 0}
+
+    class _Bus:
+        def send(self, payload):
+            sent.append(payload)
+
+    core = NoahCore.__new__(NoahCore)
+    core._agent_pool = _Pool()
+    core._bus = _Bus()
+
+    reply = core._run_agent_pool_in_chat("Gather facts", profile="work", tier="owner")
+
+    assert "task-1" in reply and "Plan result" in reply
+    assert len(calls) == 1
+    goal, kwargs = calls[0]
+    assert goal == "Gather facts"
+    assert kwargs["profile"] == "work" and kwargs["tier"] == "owner"
+    assert kwargs["budget"].max_steps == 8
+    assert kwargs["budget"].allow_confirm_actions is False
+    assert kwargs["use_llm"] is True
+    assert sent == [{"type": "agents.status", "ok": True, "pool": {"limit": 12, "active": 0}}]
+
+
 def test_quick_palette_all_commands_and_7lang_i18n():
     from noah.i18n import strings as i18n_strings
     from noah.quick_palette import BUILTIN_PALETTE_COMMANDS, search_palette_commands
