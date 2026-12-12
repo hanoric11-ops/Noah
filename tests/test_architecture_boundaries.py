@@ -356,6 +356,40 @@ def test_capability_init_facades_preserve_core_patch_points(monkeypatch):
     ]
 
 
+def test_capability_runtime_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    registry_factory = object()
+    action_entries = [object()]
+    monkeypatch.setattr(core, "SkillRegistry", registry_factory)
+    monkeypatch.setattr(
+        core,
+        "_skills_context_runtime",
+        lambda instance, text, **ports: calls.append(
+            ("skills_context", instance, text, ports)
+        ) or "skill block",
+    )
+    monkeypatch.setattr(
+        core,
+        "_actions_registry_runtime",
+        lambda: calls.append(("actions_registry",)) or action_entries,
+    )
+
+    fake_core = object()
+    assert core.NoahCore._skills_context(fake_core, "query") == "skill block"
+    assert core.NoahCore._actions_registry(fake_core) is action_entries
+    assert calls == [
+        (
+            "skills_context",
+            fake_core,
+            "query",
+            {"skill_registry_factory": registry_factory},
+        ),
+        ("actions_registry",),
+    ]
+
+
 def test_runtime_state_facade_preserves_core_threading_patch_point(monkeypatch):
     from noah import core
 

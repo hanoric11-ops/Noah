@@ -90,3 +90,51 @@ def test_initialize_action_registry_retains_partial_state_on_schema_error(monkey
         ("ядро", "actions_registry_error"),
         {"detail": "RuntimeError: schema unavailable", "level": "e"},
     )]
+
+
+def test_skills_context_respects_optional_registry_and_swallows_context_errors():
+    from noah.core_capability_init_runtime import skills_context
+
+    no_skills = SimpleNamespace(_skills=None)
+    assert skills_context(
+        no_skills,
+        "query",
+        skill_registry_factory=object,
+    ) is None
+
+    class _WorkingSkills:
+        def context_block(self, text):
+            return f"skills:{text}"
+
+    core = SimpleNamespace(_skills=_WorkingSkills())
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=object,
+    ) == "skills:query"
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=None,
+    ) is None
+
+    class _BrokenSkills:
+        def context_block(self, _text):
+            raise RuntimeError("context unavailable")
+
+    core._skills = _BrokenSkills()
+    assert skills_context(
+        core,
+        "query",
+        skill_registry_factory=object,
+    ) is None
+
+
+def test_action_registry_entries_returns_registered_actions(monkeypatch):
+    from noah import actions
+    from noah.core_capability_init_runtime import action_registry_entries
+
+    first, second = object(), object()
+    monkeypatch.setattr(actions, "REGISTRY", {"first": first, "second": second})
+
+    assert action_registry_entries() == [first, second]

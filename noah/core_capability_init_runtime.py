@@ -1,4 +1,4 @@
-"""System skills and action-registry bootstrap for ``NoahCore``."""
+"""System-skill and action capabilities for ``NoahCore``."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -49,3 +49,28 @@ def initialize_action_registry(
             detail=f"{type(exc).__name__}: {exc}",
             level="e",
         )
+
+
+def skills_context(
+    core: Any,
+    text: str,
+    *,
+    skill_registry_factory: Callable[..., Any] | None,
+) -> str | None:
+    """Build the optional system-skill context block when skills are enabled."""
+    self = core
+    if skill_registry_factory is None or self._skills is None:
+        return None
+    try:
+        return self._skills.context_block(text)
+    except Exception:
+        return None
+
+
+def action_registry_entries() -> list:
+    """Return registered actions for bus and confirmation-list adapters."""
+    try:
+        from noah.actions import REGISTRY
+        return list(REGISTRY.values())
+    except Exception:
+        return []

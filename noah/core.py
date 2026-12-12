@@ -76,8 +76,10 @@ from noah.core_background_runtime import (
     poll_workflows,
 )
 from noah.core_capability_init_runtime import (
+    action_registry_entries as _actions_registry_runtime,
     initialize_action_registry as _initialize_action_registry_runtime,
     initialize_skills as _initialize_skills_runtime,
+    skills_context as _skills_context_runtime,
 )
 from noah.core_reminder_runtime import (
     mutate_reminder,
@@ -661,12 +663,11 @@ class NoahCore:
         system-сообщение, чтобы мозг знал, что есть, и мог вызвать
         list_skills для полных инструкций.
         """
-        if SkillRegistry is None or self._skills is None:
-            return None
-        try:
-            return self._skills.context_block(text)
-        except Exception:
-            return None
+        return _skills_context_runtime(
+            self,
+            text,
+            skill_registry_factory=SkillRegistry,
+        )
 
     def _personal_chat_fast(self, text: str) -> str | None:
         'Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).\n\nИсключает галлюцинации LLM на коротких прямых командах:\n«открой проект …», «мои проекты», «запусти навык …», «мои навыки»,\n«найди файл …», «открой файл …».'
@@ -726,11 +727,7 @@ class NoahCore:
         return profile_user_name(self)
 
     def _actions_registry(self) -> list:
-        try:
-            from noah.actions import REGISTRY
-            return list(REGISTRY.values())
-        except Exception:
-            return []
+        return _actions_registry_runtime()
 
     def _save_wizard(self, message: dict) -> bool:
         'Анкета-знакомство: имя/город → профиль, предпочтения → память.\n\nv0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство\nне запоминалось, профиль не ставился. Теперь: имя/город записываются\nв config profiles.data[active], wizard_done ставится, предпочтения\nидут в PersonalStore (prefs), и возвращается ok.'
