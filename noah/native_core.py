@@ -264,7 +264,9 @@ def rms_i16(samples: list[int] | tuple[int, ...]) -> float:
     if _NAT.io is not None:
         arr = _ctypes_i16_array(samples)
         return float(_NAT.io.noah_io_rms_i16(arr, n))
-    acc = sum(float(int(x)) * float(int(x)) for x in samples)
+    # PCM16 squares and their realistic frame sums fit exactly in Python ints;
+    # avoid two int-to-float conversions per sample in the fallback loop.
+    acc = sum(sample * sample for sample in map(int, samples))
     return math.sqrt(acc / n)
 
 

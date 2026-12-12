@@ -35,6 +35,18 @@ def test_native_i16_buffer_preserves_ctypes_coercion():
     assert list(native_core._ctypes_i16_array((10, 20, 30), count=2)) == [10, 20]
 
 
+def test_rms_i16_python_fallback_matches_signed_pcm16_reference(monkeypatch):
+    import math
+
+    from noah import native_core
+
+    samples = [-32768, -1234, -1, 0, 1, 2345, 32767] * 64
+    monkeypatch.setattr(native_core._NAT, "io", None)
+    expected = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+    assert native_core.rms_i16(samples) == expected
+    assert native_core.rms_i16(tuple(samples)) == expected
+
+
 def test_python_file_count_fallback_preserves_relative_walk_depth(tmp_path, monkeypatch):
     from pathlib import Path
 
