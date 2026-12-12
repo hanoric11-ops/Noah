@@ -347,10 +347,10 @@ def test_stage52_speaker_emotion_and_bus_contracts():
     listener = nw.WakeListener(on_command=lambda _t: None)
     assert abs(float(getattr(listener, "_seg_silence_s", 0.95)) - 0.95) < 0.5
 
-    core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     for mtype in ("voice.latency_report", "voice.qwen3_status"):
-        assert mtype in core_src
+        assert mtype in bus_src
         assert mtype in panel_src
     assert "voice_avatar_emotion" in panel_src
 

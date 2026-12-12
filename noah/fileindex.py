@@ -108,6 +108,8 @@ def default_roots() -> list[Path]:
 DEFAULT_DEPTH = 16
 MAX_DEPTH = 32
 SCAN_PAUSE_S = 0.08
+# Amortize SQLite/FTS commits while bounding per-flush memory and lock time.
+_INDEX_WRITE_BATCH_ROWS = 1_000
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
 _FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
@@ -844,7 +846,7 @@ class FileIndex:
                                         parent, parent.lower(),
                                         int(st.st_size), st.st_mtime,
                                     ))
-                                    if len(batch) >= 500:
+                                    if len(batch) >= _INDEX_WRITE_BATCH_ROWS:
                                         self._flush_batch(batch, mt_map)
                                 else:
                                     self._upsert(entry.path, entry.name, st)

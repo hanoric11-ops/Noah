@@ -347,7 +347,11 @@ class WakeListener:
 
     def _to_float_with_rms(self, raw: bytes):
         """Decode a 16 kHz PCM16 frame and compute its RMS in one native pass."""
-        from noah import native_core
+        try:
+            native_core = self._native_core_module
+        except AttributeError:
+            from noah import native_core
+            self._native_core_module = native_core
         return native_core.pcm16le_to_float32_with_rms(raw)
 
     def _decode_frame(self, raw: bytes):
@@ -355,17 +359,20 @@ class WakeListener:
         rate = int(self._rate)
         if rate == 16000:
             return self._to_float_with_rms(raw)
-        if rate != 16000:
+        try:
+            native_core = self._native_core_module
+        except AttributeError:
             from noah import native_core
-            if rate > 16000 and rate % 16000 == 0:
-                return native_core.pcm16le_decimate_to_float32_with_rms(
-                    raw, rate // 16000,
-                )
-            if (rate > 0
-                    and native_core.native_status().get("io_pcm16le_resample_loaded")):
-                return native_core.pcm16le_resample_linear_to_float32_with_rms(
-                    raw, rate, 16000,
-                )
+            self._native_core_module = native_core
+        if rate > 16000 and rate % 16000 == 0:
+            return native_core.pcm16le_decimate_to_float32_with_rms(
+                raw, rate // 16000,
+            )
+        if (rate > 0
+                and native_core.native_status().get("io_pcm16le_resample_loaded")):
+            return native_core.pcm16le_resample_linear_to_float32_with_rms(
+                raw, rate, 16000,
+            )
 
         import numpy as np
         pcm_bytes = raw[:len(raw) - (len(raw) % 2)]

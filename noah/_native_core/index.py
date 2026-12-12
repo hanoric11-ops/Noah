@@ -1,0 +1,110 @@
+"""Native Core hashing, UTF-8 fuzzy filtering, and filesystem counting."""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+
+from .registry import _IGNORED_DIRS, _NAT
+
+def fast_fnv1a(data: bytes | str) -> int:
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    if _NAT.index is not None:
+        return int(_NAT.index.noah_index_fast_fnv1a(raw, len(raw)))
+    h = 14695981039346656037
+    for b in raw:
+        h ^= b
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+def fuzzy_upper_bound_mask(
+    query: str,
+    candidates: list[str] | tuple[str, ...],
+    *,
+    min_length_ratio: float = 0.62,
+    min_ratio: float = 0.72,
+) -> list[bool] | None:
+    """Optionally prefilter fuzzy candidates via Native Core.
+
+    The returned booleans are the length and multiset upper-bound checks used
+    by ``SequenceMatcher``. ``None`` means the optional ABI operation is absent
+    or could not safely process the input; callers should use their Python
+    fallback. This deliberately does not replace the exact ratio calculation.
+    """
+    native_fn = _NAT.index_fuzzy_prefilter
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_uint8 * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.POINTER(ctypes.c_uint8)),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.POINTER(ctypes.c_uint8)),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            float(min_length_ratio),
+            float(min_ratio),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [bool(value) for value in output]
+    except Exception:
+        # Any encoding/ctypes/native issue should leave the Python path intact.
+        return None
+
+def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
+    p = Path(root)
+    if not p.is_dir():
+        return -1
+    if _NAT.index is not None:
+        try:
+            root_utf8 = str(p).encode("utf-8")
+        except UnicodeEncodeError:
+            # POSIX permits filenames that are not valid UTF-8; the Python
+            # filesystem walker can still enumerate them via surrogateescape.
+            root_utf8 = None
+        if root_utf8 is not None:
+            try:
+                res = int(_NAT.index.noah_index_count_files(
+                    root_utf8, int(max_depth),
+                ))
+                if res >= 0:
+                    return res
+            except (OverflowError, TypeError, ValueError):
+                pass
+    total = 0
+    # os.walk appends each child directory to the supplied root. Count path
+    # components without resolving/stat'ing every directory; unlimited walks
+    # do not need depth calculation at all.
+    base_depth = len(p.parts) if max_depth > 0 else 0
+    for cur_root, dirs, files in os.walk(p):
+        if max_depth > 0 and len(Path(cur_root).parts) - base_depth >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]
+        total += len(files)
+    return total

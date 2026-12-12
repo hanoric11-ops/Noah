@@ -63,15 +63,15 @@ def test_panel_mind_graph_block():
 
 
 def test_core_mind_protocol():
-    text = _read(CORE)
+    bus = _read("noah/core_bus.py")
     handler = _read("noah/core_handlers/mind.py")
     # протокол в списке известных типов и делегирование в feature handler
     for mtype in ("mind.status", "mind.list", "mind.action"):
-        assert mtype in text
-    assert '"mind.status",' in text and '"mind.list",' in text
-    assert '"mind.action",' in text
-    assert 'if msg_type in {"mind.status", "mind.list", "mind.action"}:' in text
-    assert "handle_mind(core, bus, message)" in text
+        assert mtype in bus
+    assert '"mind.status",' in bus and '"mind.list",' in bus
+    assert '"mind.action",' in bus
+    assert 'if msg_type in {"mind.status", "mind.list", "mind.action"}:' in bus
+    assert "handle_mind(core, bus, message)" in bus
     # обработка находится в выделенном handler, контракт ответов не изменился
     assert 'if msg_type == "mind.status":' in handler
     assert 'if msg_type == "mind.list":' in handler

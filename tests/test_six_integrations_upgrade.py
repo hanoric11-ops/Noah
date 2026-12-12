@@ -209,9 +209,14 @@ def test_core_and_panel_contracts_for_new_integrations():
     assert "voice.qwen3_install" in _KNOWN_TYPES
 
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
+    handlers_src = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "noah" / "core_handlers").glob("*.py"))
+    )
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     for tok in ("companion.action", "companion.result", "voice.qwen3_install", "ui_ux_design"):
-        assert tok in core_src and tok in panel_src
+        assert tok in core_src + bus_src + handlers_src and tok in panel_src
 
     for url in (
         "https://systeminformer.com/downloads",
