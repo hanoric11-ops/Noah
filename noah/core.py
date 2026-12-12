@@ -37,6 +37,33 @@ from noah.core_chat import process_chat_turn
 from noah.core_chat_runtime import run_chat_turn
 from noah.core_message_runtime import process_non_chat_message
 from noah.core_home_runtime import dispatch_home_action
+from noah.core_personal_runtime import (
+    personal_chat_fast,
+    personal_list,
+    personal_mutate,
+    save_wizard,
+)
+from noah.core_background_runtime import (
+    collect_proactive_context,
+    poll_companion_life,
+    poll_due_reminders,
+    poll_workflows,
+)
+from noah.core_usage_runtime import (
+    clear_usage_data,
+    configure_usage_runtime,
+    track_action_usage,
+)
+from noah.core_profile_runtime import (
+    apply_profile_bindings,
+    delete_profile,
+    edit_profile,
+    profile_bindings,
+    profile_user_name,
+    profiles_known,
+    save_active_profile_bindings,
+    switch_profile,
+)
 from noah.core_bus import (
     _KNOWN_TYPES,
     _chat_model_label,
@@ -615,175 +642,19 @@ class NoahCore:
 
     def _track_action_usage(self, executor):
         """Считать только ID вызванной функции, не arguments/result/content."""
-        if not callable(executor) or getattr(self, "_selfdev_usage", None) is None:
-            return executor
-
-        def _tracked(name, args):
-            try:
-                return executor(name, args)
-            finally:
-                usage_core = getattr(self, "_selfdev_usage", None)
-                if usage_core is not None:
-                    try:
-                        usage_core.record_usage("noah_function", str(name or ""))
-                    except Exception:
-                        pass
-
-        return _tracked
+        return track_action_usage(self, executor)
 
     def _configure_usage_runtime(self, cfg: dict) -> None:
         """Apply consent, pause, exclusions and TTL to the active worker/Mind."""
-        mind_cfg = cfg.get("mind") or {}
-        if not isinstance(mind_cfg, dict):
-            mind_cfg = {}
-        usage_cfg = mind_cfg.get("usage_patterns") or {}
-        if not isinstance(usage_cfg, dict):
-            usage_cfg = {}
-        enabled = bool(mind_cfg.get("enabled", True)
-                       and usage_cfg.get("enabled", False))
-        paused = bool(usage_cfg.get("paused", False))
-        monitor_os = bool(usage_cfg.get("monitor_os_apps", True))
-
-        def _setting_int(key: str, default: int, low: int, high: int) -> int:
-            try:
-                value = int(usage_cfg.get(key, default) or default)
-            except (TypeError, ValueError, OverflowError):
-                value = default
-            return max(low, min(high, value))
-
-        idle_after = _setting_int("idle_after_seconds", 120, 30, 3600)
-        retention_days = _setting_int("retention_days", 90, 7, 365)
-        excluded_apps = usage_cfg.get("excluded_apps", [])
-        mind = getattr(self, "_mind", None)
-        evolution = getattr(mind, "evolution", None) if mind is not None else None
-        update_usage = getattr(evolution, "configure_usage_patterns", None)
-
-        def _configure_mind_usage(provider) -> None:
-            if not callable(update_usage):
-                return
-            try:
-                update_usage(
-                    enabled=enabled,
-                    retention_days=retention_days,
-                    usage_provider=provider,
-                )
-            except Exception as exc:
-                journal_log("ядро", "selfdev_mind_config_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-
-        # Revoke analysis consent before waiting on the worker IPC. That stops
-        # an in-flight self-analysis from starting a new usage-derived request.
-        if not enabled:
-            _configure_mind_usage(None)
-
-        client = getattr(self, "_selfdev_usage", None)
-        try:
-            if client is None:
-                from noah.selfdev_core import SelfDevCoreClient
-                data_dir = getattr(self, "_usage_data_dir", None) or app_data_dir()
-                client = SelfDevCoreClient(
-                    data_dir,
-                    getattr(self, "_profile", "default"),
-                    enabled=enabled,
-                    paused=paused,
-                    monitor_os=monitor_os,
-                    idle_after_seconds=idle_after,
-                    retention_days=retention_days,
-                    excluded_apps=excluded_apps,
-                )
-                self._selfdev_usage = client
-                if enabled and monitor_os and not paused and not client.start():
-                    journal_log("ядро", "selfdev_worker_start_error",
-                                detail="worker не запустился; учёт активности пока остановлен",
-                                level="w")
-            else:
-                configure = getattr(client, "configure", None)
-                if callable(configure) and not configure(
-                    enabled=enabled,
-                    paused=paused,
-                    monitor_os=monitor_os,
-                    idle_after_seconds=idle_after,
-                    retention_days=retention_days,
-                    excluded_apps=excluded_apps,
-                ):
-                    journal_log("ядро", "selfdev_worker_config_error",
-                                detail="не удалось применить параметры учёта активности",
-                                level="w")
-        except Exception as exc:
-            journal_log("ядро", "selfdev_worker_config_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-            client = getattr(self, "_selfdev_usage", None)
-
-        if enabled:
-            _configure_mind_usage(
-                getattr(client, "summary", None) if client is not None else None
-            )
+        return configure_usage_runtime(
+            self, cfg, app_data_dir=app_data_dir, journal_log=journal_log,
+        )
 
     def _clear_usage_data(self) -> tuple[bool, int]:
         """Erase active-profile aggregates and reflections as one guarded operation."""
-        mind = getattr(self, "_mind", None)
-        evolution = getattr(mind, "evolution", None) if mind is not None else None
-        busy_lock = getattr(evolution, "_busy", None)
-        acquired = False
-        if busy_lock is not None:
-            try:
-                acquired = busy_lock.acquire(timeout=30.0)
-            except TypeError:
-                acquired = busy_lock.acquire(False)
-            if not acquired:
-                return False, 0
-        try:
-            client = getattr(self, "_selfdev_usage", None)
-            try:
-                aggregates_cleared = bool(client is not None and client.clear())
-            except Exception as exc:
-                journal_log("ядро", "selfdev_aggregates_clear_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-                aggregates_cleared = False
-            reflections_cleared = 0
-            knowledge = getattr(mind, "knowledge", None) if mind is not None else None
-            temporary_knowledge = None
-            if knowledge is None:
-                try:
-                    memory_db = (
-                        Path(getattr(self, "_usage_data_dir", None) or app_data_dir())
-                        / "mind" / "memory.db"
-                    )
-                    memory_profile = str(getattr(self, "_profile", "default") or "default")
-                    if memory_db.is_file():
-                        from noah.mind.memory import KnowledgeStore
-                        temporary_knowledge = KnowledgeStore(
-                            memory_db, profile=memory_profile,
-                        )
-                        knowledge = temporary_knowledge
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_open_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            clear_reflections = getattr(knowledge, "clear_usage_reflections", None)
-            if callable(clear_reflections):
-                try:
-                    reflections_cleared = int(
-                        clear_reflections(profile=getattr(self, "_profile", None)) or 0
-                    )
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_clear_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            if temporary_knowledge is not None:
-                try:
-                    temporary_knowledge.close()
-                except Exception as exc:
-                    journal_log("ядро", "selfdev_reflections_close_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="w")
-                    aggregates_cleared = False
-            return aggregates_cleared, reflections_cleared
-        finally:
-            if acquired:
-                try:
-                    busy_lock.release()
-                except RuntimeError:
-                    pass
+        return clear_usage_data(
+            self, path_class=Path, app_data_dir=app_data_dir, journal_log=journal_log,
+        )
 
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
@@ -1177,278 +1048,51 @@ class NoahCore:
 
     def _collect_proactive_context(self) -> dict:
         """Собрать срез обстановки для проактивной заботы (ПК, задачи, экран, привычки, полноэкран)."""
-        from noah import DATA_DIR as _data_dir
-
-        prof = self._active_profile()
-        fullscreen_active = False
-        try:
-            from noah.ui.window_perch import (
-                ScreenBounds,
-                enumerate_desktop_windows,
-                is_fullscreen_app_active,
-            )
-            wins = enumerate_desktop_windows()
-            if wins:
+        def _fullscreen_probe() -> bool:
+            try:
+                from noah.ui.window_perch import (
+                    ScreenBounds,
+                    enumerate_desktop_windows,
+                    is_fullscreen_app_active,
+                )
+                wins = enumerate_desktop_windows()
+                if not wins:
+                    return False
                 max_r = max(w.right for w in wins)
                 max_b = max(w.bottom for w in wins)
                 min_l = min(w.left for w in wins)
                 min_t = min(w.top for w in wins)
                 if max_r - min_l >= 800 and max_b - min_t >= 600:
-                    fullscreen_active = is_fullscreen_app_active(
+                    return bool(is_fullscreen_app_active(
                         wins, ScreenBounds(min_l, min_t, max_r, max_b)
-                    )
-        except Exception:
-            pass
+                    ))
+            except Exception:
+                pass
+            return False
 
-        metrics = None
-        try:
-            from noah.home_widgets import collect_system_metrics
-            metrics = collect_system_metrics()
-            self._last_proactive_metrics = metrics
-        except Exception:
-            pass
-
-        pending_cnt = 0
-        upcoming_reminder = None
-        try:
-            if getattr(self, "_reminders", None) is not None:
-                pend_items = self._reminders.pending(limit=20) or []
-                pending_cnt = len(pend_items)
-                if pend_items and isinstance(pend_items[0], dict):
-                    upcoming_reminder = dict(pend_items[0])
-        except Exception:
-            pass
-
-        open_tasks = 0
-        top_task_title = ""
-        parked_title = ""
-        try:
-            from noah.home_widgets import HomeWidgetsStore
-            hw = HomeWidgetsStore(_data_dir, profile=prof).snapshot()
-            open_tasks = max(0, int(hw.get("tasks_total", 0) or 0) - int(hw.get("tasks_done", 0) or 0))
-            for tk in (hw.get("tasks") or []):
-                if isinstance(tk, dict) and not tk.get("done") and tk.get("title"):
-                    top_task_title = str(tk.get("title") or "")
-                    break
-            for pk in (hw.get("parked") or []):
-                if isinstance(pk, dict) and str(pk.get("status") or "parked") == "parked" and pk.get("title"):
-                    parked_title = str(pk.get("title") or "")
-                    break
-        except Exception:
-            pass
-
-        screen_activity = None
-        try:
-            if getattr(self, "_screenwatcher", None) is not None and hasattr(self._screenwatcher, "activity_profile"):
-                screen_activity = self._screenwatcher.activity_profile()
-        except Exception:
-            pass
-
-        peak_hour = None
-        try:
-            if getattr(self, "_syswatch", None) is not None and hasattr(self._syswatch, "habits_report"):
-                hr = self._syswatch.habits_report(prof)
-                hrs = hr.get("hours") or {}
-                if int(hr.get("total", 0) or 0) >= 5 and hrs:
-                    peak_hour = int(max(hrs.items(), key=lambda kv: kv[1])[0])
-        except Exception:
-            pass
-
-        uname = ""
-        try:
-            uname = str(self._profile_user_name() or "")
-        except Exception:
-            uname = ""
-
-        return {
-            "metrics": metrics,
-            "fullscreen_active": fullscreen_active,
-            "pending_reminders": pending_cnt,
-            "upcoming_reminder": upcoming_reminder,
-            "open_tasks": open_tasks,
-            "top_task_title": top_task_title,
-            "parked_title": parked_title,
-            "screen_activity": screen_activity,
-            "peak_hour": peak_hour,
-            "user_name": uname,
-            "user_busy": bool(getattr(self, "_chat_busy", False)),
-        }
+        return collect_proactive_context(self, fullscreen_probe=_fullscreen_probe)
 
     def _poll_due_reminders(self, bus) -> None:
         """Проверить наступившие напоминания, занести в архив и отправить уведомление."""
-        if self._reminders is None or bus is None:
-            return
-        try:
-            due_items = self._reminders.due()
-        except Exception:
-            return
-        if not due_items:
-            return
-        for r in due_items:
-            rid = r.get("id")
-            rtext = str(r.get("text", "") or "").strip()
-            rprof = str(r.get("profile", "") or "")
-            try:
-                self._reminders.mark_done(int(rid))
-            except Exception:
-                pass
-            try:
-                self._reminders.notify("Напоминание", rtext, profile=rprof)
-            except Exception:
-                pass
-            journal_log("напоминания", "triggered", detail=f"#{rid}: {rtext[:80]}")
-            bus.send({
-                "type": "notify.show",
-                "title": "Напоминание",
-                "text": rtext,
-                "id": rid,
-                "profile": rprof,
-            })
-        try:
-            bus.send({"type": "reminders.list",
-                      "items": self._reminders.pending(limit=30)})
-            bus.send({"type": "notifications.list",
-                      "items": self._reminders.notifications(limit=60)})
-            bus.send(self._stats_payload())
-        except Exception:
-            pass
+        return poll_due_reminders(self, bus, journal_log=journal_log)
 
     def _poll_companion_life(self, bus) -> None:
         """Фоновая бережная оценка обстановки (Companion Life) с учётом полноэкранных приложений."""
-        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
-            return
-        try:
-            cfg = getattr(self, "_config", None) or {}
-            life_cfg = cfg.get("companion_life") if isinstance(cfg, dict) else {}
-            if not isinstance(life_cfg, dict) or not bool(life_cfg.get("enabled", True)):
-                return
-
-            from noah import DATA_DIR as _data_dir
-            from noah.companion_life import CompanionLifeEngine
-            engine = CompanionLifeEngine(
-                _data_dir,
-                profile=self._active_profile(),
-                config=life_cfg,
-            )
-            ctx = self._collect_proactive_context()
-            ev = engine.evaluate(
-                metrics=ctx.get("metrics"),
-                fullscreen_active=bool(ctx.get("fullscreen_active", False)),
-                pending_reminders=int(ctx.get("pending_reminders", 0) or 0),
-                upcoming_reminder=ctx.get("upcoming_reminder"),
-                user_busy=bool(ctx.get("user_busy", False)),
-                open_tasks=int(ctx.get("open_tasks", 0) or 0),
-                top_task_title=str(ctx.get("top_task_title") or ""),
-                parked_title=str(ctx.get("parked_title") or ""),
-                screen_activity=ctx.get("screen_activity"),
-                peak_hour=ctx.get("peak_hour"),
-                user_name=str(ctx.get("user_name") or ""),
-                force=False,
-            )
-            if ev:
-                journal_log("жизнь", "companion_pulse", detail=f"{ev.get('kind')}: {ev.get('title')}")
-                bus.send({
-                    "type": "companion_life.pulse",
-                    "event": ev,
-                    "mood_state": engine.mood_snapshot(),
-                    "status": engine.status(),
-                })
-            # Фоновый проактивный самоанализ (если пользователь включил evolve и сейчас не занят)
-            if (
-                not ctx.get("user_busy")
-                and not ctx.get("fullscreen_active")
-                and getattr(self, "_mind", None) is not None
-                and hasattr(self._mind, "evolution")
-                and not getattr(self, "_proactive_evo_running", False)
-            ):
-                evo = self._mind.evolution
-                if evo.evolve_enabled():
-                    self._proactive_evo_running = True
-
-                    def _bg_evo() -> None:
-                        try:
-                            res = evo.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
-                            if isinstance(res, dict) and bus is not None:
-                                journal_log("разум", "proactive_evolution_pulse", detail=str(res.get("mode") or "bg"))
-                                new_cnt = int(res.get("new_ideas_count", 0) or 0)
-                                idea_ttl = str(res.get("latest_idea_title") or "").strip()
-                                st_cur = engine.status()
-                                if (
-                                    new_cnt > 0
-                                    and not st_cur.get("quiet_now")
-                                    and not st_cur.get("dnd_active")
-                                ):
-                                    ev_idea = {
-                                        "kind": "selfdev_idea",
-                                        "title": f"Новая идея саморазвития ({new_cnt})" if new_cnt > 1 else "Новая идея саморазвития",
-                                        "text": (
-                                            f"В фоновом самоанализе родилась идея: «{idea_ttl}»."
-                                            if idea_ttl
-                                            else "Фоновый самоанализ подготовил предложения по улучшению в разделе «Разум»."
-                                        ),
-                                        "emotion": "curious",
-                                        "ts": time.time(),
-                                        "suggested_action": {
-                                            "label": "Открыть Разум",
-                                            "action_type": "switch_page",
-                                            "payload": {"page": "mind"},
-                                        },
-                                    }
-                                    bus.send({
-                                        "type": "companion_life.pulse",
-                                        "event": ev_idea,
-                                        "mood_state": engine.mood_snapshot(),
-                                        "status": st_cur,
-                                    })
-                        except Exception:
-                            pass
-                        finally:
-                            self._proactive_evo_running = False
-
-                    threading.Thread(target=_bg_evo, daemon=True, name="noah-proactive-evo").start()
-        except Exception:
-            pass
+        return poll_companion_life(
+            self,
+            bus,
+            journal_log=journal_log,
+            os_module=os,
+            threading_module=threading,
+            time_module=time,
+        )
 
     def _poll_workflows(self, bus) -> None:
         """Тихий неблокирующий опрос триггеров локальных сценариев (WorkflowEngine) раз в минуту."""
-        if bus is None or os.environ.get("PYTEST_CURRENT_TEST"):
-            return
-        if getattr(self, "_workflows_polling", False):
-            return
-        self._workflows_polling = True
-
-        def _run_wf_poll() -> None:
-            try:
-                from noah import DATA_DIR as _data_dir
-                from noah.workflow_builder import WorkflowEngine
-
-                eng = WorkflowEngine(_data_dir)
-                wfs = eng.list_workflows()
-                if not wfs:
-                    return
-                metrics = None
-                try:
-                    from noah.home_widgets import collect_system_metrics
-                    metrics = collect_system_metrics()
-                except Exception:
-                    pass
-                runs = eng.poll_triggers(metrics=metrics)
-                for r in runs:
-                    journal_log("сценарии", "workflow_triggered", detail=f"{r.get('wf_name')}: ok={r.get('ok')}")
-                    bus.send({
-                        "type": "automation.result",
-                        "ok": bool(r.get("ok")),
-                        "action": "wf_trigger",
-                        "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
-                        "workflows": eng.list_workflows(),
-                        "last_run": r,
-                    })
-            except Exception:
-                pass
-            finally:
-                self._workflows_polling = False
-
-        threading.Thread(target=_run_wf_poll, daemon=True, name="noah-workflows-poll").start()
+        return poll_workflows(
+            self, bus, journal_log=journal_log, os_module=os,
+            threading_module=threading,
+        )
 
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
@@ -1968,158 +1612,8 @@ class NoahCore:
             return None
 
     def _personal_chat_fast(self, text: str) -> str | None:
-        """Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).
-
-        Исключает галлюцинации LLM на коротких прямых командах:
-        «открой проект …», «мои проекты», «запусти навык …», «мои навыки»,
-        «найди файл …», «открой файл …».
-        """
-        import difflib
-        import re as _re
-        raw = str(text or "").strip()
-        if not raw:
-            return None
-        low = _re.sub(r"\s+", " ", raw.lower().replace("ё", "е")).strip()
-
-        # 1) Мои проекты
-        if _re.fullmatch(
-            r"(?:покажи\s+)?(?:мои\s+проекты|список\s+проектов|какие\s+(?:у\s+меня\s+)?проекты)\s*[?.!]*",
-            low,
-        ):
-            if self._personal is None:
-                return "Раздел проектов сейчас недоступен."
-            items = self._personal.projects_list(profile=self._profile)
-            if not items:
-                return ("Сохранённых проектов пока нет. Добавьте папку в разделе "
-                        "«Проекты» — и сможете открывать её фразой «открой проект Имя».")
-            lines = [f"Ваши проекты ({len(items)}):"]
-            for p in items[:20]:
-                mark = "✓" if Path(str(p.get("path", ""))).exists() else "?"
-                lines.append(f"• {p.get('name', '?')} — {p.get('path', '')} [{mark}]")
-            lines.append("Открыть: «открой проект Имя».")
-            return "\n".join(lines)
-
-        # 2) Открой проект [имя] (в т.ч. «открой proect» / «да, открой проект ...»)
-        m_proj = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:да[,!\s]+)?(?:открой|открыть)\s+"
-            r"(?:мой\s+)?(?:проект|proect|project)(?:\s+(.+?))?\s*[.!?]*",
-            low,
-        )
-        if m_proj and not _re.search(r"\bи\s+(?:проверь|напиши|сделай|создай|перескажи|объясни)\b", low):
-            if self._personal is None:
-                return "Раздел проектов сейчас недоступен."
-            items = self._personal.projects_list(profile=self._profile)
-            q_orig = (m_proj.group(1) or "").strip(" «»\"'")
-            # очищаем хвост вроде «proect»/«проект» если дублируется
-            q = _re.sub(r"^(?:проект|proect|project)\s+", "", q_orig).strip()
-            if not items:
-                return ("Проектов пока нет. Откройте раздел «Проекты» и добавьте папку проекта — "
-                        "после этого фраза «открой проект Имя» откроет её сразу.")
-            proj = None
-            if q:
-                proj = self._personal.projects_find(q, profile=self._profile)
-                if proj is None:
-                    # нечёткий подбор по имени проекта (опечатки/латиница)
-                    names = [str(p.get("name", "")) for p in items]
-                    close = difflib.get_close_matches(q, [n.lower() for n in names], n=1, cutoff=0.5)
-                    if close:
-                        proj = next((p for p in items if str(p.get("name", "")).lower() == close[0]), None)
-                    elif q in ("proect", "project") and len(items) == 1:
-                        proj = items[0]
-            elif len(items) == 1:
-                proj = items[0]
-            else:
-                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
-                return f"У вас несколько проектов: {names_txt}. Напишите: «открой проект <имя>»."
-
-            if proj is None:
-                names_txt = ", ".join(str(p.get("name", "?")) for p in items[:10])
-                return f"Проект «{q or q_orig}» не найден. Сохранённые проекты: {names_txt}."
-            path = str(proj.get("path", "") or "")
-            if path and Path(path).exists():
-                self._open_path(path)
-                return f"Открыл папку проекта «{proj.get('name', '?')}»: {path}"
-            return f"Проект «{proj.get('name', '?')}» есть в списке, но путь на диске не найден: {path}"
-
-        # 3) Мои навыки / Запусти навык <имя>
-        if _re.fullmatch(
-            r"(?:покажи\s+)?(?:мои\s+навыки|список\s+навыков|какие\s+(?:у\s+меня\s+)?навыки)\s*[?.!]*",
-            low,
-        ):
-            if self._personal is None:
-                return "Раздел навыков сейчас недоступен."
-            items = self._personal.skills_list(profile=self._profile)
-            if not items:
-                return ("Пользовательских навыков пока нет. Создайте навык в разделе «Навыки» — "
-                        "затем запускайте его командой «запусти навык Имя».")
-            lines = [f"Ваши навыки ({len(items)}):"]
-            for s in items[:20]:
-                lines.append(f"• {s.get('name', '?')} (#{s.get('id', '?')})")
-            lines.append("Запуск: «запусти навык Имя».")
-            return "\n".join(lines)
-
-        m_skill = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:запусти(?:ть)?|выполни(?:ть)?)\s+навык\s+(.+?)\s*[.!?]*",
-            low,
-        )
-        if m_skill:
-            if self._personal is None:
-                return "Раздел навыков сейчас недоступен."
-            q = m_skill.group(1).strip(" «»\"'")
-            sk = self._personal.skills_find(q, profile=self._profile)
-            if sk is None:
-                items = self._personal.skills_list(profile=self._profile)
-                known = ", ".join(str(s.get("name", "?")) for s in items[:10]) or "пока нет"
-                return f"Навык «{q}» не найден. Доступные навыки: {known}."
-            logs = self._run_skill_steps(sk)
-            return f"Навык «{sk.get('name', q)}» выполнен: " + ("; ".join(logs) if logs else "готово.")
-
-        # 4) Найди / Открой файл <имя>
-        m_file = _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(найди|найти|поищи|открой|открыть)\s+файл\s+([^,\n]{1,80}?)\s*[.!?]*",
-            low,
-        )
-        if m_file and not _re.search(
-            r"\bи\s+(?:прочитай|перескажи|проверь|удали|скопируй|переименуй|объясни|дополни|исправь|отредактируй|переведи|посчитай)\b",
-            low,
-        ):
-            verb = m_file.group(1)
-            q = m_file.group(2).strip(" «»\"'")
-            if not q:
-                return None
-            idx = self._get_fileindex()
-            items = idx.search(q, limit=10)
-            if not items:
-                st = idx.status() or {}
-                note = " Индекс ещё строится в фоне." if st.get("scanning") else ""
-                return f"Файл по запросу «{q}» в индексе не найден (проиндексировано файлов: {st.get('files', 0)}).{note}"
-            if verb in ("открой", "открыть"):
-                top = items[0]
-                p = str(top.get("path", "") or "")
-                if p and Path(p).exists():
-                    self._open_path(p)
-                    return f"Открыл файл: {p}"
-                return f"Нашёл запись «{top.get('name', q)}» ({p}), но файл больше не существует на диске."
-            lines = [f"Нашёл по запросу «{q}» ({len(items)}):"]
-            for it in items[:8]:
-                lines.append(f"• {it.get('name', '?')} — {it.get('path', '')}")
-            return "\n".join(lines)
-
-        # 5) Закрыть облачко уведомления / напоминания («закрой это напоминание»)
-        if _re.fullmatch(
-            r"(?:ну\s+)?(?:пожалуйста\s+)?(?:закрой|убери|скрой|спрячь)\s+"
-            r"(?:это\s+|все\s+|всё\s+)?(?:напоминани[ея]|уведомлени[ея]|облачко|баннер)\s*[.!?]*",
-            low,
-        ):
-            bus = getattr(self, "_bus", None)
-            if bus is not None:
-                try:
-                    bus.send({"type": "notify.close_all"})
-                except Exception:
-                    pass
-            return "Закрыл уведомление на экране."
-
-        return None
+        'Быстрые команды чата для обещанных разделов UI (Проекты, Навыки, Файлы).\n\nИсключает галлюцинации LLM на коротких прямых командах:\n«открой проект …», «мои проекты», «запусти навык …», «мои навыки»,\n«найди файл …», «открой файл …».'
+        return personal_chat_fast(self, text, path_class=Path)
 
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
@@ -2257,18 +1751,10 @@ class NoahCore:
             pass
 
     def _profiles_known(self) -> list[str]:
-        try:
-            return [str(k) for k in (self._config.get("profiles", {})
-                                     .get("known") or ["default"])]
-        except Exception:
-            return ["default"]
+        return profiles_known(self)
 
     def _profile_user_name(self) -> str:
-        try:
-            data = (self._config.get("profiles", {}).get("data", {}) or {})
-            return str(data.get(self._profile, {}).get("user_name", "") or "")
-        except Exception:
-            return ""
+        return profile_user_name(self)
 
     def _actions_registry(self) -> list:
         try:
@@ -2278,179 +1764,15 @@ class NoahCore:
             return []
 
     def _save_wizard(self, message: dict) -> bool:
-        """Анкета-знакомство: имя/город → профиль, предпочтения → память.
-
-        v0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство
-        не запоминалось, профиль не ставился. Теперь: имя/город записываются
-        в config profiles.data[active], wizard_done ставится, предпочтения
-        идут в PersonalStore (prefs), и возвращается ok.
-        """
-        try:
-            name = str(message.get("name", "") or "").strip()
-            city = str(message.get("city", "") or "").strip()
-            prefs = message.get("prefs") or {}
-            prof = self._config.setdefault("profiles", {})
-            data = prof.setdefault("data", {}).setdefault(self._profile, {})
-            data["user_name"] = name
-            data["user_city"] = city
-            data["wizard_done"] = True
-            # глобальные user_name/user_city (для мозга и погоды)
-            self._config["user_name"] = name
-            self._config["user_city"] = city
-            from noah.config import save as _save
-            _save(self._config)
-            # предпочтения → PersonalStore
-            n = 0
-            if prefs and self._personal is not None:
-                for cat, vals in prefs.items():
-                    for v in vals:
-                        try:
-                            self._personal.prefs_add(str(cat), str(v),
-                                                     profile=self._profile)
-                            self._sync_pref_to_mind(str(cat), str(v))
-                            n += 1
-                        except Exception:
-                            pass
-            message["_prefs_saved"] = n
-            journal_log("ядро", "wizard_saved",
-                        detail=f"профиль {self._profile!r} имя={name!r} "
-                               f"город={city!r} предпочтений={n}")
-            return True
-        except Exception as exc:
-            journal_log("ядро", "wizard_save_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return False
+        'Анкета-знакомство: имя/город → профиль, предпочтения → память.\n\nv0.30.1: раньше wizard.save не обрабатывался в ядре — знакомство\nне запоминалось, профиль не ставился. Теперь: имя/город записываются\nв config profiles.data[active], wizard_done ставится, предпочтения\nидут в PersonalStore (prefs), и возвращается ok.'
+        return save_wizard(self, message, journal_log=journal_log)
 
     def _personal_list(self, kind: str) -> list[dict]:
-        if self._personal is None:
-            return []
-        try:
-            if kind == "prefs":
-                return self._personal.prefs_list(profile=self._profile)
-            if kind == "contacts":
-                return self._personal.contacts_list(profile=self._profile)
-            if kind == "skills":
-                return self._personal.skills_list(profile=self._profile)
-            if kind == "projects":
-                return self._personal.projects_list(profile=self._profile)
-        except Exception as exc:
-            journal_log("ядро", "personal_list_error",
-                        detail=f"{kind}: {type(exc).__name__}: {exc}",
-                        level="e")
-        return []
+        return personal_list(self, kind, journal_log=journal_log)
 
     def _personal_mutate(self, action: str, message: dict) -> dict:
-        """Изменение личных данных (предпочтения/контакты/навыки/проекты)."""
-        if self._personal is None:
-            return {"ok": False, "kind": action,
-                    "message": "личная база не доступна"}
-        try:
-            if action == "prefs.add":
-                _pcat = str(message.get("category", ""))
-                _pval = str(message.get("value", ""))
-                self._personal.prefs_add(_pcat, _pval,
-                                         profile=self._profile)
-                self._sync_pref_to_mind(_pcat, _pval)
-                return {"ok": True, "kind": "prefs",
-                        "message": "Предпочтение добавлено."}
-            if action == "prefs.delete":
-                ok = self._personal.prefs_delete(int(message.get("id", 0)),
-                                                 profile=self._profile)
-                return {"ok": bool(ok), "kind": "prefs",
-                        "message": "Предпочтение удалено." if ok
-                                   else "Не удалось удалить."}
-            if action == "contacts.add":
-                raw_cid = message.get("id")
-                cid = int(raw_cid) if raw_cid else None
-                saved_id = self._personal.contacts_add(
-                    str(message.get("name", "")),
-                    str(message.get("phone", "")),
-                    str(message.get("email", "")),
-                    str(message.get("note", "")),
-                    profile=self._profile,
-                    item_id=cid,
-                )
-                return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id,
-                        "message": ("Контакт обновлён." if cid else "Контакт добавлен.")
-                        if saved_id > 0 else "Укажите имя контакта."}
-            if action == "contacts.delete":
-                ok = self._personal.contacts_delete(int(message.get("id", 0)),
-                                                    profile=self._profile)
-                return {"ok": bool(ok), "kind": "contacts",
-                        "message": "Контакт удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "contacts.import":
-                imp_path = str(message.get("path", "") or "").strip()
-                if imp_path.lower().endswith(".json"):
-                    n = self._personal.contacts_import_json(imp_path, profile=self._profile)
-                else:
-                    n = self._personal.contacts_import_vcf(imp_path, profile=self._profile)
-                return {"ok": n > 0, "kind": "contacts",
-                        "message": f"Импортировано контактов: {n}."}
-            if action == "contacts.export":
-                fmt = str(message.get("format", "vcf") or "vcf").strip().lower()
-                if fmt not in ("vcf", "json"):
-                    fmt = "vcf"
-                exp_dir = app_data_dir() / "exports"
-                exp_dir.mkdir(parents=True, exist_ok=True)
-                target = exp_dir / f"contacts_{self._profile}.{fmt}"
-                if fmt == "json":
-                    n, out_p = self._personal.contacts_export_json(target, profile=self._profile)
-                else:
-                    n, out_p = self._personal.contacts_export_vcf(target, profile=self._profile)
-                return {"ok": True, "kind": "contacts", "path": str(out_p),
-                        "message": f"Экспортировано контактов: {n} → {out_p}"}
-            if action == "skills.add":
-                self._personal.skills_add(str(message.get("name", "")),
-                                          self._parse_steps(message.get("steps")),
-                                          str(message.get("author", "вы")),
-                                          profile=self._profile)
-                return {"ok": True, "kind": "skills",
-                        "message": "Навык сохранён."}
-            if action == "skills.delete":
-                ok = self._personal.skills_delete(int(message.get("id", 0)),
-                                                  profile=self._profile)
-                return {"ok": bool(ok), "kind": "skills",
-                        "message": "Навык удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "skills.run":
-                sk = self._personal.skills_find(str(message.get("id", "")),
-                                                profile=self._profile)
-                if not sk:
-                    return {"ok": False, "kind": "skills",
-                            "message": "Навык не найден."}
-                step_logs = self._run_skill_steps(sk)
-                summary = "; ".join(step_logs) if step_logs else "шагов нет"
-                return {"ok": True, "kind": "skills", "skill": sk,
-                        "message": f"Навык «{sk.get('name')}» выполнен: {summary[:220]}"}
-            if action == "projects.add":
-                self._personal.projects_add(str(message.get("name", "")),
-                                            str(message.get("path", "")),
-                                            str(message.get("note", "")),
-                                            profile=self._profile)
-                return {"ok": True, "kind": "projects",
-                        "message": "Проект добавлен."}
-            if action == "projects.delete":
-                ok = self._personal.projects_delete(int(message.get("id", 0)),
-                                                    profile=self._profile)
-                return {"ok": bool(ok), "kind": "projects",
-                        "message": "Проект удалён." if ok
-                                   else "Не удалось удалить."}
-            if action == "projects.open":
-                p = self._personal.projects_find(str(message.get("id", "")),
-                                                 profile=self._profile)
-                if p:
-                    self._open_path(str(p.get("path", "")))
-                    return {"ok": True, "kind": "projects",
-                            "message": f"Открыт проект «{p.get('name')}»."}
-                return {"ok": False, "kind": "projects",
-                        "message": "Проект не найден."}
-        except Exception as exc:
-            journal_log("ядро", "personal_mutate_error",
-                        detail=f"{action}: {type(exc).__name__}: {exc}",
-                        level="e")
-            return {"ok": False, "kind": action,
-                    "message": f"Ошибка: {exc}"}
+        'Изменение личных данных (предпочтения/контакты/навыки/проекты).'
+        return personal_mutate(self, action, message, app_data_dir=app_data_dir, journal_log=journal_log)
 
     def _run_skill_steps(self, sk: dict) -> list[str]:
         """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
@@ -2608,91 +1930,20 @@ class NoahCore:
             return str(((self._config.get("voice") or {}).get("language") or "ru")).strip() or "ru"
 
     def _profile_bindings(self, name: str | None = None) -> dict:
-        """Прочитать/нормализовать привязки профиля: avatar_style, tts_voice, language."""
-        pname = str(name or self._profile or "default").strip() or "default"
-        profs = self._config.setdefault("profiles", {})
-        entry = profs.setdefault("data", {}).setdefault(pname, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        return {
-            "avatar_style": str(entry.get("avatar_style") or ui.get("avatar_style") or "android"),
-            "tts_voice": str(entry.get("tts_voice") or voice.get("tts_voice") or "maya"),
-            "language": str(entry.get("language") or ui.get("language") or voice.get("language") or "ru"),
-        }
+        'Прочитать/нормализовать привязки профиля: avatar_style, tts_voice, language.'
+        return profile_bindings(self, name)
 
     def _save_active_profile_bindings(self) -> None:
-        """Сохранить текущие ui.avatar_style / voice.tts_voice / language в активный профиль."""
-        profs = self._config.setdefault("profiles", {})
-        pname = str(profs.get("active") or self._profile or "default").strip() or "default"
-        entry = profs.setdefault("data", {}).setdefault(pname, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        if ui.get("avatar_style"):
-            entry["avatar_style"] = str(ui["avatar_style"])
-        if voice.get("tts_voice"):
-            entry["tts_voice"] = str(voice["tts_voice"])
-        lang = str(ui.get("language") or voice.get("language") or "ru").strip() or "ru"
-        entry["language"] = lang
-        ui["language"] = lang
-        voice["language"] = lang
+        'Сохранить текущие ui.avatar_style / voice.tts_voice / language в активный профиль.'
+        return save_active_profile_bindings(self)
 
     def _apply_profile_bindings(self, name: str) -> dict:
-        """Применить avatar_style / tts_voice / language при переключении на профиль `name`."""
-        profs = self._config.setdefault("profiles", {})
-        entry = profs.setdefault("data", {}).setdefault(name, {})
-        ui = self._config.setdefault("ui", {})
-        voice = self._config.setdefault("voice", {})
-        avatar_style = str(entry.get("avatar_style") or ui.get("avatar_style") or "android")
-        tts_voice = str(entry.get("tts_voice") or voice.get("tts_voice") or "maya")
-        language = str(entry.get("language") or ui.get("language") or voice.get("language") or "ru")
-        entry.setdefault("avatar_style", avatar_style)
-        entry.setdefault("tts_voice", tts_voice)
-        entry.setdefault("language", language)
-        ui["avatar_style"] = avatar_style
-        ui["language"] = language
-        voice["tts_voice"] = tts_voice
-        voice["language"] = language
-        if getattr(self, "voice", None) is not None:
-            try:
-                self.voice.on_config_updated(self._config)
-            except Exception:
-                pass
-        try:
-            from noah import voice_engine as _ve
-            _ve.ENGINE.reconfigure(self._config)
-        except Exception:
-            pass
-        return {"avatar_style": avatar_style, "tts_voice": tts_voice, "language": language}
+        'Применить avatar_style / tts_voice / language при переключении на профиль `name`.'
+        return apply_profile_bindings(self, name)
 
     def _switch_profile(self, name: str) -> dict:
-        """Сменить активный профиль — память/напоминания/голос/язык/аватар следуют за ним."""
-        try:
-            name = str(name or "").strip()
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", ["default"])
-            is_new = bool(name) and name not in known
-            if name and name not in known:
-                known.append(name)
-            data = prof.setdefault("data", {})
-            data.setdefault(name, {})
-            prof["active"] = name
-            # переоткрыть магазины под новым профилем
-            self._reopen_stores(name)
-            bindings = self._apply_profile_bindings(name)
-            from noah.config import save as _save
-            _save(self._config)
-            journal_log("ядро", "profile_switched",
-                        detail=f"профиль → {name!r} (было {self._profile!r}, "
-                               f"lang={bindings.get('language')}, voice={bindings.get('tts_voice')}, "
-                               f"avatar={bindings.get('avatar_style')})")
-            return {"profile": name, "known": self._profiles_known(),
-                    "user_name": self._profile_user_name(), "is_new": is_new, **bindings}
-        except Exception as exc:
-            journal_log("ядро", "profile_switch_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"profile": self._profile, "known": self._profiles_known(),
-                    "user_name": self._profile_user_name(), "is_new": False,
-                    **self._profile_bindings()}
+        'Сменить активный профиль — память/напоминания/голос/язык/аватар следуют за ним.'
+        return switch_profile(self, name, journal_log=journal_log)
 
     def switch_profile(self, name: str) -> str:
         """Удобная текстовая обёртка переключения профиля (для мостов/ботов)."""
@@ -2754,171 +2005,10 @@ class NoahCore:
                 pass
 
     def _edit_profile(self, message: dict) -> dict:
-        try:
-            old = str(message.get("old", "") or "")
-            new = str(message.get("new", "") or "").strip()
-            if not new:
-                return {"ok": False, "known": self._profiles_known(),
-                        "message": "Имя профиля не может быть пустым."}
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", [])
-            data = prof.setdefault("data", {})
-            if old in known:
-                known.remove(old)
-            if new not in known:
-                known.append(new)
-            if old in data and old != new:
-                data[new] = data.pop(old)
-            else:
-                data.setdefault(new, {})
-            entry = data.setdefault(new, {})
-            if "user_name" in message:
-                entry["user_name"] = str(message.get("user_name") or "").strip()
-            if "user_city" in message:
-                entry["user_city"] = str(message.get("user_city") or "").strip()
-            if "avatar_style" in message and message.get("avatar_style"):
-                entry["avatar_style"] = str(message.get("avatar_style")).strip()
-            if "tts_voice" in message and message.get("tts_voice"):
-                entry["tts_voice"] = str(message.get("tts_voice")).strip()
-            if "language" in message and message.get("language"):
-                from noah.i18n import normalize_lang as _nl
-                entry["language"] = _nl(str(message.get("language")))
-            is_active = (str(prof.get("active", "")) == old or str(prof.get("active", "")) == new)
-            if str(prof.get("active", "")) == old:
-                prof["active"] = new
-            if is_active:
-                self._profile = new
-                if "user_name" in message:
-                    self._config["user_name"] = entry.get("user_name", "")
-                if "user_city" in message:
-                    self._config["user_city"] = entry.get("user_city", "")
-                self._apply_profile_bindings(new)
-            from noah.config import save as _save
-            _save(self._config)
-            if self._memory is not None and old != new:
-                try:
-                    self._memory.rename_profile(old, new)
-                except Exception:
-                    pass
-            if self._personal is not None and old != new:
-                try:
-                    self._personal.rename_profile(old, new)
-                except Exception:
-                    pass
-            if self._reminders is not None and old != new:
-                try:
-                    self._reminders.rename_profile(old, new)
-                except Exception:
-                    pass
-            if getattr(self, "_mind", None) is not None and old != new:
-                try:
-                    self._mind.knowledge.rename_profile(old, new)
-                except Exception:
-                    pass
-            if old != new:
-                try:
-                    if (getattr(self, "_selfdev_usage", None) is not None
-                            and not self._selfdev_usage.rename_profile(old, new)):
-                        journal_log("ядро", "selfdev_profile_rename_error",
-                                    detail="не удалось перенести агрегаты профиля саморазвития",
-                                    level="w")
-                except Exception:
-                    pass
-                try:
-                    from noah.home_widgets import HomeWidgetsStore
-                    HomeWidgetsStore.rename_profile(
-                        getattr(self, "_home_widgets_dir", None), old, new
-                    )
-                except Exception:
-                    pass
-            if is_active and old != new:
-                self._reopen_stores(new)
-            return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", new),
-                    "user_name": entry.get("user_name", ""),
-                    "user_city": entry.get("user_city", ""),
-                    "message": (f"Профиль «{new}» обновлён."
-                                if old == new else f"Профиль переименован в «{new}».")}
-        except Exception as exc:
-            journal_log("ядро", "profile_edit_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"ok": False, "known": self._profiles_known(),
-                    "message": f"Ошибка: {exc}"}
+        return edit_profile(self, message, journal_log=journal_log)
 
     def _delete_profile(self, name: str) -> dict:
-        try:
-            name = str(name or "").strip()
-            prof = self._config.setdefault("profiles", {})
-            known = prof.setdefault("known", [])
-            if name not in known:
-                return {"ok": False, "known": self._profiles_known(),
-                        "active": prof.get("active", "default"),
-                        "message": "Профиль не найден."}
-            known.remove(name)
-            data = prof.setdefault("data", {})
-            data.pop(name, None)
-            if not known:
-                known.append("default")
-            was_active = (str(prof.get("active", "")) == name)
-            if was_active:
-                new_active = known[0] if known else "default"
-                prof["active"] = new_active
-                data.setdefault(new_active, {})
-            else:
-                new_active = str(prof.get("active", "") or (known[0] if known else "default"))
-            if getattr(self, "_selfdev_usage", None) is not None:
-                try:
-                    if not self._selfdev_usage.delete_profile(name):
-                        journal_log("ядро", "selfdev_profile_delete_error",
-                                    detail="не удалось удалить агрегаты удаляемого профиля",
-                                    level="w")
-                except Exception:
-                    pass
-            if self._memory is not None:
-                try:
-                    self._memory.delete_profile(name)
-                except Exception:
-                    pass
-            if self._personal is not None:
-                try:
-                    self._personal.delete_profile(name)
-                except Exception:
-                    pass
-            if self._reminders is not None:
-                try:
-                    self._reminders.delete_profile(name)
-                except Exception:
-                    pass
-            if getattr(self, "_mind", None) is not None:
-                try:
-                    self._mind.knowledge.delete_profile(name)
-                except Exception:
-                    pass
-            try:
-                from noah.home_widgets import HomeWidgetsStore
-                HomeWidgetsStore.delete_profile(
-                    getattr(self, "_home_widgets_dir", None), name
-                )
-            except Exception:
-                pass
-            bindings: dict = {}
-            if was_active:
-                self._reopen_stores(new_active)
-                bindings = self._apply_profile_bindings(new_active)
-            from noah.config import save as _save
-            _save(self._config)
-            return {"ok": True, "known": self._profiles_known(),
-                    "active": prof.get("active", new_active),
-                    "was_active": was_active,
-                    "user_name": self._profile_user_name(),
-                    **bindings,
-                    "message": f"Профиль «{name}» удалён."}
-        except Exception as exc:
-            journal_log("ядро", "profile_delete_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-            return {"ok": False, "known": self._profiles_known(),
-                    "active": self._profile,
-                    "message": f"Ошибка: {exc}"}
+        return delete_profile(self, name, journal_log=journal_log)
 
     def _quick_run(self, name: str, args: dict | None = None) -> dict:
         """Быстрое действие из панели (скриншот, блокировка, сон, браузер, n8n…)."""

@@ -128,6 +128,26 @@ def test_home_action_domains_have_no_back_edge_to_core_or_ui():
         ), name
 
 
+def test_personal_and_profile_runtimes_have_no_back_edge_to_core_or_ui():
+    for name in ("core_personal_runtime.py", "core_profile_runtime.py"):
+        imports = _imports(ROOT / "noah" / name)
+        assert "noah.core" not in imports, name
+        assert not any(
+            module == "noah.ui" or module.startswith("noah.ui.")
+            for module in imports
+        ), name
+
+
+def test_background_and_usage_runtimes_have_no_back_edge_to_core_or_ui():
+    for name in ("core_background_runtime.py", "core_usage_runtime.py"):
+        imports = _imports(ROOT / "noah" / name)
+        assert "noah.core" not in imports, name
+        assert not any(
+            module == "noah.ui" or module.startswith("noah.ui.")
+            for module in imports
+        ), name
+
+
 def test_core_reexports_shared_bus_protocol_contracts():
     from noah import core, core_bus
 
