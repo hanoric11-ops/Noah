@@ -118,6 +118,7 @@ from noah.core_mind_runtime import (
     confirm_mind_startup as _confirm_mind_startup_runtime,
     handle_mind_tool as _handle_mind_tool_runtime,
     initialize_mind as _initialize_mind_runtime,
+    migrate_mind_database as _migrate_mind_db_runtime,
     mind_context as _mind_context_runtime,
     preprocess_mind as _preprocess_mind_runtime,
     sync_preference_to_mind as _sync_preference_to_mind_runtime,
@@ -166,53 +167,11 @@ except Exception:                                       # pragma: no cover
 
 
 def _migrate_mind_db(data_dir) -> None:
-    """v0.30.0: Разум — в data/mind/memory.db, память диалогов — в
-    data/memory.db. Раньше Разум делил файл с памятью (data/memory.db
-    содержал и messages, и notes/note_versions/reflections). Если старый
-    объединённый файл есть, а новый Разума ещё нет — переносим таблицы
-    Разума один раз (старыя память диалогов остаётся на месте).
-    """
-    try:
-        import sqlite3 as _sq
-        from pathlib import Path as _P
-        old_db = _P(data_dir) / "memory.db"
-        new_db = _P(data_dir) / "mind" / "memory.db"
-        if not old_db.is_file() or new_db.is_file():
-            return
-        old_conn = _sq.connect(str(old_db))
-        tables = {r[0] for r in old_conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        mind_tables = {"notes", "note_versions", "reflections"} & tables
-        if not mind_tables:
-            old_conn.close()
-            return
-        new_db.parent.mkdir(parents=True, exist_ok=True)
-        new_conn = _sq.connect(str(new_db))
-        # присоединяем старую базу к новой — чтобы INSERT..SELECT увидел
-        # старые таблицы (два отдельных соединения не видят друг друга).
-        new_conn.execute("ATTACH DATABASE ? AS olddb", (str(old_db),))
-        for t in sorted(mind_tables):
-            info = old_conn.execute(f"PRAGMA table_info({t})").fetchall()
-            # (cid, name, type, notnull, dflt_value, pk)
-            col_defs = []
-            col_names = []
-            for _cid, name, ctype, _nn, _dflt, pk in info:
-                q = '"' + str(name).replace('"', '""') + '"'
-                col_names.append(q)
-                pk_part = " PRIMARY KEY" if pk else ""
-                col_defs.append(f"{q} {ctype or 'TEXT'}{pk_part}")
-            if not col_defs:
-                continue
-            new_conn.execute(f"CREATE TABLE {t} ({', '.join(col_defs)})")
-            new_conn.execute(f"INSERT INTO {t} SELECT * FROM olddb.{t}")
-        new_conn.commit()
-        old_conn.close()
-        new_conn.close()
-        journal_log("ядро", "mind_db_migrated",
-                    detail=f"Разум → {new_db} (таблицы: {sorted(mind_tables)})")
-    except Exception:
-        pass
-
+    """Compatibility facade for migration from the legacy shared Mind database."""
+    return _migrate_mind_db_runtime(
+        data_dir,
+        journal_log_fn=journal_log,
+    )
 
 
 def _save_action_override_to_config(name: str, approved: bool) -> dict:

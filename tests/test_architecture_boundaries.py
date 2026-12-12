@@ -534,6 +534,26 @@ def test_get_active_profile_facade_preserves_runtime_patch_point(monkeypatch):
     assert captured == {"instance": fake_core}
 
 
+def test_mind_database_migration_facade_preserves_runtime_and_logger_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    data_dir = object()
+    patched_log = object()
+    monkeypatch.setattr(core, "journal_log", patched_log)
+    monkeypatch.setattr(
+        core,
+        "_migrate_mind_db_runtime",
+        lambda path, **ports: captured.update(data_dir=path, ports=ports),
+    )
+
+    assert core._migrate_mind_db(data_dir) is None
+    assert captured == {
+        "data_dir": data_dir,
+        "ports": {"journal_log_fn": patched_log},
+    }
+
+
 def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
     from noah import core
 

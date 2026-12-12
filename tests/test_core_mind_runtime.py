@@ -243,3 +243,63 @@ def test_mind_tool_handler_reports_missing_mind_and_forwards_action():
 
     assert result == {"ok": True}
     assert calls == [("search", {"topic": "habits"})]
+
+
+def test_mind_database_migration_moves_only_legacy_mind_tables(tmp_path):
+    import sqlite3
+
+    from noah.core_mind_runtime import migrate_mind_database
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    legacy_db = data_dir / "memory.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT);
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+            CREATE TABLE note_versions (id INTEGER PRIMARY KEY, note_id INTEGER, body TEXT);
+            CREATE TABLE reflections (id INTEGER PRIMARY KEY, kind TEXT, body TEXT);
+            INSERT INTO messages VALUES (1, 'dialogue stays put');
+            INSERT INTO notes VALUES (7, 'preference');
+            INSERT INTO note_versions VALUES (8, 7, 'version');
+            INSERT INTO reflections VALUES (9, 'lesson', 'reflection');
+            """
+        )
+
+    logs = []
+    migrate_mind_database(
+        data_dir,
+        journal_log_fn=lambda *args, **kwargs: logs.append((args, kwargs)),
+    )
+
+    mind_db = data_dir / "mind" / "memory.db"
+    assert mind_db.is_file()
+    with sqlite3.connect(mind_db) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert tables == {"notes", "note_versions", "reflections"}
+        assert conn.execute("SELECT id, body FROM notes").fetchall() == [(7, "preference")]
+        assert conn.execute("SELECT id, note_id, body FROM note_versions").fetchall() == [
+            (8, 7, "version"),
+        ]
+        assert conn.execute("SELECT id, kind, body FROM reflections").fetchall() == [
+            (9, "lesson", "reflection"),
+        ]
+    with sqlite3.connect(legacy_db) as conn:
+        assert conn.execute("SELECT content FROM messages").fetchall() == [
+            ("dialogue stays put",),
+        ]
+
+    # An existing destination makes the one-time migration a no-op.
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute("INSERT INTO notes VALUES (10, 'later')")
+    migrate_mind_database(data_dir, journal_log_fn=lambda *_args, **_kwargs: None)
+    with sqlite3.connect(mind_db) as conn:
+        assert conn.execute("SELECT id FROM notes ORDER BY id").fetchall() == [(7,)]
+    assert len(logs) == 1
+    assert logs[0][0] == ("ядро", "mind_db_migrated")

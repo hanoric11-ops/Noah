@@ -5,6 +5,64 @@ from collections.abc import Callable
 from typing import Any
 
 
+def migrate_mind_database(
+    data_dir: Any,
+    *,
+    journal_log_fn: Callable[..., Any],
+) -> None:
+    """Move legacy Mind tables out of the shared conversation database."""
+    try:
+        import sqlite3 as sqlite_module
+        from pathlib import Path
+
+        old_db = Path(data_dir) / "memory.db"
+        new_db = Path(data_dir) / "mind" / "memory.db"
+        if not old_db.is_file() or new_db.is_file():
+            return
+        old_conn = sqlite_module.connect(str(old_db))
+        tables = {
+            row[0]
+            for row in old_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        mind_tables = {"notes", "note_versions", "reflections"} & tables
+        if not mind_tables:
+            old_conn.close()
+            return
+        new_db.parent.mkdir(parents=True, exist_ok=True)
+        new_conn = sqlite_module.connect(str(new_db))
+        # ATTACH lets INSERT..SELECT copy tables between the two databases.
+        new_conn.execute("ATTACH DATABASE ? AS olddb", (str(old_db),))
+        for table in sorted(mind_tables):
+            info = old_conn.execute(f"PRAGMA table_info({table})").fetchall()
+            column_defs = []
+            for _cid, name, column_type, _not_null, _default, primary_key in info:
+                quoted_name = '"' + str(name).replace('"', '""') + '"'
+                primary_key_sql = " PRIMARY KEY" if primary_key else ""
+                column_defs.append(
+                    f"{quoted_name} {column_type or 'TEXT'}{primary_key_sql}"
+                )
+            if not column_defs:
+                continue
+            new_conn.execute(
+                f"CREATE TABLE {table} ({', '.join(column_defs)})"
+            )
+            new_conn.execute(
+                f"INSERT INTO {table} SELECT * FROM olddb.{table}"
+            )
+        new_conn.commit()
+        old_conn.close()
+        new_conn.close()
+        journal_log_fn(
+            "ядро",
+            "mind_db_migrated",
+            detail=f"Разум → {new_db} (таблицы: {sorted(mind_tables)})",
+        )
+    except Exception:
+        pass
+
+
 def initialize_mind(
     core: Any,
     *,
