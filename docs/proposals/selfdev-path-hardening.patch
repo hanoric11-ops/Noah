@@ -1,0 +1,384 @@
+diff --git a/noah/selfdev_paths.py b/noah/selfdev_paths.py
+new file mode 100644
+--- /dev/null
++++ b/noah/selfdev_paths.py
+@@ -0,0 +1,24 @@
++"""Canonical paths accepted by proposal-only self-development."""
++PROTECTED_SELFDEV_PATHS = frozenset({
++    "noah/supervisor.py",
++    "noah/supervisor_worker.py",
++})
++
++
++def normalise_selfdev_path(value: object) -> str:
++    """Return a safe slash-separated relative path, without dot aliases."""
++    raw = str(value or "").replace("\\", "/")
++    if not raw or raw.startswith("/") or "\x00" in raw or ":" in raw:
++        raise ValueError("invalid self-development path")
++    parts = raw.split("/")
++    if any(part == ".." for part in parts):
++        raise ValueError("self-development path escapes its root")
++    normalised = "/".join(part for part in parts if part not in ("", "."))
++    if not normalised:
++        raise ValueError("empty self-development path")
++    return normalised
++
++
++def is_protected_selfdev_path(value: object) -> bool:
++    """Check protected targets after canonicalising separators and dot segments."""
++    return normalise_selfdev_path(value).casefold() in PROTECTED_SELFDEV_PATHS
+diff --git a/noah/actions/sandbox.py b/noah/actions/sandbox.py
+--- a/noah/actions/sandbox.py
++++ b/noah/actions/sandbox.py
+@@ -28,0 +29,5 @@
++from noah.selfdev_paths import (
++    PROTECTED_SELFDEV_PATHS,
++    is_protected_selfdev_path,
++    normalise_selfdev_path,
++)
+@@ -507,12 +512,11 @@
+-    repo_root = Path(__file__).resolve().parent.parent.parent
+-    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
+-    staging = Path(_sandbox_dir()) / "selfupdate_test" / f"stage_{int(time.time() * 1000)}"
+-    staging.mkdir(parents=True, exist_ok=True)
+-    written: list[str] = []
+-
+-    try:
+-        for rel_raw, content in (patch_files or {}).items():
+-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+-                return {"ok": False, "error": f"Недопустимый путь патча: {rel_raw}"}
+-            if rel in protected:
++    normalised_patch: dict[str, str] = {}
++    seen_paths: set[str] = set()
++    try:
++        patch_items = (patch_files or {}).items()
++        for rel_raw, content in patch_items:
++            rel = normalise_selfdev_path(rel_raw)
++            path_key = rel.casefold()
++            if path_key in seen_paths:
++                return {"ok": False, "error": f"Повторяющийся путь патча: {rel_raw}"}
++            seen_paths.add(path_key)
++            if is_protected_selfdev_path(rel):
+@@ -522,0 +527,11 @@
++            normalised_patch[rel] = str(content)
++    except (AttributeError, TypeError, ValueError) as exc:
++        return {"ok": False, "error": f"Недопустимый путь патча: {exc}"}
++
++    repo_root = Path(__file__).resolve().parent.parent.parent
++    staging = Path(_sandbox_dir()) / "selfupdate_test" / f"stage_{int(time.time() * 1000)}"
++    staging.mkdir(parents=True, exist_ok=True)
++    written: list[str] = []
++
++    try:
++        for rel, content in normalised_patch.items():
+@@ -525 +540 @@
+-            dst.write_text(str(content), encoding="utf-8")
++            dst.write_text(content, encoding="utf-8")
+@@ -723 +738 @@
+-    PROTECTED_PATHS = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
++    PROTECTED_PATHS = PROTECTED_SELFDEV_PATHS
+@@ -734,5 +749,13 @@
+-        for rel_raw in (patch_files or {}):
+-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+-                raise ValueError(f"Недопустимый путь патча: {rel_raw}")
+-            if rel in self.PROTECTED_PATHS:
++        normalised_patch: dict[str, str] = {}
++        seen_paths: set[str] = set()
++        try:
++            patch_items = (patch_files or {}).items()
++        except AttributeError as exc:
++            raise ValueError("patch_files must be a mapping") from exc
++        for rel_raw, content in patch_items:
++            rel = normalise_selfdev_path(rel_raw)
++            path_key = rel.casefold()
++            if path_key in seen_paths:
++                raise ValueError(f"Повторяющийся путь патча: {rel_raw}")
++            seen_paths.add(path_key)
++            if is_protected_selfdev_path(rel):
+@@ -741,0 +765 @@
++            normalised_patch[rel] = str(content)
+@@ -766,2 +790 @@
+-        for rel_raw, content in (patch_files or {}).items():
+-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
++        for rel, content in normalised_patch.items():
+@@ -770 +793 @@
+-                raise ValueError(f"Выход за пределы worktree: {rel_raw}")
++                raise ValueError(f"Выход за пределы worktree: {rel}")
+diff --git a/noah/mind/evolution.py b/noah/mind/evolution.py
+--- a/noah/mind/evolution.py
++++ b/noah/mind/evolution.py
+@@ -28,0 +29,5 @@
++from noah.selfdev_paths import (
++    PROTECTED_SELFDEV_PATHS,
++    is_protected_selfdev_path,
++    normalise_selfdev_path,
++)
+@@ -813 +818,18 @@
+-        if run_code_review and patch_files:
++        normalised_patch: dict[str, str] = {}
++        seen_paths: set[str] = set()
++        try:
++            patch_items = (patch_files or {}).items()
++            for rel_raw, content in patch_items:
++                rel = normalise_selfdev_path(rel_raw)
++                path_key = rel.casefold()
++                if path_key in seen_paths:
++                    return {"ok": False, "reason": "duplicate_path", "error": f"Повторяющийся путь патча: {rel_raw}"}
++                seen_paths.add(path_key)
++                if is_protected_selfdev_path(rel):
++                    message = f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития."
++                    return {"ok": False, "reason": "protected_path", "error": message, "output": message}
++                normalised_patch[rel] = str(content)
++        except (AttributeError, TypeError, ValueError) as exc:
++            return {"ok": False, "reason": "invalid_path", "error": f"Недопустимый путь патча: {exc}"}
++
++        if run_code_review and normalised_patch:
+@@ -816 +838 @@
+-                for rel_p, content in (patch_files or {}).items():
++                for rel_p, content in normalised_patch.items():
+@@ -818,2 +840,2 @@
+-                        code=str(content or ""),
+-                        path=str(rel_p or "patch.py"),
++                        code=content,
++                        path=rel_p,
+@@ -833 +855 @@
+-        return test_patch_in_sandbox(patch_files=patch_files, run_selftest=run_selftest)
++        return test_patch_in_sandbox(patch_files=normalised_patch, run_selftest=run_selftest)
+@@ -836 +858 @@
+-    _PROTECTED_FILES = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
++    _PROTECTED_FILES = PROTECTED_SELFDEV_PATHS
+@@ -860,2 +882,5 @@
+-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
++            try:
++                rel = normalise_selfdev_path(rel_raw)
++            except (TypeError, ValueError):
++                continue
++            if is_protected_selfdev_path(rel):
+@@ -927,0 +953,18 @@
++        raw_files = meta.get("files") or []
++        if not isinstance(raw_files, list):
++            return {"status": "error", "message": "Некорректный список файлов чекпоинта."}
++
++        safe_files: list[tuple[str, str]] = []
++        seen_paths: set[str] = set()
++        for raw_rel in raw_files:
++            try:
++                rel = normalise_selfdev_path(raw_rel)
++            except (TypeError, ValueError):
++                return {"status": "error", "message": f"Недопустимый путь в чекпоинте: {raw_rel}"}
++            if is_protected_selfdev_path(rel):
++                return {"status": "error", "message": f"Файл {rel} защищён Надзирателем."}
++            path_key = rel.casefold()
++            if path_key in seen_paths:
++                return {"status": "error", "message": f"Повторяющийся путь в чекпоинте: {rel}"}
++            seen_paths.add(path_key)
++            safe_files.append((str(raw_rel), rel))
+@@ -930,3 +973 @@
+-        for rel in (meta.get("files") or []):
+-            if rel in self._PROTECTED_FILES:
+-                return {"status": "error", "message": f"Файл {rel} защищён Надзирателем."}
++        for raw_rel, rel in safe_files:
+@@ -936 +977 @@
+-            expected = hashes.get(rel)
++            expected = hashes.get(raw_rel, hashes.get(rel))
+@@ -946 +987 @@
+-        for rel in (meta.get("files") or []):
++        for _raw_rel, rel in safe_files:
+@@ -978,9 +1019,23 @@
+-        rel_list = [str(p or "").replace("\\", "/").lstrip("/") for p in patch_files]
+-        for rel in rel_list:
+-            if rel in self._PROTECTED_FILES:
+-                return {
+-                    "status": "blocked",
+-                    "ok": False,
+-                    "message": f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией.",
+-                }
+-
++        normalised_patch: dict[str, str] = {}
++        seen_paths: set[str] = set()
++        try:
++            patch_items = patch_files.items()
++            for raw_path, content in patch_items:
++                rel = normalise_selfdev_path(raw_path)
++                path_key = rel.casefold()
++                if path_key in seen_paths:
++                    return {"status": "error", "ok": False, "message": f"Повторяющийся путь патча: {raw_path}"}
++                seen_paths.add(path_key)
++                if is_protected_selfdev_path(rel):
++                    return {
++                        "status": "blocked",
++                        "ok": False,
++                        "message": f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией.",
++                    }
++                normalised_patch[rel] = str(content)
++        except (AttributeError, TypeError, ValueError) as exc:
++            return {"status": "error", "ok": False, "message": f"Недопустимый путь патча: {exc}"}
++        if not normalised_patch:
++            return {"status": "error", "ok": False, "message": "Патч пуст."}
++
++        rel_list = list(normalised_patch)
+@@ -988 +1043 @@
+-        triad = triad_review(patch_files, brain=self._brain)
++        triad = triad_review(normalised_patch, brain=self._brain)
+@@ -1002 +1057 @@
+-                    patch_files=patch_files,
++                    patch_files=normalised_patch,
+@@ -1083 +1137,0 @@
+-    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
+@@ -1089,5 +1143,39 @@
+-
+-    for rel_raw, content in (patch_files or {}).items():
+-        rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+-        text = str(content or "")
+-        if rel in protected:
++    normalised_patch: dict[str, str] = {}
++    seen_paths: set[str] = set()
++
++    try:
++        patch_items = (patch_files or {}).items()
++    except AttributeError:
++        patch_items = ()
++        sec_ok = False
++        issues.append({
++            "role": "security_guard",
++            "severity": "block",
++            "file": "",
++            "message": "Патч должен быть словарём путей и содержимого.",
++        })
++
++    for rel_raw, content in patch_items:
++        try:
++            rel = normalise_selfdev_path(rel_raw)
++        except (TypeError, ValueError) as exc:
++            sec_ok = False
++            issues.append({
++                "role": "security_guard",
++                "severity": "block",
++                "file": str(rel_raw or ""),
++                "message": f"Недопустимый путь патча: {exc}",
++            })
++            continue
++        path_key = rel.casefold()
++        if path_key in seen_paths:
++            sec_ok = False
++            issues.append({
++                "role": "security_guard",
++                "severity": "block",
++                "file": rel,
++                "message": f"Повторяющийся путь патча: {rel}",
++            })
++            continue
++        seen_paths.add(path_key)
++        if is_protected_selfdev_path(rel):
+@@ -1102 +1190,4 @@
+-
++        normalised_patch[rel] = str(content)
++
++    for rel, content in normalised_patch.items():
++        text = str(content or "")
+diff --git a/tests/test_selfdev_path_policy.py b/tests/test_selfdev_path_policy.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_selfdev_path_policy.py
+@@ -0,0 +1,98 @@
++"""Regression coverage for canonical self-development patch paths."""
++from __future__ import annotations
++
++import json
++
++import pytest
++
++from noah.selfdev_paths import is_protected_selfdev_path, normalise_selfdev_path
++
++
++def test_path_normalisation_closes_supervisor_aliases():
++    assert normalise_selfdev_path("noah//./probe.py") == "noah/probe.py"
++    protected = (
++        "noah/supervisor.py",
++        "noah//./supervisor.py",
++        r"noah\.\supervisor.py",
++        "NOAH/SUPERVISOR.PY",
++        "noah/supervisor_worker.py",
++    )
++    for candidate in protected:
++        assert is_protected_selfdev_path(candidate)
++        assert normalise_selfdev_path(candidate).casefold() in {
++            "noah/supervisor.py", "noah/supervisor_worker.py",
++        }
++    for candidate in (
++        "../outside.py", "/noah/probe.py", r"C:\noah\probe.py",
++        "noah/probe.py:stream", "noah/\x00probe.py",
++    ):
++        with pytest.raises(ValueError):
++            normalise_selfdev_path(candidate)
++
++
++def test_patch_entrypoints_reject_protected_aliases_before_writing(tmp_path, monkeypatch):
++    from noah.actions import sandbox
++    from noah.mind.evolution import EvolutionEngine, triad_review
++
++    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(tmp_path / "sandbox"))
++    alias = "noah//./supervisor.py"
++    result = sandbox.test_patch_in_sandbox({alias: "# forbidden"}, run_selftest=False)
++    assert result["ok"] is False
++    assert "Надзирателя" in result["error"]
++    assert not (tmp_path / "sandbox" / "selfupdate_test").exists()
++
++    with sandbox.EvolutionWorktree(repo_root=tmp_path) as worktree:
++        with pytest.raises(PermissionError):
++            worktree.create({alias: "# forbidden"})
++        with pytest.raises(ValueError):
++            worktree.create({"noah/probe.py": "first", "noah//probe.py": "second"})
++
++    assert triad_review({alias: "VALUE = 1\n"})["verdict"] == "block"
++    verification = EvolutionEngine.verify_proposal_in_sandbox(
++        {alias: "# forbidden"}, run_selftest=False,
++    )
++    assert verification["ok"] is False
++    assert verification["reason"] == "protected_path"
++
++    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=tmp_path)
++    try:
++        proposal = engine.propose_and_verify_patch(
++            "must stay blocked", {alias: "# forbidden"}, run_selftest=False,
++        )
++        assert proposal["status"] == "blocked"
++        assert engine.list_checkpoints() == []
++    finally:
++        engine._ideas_conn.close()
++
++
++def test_checkpoint_alias_cannot_restore_supervisor_file(tmp_path):
++    from noah.mind.evolution import EvolutionEngine
++
++    repo = tmp_path / "repo"
++    target = repo / "noah" / "supervisor.py"
++    target.parent.mkdir(parents=True)
++    target.write_text("guardian policy\n", encoding="utf-8")
++    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
++    try:
++        checkpoint = engine.create_checkpoint(
++            label="alias must not capture guardian", files=["noah/./supervisor.py"],
++        )
++        assert checkpoint["files"] == []
++
++        forged = engine.checkpoints_dir / "cp_legacy_alias"
++        forged_file = forged / "files" / "noah" / "supervisor.py"
++        forged_file.parent.mkdir(parents=True)
++        forged_file.write_text("overwrite attempt\n", encoding="utf-8")
++        (forged / "checkpoint.json").write_text(
++            json.dumps({
++                "id": forged.name,
++                "files": ["noah/./supervisor.py"],
++                "hashes": {},
++            }),
++            encoding="utf-8",
++        )
++        result = engine.rollback_checkpoint(forged.name)
++        assert result["status"] == "error"
++        assert target.read_text(encoding="utf-8") == "guardian policy\n"
++    finally:
++        engine._ideas_conn.close()
