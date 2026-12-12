@@ -4,6 +4,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from noah.core_chat_prepare import prepare_chat_turn
+from noah.core_chat_tools import run_tool_rounds
+
 
 def run_chat_turn(
     self: Any,
@@ -26,137 +29,33 @@ def run_chat_turn(
     time_module: Any,
 ) -> str | dict:
     """Execute shortcuts, model/tool rounds, tracing and response recovery."""
-    _quick_reply = quick_reply
     _needs_russian_retry = needs_russian_retry
     _user_asked_cjk = user_asked_cjk
     _CJK_RE_CORE = cjk_regex
-    hashlib = hashlib_module
     time = time_module
     bus = getattr(self, "_bus", None)
 
     # v0.32.0 «Скорость как у Алисы»: быстрый путь для простых фраз
     # (приветствие, благодарность, подтверждение) — без вызова мозга,
     # мгновенный ответ. Также кеш повторных ответов.
-    last_user = ""
-    last_user_idx = -1
-    for idx_m in range(len(messages) - 1, -1, -1):
-        if messages[idx_m].get("role") == "user":
-            last_user = str(messages[idx_m].get("content", "") or "").strip().lower()
-            last_user_idx = idx_m
-            break
-    query_user = last_user
-    if has_attachments:
-        if "\n\n[прикреплённые файлы]\n" in query_user:
-            query_user = query_user.split("\n\n[прикреплённые файлы]\n", 1)[0].strip()
-        elif query_user.startswith("проанализируй прикреплённые файлы:\n\n"):
-            query_user = "проанализируй прикреплённые файлы."
-    want_lang = self._active_language()
-    # Простые фразы — быстрый ответ без мозга (отключено при активной карточке
-    # личности, вложениях и не-русском языке, чтобы вложения всегда анализировались).
-    try:
-        from noah import personas as _personas_mod
-        _persona_slug = _personas_mod.active_slug() or ""
-    except Exception:
-        _persona_slug = ""
-    _has_prev_asst = any(
-        m.get("role") == "assistant"
-        for m in (messages[:last_user_idx] if last_user_idx > 0 else [])
+    prepared = prepare_chat_turn(
+        self,
+        messages,
+        scope_profile,
+        scope_tier,
+        has_attachments,
+        bypass_cache,
+        bus=bus,
+        quick_reply=quick_reply,
+        app_data_dir=app_data_dir,
+        hashlib_module=hashlib_module,
     )
-    if not bypass_cache and want_lang == "ru" and query_user and len(query_user) < 40 and not _persona_slug and not has_attachments:
-        quick = _quick_reply(query_user, has_prev_assistant=_has_prev_asst)
-        if quick:
-            return {"role": "assistant", "content": quick}
-    if not bypass_cache and scope_tier in (None, "owner") and query_user and not _persona_slug and not has_attachments:
-        try:
-            from noah.offline_commands import match_and_execute_offline
-            from noah.home_widgets import HomeWidgetsStore
-            _hw_store = HomeWidgetsStore(
-                data_dir=getattr(self, "_home_widgets_dir", None),
-                profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
-            )
-            off_res = match_and_execute_offline(
-                query_user,
-                has_attachments=has_attachments,
-                persona_slug=_persona_slug,
-                park_fn=lambda title: _hw_store.park_task(title),
-                resume_fn=lambda: _hw_store.resume_task(),
-            )
-            if off_res is not None and off_res.matched:
-                if bus is not None and off_res.hud:
-                    try:
-                        payload = {
-                            "type": "home.widgets",
-                            "action": off_res.action,
-                            "hud": off_res.hud,
-                        }
-                        if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
-                            payload["enabled"] = (off_res.action == "offline_keep_awake_on")
-                        elif off_res.action in ("offline_park_task", "offline_resume_task"):
-                            payload.update(_hw_store.snapshot())
-                        elif off_res.action == "offline_timer_start":
-                            from noah.island_tools import get_timer_manager
-                            active_t, _ = get_timer_manager().snapshot()
-                            payload["timers"] = active_t
-                        elif off_res.action.startswith("offline_media_") or off_res.action == "offline_now_playing":
-                            from noah.media_control import get_media_status
-                            payload["media"] = get_media_status(force=False)
-                        elif off_res.action in ("offline_app_mute", "offline_app_volume"):
-                            from noah.media_control import list_app_audio_sessions
-                            payload["sessions"] = list_app_audio_sessions()
-                        bus.send(payload)
-                    except Exception:
-                        pass
-                return {"role": "assistant", "content": off_res.reply}
-        except Exception:
-            pass
-    # Обновить настроение/тон компаньона по живому сообщению (только владелец)
-    if scope_tier in (None, "owner") and query_user and not _persona_slug:
-        try:
-            from noah.companion_life import CompanionLifeEngine
-            _cl_cfg = (self._config.get("companion_life") if isinstance(getattr(self, "_config", None), dict) else None)
-            _cl_dir = getattr(self, "_home_widgets_dir", None) or app_data_dir()
-            _cl_eng = CompanionLifeEngine(
-                _cl_dir,
-                profile=str(scope_profile or getattr(self, "_profile", "default") or "default"),
-                config=_cl_cfg,
-            )
-            _cached_metrics = getattr(self, "_last_proactive_metrics", None)
-            _mood_res = _cl_eng.update_mood_from_interaction(query_user, metrics=_cached_metrics)
-            _hint = str(_mood_res.get("empathy_hint") or "").strip() or _cl_eng.prompt_tone_hint(query_user)
-            if _hint and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
-                messages = list(messages)
-                messages[0] = {**messages[0], "content": f"{messages[0].get('content', '')}\n[Тон ответа: {_hint}]"}
-        except Exception:
-            pass
-    # Кеш ответов (последние 100 вопросов, TTL 5 мин, изолирован по профилю, личности, модели и предыдущему ходу)
-    prof_val = scope_profile or getattr(self, "_profile", "default") or "default"
-    try:
-        _rinfo = self._router.info() if hasattr(self._router, "info") else {}
-    except Exception:
-        _rinfo = {}
-    _cache_model = str((_rinfo or {}).get("chat_model") or (_rinfo or {}).get("local_model") or "")
-    _dial_hist = [m for m in messages if m.get("role") in ("user", "assistant")]
-    _prev_ctx = _dial_hist[:-1]
-    while (
-        len(_prev_ctx) >= 2
-        and _prev_ctx[-1].get("role") == "assistant"
-        and _prev_ctx[-2].get("role") == "user"
-        and str(_prev_ctx[-2].get("content", "") or "").strip().lower() == last_user
-    ):
-        _prev_ctx = _prev_ctx[:-2]
-    _ctx_sig = hashlib.sha256(
-        str(_prev_ctx[-1].get("content", "")).encode("utf-8", errors="ignore")
-    ).hexdigest()[:12] if _prev_ctx else "root"
-    _u_hash = hashlib.sha256(last_user.encode("utf-8", errors="ignore")).hexdigest()[:16] if last_user else ""
-    cache_key = (
-        f"{prof_val}::m={_cache_model}::p={_persona_slug}::c={len(_prev_ctx)}:{_ctx_sig}::{_u_hash}"
-        if (last_user and not has_attachments and not bypass_cache)
-        else ""
-    )
-    if cache_key:
-        cached = self._answer_cache_get(cache_key)
-        if cached is not None:
-            return {"role": "assistant", "content": cached}
+    if prepared.early_response is not None:
+        return prepared.early_response
+    messages = prepared.messages
+    query_user = prepared.query_user
+    want_lang = prepared.want_lang
+    cache_key = prepared.cache_key
 
     _first_tok_marked = [False]
     try:
@@ -273,219 +172,26 @@ def run_chat_turn(
             _trace_model = ""
 
         # исполнение действий, которые вызвал мозг (максимум 3 круга)
-        rounds = 0
-        denied_in_turn: set[str] = set()
-        unconfirmed_in_turn: set[str] = set()
-        wl_blocked_notes: list[str] = []
-        while tcs and self._action_execute is not None and rounds < 3:
-            if _cancel_ev is not None and _cancel_ev.is_set():
-                return {"role": "assistant",
-                        "content": "Генерация остановлена пользователем.",
-                        "cancelled": True}
-            rounds += 1
-            tool_results = []
-            for tc in tcs:
-                name = str(tc.get("name") or "")
-                args = tc.get("args") or {}
-                if not name:
-                    continue
-                if _allowed_names is not None and name not in _allowed_names:
-                    out = f"Инструмент «{name}» недоступен для уровня «{scope_tier}»."
-                    journal_log("ядро", "tool_denied", detail=f"{name}:{scope_tier}")
-                    tool_results.append({
-                        "role": "tool",
-                        "tool_call_id": str(tc.get("id") or "call_0"),
-                        "content": out,
-                    })
-                    continue
-                if name in denied_in_turn:
-                    out = (f"Пользователь уже отклонил действие «{name}» в этом запросе. "
-                           "НЕ вызывай его повторно, кратко сообщи об отмене.")
-                    tool_results.append({
-                        "role": "tool",
-                        "tool_call_id": str(tc.get("id") or "call_0"),
-                        "content": out,
-                    })
-                    continue
-                try:
-                    from noah.actions import effective_risk
-                    risk = effective_risk(name, args, self._config)
-                except Exception:
-                    try:
-                        from noah.actions import REGISTRY
-                        act = REGISTRY.get(name)
-                        risk = act.risk_for(args) if act is not None else "safe"
-                    except Exception:
-                        risk = "safe"
-                if risk == "deny":
-                    denied_in_turn.add(name)
-                    out = (f"Действие «{name}» запрещено настройками разрешений пользователя.")
-                    journal_log("ядро", "tool_denied_policy", detail=name)
-                elif risk == "confirm":
-                    approved = self._request_confirm_via_bus(name, args)
-                    if approved is True:
-                        unconfirmed_in_turn.discard(name)
-                        if bus is not None:
-                            try:
-                                bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
-                            except Exception:
-                                pass
-                        out = str(self._action_execute(name, args))
-                        journal_log("ядро", "tool_call_confirmed", detail=name)
-                    elif approved is False:
-                        unconfirmed_in_turn.discard(name)
-                        denied_in_turn.add(name)
-                        out = (f"Пользователь отклонил действие «{name}». "
-                               "Не запрашивай его повторно.")
-                        journal_log("ядро", "tool_confirm_denied", detail=name)
-                    else:
-                        unconfirmed_in_turn.add(name)
-                        out = (f"Действие «{name}» требует подтверждения пользователя. "
-                               "Не выполняй его молча: спроси разрешение и "
-                               "дождись согласия человека.")
-                        journal_log("ядро", "tool_confirm_needed", detail=name)
-                elif name == "job_search" and scope_profile:
-                    if bus is not None:
-                        try:
-                            bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
-                        except Exception:
-                            pass
-                    _scoped_args = dict(args)
-                    if scope_tier in ("verified", "unverified") or not _scoped_args.get("profile"):
-                        _scoped_args["profile"] = scope_profile
-                    out = str(self._action_execute(name, _scoped_args))
-                    journal_log("ядро", "tool_call", detail=f"{name}:{scope_tier or 'owner'}")
-                else:
-                    if bus is not None:
-                        try:
-                            bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
-                        except Exception:
-                            pass
-                    out = str(self._action_execute(name, args))
-                    journal_log("ядро", "tool_call", detail=name)
-                if bus is not None and name in ("keep_awake", "island_timer", "teach_me_guide", "music_control", "app_volume_mixer"):
-                    try:
-                        if name == "keep_awake":
-                            from noah.island_tools import get_keep_awake_controller
-                            bus.send({"type": "home.widgets", "action": "keep_awake", **get_keep_awake_controller().status()})
-                        elif name == "island_timer":
-                            from noah.island_tools import get_timer_manager
-                            active_t, finished_t = get_timer_manager().snapshot()
-                            bus.send({"type": "home.widgets", "action": "timers_list", "timers": active_t, "finished": finished_t})
-                        elif name == "teach_me_guide":
-                            from noah.teach_overlay import get_teach_engine
-                            bus.send({"type": "teach.state", "action": "sync", **get_teach_engine().snapshot()})
-                        elif name == "music_control":
-                            from noah.media_control import get_media_status
-                            bus.send({"type": "home.widgets", "action": "media", "media": get_media_status(force=False)})
-                        elif name == "app_volume_mixer":
-                            from noah.media_control import list_app_audio_sessions
-                            bus.send({"type": "home.widgets", "action": "app_mixer_list", "sessions": list_app_audio_sessions()})
-                    except Exception:
-                        pass
-                _out_l = out.lower()
-                _tc_ok = not any(m in _out_l for m in ("ошибка", "недоступ", "отклон", "запрещ", "не внесён в белые списки"))
-                _trace_tools.append({"name": name, "ok": _tc_ok, "error": "" if _tc_ok else out[:160]})
-                if "не внесён в белые списки" in _out_l or "not in the guardian whitelist" in _out_l:
-                    wl_blocked_notes.append(out)
-                tool_results.append({
-                    "role": "tool",
-                    "tool_call_id": str(tc.get("id") or "call_0"),
-                    "content": out,
-                })
-            if not tool_results:
-                break
-            messages = messages + [
-                {"role": "assistant",
-                 "content": text_response or "выполнить действие",
-                 "tool_calls": tcs},
-            ] + tool_results
-            if _cancel_ev is not None and _cancel_ev.is_set():
-                return {"role": "assistant",
-                        "content": "Генерация остановлена пользователем.",
-                        "cancelled": True}
-            if bus is not None:
-                try:
-                    bus.send({"type": "chat.status", "state": "thinking", "detail": "анализирую результат…"})
-                except Exception:
-                    pass
-            _on_delta(None)
-            response = self._router.chat(
-                messages=messages,
-                tools=tools,
-                role="main",
-                on_delta=_on_delta,
-                **_chat_kw,
-            )
-            text_response = response[0]
-            tcs = response[1] if len(response) > 1 else []
-            # Если модель упорно вызывает уже отклонённое действие — выходим без повторных диалогов
-            if tcs and all(str(tc.get("name") or "") in denied_in_turn for tc in tcs):
-                tcs = []
-                if not (text_response or "").strip():
-                    text_response = "Хорошо, действие отменено."
-
-        if wl_blocked_notes:
-            _tr_l = (text_response or "").lower()
-            if "белые списк" not in _tr_l and "whitelist" not in _tr_l:
-                text_response = ((text_response or "").strip() + ("\n\n" if (text_response or "").strip() else "") + wl_blocked_notes[-1])
-
-        if tcs:
-            # Если цикл завершился по лимиту 3 шагов (а не из-за неподтверждённых действий),
-            # просим модель подвести итог пользователю по уже собранным результатам.
-            _need_confirm_tcs = [
-                tc for tc in tcs
-                if str(tc.get("name") or "") in unconfirmed_in_turn
-            ]
-            _other_tcs = [
-                tc for tc in tcs
-                if str(tc.get("name") or "") not in unconfirmed_in_turn
-                and str(tc.get("name") or "") not in denied_in_turn
-            ]
-            if rounds >= 3 and _other_tcs and not (_cancel_ev is not None and _cancel_ev.is_set()):
-                try:
-                    _on_delta(None)
-                    _synth_msgs = messages + [{
-                        "role": "system",
-                        "content": (
-                            "Достигнут лимит шагов инструментов. Ответь пользователю итоговым текстом "
-                            "на основе уже полученных результатов действий, без вызова новых инструментов."
-                        ),
-                    }]
-                    _synth_resp = self._router.chat(
-                        messages=_synth_msgs,
-                        tools=None,
-                        role="main",
-                        on_delta=_on_delta,
-                        **_chat_kw,
-                    )
-                    if _synth_resp and str(_synth_resp[0] or "").strip():
-                        text_response = str(_synth_resp[0])
-                except Exception:
-                    pass
-                tcs = _need_confirm_tcs
-            if tcs:
-                confirm_names = sorted({
-                    str(tc.get("name") or "?") for tc in tcs
-                    if tc.get("name") and str(tc.get("name") or "") in unconfirmed_in_turn
-                })
-                other_names = sorted({
-                    str(tc.get("name") or "?") for tc in tcs
-                    if tc.get("name")
-                    and str(tc.get("name") or "") not in unconfirmed_in_turn
-                    and str(tc.get("name") or "") not in denied_in_turn
-                })
-                if confirm_names:
-                    text_response = (
-                        (text_response or "").strip()
-                        + ("\n" if (text_response or "").strip() else "")
-                        + f"[Ной] Не выполнил действие(я): {', '.join(confirm_names)} — требуется подтверждение пользователя."
-                    )
-                elif other_names and not str(text_response or "").strip():
-                    text_response = (
-                        f"[Ной] Достигнут лимит шагов инструментов ({', '.join(other_names)}). "
-                        "Уточните запрос, чтобы продолжить."
-                    )
+        _tool_result = run_tool_rounds(
+            self,
+            messages,
+            tools,
+            text_response,
+            tcs,
+            _allowed_names=_allowed_names,
+            scope_profile=scope_profile,
+            scope_tier=scope_tier,
+            bus=bus,
+            _cancel_ev=_cancel_ev,
+            _chat_kw=_chat_kw,
+            _on_delta=_on_delta,
+            _trace_tools=_trace_tools,
+            journal_log=journal_log,
+        )
+        if _tool_result.cancelled_response is not None:
+            return _tool_result.cancelled_response
+        text_response = _tool_result.text_response
+        tcs = _tool_result.tool_calls
 
         # Языковая защита: при языке "ru" переводим свалившийся английский/китайский ответ,
         # при другом языке очищаем случайные CJK-артефакты (если пользователь не просил CJK)

@@ -97,6 +97,37 @@ def test_chat_runtime_has_no_back_edge_to_core_or_ui():
     assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
 
 
+def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
+    for name in ("core_chat_prepare.py", "core_chat_tools.py"):
+        imports = _imports(ROOT / "noah" / name)
+        assert "noah.core" not in imports, name
+        assert not any(
+            module == "noah.ui" or module.startswith("noah.ui.")
+            for module in imports
+        ), name
+
+
+def test_non_chat_message_runtime_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_message_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
+
+
+def test_home_action_domains_have_no_back_edge_to_core_or_ui():
+    for name in (
+        "core_home_runtime.py",
+        "core_home_media.py",
+        "core_home_shelf.py",
+        "core_home_island.py",
+    ):
+        imports = _imports(ROOT / "noah" / name)
+        assert "noah.core" not in imports, name
+        assert not any(
+            module == "noah.ui" or module.startswith("noah.ui.")
+            for module in imports
+        ), name
+
+
 def test_core_reexports_shared_bus_protocol_contracts():
     from noah import core, core_bus
 

@@ -547,7 +547,7 @@ def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: py
     c_fb, r_fb = execute_remote_deck_action("/api/companion_life", {"action": "feedback", "kind": "break", "accepted": "false"}, data_dir=tmp_path)
     assert c_fb == 200 and r_fb["ok"] is True
 
-    # 6. panel.py & core.py: автосохранение Companion Life и безопасное закрытие ClipStore
+    # 6. Panel.py + home-island runtime: сохранение Companion Life и закрытие ClipStore
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     for marker in (
         "self.cb_companion_life",
@@ -557,8 +557,8 @@ def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: py
         'self.bus.send({"type": "home.action", "action": "snapshot"})',
     ):
         assert marker in panel_src
-    core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
-    assert "st.close()" in core_src
+    home_src = (ROOT / "noah" / "core_home_island.py").read_text(encoding="utf-8")
+    assert "st.close()" in home_src
 
 
 def test_command_center_audit_round4_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
