@@ -331,3 +331,68 @@ def personal_mutate(core: Any, action: str, message: dict, *, app_data_dir: Call
                     level="e")
         return {"ok": False, "kind": action,
                 "message": f"Ошибка: {exc}"}
+
+
+def run_skill_steps(core: Any, sk: dict) -> list[str]:
+    """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
+    self = core
+    logs: list[str] = []
+    bus = getattr(self, "_bus", None)
+    raw_steps = sk.get("steps") or []
+    if isinstance(raw_steps, str):
+        step_list = self._parse_steps(raw_steps)
+    elif isinstance(raw_steps, list):
+        step_list = raw_steps
+    else:
+        step_list = []
+    for st in step_list:
+        if isinstance(st, str):
+            raw = st.strip()
+        elif isinstance(st, dict):
+            raw = str(st.get("text") or st.get("target") or "").strip()
+        else:
+            continue
+        if not raw:
+            continue
+        head, sep, tail = raw.partition(":")
+        cmd = head.strip().lower() if sep else ""
+        arg = tail.strip() if sep else raw
+        try:
+            if cmd in ("открыть", "open", "запустить", "run"):
+                if arg.startswith(("http://", "https://")) and self._action_execute:
+                    res = self._action_execute("open_url", {"url": arg})
+                elif self._action_execute:
+                    res = self._action_execute("start_program", {"program": arg})
+                else:
+                    self._open_path(arg)
+                    res = f"открыто: {arg}"
+                logs.append(str(res)[:80])
+            elif cmd in ("сказать", "say", "озвучить"):
+                if bus is not None:
+                    bus.send({"type": "voice.speak", "text": arg})
+                logs.append(f"сказано: {arg[:40]}")
+            elif cmd in ("поиск", "найти", "search") and self._action_execute:
+                res = self._action_execute("web_search", {"query": arg})
+                logs.append(str(res)[:80])
+            elif cmd in ("напомнить", "напоминание", "remind"):
+                rtxt, _, rwhen = arg.partition("|")
+                if self._reminders is not None and rtxt.strip():
+                    from noah.reminders import parse_due, parse_reminder_input
+                    if rwhen.strip():
+                        ts = parse_due(rwhen.strip())
+                        clean_txt = rtxt.strip()
+                    else:
+                        clean_txt, expr = parse_reminder_input(arg)
+                        ts = parse_due(expr) if expr else None
+                    if ts is not None:
+                        self._reminders.add(clean_txt, ts)
+                        logs.append(f"напоминание: {clean_txt[:40]}")
+                    else:
+                        logs.append(f"не понял время: {arg[:40]}")
+            else:
+                if self._action_execute:
+                    res = self._action_execute("start_program", {"program": raw})
+                    logs.append(str(res)[:80])
+        except Exception as exc:
+            logs.append(f"ошибка ({raw[:30]}): {exc}")
+    return logs

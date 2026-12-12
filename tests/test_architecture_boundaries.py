@@ -103,6 +103,7 @@ def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
         "core_chat_tools.py",
         "core_chat_routing.py",
         "core_chat_context.py",
+        "core_chat_cache.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -151,6 +152,59 @@ def test_background_and_usage_runtimes_have_no_back_edge_to_core_or_ui():
             module == "noah.ui" or module.startswith("noah.ui.")
             for module in imports
         ), name
+
+
+def test_status_runtime_module_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_status_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(
+        module == "noah.ui" or module.startswith("noah.ui.")
+        for module in imports
+    )
+
+
+def test_runtime_config_module_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_config_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(
+        module == "noah.ui" or module.startswith("noah.ui.")
+        for module in imports
+    )
+
+
+def test_voice_runtime_module_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_voice_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(
+        module == "noah.ui" or module.startswith("noah.ui.")
+        for module in imports
+    )
+
+
+def test_voice_service_facade_keeps_core_monkeypatch_points(monkeypatch):
+    from noah import core
+
+    matcher_calls = []
+    log_calls = []
+    monkeypatch.setattr(
+        core,
+        "_is_stop_command",
+        lambda text, **kwargs: matcher_calls.append((text, kwargs)) or True,
+    )
+    monkeypatch.setattr(
+        core,
+        "journal_log",
+        lambda *args, **kwargs: log_calls.append((args, kwargs)),
+    )
+
+    service = core.VoiceService({"voice": {}}, lambda _message: None)
+    service._on_barge_in = lambda _text="": None
+    service.open_followup = lambda: None
+    service._on_command("проверка")
+    service._fail_wake("fake wake failure")
+
+    assert matcher_calls == [("проверка", {"wake_word": "ной"})]
+    assert log_calls and log_calls[0][0][:2] == ("ядро", "voice_wake_error")
 
 
 def test_core_reexports_shared_bus_protocol_contracts():

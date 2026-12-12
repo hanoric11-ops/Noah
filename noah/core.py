@@ -34,12 +34,19 @@ from noah.web import weather_response
 from noah.paths import app_data_dir
 from noah.actions.vision import whats_on_screen
 from noah.core_chat import process_chat_turn
+from noah.core_chat_cache import (
+    answer_cache_get,
+    answer_cache_put,
+    clear_answer_cache,
+)
 from noah.core_chat_context import (
     extract_attachments_context,
     get_context_messages,
     summarize_history,
 )
 from noah.core_chat_runtime import run_chat_turn
+from noah.core_config_runtime import apply_runtime_config
+from noah.core_status_runtime import stats_payload, supervisor_report_text
 from noah.core_chat_routing import (
     BASE_TOOLS,
     detect_task_profile,
@@ -53,6 +60,7 @@ from noah.core_personal_runtime import (
     personal_chat_fast,
     personal_list,
     personal_mutate,
+    run_skill_steps,
     save_wizard,
 )
 from noah.core_background_runtime import (
@@ -84,6 +92,7 @@ from noah.core_bus import (
     dispatch_bus_message as _dispatch_bus_message_impl,
     process_bus_message as _process_bus_message_impl,
 )
+from noah.core_voice_runtime import VoiceService as _VoiceServiceRuntime
 
 # Модуль «Разум»: долговременная память, саморазвитие, модули по запросу.
 # Импорт защищён: даже если Разум сломается, ядро продолжит работать.
@@ -913,143 +922,18 @@ class NoahCore:
 
     def reload_runtime_config(self) -> None:
         """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
-        cfg = load_config()
-        self._config = cfg
-        try:
-            self._configure_usage_runtime(cfg)
-        except Exception as exc:
-            journal_log("ядро", "selfdev_worker_config_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-        try:
-            self._router = Router(
-                cfg.get("brains"),
-                cfg.get("privacy"),
-                helix_cfg=cfg.get("helix"),
-            )
-        except Exception as exc:
-            journal_log("ядро", "router_reload_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-        try:
-            _br_rc = (cfg.get("brains") or {})
-            _loc_rc = (_br_rc.get("local") or {}) if isinstance(_br_rc, dict) else {}
-            _rm_rc = str((_br_rc.get("route_mode") if isinstance(_br_rc, dict) else None) or "local_first").strip().lower()
-            if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
-                from noah import llama_server as _ls
-                reconf = _ls.reconfigure_for_config()
-                if not reconf.get("restarted"):
-                    _ls.ensure_for_config()
-        except Exception:
-            pass
-        # Зрение / ScreenWatcher
-        ss = cfg.get("screensense", {}) or {}
-        if getattr(self, "_screenwatcher", None) is not None:
-            try:
-                self._screenwatcher.interval = max(5, int(ss.get("watch_interval_sec", 20)))
-                self._screenwatcher.cfg = ss
-                want_ss = bool(ss.get("enabled", True))
-                self._screenwatcher.enabled = want_ss
-                alive = bool(self._screenwatcher._thread and self._screenwatcher._thread.is_alive())
-                if want_ss and not alive:
-                    try:
-                        from noah.actions.vision import set_watcher
-                        set_watcher(self._screenwatcher)
-                    except Exception:
-                        pass
-                    self._screenwatcher.start()
-                elif not want_ss and alive:
-                    self._screenwatcher.stop()
-                    try:
-                        from noah.actions.vision import set_watcher
-                        set_watcher(None)
-                    except Exception:
-                        pass
-            except Exception as exc:
-                journal_log("ядро", "screensense_reload_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        # Проводник / FileIndex
-        if getattr(self, "_fileindex", None) is not None:
-            try:
-                fcfg = cfg.get("files", {}) or {}
-                if bool(fcfg.get("index_enabled", True)):
-                    self._fileindex.reconfigure(fcfg)
-                else:
-                    self._fileindex.cfg = fcfg
-                    self._fileindex.stop()
-            except Exception as exc:
-                journal_log("ядро", "fileindex_reload_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        # Привязка языка / голоса / аватара к активному профилю
-        try:
-            self._save_active_profile_bindings()
-        except Exception:
-            pass
-        if getattr(self, "voice", None) is not None:
-            try:
-                self.voice.on_config_updated(cfg)
-            except Exception:
-                pass
-        try:
-            from noah import voice_engine as _ve
-            _ve.ENGINE.reconfigure(cfg)
-        except Exception:
-            pass
+        return apply_runtime_config(
+            self,
+            load_config=load_config,
+            router_factory=Router,
+            journal_log=journal_log,
+        )
 
     def _stats_payload(self) -> dict:
         """Собрать единую статистику состояния ядра для панели и чипов Главной."""
-        _st = self._memory.stats() if self._memory is not None else {}
-        _rm = self._reminders.pending(limit=1000) if self._reminders else []
-        _acts = len(self._tools_schema) if self._tools_schema else 0
-        _contacts_n = _skills_n = _projects_n = _files_n = 0
-        if self._personal is not None:
-            try:
-                _contacts_n = len(self._personal.contacts_list(profile=self._profile))
-                _skills_n = len(self._personal.skills_list(profile=self._profile))
-                _projects_n = len(self._personal.projects_list(profile=self._profile))
-            except Exception:
-                pass
-        if getattr(self, "_fileindex", None) is not None:
-            try:
-                _files_n = int((self._fileindex.status() or {}).get("files", 0))
-            except Exception:
-                pass
-        _ssw = self._screenwatcher
-        if _ssw is not None and _ssw._thread is not None and _ssw._thread.is_alive():
-            _ch = [t for t in _ssw._events if (time.time() - t) < 3600]
-            _sc = {"watching": True,
-                   "interval_sec": _ssw.interval,
-                   "changes_per_hour": len(_ch),
-                   "total_changes": _ssw._total_changes}
-        else:
-            _sc = {"watching": False,
-                   "interval_sec": int((self._config.get("screensense", {}) or {})
-                                       .get("watch_interval_sec", 20)),
-                   "changes_per_hour": 0,
-                   "total_changes": int(getattr(_ssw, "_total_changes", 0) or 0)}
-        _mood_snap: dict = {}
-        try:
-            from noah import DATA_DIR as _data_dir
-            from noah.companion_life import CompanionLifeEngine
-            _cl_cfg = self._config.get("companion_life") if isinstance(self._config, dict) else None
-            _mood_snap = CompanionLifeEngine(_data_dir, profile=self._profile, config=_cl_cfg).mood_snapshot()
-        except Exception:
-            _mood_snap = {}
-        return {
-            "type": "stats",
-            "sessions": _st.get("sessions", 0),
-            "messages": _st.get("messages", 0),
-            "reminders_active": len(_rm),
-            "actions_count": _acts,
-            "contacts_count": _contacts_n,
-            "skills_count": _skills_n,
-            "projects_count": _projects_n,
-            "files_indexed": _files_n,
-            "profile": self._profile,
-            "profiles_known": self._profiles_known(),
-            "user_name": self._profile_user_name(),
-            "screen": _sc,
-            "brain": _chat_model_label(self),
-            "mood_state": _mood_snap,
-        }
+        return stats_payload(
+            self, time_module=time, chat_model_label=_chat_model_label,
+        )
 
     def _active_profile(self) -> str:
         """Безопасный алиас активного профиля пользователя."""
@@ -1108,47 +992,8 @@ class NoahCore:
 
     def _supervisor_report_text(self) -> str:
         """Сформировать честный отчёт Надзирателя (безопасность, сеть, бэкапы)."""
-        lines = ["🛡 **Отчёт Надзирателя Ной**"]
-        if self._supervisor is not None:
-            try:
-                rep = self._supervisor.report()
-                lines.append(
-                    f"• Служба Надзирателя: {'активна' if rep.get('running') else 'в режиме ожидания'} "
-                    f"(PID {rep.get('pid')}, проверок: {rep.get('samples', 0)})"
-                )
-                viols = rep.get("violations") or []
-                copies = rep.get("copies") or []
-                lines.append(f"• Нарушения сети: {len(viols)}")
-                lines.append(f"• Посторонние копии: {len(copies)}")
-                evs = rep.get("events") or []
-                if evs:
-                    lines.append("• Последние события:")
-                    for ev in evs[:5]:
-                        ts_s = time.strftime("%d.%m %H:%M", time.localtime(float(ev.get("ts") or 0)))
-                        lines.append(f"  — [{ts_s}] {ev.get('kind')}: {ev.get('detail')}")
-            except Exception as exc:
-                lines.append(f"• Статус Надзирателя: ошибка чтения ({exc})")
-        else:
-            lines.append("• Служба Надзирателя: не инициализирована")
-        try:
-            from noah.supervisor import get_allowed_hosts
-            hosts = get_allowed_hosts()
-            lines.append(f"• Белый список доменов: {len(hosts)} хост(ов)")
-        except Exception:
-            pass
-        try:
-            from noah.backup import list_backups, resolve_backup_root
-            bks = list_backups(resolve_backup_root())
-            if bks:
-                lines.append(f"• Резервные копии: {len(bks)} (последняя: {bks[0]['name']}, {bks[0]['size_kb']} КБ)")
-            else:
-                lines.append("• Резервные копии: пока не создавались")
-        except Exception:
-            pass
-        dlp = bool((self._config.get("privacy") or {}).get("block_cloud_on_card_numbers", True))
-        lines.append(f"• DLP-защита (блокировка отправки карт в облако): {'вкл' if dlp else 'выкл'}")
-        return "\n".join(lines)
-    
+        return supervisor_report_text(self, time_module=time)
+
     def _get_active_profile(self) -> str:
         """Получить активный профиль пользователя.
 
@@ -1182,38 +1027,22 @@ class NoahCore:
 
     def _answer_cache_get(self, key: str) -> str | None:
         """Получить кешированный ответ (если не истек TTL)."""
-        cache = getattr(self, "_answer_cache", None)
-        if not cache:
-            return None
-        entry = cache.get(key)
-        if not entry:
-            return None
-        ts, text = entry
-        if time.time() - ts > self._ANSWER_CACHE_TTL:
-            cache.pop(key, None)
-            return None
-        return text
+        return answer_cache_get(
+            self, key, ttl=self._ANSWER_CACHE_TTL, time_module=time,
+        )
 
     def _answer_cache_put(self, key: str, text: str) -> None:
         """Записать ответ в кеш (простые ответы, ограничение размера)."""
-        if not key or not text:
-            return
-        cache = getattr(self, "_answer_cache", None)
-        if cache is None:
-            cache = {}
-            self._answer_cache = cache
-        cache[key] = (time.time(), text)
-        # Ограничиваем размер: удаляем старые
-        if len(cache) > self._ANSWER_CACHE_MAX:
-            sorted_keys = sorted(cache.keys(),
-                                 key=lambda k: cache[k][0])
-            for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
-                cache.pop(old_key, None)
+        return answer_cache_put(
+            self,
+            key,
+            text,
+            cache_max=self._ANSWER_CACHE_MAX,
+            time_module=time,
+        )
 
     def _clear_answer_cache(self) -> None:
-        cache = getattr(self, "_answer_cache", None)
-        if isinstance(cache, dict):
-            cache.clear()
+        return clear_answer_cache(self)
 
     _BASE_TOOLS = BASE_TOOLS
 
@@ -1521,66 +1350,8 @@ class NoahCore:
 
     def _run_skill_steps(self, sk: dict) -> list[str]:
         """Исполнить шаги пользовательского навыка (открыть/сказать/поиск/напомнить)."""
-        logs: list[str] = []
-        bus = getattr(self, "_bus", None)
-        raw_steps = sk.get("steps") or []
-        if isinstance(raw_steps, str):
-            step_list = self._parse_steps(raw_steps)
-        elif isinstance(raw_steps, list):
-            step_list = raw_steps
-        else:
-            step_list = []
-        for st in step_list:
-            if isinstance(st, str):
-                raw = st.strip()
-            elif isinstance(st, dict):
-                raw = str(st.get("text") or st.get("target") or "").strip()
-            else:
-                continue
-            if not raw:
-                continue
-            head, sep, tail = raw.partition(":")
-            cmd = head.strip().lower() if sep else ""
-            arg = tail.strip() if sep else raw
-            try:
-                if cmd in ("открыть", "open", "запустить", "run"):
-                    if arg.startswith(("http://", "https://")) and self._action_execute:
-                        res = self._action_execute("open_url", {"url": arg})
-                    elif self._action_execute:
-                        res = self._action_execute("start_program", {"program": arg})
-                    else:
-                        self._open_path(arg)
-                        res = f"открыто: {arg}"
-                    logs.append(str(res)[:80])
-                elif cmd in ("сказать", "say", "озвучить"):
-                    if bus is not None:
-                        bus.send({"type": "voice.speak", "text": arg})
-                    logs.append(f"сказано: {arg[:40]}")
-                elif cmd in ("поиск", "найти", "search") and self._action_execute:
-                    res = self._action_execute("web_search", {"query": arg})
-                    logs.append(str(res)[:80])
-                elif cmd in ("напомнить", "напоминание", "remind"):
-                    rtxt, _, rwhen = arg.partition("|")
-                    if self._reminders is not None and rtxt.strip():
-                        from noah.reminders import parse_due, parse_reminder_input
-                        if rwhen.strip():
-                            ts = parse_due(rwhen.strip())
-                            clean_txt = rtxt.strip()
-                        else:
-                            clean_txt, expr = parse_reminder_input(arg)
-                            ts = parse_due(expr) if expr else None
-                        if ts is not None:
-                            self._reminders.add(clean_txt, ts)
-                            logs.append(f"напоминание: {clean_txt[:40]}")
-                        else:
-                            logs.append(f"не понял время: {arg[:40]}")
-                else:
-                    if self._action_execute:
-                        res = self._action_execute("start_program", {"program": raw})
-                        logs.append(str(res)[:80])
-            except Exception as exc:
-                logs.append(f"ошибка ({raw[:30]}): {exc}")
-        return logs
+        return run_skill_steps(self, sk)
+
 
     @staticmethod
     def _parse_steps(raw) -> list[dict]:
@@ -1896,333 +1667,19 @@ class BrainManager:
         return self._config["brains"]["cloud"].get("enabled", False)
 
 
-class VoiceService:
-    """Постоянные уши (будилка «Ной») в службе ядра — v0.30.0 «Голос и уши
-    из интерфейса».
-
-    Всё, что связано с голосом и ушами из интерфейса, живёт в ядре:
-      • «👂 Уши» (voice.wake_toggle) — вкл/выкл постоянного слушания;
-      • voice.mouth_start / voice.mouth_end — анти-эхо и follow-up
-        «как у Алисы»: рот говорит — будилка глухая; рот закончил —
-        ушки открываются без имени на voice.followup_s;
-      • voice.wake_status / voice.partial / voice.speak — статус, живой
-        текст команды и честные реплики в панель;
-      • config.updated — перезапуск будилки, если изменились её настройки
-        или выбранный микрофон.
-
-    Команда из будилки шлётся в шину как chat.user с channel «voice» —
-    именно этот канал панель озвучивает в ответе. Движок речи собирается
-    В ПОТРЕБИТЕЛЬСКОМ процессе (каждый процесс — сам, см. noah/voice.py:
-    «Панель — отдельный процесс от ядра; каждый собирает движок сам»).
-    """
+class VoiceService(_VoiceServiceRuntime):
+    """Compatibility facade preserving ``noah.core`` patch points."""
 
     def __init__(self, cfg: dict, send, local_dispatch=None) -> None:
-        self._cfg = cfg
-        self._send = send
-        self._local_dispatch = local_dispatch
-        self._wake = None           # WakeListener
-        self._lock = threading.Lock()
-        self._busy = False          # старт ушей в фоне — не блокировать цикл
-        self._want = False         # чего хочет хозяин (вкл/выкл) — на случай
-                                   # быстрой отмены в ходе открытия микрофона
-        self._built = False        # движок речи собран в этом процессе
-
-    # ------------------------------------------------------------ настройки
-    @staticmethod
-    def _sig(cfg: dict) -> tuple:
-        """Фирменный хэш настроек ушей — перезапуск только при реальных изменениях ушей."""
-        v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
-        ui = cfg.get("ui", {}) if isinstance(cfg.get("ui"), dict) else {}
-        keys = ("wake_enabled", "wake_word", "silence_finish_s", "max_record_s",
-                "followup_s", "min_command_chars", "min_voice_rms",
-                "vad_noise_factor", "stt_model", "stt_device", "stt_gigaam",
-                "stt_fallback", "language")
-        sig = tuple((k, str(v.get(k))) for k in keys)
-        sig += (str(ui.get("audio_input_device")),
-                str(ui.get("audio_input_device_name")),
-                str(ui.get("language")))
-        return sig
-
-    @staticmethod
-    def _tts_sig(cfg: dict) -> tuple:
-        v = cfg.get("voice", {}) if isinstance(cfg.get("voice"), dict) else {}
-        return (
-            str(v.get("tts_voice")),
-            str(v.get("tts_device")),
-            str(v.get("voice_speed")),
+        super().__init__(
+            cfg,
+            send,
+            local_dispatch=local_dispatch,
+            threading_provider=lambda: threading,
+            journal_log_fn=lambda *args, **kwargs: journal_log(*args, **kwargs),
+            stop_command_matcher=lambda *args, **kwargs: _is_stop_command(*args, **kwargs),
         )
 
-    def _voice_cfg(self) -> dict:
-        v = self._cfg.get("voice", {})
-        return v if isinstance(v, dict) else {}
-
-    def _input_device(self):
-        """Микрофон для будилки: ИМЯ — главный ключ (индексы PortAudio
-        переезжают при смене набора устройств), индекс — запасной."""
-        ui = self._cfg.get("ui", {}) or {}
-        name = str(ui.get("audio_input_device_name") or "").strip()
-        if name:
-            return name
-        dev = ui.get("audio_input_device")
-        return None if dev in (None, "", -1) else dev
-
-    # -------------------------------------------------------------- движок
-    def _ensure_engine(self) -> bool:
-        """Собрать движок речи в ПОТРЕБИТЕЛЬСКОМ процессе (каждый — сам)."""
-        if self._built:
-            return True
-        try:
-            from noah import voice_engine as ve
-            ve.ENGINE.build(self._cfg)
-            self._built = True
-            journal_log("ядро", "voice_engine_ready",
-                        detail=ve.ENGINE.status_line())
-            return True
-        except Exception as e:                                # noqa: BLE001
-            journal_log("ядро", "voice_engine_error",
-                        detail=f"{type(e).__name__}: {e}", level="e")
-            return False
-
-    # ------------------------------------------------------------ будилка
-    def start_wake(self, background: bool = True) -> None:
-        """Включить постоянные уши (из фона, если background=True)."""
-        with self._lock:
-            if self._wake is not None:
-                return
-            if self._busy:
-                return
-            self._want = True
-            if not background:
-                self._do_start_wake()
-                return
-            self._busy = True
-        threading.Thread(target=self._do_start_wake, daemon=True,
-                         name="noah-wake-start").start()
-
-    def _do_start_wake(self) -> None:
-        try:
-            with self._lock:
-                self._busy = True
-            if not self._ensure_engine():
-                self._fail_wake("Движок ушей не собран — перезапустите Ной.")
-                return
-            try:
-                from noah.wake import WakeListener
-            except Exception as e:                            # noqa: BLE001
-                self._fail_wake(f"будилка недоступна: {e}")
-                return
-            try:
-                wake = WakeListener(
-                    on_command=self._on_command,
-                    on_status=self._on_status,
-                    on_partial=self._on_partial,
-                    input_device=self._input_device(),
-                    cfg=self._cfg,
-                    on_barge_in=self._on_barge_in)
-                if not wake.start():
-                    self._fail_wake("микрофон не открылся — уши не включились "
-                                    "(проверьте выбор микрофона в Настройках)")
-                    return
-            except Exception as e:                            # noqa: BLE001
-                self._fail_wake(f"уши не поднялись: {e}")
-                return
-            with self._lock:
-                # отмена в ходе старта (выключили быстрее, чем открыли микрофон)
-                if not self._want:
-                    try:
-                        wake.stop()
-                    except Exception:                         # noqa: BLE001
-                        pass
-                    return
-                self._wake = wake
-            word = str(self._voice_cfg().get("wake_word", "ной") or "ной")
-            journal_log("ядро", "voice_wake_started", detail=f"будилка «{word}»")
-            self._send({"type": "voice.wake_state", "enabled": True})
-            self._send({"type": "voice.wake_status",
-                        "text": f"Уши включены — слушаю имя «{word}»."})
-        finally:
-            with self._lock:
-                self._busy = False
-
-    def _fail_wake(self, reason: str) -> None:
-        journal_log("ядро", "voice_wake_error", detail=reason, level="e")
-        self._send({"type": "voice.wake_status", "text": reason})
-        self._send({"type": "voice.wake_state", "enabled": False})
-
-    def stop_wake(self) -> None:
-        with self._lock:
-            self._want = False
-            wake = self._wake
-            self._wake = None
-        if wake is not None:
-            try:
-                wake.stop()
-            except Exception:                                 # noqa: BLE001
-                pass
-            journal_log("ядро", "voice_wake_stopped")
-
-    def on_wake_toggle(self, enabled: bool) -> None:
-        """voice.wake_toggle из панели («👂 Уши»)."""
-        if enabled:
-            self.start_wake()
-        else:
-            self.stop_wake()
-            self._send({"type": "voice.wake_state", "enabled": False})
-            self._send({"type": "voice.wake_status",
-                        "text": "Уши выключены — слушаю только по кнопке «Говорить»."})
-
-    def on_mouth_state(self, busy: bool) -> None:
-        """voice.mouth_start / voice.mouth_end от панели — анти-эхо и
-        follow-up: рот говорит → будилка глухая; рот закончил → уши без
-        имени на voice.followup_s (как у Алисы)."""
-        with self._lock:
-            wake = self._wake
-        if wake is None:
-            return
-        try:
-            wake.set_muted(busy)
-            if not busy:
-                wake.open_followup()
-        except Exception as e:                                # noqa: BLE001
-            journal_log("ядро", "voice_mouth_state_error",
-                        detail=f"{type(e).__name__}: {e}", level="e")
-
-    def on_config_updated(self, cfg_override: dict | None = None) -> None:
-        """config.updated — перезапустить будилку ТОЛЬКО если изменились настройки ушей."""
-        if isinstance(cfg_override, dict):
-            new = cfg_override
-        else:
-            try:
-                from noah import config as cfgmod
-                new = cfgmod.load()
-            except Exception:                                 # noqa: BLE001
-                return
-        ears_changed = (self._sig(new) != self._sig(self._cfg))
-        tts_changed = (self._tts_sig(new) != self._tts_sig(self._cfg))
-        self._cfg = new
-        if (ears_changed or tts_changed) and self._built:
-            try:
-                from noah import voice_engine as ve
-                ve.ENGINE.reconfigure(new)
-            except Exception as exc:                         # noqa: BLE001
-                journal_log("ядро", "voice_reconfigure_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        if not ears_changed:
-            return
-        with self._lock:
-            running = self._wake is not None
-        if not bool(self._voice_cfg().get("wake_enabled", True)):
-            if running:
-                self.stop_wake()
-                self._send({"type": "voice.wake_state", "enabled": False})
-            return
-        # будилка включена: перезапускаем (так же включает и после
-        # выключения — настройки вернули «вкл» в конфиге)
-        if running:
-            with self._lock:
-                wake = self._wake
-                self._wake = None
-            if wake is not None:
-                try:
-                    wake.stop()
-                except Exception:                             # noqa: BLE001
-                    pass
-                journal_log("ядро", "voice_wake_restart",
-                            detail="настройки ушей изменились")
-        self.start_wake()
-
-    def _on_barge_in(self, text: str = "") -> None:
-        """Экстренная остановка речи и ответа при голосовой команде «Стоп»."""
-        try:
-            from noah import voice_engine as ve
-            ve.ENGINE.mouth_busy.clear()
-        except Exception:
-            pass
-        try:
-            self._send({"type": "voice.stop"})
-        except Exception:
-            pass
-        cancel_msg = {"type": "chat.cancel"}
-        try:
-            if self._local_dispatch is not None:
-                self._local_dispatch(cancel_msg)
-            else:
-                self._send(cancel_msg)
-        except Exception:
-            pass
-
-    # ------------------------------------------------------------ команда
-    def _on_command(self, text: str) -> None:
-        """Команда от будилки — в диалог и в мозг (с каналом «voice»)."""
-        text = str(text or "").strip()
-        if not text:
-            # имя услышано, а команда не прошла валидатор — честная фраза,
-            # как у Алисы («повторите»), вместо выдумки или молчания.
-            self._send({"type": "voice.speak",
-                        "text": "Не расслышал — повторите, пожалуйста."})
-            return
-        word = str(self._voice_cfg().get("wake_word", "ной") or "ной")
-        if _is_stop_command(text, wake_word=word):
-            self._on_barge_in(text)
-            try:
-                self._send({"type": "chat.user_echo", "text": text})
-                self._send({"type": "chat.status", "state": "idle", "detail": "остановлен"})
-            except Exception:
-                pass
-            return
-        try:
-            self._send({"type": "chat.user_echo", "text": text})
-        except Exception:                                     # noqa: BLE001
-            pass
-        # v0.30.7: лог для отслеживания — команда уходит в мозг?
-        try:
-            from noah import journal
-            journal.log("голос", f"команда в мозг: «{text[:60]}»")
-        except Exception:
-            pass
-        cmd_msg = {"type": "chat.user", "text": text, "channel": "voice"}
-        try:
-            # v0.38: hub не возвращает пакеты отправителю (if client is ws: continue),
-            # поэтому команда от ядрового VoiceService должна идти напрямую в локальный inbox!
-            if self._local_dispatch is not None:
-                self._local_dispatch(cmd_msg)
-            else:
-                self._send(cmd_msg)
-        except Exception as _e:
-            try:
-                from noah import journal
-                journal.log("голос", f"ошибка отправки chat.user: {_e}")
-            except Exception:
-                pass
-        self.open_followup()
-
-    def open_followup(self) -> None:
-        """«как у Алисы»: после команды — уши без имени на followup_s."""
-        with self._lock:
-            wake = self._wake
-        if wake is not None:
-            try:
-                wake.open_followup()
-            except Exception:                                 # noqa: BLE001
-                pass
-
-    def _on_status(self, text: str) -> None:
-        extra = ""
-        try:
-            from noah import voice_engine as ve
-            st = ve.EARS_STATS
-            extra = (f" · уши: принято {st['accepted']}, "
-                     f"отброшено {st['rejected']}")
-        except Exception:                                     # noqa: BLE001
-            pass
-        self._send({"type": "voice.wake_status",
-                    "text": str(text)[:200] + extra})
-
-    def _on_partial(self, text: str) -> None:
-        self._send({"type": "voice.partial", "text": str(text or "")[:200]})
-
-    def shutdown(self) -> None:
-        self.stop_wake()
 
 
 # ============================================ v0.29.6: служба ядра на шине
