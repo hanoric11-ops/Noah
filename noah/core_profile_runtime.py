@@ -88,6 +88,72 @@ def apply_profile_bindings(core: Any, name: str) -> dict:
     return {"avatar_style": avatar_style, "tts_voice": tts_voice, "language": language}
 
 
+def reopen_stores(
+    core: Any,
+    profile: str,
+    *,
+    personal_store_factory: Callable[..., Any],
+    reminder_store_factory: Callable[..., Any],
+) -> None:
+    """Rebind profile-scoped stores and memory integrations after a switch."""
+    self = core
+    old_profile = str(getattr(self, "_profile", "default") or "default")
+    self._profile = str(profile or "default")
+    if getattr(self, "_selfdev_usage", None) is not None:
+        try:
+            self._selfdev_usage.set_profile(self._profile)
+        except Exception:
+            pass
+    try:
+        self._memory.profile = self._profile
+        if old_profile != self._profile:
+            self._memory.new_session()
+    except Exception:
+        pass
+    try:
+        if self._personal is not None:
+            self._personal.close()
+        self._personal = personal_store_factory(
+            str(self._personal_path),
+            profile=self._profile,
+        )
+    except Exception:
+        pass
+    try:
+        if self._reminders is not None:
+            self._reminders.close()
+        self._reminders = reminder_store_factory(
+            str(self._reminders_path),
+            profile=self._profile,
+        )
+    except Exception:
+        pass
+    try:
+        from noah.actions import reminders as action_reminders
+        action_reminders.set_active_profile(self._profile)
+    except Exception:
+        pass
+    if self._mind is not None:
+        try:
+            if hasattr(self._mind, "set_profile"):
+                self._mind.set_profile(self._profile)
+            else:
+                self._mind.profile = self._profile
+            if hasattr(self._mind, "set_dialogue_memory"):
+                self._mind.set_dialogue_memory(self._memory)
+        except Exception:
+            pass
+    if getattr(self, "_scoped_mem", None) is not None:
+        try:
+            self._scoped_mem.set_default_profile(
+                self._profile,
+                default_memory=self._memory,
+                default_mind=self._mind,
+            )
+        except Exception:
+            pass
+
+
 def switch_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> dict:
     """Implementation delegated by the compatible NoahCore method."""
     self = core

@@ -84,6 +84,19 @@ from noah.core_usage_runtime import (
     configure_usage_runtime,
     track_action_usage,
 )
+from noah.core_confirmation_runtime import (
+    cancel_chat as _cancel_chat_runtime,
+    handle_early_bus_message as _handle_early_bus_message_runtime,
+    list_pending_confirms as _list_pending_confirms_runtime,
+    request_confirm_via_bus as _request_confirm_via_bus_runtime,
+    resolve_confirm_response as _resolve_confirm_response_runtime,
+    save_action_override as _save_action_override_runtime,
+)
+from noah.core_file_runtime import (
+    files_action as _files_action_runtime,
+    get_fileindex as _get_fileindex_runtime,
+    open_path as _open_path_runtime,
+)
 from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
@@ -91,6 +104,7 @@ from noah.core_profile_runtime import (
     profile_bindings,
     profile_user_name,
     profiles_known,
+    reopen_stores as _reopen_stores_runtime,
     save_active_profile_bindings,
     switch_profile,
 )
@@ -644,124 +658,39 @@ class NoahCore:
 
     def _on_bus_early(self, m: dict) -> None:
         """Ранний перехват отмены и ответа подтверждения до очереди serve_loop."""
-        if not isinstance(m, dict):
-            return
-        mtype = str(m.get("type", "") or "")
-        if mtype == "chat.cancel":
-            self.cancel_chat()
-        elif mtype == "action.confirm_response":
-            self._resolve_confirm_response(m)
+        return _handle_early_bus_message_runtime(self, m)
 
     def _resolve_confirm_response(self, msg: dict) -> bool:
-        req_id = str(msg.get("id") or "")
-        if not req_id:
-            return False
-        with self._confirm_lock:
-            entry = self._pending_confirms.get(req_id)
-        if entry is None:
-            return False
-        entry["approved"] = bool(msg.get("approved"))
-        entry["remember"] = bool(msg.get("remember"))
-        entry["event"].set()
-        return True
+        """Compatibility facade for resolving a pending confirmation."""
+        return _resolve_confirm_response_runtime(self, msg)
 
     def list_pending_confirms(self) -> list[dict]:
         """Текущие действия, ожидающие подтверждения (для телефона и Telegram)."""
-        with self._confirm_lock:
-            out = []
-            for rid, entry in self._pending_confirms.items():
-                if entry.get("approved") is not None:
-                    continue
-                out.append({
-                    "id": rid,
-                    "action": str(entry.get("action") or ""),
-                    "args": str(entry.get("args") or ""),
-                    "ts": float(entry.get("ts") or 0.0),
-                })
-            return out
+        return _list_pending_confirms_runtime(self)
 
     def _save_action_override(self, name: str, policy: str) -> None:
         """Сохранить решение пользователя по действию («safe» / «deny») в config.json."""
-        if not name or policy not in ("safe", "deny"):
-            return
-        try:
-            cfg = load_config()
-            cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = policy
-            save_config(cfg)
-            self._config = cfg
-            bus = getattr(self, "_bus", None)
-            if bus is not None:
-                items = []
-                overrides = (cfg.get("actions") or {}).get("overrides") or {}
-                for a in (self._actions_registry() or []):
-                    risk = a.risk_for({}) if hasattr(a, "risk_for") else a.risk
-                    items.append({
-                        "name": a.name,
-                        "description": a.description,
-                        "risk": risk if isinstance(risk, str) else "динамический",
-                        "policy": str(overrides.get(a.name, "auto") or "auto"),
-                    })
-                bus.send({"type": "actions.list", "items": items})
-                bus.send({"type": "config.updated", "from": "core"})
-        except Exception:
-            pass
+        return _save_action_override_runtime(
+            self,
+            name,
+            policy,
+            load_config_fn=load_config,
+            save_config_fn=save_config,
+        )
 
     def _request_confirm_via_bus(self, name: str, args: dict) -> bool | None:
         """Запросить подтверждение опасного действия у подключённой панели/консоли."""
-        bus = getattr(self, "_bus", None)
-        if bus is None or not getattr(self, "_ui_bus_seen", False):
-            return None
-        import json as _json
-        import uuid as _uuid
-        req_id = f"conf_{_uuid.uuid4().hex[:8]}"
-        ev = threading.Event()
-        args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
-        entry = {
-            "event": ev,
-            "approved": None,
-            "remember": False,
-            "action": str(name),
-            "args": args_preview,
-            "ts": time.time(),
-        }
-        with self._confirm_lock:
-            self._pending_confirms[req_id] = entry
-        try:
-            bus.send({"type": "chat.status", "state": "waiting_confirm",
-                      "detail": f"жду подтверждения: {name}"})
-            bus.send({
-                "type": "action.confirm_request",
-                "id": req_id,
-                "action": str(name),
-                "title": f"Разрешить действие «{name}»?",
-                "details": [f"Действие: {name}", f"Параметры: {args_preview}"],
-            })
-            timeout_s = float(getattr(self, "_confirm_timeout_s", 45.0) or 45.0)
-            deadline = time.time() + timeout_s
-            while not ev.is_set():
-                if self._chat_cancel_event.is_set() or time.time() >= deadline:
-                    break
-                ev.wait(timeout=0.15)
-            approved = entry.get("approved")
-            if entry.get("remember") and approved is not None:
-                self._save_action_override(str(name), "safe" if approved else "deny")
-            return approved
-        except Exception:
-            return None
-        finally:
-            with self._confirm_lock:
-                self._pending_confirms.pop(req_id, None)
+        return _request_confirm_via_bus_runtime(
+            self,
+            name,
+            args,
+            threading_module=threading,
+            time_module=time,
+        )
 
     def cancel_chat(self) -> None:
         """Немедленно прервать текущую генерацию ответа мозга."""
-        self._chat_seq += 1
-        self._chat_cancel_event.set()
-        with self._confirm_lock:
-            pending = list(self._pending_confirms.values())
-        for entry in pending:
-            if entry.get("approved") is None:
-                entry["approved"] = False
-            entry["event"].set()
+        return _cancel_chat_runtime(self)
 
     def reload_runtime_config(self) -> None:
         """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
@@ -1260,57 +1189,12 @@ class NoahCore:
 
     def _reopen_stores(self, profile: str) -> None:
         """Переоткрыть memory/personal/reminders под новым профилем."""
-        old_profile = str(getattr(self, "_profile", "default") or "default")
-        self._profile = str(profile or "default")
-        if getattr(self, "_selfdev_usage", None) is not None:
-            try:
-                self._selfdev_usage.set_profile(self._profile)
-            except Exception:
-                pass
-        try:
-            self._memory.profile = self._profile
-            if old_profile != self._profile:
-                self._memory.new_session()
-        except Exception:
-            pass
-        try:
-            if self._personal is not None:
-                self._personal.close()
-            self._personal = PersonalStore(str(self._personal_path),
-                                           profile=self._profile)
-        except Exception:
-            pass
-        try:
-            if self._reminders is not None:
-                self._reminders.close()
-            self._reminders = ReminderStore(str(self._reminders_path),
-                                            profile=self._profile)
-        except Exception:
-            pass
-        try:
-            from noah.actions import reminders as _act_rem
-            _act_rem.set_active_profile(self._profile)
-        except Exception:
-            pass
-        if self._mind is not None:
-            try:
-                if hasattr(self._mind, "set_profile"):
-                    self._mind.set_profile(self._profile)
-                else:
-                    self._mind.profile = self._profile
-                if hasattr(self._mind, "set_dialogue_memory"):
-                    self._mind.set_dialogue_memory(self._memory)
-            except Exception:
-                pass
-        if getattr(self, "_scoped_mem", None) is not None:
-            try:
-                self._scoped_mem.set_default_profile(
-                    self._profile,
-                    default_memory=self._memory,
-                    default_mind=self._mind,
-                )
-            except Exception:
-                pass
+        return _reopen_stores_runtime(
+            self,
+            profile,
+            personal_store_factory=PersonalStore,
+            reminder_store_factory=ReminderStore,
+        )
 
     def _edit_profile(self, message: dict) -> dict:
         return edit_profile(self, message, journal_log=journal_log)
@@ -1345,85 +1229,26 @@ class NoahCore:
                     "quick": True, "result": f"Ошибка: {exc}"}
 
     def _get_fileindex(self):
-        if getattr(self, "_fileindex", None) is None:
-            self._fileindex = FileIndex(
-                app_data_dir() / "fileindex.db",
-                cfg=self._config.get("files"),
-            )
-            try:
-                from noah.actions.files import set_file_index
-                set_file_index(self._fileindex)
-            except Exception:
-                pass
-        return self._fileindex
+        """Compatibility facade for lazy FileIndex initialization."""
+        return _get_fileindex_runtime(
+            self,
+            file_index_factory=FileIndex,
+            app_data_dir=app_data_dir,
+        )
 
     def _files_action(self, action: str, message: dict) -> dict:
-        try:
-            idx = self._get_fileindex()
-            if action == "files.status":
-                return {"status": idx.status()}
-            if action == "files.rescan":
-                idx.rescan(rebuild=True)
-                return {"status": idx.status(), "items": []}
-            if action == "files.search":
-                q = str(message.get("query", "") or "")
-                cdir = str(message.get("current_dir", "") or "").strip()
-                if cdir and hasattr(idx, "scan_folder"):
-                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
-                files = idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", ""),
-                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
-                                  for f in files],
-                        "status": idx.status(), "smart": False}
-            if action == "files.smart_search":
-                q = str(message.get("query", "") or "")
-                cdir = str(message.get("current_dir", "") or "").strip()
-                if cdir and hasattr(idx, "scan_folder"):
-                    idx.scan_folder(cdir, max_depth=2, limit_files=400)
-                files = idx.smart_search(q, limit=50) if hasattr(idx, "smart_search") \
-                    else idx.search(q, limit=50)
-                return {"items": [{"path": f["path"], "name": f.get("name", ""),
-                                   "dir": f.get("dir", ""), "size": f.get("size", 0)}
-                                  for f in files],
-                        "status": idx.status(), "smart": True,
-                        "smart_query": q}
-            if action == "files.open":
-                p = str(message.get("path", "") or "")
-                self._open_path(p)
-                return {"status": {"opened": p}, "items": []}
-        except Exception as exc:
-            journal_log("ядро", "files_action_error",
-                        detail=f"{action}: {type(exc).__name__}: {exc}",
-                        level="e")
-            return {"items": [], "status": {"error": str(exc)},
-                    "smart": False}
-        return {"items": [], "status": {}, "smart": False}
+        """Compatibility facade for FileIndex-backed bus actions."""
+        return _files_action_runtime(
+            self,
+            action,
+            message,
+            journal_log=journal_log,
+        )
 
     @staticmethod
     def _open_path(path: str) -> None:
         """Открыть файл/папку системным средством (без блокировки панели)."""
-        import os as _os
-        import subprocess
-        from pathlib import Path as _Path
-        try:
-            if not path:
-                return
-            p = _Path(path)
-            if not p.exists():
-                return
-            if p.is_dir():
-                if _os.name == "nt":
-                    subprocess.Popen(["explorer", str(p)],
-                                     creationflags=0x08000000)
-                else:
-                    subprocess.Popen(["xdg-open", str(p)])
-            else:
-                if _os.name == "nt":
-                    _os.startfile(str(p))  # type: ignore[attr-defined]
-                else:
-                    subprocess.Popen(["xdg-open", str(p)])
-        except Exception:
-            pass
+        return _open_path_runtime(path)
 
     def register_handler(self, name: str, handler: Callable) -> None:
         """Регистрация обработчиков действий."""

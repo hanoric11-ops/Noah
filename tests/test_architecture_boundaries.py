@@ -183,7 +183,12 @@ def test_voice_runtime_module_has_no_back_edge_to_core_or_ui():
 
 
 def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
-    for name in ("core_service_runtime.py", "core_reminder_runtime.py"):
+    for name in (
+        "core_service_runtime.py",
+        "core_reminder_runtime.py",
+        "core_confirmation_runtime.py",
+        "core_file_runtime.py",
+    ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
         assert not any(
@@ -236,6 +241,142 @@ def test_serve_forever_facade_preserves_core_patch_points(monkeypatch):
         "time_module": patched["time"],
         "threading_module": patched["threading"],
     }
+
+
+def test_confirmation_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+
+    def _recorder(name, result=None):
+        def _call(*args, **kwargs):
+            calls.append((name, args, kwargs))
+            return result
+        return _call
+
+    monkeypatch.setattr(core, "_handle_early_bus_message_runtime", _recorder("early"))
+    monkeypatch.setattr(core, "_resolve_confirm_response_runtime", _recorder("resolve", True))
+    monkeypatch.setattr(core, "_list_pending_confirms_runtime", _recorder("list", [{"id": "r1"}]))
+    monkeypatch.setattr(core, "_save_action_override_runtime", _recorder("save"))
+    monkeypatch.setattr(core, "_request_confirm_via_bus_runtime", _recorder("request", False))
+    monkeypatch.setattr(core, "_cancel_chat_runtime", _recorder("cancel"))
+    patched_load = object()
+    patched_save = object()
+    patched_threading = object()
+    patched_time = object()
+    monkeypatch.setattr(core, "load_config", patched_load)
+    monkeypatch.setattr(core, "save_config", patched_save)
+    monkeypatch.setattr(core, "threading", patched_threading)
+    monkeypatch.setattr(core, "time", patched_time)
+
+    fake_core = object()
+    early_message = {"type": "chat.cancel"}
+    confirm_message = {"id": "r1", "approved": True}
+    core.NoahCore._on_bus_early(fake_core, early_message)
+    assert core.NoahCore._resolve_confirm_response(fake_core, confirm_message) is True
+    assert core.NoahCore.list_pending_confirms(fake_core) == [{"id": "r1"}]
+    core.NoahCore._save_action_override(fake_core, "cleanup_temp", "safe")
+    assert core.NoahCore._request_confirm_via_bus(fake_core, "cleanup_temp", {}) is False
+    core.NoahCore.cancel_chat(fake_core)
+
+    assert calls == [
+        ("early", (fake_core, early_message), {}),
+        ("resolve", (fake_core, confirm_message), {}),
+        ("list", (fake_core,), {}),
+        (
+            "save",
+            (fake_core, "cleanup_temp", "safe"),
+            {"load_config_fn": patched_load, "save_config_fn": patched_save},
+        ),
+        (
+            "request",
+            (fake_core, "cleanup_temp", {}),
+            {"threading_module": patched_threading, "time_module": patched_time},
+        ),
+        ("cancel", (fake_core,), {}),
+    ]
+
+
+def test_reopen_stores_facade_preserves_core_store_factories(monkeypatch):
+    from noah import core
+
+    captured = {}
+    personal_store_factory = object()
+    reminder_store_factory = object()
+    monkeypatch.setattr(
+        core,
+        "_reopen_stores_runtime",
+        lambda instance, profile, **ports: captured.update(
+            instance=instance,
+            profile=profile,
+            ports=ports,
+        ),
+    )
+    monkeypatch.setattr(core, "PersonalStore", personal_store_factory)
+    monkeypatch.setattr(core, "ReminderStore", reminder_store_factory)
+
+    fake_core = object()
+    core.NoahCore._reopen_stores(fake_core, "Alice")
+
+    assert captured == {
+        "instance": fake_core,
+        "profile": "Alice",
+        "ports": {
+            "personal_store_factory": personal_store_factory,
+            "reminder_store_factory": reminder_store_factory,
+        },
+    }
+
+
+def test_file_action_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    patched_factory = object()
+    patched_data_dir = object()
+    patched_log = object()
+    monkeypatch.setattr(
+        core,
+        "_get_fileindex_runtime",
+        lambda instance, **ports: calls.append(("get", instance, ports)) or "index",
+    )
+    monkeypatch.setattr(
+        core,
+        "_files_action_runtime",
+        lambda instance, action, message, **ports: (
+            calls.append(("action", instance, action, message, ports)) or {"ok": True}
+        ),
+    )
+    monkeypatch.setattr(
+        core,
+        "_open_path_runtime",
+        lambda path: calls.append(("open", path)),
+    )
+    monkeypatch.setattr(core, "FileIndex", patched_factory)
+    monkeypatch.setattr(core, "app_data_dir", patched_data_dir)
+    monkeypatch.setattr(core, "journal_log", patched_log)
+
+    fake_core = object()
+    message = {"query": "report"}
+    assert core.NoahCore._get_fileindex(fake_core) == "index"
+    assert core.NoahCore._files_action(fake_core, "files.search", message) == {"ok": True}
+    core.NoahCore._open_path("/tmp/report.txt")
+
+    assert calls == [
+        (
+            "get",
+            fake_core,
+            {"file_index_factory": patched_factory, "app_data_dir": patched_data_dir},
+        ),
+        (
+            "action",
+            fake_core,
+            "files.search",
+            message,
+            {"journal_log": patched_log},
+        ),
+        ("open", "/tmp/report.txt"),
+    ]
 
 
 def test_in_process_service_facades_preserve_core_patch_points(monkeypatch):
