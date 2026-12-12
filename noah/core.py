@@ -34,6 +34,11 @@ from noah.web import weather_response
 from noah.paths import app_data_dir
 from noah.actions.vision import whats_on_screen
 from noah.core_chat import process_chat_turn
+from noah.core_chat_cache import (
+    answer_cache_get,
+    answer_cache_put,
+    clear_answer_cache,
+)
 from noah.core_chat_context import (
     extract_attachments_context,
     get_context_messages,
@@ -1182,38 +1187,22 @@ class NoahCore:
 
     def _answer_cache_get(self, key: str) -> str | None:
         """Получить кешированный ответ (если не истек TTL)."""
-        cache = getattr(self, "_answer_cache", None)
-        if not cache:
-            return None
-        entry = cache.get(key)
-        if not entry:
-            return None
-        ts, text = entry
-        if time.time() - ts > self._ANSWER_CACHE_TTL:
-            cache.pop(key, None)
-            return None
-        return text
+        return answer_cache_get(
+            self, key, ttl=self._ANSWER_CACHE_TTL, time_module=time,
+        )
 
     def _answer_cache_put(self, key: str, text: str) -> None:
         """Записать ответ в кеш (простые ответы, ограничение размера)."""
-        if not key or not text:
-            return
-        cache = getattr(self, "_answer_cache", None)
-        if cache is None:
-            cache = {}
-            self._answer_cache = cache
-        cache[key] = (time.time(), text)
-        # Ограничиваем размер: удаляем старые
-        if len(cache) > self._ANSWER_CACHE_MAX:
-            sorted_keys = sorted(cache.keys(),
-                                 key=lambda k: cache[k][0])
-            for old_key in sorted_keys[:len(cache) - self._ANSWER_CACHE_MAX]:
-                cache.pop(old_key, None)
+        return answer_cache_put(
+            self,
+            key,
+            text,
+            cache_max=self._ANSWER_CACHE_MAX,
+            time_module=time,
+        )
 
     def _clear_answer_cache(self) -> None:
-        cache = getattr(self, "_answer_cache", None)
-        if isinstance(cache, dict):
-            cache.clear()
+        return clear_answer_cache(self)
 
     _BASE_TOOLS = BASE_TOOLS
 

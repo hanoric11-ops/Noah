@@ -103,6 +103,7 @@ def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
         "core_chat_tools.py",
         "core_chat_routing.py",
         "core_chat_context.py",
+        "core_chat_cache.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name

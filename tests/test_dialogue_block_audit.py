@@ -814,6 +814,34 @@ def test_answer_cache_isolation_and_invalidation(tmp_path, monkeypatch):
     core._memory.close()
 
 
+def test_answer_cache_ttl_eviction_and_clock_injection(monkeypatch):
+    import noah.core as core_mod
+    from noah.core import NoahCore
+
+    now = [100.0]
+    monkeypatch.setattr(core_mod, "time", SimpleNamespace(time=lambda: now[0]))
+
+    class _SmallCacheCore(NoahCore):
+        _ANSWER_CACHE_MAX = 2
+        _ANSWER_CACHE_TTL = 30
+
+    core = _SmallCacheCore.__new__(_SmallCacheCore)
+    core._answer_cache = {}
+
+    core._answer_cache_put("oldest", "A")
+    now[0] += 1
+    core._answer_cache_put("middle", "B")
+    now[0] += 1
+    core._answer_cache_put("newest", "C")
+    assert set(core._answer_cache) == {"middle", "newest"}
+
+    now[0] += 30
+    assert core._answer_cache_get("middle") is None
+    assert core._answer_cache_get("newest") == "C"
+    core._clear_answer_cache()
+    assert core._answer_cache == {}
+
+
 def test_concurrent_chat_user_lock_and_delta_tagging(tmp_path, monkeypatch):
     from noah.core import _process_bus_message
 
