@@ -61,6 +61,7 @@ from noah.core_chat_routing import (
     should_use_agent_pool,
 )
 from noah.core_message_runtime import process_non_chat_message
+from noah.core_dispatch_runtime import handle_message as _handle_message_runtime
 from noah.core_home_runtime import dispatch_home_action
 from noah.core_personal_runtime import (
     personal_chat_fast,
@@ -73,6 +74,10 @@ from noah.core_background_runtime import (
     collect_proactive_context,
     poll_companion_life,
     poll_workflows,
+)
+from noah.core_capability_init_runtime import (
+    initialize_action_registry as _initialize_action_registry_runtime,
+    initialize_skills as _initialize_skills_runtime,
 )
 from noah.core_reminder_runtime import (
     mutate_reminder,
@@ -98,7 +103,20 @@ from noah.core_file_runtime import (
     open_path as _open_path_runtime,
 )
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
+from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
+from noah.core_infrastructure_runtime import (
+    connect_isolated_supervisor as _connect_isolated_supervisor_runtime,
+    initialize_infrastructure as _initialize_infrastructure_runtime,
+)
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
+from noah.core_mind_runtime import (
+    confirm_mind_startup as _confirm_mind_startup_runtime,
+    handle_mind_tool as _handle_mind_tool_runtime,
+    initialize_mind as _initialize_mind_runtime,
+    mind_context as _mind_context_runtime,
+    preprocess_mind as _preprocess_mind_runtime,
+    sync_preference_to_mind as _sync_preference_to_mind_runtime,
+)
 from noah.core_profile_runtime import (
     apply_profile_bindings,
     delete_profile,
@@ -119,6 +137,7 @@ from noah.core_bus import (
     process_bus_message as _process_bus_message_impl,
 )
 from noah.core_voice_runtime import VoiceService as _VoiceServiceRuntime
+from noah.core_state_init_runtime import initialize_core_state as _initialize_core_state_runtime
 from noah.core_service_runtime import (
     run_core_service_loop as _run_core_service_loop,
     serve_forever as _serve_forever_runtime,
@@ -237,33 +256,7 @@ class NoahCore:
 
         # Модуль «Разум»: долговременная память, саморазвитие,
         # модули по запросу. Данные Разума — в data/mind/.
-        self._mind = None
-        if Mind is not None \
-                and bool(self._config.get("mind", {}).get("enabled", True)):
-            try:
-                _migrate_mind_db(app_data_dir())
-                self._mind = Mind(
-                    data_dir=app_data_dir() / "mind",
-                    profile=self._profile,
-                    cfg=self._config,
-                    # Только активный профиль получает свой opt-in summary;
-                    # scoped-гостевые Mind без этого провайдера остаются отделены.
-                    usage_provider=(
-                        getattr(self._selfdev_usage, "summary", None)
-                        if self._selfdev_usage is not None else None
-                    ),
-                )
-                self._mind.set_dialogue_memory(self._memory)
-                try:
-                    from noah.mind.evolution import UpdateRecovery
-                    self._recovery_startup = UpdateRecovery(self._mind.evolution).startup_begin_boot()
-                except Exception:
-                    self._recovery_startup = None
-            except Exception as exc:
-                if self._journal_file:
-                    journal_log("ядро", "mind_init_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="e")
-                self._mind = None
+        self._initialize_mind()
 
         # Разум доступен и как tool-обработчик (имя "mind"): ядро вызывает
         # его через msg_type "tool" {name: "mind", arguments: {action: ...}}
@@ -271,58 +264,12 @@ class NoahCore:
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
 
-        # Контекстный компрессор и попользовательская изоляция памяти
-        # (ScopedMemoryManager поверх Memory + Mind + access_tiers).
-        self._context_compressor = None
-        self._scoped_mem = None
-        try:
-            from noah.context_manager import ContextCompressor
-            self._context_compressor = ContextCompressor()
-        except Exception:
-            pass
-        try:
-            from noah.user_isolation import ScopedMemoryManager
-            self._scoped_mem = ScopedMemoryManager(
-                memory_db_path=self._memory_db_path,
-                mind_dir=(app_data_dir() / "mind") if self._mind is not None else None,
-                default_profile=self._profile,
-                default_memory=self._memory,
-                default_mind=self._mind,
-                cfg=self._config,
-            )
-        except Exception:
-            pass
-
-        # Формальный MCP-мост + планировщик/пул под-агентов
-        self._mcp_bridge = None
-        self._agent_pool = None
-        try:
-            from noah.mcp_bridge import get_mcp_bridge
-            self._mcp_bridge = get_mcp_bridge()
-        except Exception:
-            pass
-        try:
-            from noah.agents import get_agent_pool
-            self._agent_pool = get_agent_pool()
-            self._agent_pool.bind(
-                router=self._router,
-                mind=self._mind,
-                mcp_bridge=self._mcp_bridge,
-                scoped_mem=self._scoped_mem,
-            )
-        except Exception:
-            pass
+        # Контекст, изоляция памяти и инструменты под-агентов подключаются
+        # как независимые необязательные интеграции.
+        self._initialize_optional_integrations()
 
         # Системные навыки SKILL.md.
-        self._skills = None
-        if SkillRegistry is not None:
-            try:
-                self._skills = SkillRegistry()
-            except Exception as exc:
-                if self._journal_file:
-                    journal_log("ядро", "skills_init_error",
-                                detail=f"{type(exc).__name__}: {exc}", level="e")
-                self._skills = None
+        self._initialize_skills()
 
         # v0.29.8 «Руки подключены»: реестр действий noah.actions
         # (напоминания, файлы, система, поиск, погода, буфер, зрение)
@@ -332,108 +279,14 @@ class NoahCore:
         # действий, а мозг получает схемы действий (tools) — модель может
         # сама вызывать их (function calling). Импорт защищён: без реестра
         # ядро продолжает отвечать в чате, как раньше.
-        self._action_execute = None
-        self._tools_schema: list[dict] = []
-        try:
-            from noah.actions import execute as _action_execute
-            from noah.actions import get_tools_schema as _tools_schema_fn
-            self._action_execute = self._track_action_usage(_action_execute)
-            self._tools_schema = _tools_schema_fn()
-        except Exception as exc:
-            journal_log("ядро", "actions_registry_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        self._initialize_action_registry()
 
-        # v0.30.4 «Задачи подключены»: TaskManager (4 параллельные задачи
-        # по закону хозяина) определялся, но НИКОГДА не создавался —
-        # SystemWatcher (мониторинг CPU/RAM/сети), Supervisor (белый
-        # список сети + DLP) и пульс саморазвития (selfdev) жили как
-        # мёртвый код. Теперь ядро создаёт все три и передаёт в
-        # TaskManager, который запускает их и следит за живучестью.
-        self._supervisor = None
-        self._supervisor_proc = None
-        self._supervisor_ipc = None
-        self._syswatch = None
-        self._tasks = None
-        self._screenwatcher = None
-        try:
-            from noah.supervisor import Supervisor, adapt_whitelist_from_config
-            self._supervisor = Supervisor(data_dir=_data_dir)
-            self._supervisor_ipc = self._connect_isolated_supervisor(_data_dir)
-            try:
-                adapt_whitelist_from_config(self._config, who="core_startup")
-            except Exception:
-                pass
-        except Exception as exc:
-            journal_log("ядро", "supervisor_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        try:
-            from noah.systemwatch import SystemWatcher
-            self._syswatch = SystemWatcher(data_dir=_data_dir)
-        except Exception as exc:
-            journal_log("ядро", "systemwatch_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        try:
-            from noah.tasks import TaskManager
-            self._tasks = TaskManager(
-                supervisor=self._supervisor,
-                systemwatch=self._syswatch,
-                data_dir=_data_dir,
-                mind=self._mind,
-            )
-        except Exception as exc:
-            journal_log("ядро", "taskmanager_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
-        # v0.30.5: запускаем Наблюдатель экрана (зрение) — раньше он никогда
-        # не создавался в ядре, поэтому «что на экране?» и журнал изменений
-        # всегда говорили «не активировано». Теперь при старте ядра
-        # ScreenWatcher запускается и подхватывается действиями зрения.
-        try:
-            from noah.screensense import ScreenWatcher
-            self._screenwatcher = ScreenWatcher(
-                cfg=self._config,
-                data_dir=_data_dir,
-                on_change=lambda ts, diff: (
-                    self._bus.send({
-                        "type": "screen.changed",
-                        "ts": ts, "diff": round(diff, 1),
-                    }) if getattr(self, "_bus", None) is not None else None
-                ),
-            )
-        except Exception as exc:
-            journal_log("ядро", "screensense_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="e")
+        # Optional monitoring and background services are initialized by the
+        # infrastructure runtime, preserving their historical startup order.
+        self._initialize_infrastructure_services(_data_dir)
 
-        self._fileindex = None
-        try:
-            self._fileindex = FileIndex(
-                _data_dir / "fileindex.db",
-                cfg=self._config.get("files"),
-            )
-            try:
-                from noah.actions.files import set_file_index
-                set_file_index(self._fileindex)
-            except Exception:
-                pass
-        except Exception as exc:
-            journal_log("ядро", "fileindex_init_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-
-        self._chat_cancel_event = threading.Event()
-        self._chat_lock = threading.Lock()
-        self._chat_seq = 0
-        self._stopped = False
-        self._bus_workers_lock = threading.Lock()
-        self._bus_workers: set[threading.Thread] = set()
-        self._confirm_lock = threading.Lock()
-        self._pending_confirms: dict[str, dict] = {}
-        self._ui_bus_seen = False
-        self._confirm_timeout_s = 45.0
-        if self._mind is not None:
-            try:
-                from noah.mind.evolution import UpdateRecovery
-                UpdateRecovery(self._mind.evolution).confirm_boot_ok()
-            except Exception:
-                pass
+        self._initialize_runtime_state()
+        self._confirm_mind_startup()
 
     def _initialize_storage(self) -> Path:
         """Compatibility facade for configuration and primary-store bootstrap."""
@@ -448,6 +301,49 @@ class NoahCore:
             reminder_store_factory=ReminderStore,
             journal_log_fn=journal_log,
         )
+
+    def _initialize_optional_integrations(self) -> None:
+        """Compatibility facade for optional context and agent integrations."""
+        _initialize_integrations_runtime(self, app_data_dir=app_data_dir)
+
+    def _initialize_infrastructure_services(self, data_dir: Path) -> None:
+        """Compatibility facade for supervisor, watchers, tasks, and FileIndex."""
+        _initialize_infrastructure_runtime(
+            self,
+            data_dir,
+            file_index_factory=FileIndex,
+            journal_log_fn=journal_log,
+        )
+
+    def _initialize_skills(self) -> None:
+        """Compatibility facade for the optional system-skill registry."""
+        _initialize_skills_runtime(
+            self,
+            skill_registry_factory=SkillRegistry,
+            journal_log_fn=journal_log,
+        )
+
+    def _initialize_action_registry(self) -> None:
+        """Compatibility facade for the built-in action executor and schemas."""
+        _initialize_action_registry_runtime(self, journal_log_fn=journal_log)
+
+    def _initialize_runtime_state(self) -> None:
+        """Compatibility facade for chat, worker, and confirmation state."""
+        _initialize_core_state_runtime(self, threading_module=threading)
+
+    def _initialize_mind(self) -> None:
+        """Compatibility facade for optional Mind and boot recovery setup."""
+        _initialize_mind_runtime(
+            self,
+            mind_factory=Mind,
+            migrate_mind_db=_migrate_mind_db,
+            app_data_dir=app_data_dir,
+            journal_log_fn=journal_log,
+        )
+
+    def _confirm_mind_startup(self) -> None:
+        """Confirm successful boot only after all core services initialize."""
+        _confirm_mind_startup_runtime(self)
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
@@ -494,32 +390,12 @@ class NoahCore:
 
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
-        try:
-            from noah.supervisor_worker import SupervisorIpcClient, spawn_isolated_supervisor
-            client = SupervisorIpcClient.from_data_dir(data_dir)
-            if client is not None:
-                try:
-                    if client.ping().get("ok"):
-                        return client
-                except Exception:
-                    pass
-            if spawn_if_missing is None:
-                sup_cfg = (self._config.get("supervisor") or {}) if isinstance(self._config, dict) else {}
-                allow_spawn = bool(sup_cfg.get("isolated_worker", True))
-                in_test = bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_NO_ISOLATED_SUPERVISOR"))
-                spawn_if_missing = allow_spawn and not in_test
-            if spawn_if_missing:
-                strict = bool(((self._config.get("security") or {}) if isinstance(self._config, dict) else {}).get("lock_whitelist", False))
-                self._supervisor_proc = spawn_isolated_supervisor(
-                    data_dir,
-                    interval=float(((self._config.get("supervisor") or {}) if isinstance(self._config, dict) else {}).get("sample_interval", 20) or 20),
-                    core_pid=os.getpid(),
-                    strict=strict,
-                )
-                return SupervisorIpcClient.from_data_dir(data_dir)
-        except Exception:
-            pass
-        return None
+        return _connect_isolated_supervisor_runtime(
+            self,
+            data_dir,
+            spawn_if_missing=spawn_if_missing,
+            os_module=os,
+        )
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
@@ -767,55 +643,17 @@ class NoahCore:
     # ------------------------------------------------------ v0.29.0: Разум
     def _mind_preprocess(self, text: str) -> str | None:
         """Быстрые ответы Разума до мозга (память/саморазвитие/модули)."""
-        if self._mind is None:
-            return None
-        try:
-            return self._mind.preprocess(text)
-        except Exception as exc:
-            if self._journal_file:
-                journal_log("ядро", "mind_preprocess_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="e")
-            return None
+        return _preprocess_mind_runtime(
+            self, text, journal_log_fn=journal_log,
+        )
 
     def _mind_context(self, text: str) -> str | None:
         """Блок «Память Ной» для контекста мозга (долговременные факты)."""
-        if self._mind is None:
-            return None
-        try:
-            return self._mind.context_block(text)
-        except Exception:
-            return None
+        return _mind_context_runtime(self, text)
 
     def _sync_pref_to_mind(self, category: str, value: str) -> None:
         """Синхронизировать предпочтение/привычку из PersonalStore в долговременную память Mind."""
-        if getattr(self, "_mind", None) is None:
-            return
-        cat = str(category or "").strip()
-        val = str(value or "").strip()
-        if not val:
-            return
-        try:
-            note_txt = f"{cat}: {val}" if cat else val
-            nid = self._mind.knowledge.remember(
-                note_txt,
-                topic=cat or None,
-                kind="привычка" if cat == "привычки" else "предпочтение",
-                importance=2,
-                source="личные_данные",
-            )
-            if nid:
-                try:
-                    self._mind.semantic.index_note(
-                        nid, note_txt, source="личные_данные", topic=cat or None,
-                    )
-                    self._mind.semantic.cognify(
-                        val, source="личные_данные", topic=cat or None,
-                        store_note=False, note_id=nid,
-                    )
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        _sync_preference_to_mind_runtime(self, category, value)
 
     def _skills_context(self, text: str) -> str | None:
         """Блок системных навыков SKILL.md для контекста мозга.
@@ -837,9 +675,7 @@ class NoahCore:
 
     def _handle_mind_tool(self, action: str = "status", **kwargs) -> dict:
         """Tool-обработчик "mind": единая точка команд Разума."""
-        if self._mind is None:
-            return {"status": "error", "message": "Разум недоступен"}
-        return self._mind.mind_action(action, **kwargs)
+        return _handle_mind_tool_runtime(self, action, **kwargs)
 
     def handle_message(self, message: dict) -> dict:
         """Обработка входящих сообщений от шины.
@@ -848,110 +684,24 @@ class NoahCore:
         только писался в память, и служба ядра не могла отправить его
         обратно в шину). Прежние вызовы, игнорировавшие возвращаемое
         значение, продолжают работать как раньше.
+
+        Общая координация жизненного цикла сообщения находится в
+        ``noah.core_dispatch_runtime``; эта оболочка сохраняет прежний API и
+        точки monkeypatch модуля ``noah.core``.
         """
-        if getattr(self, "_stopped", False):
-            return {"ok": False, "stopped": True}
-        msg_type = message.get("type", "")
-        content = message.get("content", "")
-        if msg_type == "chat":
-            if content is None:
-                content = ""
-            elif isinstance(content, list):
-                _parts = []
-                for _blk in content:
-                    if isinstance(_blk, dict):
-                        _t = _blk.get("text") or _blk.get("content") or ""
-                        if _t:
-                            _parts.append(str(_t))
-                    elif isinstance(_blk, str) and _blk:
-                        _parts.append(_blk)
-                content = "\n".join(_parts)
-            elif not isinstance(content, str):
-                content = str(content)
-        # При обработке сообщения фоновые службы переходят в активный режим.
-        self._set_bg_active(True)
-        scope = None
-        scoped_mgr = getattr(self, "_scoped_mem", None)
-        is_default_owner = True
+        return _handle_message_runtime(
+            self,
+            message,
+            process_chat_turn=process_chat_turn,
+            process_non_chat_message=process_non_chat_message,
+            app_data_dir=app_data_dir,
+            journal_log=journal_log,
+            path_class=Path,
+            datetime_module=datetime,
+            clip_store_class=ClipStore,
+            screen_reader=whats_on_screen,
+        )
 
-        try:
-            # Дефолтное значение для обработки ответа
-            result = ""
-            try:
-                from noah.user_isolation import resolve_memory_scope
-                scope = resolve_memory_scope(
-                    message,
-                    default_profile=getattr(self, "_profile", "default"),
-                    data_dir=app_data_dir(),
-                )
-            except Exception:
-                scope = None
-
-            is_default_owner = (
-                scope is None
-                or (scope.tier == "owner" and scope.profile == getattr(self, "_profile", "default"))
-            )
-
-            pinned_sid: str | None = None
-            _mem_obj = getattr(self, "_memory", None)
-            if msg_type == "chat":
-                result, _chat_early_return = process_chat_turn(
-                    self,
-                    message,
-                    content,
-                    scope=scope,
-                    scoped_mgr=scoped_mgr,
-                    is_default_owner=is_default_owner,
-                    pinned_sid=pinned_sid,
-                    memory=_mem_obj,
-                    journal_log=journal_log,
-                )
-                if _chat_early_return:
-                    return result
-
-            else:
-                result = process_non_chat_message(
-                    self,
-                    message,
-                    msg_type,
-                    content,
-                    scope,
-                    scoped_mgr,
-                    is_default_owner,
-                    journal_log=journal_log,
-                    path_class=Path,
-                    datetime_module=datetime,
-                    clip_store_class=ClipStore,
-                    screen_reader=whats_on_screen,
-                )
-            response = result if isinstance(result, dict) else {"status": "unknown"}
-            response_text = response.get("content", str(result)) if isinstance(response, dict) else str(result)
-            if msg_type != "chat":
-                if is_default_owner or scoped_mgr is None:
-                    self._memory.add(
-                        "response",
-                        response_text,
-                        brain="main"
-                    )
-                elif scope is not None and scope.can_write_long_term:
-                    scoped_mgr.record_turn(scope, "response", response_text, brain="main")
-            return result
-
-        except Exception as exc:
-            error_msg = f"Ошибка ядра при обработке: {type(exc).__name__}: {exc}"
-            if self._journal_file:
-                journal_log("ядро", "handle_message_error", detail=error_msg, level="e")
-            return {"role": "assistant",
-                    "ok": False,
-                    "content": f"[ОШИБКА] Не удалось обработать сообщение: {str(exc)[:500]}"}
-        finally:
-            if _mem_obj is not None and hasattr(_mem_obj, "unpin"):
-                try:
-                    _mem_obj.unpin()
-                except Exception:
-                    pass
-            self._set_bg_active(False)
-    
     # ========================================== v0.30.1 «Интерфейс работает»
     # Вспомогательные методы для запросов панели (история, профиль, память,
     # напоминания, действия, файлы). Раньше эти запросы не обрабатывались

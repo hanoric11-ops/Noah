@@ -189,7 +189,13 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
         "core_confirmation_runtime.py",
         "core_file_runtime.py",
         "core_init_runtime.py",
+        "core_integrations_runtime.py",
+        "core_infrastructure_runtime.py",
+        "core_capability_init_runtime.py",
         "core_lifecycle_runtime.py",
+        "core_mind_runtime.py",
+        "core_state_init_runtime.py",
+        "core_dispatch_runtime.py",
     ):
         imports = _imports(ROOT / "noah" / name)
         assert "noah.core" not in imports, name
@@ -197,6 +203,52 @@ def test_extracted_core_runtimes_have_no_back_edge_to_core_or_ui():
             module == "noah.ui" or module.startswith("noah.ui.")
             for module in imports
         ), name
+
+
+def test_handle_message_facade_preserves_core_patch_points(monkeypatch):
+    from noah import core
+
+    captured = {}
+    result = object()
+    monkeypatch.setattr(
+        core,
+        "_handle_message_runtime",
+        lambda instance, message, **ports: captured.update(
+            instance=instance,
+            message=message,
+            ports=ports,
+        ) or result,
+    )
+    patched = {
+        "process_chat_turn": object(),
+        "process_non_chat_message": object(),
+        "app_data_dir": object(),
+        "journal_log": object(),
+        "Path": object(),
+        "datetime": object(),
+        "ClipStore": object(),
+        "whats_on_screen": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    message = {"type": "chat", "content": "hello"}
+    assert core.NoahCore.handle_message(fake_core, message) is result
+    assert captured == {
+        "instance": fake_core,
+        "message": message,
+        "ports": {
+            "process_chat_turn": patched["process_chat_turn"],
+            "process_non_chat_message": patched["process_non_chat_message"],
+            "app_data_dir": patched["app_data_dir"],
+            "journal_log": patched["journal_log"],
+            "path_class": patched["Path"],
+            "datetime_module": patched["datetime"],
+            "clip_store_class": patched["ClipStore"],
+            "screen_reader": patched["whats_on_screen"],
+        },
+    }
 
 
 def test_core_storage_init_facade_preserves_core_patch_points(monkeypatch):
@@ -240,6 +292,243 @@ def test_core_storage_init_facade_preserves_core_patch_points(monkeypatch):
             "journal_log_fn": patched["journal_log"],
         },
     }
+
+
+def test_optional_integration_facade_preserves_core_app_data_dir_patch_point(monkeypatch):
+    from noah import core
+
+    captured = {}
+    patched_data_dir = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_integrations_runtime",
+        lambda instance, **ports: captured.update(instance=instance, ports=ports),
+    )
+    monkeypatch.setattr(core, "app_data_dir", patched_data_dir)
+
+    fake_core = object()
+    assert core.NoahCore._initialize_optional_integrations(fake_core) is None
+    assert captured == {
+        "instance": fake_core,
+        "ports": {"app_data_dir": patched_data_dir},
+    }
+
+
+def test_capability_init_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    monkeypatch.setattr(
+        core,
+        "_initialize_skills_runtime",
+        lambda instance, **ports: calls.append(("skills", instance, ports)),
+    )
+    monkeypatch.setattr(
+        core,
+        "_initialize_action_registry_runtime",
+        lambda instance, **ports: calls.append(("actions", instance, ports)),
+    )
+    patched = {
+        "SkillRegistry": object(),
+        "journal_log": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    core.NoahCore._initialize_skills(fake_core)
+    core.NoahCore._initialize_action_registry(fake_core)
+
+    assert calls == [
+        (
+            "skills",
+            fake_core,
+            {
+                "skill_registry_factory": patched["SkillRegistry"],
+                "journal_log_fn": patched["journal_log"],
+            },
+        ),
+        (
+            "actions",
+            fake_core,
+            {"journal_log_fn": patched["journal_log"]},
+        ),
+    ]
+
+
+def test_runtime_state_facade_preserves_core_threading_patch_point(monkeypatch):
+    from noah import core
+
+    captured = {}
+    patched_threading = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_core_state_runtime",
+        lambda instance, **ports: captured.update(instance=instance, ports=ports),
+    )
+    monkeypatch.setattr(core, "threading", patched_threading)
+
+    fake_core = object()
+    core.NoahCore._initialize_runtime_state(fake_core)
+
+    assert captured == {
+        "instance": fake_core,
+        "ports": {"threading_module": patched_threading},
+    }
+
+
+def test_infrastructure_init_facade_preserves_core_patch_points(monkeypatch, tmp_path):
+    from noah import core
+
+    captured = {}
+    patched_factory = object()
+    patched_log = object()
+    monkeypatch.setattr(
+        core,
+        "_initialize_infrastructure_runtime",
+        lambda instance, data_dir, **ports: captured.update(
+            instance=instance,
+            data_dir=data_dir,
+            ports=ports,
+        ),
+    )
+    monkeypatch.setattr(core, "FileIndex", patched_factory)
+    monkeypatch.setattr(core, "journal_log", patched_log)
+
+    fake_core = object()
+    core.NoahCore._initialize_infrastructure_services(fake_core, tmp_path)
+
+    assert captured == {
+        "instance": fake_core,
+        "data_dir": tmp_path,
+        "ports": {
+            "file_index_factory": patched_factory,
+            "journal_log_fn": patched_log,
+        },
+    }
+
+
+def test_isolated_supervisor_facade_preserves_core_os_patch_point(
+    monkeypatch, tmp_path,
+):
+    from noah import core
+
+    captured = {}
+    result = object()
+    monkeypatch.setattr(
+        core,
+        "_connect_isolated_supervisor_runtime",
+        lambda instance, data_dir, **ports: captured.update(
+            instance=instance,
+            data_dir=data_dir,
+            ports=ports,
+        ) or result,
+    )
+    patched_os = object()
+    monkeypatch.setattr(core, "os", patched_os)
+
+    fake_core = object()
+    assert core.NoahCore._connect_isolated_supervisor(
+        fake_core, tmp_path, spawn_if_missing=False
+    ) is result
+    assert captured == {
+        "instance": fake_core,
+        "data_dir": tmp_path,
+        "ports": {
+            "spawn_if_missing": False,
+            "os_module": patched_os,
+        },
+    }
+
+
+def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    monkeypatch.setattr(
+        core,
+        "_initialize_mind_runtime",
+        lambda instance, **ports: calls.append(("initialize", instance, ports)),
+    )
+    monkeypatch.setattr(
+        core,
+        "_confirm_mind_startup_runtime",
+        lambda instance: calls.append(("confirm", instance)),
+    )
+    patched = {
+        "Mind": object(),
+        "_migrate_mind_db": object(),
+        "app_data_dir": object(),
+        "journal_log": object(),
+    }
+    for name, value in patched.items():
+        monkeypatch.setattr(core, name, value)
+
+    fake_core = object()
+    core.NoahCore._initialize_mind(fake_core)
+    core.NoahCore._confirm_mind_startup(fake_core)
+
+    assert calls == [
+        (
+            "initialize",
+            fake_core,
+            {
+                "mind_factory": patched["Mind"],
+                "migrate_mind_db": patched["_migrate_mind_db"],
+                "app_data_dir": patched["app_data_dir"],
+                "journal_log_fn": patched["journal_log"],
+            },
+        ),
+        ("confirm", fake_core),
+    ]
+
+
+def test_mind_runtime_facades_preserve_core_patch_points(monkeypatch):
+    from noah import core
+
+    calls = []
+    patched_log = object()
+    monkeypatch.setattr(core, "journal_log", patched_log)
+    monkeypatch.setattr(
+        core,
+        "_preprocess_mind_runtime",
+        lambda instance, text, **ports: calls.append(
+            ("preprocess", instance, text, ports)
+        ) or "quick reply",
+    )
+    monkeypatch.setattr(
+        core,
+        "_mind_context_runtime",
+        lambda instance, text: calls.append(("context", instance, text)) or "facts",
+    )
+    monkeypatch.setattr(
+        core,
+        "_sync_preference_to_mind_runtime",
+        lambda instance, category, value: calls.append(
+            ("sync", instance, category, value)
+        ),
+    )
+    monkeypatch.setattr(
+        core,
+        "_handle_mind_tool_runtime",
+        lambda instance, action, **kwargs: calls.append(
+            ("tool", instance, action, kwargs)
+        ) or {"ok": True},
+    )
+
+    fake_core = object()
+    assert core.NoahCore._mind_preprocess(fake_core, "hello") == "quick reply"
+    assert core.NoahCore._mind_context(fake_core, "question") == "facts"
+    assert core.NoahCore._sync_pref_to_mind(fake_core, "habits", "tea") is None
+    assert core.NoahCore._handle_mind_tool(
+        fake_core, "search", topic="habits"
+    ) == {"ok": True}
+    assert calls == [
+        ("preprocess", fake_core, "hello", {"journal_log_fn": patched_log}),
+        ("context", fake_core, "question"),
+        ("sync", fake_core, "habits", "tea"),
+        ("tool", fake_core, "search", {"topic": "habits"}),
+    ]
 
 
 def test_stop_facade_preserves_core_lifecycle_patch_points(monkeypatch):
