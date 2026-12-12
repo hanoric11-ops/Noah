@@ -98,6 +98,7 @@ from noah.core_file_runtime import (
     open_path as _open_path_runtime,
 )
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
+from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
 from noah.core_profile_runtime import (
     apply_profile_bindings,
@@ -271,47 +272,9 @@ class NoahCore:
         if self._mind is not None:
             self.register_handler("mind", self._handle_mind_tool)
 
-        # Контекстный компрессор и попользовательская изоляция памяти
-        # (ScopedMemoryManager поверх Memory + Mind + access_tiers).
-        self._context_compressor = None
-        self._scoped_mem = None
-        try:
-            from noah.context_manager import ContextCompressor
-            self._context_compressor = ContextCompressor()
-        except Exception:
-            pass
-        try:
-            from noah.user_isolation import ScopedMemoryManager
-            self._scoped_mem = ScopedMemoryManager(
-                memory_db_path=self._memory_db_path,
-                mind_dir=(app_data_dir() / "mind") if self._mind is not None else None,
-                default_profile=self._profile,
-                default_memory=self._memory,
-                default_mind=self._mind,
-                cfg=self._config,
-            )
-        except Exception:
-            pass
-
-        # Формальный MCP-мост + планировщик/пул под-агентов
-        self._mcp_bridge = None
-        self._agent_pool = None
-        try:
-            from noah.mcp_bridge import get_mcp_bridge
-            self._mcp_bridge = get_mcp_bridge()
-        except Exception:
-            pass
-        try:
-            from noah.agents import get_agent_pool
-            self._agent_pool = get_agent_pool()
-            self._agent_pool.bind(
-                router=self._router,
-                mind=self._mind,
-                mcp_bridge=self._mcp_bridge,
-                scoped_mem=self._scoped_mem,
-            )
-        except Exception:
-            pass
+        # Контекст, изоляция памяти и инструменты под-агентов подключаются
+        # как независимые необязательные интеграции.
+        self._initialize_optional_integrations()
 
         # Системные навыки SKILL.md.
         self._skills = None
@@ -448,6 +411,10 @@ class NoahCore:
             reminder_store_factory=ReminderStore,
             journal_log_fn=journal_log,
         )
+
+    def _initialize_optional_integrations(self) -> None:
+        """Compatibility facade for optional context and agent integrations."""
+        _initialize_integrations_runtime(self, app_data_dir=app_data_dir)
 
     def start(self, bind_address: str = "127.0.0.1", socket_path: str | None = None) -> None:
         """Запустить ядро системы Noah и подготовить к работе.
