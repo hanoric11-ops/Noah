@@ -466,7 +466,13 @@ def aec_subtract_i16(
         a_r = _ctypes_i16_array(ref, n)
         a_o = (ctypes.c_int16 * n)()
         _NAT.io.noah_io_aec_subtract_i16(a_m, a_r, a_o, n, g)
-        return [int(a_o[i]) for i in range(n)]
+        try:
+            # ctypes' per-index access dominates this wrapper after the native
+            # subtract; materialize the output list through the buffer protocol.
+            return memoryview(a_o).cast("B").cast("h").tolist()
+        except Exception:
+            # Keep the existing conversion for interpreters without this view.
+            return [int(a_o[i]) for i in range(n)]
     out: list[int] = []
     for i in range(n):
         v = int(round(max(-32768.0, min(32767.0, float(mic[i]) - g * float(ref[i])))))
