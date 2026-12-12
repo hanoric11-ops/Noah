@@ -154,6 +154,15 @@ def test_background_and_usage_runtimes_have_no_back_edge_to_core_or_ui():
         ), name
 
 
+def test_runtime_config_module_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_config_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(
+        module == "noah.ui" or module.startswith("noah.ui.")
+        for module in imports
+    )
+
+
 def test_core_reexports_shared_bus_protocol_contracts():
     from noah import core, core_bus
 

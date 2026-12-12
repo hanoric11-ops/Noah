@@ -45,6 +45,7 @@ from noah.core_chat_context import (
     summarize_history,
 )
 from noah.core_chat_runtime import run_chat_turn
+from noah.core_config_runtime import apply_runtime_config
 from noah.core_chat_routing import (
     BASE_TOOLS,
     detect_task_profile,
@@ -918,86 +919,12 @@ class NoahCore:
 
     def reload_runtime_config(self) -> None:
         """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
-        cfg = load_config()
-        self._config = cfg
-        try:
-            self._configure_usage_runtime(cfg)
-        except Exception as exc:
-            journal_log("ядро", "selfdev_worker_config_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-        try:
-            self._router = Router(
-                cfg.get("brains"),
-                cfg.get("privacy"),
-                helix_cfg=cfg.get("helix"),
-            )
-        except Exception as exc:
-            journal_log("ядро", "router_reload_error",
-                        detail=f"{type(exc).__name__}: {exc}", level="w")
-        try:
-            _br_rc = (cfg.get("brains") or {})
-            _loc_rc = (_br_rc.get("local") or {}) if isinstance(_br_rc, dict) else {}
-            _rm_rc = str((_br_rc.get("route_mode") if isinstance(_br_rc, dict) else None) or "local_first").strip().lower()
-            if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
-                from noah import llama_server as _ls
-                reconf = _ls.reconfigure_for_config()
-                if not reconf.get("restarted"):
-                    _ls.ensure_for_config()
-        except Exception:
-            pass
-        # Зрение / ScreenWatcher
-        ss = cfg.get("screensense", {}) or {}
-        if getattr(self, "_screenwatcher", None) is not None:
-            try:
-                self._screenwatcher.interval = max(5, int(ss.get("watch_interval_sec", 20)))
-                self._screenwatcher.cfg = ss
-                want_ss = bool(ss.get("enabled", True))
-                self._screenwatcher.enabled = want_ss
-                alive = bool(self._screenwatcher._thread and self._screenwatcher._thread.is_alive())
-                if want_ss and not alive:
-                    try:
-                        from noah.actions.vision import set_watcher
-                        set_watcher(self._screenwatcher)
-                    except Exception:
-                        pass
-                    self._screenwatcher.start()
-                elif not want_ss and alive:
-                    self._screenwatcher.stop()
-                    try:
-                        from noah.actions.vision import set_watcher
-                        set_watcher(None)
-                    except Exception:
-                        pass
-            except Exception as exc:
-                journal_log("ядро", "screensense_reload_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        # Проводник / FileIndex
-        if getattr(self, "_fileindex", None) is not None:
-            try:
-                fcfg = cfg.get("files", {}) or {}
-                if bool(fcfg.get("index_enabled", True)):
-                    self._fileindex.reconfigure(fcfg)
-                else:
-                    self._fileindex.cfg = fcfg
-                    self._fileindex.stop()
-            except Exception as exc:
-                journal_log("ядро", "fileindex_reload_error",
-                            detail=f"{type(exc).__name__}: {exc}", level="w")
-        # Привязка языка / голоса / аватара к активному профилю
-        try:
-            self._save_active_profile_bindings()
-        except Exception:
-            pass
-        if getattr(self, "voice", None) is not None:
-            try:
-                self.voice.on_config_updated(cfg)
-            except Exception:
-                pass
-        try:
-            from noah import voice_engine as _ve
-            _ve.ENGINE.reconfigure(cfg)
-        except Exception:
-            pass
+        return apply_runtime_config(
+            self,
+            load_config=load_config,
+            router_factory=Router,
+            journal_log=journal_log,
+        )
 
     def _stats_payload(self) -> dict:
         """Собрать единую статистику состояния ядра для панели и чипов Главной."""
