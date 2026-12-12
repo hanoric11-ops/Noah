@@ -543,10 +543,12 @@ def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
             except (OverflowError, TypeError, ValueError):
                 pass
     total = 0
-    base_depth = len(p.resolve().parts)
+    # os.walk appends each child directory to the supplied root. Count path
+    # components without resolving/stat'ing every directory; unlimited walks
+    # do not need depth calculation at all.
+    base_depth = len(p.parts) if max_depth > 0 else 0
     for cur_root, dirs, files in os.walk(p):
-        cur_depth = len(Path(cur_root).resolve().parts) - base_depth
-        if max_depth > 0 and cur_depth >= max_depth:
+        if max_depth > 0 and len(Path(cur_root).parts) - base_depth >= max_depth:
             dirs[:] = []
         else:
             dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]

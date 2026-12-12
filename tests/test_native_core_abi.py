@@ -24,6 +24,44 @@ def _stub_library(abi_symbol: str, required_symbols: tuple[str, ...], version: i
     return lib
 
 
+def test_python_file_count_fallback_preserves_relative_walk_depth(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from noah import native_core
+
+    root = tmp_path / "tree"
+    (root / "alpha" / "nested" / "deep").mkdir(parents=True)
+    (root / "beta").mkdir()
+    (root / ".git").mkdir()
+    (root / "alpha" / "node_modules").mkdir()
+    for path in (
+        root / "root.txt",
+        root / "alpha" / "one.txt",
+        root / "alpha" / "nested" / "two.txt",
+        root / "alpha" / "nested" / "deep" / "three.txt",
+        root / "beta" / "four.txt",
+        root / ".git" / "ignored.txt",
+        root / "alpha" / "node_modules" / "ignored.txt",
+    ):
+        path.write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(native_core._NAT, "index", None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "placeholder").mkdir()
+    scan_roots = [root, Path("placeholder") / ".." / root.name]
+    try:
+        link = tmp_path / "tree-link"
+        link.symlink_to(root, target_is_directory=True)
+        scan_roots.append(link)
+    except (OSError, NotImplementedError):
+        pass  # Symlink creation may require elevated privileges on Windows.
+
+    expected_by_depth = {0: 5, 1: 3, 2: 4, 3: 5}
+    for scan_root in scan_roots:
+        for depth, expected in expected_by_depth.items():
+            assert native_core.count_files_fast(scan_root, max_depth=depth) == expected
+
+
 def test_native_file_count_falls_back_for_non_utf8_posix_paths(tmp_path, monkeypatch):
     import os
     from pathlib import Path
