@@ -100,6 +100,8 @@ def test_chat_runtime_has_no_back_edge_to_core_or_ui():
 def test_chat_pipeline_stages_have_no_back_edge_to_core_or_ui():
     for name in (
         "core_chat_prepare.py",
+        "core_chat_preflight.py",
+        "core_chat_prompt.py",
         "core_chat_tools.py",
         "core_chat_routing.py",
         "core_chat_context.py",
