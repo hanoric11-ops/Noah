@@ -1,4 +1,4 @@
-"""Tests for core infrastructure-service initialization."""
+"""Tests for core infrastructure-service initialization and Supervisor IPC."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -159,3 +159,167 @@ def test_initialize_infrastructure_isolates_optional_service_failures(
         "fileindex_init_error",
     ]
     assert [kwargs["level"] for _args, kwargs in logs] == ["e", "e", "e", "e", "w"]
+
+
+def test_connect_isolated_supervisor_reuses_healthy_worker(monkeypatch, tmp_path):
+    from noah import supervisor_worker
+    from noah.core_infrastructure_runtime import connect_isolated_supervisor
+
+    events = []
+    client = SimpleNamespace(
+        ping=lambda: events.append(("ping",)) or {"ok": True},
+    )
+    monkeypatch.setattr(
+        supervisor_worker,
+        "SupervisorIpcClient",
+        SimpleNamespace(
+            from_data_dir=lambda path: events.append(("lookup", path)) or client,
+        ),
+    )
+    monkeypatch.setattr(
+        supervisor_worker,
+        "spawn_isolated_supervisor",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("healthy worker must be reused")
+        ),
+    )
+    core = SimpleNamespace(_config={}, _supervisor_proc=None)
+    data_dir = tmp_path / "data"
+
+    result = connect_isolated_supervisor(
+        core,
+        data_dir,
+        os_module=SimpleNamespace(environ={}, getpid=lambda: 321),
+    )
+
+    assert result is client
+    assert core._supervisor_proc is None
+    assert events == [("lookup", data_dir), ("ping",)]
+
+
+def test_connect_isolated_supervisor_spawns_with_configured_policy(
+    monkeypatch, tmp_path,
+):
+    from noah import supervisor_worker
+    from noah.core_infrastructure_runtime import connect_isolated_supervisor
+
+    client = SimpleNamespace(ping=lambda: {"ok": True})
+    lookups = []
+    spawn_calls = []
+    process = object()
+
+    def _from_data_dir(path):
+        lookups.append(path)
+        return None if len(lookups) == 1 else client
+
+    def _spawn(path, **kwargs):
+        spawn_calls.append((path, kwargs))
+        return process
+
+    monkeypatch.setattr(
+        supervisor_worker,
+        "SupervisorIpcClient",
+        SimpleNamespace(from_data_dir=_from_data_dir),
+    )
+    monkeypatch.setattr(supervisor_worker, "spawn_isolated_supervisor", _spawn)
+    config = {
+        "supervisor": {"isolated_worker": True, "sample_interval": 7.5},
+        "security": {"lock_whitelist": True},
+    }
+    core = SimpleNamespace(_config=config, _supervisor_proc=None)
+    data_dir = tmp_path / "data"
+
+    result = connect_isolated_supervisor(
+        core,
+        data_dir,
+        os_module=SimpleNamespace(environ={}, getpid=lambda: 987),
+    )
+
+    assert result is client
+    assert lookups == [data_dir, data_dir]
+    assert spawn_calls == [
+        (
+            data_dir,
+            {"interval": 7.5, "core_pid": 987, "strict": True},
+        ),
+    ]
+    assert core._supervisor_proc is process
+
+
+def test_connect_isolated_supervisor_respects_no_spawn_conditions(
+    monkeypatch, tmp_path,
+):
+    from noah import supervisor_worker
+    from noah.core_infrastructure_runtime import connect_isolated_supervisor
+
+    lookups = []
+    spawn_calls = []
+    monkeypatch.setattr(
+        supervisor_worker,
+        "SupervisorIpcClient",
+        SimpleNamespace(
+            from_data_dir=lambda path: lookups.append(path) or None,
+        ),
+    )
+    monkeypatch.setattr(
+        supervisor_worker,
+        "spawn_isolated_supervisor",
+        lambda *args, **kwargs: spawn_calls.append((args, kwargs)),
+    )
+    core = SimpleNamespace(
+        _config={"supervisor": {"isolated_worker": True}},
+        _supervisor_proc=None,
+    )
+    data_dir = tmp_path / "data"
+    no_env = SimpleNamespace(environ={}, getpid=lambda: 123)
+
+    assert connect_isolated_supervisor(
+        core,
+        data_dir,
+        spawn_if_missing=False,
+        os_module=no_env,
+    ) is None
+    in_test = SimpleNamespace(
+        environ={"PYTEST_CURRENT_TEST": "test"},
+        getpid=lambda: 123,
+    )
+    assert connect_isolated_supervisor(
+        core,
+        data_dir,
+        os_module=in_test,
+    ) is None
+    core._config = {"supervisor": {"isolated_worker": False}}
+    assert connect_isolated_supervisor(
+        core,
+        data_dir,
+        os_module=no_env,
+    ) is None
+
+    assert lookups == [data_dir, data_dir, data_dir]
+    assert spawn_calls == []
+    assert core._supervisor_proc is None
+
+
+def test_connect_isolated_supervisor_swallows_unavailable_worker_errors(
+    monkeypatch, tmp_path,
+):
+    from noah import supervisor_worker
+    from noah.core_infrastructure_runtime import connect_isolated_supervisor
+
+    client = SimpleNamespace(
+        ping=lambda: (_ for _ in ()).throw(RuntimeError("worker unavailable")),
+    )
+    monkeypatch.setattr(
+        supervisor_worker,
+        "SupervisorIpcClient",
+        SimpleNamespace(from_data_dir=lambda _path: client),
+    )
+    core = SimpleNamespace(_config={}, _supervisor_proc=None)
+
+    assert connect_isolated_supervisor(
+        core,
+        tmp_path,
+        spawn_if_missing=False,
+        os_module=SimpleNamespace(environ={}, getpid=lambda: 123),
+    ) is None
+    assert core._supervisor_proc is None

@@ -105,6 +105,7 @@ from noah.core_file_runtime import (
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
 from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
 from noah.core_infrastructure_runtime import (
+    connect_isolated_supervisor as _connect_isolated_supervisor_runtime,
     initialize_infrastructure as _initialize_infrastructure_runtime,
 )
 from noah.core_lifecycle_runtime import stop_core as _stop_core_runtime
@@ -389,32 +390,12 @@ class NoahCore:
 
     def _connect_isolated_supervisor(self, data_dir: Path, *, spawn_if_missing: bool | None = None):
         """Подключиться к изолированному supervisor_worker по IPC (и при необходимости запустить его)."""
-        try:
-            from noah.supervisor_worker import SupervisorIpcClient, spawn_isolated_supervisor
-            client = SupervisorIpcClient.from_data_dir(data_dir)
-            if client is not None:
-                try:
-                    if client.ping().get("ok"):
-                        return client
-                except Exception:
-                    pass
-            if spawn_if_missing is None:
-                sup_cfg = (self._config.get("supervisor") or {}) if isinstance(self._config, dict) else {}
-                allow_spawn = bool(sup_cfg.get("isolated_worker", True))
-                in_test = bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("NOAH_NO_ISOLATED_SUPERVISOR"))
-                spawn_if_missing = allow_spawn and not in_test
-            if spawn_if_missing:
-                strict = bool(((self._config.get("security") or {}) if isinstance(self._config, dict) else {}).get("lock_whitelist", False))
-                self._supervisor_proc = spawn_isolated_supervisor(
-                    data_dir,
-                    interval=float(((self._config.get("supervisor") or {}) if isinstance(self._config, dict) else {}).get("sample_interval", 20) or 20),
-                    core_pid=os.getpid(),
-                    strict=strict,
-                )
-                return SupervisorIpcClient.from_data_dir(data_dir)
-        except Exception:
-            pass
-        return None
+        return _connect_isolated_supervisor_runtime(
+            self,
+            data_dir,
+            spawn_if_missing=spawn_if_missing,
+            os_module=os,
+        )
 
     def stop(self) -> None:
         """Остановить ядро Noah."""

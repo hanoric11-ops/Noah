@@ -5,6 +5,62 @@ from collections.abc import Callable
 from typing import Any
 
 
+def connect_isolated_supervisor(
+    core: Any,
+    data_dir: Any,
+    *,
+    spawn_if_missing: bool | None = None,
+    os_module: Any,
+) -> Any | None:
+    """Reuse or start the restricted Supervisor worker over its local IPC."""
+    self = core
+    try:
+        from noah.supervisor_worker import SupervisorIpcClient, spawn_isolated_supervisor
+
+        client = SupervisorIpcClient.from_data_dir(data_dir)
+        if client is not None:
+            try:
+                if client.ping().get("ok"):
+                    return client
+            except Exception:
+                pass
+        if spawn_if_missing is None:
+            sup_cfg = (
+                (self._config.get("supervisor") or {})
+                if isinstance(self._config, dict)
+                else {}
+            )
+            allow_spawn = bool(sup_cfg.get("isolated_worker", True))
+            in_test = bool(
+                os_module.environ.get("PYTEST_CURRENT_TEST")
+                or os_module.environ.get("NOAH_NO_ISOLATED_SUPERVISOR")
+            )
+            spawn_if_missing = allow_spawn and not in_test
+        if spawn_if_missing:
+            strict = bool(
+                (
+                    (self._config.get("security") or {})
+                    if isinstance(self._config, dict)
+                    else {}
+                ).get("lock_whitelist", False)
+            )
+            sup_cfg = (
+                (self._config.get("supervisor") or {})
+                if isinstance(self._config, dict)
+                else {}
+            )
+            self._supervisor_proc = spawn_isolated_supervisor(
+                data_dir,
+                interval=float(sup_cfg.get("sample_interval", 20) or 20),
+                core_pid=os_module.getpid(),
+                strict=strict,
+            )
+            return SupervisorIpcClient.from_data_dir(data_dir)
+    except Exception:
+        pass
+    return None
+
+
 def initialize_infrastructure(
     core: Any,
     data_dir: Any,

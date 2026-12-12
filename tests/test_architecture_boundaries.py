@@ -408,6 +408,39 @@ def test_infrastructure_init_facade_preserves_core_patch_points(monkeypatch, tmp
     }
 
 
+def test_isolated_supervisor_facade_preserves_core_os_patch_point(
+    monkeypatch, tmp_path,
+):
+    from noah import core
+
+    captured = {}
+    result = object()
+    monkeypatch.setattr(
+        core,
+        "_connect_isolated_supervisor_runtime",
+        lambda instance, data_dir, **ports: captured.update(
+            instance=instance,
+            data_dir=data_dir,
+            ports=ports,
+        ) or result,
+    )
+    patched_os = object()
+    monkeypatch.setattr(core, "os", patched_os)
+
+    fake_core = object()
+    assert core.NoahCore._connect_isolated_supervisor(
+        fake_core, tmp_path, spawn_if_missing=False
+    ) is result
+    assert captured == {
+        "instance": fake_core,
+        "data_dir": tmp_path,
+        "ports": {
+            "spawn_if_missing": False,
+            "os_module": patched_os,
+        },
+    }
+
+
 def test_mind_init_facades_preserve_core_patch_points(monkeypatch):
     from noah import core
 
