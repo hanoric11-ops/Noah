@@ -77,3 +77,47 @@ def test_feature_bus_handlers_do_not_depend_on_core_or_ui_modules():
         imports = _imports(path)
         assert "noah.core" not in imports, path.name
         assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports), path.name
+
+
+def test_core_bus_adapter_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_bus.py")
+    assert "noah.core" not in imports
+    assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
+
+
+def test_chat_turn_orchestrator_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_chat.py")
+    assert "noah.core" not in imports
+    assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
+
+
+def test_core_reexports_shared_bus_protocol_contracts():
+    from noah import core, core_bus
+
+    assert core._KNOWN_TYPES is core_bus._KNOWN_TYPES
+    assert core._is_stop_command is core_bus._is_stop_command
+    assert core._chat_model_label is core_bus._chat_model_label
+    assert core._core_info_payload is core_bus._core_info_payload
+
+
+def test_native_core_domains_depend_only_on_shared_registry():
+    package = ROOT / "noah" / "_native_core"
+    domains = ("audio.py", "index.py", "game.py")
+    for name in domains:
+        tree = ast.parse((package / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert not any(
+                    alias.name.startswith("noah._native_core.")
+                    for alias in node.names
+                ), (name, node.lineno)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    assert node.level == 1 and node.module == "registry", (name, node.lineno)
+                elif node.module:
+                    assert not node.module.startswith("noah._native_core."), (name, node.lineno)
+
+    registry_imports = _imports(package / "registry.py")
+    assert not any(
+        name.startswith("noah._native_core.") for name in registry_imports
+    )

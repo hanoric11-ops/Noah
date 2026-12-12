@@ -24,6 +24,27 @@ def _stub_library(abi_symbol: str, required_symbols: tuple[str, ...], version: i
     return lib
 
 
+def test_native_core_facade_preserves_domain_api_and_shared_registry():
+    from noah import native_core
+    from noah._native_core import audio, game, index, registry
+
+    assert native_core._NAT is registry._NAT
+    assert native_core._ctypes_i16_array is audio._ctypes_i16_array
+    assert native_core._numpy_rms_pcm16le_if_loaded is audio._numpy_rms_pcm16le_if_loaded
+    assert native_core.rms_i16 is audio.rms_i16
+    assert native_core.rms_pcm16le is audio.rms_pcm16le
+    assert native_core.pcm16le_to_float32_with_rms is audio.pcm16le_to_float32_with_rms
+    assert native_core.pcm16le_decimate_to_float32_with_rms is audio.pcm16le_decimate_to_float32_with_rms
+    assert native_core.pcm16le_resample_linear_to_float32_with_rms is audio.pcm16le_resample_linear_to_float32_with_rms
+    assert native_core.vad_active_i16 is audio.vad_active_i16
+    assert native_core.aec_subtract_i16 is audio.aec_subtract_i16
+    assert native_core.fast_fnv1a is index.fast_fnv1a
+    assert native_core.fuzzy_upper_bound_mask is index.fuzzy_upper_bound_mask
+    assert native_core.count_files_fast is index.count_files_fast
+    assert native_core.smooth_pos is game.smooth_pos
+    assert native_core.clamp_frame is game.clamp_frame
+
+
 def test_native_i16_buffer_preserves_ctypes_coercion():
     from noah import native_core
 

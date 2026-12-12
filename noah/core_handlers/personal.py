@@ -1,0 +1,98 @@
+"""Feature handlers for the personal bus domain."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+
+def handle_personal(
+    core: Any,
+    bus: Any,
+    message: dict[str, Any],
+    msg_type: str,
+    *,
+    app_data_dir: Callable[..., Any],
+) -> None:
+    """Handle the selected domain messages without importing noah.core."""
+    if msg_type == "personal.list":
+        _kind = str(message.get("kind", "") or "")
+        items = core._personal_list(_kind)
+        bus.send({"type": "personal.list", "kind": _kind, "items": items})
+        return
+
+    if msg_type in ("persona.list", "persona.set", "persona.off",
+                    "persona.import", "persona.delete"):
+        from noah import personas as _personas_mod
+        if msg_type == "persona.list":
+            bus.send({
+                "type": "persona.list",
+                "items": _personas_mod.list_personas(),
+                "active": _personas_mod.active_slug(),
+            })
+            return
+        from noah.user_isolation import resolve_memory_scope
+        _p_scope = resolve_memory_scope(
+            message,
+            default_profile=getattr(core, "_profile", "default"),
+            data_dir=app_data_dir(),
+        )
+        if _p_scope.tier != "owner":
+            bus.send({"type": "persona.result", "ok": False,
+                      "message": "Управление личностью доступно только владельцу."})
+            return
+        ok = False
+        msg_out = ""
+        if msg_type == "persona.set":
+            slug = str(message.get("slug") or message.get("name") or "").strip()
+            ok = _personas_mod.set_active(slug)
+            msg_out = (f"Личность «{slug}» включена." if ok
+                       else f"Личность «{slug}» не найдена.")
+        elif msg_type == "persona.off":
+            _personas_mod.off()
+            ok = True
+            msg_out = "Личность сброшена (обычный Ной)."
+        elif msg_type == "persona.import":
+            fpath = str(message.get("path", "") or "").strip()
+            try:
+                res = _personas_mod.import_card(fpath)
+                ok = True
+                msg_out = f"Карточка «{res['name']}» импортирована."
+            except Exception as exc:
+                ok = False
+                msg_out = str(exc)
+        elif msg_type == "persona.delete":
+            slug = str(message.get("slug") or message.get("name") or "").strip()
+            ok = _personas_mod.delete_persona(slug)
+            msg_out = ("Карточка удалена." if ok else "Карточка не найдена.")
+        if ok:
+            try:
+                cache = getattr(core, "_answer_cache", None)
+                if isinstance(cache, dict):
+                    cache.clear()
+            except Exception:
+                pass
+        bus.send({"type": "persona.result", "ok": ok, "message": msg_out,
+                  "active": _personas_mod.active_slug()})
+        bus.send({
+            "type": "persona.list",
+            "items": _personas_mod.list_personas(),
+            "active": _personas_mod.active_slug(),
+        })
+        return
+
+    if msg_type in ("prefs.add", "prefs.delete",
+                    "contacts.add", "contacts.delete", "contacts.import",
+                    "contacts.export",
+                    "skills.add", "skills.delete", "skills.run",
+                    "projects.add", "projects.delete", "projects.open"):
+        _r = core._personal_mutate(msg_type, message)
+        bus.send({"type": "personal.result", **_r})
+        _k = str(_r.get("kind") or msg_type.split(".", 1)[0])
+        if _k in ("prefs", "contacts", "skills", "projects"):
+            bus.send({"type": "personal.list", "kind": _k,
+                      "items": core._personal_list(_k)})
+        if msg_type == "skills.run" and core._reminders is not None:
+            bus.send({"type": "reminders.list",
+                      "items": core._reminders.pending(limit=30)})
+        bus.send(core._stats_payload())
+        return

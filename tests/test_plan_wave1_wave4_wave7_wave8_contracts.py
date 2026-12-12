@@ -10,15 +10,11 @@
 """
 from __future__ import annotations
 
-import ast
-import json
 import re
 import struct
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -107,9 +103,13 @@ def test_wave4_ui_22pages_bus_quick_palette_and_web3d(tmp_path):
 
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+    bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
+    handler_src = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "noah" / "core_handlers").glob("*.py"))
+    )
 
     # 1) Все 22 страницы PAGE_0..PAGE_21
-    tree = ast.parse(panel_src)
     page_labels_found = re.findall(r"\((\d+),\s*\"([^\"]+)\"\)", panel_src)
     page_indices = {int(i) for i, _ in page_labels_found if 0 <= int(i) <= 21}
     assert page_indices == set(range(22)), f"Не все PAGE_0..21 найдены: {page_indices}"
@@ -121,15 +121,16 @@ def test_wave4_ui_22pages_bus_quick_palette_and_web3d(tmp_path):
     for fn_name in ("_kanban_add_clicked", "_kanban_move_clicked", "_kanban_del_clicked", "_fill_kanban_board"):
         assert f"def {fn_name}(" in panel_src, f"Отсутствует метод {fn_name} в panel.py"
 
-    # 3) Все исходящие сообщения panel -> core покрыты обработчиками в core.py
+    # 3) Все исходящие сообщения panel -> bus adapter покрыты контрактами и обработчиками.
+    bus_contract_src = core_src + "\n" + bus_src + "\n" + handler_src
     panel_bus_types = set(re.findall(r'bus\.send\(\s*\{\s*"type"\s*:\s*"([a-zA-Z0-9_.]+)"', panel_src))
     assert len(panel_bus_types) >= 40
     missing_handlers = []
     for bt in sorted(panel_bus_types):
-        # chat.cancel/new_session/user и т.п. должны встречаться в noah/core.py
-        if f'"{bt}"' not in core_src and f"'{bt}'" not in core_src:
+        # chat.cancel/new_session/user и т.п. должны присутствовать в bus layer.
+        if f'"{bt}"' not in bus_contract_src and f"'{bt}'" not in bus_contract_src:
             missing_handlers.append(bt)
-    assert not missing_handlers, f"Типы шины из panel.py не найдены в core.py: {missing_handlers}"
+    assert not missing_handlers, f"Типы шины из panel.py не найдены в bus layer: {missing_handlers}"
 
     # 4) QuickPalette: безопасный калькулятор (без eval инъекций!) и поиск команд
     assert safe_calc_expression("2 + 2 * 10") == "22"
