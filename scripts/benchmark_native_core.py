@@ -155,8 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     original_disable = os.environ.get("NOAH_DISABLE_NATIVE")
-    rows: list[tuple[int, float, float]] = []
-    decimation_rows: list[tuple[int, int, float, float]] = []
+    rows: list[tuple[int, float, float | None]] = []
+    rms_rows: list[tuple[int, float, float | None]] = []
+    decimation_rows: list[tuple[int, int, float, float | None]] = []
     resample_rows: list[tuple[int, int, int, float, float]] = []
     try:
         native_status = _set_native_enabled(native_core, True)
@@ -170,9 +171,42 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("Native PCM16LE decimator is unavailable; rebuild Native Core")
         if not native_status.get("io_pcm16le_resample_loaded"):
             raise RuntimeError("Native PCM16LE resampler is unavailable; rebuild Native Core")
+        has_native_rms = bool(native_status.get("io_pcm16le_loaded"))
 
         for sample_count in args.sample_counts:
             frame = _make_pcm16le(sample_count)
+            if has_native_rms:
+                _set_native_enabled(native_core, True)
+                native_rms_only = native_core.rms_pcm16le(frame)
+                _set_native_enabled(native_core, False)
+                python_rms_only = native_core.rms_pcm16le(frame)
+                if not math.isclose(
+                    native_rms_only, python_rms_only, rel_tol=0.0, abs_tol=0.002,
+                ):
+                    raise RuntimeError(f"PCM RMS parity failed for {sample_count} samples")
+
+                _set_native_enabled(native_core, True)
+                native_ns = _median_ns_per_call(
+                    native_core.rms_pcm16le,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
+                if sample_count > native_core._RMS_NATIVE_MAX_SAMPLES:
+                    python_ns = None
+                else:
+                    _set_native_enabled(native_core, False)
+                    python_ns = _median_ns_per_call(
+                        native_core.rms_pcm16le,
+                        frame,
+                        iterations=args.iterations,
+                        repeats=args.repeats,
+                        warmup=args.warmup,
+                    )
+                rms_rows.append((sample_count, native_ns, python_ns))
+
+            _set_native_enabled(native_core, True)
             native_audio, native_rms = native_core.pcm16le_to_float32_with_rms(frame)
 
             _set_native_enabled(native_core, False)
@@ -190,19 +224,23 @@ def main(argv: list[str] | None = None) -> int:
                 repeats=args.repeats,
                 warmup=args.warmup,
             )
-            _set_native_enabled(native_core, False)
-            python_ns = _median_ns_per_call(
-                native_core.pcm16le_to_float32_with_rms,
-                frame,
-                iterations=args.iterations,
-                repeats=args.repeats,
-                warmup=args.warmup,
-            )
+            if sample_count > native_core._NATIVE_PCM_DECODE_MAX_SAMPLES:
+                python_ns = None
+            else:
+                _set_native_enabled(native_core, False)
+                python_ns = _median_ns_per_call(
+                    native_core.pcm16le_to_float32_with_rms,
+                    frame,
+                    iterations=args.iterations,
+                    repeats=args.repeats,
+                    warmup=args.warmup,
+                )
             rows.append((sample_count, native_ns, python_ns))
 
         for output_samples in args.sample_counts:
             for step in args.decimation_steps:
                 frame = _make_pcm16le(output_samples * step)
+                _set_native_enabled(native_core, True)
                 native_decode = lambda data, stride=step: (
                     native_core.pcm16le_decimate_to_float32_with_rms(data, stride)
                 )
@@ -232,14 +270,17 @@ def main(argv: list[str] | None = None) -> int:
                     repeats=args.repeats,
                     warmup=args.warmup,
                 )
-                _set_native_enabled(native_core, False)
-                python_ns = _median_ns_per_call(
-                    python_decode,
-                    frame,
-                    iterations=args.iterations,
-                    repeats=args.repeats,
-                    warmup=args.warmup,
-                )
+                if output_samples > native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES:
+                    python_ns = None
+                else:
+                    _set_native_enabled(native_core, False)
+                    python_ns = _median_ns_per_call(
+                        python_decode,
+                        frame,
+                        iterations=args.iterations,
+                        repeats=args.repeats,
+                        warmup=args.warmup,
+                    )
                 decimation_rows.append((output_samples, step, native_ns, python_ns))
 
         for requested_output_samples in args.sample_counts:
@@ -248,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
                     1, int(round(requested_output_samples * source_rate / 16000)),
                 )
                 frame = _make_pcm16le(source_samples)
+                _set_native_enabled(native_core, True)
                 native_resample = lambda data, rate=source_rate: (
                     native_core.pcm16le_resample_linear_to_float32_with_rms(
                         data, rate, 16000,
@@ -294,27 +336,73 @@ def main(argv: list[str] | None = None) -> int:
                     native_ns, python_ns,
                 ))
 
-        print("Native Core PCM16LE decode + RMS (median; full wrapper path)")
+        print("Native Core PCM16LE decode + RMS (median; native-enabled wrapper)")
         print(f"iterations/repeat={args.iterations}, repeats={args.repeats}, warmup={args.warmup}")
-        print("samples  frame_ms  native_us/call  fallback_us/call  speedup")
-        for sample_count, native_ns, python_ns in rows:
+        print(
+            "Auto dispatch: decode uses NumPy above "
+            f"{native_core._NATIVE_PCM_DECODE_MAX_SAMPLES} samples, decimation above "
+            f"{native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES}, RMS above "
+            f"{native_core._RMS_NATIVE_MAX_SAMPLES} when NumPy is loaded "
+            f"(fallback from {native_core._RMS_NUMPY_MIN_SAMPLES})"
+        )
+        print("samples  frame_ms  auto_path  auto_us/call  fallback_us/call  speedup")
+        for sample_count, auto_ns, fallback_ns in rows:
             frame_ms = sample_count / 16.0  # 16 kHz input
-            speedup = python_ns / native_ns if native_ns else math.inf
+            auto_path = (
+                "NumPy" if sample_count > native_core._NATIVE_PCM_DECODE_MAX_SAMPLES
+                else "C++"
+            )
+            fallback_us = (
+                "same NumPy" if fallback_ns is None else f"{fallback_ns / 1000:.3f}"
+            )
+            speedup = (
+                "n/a" if fallback_ns is None
+                else f"{fallback_ns / auto_ns:.2f}x" if auto_ns else "inf"
+            )
             print(
-                f"{sample_count:7d}  {frame_ms:8.2f}  "
-                f"{native_ns / 1000:14.3f}  {python_ns / 1000:16.3f}  "
-                f"{speedup:6.2f}x"
+                f"{sample_count:7d}  {frame_ms:8.2f}  {auto_path:>8}  "
+                f"{auto_ns / 1000:12.3f}  {fallback_us:>16}  {speedup:>7}"
             )
 
+        if rms_rows:
+            print("\nNative Core PCM16LE RMS-only (median; native-enabled wrapper)")
+            print("samples  auto_path  auto_us/call  fallback_us/call  speedup")
+            for sample_count, auto_ns, fallback_ns in rms_rows:
+                auto_path = (
+                    "NumPy" if sample_count > native_core._RMS_NATIVE_MAX_SAMPLES
+                    else "C++"
+                )
+                fallback_us = (
+                    "same NumPy" if fallback_ns is None else f"{fallback_ns / 1000:.3f}"
+                )
+                speedup = (
+                    "n/a" if fallback_ns is None
+                    else f"{fallback_ns / auto_ns:.2f}x" if auto_ns else "inf"
+                )
+                print(
+                    f"{sample_count:7d}  {auto_path:>8}  {auto_ns / 1000:12.3f}  "
+                    f"{fallback_us:>16}  {speedup:>7}"
+                )
+
         print("\nNative Core integer-ratio PCM16LE decimation to 16 kHz")
-        print("out_samples  input_khz  frame_ms  native_us/call  fallback_us/call  speedup")
-        for output_samples, step, native_ns, python_ns in decimation_rows:
+        print("out_samples  input_khz  frame_ms  auto_path  auto_us/call  fallback_us/call  speedup")
+        for output_samples, step, auto_ns, fallback_ns in decimation_rows:
             frame_ms = output_samples / 16.0
-            speedup = python_ns / native_ns if native_ns else math.inf
+            auto_path = (
+                "NumPy" if output_samples > native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES
+                else "C++"
+            )
+            fallback_us = (
+                "same NumPy" if fallback_ns is None else f"{fallback_ns / 1000:.3f}"
+            )
+            speedup = (
+                "n/a" if fallback_ns is None
+                else f"{fallback_ns / auto_ns:.2f}x" if auto_ns else "inf"
+            )
             print(
                 f"{output_samples:11d}  {16 * step:9d}  {frame_ms:8.2f}  "
-                f"{native_ns / 1000:14.3f}  {python_ns / 1000:16.3f}  "
-                f"{speedup:6.2f}x"
+                f"{auto_path:>8}  {auto_ns / 1000:12.3f}  "
+                f"{fallback_us:>16}  {speedup:>7}"
             )
 
         print("\nNative Core linear PCM16LE resampling to 16 kHz")

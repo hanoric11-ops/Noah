@@ -20,6 +20,7 @@ v0.9.2 «Внимательный Ной» — поиск понимает хо�
   • опечатки: нечёткое сравнение (difflib) по всему индексу;
   • если совсем ничего — ядро может подключить мозг (files.smart_search).
 """
+from collections import Counter
 import difflib
 import os
 import re
@@ -109,6 +110,8 @@ MAX_DEPTH = 32
 SCAN_PAUSE_S = 0.08
 RESCHEDULE_S = 1800.0        # полная «перепроверка» раз в 30 минут
 DEFAULT_MAX_FILES = 0        # 0 = без искусственного ограничения (полный индекс ПК)
+_FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
+_FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense matches.
 
 
 # ================================================================ v0.9.2: умный запрос
@@ -506,21 +509,106 @@ class FileIndex:
         except Exception:
             return []
         sm = difflib.SequenceMatcher(None, q_low, "")
+        query_counts = dict(Counter(q_low))
+        query_length = len(q_low)
+        native_module = None
+        try:
+            from noah import native_core as native_core_module
+
+            if native_core_module.native_status().get("index_fuzzy_prefilter_loaded"):
+                native_module = native_core_module
+        except Exception:
+            # Native Core is optional; the Python upper-bound path below is exact.
+            pass
+
+        if native_module is None:
+            row_chunks = (rows,)
+        else:
+            first_batch_rows = min(
+                _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS, max(1, limit + 1),
+            )
+
+            def _native_row_chunks():
+                yield rows[:first_batch_rows]
+                for start in range(first_batch_rows, len(rows), _FUZZY_NATIVE_BATCH_ROWS):
+                    yield rows[start:start + _FUZZY_NATIVE_BATCH_ROWS]
+
+            row_chunks = _native_row_chunks()
         out: list[tuple] = []
-        for path, name, ext, dir_, size, mtime, nl in rows:
-            if not nl:
-                continue
-            base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
-            best = ""
-            for cand in (base, nl):
-                sm.set_seq2(cand)
-                if sm.real_quick_ratio() >= 0.62 and sm.ratio() >= 0.72:
-                    best = cand
-                    break
-            if best:
-                out.append((path, name, ext, dir_, size, mtime))
-            if len(out) > limit:
-                break
+        for chunk_index, chunk in enumerate(row_chunks):
+            native_mask: list[bool] | None = None
+            native_bases: list[str] | None = None
+            if native_module is not None and chunk_index > 0:
+                native_candidates: list[str] = []
+                native_bases = []
+                try:
+                    for row in chunk:
+                        nl = row[6]
+                        if nl:
+                            base = nl[: -len(row[2])] if row[2] and nl.endswith(row[2]) else nl
+                            native_bases.append(base)
+                            native_candidates.extend((base, nl))
+                    native_mask = native_module.fuzzy_upper_bound_mask(
+                        q_low, native_candidates,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                    )
+                    if native_mask is not None and len(native_mask) != len(native_candidates):
+                        native_mask = None
+                    if native_mask is None:
+                        native_module = None
+                except Exception:
+                    # A failed optional batch falls back exactly for this and later rows.
+                    native_mask = None
+                    native_bases = None
+                    native_module = None
+
+            native_row_index = 0
+            for path, name, ext, dir_, size, mtime, nl in chunk:
+                if not nl:
+                    continue
+                if native_bases is not None:
+                    base = native_bases[native_row_index]
+                    native_passes = None
+                    if native_mask is not None:
+                        mask_offset = native_row_index * 2
+                        native_passes = native_mask[mask_offset:mask_offset + 2]
+                    native_row_index += 1
+                else:
+                    base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+                    native_passes = None
+                best = ""
+                for candidate_index, cand in enumerate((base, nl)):
+                    if native_passes is not None:
+                        if not native_passes[candidate_index]:
+                            continue
+                    else:
+                        candidate_length = len(cand)
+                        denominator = query_length + candidate_length
+                        if not denominator:
+                            continue
+                        # Length ratio is a cheap upper bound; reject strings that
+                        # cannot reach the original quick-ratio threshold first.
+                        if 2 * min(query_length, candidate_length) / denominator < 0.62:
+                            continue
+                        remaining_counts = query_counts.copy()
+                        common = 0
+                        for char in cand:
+                            available = remaining_counts.get(char, 0)
+                            if available:
+                                common += 1
+                                remaining_counts[char] = available - 1
+                        # The multiset overlap is SequenceMatcher.quick_ratio's exact
+                        # upper bound, computed without building its per-char index.
+                        if 2 * common / denominator < 0.72:
+                            continue
+                    sm.set_seq2(cand)
+                    if sm.ratio() >= 0.72:
+                        best = cand
+                        break
+                if best:
+                    out.append((path, name, ext, dir_, size, mtime))
+                if len(out) > limit:
+                    return out
         return out
 
     _TEXT_CONTENT_EXTS = frozenset({
@@ -533,7 +621,9 @@ class FileIndex:
         if ext.lower() not in FileIndex._TEXT_CONTENT_EXTS or size <= 0 or size > 65536:
             return ""
         try:
-            return Path(path).read_text(encoding="utf-8", errors="ignore")[:8000].replace("ё", "е").replace("Ё", "Е")
+            with open(path, "r", encoding="utf-8", errors="ignore") as stream:
+                snippet = stream.read(8000)
+            return snippet.replace("ё", "е").replace("Ё", "Е")
         except Exception:
             return ""
 
@@ -633,6 +723,22 @@ class FileIndex:
                 body = self._read_snippet_for_fts(path, ext, int(size or 0))
                 fts_rows.append((path, name, body))
         with self._lock:
+            preexisting_paths = {
+                row[0] for row in fts_rows
+                if row[0] in existing_mtimes
+            }
+            untracked_paths = [
+                row[0] for row in fts_rows
+                if row[0] not in existing_mtimes
+            ]
+            if untracked_paths:
+                placeholders = ",".join("?" for _ in untracked_paths)
+                preexisting_paths.update(
+                    row[0] for row in self._conn.execute(
+                        f"SELECT path FROM files WHERE path IN ({placeholders})",
+                        untracked_paths,
+                    ).fetchall()
+                )
             self._conn.executemany(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -643,8 +749,15 @@ class FileIndex:
                 rows_snapshot,
             )
             if self._has_fts5 and fts_rows:
-                paths = [(r[0],) for r in fts_rows]
-                self._conn.executemany("DELETE FROM files_fts WHERE path = ?", paths)
+                # New files have no FTS row to replace; only delete for paths
+                # already present in the index before inserting their refresh.
+                paths_to_refresh = [
+                    (r[0],) for r in fts_rows if r[0] in preexisting_paths
+                ]
+                if paths_to_refresh:
+                    self._conn.executemany(
+                        "DELETE FROM files_fts WHERE path = ?", paths_to_refresh,
+                    )
                 self._conn.executemany(
                     "INSERT INTO files_fts (path, name, body) VALUES (?, ?, ?)",
                     fts_rows,
@@ -699,7 +812,7 @@ class FileIndex:
                 self._count = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
         self.scanned = count
 
-    def _scan_dir(self, d: Path, depth: int, seen: set[str] | None = None,
+    def _scan_dir(self, d: str | Path, depth: int, seen: set[str] | None = None,
                   done_roots: set[str] | None = None,
                   existing_mtimes: dict[str, float] | None = None,
                   batch: list[tuple] | None = None) -> int:
@@ -723,7 +836,7 @@ class FileIndex:
                             prev_mt = mt_map.get(entry.path)
                             if prev_mt is None or abs(prev_mt - st.st_mtime) >= 1.0:
                                 if batch is not None:
-                                    parent = str(Path(entry.path).parent)
+                                    parent = os.path.dirname(entry.path)
                                     batch.append((
                                         entry.path, entry.name,
                                         entry.name.lower().replace("ё", "е"),
@@ -746,7 +859,7 @@ class FileIndex:
                                 if norm_d in done_roots:
                                     continue
                             n += self._scan_dir(
-                                Path(entry.path), depth + 1, seen=seen,
+                                entry.path, depth + 1, seen=seen,
                                 done_roots=done_roots, existing_mtimes=mt_map, batch=batch,
                             )
                             if self._max_files > 0 and self._count >= self._max_files:
@@ -762,6 +875,9 @@ class FileIndex:
             return int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
 
     def _upsert(self, path: str, name: str, st: os.stat_result) -> None:
+        parent = os.path.dirname(path)
+        name_low = name.lower().replace("ё", "е")
+        ext = os.path.splitext(name)[1][:12]
         with self._lock:
             row = self._conn.execute(
                 "SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
@@ -774,11 +890,9 @@ class FileIndex:
                 "name_low = excluded.name_low, ext = excluded.ext, "
                 "dir = excluded.dir, dir_low = excluded.dir_low, "
                 "size = excluded.size, mtime = excluded.mtime",
-                (path, name, name.lower().replace("ё", "е"), os.path.splitext(name)[1][:12],
-                 str(Path(path).parent), str(Path(path).parent).lower(),
+                (path, name, name_low, ext, parent, parent.lower(),
                  int(st.st_size), st.st_mtime))
             if self._has_fts5:
-                ext = os.path.splitext(name)[1][:12]
                 body = self._read_snippet_for_fts(path, ext, int(st.st_size))
                 self._conn.execute("DELETE FROM files_fts WHERE path = ?", (path,))
                 self._conn.execute(
