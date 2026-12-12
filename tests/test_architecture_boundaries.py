@@ -91,6 +91,12 @@ def test_chat_turn_orchestrator_has_no_back_edge_to_core_or_ui():
     assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
 
 
+def test_chat_runtime_has_no_back_edge_to_core_or_ui():
+    imports = _imports(ROOT / "noah" / "core_chat_runtime.py")
+    assert "noah.core" not in imports
+    assert not any(name == "noah.ui" or name.startswith("noah.ui.") for name in imports)
+
+
 def test_core_reexports_shared_bus_protocol_contracts():
     from noah import core, core_bus
 
