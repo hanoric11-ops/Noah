@@ -76,6 +76,41 @@ def test_batch_fts_skips_delete_for_new_rows_and_replaces_changed_content(
         index.close()
 
 
+def test_fts_batch_boundary_keeps_file_and_content_rows_in_sync(tmp_path, monkeypatch):
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    root = tmp_path / "many-docs"
+    root.mkdir()
+    file_count = fileindex._INDEX_WRITE_BATCH_ROWS + 1
+    for file_index in range(file_count):
+        (root / f"batch-{file_index:04d}.txt").write_text(
+            "batchboundaryneedle indexed text", encoding="utf-8",
+        )
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={"index_enabled": False, "index_roots": [str(root)]},
+    )
+    if not index._has_fts5:
+        index.close()
+        pytest.skip("SQLite FTS5 is unavailable")
+
+    try:
+        index._scan_all()
+        assert index._total() == file_count
+        with index._lock:
+            fts_count = index._conn.execute(
+                "SELECT COUNT(*) FROM files_fts",
+            ).fetchone()[0]
+        assert fts_count == file_count
+        results = index.search_content("batchboundaryneedle", limit=5)
+        assert len(results) == 5
+        assert all("batchboundaryneedle" in item["snippet"] for item in results)
+    finally:
+        index.close()
+
+
 def test_batch_fts_detects_rows_added_after_scan_snapshot(tmp_path, monkeypatch):
     from noah import fileindex
 
