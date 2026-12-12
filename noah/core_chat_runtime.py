@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from noah.core_chat_language import repair_chat_response
 from noah.core_chat_prepare import prepare_chat_turn
 from noah.core_chat_tools import run_tool_rounds
 
@@ -193,41 +194,19 @@ def run_chat_turn(
         text_response = _tool_result.text_response
         tcs = _tool_result.tool_calls
 
-        # Языковая защита: при языке "ru" переводим свалившийся английский/китайский ответ,
-        # при другом языке очищаем случайные CJK-артефакты (если пользователь не просил CJK)
-        if (text_response and _needs_russian_retry(text_response, query_user, want_lang)
-                and not (_cancel_ev is not None and _cancel_ev.is_set())):
-            try:
-                _on_delta(None)
-                fix_msgs = [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Ты отвечаешь пользователю СТРОГО ТОЛЬКО НА РУССКОМ ЯЗЫКЕ (кириллицей). "
-                            "Перепиши следующий черновик ответа на живом, понятном русском языке. "
-                            "Нельзя оставлять китайские иероглифы или целые фразы на английском."
-                        ),
-                    },
-                    {"role": "user", "content": f"Вопрос пользователя: {query_user[:300]}\n\nЧерновик ответа: {text_response[:1500]}"},
-                ]
-                fixed_resp = self._router.chat(
-                    messages=fix_msgs,
-                    tools=None,
-                    role="main",
-                    on_delta=_on_delta,
-                    **_chat_kw,
-                )
-                if fixed_resp and str(fixed_resp[0] or "").strip():
-                    text_response = str(fixed_resp[0])
-            except Exception:
-                pass
-        if want_lang != "zh" and not _user_asked_cjk(query_user) and text_response and _CJK_RE_CORE.search(text_response):
-            _fallback_msg = (
-                "Готов помочь — уточните запрос по-русски."
-                if want_lang == "ru"
-                else "Ready to help — please clarify your request."
-            )
-            text_response = _CJK_RE_CORE.sub("", text_response).strip() or _fallback_msg
+        # Apply the shared language policy after tool execution and before caching.
+        text_response = repair_chat_response(
+            text_response,
+            query_user,
+            want_lang,
+            router_chat=self._router.chat,
+            chat_kwargs=_chat_kw,
+            on_delta=_on_delta,
+            cancel_event=_cancel_ev,
+            needs_russian_retry_fn=_needs_russian_retry,
+            user_asked_cjk_fn=_user_asked_cjk,
+            cjk_regex=_CJK_RE_CORE,
+        )
 
         if not str(text_response or "").strip():
             _record_helix_trace(status="error", err="empty_model_response")

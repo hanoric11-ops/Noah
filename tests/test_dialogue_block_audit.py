@@ -1071,6 +1071,45 @@ def test_all_query_types_language_code_cjk_quick_reply_and_tool_limit(tmp_path, 
     assert hasattr(core_mod, "_user_asked_cjk")
 
 
+def test_chat_language_policy_uses_legacy_core_monkeypatch_seams(tmp_path, monkeypatch):
+    import noah.core as core_mod
+
+    core, _cfgmod = _make_stub_core(tmp_path, monkeypatch)
+    core._config.setdefault("helix", {})["trace_enabled"] = False
+    calls = {"retry": [], "asked_cjk": []}
+
+    class _AlwaysCjk:
+        def search(self, _text):
+            return True
+
+        def sub(self, _pattern, _text):
+            return ""
+
+    def _retry(reply, user_text, want_lang):
+        calls["retry"].append((reply, user_text, want_lang))
+        return False
+
+    def _asked_cjk(user_text):
+        calls["asked_cjk"].append(user_text)
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core_mod, "_needs_russian_retry", _retry)
+        patch.setattr(core_mod, "_user_asked_cjk", _asked_cjk)
+        patch.setattr(core_mod, "_CJK_RE_CORE", _AlwaysCjk())
+        result = core._do_chat(
+            [{"role": "user", "content": "Проверь точки подмены языковой защиты"}],
+            scope_profile="guest",
+            scope_tier="verified",
+            bypass_cache=True,
+        )
+
+    assert result["content"] == "Готов помочь — уточните запрос по-русски."
+    assert calls["retry"] == [("ok", "проверь точки подмены языковой защиты", "ru")]
+    assert calls["asked_cjk"] == ["проверь точки подмены языковой защиты"]
+    core._memory.close()
+
+
 def test_mind_preprocess_idea_id_and_ollama_json_tool_filter(tmp_path):
     """Проверка Mind preprocess выбора точного номера идеи и фильтра _json_tool_calls в Ollama."""
     from noah.mind import Mind
