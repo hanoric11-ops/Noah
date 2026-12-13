@@ -121,3 +121,41 @@ def test_cores_status_payload_without_probe_exposes_live(monkeypatch):
         assert "runtime" not in usage  # no probe requested
     finally:
         set_current_kernel_manager(None)
+
+
+def test_handle_kernel_adapter_uses_status_allowlist():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    class H:
+        def status(self):
+            return {"running": True, "pid": 321, "profile": "p", "secret": "NOPE"}
+
+    ad = HandleKernelAdapter("selfdev", H(), kind="selfdev")
+    snap = ad.snapshot()
+    assert snap["name"] == "selfdev"
+    assert snap["source"] == "live_handle"
+    assert snap["pid"] == 321
+    assert snap["running"] is True
+    assert "secret" not in snap
+
+
+def test_supervisor_proc_adapter_snapshot_alive():
+    from noah.cores.adapters import SupervisorProcAdapter
+
+    ad = SupervisorProcAdapter(proc=_FakeProc(pid=os.getpid(), alive=True), ipc_client=object())
+    snap = ad.snapshot()
+    assert snap["name"] == "supervisor"
+    assert snap["running"] is True
+    assert snap["pid_alive"] is True
+    assert snap["has_ipc_client"] is True
+
+
+def test_manager_register_adapter():
+    from noah.core_kernel_runtime import CoreKernelManager
+    from noah.cores.adapters import HandleKernelAdapter
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register_adapter(HandleKernelAdapter("usage", _FakeHandle({"running": True, "pid": 77}), kind="usage"))
+    snap = mgr.snapshot("usage")
+    assert snap["source"] == "live_handle"
+    assert snap["pid"] == 77

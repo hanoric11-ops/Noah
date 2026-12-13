@@ -13,38 +13,56 @@ import time
 from pathlib import Path
 from typing import Any
 
-
-def _safe_pid(value: object) -> int | None:
-    try:
-        pid = int(value)
-    except Exception:
-        return None
-    return pid if pid > 0 else None
-
-
-def _pid_alive(pid: object) -> bool | None:
-    pid_int = _safe_pid(pid)
-    if pid_int is None:
-        return None
-    try:
-        os.kill(pid_int, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return True if os.name == "nt" else None
-    return True
+from noah.cores.adapters import (
+    HandleKernelAdapter,
+    KernelAdapter,
+    MainProcessAdapter,
+    SupervisorProcAdapter,
+    _pid_alive,
+    _safe_pid,
+)
 
 
 class CoreKernelManager:
-    """Tracks live kernel handles and produces non-secret snapshots."""
+    """Tracks live kernel adapters/handles and produces non-secret snapshots."""
 
     def __init__(self, *, data_dir: str | Path | None = None) -> None:
         self.data_dir = str(Path(data_dir).expanduser().resolve()) if data_dir else None
-        self._handles: dict[str, Any] = {}
+        self._adapters: dict[str, Any] = {}
         self._meta: dict[str, dict[str, Any]] = {}
         self._started_at = time.time()
+
+    def _ensure_adapter(self, name: str) -> Any:
+        key = str(name or "").strip().lower()
+        if not key:
+            raise ValueError("kernel name is empty")
+        adapter = self._adapters.get(key)
+        if adapter is not None:
+            return adapter
+        meta = self._meta.get(key, {})
+        if key == "main":
+            adapter = MainProcessAdapter()
+        elif key == "supervisor":
+            adapter = SupervisorProcAdapter()
+        else:
+            adapter = HandleKernelAdapter(
+                key,
+                None,
+                kind=str(meta.get("kind") or ""),
+                process_isolated=bool(meta.get("process_isolated", True)),
+                entrypoint=str(meta.get("entrypoint") or ""),
+                protocol=str(meta.get("protocol") or ""),
+                meta_file=str(meta.get("meta_file") or ""),
+            )
+        # Apply known meta.
+        for attr in ("kind", "process_isolated", "entrypoint", "protocol", "meta_file"):
+            if attr in meta and hasattr(adapter, attr):
+                try:
+                    setattr(adapter, attr, meta[attr])
+                except Exception:
+                    pass
+        self._adapters[key] = adapter
+        return adapter
 
     def register(
         self,
@@ -60,6 +78,11 @@ class CoreKernelManager:
         key = str(name or "").strip().lower()
         if not key:
             return
+        # Allow passing an adapter as handle for convenience.
+        if isinstance(handle, KernelAdapter):
+            handle.name = key or handle.name
+            self.register_adapter(handle)
+            handle = None
         meta = self._meta.setdefault(key, {})
         meta.update({
             "name": key,
@@ -69,125 +92,130 @@ class CoreKernelManager:
             "protocol": str(protocol or meta.get("protocol") or ""),
             "meta_file": str(meta_file or meta.get("meta_file") or ""),
         })
-        if handle is not None or key not in self._handles:
-            self._handles[key] = handle
+        adapter = self._ensure_adapter(key)
+        # Update adapter metadata.
+        if hasattr(adapter, "kind") and meta.get("kind"):
+            adapter.kind = meta["kind"]
+        if hasattr(adapter, "process_isolated"):
+            adapter.process_isolated = bool(meta.get("process_isolated", True))
+        if hasattr(adapter, "entrypoint") and meta.get("entrypoint"):
+            adapter.entrypoint = meta["entrypoint"]
+        if hasattr(adapter, "protocol") and meta.get("protocol"):
+            adapter.protocol = meta["protocol"]
+        if hasattr(adapter, "meta_file") and meta.get("meta_file"):
+            adapter.meta_file = meta["meta_file"]
+
+        if handle is not None:
+            self.set_handle(key, handle)
+        elif key == "main":
+            # ensure adapter exists
+            pass
+
+    def register_adapter(self, adapter: Any) -> None:
+        name = str(getattr(adapter, "name", "") or "").strip().lower()
+        if not name:
+            return
+        self._adapters[name] = adapter
+        meta = self._meta.setdefault(name, {"name": name})
+        for attr in ("kind", "process_isolated", "entrypoint", "protocol", "meta_file"):
+            if hasattr(adapter, attr):
+                val = getattr(adapter, attr)
+                if val != "" and val is not None:
+                    meta[attr] = val
 
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()
         if not key:
             return
-        self._handles[key] = handle
-        self._meta.setdefault(key, {"name": key})
+        if key == "supervisor_proc":
+            # Back-compat: supervisor process handle is tracked by supervisor adapter.
+            sup = self._ensure_adapter("supervisor")
+            if hasattr(sup, "set_proc"):
+                sup.set_proc(handle)
+            self._meta.setdefault("supervisor", {"name": "supervisor"})
+            return
+        adapter = self._ensure_adapter(key)
+        if key == "supervisor":
+            # Can be either ipc client or proc; prefer explicit methods.
+            if hasattr(adapter, "set_ipc_client"):
+                adapter.set_ipc_client(handle)
+            # Also if it looks like a Popen/process, keep as proc.
+            if handle is not None and hasattr(handle, "poll") and hasattr(handle, "pid"):
+                if hasattr(adapter, "set_proc"):
+                    adapter.set_proc(handle)
+            return
+        if hasattr(adapter, "set_handle"):
+            adapter.set_handle(handle)
+        else:
+            # Generic fallback.
+            self._meta.setdefault(key, {"name": key})
 
     def clear_handle(self, name: str, *, handle: Any = None) -> None:
         key = str(name or "").strip().lower()
         if not key:
             return
-        if handle is not None and self._handles.get(key) is not handle:
+        if key == "supervisor_proc":
+            sup = self._adapters.get("supervisor")
+            if sup is not None and hasattr(sup, "set_proc"):
+                if handle is None or getattr(sup, "_proc", None) is handle:
+                    sup.set_proc(None)
             return
-        self._handles[key] = None
+        adapter = self._adapters.get(key)
+        if adapter is None:
+            return
+        if handle is not None and hasattr(adapter, "handle") and adapter.handle() is not handle:
+            return
+        if hasattr(adapter, "set_handle"):
+            adapter.set_handle(None)
+        if key == "supervisor":
+            if hasattr(adapter, "set_ipc_client"):
+                adapter.set_ipc_client(None)
+            if hasattr(adapter, "set_proc"):
+                adapter.set_proc(None)
 
     def get_handle(self, name: str) -> Any:
-        return self._handles.get(str(name or "").strip().lower())
-
-    def _snapshot_from_handle(self, name: str, handle: Any) -> dict[str, Any] | None:
-        if handle is None:
+        key = str(name or "").strip().lower()
+        if key == "supervisor_proc":
+            sup = self._adapters.get("supervisor")
+            return getattr(sup, "_proc", None) if sup is not None else None
+        adapter = self._adapters.get(key)
+        if adapter is None:
             return None
-        # Prefer explicit status() method.
-        status_fn = getattr(handle, "status", None)
-        if callable(status_fn):
-            try:
-                raw = status_fn()
-                if isinstance(raw, dict):
-                    out = {"name": name, "managed": True, "source": "live_handle"}
-                    # Allow-list fields to avoid leaking secrets.
-                    for k in (
-                        "name", "kind", "managed", "running", "pid", "pid_alive",
-                        "profile", "closed", "start_failures", "restart_pending",
-                        "enabled", "paused", "monitor_os", "active", "uptime_s",
-                        "last_error", "restart_count",
-                    ):
-                        if k in raw:
-                            out[k] = raw[k]
-                    out["name"] = name
-                    if "pid_alive" not in out:
-                        out["pid_alive"] = _pid_alive(out.get("pid"))
-                    return out
-            except Exception:
-                pass
-
-        # Generic process-like handle.
-        pid = _safe_pid(getattr(handle, "pid", None))
-        running = getattr(handle, "running", None)
-        if running is None and hasattr(handle, "poll"):
-            try:
-                running = handle.poll() is None
-            except Exception:
-                running = None
-        if pid is None and running is None:
-            return None
-        snap = {
-            "name": name,
-            "managed": True,
-            "source": "live_handle",
-            "running": bool(running) if running is not None else None,
-            "pid": pid,
-        }
-        snap["pid_alive"] = _pid_alive(pid)
-        return snap
+        if hasattr(adapter, "handle"):
+            return adapter.handle()
+        return None
 
     def snapshot(self, name: str) -> dict[str, Any]:
         key = str(name or "").strip().lower()
         meta = dict(self._meta.get(key) or {"name": key})
-        handle = self._handles.get(key)
-        live = self._snapshot_from_handle(key, handle)
-        if live is not None:
-            meta.update({k: v for k, v in live.items() if v is not None})
-            meta["managed"] = True
-            meta["source"] = "live_handle"
+        adapter = self._adapters.get(key)
+        if adapter is None and key == "main":
+            adapter = self._ensure_adapter("main")
+        if adapter is None:
+            # Unknown / not registered yet.
+            meta.setdefault("name", key)
+            meta.setdefault("managed", False)
+            meta.setdefault("source", "manager")
+            if "pid_alive" not in meta and "pid" in meta:
+                meta["pid_alive"] = _pid_alive(meta.get("pid"))
             return meta
 
-        # Supervisor is special: process handle may be stored separately.
-        if key == "supervisor":
-            proc = self._handles.get("supervisor_proc")
-            if proc is not None:
-                pid = _safe_pid(getattr(proc, "pid", None))
-                alive = None
-                try:
-                    alive = proc.poll() is None
-                except Exception:
-                    alive = _pid_alive(pid)
-                meta.update({
-                    "name": key,
-                    "managed": True,
-                    "source": "live_handle",
-                    "pid": pid,
-                    "running": bool(alive) if alive is not None else None,
-                    "pid_alive": bool(alive) if alive is not None else _pid_alive(pid),
-                })
-                return meta
+        try:
+            snap = adapter.snapshot()
+        except Exception:
+            snap = {"name": key, "managed": True, "source": "adapter_error"}
+        if not isinstance(snap, dict):
+            snap = {"name": key, "managed": True, "source": "adapter_error"}
 
-        if key == "main":
-            meta.update({
-                "name": "main",
-                "managed": True,
-                "source": "live_handle",
-                "pid": os.getpid(),
-                "running": True,
-                "pid_alive": True,
-                "uptime_s": max(0.0, time.time() - self._started_at),
-            })
-            return meta
-
-        meta.setdefault("name", key)
-        meta.setdefault("managed", key in self._handles)
-        meta.setdefault("source", "manager")
-        if "pid_alive" not in meta and "pid" in meta:
-            meta["pid_alive"] = _pid_alive(meta.get("pid"))
-        return meta
+        # Merge static meta (do not override live fields with empty meta).
+        merged = {"name": key, **meta, **snap}
+        merged["name"] = key
+        if "pid_alive" not in merged:
+            merged["pid_alive"] = _pid_alive(merged.get("pid"))
+        return merged
 
     def snapshots(self) -> dict[str, dict[str, Any]]:
-        names = set(self._meta.keys()) | set(self._handles.keys()) | {"main"}
+        names = set(self._meta.keys()) | set(self._adapters.keys()) | {"main"}
         return {name: self.snapshot(name) for name in sorted(names)}
 
 
