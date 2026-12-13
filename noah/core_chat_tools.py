@@ -88,7 +88,20 @@ def run_tool_rounds(
                             bus.send({"type": "chat.status", "state": "acting", "tool_name": name, "detail": f"выполняю {name}…"})
                         except Exception:
                             pass
-                    out = str(self._action_execute(name, args))
+                    try:
+                        from noah.actions import REGISTRY
+                        _requires_runtime_auth = bool(
+                            getattr(REGISTRY.get(name), "enforce_authorization", False)
+                        )
+                    except Exception:
+                        _requires_runtime_auth = False
+                    confirmed_executor = getattr(self, "_action_execute_confirmed", None)
+                    if _requires_runtime_auth and callable(confirmed_executor):
+                        out = str(confirmed_executor(name, args))
+                    else:
+                        # Legacy two-argument facades remain compatible; the
+                        # registry independently blocks protected unconfirmed calls.
+                        out = str(self._action_execute(name, args))
                     journal_log("ядро", "tool_call_confirmed", detail=name)
                 elif approved is False:
                     unconfirmed_in_turn.discard(name)

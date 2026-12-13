@@ -11,8 +11,10 @@ def track_action_usage(core: Any, executor: Any) -> Any:
     if not callable(executor) or getattr(self, "_selfdev_usage", None) is None:
         return executor
 
-    def _tracked(name, args):
+    def _invoke(name, args, *, confirmed: bool = False):
         try:
+            if confirmed:
+                return executor(name, args, confirmed=True)
             return executor(name, args)
         finally:
             usage_core = getattr(self, "_selfdev_usage", None)
@@ -22,6 +24,15 @@ def track_action_usage(core: Any, executor: Any) -> Any:
                 except Exception:
                     pass
 
+    def _tracked(name, args):
+        return _invoke(name, args)
+
+    def _tracked_confirmed(name, args):
+        return _invoke(name, args, confirmed=True)
+
+    # Approved calls remain on the same usage-tracking path without exposing
+    # the trusted flag in model/tool argument dictionaries.
+    _tracked.execute_confirmed = _tracked_confirmed
     return _tracked
 
 

@@ -37,6 +37,7 @@ from . import voice_studio as _voice_studio  # noqa: E402,F401  (эмоции, �
 from . import security_audit as _security_audit  # noqa: E402,F401  (check_url + reverse_audit)
 from . import sci_packages as _sci_packages  # noqa: E402,F401  (менеджер научных библиотек)
 from . import system_os as _system_os  # noqa: E402,F401  (персонализация ОС и бэкапы/реестр)
+from . import os_control as _os_control  # noqa: E402,F401  (типизированные preview-first операции ОС)
 from . import game_saves as _game_saves  # noqa: E402,F401  (автобэкап и анализ сохранений игр)
 from . import game_bridge as _game_bridge  # noqa: E402,F401  (игровой мост)
 from . import gateway as _gateway  # noqa: E402,F401  (мессенджер-шлюз и A2A)

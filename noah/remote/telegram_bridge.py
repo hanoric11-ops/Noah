@@ -399,19 +399,25 @@ def handle_owner_command(
                 args_dict = {}
         except Exception:
             args_dict = {}
-        from noah.actions import REGISTRY
+        from noah.actions import REGISTRY, effective_risk, execute
         act = REGISTRY.get(act_name)
         if act is None:
             return {"handled": True, "reply": f"Неизвестное действие: {act_name}"}
-        if act.risk_for(args_dict) == "confirm" and not confirm_flag:
+        try:
+            from noah.config import load as load_config
+            loaded_cfg = load_config()
+            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+        except Exception:
+            policy_cfg = {}
+        risk = effective_risk(act_name, args_dict, policy_cfg)
+        if risk == "deny":
+            return {"handled": True, "reply": f"Действие «{act_name}» запрещено настройками разрешений пользователя."}
+        if risk == "confirm" and not confirm_flag:
             return {
                 "handled": True,
                 "reply": f"⚠ Действие «{act_name}» требует подтверждения. Повторите с «!» для подтверждения: /run {act_name}! {raw_args}",
             }
-        try:
-            res = str(act.func(**args_dict))
-            return {"handled": True, "reply": f"🔧 {act_name}:\n{res[:3200]}"}
-        except Exception as exc:
-            return {"handled": True, "reply": f"Ошибка «{act_name}»: {exc}"}
+        res = str(execute(act_name, args_dict, confirmed=confirm_flag is True))
+        return {"handled": True, "reply": f"🔧 {act_name}:\n{res[:3200]}"}
 
     return None

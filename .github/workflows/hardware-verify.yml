@@ -71,10 +71,12 @@ on:
         default: none
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify-on-pc:
+    # Never execute repository code on the owner’s PC from an Arena/feature branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: self-hosted
     timeout-minutes: 35
     env:
@@ -425,74 +427,5 @@ jobs:
         with:
           name: "noah-hardware-verify-${{ github.run_number }}"
           path: ci_artifacts/
+          retention-days: 7
           if-no-files-found: ignore
-
-      - name: Post hardware report comment to commit
-        uses: actions/github-script@v7
-        if: always()
-        env:
-          JOB_STATUS: "${{ job.status }}"
-        with:
-          script: |
-            const fs = require('fs');
-            const path = require('path');
-            const art = process.env.VERIFY_ARTIFACTS_DIR || path.join(process.env.GITHUB_WORKSPACE, 'ci_artifacts');
-            const parts = [
-              `### Итог проверки на железе (\`${process.env.RUNNER_OS}\` · статус job: **${process.env.JOB_STATUS}**)`,
-              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-            ];
-            const prepErr = path.join(art, 'prepare_error.txt');
-            if (fs.existsSync(prepErr)) {
-              parts.push('#### Ошибка подготовки окружения:\n```\n' + fs.readFileSync(prepErr, 'utf8').slice(0, 4000) + '\n```');
-            }
-            const studioDiag = path.join(art, 'studio_engine_diagnostic.md');
-            if (fs.existsSync(studioDiag)) {
-              parts.push(fs.readFileSync(studioDiag, 'utf8').slice(0, 24000));
-            }
-            const repFile = path.join(art, 'verify_report.md');
-            const outFile = path.join(art, 'verify_stdout.txt');
-            for (const swName of ['swarm_pass1.md', 'swarm_pass2.md', 'swarm_pass3.md', 'swarm_pass4.md', 'swarm_pass5.md']) {
-              const swFile = path.join(art, swName);
-              if (fs.existsSync(swFile)) {
-                parts.push(fs.readFileSync(swFile, 'utf8').slice(0, 18000));
-              }
-            }
-            for (const swLog of ['swarm_pass1_stdout.txt', 'swarm_pass2_stdout.txt', 'swarm_pass3_stdout.txt', 'swarm_pass4_stdout.txt', 'swarm_pass5_stdout.txt']) {
-              const logFile = path.join(art, swLog);
-              const mdFile = path.join(art, swLog.replace('_stdout.txt', '.md'));
-              if (fs.existsSync(logFile) && !fs.existsSync(mdFile)) {
-                parts.push(`#### Хвост ${swLog}:\n\`\`\`\n` + fs.readFileSync(logFile, 'utf8').slice(-4000) + '\n```');
-              }
-            }
-            if (fs.existsSync(repFile)) {
-              parts.push(fs.readFileSync(repFile, 'utf8').slice(0, 35000));
-            } else if (fs.existsSync(outFile)) {
-              parts.push('#### Лог verify_hardware.py:\n```\n' + fs.readFileSync(outFile, 'utf8').slice(-8000) + '\n```');
-            }
-            const pfFile = path.join(art, 'pyflakes.log');
-            if (fs.existsSync(pfFile)) {
-              const pfLines = fs.readFileSync(pfFile, 'utf8').split(/\r?\n/).filter(l => l.trim());
-              const undef = pfLines.filter(l => /undefined name/i.test(l));
-              if (undef.length) {
-                parts.push('#### pyflakes undefined names:\n```\n' + undef.slice(0, 30).join('\n') + '\n```');
-              } else {
-                parts.push(`- \`pyflakes noah\`: **0 undefined names** (всего строк: ${pfLines.length})`);
-              }
-            }
-            const ptFile = path.join(art, 'pytest_out.txt');
-            if (fs.existsSync(ptFile)) {
-              const rawPt = fs.readFileSync(ptFile, 'utf8');
-              const lines = rawPt.split(/\r?\n/);
-              const errIdx = lines.findIndex(l => /^=+\s*(ERRORS|FAILURES)\s*=+/.test(l));
-              const snippet = errIdx >= 0 ? lines.slice(errIdx).join('\n').slice(0, 18000) : lines.slice(-100).join('\n');
-              parts.push('## 5. Pytest\n```\n' + snippet + '\n```');
-            }
-            const files = fs.existsSync(art) ? fs.readdirSync(art).sort() : [];
-            parts.push(`- Артефакты в \`ci_artifacts\`: \`${files.length ? files.join(', ') : 'нет'}\``);
-            const body = parts.join('\n\n').slice(0, 62000);
-            await github.rest.repos.createCommitComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              commit_sha: context.sha,
-              body,
-            });

@@ -235,6 +235,12 @@ DEFAULTS: dict = {
         "confirm_all": False,            # подтверждать даже «безопасные» действия
         "overrides": {},                 # личные правила риска по имени действия: auto|safe|confirm|deny
     },
+    # Управление ОС — fail-closed: автоисполнение отключено, пока хозяин
+    # явно не добавит ID низкорисковой обратимой операции в auto_allowlist.
+    "os_control": {
+        "autonomy_mode": "bounded",     # bounded | confirm_only
+        "auto_allowlist": [],            # ID операций, не имена действий
+    },
     "ui": {
         "language": "ru",            # язык интерфейса (ru | en | ...)
         "avatar_style": "android",   # активный стиль аватара (синхр. с профилем)

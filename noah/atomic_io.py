@@ -1,8 +1,8 @@
-"""Крэш- и Windows-безопасная атомарная запись текстовых и JSON-файлов.
+"""Крэш- и Windows-безопасная атомарная запись файлов.
 
-Паттерн: запись во временный sibling-файл ``<target>.tmp-<pid>-<seq>`` с
-атомарным ``os.replace()`` и короткими ретраями при транзиентной блокировке
-файла на Windows (антивирус / Windows Search / индексатор).
+Временный sibling-файл создаётся эксклюзивно (без следования symlink/hardlink),
+после чего устанавливается через ``os.replace()`` с короткими ретраями при
+транзиентной блокировке файла на Windows (антивирус / индексатор).
 """
 from __future__ import annotations
 
@@ -45,28 +45,58 @@ def _is_transient_fs_error(exc: BaseException) -> bool:
     return False
 
 
-def atomic_write_text(file_path: str | Path, content: str, encoding: str = "utf-8") -> Path:
-    """Атомарно записать текст в ``file_path`` с ретраями при транзиентных блокировках."""
+def atomic_write_bytes(file_path: str | Path, content: bytes) -> Path:
+    """Атомарно записать байты через эксклюзивно созданный sibling-файл."""
     target = Path(file_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = str(content if content is not None else "")
+    payload = bytes(content)
 
     for attempt in range(len(_RETRY_DELAYS_S) + 1):
         tmp = target.parent / f"{target.name}.tmp-{os.getpid()}-{_next_seq()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
         try:
-            tmp.write_text(text, encoding=encoding)
+            fd = os.open(tmp, flags, 0o666)
+        except FileExistsError:
+            # Never open, truncate, or unlink a pre-existing temp alias.
+            if attempt >= len(_RETRY_DELAYS_S):
+                raise
+            continue
+        except Exception as exc:
+            if not _is_transient_fs_error(exc) or attempt >= len(_RETRY_DELAYS_S):
+                raise
+            time.sleep(_RETRY_DELAYS_S[attempt])
+            continue
+
+        created_temp = True
+        try:
+            stream = os.fdopen(fd, "wb")
+            fd = -1
+            with stream:
+                stream.write(payload)
             os.replace(tmp, target)
             return target
         except Exception as exc:
-            try:
-                if tmp.exists():
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if created_temp:
+                try:
                     tmp.unlink()
-            except OSError:
-                pass
+                except OSError:
+                    pass
             if not _is_transient_fs_error(exc) or attempt >= len(_RETRY_DELAYS_S):
                 raise
             time.sleep(_RETRY_DELAYS_S[attempt])
     return target
+
+
+def atomic_write_text(file_path: str | Path, content: str, encoding: str = "utf-8") -> Path:
+    """Атомарно записать текст в ``file_path`` с ретраями при транзиентных блокировках."""
+    text = str(content if content is not None else "")
+    return atomic_write_bytes(file_path, text.encode(encoding))
 
 
 def atomic_write_json(file_path: str | Path, data: Any, *, indent: int = 2) -> Path:

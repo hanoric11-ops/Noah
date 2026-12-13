@@ -44,6 +44,25 @@ def test_atomic_write_retries_transient_permission_error(tmp_path: Path, monkeyp
     assert leftover_tmps == []
 
 
+def test_atomic_write_does_not_follow_preexisting_temp_hardlink(tmp_path: Path, monkeypatch):
+    target = tmp_path / "state.json"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("protected", encoding="utf-8")
+    temp_alias = tmp_path / f"{target.name}.tmp-{os.getpid()}-1"
+    try:
+        os.link(outside, temp_alias)
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    values = iter((1, 2))
+    monkeypatch.setattr("noah.atomic_io._next_seq", lambda: next(values))
+    atomic_write_text(target, "new state")
+
+    assert target.read_text(encoding="utf-8") == "new state"
+    assert outside.read_text(encoding="utf-8") == "protected"
+    assert temp_alias.read_text(encoding="utf-8") == "protected"
+
+
 def test_atomic_write_cleans_temp_on_permanent_error(tmp_path: Path, monkeypatch):
     target = tmp_path / "broken.txt"
 
