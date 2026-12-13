@@ -577,16 +577,48 @@ class FileIndex:
         q_low = variants[0]
         best: dict[str, tuple[int, dict]] = {}
 
+        # Optional native batch scorer (lowercased name_low vs q_low).
+        native_name_bonus = None
+        try:
+            from noah import native_core as _nc
+            if _nc.native_status().get("index_name_match_bonus_batch_loaded"):
+                native_name_bonus = _nc.name_match_bonus_batch
+        except Exception:
+            native_name_bonus = None
+
+        def _row_name_low(row: tuple) -> str:
+            # New SQL rows include name_low as 7th column; fuzzy rows may be 6.
+            if len(row) >= 7 and isinstance(row[6], str):
+                return row[6]
+            return _lower_e(row[1])
+
         def put(rows: list[tuple], base_score: int) -> None:
-            for path, name, ext, dir_, size, mtime in rows:
-                nl = _lower_e(name)
+            if not rows:
+                return
+            nls = [_row_name_low(r) for r in rows]
+            bonuses: list[int] | None = None
+            if native_name_bonus is not None and nls:
+                try:
+                    bonuses = native_name_bonus(q_low, nls)
+                    if bonuses is None or len(bonuses) != len(rows):
+                        bonuses = None
+                except Exception:
+                    bonuses = None
+            for idx, row in enumerate(rows):
+                path, name, ext, dir_, size, mtime = row[:6]
                 score = base_score
-                if nl == q_low:
-                    score += 40                        # точное совпадение
-                elif nl.startswith(q_low):
-                    score += 25                        # начало имени
-                elif f" {q_low}" in f" {nl}":
-                    score += 12                        # начало слова внутри имени
+                bonus = bonuses[idx] if bonuses is not None else None
+                if bonus is None:
+                    nl = nls[idx]
+                    if nl == q_low:
+                        bonus = 40                        # точное совпадение
+                    elif nl.startswith(q_low):
+                        bonus = 25                        # начало имени
+                    elif f" {q_low}" in f" {nl}":
+                        bonus = 12                        # начало слова внутри имени
+                    else:
+                        bonus = 0
+                score += int(bonus)
                 item = {"path": path, "name": name, "ext": ext,
                         "dir": dir_, "size": size, "mtime": mtime}
                 old = best.get(path)
@@ -597,7 +629,7 @@ class FileIndex:
             for v in variants:
                 like = f"%{v}%"
                 rows = self._conn.execute(
-                    "SELECT path, name, ext, dir, size, mtime FROM files "
+                    "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
                     "WHERE name_low LIKE ? "
                     "ORDER BY (name_low = ?) DESC, (name_low LIKE ?) DESC, size DESC "
                     "LIMIT ?", (like, v, v + "%", int(limit) * 3)).fetchall()
@@ -606,7 +638,7 @@ class FileIndex:
                 # совпадение по ИМЕНИ ПАПКИ: «кира» → всё, что лежит в Kira/
                 for v in variants:
                     rows = self._conn.execute(
-                        "SELECT path, name, ext, dir, size, mtime FROM files "
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
                         "WHERE dir_low LIKE ? ORDER BY size DESC LIMIT ?",
                         (f"%{v}%", int(limit) * 2)).fetchall()
                     put(rows, 35)

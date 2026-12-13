@@ -172,3 +172,35 @@ def test_native_fuzzy_score_batch_parity_and_fallback(monkeypatch):
     assert nc.fuzzy_score_batch("abc", ["abc"]) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_name_match_bonus_batch_parity(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_name_match_bonus_batch_loaded"):
+        pytest.skip("index name match bonus batch symbol not loaded")
+
+    q = "report"
+    candidates = [
+        "report.pdf",           # prefix
+        "report",               # exact
+        "my report final.pdf",  # word boundary
+        "reports.txt",          # prefix
+        "important_report.txt", # word boundary? underscore not space
+        "something.txt",        # none
+        "",                     # none
+    ]
+    got = nc.name_match_bonus_batch(q, candidates)
+    assert got == [25, 40, 12, 25, 0, 0, 0]
+
+    assert nc.name_match_bonus_batch("abc", []) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.name_match_bonus_batch("abc", ["abc"]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

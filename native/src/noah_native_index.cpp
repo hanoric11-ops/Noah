@@ -593,6 +593,69 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_batch_utf8(
     }
 }
 
+// Batch name-match bonus for file search ranking.
+// For each candidate name (already lowercased/normalized UTF-8), returns:
+// 40 = exact match, 25 = prefix match, 12 = word-boundary substring, 0 = none.
+// Returns candidate_count on success, -1 on invalid args.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_name_match_bonus_batch_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* candidates_utf8, std::int32_t candidates_bytes,
+    const std::int32_t* offsets, const std::int32_t* lengths, std::int32_t candidate_count,
+    std::int32_t* out_scores, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || candidates_bytes < 0 || candidate_count < 0 || out_cap < 0) return -1;
+    if (candidate_count == 0) return 0;
+    if (!query_utf8 && query_bytes > 0) return -1;
+    if (!candidates_utf8 && candidates_bytes > 0) return -1;
+    if (!offsets || !lengths || !out_scores) return -1;
+    if (out_cap < candidate_count) return -1;
+    try {
+        const std::string_view q = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
+        for (std::int32_t i = 0; i < candidate_count; ++i) {
+            const std::int32_t off = offsets[i];
+            const std::int32_t len = lengths[i];
+            if (off < 0 || len < 0 || off > candidates_bytes || len > candidates_bytes - off) {
+                out_scores[i] = 0;
+                continue;
+            }
+            const std::string_view name(candidates_utf8 + off, static_cast<std::size_t>(len));
+            std::int32_t bonus = 0;
+            if (name == q) {
+                bonus = 40;
+            } else if (!q.empty() && name.size() >= q.size() && name.substr(0, q.size()) == q) {
+                bonus = 25;
+            } else if (!q.empty()) {
+                // Word boundary: " {q}" appears in " {name}" (matches Python logic)
+                // Build check without allocating by scanning.
+                bool found = false;
+                // Check beginning (index 0) - name starts with q already handled; but word boundary at start means " q" in " name" => name starts with q
+                // Actually Python does: f" {q_low}" in f" {nl}"
+                // So match at position 0 of name means " " + name has " " + q at pos 0.
+                if (name.size() + 1 >= q.size() + 1) {
+                    // simulate " " + name
+                    // position 0: space vs space, then q vs name...
+                    // so " " + q is prefix of " " + name iff q is prefix of name (already handled)
+                    // other positions: space at pos p+1 in " "+name corresponds to space before name[p]
+                    for (std::size_t p = 0; p < name.size(); ++p) {
+                        if (name[p] == ' ') {
+                            // check if q matches starting at p+1
+                            if (p + 1 + q.size() <= name.size() && name.substr(p + 1, q.size()) == q) {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (found) bonus = 12;
+            }
+            out_scores[i] = bonus;
+        }
+        return candidate_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
 NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(
     const char* root_utf8,
     std::int32_t max_depth

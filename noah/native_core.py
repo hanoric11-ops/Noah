@@ -62,6 +62,7 @@ fuzzy_upper_bound_mask = _index.fuzzy_upper_bound_mask
 fuzzy_ratio = _index.fuzzy_ratio
 fuzzy_ratio_batch = _index.fuzzy_ratio_batch
 fuzzy_score_batch = _index.fuzzy_score_batch
+name_match_bonus_batch = _index.name_match_bonus_batch
 count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
 extract_words_native = _text.extract_words_native

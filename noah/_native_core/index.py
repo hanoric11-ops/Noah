@@ -209,6 +209,54 @@ def fuzzy_score_batch(
         return None
 
 
+def name_match_bonus_batch(query: str, candidates: list[str] | tuple[str, ...]) -> list[int] | None:
+    """Batch filename match bonus via native core, or None.
+
+    For each candidate returns: 40 exact, 25 prefix, 12 word-boundary, 0 none.
+    """
+    native_fn = getattr(_NAT, "index_name_match_bonus_batch", None)
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_int32 * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.c_char_p),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [int(v) for v in output]
+    except Exception:
+        return None
+
+
 def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     p = Path(root)
     if not p.is_dir():
