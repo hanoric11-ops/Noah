@@ -9,6 +9,7 @@ from noah.cores import (
     USAGE_CORE,
     all_cores,
     core_statuses,
+    cores_report_text,
     get_core,
 )
 
@@ -53,4 +54,47 @@ def test_core_entrypoints_point_to_real_modules():
     assert MAIN_CORE.entrypoint == "noah.core:main"
     assert SUPERVISOR_CORE.entrypoint == "noah.supervisor_worker:main"
     assert SELFDEV_CORE.entrypoint == "noah.selfdev_evolution_worker:main"
+    assert USAGE_CORE.entrypoint == "noah.selfdev_worker:main"
     assert REMOTE_CORE.entrypoint == "noah.remote:main"
+
+
+def test_cores_report_text_contains_registry_entries():
+    report = cores_report_text(probe_health=False)
+    assert "Ядра Ноя" in report
+    for name in ("main", "supervisor", "selfdev", "usage", "remote"):
+        assert name in report
+    assert "entrypoint:" in report
+
+
+def test_cores_status_bus_handler_returns_report():
+    from noah.core_message_runtime import process_non_chat_message
+
+    class _Mem:
+        def add(self, *args, **kwargs):
+            return None
+
+    class _Core:
+        _memory = _Mem()
+        _scoped_mem = None
+        _profile = "default"
+        _handlers = {}
+        _action_execute = None
+
+    result = process_non_chat_message(
+        _Core(),
+        {"type": "cores.status", "content": {"probe_health": False}},
+        "cores.status",
+        {"probe_health": False},
+        None,
+        None,
+        True,
+        journal_log=lambda *args, **kwargs: None,
+        path_class=__import__("pathlib").Path,
+        datetime_module=__import__("datetime").datetime,
+        clip_store_class=object,
+        screen_reader=lambda *args, **kwargs: "",
+    )
+    assert result["status"] == "ok"
+    assert result["type"] == "cores.status"
+    assert len(result["cores"]) == 5
+    assert "Ядра Ноя" in result["report"]
