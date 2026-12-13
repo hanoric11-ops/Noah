@@ -279,9 +279,54 @@ def build_plan(operation_id: str, parameters: object) -> OperationPlan:
     )
 
 
+def _is_auto_allowlistable(spec: OSOperationSpec) -> bool:
+    """A single source of truth for operations eligible for user-configured autonomy."""
+    return bool(
+        spec.risk == "low"
+        and spec.reversible
+        and spec.scope == "current_user"
+        and spec.required_privilege == "current_user; no elevation"
+        and not spec.read_only
+    )
+
+
+def auto_allowlist_options() -> tuple[OSOperationSpec, ...]:
+    """Return only narrowly scoped, reversible, non-privileged operations for UI."""
+    return tuple(spec for spec in OPERATIONS.values() if _is_auto_allowlistable(spec))
+
+
+def configure_autonomy_policy(
+    cfg: dict | None,
+    mode: object,
+    selected_operation_ids: object,
+) -> dict:
+    """Copy config while restricting autonomy settings to catalogue-approved IDs."""
+    result = dict(cfg) if isinstance(cfg, dict) else {}
+    raw_os_cfg = result.get("os_control")
+    os_cfg = dict(raw_os_cfg) if isinstance(raw_os_cfg, dict) else {}
+    mode_value = str(mode or "").strip().lower()
+    if mode_value not in {"bounded", "confirm_only"}:
+        mode_value = "confirm_only"
+    selected_values = (
+        selected_operation_ids
+        if isinstance(selected_operation_ids, (list, tuple, set))
+        else ()
+    )
+    allowed_ids = {spec.operation_id for spec in auto_allowlist_options()}
+    allowlist = sorted({
+        operation_id.strip()
+        for operation_id in selected_values
+        if isinstance(operation_id, str) and operation_id.strip() in allowed_ids
+    })
+    os_cfg["autonomy_mode"] = mode_value
+    os_cfg["auto_allowlist"] = allowlist
+    result["os_control"] = os_cfg
+    return result
+
+
 def _auto_allowed(spec: OSOperationSpec, cfg: dict | None) -> bool:
     """Only an explicit low-risk reversible operation ID can use bounded auto mode."""
-    if spec.risk != "low" or not spec.reversible or spec.scope != "current_user":
+    if not _is_auto_allowlistable(spec):
         return False
     policy = cfg if isinstance(cfg, dict) else {}
     os_cfg = policy.get("os_control") or {}

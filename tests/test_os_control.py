@@ -413,6 +413,52 @@ def test_chat_tool_round_routes_approved_os_change_through_authorized_executor(t
     assert len(router_calls) == 1
 
 
+def test_auto_allowlist_options_expose_only_low_risk_reversible_user_operations():
+    from noah.actions.os_control import auto_allowlist_options
+
+    options = auto_allowlist_options()
+
+    assert [spec.operation_id for spec in options] == ["user.display.theme"]
+    assert all(spec.risk == "low" and spec.reversible for spec in options)
+    assert all(spec.scope == "current_user" and not spec.read_only for spec in options)
+
+
+def test_auto_allowlist_configuration_accepts_only_catalogue_eligible_ids():
+    from noah.actions.os_control import configure_autonomy_policy
+
+    current_config = {
+        "sentinel": "preserved",
+        "os_control": {
+            "autonomy_mode": "confirm_only",
+            "auto_allowlist": ["stale.operation"],
+            "other_setting": "preserved",
+        },
+    }
+
+    configured = configure_autonomy_policy(
+        current_config,
+        "bounded",
+        [
+            "user.display.theme",
+            "system.applications.inventory",
+            "system.security.protection_status",
+            "unknown.injected.operation",
+        ],
+    )
+
+    assert configured["sentinel"] == "preserved"
+    assert configured["os_control"] == {
+        "autonomy_mode": "bounded",
+        "auto_allowlist": ["user.display.theme"],
+        "other_setting": "preserved",
+    }
+    assert current_config["os_control"]["auto_allowlist"] == ["stale.operation"]
+    assert configure_autonomy_policy({}, "invalid", "user.display.theme")["os_control"] == {
+        "autonomy_mode": "confirm_only",
+        "auto_allowlist": [],
+    }
+
+
 def test_os_policy_allows_only_explicit_low_risk_id_and_locks_blanket_override():
     from noah.actions import effective_risk
 
