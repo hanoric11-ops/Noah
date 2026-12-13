@@ -621,19 +621,22 @@ class FileIndex:
         native_module = None
         native_prefilter = False
         native_ratio_enabled = False
+        native_ratio_batch_enabled = False
         try:
             from noah import native_core as native_core_module
 
             native_status = native_core_module.native_status()
             native_prefilter = bool(native_status.get("index_fuzzy_prefilter_loaded"))
             native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
-            if native_prefilter or native_ratio_enabled:
+            native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
+            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled:
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
             native_module = None
             native_prefilter = False
             native_ratio_enabled = False
+            native_ratio_batch_enabled = False
 
         if not native_prefilter:
             row_chunks = (rows,)
@@ -693,6 +696,7 @@ class FileIndex:
                     base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
                     native_passes = None
                 best = ""
+                passed: list[str] = []
                 for candidate_index, cand in enumerate((base, nl)):
                     if native_passes is not None:
                         if not native_passes[candidate_index]:
@@ -717,10 +721,27 @@ class FileIndex:
                         # upper bound, computed without building its per-char index.
                         if 2 * common / denominator < 0.72:
                             continue
+                    passed.append(cand)
+
+                ratios: list[float] | None = None
+                if passed and native_ratio_batch_enabled and query_length < 200 and native_module is not None:
+                    if all(len(c) < 200 for c in passed):
+                        try:
+                            ratios = native_module.fuzzy_ratio_batch(q_low, passed)
+                            if ratios is None or len(ratios) != len(passed):
+                                ratios = None
+                        except Exception:
+                            ratios = None
+                            native_ratio_batch_enabled = False
+
+                for idx_cand, cand in enumerate(passed):
                     ratio = None
-                    # Native Ratcliff-Obershelp ratio is safe when autojunk cannot
-                    # trigger (short strings). This avoids Python SequenceMatcher cost.
-                    if native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
+                    if ratios is not None:
+                        ratio = ratios[idx_cand]
+                        if ratio < 0:
+                            ratio = None
+                    # Native single-ratio fallback (or when batch unavailable).
+                    if ratio is None and native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
                         try:
                             ratio = native_module.fuzzy_ratio(q_low, cand)
                         except Exception:

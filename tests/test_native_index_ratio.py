@@ -91,3 +91,31 @@ def test_native_fuzzy_ratio_matches_python_for_short_strings(monkeypatch):
 
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fuzzy_ratio_batch_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_ratio_batch_loaded"):
+        pytest.skip("index fuzzy ratio batch native symbol not loaded")
+
+    query = "raport"
+    candidates = ["report.pdf", "invoice_2024.docx", "dogovor.docx", "raport", "something", ""]
+    ratios = nc.fuzzy_ratio_batch(query, candidates)
+    assert ratios is not None
+    assert len(ratios) == len(candidates)
+    for cand, got in zip(candidates, ratios):
+        expected = difflib.SequenceMatcher(None, query, cand).ratio()
+        assert abs(got - expected) < 1e-9, (cand, got, expected)
+
+    assert nc.fuzzy_ratio_batch("abc", []) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_ratio_batch("abc", ["abc"]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

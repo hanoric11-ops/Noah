@@ -388,6 +388,48 @@ NOAH_NATIVE_EXPORT double noah_index_fuzzy_ratio_utf8(
     }
 }
 
+// Batch Ratcliff-Obershelp ratio for multiple candidates against one query.
+// Writes one ratio per candidate into out_ratios (or -1.0 for invalid candidate).
+// Returns candidate_count on success, -1 on invalid args.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_ratio_batch_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* candidates_utf8, std::int32_t candidates_bytes,
+    const std::int32_t* offsets, const std::int32_t* lengths, std::int32_t candidate_count,
+    double* out_ratios, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || candidates_bytes < 0 || candidate_count < 0 || out_cap < 0) return -1;
+    if (candidate_count == 0) return 0;
+    if (!query_utf8 && query_bytes > 0) return -1;
+    if (!candidates_utf8 && candidates_bytes > 0) return -1;
+    if (!offsets || !lengths || !out_ratios) return -1;
+    if (out_cap < candidate_count) return -1;
+    try {
+        const std::string_view q_view = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
+        const std::vector<char32_t> q = to_codepoints(q_view);
+        const std::size_t q_total = q.size();
+        for (std::int32_t i = 0; i < candidate_count; ++i) {
+            const std::int32_t off = offsets[i];
+            const std::int32_t len = lengths[i];
+            if (off < 0 || len < 0 || off > candidates_bytes || len > candidates_bytes - off) {
+                out_ratios[i] = -1.0;
+                continue;
+            }
+            const std::string_view c_view(candidates_utf8 + off, static_cast<std::size_t>(len));
+            const std::vector<char32_t> c = to_codepoints(c_view);
+            const std::size_t total = q_total + c.size();
+            if (total == 0) {
+                out_ratios[i] = 1.0;
+                continue;
+            }
+            const std::size_t matches = matching_blocks_sum(q, c, 0, q.size(), 0, c.size());
+            out_ratios[i] = 2.0 * static_cast<double>(matches) / static_cast<double>(total);
+        }
+        return candidate_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
 NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(
     const char* root_utf8,
     std::int32_t max_depth
