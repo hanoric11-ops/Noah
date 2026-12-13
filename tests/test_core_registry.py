@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from noah.cores import (
     CORE_REGISTRY,
+    INDEX_CORE,
     MAIN_CORE,
     REMOTE_CORE,
     SELFDEV_CORE,
     SUPERVISOR_CORE,
     USAGE_CORE,
+    VOICE_CORE,
     all_cores,
     core_statuses,
     cores_report_text,
@@ -21,7 +23,9 @@ def test_core_registry_contains_required_three_cores():
     # Additional cores are allowed when a boundary is justified.
     assert "usage" in names
     assert "remote" in names
-    assert len(names) == 5
+    assert "index" in names
+    assert "voice" in names
+    assert len(names) == 7
 
 
 def test_required_cores_are_process_isolated():
@@ -30,6 +34,9 @@ def test_required_cores_are_process_isolated():
     assert SELFDEV_CORE.process_isolated is True
     assert USAGE_CORE.process_isolated is True
     assert REMOTE_CORE.process_isolated is True
+    # In-process lifecycle services are also explicit cores.
+    assert INDEX_CORE.process_isolated is False
+    assert VOICE_CORE.process_isolated is False
 
 
 def test_core_registry_lookup_and_status_shape():
@@ -96,5 +103,7 @@ def test_cores_status_bus_handler_returns_report():
     )
     assert result["status"] == "ok"
     assert result["type"] == "cores.status"
-    assert len(result["cores"]) == 5
+    names = [c["name"] for c in result["cores"]]
+    for name in ("main", "supervisor", "selfdev", "usage", "remote", "index", "voice"):
+        assert name in names
     assert "Ядра Ноя" in result["report"]

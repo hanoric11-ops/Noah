@@ -14,11 +14,13 @@ model, or resource profile.
 from __future__ import annotations
 
 from .base import CoreDescriptor
+from .index import DESCRIPTOR as INDEX_CORE
 from .main import DESCRIPTOR as MAIN_CORE
 from .remote import DESCRIPTOR as REMOTE_CORE
 from .selfdev import DESCRIPTOR as SELFDEV_CORE
 from .supervisor import DESCRIPTOR as SUPERVISOR_CORE
 from .usage import DESCRIPTOR as USAGE_CORE
+from .voice import DESCRIPTOR as VOICE_CORE
 
 CORE_REGISTRY: dict[str, CoreDescriptor] = {
     MAIN_CORE.name: MAIN_CORE,
@@ -26,6 +28,8 @@ CORE_REGISTRY: dict[str, CoreDescriptor] = {
     SELFDEV_CORE.name: SELFDEV_CORE,
     USAGE_CORE.name: USAGE_CORE,
     REMOTE_CORE.name: REMOTE_CORE,
+    INDEX_CORE.name: INDEX_CORE,
+    VOICE_CORE.name: VOICE_CORE,
 }
 
 
@@ -69,6 +73,8 @@ __all__ = [
     "SELFDEV_CORE",
     "USAGE_CORE",
     "REMOTE_CORE",
+    "INDEX_CORE",
+    "VOICE_CORE",
     "all_cores",
     "get_core",
     "core_statuses",

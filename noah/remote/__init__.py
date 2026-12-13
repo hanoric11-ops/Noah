@@ -2317,6 +2317,12 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
+            cores_info = []
+            try:
+                from noah.cores import core_statuses
+                cores_info = core_statuses(probe_health=False)
+            except Exception:
+                cores_info = []
             self._json(200, {
                 "ok": True,
                 "version": __version__,
@@ -2324,7 +2330,22 @@ class _Handler(BaseHTTPRequestHandler):
                 "actions": len(REGISTRY),
                 "device": self.state._profile.get("device"),
                 "relay": get_relay_status(),
+                "cores": [c.get("name") for c in cores_info],
             })
+            return
+        if parsed.path == "/api/cores":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            try:
+                from noah.cores import core_statuses, cores_report_text
+                self._json(200, {
+                    "ok": True,
+                    "cores": core_statuses(probe_health=False),
+                    "report": cores_report_text(probe_health=False),
+                })
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": str(exc)})
             return
         if parsed.path == "/api/relay/status":
             if not self._token_ok(parsed):
