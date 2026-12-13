@@ -156,3 +156,55 @@ def test_native_normalize_lower_utf8(monkeypatch):
     assert nc.normalize_lower_native("ABC") is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fileindex_translit_and_layout_parity(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+    from noah.fileindex import _swap_layout_py, _ru_to_lat_py, _lat_to_ru_py
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not (st.get("text_swap_layout_loaded") and st.get("text_ru_to_lat_loaded") and st.get("text_lat_to_ru_loaded")):
+        pytest.skip("fileindex text transform native symbols not loaded")
+
+    cases = [
+        "",
+        "hello",
+        "привет",
+        "КИРА",
+        "ёжик",
+        "Ёжик",
+        "RIBF",
+        "Ghbdtn",
+        "rbhf",
+        "кира",
+        "test.txt",
+        "Договор 2024",
+        "йцукенгшщзхъфывапролджэячсмитьбюё",
+        "qwertyuiop[]asdfghjkl;'zxcvbnm,.`",
+        "123 !@#",
+        "смета_q1",
+        "photo",
+        "фото",
+        "Hello World",
+        "schet schuka yozhik zhuk chay",
+    ]
+    for s in cases:
+        assert nc.swap_layout_native(s) == _swap_layout_py(s), ("swap", s)
+        assert nc.ru_to_lat_native(s) == _ru_to_lat_py(s), ("ru2lat", s)
+        assert nc.lat_to_ru_native(s) == _lat_to_ru_py(s), ("lat2ru", s)
+
+    # non-Russian unicode should fallback to Python
+    assert nc.swap_layout_native("Ärger") is None
+    assert nc.ru_to_lat_native("über") is None
+    assert nc.lat_to_ru_native("naïve") is None
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.swap_layout_native("abc") is None
+    assert nc.ru_to_lat_native("abc") is None
+    assert nc.lat_to_ru_native("abc") is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

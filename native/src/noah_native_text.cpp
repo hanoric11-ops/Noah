@@ -348,6 +348,362 @@ NOAH_NATIVE_EXPORT std::int32_t noah_text_normalize_lower_utf8(
     }
 }
 
+static bool is_ascii_layout_char(char c) noexcept {
+    // Characters that appear in the EN layout string.
+    switch (c) {
+        case 'q': case 'w': case 'e': case 'r': case 't': case 'y': case 'u': case 'i': case 'o': case 'p':
+        case '[': case ']':
+        case 'a': case 's': case 'd': case 'f': case 'g': case 'h': case 'j': case 'k': case 'l':
+        case ';': case '\'':
+        case 'z': case 'x': case 'c': case 'v': case 'b': case 'n': case 'm':
+        case ',': case '.': case '`':
+            return true;
+        default:
+            return false;
+    }
+}
+
+static std::string_view en_to_ru_layout(char c) noexcept {
+    switch (c) {
+        case 'q': return "й"; case 'w': return "ц"; case 'e': return "у"; case 'r': return "к";
+        case 't': return "е"; case 'y': return "н"; case 'u': return "г"; case 'i': return "ш";
+        case 'o': return "щ"; case 'p': return "з"; case '[': return "х"; case ']': return "ъ";
+        case 'a': return "ф"; case 's': return "ы"; case 'd': return "в"; case 'f': return "а";
+        case 'g': return "п"; case 'h': return "р"; case 'j': return "о"; case 'k': return "л";
+        case 'l': return "д"; case ';': return "ж"; case '\'': return "э";
+        case 'z': return "я"; case 'x': return "ч"; case 'c': return "с"; case 'v': return "м";
+        case 'b': return "и"; case 'n': return "т"; case 'm': return "ь"; case ',': return "б";
+        case '.': return "ю"; case '`': return "ё";
+        default: return {};
+    }
+}
+
+static char ru_to_en_layout(char32_t cp) noexcept {
+    // cp must be lowercase Cyrillic (including ё).
+    switch (cp) {
+        case 0x0439U: return 'q'; // й
+        case 0x0446U: return 'w'; // ц
+        case 0x0443U: return 'e'; // у
+        case 0x043AU: return 'r'; // к
+        case 0x0435U: return 't'; // е
+        case 0x043DU: return 'y'; // н
+        case 0x0433U: return 'u'; // г
+        case 0x0448U: return 'i'; // ш
+        case 0x0449U: return 'o'; // щ
+        case 0x0437U: return 'p'; // з
+        case 0x0445U: return '['; // х
+        case 0x044AU: return ']'; // ъ
+        case 0x0444U: return 'a'; // ф
+        case 0x044BU: return 's'; // ы
+        case 0x0432U: return 'd'; // в
+        case 0x0430U: return 'f'; // а
+        case 0x043FU: return 'g'; // п
+        case 0x0440U: return 'h'; // р
+        case 0x043EU: return 'j'; // о
+        case 0x043BU: return 'k'; // л
+        case 0x0434U: return 'l'; // д
+        case 0x0436U: return ';'; // ж
+        case 0x044DU: return '\''; // э
+        case 0x044FU: return 'z'; // я
+        case 0x0447U: return 'x'; // ч
+        case 0x0441U: return 'c'; // с
+        case 0x043CU: return 'v'; // м
+        case 0x0438U: return 'b'; // и
+        case 0x0442U: return 'n'; // т
+        case 0x044CU: return 'm'; // ь
+        case 0x0431U: return ','; // б
+        case 0x044EU: return '.'; // ю
+        case 0x0451U: return '`'; // ё
+        default: return '\0';
+    }
+}
+
+static bool is_ru_lat_mapped_cp(char32_t cp) noexcept {
+    // lowercase Russian Cyrillic letters + ё
+    return (cp >= 0x0430U && cp <= 0x044FU) || cp == 0x0451U;
+}
+
+static std::string_view ru_to_lat_map(char32_t cp) noexcept {
+    switch (cp) {
+        case 0x0430U: return "a";  // а
+        case 0x0431U: return "b";  // б
+        case 0x0432U: return "v";  // в
+        case 0x0433U: return "g";  // г
+        case 0x0434U: return "d";  // д
+        case 0x0435U: return "e";  // е
+        case 0x0451U: return "e";  // ё
+        case 0x0436U: return "zh"; // ж
+        case 0x0437U: return "z";  // з
+        case 0x0438U: return "i";  // и
+        case 0x0439U: return "y";  // й
+        case 0x043AU: return "k";  // к
+        case 0x043BU: return "l";  // л
+        case 0x043CU: return "m";  // м
+        case 0x043DU: return "n";  // н
+        case 0x043EU: return "o";  // о
+        case 0x043FU: return "p";  // п
+        case 0x0440U: return "r";  // р
+        case 0x0441U: return "s";  // с
+        case 0x0442U: return "t";  // т
+        case 0x0443U: return "u";  // у
+        case 0x0444U: return "f";  // ф
+        case 0x0445U: return "kh"; // х
+        case 0x0446U: return "ts"; // ц
+        case 0x0447U: return "ch"; // ч
+        case 0x0448U: return "sh"; // ш
+        case 0x0449U: return "sch";// щ
+        case 0x044AU: return "";   // ъ
+        case 0x044BU: return "y";  // ы
+        case 0x044CU: return "";   // ь
+        case 0x044DU: return "e";  // э
+        case 0x044EU: return "yu"; // ю
+        case 0x044FU: return "ya"; // я
+        default: return {};
+    }
+}
+
+static std::string_view lat_single_to_ru(char c) noexcept {
+    switch (c) {
+        case 'a': return "а";
+        case 'b': return "б";
+        case 'v': return "в";
+        case 'g': return "г";
+        case 'd': return "д";
+        case 'e': return "е";
+        case 'z': return "з";
+        case 'i': return "и";
+        case 'y': return "й";
+        case 'k': return "к";
+        case 'l': return "л";
+        case 'm': return "м";
+        case 'n': return "н";
+        case 'o': return "о";
+        case 'p': return "п";
+        case 'r': return "р";
+        case 's': return "с";
+        case 't': return "т";
+        case 'u': return "у";
+        case 'f': return "ф";
+        // overrides from Python _LAT2RU.update
+        case 'w': return "в";
+        case 'x': return "кс";
+        case 'q': return "к";
+        case 'j': return "й";
+        case 'c': return "с";
+        case 'h': return "х";
+        default: return {};
+    }
+}
+
+// Swap keyboard layout (RU <-> EN) for each character.
+// Mirrors Python _swap_layout: lowercases first, then maps both directions.
+// Returns bytes written, -1 invalid args/buffer, -2 needs Python fallback.
+NOAH_NATIVE_EXPORT std::int32_t noah_text_swap_layout_utf8(
+    const char* text,
+    std::int32_t text_bytes,
+    char* out,
+    std::int32_t out_cap
+) noexcept {
+    if (text_bytes < 0 || out_cap < 0) return -1;
+    if (text_bytes > 0 && text == nullptr) return -1;
+    if (out_cap > 0 && out == nullptr) return -1;
+    if (text_bytes == 0) return 0;
+    try {
+        std::string result;
+        result.reserve(static_cast<std::size_t>(text_bytes) * 2);
+        std::int32_t pos = 0;
+        while (pos < text_bytes) {
+            Utf8Char ch = decode_one(text, text_bytes, pos);
+            if (ch.len == 0) {
+                // Invalid UTF-8: preserve byte as Python would preserve char? safer fallback.
+                return -2;
+            }
+            char32_t cp = ch.cp;
+            // Lowercase ASCII/Cyrillic for mapping (same as Python .lower() for this domain)
+            if (cp >= U'A' && cp <= U'Z') {
+                cp = cp + (U'a' - U'A');
+            } else if (cp >= 0x0410U && cp <= 0x042FU) {
+                cp = cp + 0x20U;
+            } else if (cp == 0x0401U) {
+                cp = 0x0451U; // Ё -> ё
+            }
+
+            if (cp <= 0x7FU) {
+                const char c = static_cast<char>(cp);
+                if (is_ascii_layout_char(c)) {
+                    const auto mapped = en_to_ru_layout(c);
+                    result.append(mapped.data(), mapped.size());
+                } else {
+                    // ASCII char not in layout map: keep lowercased.
+                    // But if original was non-ASCII-lowercaseable in Python (not possible for ASCII), keep.
+                    // Python keeps the lowered char as-is.
+                    result.push_back(c);
+                }
+            } else if (is_ru_lat_mapped_cp(cp)) {
+                const char mapped = ru_to_en_layout(cp);
+                if (mapped != '\0') {
+                    result.push_back(mapped);
+                } else {
+                    // Russian char not in layout table (should not happen) - keep.
+                    append_utf8(result, cp);
+                }
+            } else if (cp == 0x212AU) {
+                // Kelvin sign lowercases to k in Python.
+                result.push_back('k');
+            } else {
+                // Non-ASCII, non-Russian: needs Python full-unicode lowercase for parity.
+                return -2;
+            }
+            pos += static_cast<std::int32_t>(ch.len);
+        }
+        if (static_cast<std::int32_t>(result.size()) > out_cap) return -1;
+        if (!result.empty()) std::memcpy(out, result.data(), result.size());
+        return static_cast<std::int32_t>(result.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
+// Transliterate Russian Cyrillic to Latin (file search helper).
+// Mirrors Python _ru_to_lat: lowercases then maps each char via _RU2LAT.
+// Returns bytes written, -1 invalid args/buffer, -2 needs Python fallback.
+NOAH_NATIVE_EXPORT std::int32_t noah_text_ru_to_lat_utf8(
+    const char* text,
+    std::int32_t text_bytes,
+    char* out,
+    std::int32_t out_cap
+) noexcept {
+    if (text_bytes < 0 || out_cap < 0) return -1;
+    if (text_bytes > 0 && text == nullptr) return -1;
+    if (out_cap > 0 && out == nullptr) return -1;
+    if (text_bytes == 0) return 0;
+    try {
+        std::string result;
+        result.reserve(static_cast<std::size_t>(text_bytes) * 2);
+        std::int32_t pos = 0;
+        while (pos < text_bytes) {
+            Utf8Char ch = decode_one(text, text_bytes, pos);
+            if (ch.len == 0) return -2;
+            char32_t cp = ch.cp;
+            if (cp >= U'A' && cp <= U'Z') {
+                cp = cp + (U'a' - U'A');
+            } else if (cp >= 0x0410U && cp <= 0x042FU) {
+                cp = cp + 0x20U;
+            } else if (cp == 0x0401U) {
+                cp = 0x0451U;
+            }
+            if (is_ru_lat_mapped_cp(cp)) {
+                const auto mapped = ru_to_lat_map(cp);
+                result.append(mapped.data(), mapped.size());
+            } else if (cp <= 0x7FU) {
+                result.push_back(static_cast<char>(cp));
+            } else if (cp == 0x212AU) {
+                result.push_back('k');
+            } else {
+                return -2;
+            }
+            pos += static_cast<std::int32_t>(ch.len);
+        }
+        if (static_cast<std::int32_t>(result.size()) > out_cap) return -1;
+        if (!result.empty()) std::memcpy(out, result.data(), result.size());
+        return static_cast<std::int32_t>(result.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
+// Transliterate Latin to Russian (file search helper).
+// Mirrors Python _lat_to_ru: lowercases, then digraph-first greedy match, then single-char map.
+// Returns bytes written, -1 invalid args/buffer, -2 needs Python fallback.
+NOAH_NATIVE_EXPORT std::int32_t noah_text_lat_to_ru_utf8(
+    const char* text,
+    std::int32_t text_bytes,
+    char* out,
+    std::int32_t out_cap
+) noexcept {
+    if (text_bytes < 0 || out_cap < 0) return -1;
+    if (text_bytes > 0 && text == nullptr) return -1;
+    if (out_cap > 0 && out == nullptr) return -1;
+    if (text_bytes == 0) return 0;
+    try {
+        // First pass: decode+lowercase to ASCII bytes where possible.
+        // Python lowercases the whole string, then iterates by char index.
+        // For this domain only ASCII matters for digraphs; non-ASCII non-Russian => fallback.
+        std::string lowered;
+        lowered.reserve(static_cast<std::size_t>(text_bytes));
+        std::int32_t pos = 0;
+        while (pos < text_bytes) {
+            Utf8Char ch = decode_one(text, text_bytes, pos);
+            if (ch.len == 0) return -2;
+            char32_t cp = ch.cp;
+            if (cp >= U'A' && cp <= U'Z') {
+                cp = cp + (U'a' - U'A');
+            } else if (cp >= 0x0410U && cp <= 0x042FU) {
+                cp = cp + 0x20U;
+            } else if (cp == 0x0401U) {
+                cp = 0x0451U;
+            }
+            if (cp <= 0x7FU) {
+                lowered.push_back(static_cast<char>(cp));
+            } else if (is_ru_lat_mapped_cp(cp)) {
+                // Cyrillic chars pass through as UTF-8 (Python keeps them, they are not in digraph/single maps)
+                append_utf8(lowered, cp);
+            } else if (cp == 0x212AU) {
+                lowered.push_back('k');
+            } else {
+                return -2;
+            }
+            pos += static_cast<std::int32_t>(ch.len);
+        }
+
+        std::string result;
+        result.reserve(lowered.size() * 2);
+        std::size_t i = 0;
+        while (i < lowered.size()) {
+            const unsigned char c = static_cast<unsigned char>(lowered[i]);
+            if (c > 0x7FU) {
+                // UTF-8 multi-byte (Cyrillic) - copy through as-is.
+                Utf8Char ch = decode_one(lowered.data(), static_cast<std::int32_t>(lowered.size()), static_cast<std::int32_t>(i));
+                if (ch.len == 0) { append_utf8(result, c); i += 1; continue; }
+                append_utf8(result, ch.cp);
+                i += ch.len;
+                continue;
+            }
+            // Digraphs in Python order: sch, sh, ch, zh, ts, ya, yu, yo, kh, ja, ju
+            bool matched = false;
+            auto starts = [&](const char* dig, std::size_t n) -> bool {
+                return i + n <= lowered.size() && std::memcmp(lowered.data() + i, dig, n) == 0;
+            };
+            if (starts("sch", 3)) { result.append("щ"); i += 3; matched = true; }
+            else if (starts("sh", 2)) { result.append("ш"); i += 2; matched = true; }
+            else if (starts("ch", 2)) { result.append("ч"); i += 2; matched = true; }
+            else if (starts("zh", 2)) { result.append("ж"); i += 2; matched = true; }
+            else if (starts("ts", 2)) { result.append("ц"); i += 2; matched = true; }
+            else if (starts("ya", 2)) { result.append("я"); i += 2; matched = true; }
+            else if (starts("yu", 2)) { result.append("ю"); i += 2; matched = true; }
+            else if (starts("yo", 2)) { result.append("ё"); i += 2; matched = true; }
+            else if (starts("kh", 2)) { result.append("х"); i += 2; matched = true; }
+            else if (starts("ja", 2)) { result.append("я"); i += 2; matched = true; }
+            else if (starts("ju", 2)) { result.append("ю"); i += 2; matched = true; }
+            if (matched) continue;
+
+            const auto mapped = lat_single_to_ru(static_cast<char>(c));
+            if (!mapped.empty()) {
+                result.append(mapped.data(), mapped.size());
+            } else {
+                result.push_back(static_cast<char>(c));
+            }
+            i += 1;
+        }
+
+        if (static_cast<std::int32_t>(result.size()) > out_cap) return -1;
+        if (!result.empty()) std::memcpy(out, result.data(), result.size());
+        return static_cast<std::int32_t>(result.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
 // Extract words matching Python mind memory semantics:
 //   words = re.findall(r"[а-яёa-z0-9]{2,}", str(text or "").lower())
 // Returns all matches in order (duplicates preserved), lowercased, with ё kept.

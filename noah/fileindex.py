@@ -117,6 +117,12 @@ _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense match
 
 _normalize_lower_native = None
 _normalize_lower_loaded = False
+_swap_layout_native = None
+_swap_layout_loaded = False
+_ru_to_lat_native = None
+_ru_to_lat_loaded = False
+_lat_to_ru_native = None
+_lat_to_ru_loaded = False
 
 
 def _lower_e(text: str) -> str:
@@ -180,7 +186,7 @@ _RU_TAILS = ("ами", "ями", "ов", "ев", "ей", "ам", "ям", "ах",
              "ым", "им", "ом", "ем", "у", "ю", "а", "я", "ы", "и", "е", "ь")
 
 
-def _swap_layout(s: str) -> str:
+def _swap_layout_py(s: str) -> str:
     out = []
     for ch in s.lower():
         if ch in _LAYOUT_RU2EN:
@@ -192,11 +198,11 @@ def _swap_layout(s: str) -> str:
     return "".join(out)
 
 
-def _ru_to_lat(s: str) -> str:
+def _ru_to_lat_py(s: str) -> str:
     return "".join(_RU2LAT.get(ch, ch) for ch in s.lower())
 
 
-def _lat_to_ru(s: str) -> str:
+def _lat_to_ru_py(s: str) -> str:
     out, i = [], 0
     low = s.lower()
     while i < len(low):
@@ -209,6 +215,69 @@ def _lat_to_ru(s: str) -> str:
             out.append(_LAT2RU.get(low[i], low[i]))
             i += 1
     return "".join(out)
+
+
+def _swap_layout(s: str) -> str:
+    global _swap_layout_native, _swap_layout_loaded
+    raw = str(s or "")
+    if not _swap_layout_loaded:
+        _swap_layout_loaded = True
+        try:
+            from noah.native_core import swap_layout_native as _fn
+            _swap_layout_native = _fn
+        except Exception:
+            _swap_layout_native = None
+    fn = _swap_layout_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _swap_layout_native = None
+    return _swap_layout_py(raw)
+
+
+def _ru_to_lat(s: str) -> str:
+    global _ru_to_lat_native, _ru_to_lat_loaded
+    raw = str(s or "")
+    if not _ru_to_lat_loaded:
+        _ru_to_lat_loaded = True
+        try:
+            from noah.native_core import ru_to_lat_native as _fn
+            _ru_to_lat_native = _fn
+        except Exception:
+            _ru_to_lat_native = None
+    fn = _ru_to_lat_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _ru_to_lat_native = None
+    return _ru_to_lat_py(raw)
+
+
+def _lat_to_ru(s: str) -> str:
+    global _lat_to_ru_native, _lat_to_ru_loaded
+    raw = str(s or "")
+    if not _lat_to_ru_loaded:
+        _lat_to_ru_loaded = True
+        try:
+            from noah.native_core import lat_to_ru_native as _fn
+            _lat_to_ru_native = _fn
+        except Exception:
+            _lat_to_ru_native = None
+    fn = _lat_to_ru_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _lat_to_ru_native = None
+    return _lat_to_ru_py(raw)
 
 
 def _stems(word: str) -> list[str]:
@@ -583,7 +652,7 @@ class FileIndex:
         for chunk_index, chunk in enumerate(row_chunks):
             native_mask: list[bool] | None = None
             native_bases: list[str] | None = None
-            if native_prefilter and native_module is not None and chunk_index > 0:
+            if native_prefilter and native_module is not None:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:

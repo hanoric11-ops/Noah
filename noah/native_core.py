@@ -64,3 +64,6 @@ count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
 extract_words_native = _text.extract_words_native
 normalize_lower_native = _text.normalize_lower_native
+swap_layout_native = _text.swap_layout_native
+ru_to_lat_native = _text.ru_to_lat_native
+lat_to_ru_native = _text.lat_to_ru_native
