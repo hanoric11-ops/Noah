@@ -211,6 +211,10 @@ class HandleKernelAdapter(KernelAdapter):
                         "running", "pid", "pid_alive", "profile", "closed",
                         "start_failures", "restart_pending", "enabled", "paused",
                         "monitor_os", "active", "uptime_s", "last_error", "restart_count",
+                        # safe in-process service diagnostics (non-secret)
+                        "ready", "files", "roots_count", "scanning", "fts5",
+                        "wake_active", "wake_wanted", "busy", "built",
+                        "interval_s", "last_poll_ts", "last_poll_channels",
                     ):
                         if k in raw:
                             out[k] = raw[k]
@@ -243,6 +247,22 @@ class HandleKernelAdapter(KernelAdapter):
         }
         out["pid_alive"] = _pid_alive(pid)
         return out
+
+
+class ReadOnlyHandleAdapter(HandleKernelAdapter):
+    """Handle adapter that exposes status but forbids lifecycle control."""
+
+    def can_start(self) -> bool:
+        return False
+
+    def can_stop(self) -> bool:
+        return False
+
+    def start(self) -> dict[str, Any]:
+        return {"ok": False, "name": self.name, "op": "start", "error": "not_supported"}
+
+    def stop(self) -> dict[str, Any]:
+        return {"ok": False, "name": self.name, "op": "stop", "error": "not_supported"}
 
 
 class SupervisorProcAdapter(KernelAdapter):

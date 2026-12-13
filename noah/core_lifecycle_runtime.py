@@ -90,6 +90,9 @@ def stop_core(
             km.clear_handle("usage")
             km.clear_handle("supervisor")
             km.clear_handle("supervisor_proc")
+            km.clear_handle("gateway")
+            km.clear_handle("index")
+            km.clear_handle("voice")
     except Exception:
         pass
     for store in (getattr(self, "_personal", None), getattr(self, "_reminders", None)):

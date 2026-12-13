@@ -91,6 +91,21 @@ class VoiceService:
         dev = ui.get("audio_input_device")
         return None if dev in (None, "", -1) else dev
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for kernel manager / diagnostics."""
+        v = self._voice_cfg()
+        wake = getattr(self, "_wake", None)
+        return {
+            "name": "voice",
+            "kind": "voice",
+            "running": True,  # in-process service object is alive
+            "ready": bool(getattr(self, "_built", False)),
+            "enabled": bool(v.get("wake_enabled", True)),
+            "wake_active": bool(wake is not None),
+            "wake_wanted": bool(getattr(self, "_want", False)),
+            "busy": bool(getattr(self, "_busy", False)),
+        }
+
     # -------------------------------------------------------------- движок
     def _ensure_engine(self) -> bool:
         """Собрать движок речи в ПОТРЕБИТЕЛЬСКОМ процессе (каждый — сам)."""

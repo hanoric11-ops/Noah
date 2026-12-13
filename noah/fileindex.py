@@ -492,15 +492,21 @@ class FileIndex:
             finally:
                 self._lock.release()
         idle = getattr(self, "_idle", None)
+        scanning = bool(self._scanning_now
+                        or (self._thread and self._thread.is_alive()
+                            and idle is not None and not idle.is_set()))
         return {
+            "name": "index",
+            "kind": "index",
+            "running": True,  # in-process index object is alive/ready
+            "ready": True,
             "files": int(n),
             "scanned_total": self.scanned,
             "last_scan": self.last_scan,
             "roots": [str(r) for r in self._roots_cache],
+            "roots_count": len(getattr(self, "_roots_cache", []) or []),
             "fts5": self._has_fts5,
-            "scanning": bool(self._scanning_now
-                             or (self._thread and self._thread.is_alive()
-                                 and idle is not None and not idle.is_set())),
+            "scanning": scanning,
         }
 
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:

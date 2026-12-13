@@ -205,6 +205,16 @@ def initialize_infrastructure(
             set_file_index(self._fileindex)
         except Exception:
             pass
+        try:
+            km = getattr(self, "_kernel_manager", None)
+            if km is not None and self._fileindex is not None:
+                from noah.cores.adapters import ReadOnlyHandleAdapter
+                km.register_adapter(ReadOnlyHandleAdapter(
+                    "index", self._fileindex, kind="index", process_isolated=False,
+                    entrypoint="noah.fileindex:FileIndex", protocol="internal",
+                ))
+        except Exception:
+            pass
     except Exception as exc:
         journal_log_fn(
             "ядро",

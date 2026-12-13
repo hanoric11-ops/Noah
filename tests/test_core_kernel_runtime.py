@@ -399,3 +399,72 @@ def test_cores_control_action_lifecycle():
         assert h.closed == 1
     finally:
         set_current_kernel_manager(None)
+
+
+def test_handle_kernel_adapter_preserves_safe_inprocess_status_fields():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    class IndexLike:
+        def status(self):
+            return {
+                "name": "index",
+                "running": True,
+                "ready": True,
+                "files": 123,
+                "scanning": False,
+                "roots_count": 2,
+                "fts5": True,
+                "roots": ["/secret/path"],  # must NOT be exposed
+            }
+
+    ad = HandleKernelAdapter("index", IndexLike(), kind="index", process_isolated=False)
+    snap = ad.snapshot()
+    assert snap["name"] == "index"
+    assert snap["source"] == "live_handle"
+    assert snap["running"] is True
+    assert snap["ready"] is True
+    assert snap["files"] == 123
+    assert snap["scanning"] is False
+    assert snap["roots_count"] == 2
+    assert "roots" not in snap
+
+
+def test_handle_kernel_adapter_running_attr_fallback():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    class GatewayLike:
+        running = True
+
+        def start(self):
+            self.running = True
+
+        def stop(self):
+            self.running = False
+
+    ad = HandleKernelAdapter("gateway", GatewayLike(), kind="gateway", process_isolated=False)
+    snap = ad.snapshot()
+    assert snap["source"] == "live_handle"
+    assert snap["running"] is True
+    assert ad.can_start() is True
+    assert ad.can_stop() is True
+
+
+def test_readonly_handle_adapter_exposes_status_but_not_control():
+    from noah.cores.adapters import ReadOnlyHandleAdapter
+
+    class IndexLike:
+        def status(self):
+            return {"running": True, "files": 10, "scanning": False}
+
+        def stop(self):
+            raise RuntimeError("should not be called")
+
+    ad = ReadOnlyHandleAdapter("index", IndexLike(), kind="index", process_isolated=False)
+    snap = ad.snapshot()
+    assert snap["source"] == "live_handle"
+    assert snap["running"] is True
+    assert snap["files"] == 10
+    assert ad.can_start() is False
+    assert ad.can_stop() is False
+    assert ad.start()["ok"] is False
+    assert ad.stop()["ok"] is False
