@@ -187,6 +187,32 @@ def test_evolution_engine_cycle_runs_in_profile_bound_child(tmp_path, monkeypatc
         )
         assert isinstance(review, dict)
         assert "text" in review
+        assert client.wait_idle(timeout_s=30.0) is True
+
+        scheduled_pulse = client.pulse(wait=False)
+        assert isinstance(scheduled_pulse, dict)
+        assert scheduled_pulse.get("started") is True
+        assert client.wait_idle(timeout_s=30.0) is True
+        pulse_events = client.drain_events()
+        assert any(
+            event.get("event") == "pulse_complete"
+            and event.get("ok") is True
+            for event in pulse_events
+        )
+
+        async_review = client.review(
+            "асинхронная проверка отдельного процесса",
+            background=True,
+        )
+        assert isinstance(async_review, dict)
+        assert async_review.get("started") is True
+        assert client.wait_idle(timeout_s=30.0) is True
+        review_events = client.drain_events()
+        assert any(
+            event.get("event") == "review_complete"
+            and event.get("ok") is True
+            for event in review_events
+        )
 
         alice_knowledge = KnowledgeStore(mind_root / "memory.db", profile="Alice")
         bob_knowledge = KnowledgeStore(mind_root / "memory.db", profile="Bob")
