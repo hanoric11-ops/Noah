@@ -1,8 +1,8 @@
 """Typed, preview-first gateway for narrowly scoped operating-system changes.
 
 The first write operation is a reversible, per-user appearance preference;
-read-only application inventory and selected built-in protection status are
-also available. This module has
+read-only application and service inventories and selected built-in protection
+status are also available. This module has
 no arbitrary command/shell interface: each OS capability enters the catalog
 with its own typed parameters, adapter, risk classification, and audit behavior.
 """
@@ -52,6 +52,11 @@ class ApplicationInventoryParameters:
 
 
 @dataclass(frozen=True)
+class ServiceInventoryParameters:
+    limit: int = 30
+
+
+@dataclass(frozen=True)
 class OperationPlan:
     plan_id: str
     operation_id: str
@@ -94,6 +99,15 @@ class SecurityStatusAdapter(Protocol):
     def read_status(self) -> list[dict]: ...
 
 
+class ServiceInventoryAdapter(Protocol):
+    """Read-only platform port returning service names and coarse states."""
+
+    platform_id: str
+    coverage: str
+
+    def list_services(self, limit: int) -> list[dict]: ...
+
+
 @dataclass(frozen=True)
 class _SystemThemeAdapter:
     platform_id: str
@@ -125,6 +139,15 @@ class _SystemSecurityStatusAdapter:
 
     def read_status(self) -> list[dict]:
         return system_os.collect_protection_status()
+
+
+@dataclass(frozen=True)
+class _SystemServiceInventoryAdapter:
+    platform_id: str
+    coverage: str
+
+    def list_services(self, limit: int) -> list[dict]:
+        return system_os.collect_services(limit=limit)
 
 
 _APPLY_LOCK = threading.RLock()
@@ -160,6 +183,17 @@ OPERATIONS: dict[str, OSOperationSpec] = {
         risk="confirm",
         reversible=False,
         platforms=("windows_builtin_protection_read", "linux_firewall_controllers_read"),
+        required_privilege="current_user; read-only, no elevation",
+        read_only=True,
+    ),
+    "system.services.inventory": OSOperationSpec(
+        operation_id="system.services.inventory",
+        title="Посмотреть перечень служб ОС",
+        category="system_services",
+        scope="machine_services_inventory_read",
+        risk="confirm",
+        reversible=False,
+        platforms=("windows_service_inventory_read", "linux_systemd_services_read"),
         required_privilege="current_user; read-only, no elevation",
         read_only=True,
     ),
@@ -203,6 +237,21 @@ def get_security_status_adapter() -> SecurityStatusAdapter | None:
     return None
 
 
+def get_service_inventory_adapter() -> ServiceInventoryAdapter | None:
+    """Resolve read-only Windows SCM or trusted systemd inventory providers."""
+    if os.name == "nt":
+        return _SystemServiceInventoryAdapter(
+            "windows_service_inventory_read",
+            "Windows Service Control Manager names and coarse states only",
+        )
+    if sys.platform.startswith("linux") and system_os._trusted_linux_command("systemctl"):
+        return _SystemServiceInventoryAdapter(
+            "linux_systemd_services_read",
+            "Loaded systemd service unit names and coarse active states only",
+        )
+    return None
+
+
 def _parse_parameters(operation_id: str, value: object) -> ThemeParameters:
     if operation_id != "user.display.theme":
         raise OSOperationError(f"Операция «{operation_id[:80]}» не зарегистрирована.")
@@ -223,6 +272,15 @@ def _parse_inventory_parameters(value: object) -> ApplicationInventoryParameters
     if type(limit) is not int or not 1 <= limit <= 100:
         raise OSOperationError("limit должен быть целым числом от 1 до 100.")
     return ApplicationInventoryParameters(limit=limit)
+
+
+def _parse_service_inventory_parameters(value: object) -> ServiceInventoryParameters:
+    if not isinstance(value, dict) or set(value) - {"limit"}:
+        raise OSOperationError("Для services inventory разрешён только параметр limit.")
+    limit = value.get("limit", 30)
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise OSOperationError("limit служб должен быть целым числом от 1 до 100.")
+    return ServiceInventoryParameters(limit=limit)
 
 
 def _parse_security_status_parameters(value: object) -> dict:
@@ -510,6 +568,69 @@ def _inspect_protection_status(parameters: object, spec: OSOperationSpec) -> str
     })
 
 
+_ALLOWED_SERVICE_STATES = frozenset({
+    "running", "stopped", "paused", "failed", "transitioning", "unknown",
+})
+
+
+def _inspect_service_inventory(parameters: object, spec: OSOperationSpec) -> str:
+    """Expose bounded service identifiers and allowlisted coarse states only."""
+    try:
+        parsed = _parse_service_inventory_parameters(parameters)
+        adapter = get_service_inventory_adapter()
+        if adapter is None or adapter.platform_id not in spec.platforms:
+            raise OSOperationError("Для этой платформы нет адаптера инвентаризации служб.")
+        raw_rows = adapter.list_services(parsed.limit + 1)
+        if not isinstance(raw_rows, list):
+            raise OSOperationError("Адаптер служб вернул некорректный формат списка.")
+    except Exception as exc:
+        _audit("os_service_inventory_failed", spec.operation_id, type(exc).__name__)
+        error = (
+            str(exc)[:200]
+            if isinstance(exc, OSOperationError)
+            else "Не удалось безопасно получить перечень служб ОС."
+        )
+        return _json_result({"ok": False, "phase": "inspect", "error": error})
+
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in raw_rows[:parsed.limit + 1]:
+        if not isinstance(row, dict):
+            continue
+        name = _clean_inventory_value(row.get("name"), 160)
+        if not name or not all(char.isalnum() or char in "._@-" for char in name):
+            continue
+        if name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        raw_state = row.get("status")
+        state = raw_state if isinstance(raw_state, str) and raw_state in _ALLOWED_SERVICE_STATES else "unknown"
+        rows.append({"name": name, "status": state})
+
+    if not rows:
+        _audit("os_service_inventory_failed", spec.operation_id, "no_allowlisted_rows")
+        return _json_result({
+            "ok": False,
+            "phase": "inspect",
+            "error": "Адаптер не вернул поддерживаемых служб.",
+        })
+
+    has_more = len(raw_rows) > parsed.limit or len(rows) > parsed.limit
+    shown = rows[:parsed.limit]
+    _audit("os_service_inventory_completed", spec.operation_id, f"shown={len(shown)};more={int(has_more)}")
+    return _json_result({
+        "ok": True,
+        "phase": "inspect",
+        "operation_id": spec.operation_id,
+        "platform": adapter.platform_id,
+        "coverage": _clean_inventory_value(adapter.coverage, 200),
+        "shown": len(shown),
+        "has_more": has_more,
+        "services": shown,
+        "privacy_note": "Возвращаются только имена служб и грубые статусы; описания, пути и командные строки не включены.",
+    })
+
+
 def _inspect_os_control(
     operation_id: str,
     parameters: object,
@@ -538,6 +659,8 @@ def _inspect_os_control(
         })
     if op_id == "system.security.protection_status":
         return _inspect_protection_status(parameters, spec)
+    if op_id == "system.services.inventory":
+        return _inspect_service_inventory(parameters, spec)
 
     try:
         parsed = _parse_inventory_parameters(parameters)
@@ -750,6 +873,20 @@ def _confirmation_details(args: dict) -> list[str]:
                 details.append(f"Предварительная проверка: недоступна ({type(exc).__name__}).")
             details.append("Статусы защиты попадут в текущий ответ модели; выполнение только после этого подтверждения.")
             return details[:8]
+        if operation_id == "system.services.inventory":
+            try:
+                parsed = _parse_service_inventory_parameters(request.get("parameters"))
+                adapter = get_service_inventory_adapter()
+                if adapter is None or adapter.platform_id not in spec.platforms:
+                    raise OSOperationError("платформенный адаптер недоступен")
+                details.append(f"Источник: {_clean_inventory_value(adapter.coverage, 240)}.")
+                details.append(
+                    f"Будут показаны имена служб и грубые статусы максимум {parsed.limit} записей; описания, пути и командные строки не включаются."
+                )
+            except Exception as exc:
+                details.append(f"Предварительная проверка: недоступна ({type(exc).__name__}).")
+            details.append("Имена служб попадут в текущий ответ модели; выполнение только после этого подтверждения.")
+            return details[:8]
         try:
             parsed = _parse_inventory_parameters(request.get("parameters"))
             adapter = get_application_inventory_adapter()
@@ -782,7 +919,7 @@ def _base_risk(args: dict) -> str:
 
 register(Action(
     name="os_control",
-    description="Типизированные операции ОС: тема, инвентаризация приложений и статусы встроенной защиты.",
+    description="Типизированные операции ОС: тема, инвентаризации приложений и служб, статусы встроенной защиты.",
     parameters={
         "type": "object",
         "properties": {
@@ -793,6 +930,7 @@ register(Action(
                     "user.display.theme",
                     "system.applications.inventory",
                     "system.security.protection_status",
+                    "system.services.inventory",
                 ],
             },
             "parameters": {

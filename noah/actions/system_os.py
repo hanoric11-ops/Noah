@@ -587,6 +587,101 @@ def collect_protection_status() -> list[dict]:
     raise RuntimeError("Protection status is unsupported on this platform.")
 
 
+def _normalize_service_state(value: object) -> str:
+    state = str(value or "").strip().lower()
+    if state in {"running", "active"}:
+        return "running"
+    if state in {"stopped", "inactive"}:
+        return "stopped"
+    if state in {"paused"}:
+        return "paused"
+    if state in {"failed", "maintenance"}:
+        return "failed"
+    if state in {"startpending", "stoppending", "continuepending", "pausepending",
+                  "activating", "deactivating", "reloading"}:
+        return "transitioning"
+    return "unknown"
+
+
+def _collect_windows_services(limit: int = 100) -> list[dict]:
+    """Read only service names and states using the inbox Service Control Manager API."""
+    powershell = _windows_powershell_executable()
+    if not powershell:
+        return []
+    try:
+        bounded_limit = max(1, min(int(limit), 100))
+    except Exception:
+        bounded_limit = 100
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$services = @(Get-Service -ErrorAction Stop |
+    Sort-Object -Property Name |
+    Select-Object -First 101 |
+    ForEach-Object {
+        [PSCustomObject]@{ name = [string]$_.Name; status = [string]$_.Status }
+    })
+ConvertTo-Json -InputObject $services -Compress -Depth 3
+"""
+    rc, stdout, _stderr = _run_cmd(
+        [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        timeout=15,
+    )
+    try:
+        payload = json.loads(stdout) if rc == 0 else []
+    except Exception:
+        payload = []
+    if isinstance(payload, dict):
+        payload = [payload]
+    if not isinstance(payload, list):
+        return []
+    rows: list[dict] = []
+    for row in payload[:101]:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        rows.append({"name": name[:160], "status": _normalize_service_state(row.get("status"))})
+    return rows[:bounded_limit]
+
+
+def _collect_linux_services(limit: int = 100) -> list[dict]:
+    """List loaded systemd service units, omitting descriptions and other columns."""
+    systemctl = _trusted_linux_command("systemctl")
+    if systemctl is None:
+        return []
+    try:
+        bounded_limit = max(1, min(int(limit), 100))
+    except Exception:
+        bounded_limit = 100
+    rc, stdout, _stderr = _run_cmd(
+        [systemctl, "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"],
+        timeout=12,
+    )
+    if rc != 0:
+        return []
+    rows: list[dict] = []
+    for line in stdout.splitlines():
+        fields = line.strip().lstrip("●* ").split()
+        if len(fields) < 3:
+            continue
+        unit = fields[0]
+        if not unit.endswith(".service"):
+            continue
+        rows.append({"name": unit[:160], "status": _normalize_service_state(fields[2])})
+    rows.sort(key=lambda row: row["name"].casefold())
+    return rows[:bounded_limit]
+
+
+def collect_services(limit: int = 100) -> list[dict]:
+    """Return a bounded inventory of service names and coarse runtime states."""
+    if os.name == "nt":
+        return _collect_windows_services(limit)
+    if sys.platform.startswith("linux"):
+        return _collect_linux_services(limit)
+    raise RuntimeError("Service inventory is unsupported on this platform.")
+
+
 def create_windows_restore_point(description: str = "Noah OS checkpoint") -> dict:
     """Создать точку восстановления системы Windows (требует прав Администратора)."""
     if os.name != "nt":
