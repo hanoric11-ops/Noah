@@ -706,24 +706,24 @@ class _RemoteState:
         return {"ok": False, "answer": "Ной не ответил за 30 с — проверьте, что ядро работает."}
 
     def run_action(self, name: str, args: dict, confirmed: bool) -> str:
-        """Выполнить действие из registry."""
+        """Выполнить действие через центральный registry authorization gate."""
         act = REGISTRY.get(str(name))
         if act is None:
             return f"Неизвестное действие: {name}"
         safe_args = args if isinstance(args, dict) else {}
         try:
-            risk = act.risk_for(safe_args)
-        except Exception as e:
-            return f"Неверные параметры для «{name}»: {e}"
-        if risk == "confirm" and not (confirmed is True):
+            from noah.actions import effective_risk, execute
+            from noah.config import load as load_config
+            cfg = load_config()
+            risk = effective_risk(str(name), safe_args, cfg if isinstance(cfg, dict) else {})
+        except Exception:
+            risk = "confirm"
+        if risk == "deny":
+            return f"Действие «{name}» запрещено настройками разрешений пользователя."
+        if risk == "confirm" and confirmed is not True:
             return (f"Действие «{name}» требует подтверждения — нажмите "
                     "подтверждение на телефоне (confirmed).")
-        try:
-            return str(act.func(**safe_args))
-        except TypeError as e:
-            return f"Неверные параметры для «{name}»: {e}"
-        except Exception as e:
-            return f"Ошибка выполнения «{name}»: {e}"
+        return str(execute(str(name), safe_args, confirmed=confirmed is True))
 
 
 def _derive_app_preview_token(token: str) -> str:

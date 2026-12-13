@@ -171,6 +171,35 @@ def test_quick_run_checks_permission_before_execution(monkeypatch):
     assert calls == [("start_program", {"program": "calc"}, core._config)]
 
 
+def test_quick_run_requires_confirmation_and_uses_authorized_executor(monkeypatch):
+    from types import SimpleNamespace
+
+    from noah import actions
+    from noah.core_capability_init_runtime import quick_run
+
+    calls = []
+    core = SimpleNamespace(
+        _config={},
+        _request_confirm_via_bus=lambda name, args: calls.append(("confirm", name, dict(args))) or None,
+        _action_execute_confirmed=lambda name, args: calls.append(("authorized", name, dict(args))) or "applied",
+    )
+    monkeypatch.setattr(actions, "effective_risk", lambda *_args: "confirm")
+    monkeypatch.setattr(actions, "execute", lambda *_args, **_kwargs: calls.append(("execute",)))
+    args = {"phase": "apply", "operation_id": "user.display.theme", "parameters": {"theme": "dark"}}
+
+    pending = quick_run(core, "os_control", args)
+    assert pending["ok"] is False
+    assert "подтверждение" in pending["result"].lower()
+    assert [call[0] for call in calls] == ["confirm"]
+
+    calls.clear()
+    core._request_confirm_via_bus = lambda name, request_args: calls.append(("confirm", name, dict(request_args))) or True
+    approved = quick_run(core, "os_control", args)
+    assert approved["ok"] is True
+    assert approved["result"] == "applied"
+    assert [call[0] for call in calls] == ["confirm", "authorized"]
+
+
 def test_quick_run_preserves_result_classification_and_exception_shape(monkeypatch):
     from noah import actions
     from noah.core_capability_init_runtime import quick_run

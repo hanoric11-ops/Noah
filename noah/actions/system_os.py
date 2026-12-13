@@ -121,12 +121,13 @@ def read_os_state() -> dict:
             pass
         return state
 
-    # Linux (GNOME / gsettings)
-    if shutil.which("gsettings"):
-        rc, out, _ = _run_cmd(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+    # Linux (GNOME / gsettings) — resolve only a system-installed executable.
+    gsettings = _trusted_linux_command("gsettings")
+    if gsettings:
+        rc, out, _ = _run_cmd([gsettings, "get", "org.gnome.desktop.interface", "color-scheme"])
         if rc == 0:
             state["theme"] = "dark" if "dark" in out.lower() else "light"
-        rc2, out2, _ = _run_cmd(["gsettings", "get", "org.gnome.desktop.background", "picture-uri"])
+        rc2, out2, _ = _run_cmd([gsettings, "get", "org.gnome.desktop.background", "picture-uri"])
         if rc2 == 0:
             state["wallpaper"] = out2.strip().strip("'\"")
     return state
@@ -148,9 +149,10 @@ def _apply_theme_os(theme: str) -> dict:
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    if shutil.which("gsettings"):
+    gsettings = _trusted_linux_command("gsettings")
+    if gsettings:
         scheme = "prefer-dark" if t == "dark" else "default"
-        rc, _out, err = _run_cmd(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme])
+        rc, _out, err = _run_cmd([gsettings, "set", "org.gnome.desktop.interface", "color-scheme", scheme])
         if rc == 0:
             return {"ok": True, "theme": t, "backend": "gsettings"}
         return {"ok": False, "error": err or "gsettings failed"}
@@ -407,6 +409,182 @@ def collect_installed_apps(limit: int = 200) -> list[dict]:
                     if len(apps) >= limit:
                         break
     return apps[: max(1, int(limit or 200))]
+
+
+def _security_state_from_bool(value: object) -> str:
+    if value is True:
+        return "enabled"
+    if value is False:
+        return "disabled"
+    return "unknown"
+
+
+def _windows_directory() -> Path | None:
+    """Ask Windows for its directory instead of trusting process environment variables."""
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = int(ctypes.windll.kernel32.GetWindowsDirectoryW(buffer, len(buffer)))
+        if length <= 0 or length >= len(buffer):
+            return None
+        return Path(buffer.value)
+    except Exception:
+        return None
+
+
+def _windows_powershell_executable() -> str | None:
+    """Use the inbox PowerShell binary, never an executable selected from user PATH."""
+    root = _windows_directory()
+    if root is None:
+        return None
+    candidate = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    try:
+        return str(candidate) if candidate.is_file() else None
+    except Exception:
+        return None
+
+
+def _collect_windows_protection_status() -> list[dict]:
+    """Query only built-in firewall/Defender status through a fixed PowerShell script."""
+    powershell = _windows_powershell_executable()
+    if not powershell:
+        return [
+            {"component": "Windows Defender Firewall", "state": "unknown"},
+            {
+                "component": "Microsoft Defender Antivirus",
+                "state": "unknown",
+                "realtime_protection": "unknown",
+            },
+        ]
+
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$firewall = @()
+$firewallOk = $false
+try {
+    $firewall = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object {
+        $profileEnabled = $null
+        if ($null -ne $_.Enabled) { $profileEnabled = [bool]$_.Enabled }
+        [PSCustomObject]@{ profile = [string]$_.Name; enabled = $profileEnabled }
+    })
+    $firewallOk = $true
+} catch {}
+$antivirus = $null
+$antivirusOk = $false
+try {
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    $antivirusEnabled = $null
+    $realtimeEnabled = $null
+    if ($null -ne $status.AntivirusEnabled) { $antivirusEnabled = [bool]$status.AntivirusEnabled }
+    if ($null -ne $status.RealTimeProtectionEnabled) { $realtimeEnabled = [bool]$status.RealTimeProtectionEnabled }
+    $antivirus = [PSCustomObject]@{
+        enabled = $antivirusEnabled
+        realtime = $realtimeEnabled
+    }
+    $antivirusOk = $true
+} catch {}
+[PSCustomObject]@{
+    firewall_ok = $firewallOk
+    firewall = $firewall
+    antivirus_ok = $antivirusOk
+    antivirus = $antivirus
+} | ConvertTo-Json -Compress -Depth 4
+"""
+    rc, stdout, _stderr = _run_cmd(
+        [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        timeout=15,
+    )
+    try:
+        payload = json.loads(stdout) if rc == 0 else {}
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    results: list[dict] = []
+    firewall_rows = payload.get("firewall")
+    if payload.get("firewall_ok") is True and isinstance(firewall_rows, list):
+        for row in firewall_rows:
+            if not isinstance(row, dict):
+                continue
+            profile = str(row.get("profile") or "")
+            if profile not in {"Domain", "Private", "Public"}:
+                continue
+            results.append({
+                "component": f"Windows Defender Firewall / {profile}",
+                "state": _security_state_from_bool(row.get("enabled")),
+            })
+    if not any(row["component"].startswith("Windows Defender Firewall /") for row in results):
+        results.append({"component": "Windows Defender Firewall", "state": "unknown"})
+
+    antivirus = payload.get("antivirus")
+    if payload.get("antivirus_ok") is True and isinstance(antivirus, dict):
+        results.append({
+            "component": "Microsoft Defender Antivirus",
+            "state": _security_state_from_bool(antivirus.get("enabled")),
+            "realtime_protection": _security_state_from_bool(antivirus.get("realtime")),
+        })
+    else:
+        results.append({
+            "component": "Microsoft Defender Antivirus",
+            "state": "unknown",
+            "realtime_protection": "unknown",
+        })
+    return results
+
+
+def _trusted_linux_command(name: str) -> str | None:
+    """Resolve a known system utility only from standard OS executable directories."""
+    found = shutil.which(name)
+    if not found:
+        return None
+    try:
+        resolved = Path(found).resolve(strict=True)
+    except Exception:
+        return None
+    roots = (Path("/usr/bin"), Path("/usr/sbin"), Path("/bin"), Path("/sbin"))
+    return str(resolved) if any(resolved == root or root in resolved.parents for root in roots) else None
+
+
+def _collect_linux_protection_status() -> list[dict]:
+    """Inspect common firewall controllers without exposing or exporting their rules."""
+    results: list[dict] = []
+
+    ufw = _trusted_linux_command("ufw")
+    if ufw is None:
+        ufw_state = "not_detected"
+    else:
+        rc, stdout, _stderr = _run_cmd([ufw, "status"], timeout=8)
+        first_line = next((line.strip() for line in stdout.splitlines() if line.strip()), "")
+        status_value = first_line.split(":", 1)[1].strip().lower() if ":" in first_line else ""
+        ufw_state = (
+            "enabled" if rc == 0 and status_value == "active"
+            else "disabled" if rc == 0 and status_value == "inactive"
+            else "unknown"
+        )
+    results.append({"component": "UFW", "state": ufw_state})
+
+    firewalld = _trusted_linux_command("firewall-cmd")
+    if firewalld is None:
+        firewalld_state = "not_detected"
+    else:
+        rc, stdout, _stderr = _run_cmd([firewalld, "--state"], timeout=8)
+        state_text = stdout.strip().lower()
+        firewalld_state = (
+            "enabled" if rc == 0 and state_text == "running"
+            else "disabled" if state_text in {"not running", "not running."}
+            else "unknown"
+        )
+    results.append({"component": "firewalld", "state": firewalld_state})
+    return results
+
+
+def collect_protection_status() -> list[dict]:
+    """Return bounded status for selected built-in protection controllers only."""
+    if os.name == "nt":
+        return _collect_windows_protection_status()
+    if sys.platform.startswith("linux"):
+        return _collect_linux_protection_status()
+    raise RuntimeError("Protection status is unsupported on this platform.")
 
 
 def create_windows_restore_point(description: str = "Noah OS checkpoint") -> dict:

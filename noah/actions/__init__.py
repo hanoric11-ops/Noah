@@ -58,9 +58,14 @@ def get_tools_schema() -> list[dict]:
     return _registry.get_tools_schema()
 
 
-def execute(name: str, args: dict) -> str:
+def execute(
+    name: str,
+    args: dict,
+    *,
+    confirmed: bool = False,
+) -> str:
     _ensure_builtin_actions()
-    return _registry.execute(name, args)
+    return _registry.execute(name, args, confirmed=confirmed)
 
 
 def __getattr__(name: str) -> Any:

@@ -8915,6 +8915,9 @@ class Panel(QMainWindow):
         if not name:
             return
         pol = str(self.cmb_action_policy.currentData() or "auto")
+        if pol == "safe" and bool(it.data(Qt.UserRole + 1)):
+            self._toast(APP_NAME, "Для этого действия общий safe не снимает проверку каждой операции.", 5000)
+            return
         cfg = cfgmod.load()
         ov = cfg.setdefault("actions", {}).setdefault("overrides", {})
         if pol == "auto":
@@ -8950,17 +8953,20 @@ class Panel(QMainWindow):
                 continue
             risk = a.get("risk", "динамический")
             pol = str(a.get("policy") or overrides.get(name, "auto") or "auto")
+            policy_locked = bool(a.get("policy_locked", False))
             disp_risk = pol if pol in ("safe", "confirm", "deny") else risk
             color = risk_colors.get(disp_risk, "#d8cff2")
             badge = f" · [{pol_labels[pol]}]" if pol in pol_labels else ""
             title = f"{name}   ·   {RISK_LABELS.get(risk, risk)}{badge}"
             row = QListWidgetItem(f"{title}\n   {a.get('description', '')}")
             row.setData(Qt.UserRole, name)
+            row.setData(Qt.UserRole + 1, policy_locked)
             row.setForeground(QColor(color))
             row.setToolTip(
                 f"Действие: {name}\n"
                 f"Риск: {RISK_LABELS.get(risk, risk)} · Политика: {pol}\n"
-                f"Что делает: {desc_s or 'Встроенное умение Ноя.'}"
+                + (f"Ограничение: общий safe не понижает риск операции.\n" if policy_locked else "")
+                + f"Что делает: {desc_s or 'Встроенное умение Ноя.'}"
             )
             self.actions_list.addItem(row)
             if name == cur_name:
@@ -14213,6 +14219,7 @@ class Panel(QMainWindow):
         box.setText(str(msg.get("title", "Разрешить действие?")))
         box.setInformativeText(details)
         cb_rem = QCheckBox("Запомнить мой выбор для этого действия")
+        cb_rem.setVisible(bool(msg.get("allow_remember", True)))
         box.setCheckBox(cb_rem)
         yes = box.addButton("Разрешить", QMessageBox.YesRole)
         box.addButton("Запретить", QMessageBox.NoRole)

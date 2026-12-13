@@ -63,6 +63,15 @@ def save_action_override(
     if not name or policy not in ("safe", "deny"):
         return
     try:
+        try:
+            from noah.actions import REGISTRY
+            action = REGISTRY.get(str(name))
+        except Exception:
+            action = None
+        if policy == "safe" and bool(getattr(action, "policy_locked", False)):
+            # Для operation-level risk policy разрешение задаётся отдельным
+            # allowlist ID, а не общим override всего action.
+            return
         cfg = load_config_fn()
         cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = policy
         save_config_fn(cfg)
@@ -78,6 +87,7 @@ def save_action_override(
                     "description": action.description,
                     "risk": risk if isinstance(risk, str) else "динамический",
                     "policy": str(overrides.get(action.name, "auto") or "auto"),
+                    "policy_locked": bool(getattr(action, "policy_locked", False)),
                 })
             bus.send({"type": "actions.list", "items": items})
             bus.send({"type": "config.updated", "from": "core"})
@@ -106,10 +116,23 @@ def request_confirm_via_bus(
     request_id = f"conf_{_uuid.uuid4().hex[:8]}"
     event = threading.Event()
     args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
+    title = f"Разрешить действие «{name}»?"
+    details = [f"Действие: {name}", f"Параметры: {args_preview}"]
+    rememberable = True
+    try:
+        from noah.actions import REGISTRY
+        action_spec = REGISTRY.get(str(name))
+        if action_spec is not None:
+            title = str(action_spec.title(args or {}))
+            details = [str(row)[:300] for row in action_spec.details(args or {})[:12]]
+            rememberable = bool(getattr(action_spec, "rememberable", True))
+    except Exception:
+        pass
     entry = {
         "event": event,
         "approved": None,
         "remember": False,
+        "rememberable": rememberable,
         "action": str(name),
         "args": args_preview,
         "ts": time.time(),
@@ -126,8 +149,9 @@ def request_confirm_via_bus(
             "type": "action.confirm_request",
             "id": request_id,
             "action": str(name),
-            "title": f"Разрешить действие «{name}»?",
-            "details": [f"Действие: {name}", f"Параметры: {args_preview}"],
+            "title": title,
+            "details": details,
+            "allow_remember": rememberable,
         })
         timeout_s = float(getattr(self, "_confirm_timeout_s", 45.0) or 45.0)
         deadline = time.time() + timeout_s
@@ -136,7 +160,7 @@ def request_confirm_via_bus(
                 break
             event.wait(timeout=0.15)
         approved = entry.get("approved")
-        if entry.get("remember") and approved is not None:
+        if entry.get("remember") and entry.get("rememberable", True) and approved is not None:
             self._save_action_override(str(name), "safe" if approved else "deny")
         return approved
     except Exception:

@@ -241,6 +241,7 @@ def process_bus_message(
                     "description": a.description,
                     "risk": risk if isinstance(risk, str) else "динамический",
                     "policy": str(_overrides.get(a.name, "auto") or "auto"),
+                    "policy_locked": bool(getattr(a, "policy_locked", False)),
                 })
             bus.send({"type": "actions.list", "items": _actions_items})
         except Exception:
@@ -329,7 +330,8 @@ def process_bus_message(
                 items.append({"name": a.name, "description": a.description,
                               "risk": risk if isinstance(risk, str)
                                      else "динамический",
-                              "policy": str(_overrides.get(a.name, "auto") or "auto")})
+                              "policy": str(_overrides.get(a.name, "auto") or "auto"),
+                              "policy_locked": bool(getattr(a, "policy_locked", False))})
             bus.send({"type": "actions.list", "items": items})
             return
 

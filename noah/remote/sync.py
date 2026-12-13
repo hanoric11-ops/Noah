@@ -442,17 +442,16 @@ def _extract_artifacts(output_text: str) -> list[dict[str, Any]]:
 
 
 def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed: bool) -> str:
-    from noah.actions import REGISTRY
+    from noah.actions import REGISTRY, effective_risk, execute
 
     k = str(kind or "").strip().lower()
     p = dict(params or {})
     txt = str(prompt or p.get("prompt") or p.get("topic") or p.get("query") or "").strip()
 
     def _call(_action_name: str, /, **kw) -> str:
-        act = REGISTRY.get(_action_name)
-        if act is None:
+        if _action_name not in REGISTRY:
             return f"Действие «{_action_name}» не зарегистрировано."
-        return str(act.func(**kw))
+        return str(execute(_action_name, kw, confirmed=confirmed is True))
 
     if k == "studio":
         mode = str(p.get("mode") or "book").strip().lower()
@@ -570,12 +569,20 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
     if k == "action":
         aname = str(p.get("name") or txt).strip()
         aargs = p.get("args") if isinstance(p.get("args"), dict) else {}
-        act = REGISTRY.get(aname)
-        if act is None:
+        if aname not in REGISTRY:
             return f"Неизвестное действие: {aname}"
-        if act.risk_for(aargs) == "confirm" and not confirmed:
+        try:
+            from noah.config import load as load_config
+            loaded_cfg = load_config()
+            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+        except Exception:
+            policy_cfg = {}
+        risk = effective_risk(aname, aargs, policy_cfg)
+        if risk == "deny":
+            return f"Действие «{aname}» запрещено настройками разрешений пользователя."
+        if risk == "confirm" and not confirmed:
             return f"Действие «{aname}» требует подтверждения (confirmed=True)."
-        return str(act.func(**aargs))
+        return str(execute(aname, aargs, confirmed=confirmed is True))
 
     return f"Неизвестная тяжёлая операция: {k}"
 

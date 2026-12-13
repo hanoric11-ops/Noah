@@ -268,6 +268,24 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
     # Для os_backup / os_personalize подменим только платформу в sysos_mod на linux, чтобы не трогать HKCU на Windows CI
     import noah.actions.system_os as sysos_mod
     monkeypatch.setattr(sysos_mod, "sys", type("_FakeSys", (), {"platform": "linux"})())
+    import noah.actions.os_control as os_control_mod
+
+    class _Wave3ThemeAdapter:
+        platform_id = "windows_current_user"
+
+        def __init__(self):
+            self.theme = "light"
+
+        def read_theme(self):
+            return self.theme
+
+        def set_theme(self, theme):
+            self.theme = theme
+            return {"ok": True}
+
+    monkeypatch.setattr(os_control_mod, "get_theme_adapter", lambda: _Wave3ThemeAdapter())
+    monkeypatch.setattr(os_control_mod, "_load_config", lambda: cfg_state)
+    monkeypatch.setattr(os_control_mod, "_audit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cleanup_mod, "_leftover_app_roots", lambda allowed=None: [str(fx["leftover_root"])])
 
     # Для studio_engine status/install
@@ -310,9 +328,9 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
                     # Отказ на гейте — сама func НЕ вызывается
                     out = f"Пользователь отклонил действие «{name}»."
                     return out, called["count"] > 0, risk
-                out = str(A.execute(name, args))
+                out = str(A.execute(name, args, confirmed=True))
                 return out, called["count"] > 0, risk
-            out = str(A.execute(name, args))
+            out = str(A.execute(name, args, confirmed=True))
             return out, called["count"] > 0, risk
         finally:
             monkeypatch.setattr(act, "func", orig_func)
@@ -537,6 +555,10 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "os_backup": (
             {"action": "list"},
             {"action": "create", "name": "wave3_os_bkp"},
+        ),
+        "os_control": (
+            {"phase": "preview", "operation_id": "user.display.theme", "parameters": {"theme": "dark"}},
+            {"phase": "apply", "operation_id": "user.display.theme", "parameters": {"theme": "dark"}, "plan_id": "osplan_stale_wave3"},
         ),
         "os_personalize": (
             {"action": "status"},

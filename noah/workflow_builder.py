@@ -285,19 +285,29 @@ class WorkflowEngine:
             res = CodeActionExecutor().validate(str(rargs.get("code") or ""))
             return res.ok, ("AST-проверка пройдена" if res.ok else res.error)
 
-        # По умолчанию: действие Ноя из REGISTRY
-        if self._executor is not None:
-            return self._executor(step.action_name, rargs, safe_only)
-
-        from noah.actions import REGISTRY
+        # По умолчанию: действие Ноя из REGISTRY. Защищённые операции идут
+        # через тот же authorization gate, что и chat/quick-run, а не напрямую в func.
+        from noah.actions import REGISTRY, effective_risk, execute
         act = REGISTRY.get(step.action_name)
         if act is None:
             return False, f"Действие «{step.action_name}» не найдено в REGISTRY."
-        risk = act.risk_for(rargs)
+        try:
+            from noah.config import load as load_config
+            loaded_cfg = load_config()
+            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+        except Exception:
+            policy_cfg = {}
+        risk = effective_risk(step.action_name, rargs, policy_cfg)
+        if risk == "deny":
+            return False, f"Действие «{step.action_name}» запрещено настройками разрешений пользователя."
         if safe_only and risk != "safe":
             return False, f"Действие «{step.action_name}» требует подтверждения (risk={risk}), пропущено в безопасном авто-режиме."
+        if bool(getattr(act, "enforce_authorization", False)) and risk != "safe":
+            return False, f"Действие «{step.action_name}» требует отдельного подтверждения и не запускается из workflow."
+        if self._executor is not None:
+            return self._executor(step.action_name, rargs, safe_only)
         try:
-            out = str(act.func(**rargs))
+            out = str(execute(step.action_name, rargs))
             return True, out
         except Exception as exc:
             return False, f"Ошибка шага {step.action_name}: {type(exc).__name__}: {exc}"
