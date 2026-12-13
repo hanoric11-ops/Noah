@@ -58,15 +58,18 @@ def resolve_selfdev_target(
     if resolved_rel.casefold() != rel.casefold():
         raise ValueError("self-development paths may not traverse symlinks")
 
-    if target.exists():
-        for protected_rel in PROTECTED_SELFDEV_PATHS:
+    for protected_rel in PROTECTED_SELFDEV_PATHS:
+        try:
             protected = (protected_root_path / protected_rel).resolve()
-            try:
-                aliases_protected = protected.exists() and target.samefile(protected)
-            except OSError:
-                continue
-            if aliases_protected:
-                raise PermissionError(
-                    f"File {rel} aliases protected file {protected_rel}"
-                )
+            aliases_protected = target.samefile(protected)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise PermissionError(
+                f"Cannot verify whether {rel} aliases protected file {protected_rel}"
+            ) from exc
+        if aliases_protected:
+            raise PermissionError(
+                f"File {rel} aliases protected file {protected_rel}"
+            )
     return target, rel

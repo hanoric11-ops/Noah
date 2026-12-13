@@ -188,6 +188,11 @@ def _sandbox_dir() -> str:
     return d
 
 
+def _selfdev_project_root() -> Path:
+    """Canonical project root used by proposal and patch path checks."""
+    return Path(__file__).resolve().parent.parent.parent
+
+
 def _runs_path() -> str:
     return os.path.join(_sandbox_dir(), RUNS_FILE)
 
@@ -513,6 +518,7 @@ def test_patch_in_sandbox(
     normalised_patch: dict[str, str] = {}
     seen_paths: set[str] = set()
     try:
+        project_root = _selfdev_project_root().resolve()
         patch_items = (patch_files or {}).items()
         for rel_raw, content in patch_items:
             rel = normalise_selfdev_path(rel_raw)
@@ -525,18 +531,65 @@ def test_patch_in_sandbox(
                     "ok": False,
                     "error": f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития.",
                 }
+            try:
+                resolve_selfdev_target(project_root, rel)
+            except (TypeError, ValueError, PermissionError) as exc:
+                return {
+                    "ok": False,
+                    "stage": "path_policy",
+                    "file": rel,
+                    "error": str(exc),
+                }
             normalised_patch[rel] = str(content)
-    except (AttributeError, TypeError, ValueError) as exc:
+    except (AttributeError, TypeError, ValueError, OSError) as exc:
         return {"ok": False, "error": f"Недопустимый путь патча: {exc}"}
 
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    staging = Path(_sandbox_dir()) / "selfupdate_test" / f"stage_{int(time.time() * 1000)}"
-    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        sandbox_root = Path(_sandbox_dir()).resolve()
+        staging_parent = sandbox_root / "selfupdate_test"
+        staging_parent.mkdir(parents=True, exist_ok=True)
+        if staging_parent.resolve(strict=True) != staging_parent:
+            return {
+                "ok": False,
+                "stage": "path_policy",
+                "error": "Каталог проверки патча не должен быть symlink.",
+            }
+    except (OSError, RuntimeError) as exc:
+        return {"ok": False, "stage": "error", "output": str(exc)}
+
+    staging: Path | None = None
+    for _attempt in range(16):
+        candidate = staging_parent / f"stage_{uuid.uuid4().hex}"
+        try:
+            candidate.mkdir(mode=0o700)
+            staging = candidate
+            break
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            return {"ok": False, "stage": "error", "output": str(exc)}
+    if staging is None:
+        return {"ok": False, "stage": "error", "output": "Не удалось выделить новый каталог проверки."}
+    try:
+        staging_root = staging.resolve(strict=True)
+        if staging_root.parent != staging_parent:
+            shutil.rmtree(staging, ignore_errors=True)
+            return {
+                "ok": False,
+                "stage": "path_policy",
+                "error": "Каталог проверки вышел за пределы песочницы.",
+            }
+    except (OSError, RuntimeError) as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return {"ok": False, "stage": "error", "output": str(exc)}
+
     written: list[str] = []
 
     try:
         for rel, content in normalised_patch.items():
-            dst = staging / rel
+            dst, _canonical_rel = resolve_selfdev_target(
+                staging_root, rel, protected_root=project_root,
+            )
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(content, encoding="utf-8")
             written.append(rel)
@@ -545,8 +598,8 @@ def test_patch_in_sandbox(
         for rel in written:
             if rel.endswith(".py"):
                 rc_c, out_c = _run_isolated_subprocess(
-                    [sys.executable, "-m", "py_compile", str(staging / rel)],
-                    str(staging),
+                    [sys.executable, "-m", "py_compile", str(staging_root / rel)],
+                    str(staging_root),
                     timeout=10,
                 )
                 if rc_c != 0:
@@ -555,12 +608,14 @@ def test_patch_in_sandbox(
         if not run_selftest:
             return {"ok": True, "stage": "py_compile", "files": written, "output": "Синтаксис проверен в песочнице."}
 
-        _write_network_guard_sitecustomize(str(staging))
-        env = _sanitized_sandbox_env(str(staging), allow_network=False, extra_pythonpath=[str(repo_root)])
-        boot_file = _write_sandbox_boot(str(staging), target_module="noah.mind.selftest")
+        _write_network_guard_sitecustomize(str(staging_root))
+        env = _sanitized_sandbox_env(
+            str(staging_root), allow_network=False, extra_pythonpath=[str(project_root)],
+        )
+        boot_file = _write_sandbox_boot(str(staging_root), target_module="noah.mind.selftest")
         rc, out = _run_isolated_subprocess(
             [sys.executable, boot_file],
-            str(staging),
+            str(staging_root),
             timeout=max(5, min(int(timeout or 30), 120)),
             env=env,
         )
@@ -577,7 +632,7 @@ def test_patch_in_sandbox(
         return {"ok": False, "stage": "error", "files": written, "output": f"{type(exc).__name__}: {exc}"}
     finally:
         try:
-            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(staging_root, ignore_errors=True)
         except Exception:
             pass
 
@@ -741,7 +796,7 @@ class EvolutionWorktree:
     def __init__(self, repo_root: Path | None = None, *, use_git: bool = False) -> None:
         self.repo_root = Path(repo_root or Path(__file__).resolve().parent.parent.parent).resolve()
         self.use_git = bool(use_git)
-        self.wt_dir = Path(_sandbox_dir()) / "worktrees" / f"wt_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        self.wt_dir = Path(_sandbox_dir()).resolve() / "worktrees" / f"wt_{uuid.uuid4().hex}"
         self._git_created = False
         self.written_files: list[str] = []
 
@@ -768,7 +823,11 @@ class EvolutionWorktree:
             resolve_selfdev_target(self.repo_root, rel)
             normalised_patch[rel] = str(content)
 
-        self.wt_dir.parent.mkdir(parents=True, exist_ok=True)
+        self.wt_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.wt_dir.parent.resolve(strict=True) != self.wt_dir.parent:
+            raise ValueError("Worktree directory must not traverse symlinks")
+        if self.wt_dir.exists() or self.wt_dir.is_symlink():
+            raise FileExistsError("Worktree destination already exists")
         if self.use_git and (self.repo_root / ".git").exists():
             try:
                 rc, _ = _run_isolated_subprocess(
@@ -782,7 +841,11 @@ class EvolutionWorktree:
                 self._git_created = False
 
         if not self._git_created:
-            self.wt_dir.mkdir(parents=True, exist_ok=True)
+            self.wt_dir.mkdir(mode=0o700)
+            resolved_wt_dir = self.wt_dir.resolve(strict=True)
+            if resolved_wt_dir.parent != self.wt_dir.parent:
+                raise ValueError("Worktree directory escaped its trusted root")
+            self.wt_dir = resolved_wt_dir
             ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
             src_noah = self.repo_root / "noah"
             if src_noah.is_dir():

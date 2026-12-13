@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -217,6 +220,315 @@ def test_symlink_and_hardlink_aliases_cannot_reach_supervisor(tmp_path):
             encoding="utf-8",
         )
         result = engine.rollback_checkpoint(forged.name)
+        assert result["status"] == "error"
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    finally:
+        engine._ideas_conn.close()
+
+
+@pytest.mark.parametrize("destination", ("project_symlink", "project_hardlink", "state_hardlink"))
+def test_checkpoint_capture_does_not_reuse_aliased_destinations(
+    tmp_path, monkeypatch, destination,
+):
+    from noah.mind import evolution
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    supervisor = noah_dir / "supervisor.py"
+    feature = noah_dir / "feature.py"
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    feature.write_text("feature source\n", encoding="utf-8")
+
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    try:
+        created_at = 1_750_000_000.321
+        created_dt = datetime.fromtimestamp(created_at)
+        uuid_values = iter(("a" * 32, "b" * 32))
+        first_uuid = "a" * 32
+        second_uuid = "b" * 32
+        monkeypatch.setattr(
+            evolution, "time", SimpleNamespace(time=lambda: created_at),
+        )
+        monkeypatch.setattr(
+            evolution, "uuid",
+            SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(uuid_values))),
+        )
+        first_id = (
+            f"cp_{created_dt.strftime('%Y%m%d_%H%M%S')}_"
+            f"{int(created_at * 1000) % 1000:03d}_{first_uuid}"
+        )
+        second_id = (
+            f"cp_{created_dt.strftime('%Y%m%d_%H%M%S')}_"
+            f"{int(created_at * 1000) % 1000:03d}_{second_uuid}"
+        )
+        collision = engine.checkpoints_dir / first_id
+
+        if destination == "project_symlink":
+            staged = tmp_path / "staged-checkpoint"
+            staged_feature = staged / "files" / "noah" / "feature.py"
+            staged_feature.parent.mkdir(parents=True)
+            try:
+                staged_feature.symlink_to(supervisor)
+                collision.symlink_to(staged, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("filesystem does not support symlinks")
+            files = ["noah/feature.py"]
+        elif destination == "project_hardlink":
+            staged_feature = collision / "files" / "noah" / "feature.py"
+            staged_feature.parent.mkdir(parents=True)
+            try:
+                os.link(supervisor, staged_feature)
+            except OSError:
+                pytest.skip("filesystem does not support hardlinks")
+            files = ["noah/feature.py"]
+        else:
+            collision.mkdir()
+            try:
+                os.link(supervisor, collision / "evolution_state.json")
+            except OSError:
+                pytest.skip("filesystem does not support hardlinks")
+            (engine.dir / "evolution_state.json").write_text(
+                "mind state\n", encoding="utf-8",
+            )
+            files = []
+
+        checkpoint = engine.create_checkpoint(label="destination alias", files=files)
+        assert checkpoint["id"] == second_id
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+        if destination.startswith("project_"):
+            captured = engine.checkpoints_dir / second_id / "files" / "noah" / "feature.py"
+            assert captured.read_text(encoding="utf-8") == "feature source\n"
+        else:
+            captured = engine.checkpoints_dir / second_id / "evolution_state.json"
+            assert captured.read_text(encoding="utf-8") == "mind state\n"
+    finally:
+        engine._ideas_conn.close()
+
+
+def test_selfdev_target_fails_closed_if_protected_alias_check_is_denied(tmp_path, monkeypatch):
+    from noah.selfdev_paths import resolve_selfdev_target
+
+    root = tmp_path / "repo"
+    target = root / "noah" / "feature.py"
+    protected = root / "noah" / "supervisor.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("feature\n", encoding="utf-8")
+    protected.write_text("policy\n", encoding="utf-8")
+    original_samefile = Path.samefile
+
+    def denied_samefile(self, other):
+        if Path(self) == target or Path(other) == target:
+            raise PermissionError("stat denied")
+        return original_samefile(self, other)
+
+    monkeypatch.setattr(Path, "samefile", denied_samefile)
+    with pytest.raises(PermissionError, match="Cannot verify"):
+        resolve_selfdev_target(root, "noah/feature.py")
+
+
+@pytest.mark.parametrize("destination", ("staging_symlink", "staging_hardlink"))
+def test_sandbox_patch_staging_does_not_reuse_aliased_directories(
+    tmp_path, monkeypatch, destination,
+):
+    from noah.actions import sandbox
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    supervisor = noah_dir / "supervisor.py"
+    feature = noah_dir / "feature.py"
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    feature.write_text("feature source\n", encoding="utf-8")
+
+    sandbox_root = tmp_path / "sandbox"
+    staging_parent = sandbox_root / "selfupdate_test"
+    staging_parent.mkdir(parents=True)
+    first_uuid, second_uuid = "c" * 32, "d" * 32
+    fixed_time = 1_750_000_000.321
+    legacy_stage = staging_parent / f"stage_{int(fixed_time * 1000)}"
+    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(sandbox_root))
+    monkeypatch.setattr(sandbox, "_selfdev_project_root", lambda: repo)
+    monkeypatch.setattr(sandbox, "time", SimpleNamespace(time=lambda: fixed_time))
+    uuid_values = iter((first_uuid, second_uuid))
+    monkeypatch.setattr(
+        sandbox, "uuid",
+        SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(uuid_values))),
+    )
+
+    def plant_alias(stage: Path) -> None:
+        if destination == "staging_symlink":
+            planted = tmp_path / f"prepared-{stage.name}"
+            alias = planted / "noah" / "feature.py"
+            alias.parent.mkdir(parents=True)
+            alias.symlink_to(supervisor)
+            stage.symlink_to(planted, target_is_directory=True)
+        else:
+            alias = stage / "noah" / "feature.py"
+            alias.parent.mkdir(parents=True)
+            os.link(supervisor, alias)
+
+    try:
+        plant_alias(staging_parent / f"stage_{first_uuid}")
+        plant_alias(legacy_stage)
+    except (OSError, NotImplementedError):
+        pytest.skip(f"filesystem does not support {destination.split('_')[1]}")
+
+    result = sandbox.test_patch_in_sandbox(
+        {"noah/feature.py": "FEATURE = 7\n"},
+        run_selftest=False,
+    )
+    assert result["ok"] is True
+    assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    assert not (staging_parent / f"stage_{second_uuid}").exists()
+
+
+def test_sandbox_patch_rejects_source_hardlink_alias(tmp_path, monkeypatch):
+    from noah.actions import sandbox
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    supervisor = noah_dir / "supervisor.py"
+    alias = noah_dir / "feature_alias.py"
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    try:
+        os.link(supervisor, alias)
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    sandbox_root = tmp_path / "sandbox"
+    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(sandbox_root))
+    monkeypatch.setattr(sandbox, "_selfdev_project_root", lambda: repo)
+    result = sandbox.test_patch_in_sandbox(
+        {"noah/feature_alias.py": "FEATURE = 7\n"},
+        run_selftest=False,
+    )
+    assert result["ok"] is False
+    assert result["stage"] == "path_policy"
+    assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    assert not (sandbox_root / "selfupdate_test").exists()
+
+
+def test_worktree_does_not_reuse_preexisting_symlink_directory(tmp_path):
+    from noah.actions.sandbox import EvolutionWorktree
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    supervisor = noah_dir / "supervisor.py"
+    feature = noah_dir / "feature.py"
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    feature.write_text("feature source\n", encoding="utf-8")
+
+    prepared = tmp_path / "prepared-worktree"
+    prepared_feature = prepared / "noah" / "feature.py"
+    prepared_feature.parent.mkdir(parents=True)
+    try:
+        os.link(supervisor, prepared_feature)
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    worktree_dir = tmp_path / "worktrees" / "malicious-link"
+    worktree_dir.parent.mkdir()
+    try:
+        worktree_dir.symlink_to(prepared, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not support symlinks")
+
+    with EvolutionWorktree(repo_root=repo) as worktree:
+        worktree.wt_dir = worktree_dir
+        with pytest.raises(FileExistsError):
+            worktree.create({"noah/new_feature.py": "FEATURE = 1\n"})
+    assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+
+
+@pytest.mark.parametrize("alias_kind", ("symlink", "hardlink"))
+def test_evolution_state_writer_cannot_follow_supervisor_alias(
+    tmp_path, monkeypatch, alias_kind,
+):
+    import noah.atomic_io as atomic_io
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    supervisor = repo / "noah" / "supervisor.py"
+    supervisor.parent.mkdir(parents=True)
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    state_path = engine.dir / "evolution_state.json"
+    try:
+        try:
+            if alias_kind == "symlink":
+                state_path.symlink_to(supervisor)
+            else:
+                os.link(supervisor, state_path)
+        except (OSError, NotImplementedError):
+            pytest.skip(f"filesystem does not support {alias_kind}s")
+
+        def fail_atomic_write(*_args, **_kwargs):
+            raise OSError("atomic writer unavailable")
+
+        monkeypatch.setattr(atomic_io, "atomic_write_text", fail_atomic_write)
+        engine._save_state({"evolve": True})
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    finally:
+        engine._ideas_conn.close()
+
+
+def test_mind_database_hardlink_to_supervisor_is_rejected(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    supervisor = repo / "noah" / "supervisor.py"
+    supervisor.parent.mkdir(parents=True)
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    mind_dir = tmp_path / "mind"
+    mind_dir.mkdir()
+    try:
+        os.link(supervisor, mind_dir / "ideas.db")
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    with pytest.raises(PermissionError):
+        EvolutionEngine(mind_dir=mind_dir, base_dir=repo)
+    assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+
+
+def test_idea_proposal_output_rejects_supervisor_hardlink(tmp_path, monkeypatch):
+    from noah.mind import evolution
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    supervisor = repo / "noah" / "supervisor.py"
+    supervisor.parent.mkdir(parents=True)
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    try:
+        idea_id = engine.idea_add("Test idea", "Safe proposal output")
+        fixed_time = datetime(2026, 12, 2, 12, 30, 0)
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(
+                    fixed_time.year, fixed_time.month, fixed_time.day,
+                    fixed_time.hour, fixed_time.minute, fixed_time.second,
+                    tzinfo=tz,
+                )
+
+        monkeypatch.setattr(
+            evolution, "_dt", SimpleNamespace(datetime=FixedDateTime),
+        )
+        proposal = engine.proposals_dir / (
+            f"idea_{int(idea_id):04d}_{fixed_time.strftime('%Y%m%d_%H%M%S')}.md"
+        )
+        try:
+            os.link(supervisor, proposal)
+        except OSError:
+            pytest.skip("filesystem does not support hardlinks")
+
+        result = engine.idea_approve(idea_id)
         assert result["status"] == "error"
         assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
     finally:

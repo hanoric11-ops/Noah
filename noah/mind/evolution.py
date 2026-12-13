@@ -22,6 +22,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -97,7 +98,8 @@ class EvolutionEngine:
         self._busy = threading.Lock()            # один самоанализ за раз
         self._state_lock = threading.RLock()
         self._last_user_activity = 0.0           # когда пользователь последний раз писал в чат
-        self._ideas_conn = sqlite3.connect(str(self.dir / "ideas.db"),
+        ideas_db = self._resolve_private_target("ideas.db")
+        self._ideas_conn = sqlite3.connect(str(ideas_db),
                                            timeout=10, check_same_thread=False)
         self._ideas_conn.execute("""
             CREATE TABLE IF NOT EXISTS ideas (
@@ -118,21 +120,40 @@ class EvolutionEngine:
     def _state_path(self) -> Path:
         return self.dir / "evolution_state.json"
 
+    def _resolve_private_target(self, value: object) -> Path:
+        """Resolve a Mind data path without allowing protected-code aliases."""
+        project_root = (
+            self.base_dir or Path(__file__).resolve().parent.parent.parent
+        ).resolve()
+        target, _relative = resolve_selfdev_target(
+            self.dir, value, protected_root=project_root,
+        )
+        return target
+
     def _load_state(self) -> dict:
         with self._state_lock:
             try:
-                return json.loads(self._state_path().read_text(encoding="utf-8"))
+                state_path = self._resolve_private_target("evolution_state.json")
+                return json.loads(state_path.read_text(encoding="utf-8"))
             except Exception:
                 return {}
 
     def _save_state(self, state: dict) -> None:
         with self._state_lock:
+            try:
+                state_path = self._resolve_private_target("evolution_state.json")
+            except (TypeError, ValueError, PermissionError):
+                return
             payload = json.dumps(state, ensure_ascii=False, indent=1)
             try:
                 from noah.atomic_io import atomic_write_text
-                atomic_write_text(self._state_path(), payload, encoding="utf-8")
+                atomic_write_text(state_path, payload, encoding="utf-8")
             except Exception:
-                self._state_path().write_text(payload, encoding="utf-8")
+                try:
+                    fallback_path = self._resolve_private_target("evolution_state.json")
+                except (TypeError, ValueError, PermissionError):
+                    return
+                fallback_path.write_text(payload, encoding="utf-8")
 
     def set_evolve(self, on: bool) -> dict:
         with self._state_lock:
@@ -565,13 +586,17 @@ class EvolutionEngine:
                 "ВЫВОД: выполнен локальный самоанализ с профильно-изолированными "
                 "агрегатами; подробности находятся в летописи активного профиля."
             )
-        path = self.reviews_dir / f"{stamp}.md"
-        path.write_text(
-            f"# Самоанализ Ной — {stamp}\n\n- триггер: {trigger}\n"
-            f"- версия: {self.version}\n\n## Факты\n```json\n"
-            + json.dumps(archived_facts, ensure_ascii=False, indent=1)
-            + "\n```\n\n## Размышление\n" + archived_report_body + "\n",
-            encoding="utf-8")
+        try:
+            path = self._resolve_private_target(f"reviews/{stamp}.md")
+        except (OSError, RuntimeError, TypeError, ValueError):
+            path = None
+        if path is not None:
+            path.write_text(
+                f"# Самоанализ Ной — {stamp}\n\n- триггер: {trigger}\n"
+                f"- версия: {self.version}\n\n## Факты\n```json\n"
+                + json.dumps(archived_facts, ensure_ascii=False, indent=1)
+                + "\n```\n\n## Размышление\n" + archived_report_body + "\n",
+                encoding="utf-8")
         self._prune_reviews()
 
         # Обычные уроки → долговременная память. Usage-инсайты остаются только
@@ -774,13 +799,18 @@ class EvolutionEngine:
                 (int(idea_id),)).fetchone()
             if not row:
                 return {"status": "error", "message": "Нет такой идеи"}
+            stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            try:
+                p = self._resolve_private_target(
+                    f"proposals/idea_{int(idea_id):04d}_{stamp}.md",
+                )
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return {"status": "error", "message": "Небезопасный путь файла предложения."}
             self._ideas_conn.execute(
                 "UPDATE ideas SET status = 'одобрена', decided = ?, note = ? "
                 "WHERE id = ?",
                 (time.time(), f"одобрил: {by}", int(idea_id)))
             self._ideas_conn.commit()
-        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        p = self.proposals_dir / f"idea_{int(idea_id):04d}_{stamp}.md"
         p.write_text(
             f"# Предложение №{int(idea_id)}: {row[0]}\n\n"
             f"- автор: {row[2]}\n- одобрил: {by}\n- статус: ОДОБРЕНО\n\n"
@@ -861,10 +891,32 @@ class EvolutionEngine:
     def create_checkpoint(self, label: str = "auto",
                           files: list[str] | None = None) -> dict:
         """Сохранить атомарный чекпоинт состояния саморазвития и выбранных файлов."""
-        cp_id = f"cp_{_dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 1000:03d}"
-        cp_dir = self.checkpoints_dir / cp_id
-        cp_files_dir = cp_dir / "files"
-        cp_files_dir.mkdir(parents=True, exist_ok=True)
+        created_at = time.time()
+        created_dt = _dt.datetime.fromtimestamp(created_at)
+        checkpoints_root = self.checkpoints_dir.resolve()
+        cp_id = ""
+        cp_dir = self.checkpoints_dir
+        for _attempt in range(16):
+            cp_id = (
+                f"cp_{created_dt.strftime('%Y%m%d_%H%M%S')}_"
+                f"{int(created_at * 1000) % 1000:03d}_{uuid.uuid4().hex}"
+            )
+            cp_dir = self.checkpoints_dir / cp_id
+            try:
+                # Exclusive creation prevents reusing an attacker-prepared
+                # checkpoint directory, symlink, or hard-linked destination.
+                cp_dir.mkdir(mode=0o700)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise RuntimeError("Could not allocate a unique checkpoint directory")
+
+        cp_root = cp_dir.resolve(strict=True)
+        if cp_root.parent != checkpoints_root:
+            raise ValueError("Checkpoint directory escaped its trusted root")
+        cp_files_dir = cp_root / "files"
+        cp_files_dir.mkdir(mode=0o700)
 
         root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
         targets: list[str] = []
@@ -877,7 +929,9 @@ class EvolutionEngine:
                 sp, _state_rel = resolve_selfdev_target(
                     self.dir, sf, protected_root=root,
                 )
-                state_dst, _checkpoint_rel = resolve_selfdev_target(cp_dir, sf)
+                state_dst, _checkpoint_rel = resolve_selfdev_target(
+                    cp_root, sf, protected_root=root,
+                )
             except (TypeError, ValueError, PermissionError):
                 continue
             if sp.is_file():
@@ -903,7 +957,12 @@ class EvolutionEngine:
                 continue
             if not src.is_file():
                 continue
-            dst = cp_files_dir / rel
+            try:
+                dst, _checkpoint_rel = resolve_selfdev_target(
+                    cp_root, f"files/{rel}", protected_root=root,
+                )
+            except (TypeError, ValueError, PermissionError):
+                continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             data = src.read_bytes()
             dst.write_bytes(data)
@@ -913,13 +972,16 @@ class EvolutionEngine:
         meta = {
             "id": cp_id,
             "label": str(label or "auto")[:80],
-            "created": time.time(),
-            "created_iso": _iso(time.time()),
+            "created": created_at,
+            "created_iso": _iso(created_at),
             "version": self.version,
             "files": targets,
             "hashes": manifest_hashes,
         }
-        (cp_dir / "checkpoint.json").write_text(
+        manifest_path, _manifest_rel = resolve_selfdev_target(
+            cp_root, "checkpoint.json", protected_root=root,
+        )
+        manifest_path.write_text(
             json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         self._prune_checkpoints(keep=12)
@@ -1141,7 +1203,19 @@ class EvolutionEngine:
 
         ok = bool(sup_res.get("ok")) and triad.get("verdict") in ("approve", "needs_review")
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        prop_file = self.proposals_dir / f"verified_patch_{stamp}.md"
+        try:
+            prop_file = self._resolve_private_target(
+                f"proposals/verified_patch_{stamp}.md",
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return {
+                "status": "error",
+                "ok": False,
+                "checkpoint_id": cp["id"],
+                "triad": triad,
+                "supervisor": sup_res,
+                "message": "Небезопасный путь файла предложения.",
+            }
         prop_file.write_text(
             f"# Проверенный патч саморазвития: {title}\n\n"
             f"- Чекпоинт до проверки: `{cp['id']}`\n"
@@ -1365,14 +1439,16 @@ class UpdateRecovery:
 
     def load(self) -> dict:
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            path = self._engine._resolve_private_target("recovery_state.json")
+            data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
     def save(self, data: dict) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        path = self._engine._resolve_private_target("recovery_state.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def mark_update_begin(self, checkpoint_id: str, label: str = "update") -> dict:
         st = {
