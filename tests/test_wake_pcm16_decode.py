@@ -64,6 +64,28 @@ def test_vectorized_native_pcm_sums_match_numpy_for_full_range_samples():
     assert abs(decimated_rms - expected_decimated_rms) < 0.002
 
 
+def test_pcm_decode_uses_native_at_configured_sample_limit(monkeypatch):
+    import pytest
+
+    from noah import native_core
+
+    native_calls = []
+
+    def _unexpected_native_call(*_args):
+        native_calls.append(True)
+        raise AssertionError("configured PCM decode limit should use Native Core")
+
+    monkeypatch.setattr(
+        native_core._NAT,
+        "io_pcm16le_to_float32_with_rms",
+        _unexpected_native_call,
+    )
+    sample_count = native_core._NATIVE_PCM_DECODE_MAX_SAMPLES
+    with pytest.raises(AssertionError, match="configured PCM decode limit"):
+        native_core.pcm16le_to_float32_with_rms(b"\x01\x00" * sample_count)
+    assert native_calls == [True]
+
+
 def test_oversized_pcm_frames_use_numpy_instead_of_scalar_native_kernels(monkeypatch):
     import numpy as np
 
