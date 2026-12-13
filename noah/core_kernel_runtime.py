@@ -23,6 +23,11 @@ from noah.cores.adapters import (
 )
 
 
+_KNOWN_KERNEL_NAMES = {
+    "main", "supervisor", "selfdev", "usage", "gateway", "index", "voice", "remote",
+}
+
+
 class CoreKernelManager:
     """Tracks live kernel adapters/handles and produces non-secret snapshots."""
 
@@ -217,6 +222,87 @@ class CoreKernelManager:
     def snapshots(self) -> dict[str, dict[str, Any]]:
         names = set(self._meta.keys()) | set(self._adapters.keys()) | {"main"}
         return {name: self.snapshot(name) for name in sorted(names)}
+
+    def _control_guard(self, name: str, op: str) -> dict[str, Any] | None:
+        key = str(name or "").strip().lower()
+        if not key:
+            return {"ok": False, "name": key, "op": op, "error": "empty_name"}
+        if key == "main" and op in ("start", "stop", "restart"):
+            return {"ok": False, "name": key, "op": op, "error": "main_kernel_control_denied"}
+        known = key in _KNOWN_KERNEL_NAMES or key in self._adapters or key in self._meta
+        if not known:
+            return {"ok": False, "name": key, "op": op, "error": "unknown_kernel"}
+        return None
+
+    def start_kernel(self, name: str) -> dict[str, Any]:
+        op = "start"
+        guard = self._control_guard(name, op)
+        if guard:
+            return guard
+        key = str(name).strip().lower()
+        adapter = self._ensure_adapter(key)
+        return adapter.start()
+
+    def stop_kernel(self, name: str) -> dict[str, Any]:
+        op = "stop"
+        guard = self._control_guard(name, op)
+        if guard:
+            return guard
+        key = str(name).strip().lower()
+        adapter = self._ensure_adapter(key)
+        return adapter.stop()
+
+    def restart_kernel(self, name: str) -> dict[str, Any]:
+        op = "restart"
+        guard = self._control_guard(name, op)
+        if guard:
+            return guard
+        key = str(name).strip().lower()
+        adapter = self._ensure_adapter(key)
+        return adapter.restart()
+
+    def ensure_running(self, name: str) -> dict[str, Any]:
+        """Start kernel only when it is not already running. Safe/idempotent."""
+        op = "ensure_running"
+        key = str(name or "").strip().lower()
+        if not key:
+            return {"ok": False, "name": key, "op": op, "error": "empty_name"}
+        known = key in _KNOWN_KERNEL_NAMES or key in self._adapters or key in self._meta
+        if not known:
+            return {"ok": False, "name": key, "op": op, "error": "unknown_kernel"}
+        snap = self.snapshot(key)
+        if key == "main":
+            return {"ok": True, "name": key, "op": op, "already_running": True, "snapshot": snap}
+        if bool(snap.get("running")):
+            return {"ok": True, "name": key, "op": op, "already_running": True, "snapshot": snap}
+        adapter = self._ensure_adapter(key)
+        if not adapter.can_start():
+            # Not startable by manager (e.g. in-process kernels) — report status, don't fail hard.
+            return {"ok": True, "name": key, "op": op, "already_running": bool(snap.get("running")), "noop": True, "reason": "not_startable", "snapshot": snap}
+        res = adapter.start()
+        if isinstance(res, dict):
+            res["op"] = op
+        return res
+
+    def control_kernel(self, name: str, op: str) -> dict[str, Any]:
+        op_n = str(op or "").strip().lower()
+        key = str(name or "").strip().lower()
+        if op_n == "status":
+            if not key:
+                return {"ok": False, "name": key, "op": op_n, "error": "empty_name"}
+            known = key in _KNOWN_KERNEL_NAMES or key in self._adapters or key in self._meta
+            if not known:
+                return {"ok": False, "name": key, "op": op_n, "error": "unknown_kernel"}
+            return {"ok": True, "name": key, "op": op_n, "snapshot": self.snapshot(key)}
+        if op_n == "start":
+            return self.start_kernel(name)
+        if op_n == "stop":
+            return self.stop_kernel(name)
+        if op_n == "restart":
+            return self.restart_kernel(name)
+        if op_n == "ensure_running":
+            return self.ensure_running(name)
+        return {"ok": False, "name": key, "op": op_n, "error": "unsupported_op"}
 
 
 _CURRENT_MANAGER: CoreKernelManager | None = None

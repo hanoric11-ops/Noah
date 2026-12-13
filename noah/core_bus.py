@@ -92,6 +92,7 @@ _KNOWN_TYPES = frozenset((
     "support.flush", "support.clear", "support.save_settings",
     # модульный реестр ядер (main/supervisor/selfdev/usage/remote)
     "cores.status",
+    "cores.control",
 ))
 
 

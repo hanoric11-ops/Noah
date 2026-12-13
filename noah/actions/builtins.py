@@ -21,6 +21,7 @@ from . import studio as _studio  # noqa: E402,F401  (внутренняя сту
 from . import appgen as _appgen  # noqa: E402,F401  (генератор приложений)
 from . import archmap as _archmap  # noqa: E402,F401  (карта архитектуры)
 from . import cores as _cores  # noqa: E402,F401  (статус модульных ядер)
+from . import cores_control as _cores_control  # noqa: E402,F401  (lifecycle ядер)
 from . import sandbox as _sandbox  # noqa: E402,F401  (песочница)
 from . import cleanup as _cleanup  # noqa: E402,F401  (аналитика и чистка диска)
 from . import office as _office  # noqa: E402,F401  (офис-файлы Word/Excel/PowerPoint/PDF)

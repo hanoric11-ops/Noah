@@ -665,6 +665,13 @@ class SelfDevCoreClient:
             self._closed = True
             self._stop_locked()
 
+    def restart(self) -> bool:
+        """Stop worker and start a fresh one (clears closed state)."""
+        with self._lifecycle_lock:
+            self._stop_locked(force=True)
+            self._closed = False
+            return self._ensure_started()
+
     def __enter__(self) -> "SelfDevCoreClient":
         return self
 

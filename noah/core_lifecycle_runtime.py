@@ -68,6 +68,7 @@ def stop_core(
         except Exception:
             pass
         self._supervisor_proc = None
+        self._supervisor_ipc = None
 
     if getattr(self, "_selfdev_evolution", None) is not None:
         try:

@@ -55,6 +55,32 @@ class KernelAdapter:
     def handle(self) -> Any:
         return None
 
+    def can_start(self) -> bool:
+        return False
+
+    def can_stop(self) -> bool:
+        return False
+
+    def start(self) -> dict[str, Any]:
+        return {"ok": False, "name": self.name, "op": "start", "error": "not_supported"}
+
+    def stop(self) -> dict[str, Any]:
+        return {"ok": False, "name": self.name, "op": "stop", "error": "not_supported"}
+
+    def restart(self) -> dict[str, Any]:
+        sr = self.stop()
+        if not sr.get("ok") and sr.get("error") not in ("already_stopped", "not_running"):
+            # continue to start attempt only for soft failures? no, be explicit
+            pass
+        st = self.start()
+        return {
+            "ok": bool(st.get("ok")),
+            "name": self.name,
+            "op": "restart",
+            "stop": sr,
+            "start": st,
+        }
+
 
 class MainProcessAdapter(KernelAdapter):
     name = "main"
@@ -106,6 +132,58 @@ class HandleKernelAdapter(KernelAdapter):
 
     def handle(self) -> Any:
         return self._handle
+
+    def can_start(self) -> bool:
+        h = self._handle
+        return bool(h is not None and callable(getattr(h, "start", None)))
+
+    def can_stop(self) -> bool:
+        h = self._handle
+        return bool(h is not None and (callable(getattr(h, "close", None)) or callable(getattr(h, "stop", None))))
+
+    def start(self) -> dict[str, Any]:
+        h = self._handle
+        if h is None:
+            return {"ok": False, "name": self.name, "op": "start", "error": "no_handle"}
+        fn = getattr(h, "start", None)
+        if not callable(fn):
+            return {"ok": False, "name": self.name, "op": "start", "error": "not_supported"}
+        try:
+            res = fn()
+            ok = True if res is None else bool(res)
+            return {"ok": ok, "name": self.name, "op": "start", "result": res if isinstance(res, (bool, int, str)) else None}
+        except Exception as e:
+            return {"ok": False, "name": self.name, "op": "start", "error": f"{type(e).__name__}: {e}"}
+
+    def stop(self) -> dict[str, Any]:
+        h = self._handle
+        if h is None:
+            return {"ok": False, "name": self.name, "op": "stop", "error": "no_handle"}
+        fn = getattr(h, "close", None)
+        if not callable(fn):
+            fn = getattr(h, "stop", None)
+        if not callable(fn):
+            return {"ok": False, "name": self.name, "op": "stop", "error": "not_supported"}
+        try:
+            res = fn()
+            ok = True if res is None else bool(res)
+            return {"ok": ok, "name": self.name, "op": "stop", "result": res if isinstance(res, (bool, int, str)) else None}
+        except Exception as e:
+            return {"ok": False, "name": self.name, "op": "stop", "error": f"{type(e).__name__}: {e}"}
+
+    def restart(self) -> dict[str, Any]:
+        h = self._handle
+        if h is None:
+            return {"ok": False, "name": self.name, "op": "restart", "error": "no_handle"}
+        fn = getattr(h, "restart", None)
+        if callable(fn):
+            try:
+                res = fn()
+                ok = True if res is None else bool(res)
+                return {"ok": ok, "name": self.name, "op": "restart", "result": res if isinstance(res, (bool, int, str)) else None}
+            except Exception as e:
+                return {"ok": False, "name": self.name, "op": "restart", "error": f"{type(e).__name__}: {e}"}
+        return super().restart()
 
     def snapshot(self) -> dict[str, Any]:
         h = self._handle
@@ -180,6 +258,8 @@ class SupervisorProcAdapter(KernelAdapter):
     def __init__(self, proc: Any = None, ipc_client: Any = None) -> None:
         self._proc = proc
         self._ipc_client = ipc_client
+        self._start_fn = None
+        self._stop_fn = None
 
     def set_proc(self, proc: Any) -> None:
         self._proc = proc
@@ -187,8 +267,58 @@ class SupervisorProcAdapter(KernelAdapter):
     def set_ipc_client(self, client: Any) -> None:
         self._ipc_client = client
 
+    def set_controller(self, *, start_fn=None, stop_fn=None) -> None:
+        if start_fn is not None:
+            self._start_fn = start_fn
+        if stop_fn is not None:
+            self._stop_fn = stop_fn
+
     def handle(self) -> Any:
         return self._proc or self._ipc_client
+
+    def can_start(self) -> bool:
+        return callable(self._start_fn)
+
+    def can_stop(self) -> bool:
+        return callable(self._stop_fn) or self._proc is not None
+
+    def start(self) -> dict[str, Any]:
+        fn = self._start_fn
+        if not callable(fn):
+            return {"ok": False, "name": self.name, "op": "start", "error": "not_supported"}
+        try:
+            res = fn()
+            if isinstance(res, dict):
+                out = {"name": self.name, "op": "start", **res}
+                out.setdefault("ok", False)
+                return out
+            ok = True if res is None else bool(res)
+            return {"ok": ok, "name": self.name, "op": "start"}
+        except Exception as e:
+            return {"ok": False, "name": self.name, "op": "start", "error": f"{type(e).__name__}: {e}"}
+
+    def stop(self) -> dict[str, Any]:
+        fn = self._stop_fn
+        if callable(fn):
+            try:
+                res = fn()
+                if isinstance(res, dict):
+                    out = {"name": self.name, "op": "stop", **res}
+                    out.setdefault("ok", False)
+                    return out
+                ok = True if res is None else bool(res)
+                return {"ok": ok, "name": self.name, "op": "stop"}
+            except Exception as e:
+                return {"ok": False, "name": self.name, "op": "stop", "error": f"{type(e).__name__}: {e}"}
+        proc = self._proc
+        if proc is None:
+            return {"ok": False, "name": self.name, "op": "stop", "error": "no_handle"}
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+            return {"ok": True, "name": self.name, "op": "stop"}
+        except Exception as e:
+            return {"ok": False, "name": self.name, "op": "stop", "error": f"{type(e).__name__}: {e}"}
 
     def snapshot(self) -> dict[str, Any]:
         proc = self._proc

@@ -159,3 +159,243 @@ def test_manager_register_adapter():
     snap = mgr.snapshot("usage")
     assert snap["source"] == "live_handle"
     assert snap["pid"] == 77
+
+
+class _FakeLifecycleHandle:
+    def __init__(self):
+        self.started = 0
+        self.closed = 0
+        self.restarted = 0
+        self.running = False
+        self.pid = 555
+
+    def start(self):
+        self.started += 1
+        self.running = True
+        return True
+
+    def close(self):
+        self.closed += 1
+        self.running = False
+        return None
+
+    def restart(self):
+        self.restarted += 1
+        self.running = True
+        return True
+
+    def status(self):
+        return {"name": "selfdev", "running": self.running, "pid": self.pid if self.running else None}
+
+
+
+
+def test_handle_kernel_adapter_start_stop_restart():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    h = _FakeLifecycleHandle()
+    ad = HandleKernelAdapter("selfdev", h, kind="selfdev")
+    s = ad.start()
+    assert s["ok"] is True
+    assert s["op"] == "start"
+    assert h.started == 1
+    assert h.running is True
+
+    st = ad.stop()
+    assert st["ok"] is True
+    assert st["op"] == "stop"
+    assert h.closed == 1
+    assert h.running is False
+
+    r = ad.restart()
+    assert r["ok"] is True
+    assert r["op"] == "restart"
+    # restart() method exists on handle -> used directly
+    assert h.restarted == 1
+
+
+def test_handle_kernel_adapter_restart_fallback_stop_start():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    class H:
+        def __init__(self):
+            self.started = 0
+            self.closed = 0
+            self.running = True
+
+        def start(self):
+            self.started += 1
+            self.running = True
+            return True
+
+        def close(self):
+            self.closed += 1
+            self.running = False
+            return True
+
+        def status(self):
+            return {"running": self.running}
+
+    h = H()
+    ad = HandleKernelAdapter("usage", h, kind="usage")
+    # no restart() method -> fallback to stop+start
+    res = ad.restart()
+    assert res["ok"] is True
+    assert h.closed == 1
+    assert h.started == 1
+    assert res["op"] == "restart"
+
+
+def test_handle_kernel_adapter_no_handle_errors():
+    from noah.cores.adapters import HandleKernelAdapter
+
+    ad = HandleKernelAdapter("selfdev", None)
+    assert ad.start()["ok"] is False
+    assert ad.start()["error"] == "no_handle"
+    assert ad.stop()["ok"] is False
+    assert ad.restart()["ok"] is False
+
+
+def test_manager_control_kernel_lifecycle():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    h = _FakeLifecycleHandle()
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", h, kind="selfdev", process_isolated=True)
+
+    r = mgr.control_kernel("selfdev", "status")
+    assert r["ok"] is True
+    assert r["op"] == "status"
+    assert r["snapshot"]["name"] == "selfdev"
+
+    r = mgr.control_kernel("selfdev", "start")
+    assert r["ok"] is True
+    assert h.started == 1
+
+    r = mgr.control_kernel("selfdev", "stop")
+    assert r["ok"] is True
+    assert h.closed == 1
+
+    r = mgr.control_kernel("selfdev", "restart")
+    assert r["ok"] is True
+    assert h.restarted == 1
+
+
+def test_manager_control_main_protected_and_ensure_running():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    for op in ("start", "stop", "restart"):
+        r = mgr.control_kernel("main", op)
+        assert r["ok"] is False
+        assert r["error"] == "main_kernel_control_denied"
+
+    r = mgr.control_kernel("main", "ensure_running")
+    assert r["ok"] is True
+    assert r["already_running"] is True
+    assert r["snapshot"]["name"] == "main"
+
+
+def test_manager_control_unknown_and_unsupported_op():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    r = mgr.control_kernel("nope", "status")
+    assert r["ok"] is False
+    assert r["error"] == "unknown_kernel"
+
+    r = mgr.control_kernel("selfdev", "reboot")
+    assert r["ok"] is False
+    assert r["error"] == "unsupported_op"
+
+
+def test_manager_ensure_running_idempotent_and_noop_for_nonstartable():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    # running handle -> already_running
+    h = _FakeLifecycleHandle()
+    h.running = True
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", h, kind="selfdev", process_isolated=True)
+    r = mgr.ensure_running("selfdev")
+    assert r["ok"] is True
+    assert r["already_running"] is True
+    assert h.started == 0
+
+    # not startable (no handle) -> noop
+    mgr2 = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr2.register("gateway", kind="gateway", process_isolated=False)
+    r2 = mgr2.ensure_running("gateway")
+    assert r2["ok"] is True
+    assert r2.get("noop") is True
+    assert r2.get("reason") == "not_startable"
+
+
+def test_supervisor_proc_adapter_controller():
+    from noah.cores.adapters import SupervisorProcAdapter
+
+    calls = []
+
+    def start():
+        calls.append("start")
+        return {"ok": True, "pid": 999}
+
+    def stop():
+        calls.append("stop")
+        return {"ok": True}
+
+    ad = SupervisorProcAdapter()
+    assert ad.can_start() is False
+    ad.set_controller(start_fn=start, stop_fn=stop)
+    assert ad.can_start() is True
+    assert ad.can_stop() is True
+
+    r = ad.start()
+    assert r["ok"] is True
+    assert r.get("pid") == 999
+    r = ad.stop()
+    assert r["ok"] is True
+    r = ad.restart()
+    assert r["ok"] is True
+    # restart = stop + start
+    assert calls == ["start", "stop", "stop", "start"]
+
+
+def test_cores_control_action_status_and_errors():
+    from noah.actions.cores_control import cores_control
+    from noah.core_kernel_runtime import CoreKernelManager, set_current_kernel_manager
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("usage", _FakeLifecycleHandle(), kind="usage", process_isolated=True)
+    set_current_kernel_manager(mgr)
+    try:
+        out = cores_control("usage", "status")
+        assert "ядро=usage" in out
+        assert "op=status" in out
+
+        out2 = cores_control("bad", "status")
+        assert "Неизвестное ядро" in out2
+
+        out3 = cores_control("usage", "boom")
+        assert "Неизвестная операция" in out3
+    finally:
+        set_current_kernel_manager(None)
+
+
+def test_cores_control_action_lifecycle():
+    from noah.actions.cores_control import cores_control
+    from noah.core_kernel_runtime import CoreKernelManager, set_current_kernel_manager
+
+    h = _FakeLifecycleHandle()
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("usage", h, kind="usage", process_isolated=True)
+    set_current_kernel_manager(mgr)
+    try:
+        out = cores_control("usage", "start")
+        assert "ok=True" in out
+        assert h.started == 1
+        out = cores_control("usage", "stop")
+        assert "ok=True" in out
+        assert h.closed == 1
+    finally:
+        set_current_kernel_manager(None)
