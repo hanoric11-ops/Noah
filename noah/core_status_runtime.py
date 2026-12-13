@@ -14,6 +14,11 @@ def stats_payload(
     """Собрать единую статистику состояния ядра для панели и чипов Главной."""
     self = core
     time = time_module
+    try:
+        from noah.cores import core_statuses
+        _cores = core_statuses(probe_health=False)
+    except Exception:
+        _cores = []
     _st = self._memory.stats() if self._memory is not None else {}
     _rm = self._reminders.pending(limit=1000) if self._reminders else []
     _acts = len(self._tools_schema) if self._tools_schema else 0
@@ -67,6 +72,7 @@ def stats_payload(
         "screen": _sc,
         "brain": chat_model_label(self),
         "mood_state": _mood_snap,
+        "cores": _cores,
     }
 
 

@@ -982,7 +982,7 @@ def test_core_reexports_shared_bus_protocol_contracts():
 
 def test_native_core_domains_depend_only_on_shared_registry():
     package = ROOT / "noah" / "_native_core"
-    domains = ("audio.py", "index.py", "game.py")
+    domains = ("audio.py", "index.py", "game.py", "text.py")
     for name in domains:
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
