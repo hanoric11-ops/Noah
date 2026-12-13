@@ -118,7 +118,10 @@ def process_non_chat_message(
         try:
             from noah.core_cores_runtime import cores_status_payload
 
-            result = cores_status_payload(content)
+            result = cores_status_payload(
+                content,
+                kernel_manager=getattr(self, "_kernel_manager", None),
+            )
         except Exception as exc:
             result = {"status": "error", "message": f"cores.status: {exc}"}
 

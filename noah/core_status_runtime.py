@@ -17,7 +17,10 @@ def stats_payload(
     try:
         from noah.core_cores_runtime import cores_status_payload
 
-        _cores = cores_status_payload(probe_health=False).get("cores", [])
+        _cores = cores_status_payload(
+            probe_health=False,
+            kernel_manager=getattr(self, "_kernel_manager", None),
+        ).get("cores", [])
     except Exception:
         _cores = []
     _st = self._memory.stats() if self._memory is not None else {}

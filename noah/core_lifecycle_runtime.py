@@ -82,6 +82,15 @@ def stop_core(
         except Exception:
             pass
         self._selfdev_usage = None
+    try:
+        km = getattr(self, "_kernel_manager", None)
+        if km is not None:
+            km.clear_handle("selfdev")
+            km.clear_handle("usage")
+            km.clear_handle("supervisor")
+            km.clear_handle("supervisor_proc")
+    except Exception:
+        pass
     for store in (getattr(self, "_personal", None), getattr(self, "_reminders", None)):
         if store is not None:
             try:

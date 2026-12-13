@@ -208,6 +208,11 @@ class NoahCore:
         _data_dir = self._initialize_storage()
         self._data_dir = _data_dir
         self._write_main_runtime_meta()
+        try:
+            from noah.core_kernel_runtime import install_core_kernel_manager
+            install_core_kernel_manager(self)
+        except Exception:
+            self._kernel_manager = None
         self._handlers: dict[str, Callable] = {}
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir (data/ рядом
@@ -426,6 +431,13 @@ class NoahCore:
         """Остановить ядро Noah."""
         try:
             self._remove_main_runtime_meta()
+        except Exception:
+            pass
+        try:
+            from noah.core_kernel_runtime import get_current_kernel_manager, set_current_kernel_manager
+            mgr = getattr(self, "_kernel_manager", None)
+            if mgr is not None and get_current_kernel_manager() is mgr:
+                set_current_kernel_manager(None)
         except Exception:
             pass
         _stop_core_runtime(

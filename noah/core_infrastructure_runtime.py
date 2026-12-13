@@ -85,6 +85,13 @@ def initialize_infrastructure(
             adapt_whitelist_from_config(self._config, who="core_startup")
         except Exception:
             pass
+        try:
+            km = getattr(self, "_kernel_manager", None)
+            if km is not None:
+                km.set_handle("supervisor", self._supervisor_ipc)
+                km.set_handle("supervisor_proc", self._supervisor_proc)
+        except Exception:
+            pass
     except Exception as exc:
         journal_log_fn(
             "ядро",

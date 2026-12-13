@@ -128,6 +128,12 @@ def configure_usage_runtime(core: Any, cfg: dict, *, app_data_dir: Callable[...,
         journal_log("ядро", "selfdev_worker_config_error",
                     detail=f"{type(exc).__name__}: {exc}", level="w")
         client = getattr(self, "_selfdev_usage", None)
+    try:
+        km = getattr(self, "_kernel_manager", None)
+        if km is not None:
+            km.set_handle("usage", getattr(self, "_selfdev_usage", None))
+    except Exception:
+        pass
 
     if enabled:
         _configure_mind_usage(

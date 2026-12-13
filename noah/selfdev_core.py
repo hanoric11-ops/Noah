@@ -87,6 +87,26 @@ class SelfDevCoreClient:
         proc = self._proc
         return bool(proc is not None and proc.poll() is None)
 
+    @property
+    def pid(self) -> int | None:
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for the kernel manager."""
+        return {
+            "name": "usage",
+            "kind": "usage_patterns",
+            "managed": True,
+            "running": self.running,
+            "pid": self.pid,
+            "profile": self._profile,
+            "enabled": bool(self.enabled),
+            "paused": bool(self.paused),
+            "monitor_os": bool(self.monitor_os),
+            "closed": bool(getattr(self, "_closed", False)),
+        }
+
     def _db_path_for(self, profile: str) -> Path:
         profile_key = hashlib.sha256(
             str(profile or "default").strip().casefold().encode("utf-8")

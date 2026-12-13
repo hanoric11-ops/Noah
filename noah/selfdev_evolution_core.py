@@ -154,6 +154,23 @@ class SelfDevEvolutionCoreClient:
         proc = self._proc
         return proc.pid if proc is not None and proc.poll() is None else None
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for the kernel manager."""
+        proc = self._proc
+        pid = proc.pid if proc is not None and proc.poll() is None else None
+        return {
+            "name": "selfdev",
+            "kind": "evolution",
+            "managed": True,
+            "running": bool(pid is not None),
+            "pid": pid,
+            "profile": self.profile,
+            "closed": bool(self._closed),
+            "start_failures": int(getattr(self, "_start_failures", 0) or 0),
+            "restart_pending": bool(getattr(self, "_restart_not_before", 0.0) > time.monotonic()),
+            "usage_enabled": bool(getattr(self, "_usage_enabled", False)),
+        }
+
     def set_usage_provider(
         self, provider: Callable[..., list[dict]] | None,
     ) -> None:
