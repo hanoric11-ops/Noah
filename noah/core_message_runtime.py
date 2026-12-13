@@ -116,12 +116,13 @@ def process_non_chat_message(
 
     elif msg_type == "cores.status":
         try:
-            from noah.cores import core_statuses
+            from noah.cores import core_statuses, cores_report_text
             probe = bool(content.get("probe_health")) if isinstance(content, dict) else False
             result = {
                 "status": "ok",
                 "type": "cores.status",
                 "cores": core_statuses(probe_health=probe),
+                "report": cores_report_text(probe_health=probe),
             }
         except Exception as exc:
             result = {"status": "error", "message": f"cores.status: {exc}"}

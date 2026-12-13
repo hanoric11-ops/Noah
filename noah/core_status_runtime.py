@@ -119,4 +119,10 @@ def supervisor_report_text(core: Any, *, time_module: Any) -> str:
         pass
     dlp = bool((self._config.get("privacy") or {}).get("block_cloud_on_card_numbers", True))
     lines.append(f"• DLP-защита (блокировка отправки карт в облако): {'вкл' if dlp else 'выкл'}")
+    try:
+        from noah.cores import core_statuses
+        cores = core_statuses(probe_health=False)
+        lines.append(f"• Ядра: {len(cores)} ({', '.join(str(c.get('name') or '?') for c in cores)})")
+    except Exception:
+        pass
     return "\n".join(lines)

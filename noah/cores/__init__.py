@@ -42,6 +42,25 @@ def core_statuses(*, probe_health: bool = True) -> list[dict]:
     return [core.status(probe_health=probe_health) for core in all_cores()]
 
 
+def cores_report_text(*, probe_health: bool = False) -> str:
+    """Human-readable summary of registered Noah cores."""
+    lines = ["Ядра Ноя (модульный реестр):"]
+    for item in core_statuses(probe_health=probe_health):
+        iso = "процесс" if item.get("process_isolated") else "in-process"
+        lines.append(f"- {item.get('name')}: {item.get('role')} ({iso}) — {item.get('description')}")
+        entry = item.get("entrypoint") or ""
+        proto = item.get("protocol") or ""
+        if entry:
+            lines.append(f"  entrypoint: {entry}")
+        if proto:
+            lines.append(f"  protocol: {proto}")
+        health = item.get("health")
+        if isinstance(health, dict):
+            state = "ok" if health.get("ok") else "error"
+            lines.append(f"  health: {state}")
+    return "\n".join(lines)
+
+
 __all__ = [
     "CoreDescriptor",
     "CORE_REGISTRY",
@@ -53,4 +72,5 @@ __all__ = [
     "all_cores",
     "get_core",
     "core_statuses",
+    "cores_report_text",
 ]
