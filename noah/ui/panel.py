@@ -4235,6 +4235,7 @@ class Panel(QMainWindow):
             qgrid.addWidget(b, i // 2, i % 2)
         qav.addLayout(qgrid)
         self.home_quick_out = QLabel("")
+        self.home_quick_out.setTextFormat(Qt.PlainText)
         self.home_quick_out.setObjectName("miniLog")
         self.home_quick_out.setWordWrap(True)
         self.home_quick_out.hide()
@@ -13405,10 +13406,12 @@ class Panel(QMainWindow):
                 if msg.get("quick"):
                     QTimer.singleShot(50, lambda d=res_txt: self._open_n8n_setup_dialog(d))
             elif msg.get("quick") or not msg.get("ok"):
-                self._toast(APP_NAME, f"{ok} {act_name}: {res_txt[:150]}", 5000)
-                self._show_banner("Быстрое действие", f"{ok} {res_txt[:180]}", 6000)
+                toast_result = res_txt if len(res_txt) <= 150 else f"{res_txt[:150]}… (полный результат в журнале)"
+                banner_result = res_txt if len(res_txt) <= 180 else f"{res_txt[:180]}…"
+                self._toast(APP_NAME, f"{ok} {act_name}: {toast_result}", 5000)
+                self._show_banner("Быстрое действие", f"{ok} {banner_result}", 6000)
             if msg.get("quick") and hasattr(self, "home_quick_out"):
-                self.home_quick_out.setText(f"{badge} {act_name}: {res_txt[:360]}")
+                self.home_quick_out.setText(f"{badge} {act_name}: {res_txt}")
                 self.home_quick_out.show()
         elif mtype == "memory.sessions":
             self._fill_sessions(msg.get("items") or [], msg.get("current") or "")
