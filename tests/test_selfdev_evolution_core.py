@@ -496,6 +496,30 @@ def test_mind_profile_evolution_storage_moves_on_rename_and_delete(tmp_path):
     mind.close()
 
 
+def test_enabling_self_development_preflights_isolated_core(tmp_path):
+    from noah.mind import Mind
+
+    class _UnavailableCore:
+        def __init__(self):
+            self.start_calls = 0
+
+        def start(self):
+            self.start_calls += 1
+            return False
+
+    mind = Mind(tmp_path / "mind", profile="Alice", cfg={})
+    core = _UnavailableCore()
+    mind._evolution_core = core
+    try:
+        message = mind.preprocess("включи саморазвитие")
+        assert "отдельное ядро пока недоступно" in message
+        assert mind.evolution.evolve_enabled() is True
+        assert mind.evolution._load_state().get("cycles", 0) == 0
+        assert core.start_calls == 1
+    finally:
+        mind.close()
+
+
 def test_disabling_self_development_stops_running_child_core(tmp_path):
     from noah.mind import Mind
 

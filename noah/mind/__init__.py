@@ -295,7 +295,22 @@ class Mind:
         with self._evolution_control_lock:
             state = self.evolution.set_evolve(bool(enabled))
             client = self._evolution_core
-            if not enabled and client is not None:
+            if enabled and client is not None:
+                try:
+                    state["worker_ready"] = bool(client.start())
+                    if not state["worker_ready"]:
+                        _jlog(
+                            "разум", "evolution_worker_start_error",
+                            detail="саморазвитие включено, но отдельное ядро не прошло handshake",
+                            level="w",
+                        )
+                except Exception as exc:
+                    state["worker_ready"] = False
+                    _jlog(
+                        "разум", "evolution_worker_start_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w",
+                    )
+            elif not enabled and client is not None:
                 try:
                     if client.suspend(force=True) is False:
                         _jlog(
@@ -529,7 +544,13 @@ class Mind:
 
         # 2) саморазвитие вкл/выкл/статус
         if re.search(r"(?:включи|запусти|включить)\s+(?:режим\s+)?саморазвит", low):
-            self._set_evolve(True)
+            state = self._set_evolve(True)
+            if state.get("worker_ready") is False:
+                return (
+                    "Саморазвитие включено, но отдельное ядро пока недоступно. "
+                    "Я не буду запускать цикл в основном процессе; повторная попытка "
+                    "произойдёт автоматически."
+                )
             return ("Саморазвитие включено: буду раз в час тихо оглядывать себя "
                     "и собирать идеи. Код сам не правлю — каждое изменение "
                     "сначала показываю вам.")
@@ -831,7 +852,10 @@ class Mind:
                         "last_report": self.evolution.last_report()}
             if a in ("evolve_on", "evolve_off"):
                 st = self._set_evolve(a == "evolve_on")
-                return {"status": "ok", "evolve": bool(st.get("evolve"))}
+                result = {"status": "ok", "evolve": bool(st.get("evolve"))}
+                if "worker_ready" in st:
+                    result["worker_ready"] = bool(st["worker_ready"])
+                return result
             if a == "ideas":
                 return {"status": "ok",
                         "items": self.evolution.ideas(status=kw.get("status"))}
