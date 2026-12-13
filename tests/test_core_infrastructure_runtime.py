@@ -100,6 +100,7 @@ def test_initialize_infrastructure_preserves_service_order_and_ports(
         "systemwatch": systemwatch_instance,
         "data_dir": data_dir,
         "mind": core._mind,
+        "mind_autocreate": False,
     }
     assert events[5][1]["cfg"] is config
     assert events[7] == (

@@ -1,0 +1,394 @@
+"""Process isolation and IPC contract for EvolutionEngine self-development."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def _test_config(*, active_profile: str = "Alice") -> dict:
+    return {
+        "mind": {
+            "enabled": True,
+            "idle_wait_sec": 0,
+            "background_interval_min": 5,
+            "usage_patterns": {"enabled": False},
+        },
+        "brains": {
+            "route_mode": "local_only",
+            "local": {"enabled": False},
+            "cloud": {"enabled": False},
+            "specialists": {},
+        },
+        "profiles": {
+            "active": active_profile,
+            "known": ["default", active_profile],
+            "data": {"default": {}, active_profile: {}},
+        },
+    }
+
+
+def test_packaged_launcher_exposes_evolution_worker_route():
+    repo_root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(repo_root / "run_noah.py"),
+            "--selfdev-evolution-worker",
+            "--help",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    assert completed.returncode == 0
+    assert "Noah self-development evolution core" in completed.stdout
+    assert "--profile" in completed.stdout
+
+
+def test_evolution_engine_cycle_runs_in_profile_bound_child(tmp_path, monkeypatch):
+    from noah.mind import Mind
+    from noah.mind.memory import KnowledgeStore
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    config = _test_config()
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setenv("NOAH_CONFIG_PATH", str(config_path))
+
+    mind_root = tmp_path / "mind"
+    parent_mind = Mind(mind_root, profile="Alice", cfg=config)
+    parent_mind.evolution.set_evolve(True)
+    alice_evolution_dir = parent_mind.evolution.dir
+    parent_mind.close()
+
+    client = SelfDevEvolutionCoreClient(
+        tmp_path,
+        "Alice",
+        cycle_timeout_s=30.0,
+    )
+    try:
+        assert client.start() is True
+        assert client.running is True
+        assert client.pid is not None and client.pid != os.getpid()
+        expected_profile_dir = (
+            mind_root / "profiles" / hashlib.sha256(b"Alice").hexdigest()
+        )
+        assert alice_evolution_dir == expected_profile_dir
+
+        result = client.pulse(wait=True, timeout_s=30.0)
+        assert isinstance(result, dict)
+        assert result["status"] == "complete"
+        assert result["mode"] == "background"
+        assert result["cycles"] == 1
+
+        review = client.review(
+            "проверка отдельного процесса",
+            background=False,
+            timeout_s=30.0,
+        )
+        assert isinstance(review, dict)
+        assert "text" in review
+
+        alice_knowledge = KnowledgeStore(mind_root / "memory.db", profile="Alice")
+        bob_knowledge = KnowledgeStore(mind_root / "memory.db", profile="Bob")
+        try:
+            assert any(
+                item["kind"] == "самоанализ"
+                for item in alice_knowledge.reflections(limit=10)
+            )
+            assert bob_knowledge.reflections(limit=10) == []
+        finally:
+            alice_knowledge.close()
+            bob_knowledge.close()
+
+        failed_pid = client.pid
+        client._proc.kill()
+        client._proc.wait(timeout=5.0)
+        assert client.start() is True
+        assert client.running is True
+        assert client.pid is not None and client.pid != failed_pid
+
+        old_pid = client.pid
+        assert client.set_profile("Bob") is True
+        assert client.running is True
+        assert client.profile == "Bob"
+        assert client.pid is not None and client.pid != old_pid
+    finally:
+        client.close()
+    assert client.running is False
+
+
+def test_evolution_worker_rejects_unbounded_and_malformed_ipc(tmp_path):
+    from noah.selfdev_evolution_protocol import (
+        EVOLUTION_MAX_MESSAGE_BYTES,
+        EVOLUTION_PROTOCOL,
+        EVOLUTION_PROTOCOL_VERSION,
+    )
+    from noah.selfdev_evolution_worker import serve
+
+    def request(request_id, command, payload):
+        return {
+            "protocol": EVOLUTION_PROTOCOL,
+            "version": EVOLUTION_PROTOCOL_VERSION,
+            "id": request_id,
+            "cmd": command,
+            "payload": payload,
+        }
+
+    oversized = b"x" * (EVOLUTION_MAX_MESSAGE_BYTES + 100) + b"\n"
+    ping = json.dumps(request(1, "ping", {})).encode("utf-8") + b"\n"
+    malformed = json.dumps(request(2, "review", {
+        "trigger": "test",
+        "background": False,
+        "usage_patterns": [{"source": "os_app", "path": "/private"}],
+    })).encode("utf-8") + b"\n"
+    shutdown = json.dumps(request(3, "shutdown", {})).encode("utf-8") + b"\n"
+    output = io.StringIO()
+
+    assert serve(
+        io.BytesIO(oversized + ping + malformed + shutdown),
+        output,
+        data_dir=tmp_path,
+        profile="Alice",
+    ) == 0
+    responses = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [item.get("id") for item in responses] == [1, 2, 3]
+    assert responses[0]["result"]["state"] == "ready"
+    assert responses[1]["ok"] is False
+    assert responses[1]["error"] == "invalid_payload"
+    assert responses[2]["result"]["stopping"] is True
+
+
+def test_evolution_client_ipc_timeout_is_bounded(tmp_path):
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    class _Pipe:
+        def __init__(self):
+            self.lines = []
+
+        def write(self, value):
+            self.lines.append(value)
+
+        def flush(self):
+            pass
+
+    class _UnresponsiveProcess:
+        pid = 12345
+
+        def __init__(self):
+            self.stdin = _Pipe()
+
+        def poll(self):
+            return None
+
+    client = SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    client._proc = _UnresponsiveProcess()
+    started = time.monotonic()
+    try:
+        response = client._exchange("ping", {}, wait=True, timeout_s=0.1)
+        elapsed = time.monotonic() - started
+        assert response is None
+        assert elapsed < 0.75
+        assert len(client._proc.stdin.lines) == 1
+    finally:
+        client._proc = None
+
+
+def test_cycle_timeout_terminates_worker_instead_of_leaving_job_running(tmp_path, monkeypatch):
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    class _Pipe:
+        def write(self, _value):
+            pass
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+    class _RunningProcess:
+        pid = 12345
+        stdout = None
+
+        def __init__(self):
+            self.stdin = _Pipe()
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise TimeoutError(timeout)
+            return self.returncode
+
+    client = SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    process = _RunningProcess()
+    client._proc = process
+    monkeypatch.setattr(client, "_exchange", lambda *_args, **_kwargs: None)
+
+    assert client.pulse(wait=True, timeout_s=5.0) is None
+    assert process.poll() is not None
+    assert client.running is False
+
+
+def test_async_cycle_watchdog_stops_an_overdue_worker(tmp_path, monkeypatch):
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    class _Pipe:
+        def close(self):
+            pass
+
+    class _RunningProcess:
+        pid = 12347
+        stdin = _Pipe()
+        stdout = None
+
+        def __init__(self):
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise TimeoutError(timeout)
+            return self.returncode
+
+    client = SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    process = _RunningProcess()
+    client._proc = process
+    client._watchdog_proc = process
+    client._watchdog_request_id = 7
+    client._watchdog_last_request_id = 7
+    monkeypatch.setattr(
+        client,
+        "_exchange",
+        lambda *_args, **_kwargs: {"ok": True, "result": {"busy": True}},
+    )
+
+    client._expire_cycle_watchdog(process, 7)
+    assert process.poll() is not None
+    assert client.running is False
+
+
+def test_revoking_usage_consent_terminates_inflight_evolution_process(tmp_path):
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    class _Pipe:
+        def close(self):
+            pass
+
+    class _RunningProcess:
+        pid = 12346
+        stdin = _Pipe()
+        stdout = None
+
+        def __init__(self):
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise TimeoutError(timeout)
+            return self.returncode
+
+    client = SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    process = _RunningProcess()
+    client._proc = process
+    client._usage_enabled = True
+
+    assert client.configure_usage(
+        enabled=False,
+        retention_days=90,
+        usage_provider=lambda: [],
+    ) is True
+    assert process.poll() is not None
+    assert client.running is False
+    assert client._usage_enabled is False
+    assert client._usage_provider is None
+
+
+def test_mind_profile_evolution_storage_moves_on_rename_and_delete(tmp_path):
+    from noah.mind import Mind
+
+    mind_root = tmp_path / "mind"
+    mind = Mind(mind_root, profile="Alice", cfg={})
+    old_dir = mind.evolution.dir
+    mind.evolution.set_evolve(True)
+    idea_id = mind.evolution.idea_add("Профильная идея", "Только для Alice")
+    assert idea_id > 0
+
+    assert mind.rename_profile("Alice", "Alicia") is True
+    new_dir = mind.evolution.dir
+    assert new_dir != old_dir
+    assert not old_dir.exists()
+    assert mind.profile == "Alicia"
+    assert mind.evolution.evolve_enabled() is True
+    assert [item["title"] for item in mind.evolution.ideas()] == ["Профильная идея"]
+
+    assert mind.delete_profile("Alicia") is True
+    assert not new_dir.exists()
+    mind.close()
+
+
+def test_mind_with_attached_unavailable_core_fails_closed(tmp_path):
+    from noah.mind import Mind
+
+    class _UnavailableCore:
+        def set_usage_provider(self, _provider):
+            pass
+
+        def configure_usage(self, **_kwargs):
+            return True
+
+        def review(self, *_args, **_kwargs):
+            return None
+
+        def pulse(self, **_kwargs):
+            return None
+
+        def suspend(self, **_kwargs):
+            pass
+
+    mind = Mind(tmp_path / "mind", profile="Alice", cfg={})
+    try:
+        mind.evolution.set_evolve(True)
+        mind.set_evolution_core(_UnavailableCore())
+        result = mind.mind_action("review_now", sync=True)
+        assert result["status"] == "ok"
+        assert "в основном ядре не запускается" in result["text"]
+        assert mind.evolution._load_state().get("cycles", 0) == 0
+        assert mind.pulse() is None
+        assert mind.evolution._load_state().get("cycles", 0) == 0
+    finally:
+        mind.close()

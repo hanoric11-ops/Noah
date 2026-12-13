@@ -62,17 +62,26 @@ def configure_usage_runtime(core: Any, cfg: dict, *, app_data_dir: Callable[...,
     excluded_apps = usage_cfg.get("excluded_apps", [])
     mind = getattr(self, "_mind", None)
     evolution = getattr(mind, "evolution", None) if mind is not None else None
-    update_usage = getattr(evolution, "configure_usage_patterns", None)
+    update_usage = (
+        getattr(mind, "configure_usage_patterns", None)
+        if mind is not None else None
+    ) or getattr(evolution, "configure_usage_patterns", None)
 
     def _configure_mind_usage(provider) -> None:
         if not callable(update_usage):
             return
         try:
-            update_usage(
+            configured = update_usage(
                 enabled=enabled,
                 retention_days=retention_days,
                 usage_provider=provider,
             )
+            if configured is False:
+                journal_log(
+                    "ядро", "selfdev_evolution_config_error",
+                    detail="не удалось применить согласие в отдельном ядре саморазвития",
+                    level="w",
+                )
         except Exception as exc:
             journal_log("ядро", "selfdev_mind_config_error",
                         detail=f"{type(exc).__name__}: {exc}", level="w")
@@ -141,7 +150,28 @@ def clear_usage_data(core: Any, *, path_class: Any, app_data_dir: Callable[..., 
             acquired = busy_lock.acquire(False)
         if not acquired:
             return False, 0
+    evolution_core = getattr(self, "_selfdev_evolution", None)
+    usage_was_enabled = bool(getattr(evolution, "_usage_patterns_enabled", False))
+    retention_days = int(getattr(evolution, "_usage_retention_days", 90) or 90)
+    evolution_usage_paused = False
     try:
+        if evolution_core is not None:
+            try:
+                paused = evolution_core.configure_usage(
+                    enabled=False,
+                    retention_days=retention_days,
+                    usage_provider=None,
+                )
+                if not paused and evolution_core.running:
+                    return False, 0
+                evolution_usage_paused = True
+                if not evolution_core.wait_idle(timeout_s=30.0):
+                    return False, 0
+            except Exception:
+                if getattr(evolution_core, "running", False):
+                    return False, 0
+                evolution_usage_paused = True
+
         client = getattr(self, "_selfdev_usage", None)
         try:
             aggregates_cleared = bool(client is not None and client.clear())
@@ -188,6 +218,23 @@ def clear_usage_data(core: Any, *, path_class: Any, app_data_dir: Callable[..., 
                 aggregates_cleared = False
         return aggregates_cleared, reflections_cleared
     finally:
+        if evolution_usage_paused and evolution_core is not None and usage_was_enabled:
+            try:
+                if not evolution_core.configure_usage(
+                    enabled=True,
+                    retention_days=retention_days,
+                    usage_provider=getattr(mind, "_usage_patterns_for_child", None),
+                ):
+                    journal_log(
+                        "ядро", "selfdev_evolution_config_error",
+                        detail="не удалось восстановить согласие после удаления агрегатов",
+                        level="w",
+                    )
+            except Exception as exc:
+                journal_log(
+                    "ядро", "selfdev_evolution_config_error",
+                    detail=f"{type(exc).__name__}: {exc}", level="w",
+                )
         if acquired:
             try:
                 busy_lock.release()

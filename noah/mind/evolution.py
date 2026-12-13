@@ -5,7 +5,7 @@
   • цикл самоанализа: сбор фактов → модель (роль selfdev) →
     отчёт с датой → уроки в память → идеи в бэклог;
   • бэклог улучшений со статусами (новая/одобрена/отклонена/сделана);
-  • предложения (proposals) в data/mind/proposals/: код саморазвитием
+  • предложения (proposals) в профильном каталоге Mind (legacy для default): код саморазвитием
     не перезаписывается автоматически, каждое изменение проверяется
     Надзирателем и утверждается пользователем.
 
@@ -1411,6 +1411,14 @@ class EvolutionEngine:
         return (f"Саморазвитие: {mode} ({sched_ru}); циклов: {cycles} "
                 f"(фон: {bg_cycles}, ночь: {night_cycles}); последний: {last_txt}; "
                 f"идеи — {ideas_txt}")
+
+    def close(self) -> None:
+        """Close the local ideas database connection."""
+        try:
+            with self._state_lock:
+                self._ideas_conn.close()
+        except Exception:
+            pass
 
 
 def triad_review(patch_files: dict[str, str], brain=None) -> dict:

@@ -116,7 +116,16 @@ def reopen_stores(
     """Rebind profile-scoped stores and memory integrations after a switch."""
     self = core
     old_profile = str(getattr(self, "_profile", "default") or "default")
-    self._profile = str(profile or "default")
+    new_profile = str(profile or "default")
+    if old_profile != new_profile:
+        evolution_core = getattr(self, "_selfdev_evolution", None)
+        if evolution_core is not None:
+            try:
+                if evolution_core.suspend(force=True) is False:
+                    return
+            except Exception:
+                return
+    self._profile = new_profile
     if getattr(self, "_selfdev_usage", None) is not None:
         try:
             self._selfdev_usage.set_profile(self._profile)
@@ -177,6 +186,19 @@ def switch_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
     self = core
     try:
         name = str(name or "").strip()
+        current_profile = str(getattr(self, "_profile", "default") or "default")
+        if name != current_profile:
+            evolution_core = getattr(self, "_selfdev_evolution", None)
+            if evolution_core is not None:
+                try:
+                    if evolution_core.suspend(force=True) is False:
+                        return {"profile": current_profile, "known": self._profiles_known(),
+                                "user_name": self._profile_user_name(), "is_new": False,
+                                **self._profile_bindings()}
+                except Exception:
+                    return {"profile": current_profile, "known": self._profiles_known(),
+                            "user_name": self._profile_user_name(), "is_new": False,
+                            **self._profile_bindings()}
         prof = self._config.setdefault("profiles", {})
         known = prof.setdefault("known", ["default"])
         is_new = bool(name) and name not in known
@@ -213,6 +235,16 @@ def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -
         if not new:
             return {"ok": False, "known": self._profiles_known(),
                     "message": "Имя профиля не может быть пустым."}
+        if old != new and getattr(getattr(self, "_mind", None), "profile", None) == old:
+            evolution_core = getattr(self, "_selfdev_evolution", None)
+            if evolution_core is not None:
+                try:
+                    if evolution_core.suspend(force=True) is False:
+                        return {"ok": False, "known": self._profiles_known(),
+                                "message": "Не удалось безопасно остановить ядро саморазвития."}
+                except Exception:
+                    return {"ok": False, "known": self._profiles_known(),
+                            "message": "Не удалось безопасно остановить ядро саморазвития."}
         prof = self._config.setdefault("profiles", {})
         known = prof.setdefault("known", [])
         data = prof.setdefault("data", {})
@@ -265,7 +297,16 @@ def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -
                 pass
         if getattr(self, "_mind", None) is not None and old != new:
             try:
-                self._mind.knowledge.rename_profile(old, new)
+                rename_mind_profile = getattr(self._mind, "rename_profile", None)
+                if callable(rename_mind_profile):
+                    if not rename_mind_profile(old, new):
+                        journal_log(
+                            "ядро", "selfdev_profile_rename_warning",
+                            detail="часть истории саморазвития не удалось переместить",
+                            level="w",
+                        )
+                else:
+                    self._mind.knowledge.rename_profile(old, new)
             except Exception:
                 pass
         if old != new:
@@ -310,6 +351,21 @@ def delete_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
             return {"ok": False, "known": self._profiles_known(),
                     "active": prof.get("active", "default"),
                     "message": "Профиль не найден."}
+        if (
+            str(prof.get("active", "")) == name
+            and getattr(getattr(self, "_mind", None), "profile", None) == name
+        ):
+            evolution_core = getattr(self, "_selfdev_evolution", None)
+            if evolution_core is not None:
+                try:
+                    if evolution_core.suspend(force=True) is False:
+                        return {"ok": False, "known": self._profiles_known(),
+                                "active": prof.get("active", "default"),
+                                "message": "Не удалось безопасно остановить ядро саморазвития."}
+                except Exception:
+                    return {"ok": False, "known": self._profiles_known(),
+                            "active": prof.get("active", "default"),
+                            "message": "Не удалось безопасно остановить ядро саморазвития."}
         known.remove(name)
         data = prof.setdefault("data", {})
         data.pop(name, None)
@@ -347,7 +403,16 @@ def delete_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
                 pass
         if getattr(self, "_mind", None) is not None:
             try:
-                self._mind.knowledge.delete_profile(name)
+                delete_mind_profile = getattr(self._mind, "delete_profile", None)
+                if callable(delete_mind_profile):
+                    if not delete_mind_profile(name):
+                        journal_log(
+                            "ядро", "selfdev_profile_delete_warning",
+                            detail="часть файлов саморазвития профиля не удалена",
+                            level="w",
+                        )
+                else:
+                    self._mind.knowledge.delete_profile(name)
             except Exception:
                 pass
         try:
