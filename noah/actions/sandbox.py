@@ -26,6 +26,11 @@ from pathlib import Path
 
 from noah.actions.registry import Action, register
 from noah.paths import app_data_dir
+from noah.selfdev_paths import (
+    PROTECTED_SELFDEV_PATHS,
+    is_protected_selfdev_path,
+    normalise_selfdev_path,
+)
 
 TIMEOUT_S = 20
 LIMIT_CHARS = 4000
@@ -504,25 +509,35 @@ def test_patch_in_sandbox(
     Запрещает патчи, затрагивающие неприкосновенные файлы Надзирателя
     (`noah/supervisor.py`, `noah/supervisor_worker.py`).
     """
+    normalised_patch: dict[str, str] = {}
+    seen_paths: set[str] = set()
+    try:
+        patch_items = (patch_files or {}).items()
+        for rel_raw, content in patch_items:
+            rel = normalise_selfdev_path(rel_raw)
+            path_key = rel.casefold()
+            if path_key in seen_paths:
+                return {"ok": False, "error": f"Повторяющийся путь патча: {rel_raw}"}
+            seen_paths.add(path_key)
+            if is_protected_selfdev_path(rel):
+                return {
+                    "ok": False,
+                    "error": f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития.",
+                }
+            normalised_patch[rel] = str(content)
+    except (AttributeError, TypeError, ValueError) as exc:
+        return {"ok": False, "error": f"Недопустимый путь патча: {exc}"}
+
     repo_root = Path(__file__).resolve().parent.parent.parent
-    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
     staging = Path(_sandbox_dir()) / "selfupdate_test" / f"stage_{int(time.time() * 1000)}"
     staging.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
 
     try:
-        for rel_raw, content in (patch_files or {}).items():
-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
-                return {"ok": False, "error": f"Недопустимый путь патча: {rel_raw}"}
-            if rel in protected:
-                return {
-                    "ok": False,
-                    "error": f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития.",
-                }
+        for rel, content in normalised_patch.items():
             dst = staging / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(str(content), encoding="utf-8")
+            dst.write_text(content, encoding="utf-8")
             written.append(rel)
 
         # Компилируем все добавленные .py в staging
@@ -720,7 +735,7 @@ class EvolutionWorktree:
     Надзирателя и полностью очищается при выходе из `with`-блока.
     """
 
-    PROTECTED_PATHS = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
+    PROTECTED_PATHS = PROTECTED_SELFDEV_PATHS
 
     def __init__(self, repo_root: Path | None = None, *, use_git: bool = False) -> None:
         self.repo_root = Path(repo_root or Path(__file__).resolve().parent.parent.parent).resolve()
@@ -731,14 +746,23 @@ class EvolutionWorktree:
 
     def create(self, patch_files: dict[str, str] | None = None,
                include_tests: bool = False) -> Path:
-        for rel_raw in (patch_files or {}):
-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
-                raise ValueError(f"Недопустимый путь патча: {rel_raw}")
-            if rel in self.PROTECTED_PATHS:
+        normalised_patch: dict[str, str] = {}
+        seen_paths: set[str] = set()
+        try:
+            patch_items = (patch_files or {}).items()
+        except AttributeError as exc:
+            raise ValueError("patch_files must be a mapping") from exc
+        for rel_raw, content in patch_items:
+            rel = normalise_selfdev_path(rel_raw)
+            path_key = rel.casefold()
+            if path_key in seen_paths:
+                raise ValueError(f"Повторяющийся путь патча: {rel_raw}")
+            seen_paths.add(path_key)
+            if is_protected_selfdev_path(rel):
                 raise PermissionError(
                     f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией."
                 )
+            normalised_patch[rel] = str(content)
 
         self.wt_dir.parent.mkdir(parents=True, exist_ok=True)
         if self.use_git and (self.repo_root / ".git").exists():
@@ -763,11 +787,10 @@ class EvolutionWorktree:
                 shutil.copytree(self.repo_root / "tests", self.wt_dir / "tests", ignore=ign, dirs_exist_ok=True)
 
         self.written_files = []
-        for rel_raw, content in (patch_files or {}).items():
-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
+        for rel, content in normalised_patch.items():
             dst = (self.wt_dir / rel).resolve()
             if not dst.is_relative_to(self.wt_dir.resolve()):
-                raise ValueError(f"Выход за пределы worktree: {rel_raw}")
+                raise ValueError(f"Выход за пределы worktree: {rel}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(str(content), encoding="utf-8")
             self.written_files.append(rel)

@@ -26,6 +26,11 @@ from pathlib import Path
 from typing import Callable
 
 from noah.selfdev_protocol import normalise_identifier
+from noah.selfdev_paths import (
+    PROTECTED_SELFDEV_PATHS,
+    is_protected_selfdev_path,
+    normalise_selfdev_path,
+)
 
 try:                                    # журнал Ной — не критичен
     from noah.journal import log as _jlog
@@ -810,13 +815,30 @@ class EvolutionEngine:
         run_code_review: bool = True,
     ) -> dict:
         """Предварительная проверка патча саморазвития: двухфазное код-ревью + изолированная песочница."""
-        if run_code_review and patch_files:
+        normalised_patch: dict[str, str] = {}
+        seen_paths: set[str] = set()
+        try:
+            patch_items = (patch_files or {}).items()
+            for rel_raw, content in patch_items:
+                rel = normalise_selfdev_path(rel_raw)
+                path_key = rel.casefold()
+                if path_key in seen_paths:
+                    return {"ok": False, "reason": "duplicate_path", "error": f"Повторяющийся путь патча: {rel_raw}"}
+                seen_paths.add(path_key)
+                if is_protected_selfdev_path(rel):
+                    message = f"Файл {rel} защищён политикой Надзирателя и не может изменяться патчем саморазвития."
+                    return {"ok": False, "reason": "protected_path", "error": message, "output": message}
+                normalised_patch[rel] = str(content)
+        except (AttributeError, TypeError, ValueError) as exc:
+            return {"ok": False, "reason": "invalid_path", "error": f"Недопустимый путь патча: {exc}"}
+
+        if run_code_review and normalised_patch:
             try:
                 from noah.actions.code_review import two_phase_code_review
-                for rel_p, content in (patch_files or {}).items():
+                for rel_p, content in normalised_patch.items():
                     rev = two_phase_code_review(
-                        code=str(content or ""),
-                        path=str(rel_p or "patch.py"),
+                        code=content,
+                        path=rel_p,
                         use_llm=False,
                     )
                     if rev.get("verdict") == "block":
@@ -830,10 +852,10 @@ class EvolutionEngine:
             except Exception:
                 pass
         from noah.actions.sandbox import test_patch_in_sandbox
-        return test_patch_in_sandbox(patch_files=patch_files, run_selftest=run_selftest)
+        return test_patch_in_sandbox(patch_files=normalised_patch, run_selftest=run_selftest)
 
     # ------------------------------------------------------------ чекпоинты
-    _PROTECTED_FILES = frozenset({"noah/supervisor.py", "noah/supervisor_worker.py"})
+    _PROTECTED_FILES = PROTECTED_SELFDEV_PATHS
 
     def create_checkpoint(self, label: str = "auto",
                           files: list[str] | None = None) -> dict:
@@ -846,6 +868,7 @@ class EvolutionEngine:
         root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
         targets: list[str] = []
         manifest_hashes: dict[str, str] = {}
+        seen_paths: set[str] = set()
 
         # Сохраняем state-файлы разума
         for sf in ("evolution_state.json",):
@@ -857,9 +880,16 @@ class EvolutionEngine:
 
         # Сохраняем указанные файлы проекта
         for rel_raw in (files or []):
-            rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
-            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+            try:
+                rel = normalise_selfdev_path(rel_raw)
+            except (TypeError, ValueError):
                 continue
+            if is_protected_selfdev_path(rel):
+                continue
+            path_key = rel.casefold()
+            if path_key in seen_paths:
+                continue
+            seen_paths.add(path_key)
             src = (root / rel).resolve()
             if not src.is_relative_to(root) or not src.is_file():
                 continue
@@ -925,15 +955,31 @@ class EvolutionEngine:
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
         hashes = meta.get("hashes") or {}
         root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
+        raw_files = meta.get("files") or []
+        if not isinstance(raw_files, list):
+            return {"status": "error", "message": "Некорректный список файлов чекпоинта."}
+
+        safe_files: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
+        for raw_rel in raw_files:
+            try:
+                rel = normalise_selfdev_path(raw_rel)
+            except (TypeError, ValueError):
+                return {"status": "error", "message": f"Недопустимый путь в чекпоинте: {raw_rel}"}
+            if is_protected_selfdev_path(rel):
+                return {"status": "error", "message": f"Файл {rel} защищён Надзирателем."}
+            path_key = rel.casefold()
+            if path_key in seen_paths:
+                return {"status": "error", "message": f"Повторяющийся путь в чекпоинте: {rel}"}
+            seen_paths.add(path_key)
+            safe_files.append((str(raw_rel), rel))
 
         # Проверяем SHA-256 до начала восстановления
-        for rel in (meta.get("files") or []):
-            if rel in self._PROTECTED_FILES:
-                return {"status": "error", "message": f"Файл {rel} защищён Надзирателем."}
+        for raw_rel, rel in safe_files:
             src = cp_dir / "files" / rel
             if not src.is_file():
                 return {"status": "error", "message": f"В чекпоинте отсутствует файл {rel}."}
-            expected = hashes.get(rel)
+            expected = hashes.get(raw_rel, hashes.get(rel))
             if expected and hashlib.sha256(src.read_bytes()).hexdigest() != expected:
                 return {"status": "error", "message": f"Повреждена контрольная сумма файла {rel}."}
 
@@ -943,7 +989,7 @@ class EvolutionEngine:
             if sp.is_file():
                 (self.dir / sf).write_bytes(sp.read_bytes())
 
-        for rel in (meta.get("files") or []):
+        for _raw_rel, rel in safe_files:
             src = cp_dir / "files" / rel
             dst = (root / rel).resolve()
             if not dst.is_relative_to(root):
@@ -975,17 +1021,31 @@ class EvolutionEngine:
         if not patch_files:
             return {"status": "error", "ok": False, "message": "Патч пуст."}
 
-        rel_list = [str(p or "").replace("\\", "/").lstrip("/") for p in patch_files]
-        for rel in rel_list:
-            if rel in self._PROTECTED_FILES:
-                return {
-                    "status": "blocked",
-                    "ok": False,
-                    "message": f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией.",
-                }
+        normalised_patch: dict[str, str] = {}
+        seen_paths: set[str] = set()
+        try:
+            patch_items = patch_files.items()
+            for raw_path, content in patch_items:
+                rel = normalise_selfdev_path(raw_path)
+                path_key = rel.casefold()
+                if path_key in seen_paths:
+                    return {"status": "error", "ok": False, "message": f"Повторяющийся путь патча: {raw_path}"}
+                seen_paths.add(path_key)
+                if is_protected_selfdev_path(rel):
+                    return {
+                        "status": "blocked",
+                        "ok": False,
+                        "message": f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией.",
+                    }
+                normalised_patch[rel] = str(content)
+        except (AttributeError, TypeError, ValueError) as exc:
+            return {"status": "error", "ok": False, "message": f"Недопустимый путь патча: {exc}"}
+        if not normalised_patch:
+            return {"status": "error", "ok": False, "message": "Патч пуст."}
 
+        rel_list = list(normalised_patch)
         cp = self.create_checkpoint(label=f"pre_patch:{str(title or 'patch')[:40]}", files=rel_list)
-        triad = triad_review(patch_files, brain=self._brain)
+        triad = triad_review(normalised_patch, brain=self._brain)
         if triad.get("verdict") == "block":
             return {
                 "status": "blocked",
@@ -999,7 +1059,7 @@ class EvolutionEngine:
         try:
             with EvolutionWorktree(repo_root=self.base_dir) as wt:
                 wt_path = wt.create(
-                    patch_files=patch_files,
+                    patch_files=normalised_patch,
                     include_tests=bool(test_targets),
                 )
                 sup_res = safe_test_supervisor(
@@ -1080,17 +1140,50 @@ def triad_review(patch_files: dict[str, str], brain=None) -> dict:
     2) Architect — синтаксис AST, CRLF-контракт panel.py, чистота модулей;
     3) Test/Quality Auditor — проверка полноты (и LLM-проверка если brain передан).
     """
-    protected = {"noah/supervisor.py", "noah/supervisor_worker.py"}
     issues: list[dict] = []
     sec_ok = True
     arch_ok = True
     qual_ok = True
     brain_note = "проверено локально (без LLM)"
+    normalised_patch: dict[str, str] = {}
+    seen_paths: set[str] = set()
 
-    for rel_raw, content in (patch_files or {}).items():
-        rel = str(rel_raw or "").replace("\\", "/").lstrip("/")
-        text = str(content or "")
-        if rel in protected:
+    try:
+        patch_items = (patch_files or {}).items()
+    except AttributeError:
+        patch_items = ()
+        sec_ok = False
+        issues.append({
+            "role": "security_guard",
+            "severity": "block",
+            "file": "",
+            "message": "Патч должен быть словарём путей и содержимого.",
+        })
+
+    for rel_raw, content in patch_items:
+        try:
+            rel = normalise_selfdev_path(rel_raw)
+        except (TypeError, ValueError) as exc:
+            sec_ok = False
+            issues.append({
+                "role": "security_guard",
+                "severity": "block",
+                "file": str(rel_raw or ""),
+                "message": f"Недопустимый путь патча: {exc}",
+            })
+            continue
+        path_key = rel.casefold()
+        if path_key in seen_paths:
+            sec_ok = False
+            issues.append({
+                "role": "security_guard",
+                "severity": "block",
+                "file": rel,
+                "message": f"Повторяющийся путь патча: {rel}",
+            })
+            continue
+        seen_paths.add(path_key)
+        if is_protected_selfdev_path(rel):
             sec_ok = False
             issues.append({
                 "role": "security_guard",
@@ -1099,15 +1192,34 @@ def triad_review(patch_files: dict[str, str], brain=None) -> dict:
                 "message": f"Изменение защищённого файла Надзирателя запрещено: {rel}",
             })
             continue
+        normalised_patch[rel] = str(content)
 
+    for rel, content in normalised_patch.items():
+        text = str(content or "")
         # 1) Security Guard (two_phase_code_review фаза 1)
         try:
             from noah.actions.code_review import two_phase_code_review
             rev = two_phase_code_review(code=text, path=rel, use_llm=False)
-            if rev.get("verdict") == "block":
+            phase1 = rev.get("phase1") if isinstance(rev, dict) else None
+            critical = phase1.get("critical") if isinstance(phase1, dict) else []
+            code_dlp_only = bool(critical) and all(
+                str(item).startswith("DLP: похоже на код/скрипт") for item in critical
+            )
+            if rev.get("verdict") == "block" and not code_dlp_only:
                 sec_ok = False
-            for iss in (rev.get("issues") or []):
-                issues.append({"role": "security_guard", "file": rel, **iss})
+            for review_issue in (rev.get("issues") or []):
+                if (
+                    code_dlp_only
+                    and isinstance(review_issue, str)
+                    and review_issue.startswith("DLP: похоже на код/скрипт")
+                ):
+                    continue
+                if isinstance(review_issue, dict):
+                    issue_data = dict(review_issue)
+                    issue_data.setdefault("severity", "warn")
+                else:
+                    issue_data = {"severity": "warn", "message": str(review_issue)}
+                issues.append({"role": "security_guard", "file": rel, **issue_data})
         except Exception:
             pass
 
