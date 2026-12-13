@@ -179,6 +179,53 @@ class SelfDevEvolutionCoreClient:
         env["PYTHONUNBUFFERED"] = "1"
         return env
 
+    def _runtime_meta_path(self) -> Path:
+        return self._data_dir / "selfdev_evolution_runtime.json"
+
+    def _write_runtime_meta(self, proc: subprocess.Popen) -> None:
+        meta = {
+            "core": "selfdev",
+            "kind": "evolution",
+            "protocol": EVOLUTION_PROTOCOL,
+            "protocol_version": EVOLUTION_PROTOCOL_VERSION,
+            "pid": int(proc.pid),
+            "profile": self.profile,
+            "started_at": time.time(),
+            "data_dir": str(self._data_dir),
+        }
+        path = self._runtime_meta_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            tmp.replace(path)
+        except Exception:
+            pass
+
+    def _remove_runtime_meta(self, *, expected_pid: int | None = None) -> None:
+        path = self._runtime_meta_path()
+        try:
+            if not path.exists():
+                return
+            if expected_pid is not None:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        pid = data.get("pid")
+                        if pid is not None and int(pid) != int(expected_pid):
+                            return
+                except Exception:
+                    # If unreadable, fall through and remove only our own best effort.
+                    pass
+            path.unlink()
+        except Exception:
+            pass
+
     def _spawn(self) -> bool:
         args = ["--data-dir", str(self._data_dir), "--profile", self.profile]
         if getattr(sys, "frozen", False):
@@ -508,6 +555,9 @@ class SelfDevEvolutionCoreClient:
             self._record_start_failure()
             return False
         self._reset_start_backoff()
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            self._write_runtime_meta(proc)
         return True
 
     def start(self) -> bool:
@@ -796,6 +846,7 @@ class SelfDevEvolutionCoreClient:
             self._proc = None
             self._reader = None
             self._proc_grouped = False
+        self._remove_runtime_meta(expected_pid=getattr(proc, "pid", None))
         return proc.poll() is not None
 
     def close(self) -> None:

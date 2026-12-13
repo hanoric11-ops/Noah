@@ -428,7 +428,11 @@ def _extract_artifacts(output_text: str) -> list[dict[str, Any]]:
             continue
         if p.suffix.lower() not in _SAFE_ARTIFACT_EXTS:
             continue
-        if p.name.lower() in ("noah.token", "config.json", "secrets.json", "supervisor_ipc.json"):
+        if p.name.lower() in (
+            "noah.token", "config.json", "secrets.json", "supervisor_ipc.json",
+            "selfdev_evolution_runtime.json", "selfdev_usage_runtime.json",
+            "main_runtime.json",
+        ):
             continue
         try:
             sz = int(p.stat().st_size)

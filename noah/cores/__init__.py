@@ -48,10 +48,11 @@ def core_statuses(*, probe_health: bool = True) -> list[dict]:
     return [core.status(probe_health=probe_health) for core in all_cores()]
 
 
-def cores_report_text(*, probe_health: bool = False) -> str:
+def cores_report_text(*, probe_health: bool = False, statuses: list[dict] | None = None) -> str:
     """Human-readable summary of registered Noah cores."""
     lines = ["Ядра Ноя (модульный реестр):"]
-    for item in core_statuses(probe_health=probe_health):
+    items = statuses if statuses is not None else core_statuses(probe_health=probe_health)
+    for item in items:
         iso = "процесс" if item.get("process_isolated") else "in-process"
         lines.append(f"- {item.get('name')}: {item.get('role')} ({iso}) — {item.get('description')}")
         entry = item.get("entrypoint") or ""
@@ -64,6 +65,20 @@ def cores_report_text(*, probe_health: bool = False) -> str:
         if isinstance(health, dict):
             state = "ok" if health.get("ok") else "error"
             lines.append(f"  health: {state}")
+        runtime = item.get("runtime")
+        if isinstance(runtime, dict):
+            if runtime.get("known"):
+                parts = []
+                if runtime.get("pid") is not None:
+                    parts.append(f"pid={runtime.get('pid')}")
+                if "pid_alive" in runtime:
+                    parts.append(f"alive={'yes' if runtime.get('pid_alive') else 'no'}")
+                if runtime.get("port") is not None:
+                    parts.append(f"port={runtime.get('port')}")
+                lines.append("  runtime: " + (", ".join(parts) if parts else "known"))
+            else:
+                reason = runtime.get("reason") or "unknown"
+                lines.append(f"  runtime: unavailable ({reason})")
     return "\n".join(lines)
 
 

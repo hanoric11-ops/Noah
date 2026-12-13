@@ -37,7 +37,7 @@ def cores_status_payload(
                     item["runtime"] = {"known": False, "reason": "probe_error"}
         except Exception:
             pass
-    report = cores_report_text(probe_health=probe)
+    report = cores_report_text(probe_health=probe, statuses=cores)
     return {
         "status": "ok",
         "type": "cores.status",

@@ -40,6 +40,41 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _probe_runtime_meta_file(
+    root: Path | None,
+    filename: str,
+    *,
+    missing_reason: str = "runtime_metadata_missing",
+) -> dict[str, Any]:
+    if root is None:
+        return {"known": False, "reason": "data_dir_unavailable"}
+    meta = _read_json(root / filename)
+    if not meta:
+        return {"known": False, "reason": missing_reason}
+    pid = meta.get("pid")
+    pid_int = None
+    try:
+        if pid is not None:
+            pid_int = int(pid)
+    except Exception:
+        pid_int = None
+    result: dict[str, Any] = {
+        "known": True,
+        "pid": pid_int,
+        "pid_alive": _pid_alive(pid),
+        "started_at": meta.get("started_at"),
+        "protocol": meta.get("protocol"),
+        "protocol_version": meta.get("protocol_version"),
+    }
+    profile = meta.get("profile")
+    if isinstance(profile, str) and profile:
+        result["profile"] = profile
+    kind = meta.get("kind")
+    if isinstance(kind, str) and kind:
+        result["kind"] = kind
+    return result
+
+
 def probe_runtime_status(core_name: str, *, data_dir: str | Path | None = None) -> dict[str, Any]:
     """Return non-secret runtime hints for a core."""
     name = str(core_name or "").strip().lower()
@@ -54,7 +89,7 @@ def probe_runtime_status(core_name: str, *, data_dir: str | Path | None = None) 
         pid = meta.get("pid")
         return {
             "known": True,
-            "pid": int(pid) if str(pid).isdigit() else None,
+            "pid": int(pid) if str(pid).isdigit() else pid if isinstance(pid, int) else None,
             "pid_alive": _pid_alive(pid),
             "port": meta.get("port"),
             "started_at": meta.get("started_at"),
@@ -65,16 +100,38 @@ def probe_runtime_status(core_name: str, *, data_dir: str | Path | None = None) 
         }
 
     if name == "main":
+        # Prefer metadata file so external callers (e.g. remote process) report
+        # the real main core PID, not their own PID.
+        meta = _read_json(root / "main_runtime.json") if root is not None else None
+        if isinstance(meta, dict) and meta.get("pid") is not None:
+            pid = meta.get("pid")
+            return {
+                "known": True,
+                "pid": int(pid) if str(pid).lstrip("-").isdigit() else pid,
+                "pid_alive": _pid_alive(pid),
+                "started_at": meta.get("started_at"),
+                "protocol": meta.get("protocol"),
+                "protocol_version": meta.get("protocol_version"),
+            }
+        # Fallback: current process (best effort when running inside main).
         return {
             "known": True,
             "pid": os.getpid(),
             "pid_alive": True,
+            "kind": "current_process",
         }
 
-    if name in ("selfdev", "usage"):
-        # These workers are managed in-process by core/manager objects; without a
-        # live manager reference we cannot truthfully report pid. Keep it explicit.
-        return {"known": False, "reason": "runtime_handle_not_attached"}
+    if name == "selfdev":
+        return _probe_runtime_meta_file(
+            root, "selfdev_evolution_runtime.json",
+            missing_reason="runtime_metadata_missing",
+        )
+
+    if name == "usage":
+        return _probe_runtime_meta_file(
+            root, "selfdev_usage_runtime.json",
+            missing_reason="runtime_metadata_missing",
+        )
 
     if name in ("remote", "gateway", "index", "voice"):
         return {"known": False, "reason": "in_process_or_managed_by_main_core"}

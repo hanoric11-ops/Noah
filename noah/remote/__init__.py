@@ -269,7 +269,9 @@ def list_shared_files() -> list[dict]:
 
 _FORBIDDEN_STAGE_NAMES = frozenset({
     "noah.token", "config.json", "secrets.json", ".env", "credentials.json",
-    "supervisor_ipc.json", "access.json",
+    "supervisor_ipc.json", "selfdev_evolution_runtime.json", "selfdev_usage_runtime.json",
+    "main_runtime.json",
+    "access.json",
 })
 _FORBIDDEN_STAGE_EXTS = frozenset({
     ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",

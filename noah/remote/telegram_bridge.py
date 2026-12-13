@@ -20,7 +20,9 @@ from noah.paths import app_data_dir
 _MAX_TG_FILE_BYTES = 20 * 1024 * 1024  # лимит Telegram Bot API для скачивания
 _FORBIDDEN_OUTBOUND_NAMES = frozenset({
     "noah.token", "config.json", "secrets.json", ".env", "credentials.json",
-    "supervisor_ipc.json", "access.json",
+    "supervisor_ipc.json", "selfdev_evolution_runtime.json", "selfdev_usage_runtime.json",
+    "main_runtime.json",
+    "access.json",
 })
 _FORBIDDEN_OUTBOUND_EXTS = frozenset({
     ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",

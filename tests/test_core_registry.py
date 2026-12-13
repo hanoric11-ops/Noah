@@ -164,3 +164,36 @@ def test_cores_status_payload_probe_includes_runtime():
     main = [c for c in payload["cores"] if c["name"] == "main"][0]
     assert "runtime" in main
     assert main["runtime"]["pid_alive"] is True
+
+
+def test_probe_runtime_status_selfdev_and_usage_meta(tmp_path):
+    import json
+    import os
+
+    from noah.cores.runtime import probe_runtime_status
+
+    # missing
+    assert probe_runtime_status("selfdev", data_dir=tmp_path)["reason"] == "runtime_metadata_missing"
+    assert probe_runtime_status("usage", data_dir=tmp_path)["reason"] == "runtime_metadata_missing"
+
+    (tmp_path / "selfdev_evolution_runtime.json").write_text(json.dumps({
+        "core": "selfdev", "kind": "evolution", "pid": os.getpid(),
+        "profile": "default", "started_at": 1.0,
+        "protocol": "noah.selfdev.evolution", "protocol_version": 1,
+        "secret_should_not_exist": "nope",
+    }), encoding="utf-8")
+    (tmp_path / "selfdev_usage_runtime.json").write_text(json.dumps({
+        "core": "usage", "kind": "usage_patterns", "pid": os.getpid(),
+        "profile": "default", "started_at": 2.0,
+        "protocol": "noah.selfdev", "protocol_version": 1,
+    }), encoding="utf-8")
+
+    s = probe_runtime_status("selfdev", data_dir=tmp_path)
+    u = probe_runtime_status("usage", data_dir=tmp_path)
+    assert s["known"] is True and s["pid_alive"] is True
+    assert s["profile"] == "default"
+    assert s["kind"] == "evolution"
+    assert "secret_should_not_exist" not in s
+
+    assert u["known"] is True and u["pid_alive"] is True
+    assert u["kind"] == "usage_patterns"

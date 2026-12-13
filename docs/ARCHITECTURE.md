@@ -15,6 +15,7 @@ Noah — кроссплатформенное настольное прилож�
 ### Реестр ядер (`noah/cores/`)
 
 Ядра зафиксированы в коде как явный модульный реестр (`noah.cores`): `main` (оркестратор), `supervisor` (надзиратель, изолированный процесс), `selfdev` (саморазвитие EvolutionEngine, изолированный процесс), `usage` (opt-in агрегаты использования, изолированный процесс), `remote` (удалённый доступ/API/синхронизация, отдельный процессный entrypoint), `gateway` (шлюз сообщений/мессенджеров, in-process lifecycle-сервис), `index` (файловая индексация, in-process lifecycle-сервис) и `voice` (голосовой I/O, in-process lifecycle-сервис). Реестр даёт единый контракт описания/статуса ядра без изменения существующих runtime-контрактов.
+При probe (`cores.status probe_health`, `/api/cores?probe=1`) статус может включать безопасные runtime-подсказки (pid/alive/port/profile) из non-secret runtime metadata файлов (`main_runtime.json`, `supervisor_ipc.json`, `selfdev_evolution_runtime.json`, `selfdev_usage_runtime.json`); токены/секреты не экспортируются.
 
 ### Не смешивать ядра-процессы и C++ Native Core
 
