@@ -53,6 +53,35 @@ def dialogue_tokens_native(text: str) -> list[str] | None:
         return None
 
 
+def normalize_lower_native(text: str) -> str | None:
+    """Lowercase + ё->е for ASCII/Russian-Cyrillic text, or None on fallback.
+
+    Returns a normalized string when the native library can safely handle the
+    input. Returns None when the native library is unavailable or the input
+    contains non-Russian non-ASCII codepoints that require full Unicode
+    casefold (caller should fall back to Python).
+    """
+    lib = _NAT.text
+    fn = getattr(_NAT, "text_normalize_lower", None)
+    if lib is None or fn is None:
+        return None
+    try:
+        raw = str(text or "")
+        if not raw:
+            return ""
+        data = raw.encode("utf-8", errors="strict")
+        cap = max(32, len(data) * 2)
+        buf = ctypes.create_string_buffer(cap)
+        n = int(fn(data, len(data), buf, cap))
+        if n == -2:
+            return None  # needs full unicode fallback
+        if n < 0:
+            return None
+        return buf.raw[:n].decode("utf-8", errors="strict")
+    except Exception:
+        return None
+
+
 def extract_words_native(text: str) -> list[str] | None:
     """Return lowercased word tokens via C++ native core, or None on fallback.
 

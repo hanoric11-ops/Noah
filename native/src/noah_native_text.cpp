@@ -288,6 +288,66 @@ NOAH_NATIVE_EXPORT std::int32_t noah_text_dialogue_tokens_utf8(
     }
 }
 
+// Normalize UTF-8 for search: lowercase ASCII and Russian Cyrillic, ё/Ё -> е.
+// Returns number of bytes written to out (>=0), or -1 on invalid args/buffer,
+// or -2 if the input contains non-ASCII/non-Russian-Cyrillic codepoints that
+// require full Unicode casefold (caller should fall back to Python).
+NOAH_NATIVE_EXPORT std::int32_t noah_text_normalize_lower_utf8(
+    const char* text,
+    std::int32_t text_bytes,
+    char* out,
+    std::int32_t out_cap
+) noexcept {
+    if (text_bytes < 0 || out_cap < 0) return -1;
+    if (text_bytes > 0 && text == nullptr) return -1;
+    if (out_cap > 0 && out == nullptr) return -1;
+    if (text_bytes == 0) return 0;
+    try {
+        std::string result;
+        result.reserve(static_cast<std::size_t>(text_bytes));
+        std::int32_t pos = 0;
+        while (pos < text_bytes) {
+            Utf8Char ch = decode_one(text, text_bytes, pos);
+            if (ch.len == 0) {
+                // Invalid UTF-8 byte: preserve as-is.
+                result.push_back(text[pos]);
+                pos += 1;
+                continue;
+            }
+            const char32_t cp = ch.cp;
+            if (cp <= 0x7FU) {
+                // ASCII
+                const char32_t norm = (cp >= U'A' && cp <= U'Z') ? (cp + (U'a' - U'A')) : cp;
+                result.push_back(static_cast<char>(norm));
+            } else if (cp >= 0x0410U && cp <= 0x042FU) {
+                // Cyrillic А-Я -> а-я
+                append_utf8(result, cp + 0x20U);
+            } else if (cp >= 0x0430U && cp <= 0x044FU) {
+                // Cyrillic а-я
+                append_utf8(result, cp);
+            } else if (cp == 0x0401U || cp == 0x0451U) {
+                // Ё/ё -> е
+                append_utf8(result, 0x0435U);
+            } else if (cp == 0x212AU) {
+                // Kelvin sign -> k (Python lowercases it)
+                result.push_back('k');
+            } else {
+                // Non-ASCII, non-Russian-Cyrillic: Python may lowercase this in
+                // ways we don't model. Ask caller to use Python for correctness.
+                return -2;
+            }
+            pos += static_cast<std::int32_t>(ch.len);
+        }
+        if (static_cast<std::int32_t>(result.size()) > out_cap) return -1;
+        if (!result.empty()) {
+            std::memcpy(out, result.data(), result.size());
+        }
+        return static_cast<std::int32_t>(result.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
 // Extract words matching Python mind memory semantics:
 //   words = re.findall(r"[а-яёa-z0-9]{2,}", str(text or "").lower())
 // Returns all matches in order (duplicates preserved), lowercased, with ё kept.

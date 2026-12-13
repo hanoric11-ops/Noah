@@ -123,3 +123,36 @@ def test_native_dialogue_tokens_and_words_parity(monkeypatch):
 
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_normalize_lower_utf8(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("text_normalize_lower_loaded"):
+        pytest.skip("text normalize lower native symbol not loaded")
+
+    cases = [
+        ("", ""),
+        ("Hello World", "hello world"),
+        ("ПРИВЕТ Ёжик", "привет ежик"),
+        ("Test Тест 123", "test тест 123"),
+        ("ёжик ЁЖИК", "ежик ежик"),
+        ("ABC def", "abc def"),
+    ]
+    for inp, expected in cases:
+        got = nc.normalize_lower_native(inp)
+        assert got == expected, (inp, got, expected)
+
+    # non-Russian unicode should ask for Python fallback
+    assert nc.normalize_lower_native("Ärger") is None
+    assert nc.normalize_lower_native("über") is None
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.normalize_lower_native("ABC") is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

@@ -63,3 +63,4 @@ fuzzy_ratio = _index.fuzzy_ratio
 count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
 extract_words_native = _text.extract_words_native
+normalize_lower_native = _text.normalize_lower_native

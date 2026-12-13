@@ -101,6 +101,7 @@ class _NativeRegistry:
         self.game = None
         self.text = None
         self.text_extract_words = None
+        self.text_normalize_lower = None
         self.reload()
 
     def reload(self) -> None:
@@ -220,6 +221,7 @@ class _NativeRegistry:
 
         self.text = _load_lib("noah_native_text")
         self.text_extract_words = None
+        self.text_normalize_lower = None
         if self.text is not None:
             self.text.noah_text_abi_version.restype = ctypes.c_int32
             self.text.noah_text_dialogue_tokens_utf8.argtypes = [
@@ -234,6 +236,13 @@ class _NativeRegistry:
                     ctypes.c_char_p, ctypes.c_int32,
                 ]
                 self.text_extract_words.restype = ctypes.c_int32
+            self.text_normalize_lower = getattr(self.text, "noah_text_normalize_lower_utf8", None)
+            if self.text_normalize_lower is not None:
+                self.text_normalize_lower.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_normalize_lower.restype = ctypes.c_int32
 
 _NAT = _NativeRegistry()
 
@@ -250,5 +259,6 @@ def native_status() -> dict[str, Any]:
         "game_loaded": _NAT.game is not None,
         "text_loaded": _NAT.text is not None,
         "text_extract_words_loaded": _NAT.text_extract_words is not None,
+        "text_normalize_lower_loaded": _NAT.text_normalize_lower is not None,
         "build_dir": str(_NATIVE_BUILD),
     }
