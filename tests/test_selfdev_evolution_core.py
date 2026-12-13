@@ -53,6 +53,97 @@ def test_packaged_launcher_exposes_evolution_worker_route():
     assert "--profile" in completed.stdout
 
 
+def test_frozen_client_routes_worker_through_packaged_executable(tmp_path, monkeypatch):
+    import noah.selfdev_evolution_core as evolution_core
+
+    captured = {}
+
+    class _Pipe:
+        def close(self):
+            pass
+
+    class _Process:
+        pid = 76543
+        stdin = _Pipe()
+        stdout = io.StringIO()
+
+        def poll(self):
+            return None
+
+    def _popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return _Process()
+
+    monkeypatch.setattr(evolution_core.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(evolution_core.sys, "executable", "/bundle/Noah.exe")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle/runtime-libs")
+    monkeypatch.setattr(evolution_core.subprocess, "Popen", _popen)
+
+    client = evolution_core.SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    assert client._spawn() is True
+    assert captured["command"] == [
+        "/bundle/Noah.exe",
+        "--selfdev-evolution-worker",
+        "--data-dir",
+        str(tmp_path.resolve()),
+        "--profile",
+        "Alice",
+    ]
+    assert captured["kwargs"]["env"]["LD_LIBRARY_PATH"] == "/bundle/runtime-libs"
+    client._reader.join(timeout=1.0)
+    client._proc = None
+    client._reader = None
+
+
+def test_windowed_worker_recovers_inherited_stdio_handles(tmp_path):
+    from noah.selfdev_evolution_protocol import (
+        EVOLUTION_PROTOCOL,
+        EVOLUTION_PROTOCOL_VERSION,
+    )
+
+    def request(request_id, command):
+        return {
+            "protocol": EVOLUTION_PROTOCOL,
+            "version": EVOLUTION_PROTOCOL_VERSION,
+            "id": request_id,
+            "cmd": command,
+            "payload": {},
+        }
+
+    source = (
+        "import sys; from noah.selfdev_evolution_worker import main; "
+        "sys.stdin = None; sys.stdout = None; "
+        "raise SystemExit(main(sys.argv[1:]))"
+    )
+    repo_root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            source,
+            "--data-dir",
+            str(tmp_path),
+            "--profile",
+            "Alice",
+        ],
+        input=(
+            json.dumps(request(1, "ping")) + "\n"
+            + json.dumps(request(2, "shutdown")) + "\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    assert completed.returncode == 0
+    replies = [json.loads(line) for line in completed.stdout.splitlines()]
+    assert [reply["id"] for reply in replies] == [1, 2]
+    assert replies[0]["result"]["state"] == "ready"
+    assert replies[1]["result"]["stopping"] is True
+
+
 def test_evolution_engine_cycle_runs_in_profile_bound_child(tmp_path, monkeypatch):
     from noah.mind import Mind
     from noah.mind.memory import KnowledgeStore
