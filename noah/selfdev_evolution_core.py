@@ -130,6 +130,8 @@ class SelfDevEvolutionCoreClient:
         self._deferred_events: deque[dict] = deque(maxlen=32)
         self._next_id = 0
         self._closed = False
+        self._start_failures = 0
+        self._restart_not_before = 0.0
         self._usage_enabled = False
         self._usage_retention_days = 90
         self._usage_provider: Callable[..., list[dict]] | None = None
@@ -369,8 +371,8 @@ class SelfDevEvolutionCoreClient:
                 ):
                     return
                 self._clear_cycle_watchdog_locked()
-            if self._proc is proc:
-                self._stop_locked(force=True)
+            if self._proc is proc and self._stop_locked(force=True):
+                self._record_start_failure()
 
     def _clear_cycle_watchdog_locked(self) -> None:
         timer = self._watchdog_timer
@@ -385,8 +387,8 @@ class SelfDevEvolutionCoreClient:
         if proc is None:
             return
         with self._lifecycle_lock:
-            if self._proc is proc:
-                self._stop_locked(force=True)
+            if self._proc is proc and self._stop_locked(force=True):
+                self._record_start_failure()
 
     def _exchange(
         self,
@@ -463,6 +465,15 @@ class SelfDevEvolutionCoreClient:
             return None
         return response
 
+    def _record_start_failure(self) -> None:
+        self._start_failures = min(8, self._start_failures + 1)
+        delay = min(30.0, 0.25 * (2 ** (self._start_failures - 1)))
+        self._restart_not_before = time.monotonic() + delay
+
+    def _reset_start_backoff(self) -> None:
+        self._start_failures = 0
+        self._restart_not_before = 0.0
+
     def _ensure_started_locked(self) -> bool:
         if self._closed:
             return False
@@ -470,7 +481,10 @@ class SelfDevEvolutionCoreClient:
             return True
         if self._proc is not None and not self._stop_locked(force=True):
             return False
+        if time.monotonic() < self._restart_not_before:
+            return False
         if not self._spawn():
+            self._record_start_failure()
             return False
         response = self._exchange("ping", {}, wait=True, timeout_s=self.startup_timeout_s)
         ready = response is not None and response.get("ok") is True
@@ -491,7 +505,10 @@ class SelfDevEvolutionCoreClient:
             )
         if not ready:
             self._stop_locked(force=True)
-        return ready
+            self._record_start_failure()
+            return False
+        self._reset_start_backoff()
+        return True
 
     def start(self) -> bool:
         """Ensure the dedicated child process has completed its handshake."""

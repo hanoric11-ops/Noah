@@ -284,6 +284,24 @@ def test_evolution_worker_rejects_unbounded_and_malformed_ipc(tmp_path):
     assert responses[2]["result"]["stopping"] is True
 
 
+def test_startup_failures_use_bounded_restart_backoff(tmp_path, monkeypatch):
+    from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+
+    client = SelfDevEvolutionCoreClient(tmp_path, "Alice")
+    attempts = []
+    monkeypatch.setattr(client, "_spawn", lambda: attempts.append(1) or False)
+
+    assert client.start() is False
+    assert len(attempts) == 1
+    assert client.start() is False
+    assert len(attempts) == 1
+
+    client._restart_not_before = 0.0
+    assert client.start() is False
+    assert len(attempts) == 2
+    assert client._start_failures == 2
+
+
 def test_evolution_client_ipc_timeout_is_bounded(tmp_path):
     from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
 
