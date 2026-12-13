@@ -128,6 +128,49 @@ class CoreKernelManager:
                 if val != "" and val is not None:
                     meta[attr] = val
 
+    def bootstrap_known_kernels(self) -> None:
+        """Register static metadata for known kernels (no handles, non-secret).
+
+        This keeps manager status/control surfaces consistent before runtime
+        handles are attached. Fails soft per-kernel.
+        """
+        try:
+            from noah.cores import all_cores
+            descs = list(all_cores())
+        except Exception:
+            descs = []
+        for desc in descs:
+            try:
+                name = str(getattr(desc, "name", "") or "").strip().lower()
+                if not name:
+                    continue
+                meta_file = ""
+                # Preserve known runtime-meta filenames for specific kernels.
+                # (non-secret filenames only)
+                default_meta = {
+                    "supervisor": "supervisor_ipc.json",
+                    "selfdev": "selfdev_evolution_runtime.json",
+                    "usage": "selfdev_usage_runtime.json",
+                }
+                meta_file = default_meta.get(name, "")
+                self.register(
+                    name,
+                    None,
+                    kind=str(getattr(desc, "kind", "") or name),
+                    process_isolated=bool(getattr(desc, "process_isolated", True)),
+                    entrypoint=str(getattr(desc, "entrypoint", "") or ""),
+                    protocol=str(getattr(desc, "protocol", "") or ""),
+                    meta_file=meta_file,
+                )
+            except Exception:
+                continue
+        # Ensure main is always present.
+        try:
+            self.register("main", None, kind="main", process_isolated=True,
+                          entrypoint="noah.core:main", protocol="ws-bus+internal")
+        except Exception:
+            pass
+
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()
         if not key:
@@ -325,15 +368,8 @@ def install_core_kernel_manager(core: Any) -> CoreKernelManager:
         return existing
     data_dir = getattr(core, "_data_dir", None)
     mgr = CoreKernelManager(data_dir=data_dir)
-    # Pre-register known kernels.
-    mgr.register("main", kind="main", process_isolated=True, entrypoint="noah.core:main", protocol="ws-bus+internal")
-    mgr.register("supervisor", kind="supervisor", process_isolated=True, entrypoint="noah.supervisor_worker:main", protocol="noah.supervisor ipc v1", meta_file="supervisor_ipc.json")
-    mgr.register("selfdev", kind="selfdev", process_isolated=True, entrypoint="noah.selfdev_evolution_worker:main", protocol="noah.selfdev.evolution v1 (jsonl stdin/stdout)", meta_file="selfdev_evolution_runtime.json")
-    mgr.register("usage", kind="usage", process_isolated=True, entrypoint="noah.selfdev_worker:main", protocol="noah.selfdev v1 (jsonl stdin/stdout)", meta_file="selfdev_usage_runtime.json")
-    mgr.register("remote", kind="remote", process_isolated=True, entrypoint="noah.remote:main", protocol="http/websocket/local-api")
-    mgr.register("gateway", kind="gateway", process_isolated=False, entrypoint="noah.gateway:GatewayDaemon", protocol="internal+messaging")
-    mgr.register("index", kind="index", process_isolated=False, entrypoint="noah.fileindex:FileIndex", protocol="internal")
-    mgr.register("voice", kind="voice", process_isolated=False, entrypoint="noah.core_voice_runtime:VoiceService", protocol="internal")
+    # Pre-register known kernels from static registry (non-secret metadata only).
+    mgr.bootstrap_known_kernels()
     try:
         core._kernel_manager = mgr
     except Exception:

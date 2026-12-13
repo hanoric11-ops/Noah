@@ -468,3 +468,25 @@ def test_readonly_handle_adapter_exposes_status_but_not_control():
     assert ad.can_stop() is False
     assert ad.start()["ok"] is False
     assert ad.stop()["ok"] is False
+
+
+
+def test_manager_bootstrap_known_kernels_registers_all_registry_cores():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    m = CoreKernelManager(data_dir="/tmp/noah-test")
+    m.bootstrap_known_kernels()
+    snaps = m.snapshots()
+    for name in ("main", "supervisor", "selfdev", "usage", "remote", "gateway", "index", "voice"):
+        assert name in snaps
+        assert snaps[name]["name"] == name
+    assert snaps["main"]["running"] is True
+    assert snaps["main"]["source"] == "live_handle"
+    # metadata from registry/bootstrap
+    assert snaps["supervisor"]["entrypoint"] == "noah.supervisor_worker:main"
+    assert snaps["selfdev"]["entrypoint"] == "noah.selfdev_evolution_worker:main"
+    # non-secret runtime meta filenames
+    assert snaps["supervisor"].get("meta_file") == "supervisor_ipc.json"
+    assert snaps["selfdev"].get("meta_file") == "selfdev_evolution_runtime.json"
+    assert snaps["usage"].get("meta_file") == "selfdev_usage_runtime.json"
+
