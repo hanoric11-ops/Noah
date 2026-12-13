@@ -524,16 +524,23 @@ class FileIndex:
         query_counts = dict(Counter(q_low))
         query_length = len(q_low)
         native_module = None
+        native_prefilter = False
+        native_ratio_enabled = False
         try:
             from noah import native_core as native_core_module
 
-            if native_core_module.native_status().get("index_fuzzy_prefilter_loaded"):
+            native_status = native_core_module.native_status()
+            native_prefilter = bool(native_status.get("index_fuzzy_prefilter_loaded"))
+            native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
+            if native_prefilter or native_ratio_enabled:
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
-            pass
+            native_module = None
+            native_prefilter = False
+            native_ratio_enabled = False
 
-        if native_module is None:
+        if not native_prefilter:
             row_chunks = (rows,)
         else:
             first_batch_rows = min(
@@ -550,7 +557,7 @@ class FileIndex:
         for chunk_index, chunk in enumerate(row_chunks):
             native_mask: list[bool] | None = None
             native_bases: list[str] | None = None
-            if native_module is not None and chunk_index > 0:
+            if native_prefilter and native_module is not None and chunk_index > 0:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:
@@ -567,12 +574,14 @@ class FileIndex:
                     if native_mask is not None and len(native_mask) != len(native_candidates):
                         native_mask = None
                     if native_mask is None:
-                        native_module = None
+                        # Prefilter unavailable for this batch; keep ratio available.
+                        native_prefilter = False
+                        native_bases = None
                 except Exception:
                     # A failed optional batch falls back exactly for this and later rows.
                     native_mask = None
                     native_bases = None
-                    native_module = None
+                    native_prefilter = False
 
             native_row_index = 0
             for path, name, ext, dir_, size, mtime, nl in chunk:
@@ -613,8 +622,19 @@ class FileIndex:
                         # upper bound, computed without building its per-char index.
                         if 2 * common / denominator < 0.72:
                             continue
-                    sm.set_seq2(cand)
-                    if sm.ratio() >= 0.72:
+                    ratio = None
+                    # Native Ratcliff-Obershelp ratio is safe when autojunk cannot
+                    # trigger (short strings). This avoids Python SequenceMatcher cost.
+                    if native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
+                        try:
+                            ratio = native_module.fuzzy_ratio(q_low, cand)
+                        except Exception:
+                            ratio = None
+                            native_ratio_enabled = False
+                    if ratio is None:
+                        sm.set_seq2(cand)
+                        ratio = sm.ratio()
+                    if ratio >= 0.72:
                         best = cand
                         break
                 if best:

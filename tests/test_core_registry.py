@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from noah.cores import (
     CORE_REGISTRY,
+    GATEWAY_CORE,
     INDEX_CORE,
     MAIN_CORE,
     REMOTE_CORE,
@@ -23,9 +24,10 @@ def test_core_registry_contains_required_three_cores():
     # Additional cores are allowed when a boundary is justified.
     assert "usage" in names
     assert "remote" in names
+    assert "gateway" in names
     assert "index" in names
     assert "voice" in names
-    assert len(names) == 7
+    assert len(names) == 8
 
 
 def test_required_cores_are_process_isolated():
@@ -35,6 +37,7 @@ def test_required_cores_are_process_isolated():
     assert USAGE_CORE.process_isolated is True
     assert REMOTE_CORE.process_isolated is True
     # In-process lifecycle services are also explicit cores.
+    assert GATEWAY_CORE.process_isolated is False
     assert INDEX_CORE.process_isolated is False
     assert VOICE_CORE.process_isolated is False
 
@@ -107,3 +110,16 @@ def test_cores_status_bus_handler_returns_report():
     for name in ("main", "supervisor", "selfdev", "usage", "remote", "index", "voice"):
         assert name in names
     assert "Ядра Ноя" in result["report"]
+
+
+def test_core_cores_runtime_payload_shape():
+    from noah.core_cores_runtime import cores_names, cores_status_payload
+
+    payload = cores_status_payload(probe_health=False)
+    assert payload["status"] == "ok"
+    assert payload["type"] == "cores.status"
+    assert isinstance(payload["report"], str)
+    names = [c["name"] for c in payload["cores"]]
+    assert names[:3] == ["main", "supervisor", "selfdev"]
+    assert "index" in names and "voice" in names
+    assert cores_names(probe_health=False) == names

@@ -76,6 +76,27 @@ def fuzzy_upper_bound_mask(
         # Any encoding/ctypes/native issue should leave the Python path intact.
         return None
 
+def fuzzy_ratio(a: str, b: str) -> float | None:
+    """Ratcliff-Obershelp similarity ratio via native core, or None.
+
+    Equivalent to ``difflib.SequenceMatcher(None, a, b).ratio()`` when
+    autojunk has no effect (short strings, < 200 chars). Returns None when the
+    optional native symbol is unavailable or inputs cannot be processed.
+    """
+    native_fn = getattr(_NAT, "index_fuzzy_ratio", None)
+    if native_fn is None:
+        return None
+    try:
+        a_bytes = str(a).encode("utf-8")
+        b_bytes = str(b).encode("utf-8")
+        res = float(native_fn(a_bytes, len(a_bytes), b_bytes, len(b_bytes)))
+        if res < 0.0:
+            return None
+        return res
+    except Exception:
+        return None
+
+
 def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     p = Path(root)
     if not p.is_dir():

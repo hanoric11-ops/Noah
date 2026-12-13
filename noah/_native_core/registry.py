@@ -97,6 +97,7 @@ class _NativeRegistry:
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index = None
         self.index_fuzzy_prefilter = None
+        self.index_fuzzy_ratio = None
         self.game = None
         self.text = None
         self.text_extract_words = None
@@ -108,6 +109,7 @@ class _NativeRegistry:
         self.io_pcm16le_decimate_to_float32_with_rms = None
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index_fuzzy_prefilter = None
+        self.index_fuzzy_ratio = None
         self.io = _load_lib("noah_native_io")
         if self.io is not None:
             self.io.noah_io_abi_version.restype = ctypes.c_int32
@@ -185,6 +187,15 @@ class _NativeRegistry:
                     uint8_ptr, ctypes.c_int32,
                 ]
                 self.index_fuzzy_prefilter.restype = ctypes.c_int32
+            self.index_fuzzy_ratio = getattr(
+                self.index, "noah_index_fuzzy_ratio_utf8", None,
+            )
+            if self.index_fuzzy_ratio is not None:
+                self.index_fuzzy_ratio.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.index_fuzzy_ratio.restype = ctypes.c_double
 
         self.game = _load_lib("noah_game_layer")
         if self.game is not None:
@@ -235,6 +246,7 @@ def native_status() -> dict[str, Any]:
         "io_pcm16le_resample_loaded": _NAT.io_pcm16le_resample_linear_to_float32_with_rms is not None,
         "index_loaded": _NAT.index is not None,
         "index_fuzzy_prefilter_loaded": _NAT.index_fuzzy_prefilter is not None,
+        "index_fuzzy_ratio_loaded": _NAT.index_fuzzy_ratio is not None,
         "game_loaded": _NAT.game is not None,
         "text_loaded": _NAT.text is not None,
         "text_extract_words_loaded": _NAT.text_extract_words is not None,

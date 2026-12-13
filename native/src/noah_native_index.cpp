@@ -248,6 +248,146 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_prefilter_utf8(
     }
 }
 
+namespace {
+
+struct MatchBlock {
+    std::size_t a = 0;
+    std::size_t b = 0;
+    std::size_t size = 0;
+};
+
+MatchBlock find_longest_match(
+    const std::vector<char32_t>& a,
+    const std::vector<char32_t>& b,
+    std::size_t alo, std::size_t ahi,
+    std::size_t blo, std::size_t bhi
+) {
+    MatchBlock best;
+    if (alo >= ahi || blo >= bhi) return best;
+
+    // Length of current run of matches ending at b[j-1].
+    std::vector<std::size_t> prev(bhi - blo, 0);
+    std::vector<std::size_t> cur(bhi - blo, 0);
+
+    for (std::size_t i = alo; i < ahi; ++i) {
+        const char32_t ca = a[i];
+        std::fill(cur.begin(), cur.end(), 0);
+        for (std::size_t j = blo; j < bhi; ++j) {
+            if (ca != b[j]) continue;
+            const std::size_t k = (i == alo || j == blo) ? 1 : (prev[j - blo - 1] + 1);
+            cur[j - blo] = k;
+            if (k > best.size) {
+                best.a = i + 1 - k;
+                best.b = j + 1 - k;
+                best.size = k;
+            }
+        }
+        prev.swap(cur);
+    }
+    return best;
+}
+
+std::size_t matching_blocks_sum(
+    const std::vector<char32_t>& a,
+    const std::vector<char32_t>& b,
+    std::size_t alo, std::size_t ahi,
+    std::size_t blo, std::size_t bhi
+) {
+    const MatchBlock m = find_longest_match(a, b, alo, ahi, blo, bhi);
+    if (m.size == 0) return 0;
+    std::size_t total = m.size;
+    if (alo < m.a && blo < m.b) {
+        total += matching_blocks_sum(a, b, alo, m.a, blo, m.b);
+    }
+    const std::size_t a_end = m.a + m.size;
+    const std::size_t b_end = m.b + m.size;
+    if (a_end < ahi && b_end < bhi) {
+        total += matching_blocks_sum(a, b, a_end, ahi, b_end, bhi);
+    }
+    return total;
+}
+
+std::vector<char32_t> to_codepoints(const std::string_view bytes) {
+    std::vector<char32_t> out;
+    out.reserve(bytes.size());
+    for (std::size_t i = 0; i < bytes.size();) {
+        const auto first = static_cast<unsigned char>(bytes[i]);
+        char32_t codepoint = 0;
+        std::size_t width = 0;
+        if (first <= 0x7FU) {
+            codepoint = first;
+            width = 1;
+        } else if (first >= 0xC2U && first <= 0xDFU) {
+            codepoint = first & 0x1FU;
+            width = 2;
+        } else if (first >= 0xE0U && first <= 0xEFU) {
+            codepoint = first & 0x0FU;
+            width = 3;
+        } else if (first >= 0xF0U && first <= 0xF4U) {
+            codepoint = first & 0x07U;
+            width = 4;
+        } else {
+            // Invalid byte: treat as a single opaque codepoint to keep deterministic.
+            out.push_back(static_cast<char32_t>(0xFFFD));
+            i += 1;
+            continue;
+        }
+        if (i + width > bytes.size()) {
+            out.push_back(static_cast<char32_t>(0xFFFD));
+            i += 1;
+            continue;
+        }
+        bool ok = true;
+        for (std::size_t offset = 1; offset < width; ++offset) {
+            const auto next = static_cast<unsigned char>(bytes[i + offset]);
+            if ((next & 0xC0U) != 0x80U) { ok = false; break; }
+            codepoint = (codepoint << 6U) | (next & 0x3FU);
+        }
+        if (!ok) {
+            out.push_back(static_cast<char32_t>(0xFFFD));
+            i += 1;
+            continue;
+        }
+        if ((width == 2 && codepoint < 0x80U) ||
+            (width == 3 && codepoint < 0x800U) ||
+            (width == 4 && codepoint < 0x10000U) ||
+            (codepoint >= 0xD800U && codepoint <= 0xDFFFU) ||
+            codepoint > 0x10FFFFU) {
+            out.push_back(static_cast<char32_t>(0xFFFD));
+            i += 1;
+            continue;
+        }
+        out.push_back(codepoint);
+        i += width;
+    }
+    return out;
+}
+
+}  // namespace
+
+// Ratcliff-Obershelp similarity ratio (equivalent to difflib.SequenceMatcher.ratio()
+// when autojunk has no effect, which holds for short strings < 200 chars).
+// Returns ratio in [0.0, 1.0], or -1.0 on invalid input.
+NOAH_NATIVE_EXPORT double noah_index_fuzzy_ratio_utf8(
+    const char* a_utf8, std::int32_t a_bytes,
+    const char* b_utf8, std::int32_t b_bytes
+) noexcept {
+    if (a_bytes < 0 || b_bytes < 0) return -1.0;
+    if ((a_bytes > 0 && !a_utf8) || (b_bytes > 0 && !b_utf8)) return -1.0;
+    try {
+        const std::string_view a_view = a_utf8 ? std::string_view(a_utf8, static_cast<std::size_t>(a_bytes)) : std::string_view{};
+        const std::string_view b_view = b_utf8 ? std::string_view(b_utf8, static_cast<std::size_t>(b_bytes)) : std::string_view{};
+        const std::vector<char32_t> a = to_codepoints(a_view);
+        const std::vector<char32_t> b = to_codepoints(b_view);
+        const std::size_t total = a.size() + b.size();
+        if (total == 0) return 1.0;
+        const std::size_t matches = matching_blocks_sum(a, b, 0, a.size(), 0, b.size());
+        return 2.0 * static_cast<double>(matches) / static_cast<double>(total);
+    } catch (...) {
+        return -1.0;
+    }
+}
+
 NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(
     const char* root_utf8,
     std::int32_t max_depth
