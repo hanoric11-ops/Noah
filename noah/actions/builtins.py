@@ -20,6 +20,7 @@ from . import email_imap as _email_imap  # noqa: E402,F401  (стандартн�
 from . import studio as _studio  # noqa: E402,F401  (внутренняя студия)
 from . import appgen as _appgen  # noqa: E402,F401  (генератор приложений)
 from . import archmap as _archmap  # noqa: E402,F401  (карта архитектуры)
+from . import cores as _cores  # noqa: E402,F401  (статус модульных ядер)
 from . import sandbox as _sandbox  # noqa: E402,F401  (песочница)
 from . import cleanup as _cleanup  # noqa: E402,F401  (аналитика и чистка диска)
 from . import office as _office  # noqa: E402,F401  (офис-файлы Word/Excel/PowerPoint/PDF)
