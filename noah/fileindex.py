@@ -115,6 +115,32 @@ _FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
 _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense matches.
 
 
+_normalize_lower_native = None
+_normalize_lower_loaded = False
+
+
+def _lower_e(text: str) -> str:
+    """Lowercase + ё->е with optional native fast path (safe fallback)."""
+    global _normalize_lower_native, _normalize_lower_loaded
+    s = str(text or "")
+    if not _normalize_lower_loaded:
+        _normalize_lower_loaded = True
+        try:
+            from noah.native_core import normalize_lower_native as _fn
+            _normalize_lower_native = _fn
+        except Exception:
+            _normalize_lower_native = None
+    fn = _normalize_lower_native
+    if fn is not None:
+        try:
+            out = fn(s)
+            if out is not None:
+                return out
+        except Exception:
+            _normalize_lower_native = None
+    return s.lower().replace("ё", "е")
+
+
 def _path_is_within(path: str | Path, root: str | Path) -> bool:
     """Return whether path is lexically beneath root, without touching the filesystem."""
     try:
@@ -460,7 +486,7 @@ class FileIndex:
 
         def put(rows: list[tuple], base_score: int) -> None:
             for path, name, ext, dir_, size, mtime in rows:
-                nl = str(name).lower().replace("ё", "е")
+                nl = _lower_e(name)
                 score = base_score
                 if nl == q_low:
                     score += 40                        # точное совпадение
