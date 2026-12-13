@@ -123,6 +123,47 @@ def lat_to_ru_native(text: str) -> str | None:
     return _text_transform_native("text_lat_to_ru", text)
 
 
+def expand_file_query_native(text: str) -> list[str] | None:
+    """Expand file-search query variants via native C++ core, or None on fallback."""
+    lib = _NAT.text
+    fn = getattr(_NAT, "text_expand_file_query", None)
+    if lib is None or fn is None:
+        return None
+    try:
+        raw = str(text or "")
+        if not raw:
+            return []
+        data = raw.encode("utf-8", errors="strict")
+        cap = max(256, min(len(data) * 8 + 256, 65536))
+        for _ in range(2):
+            buf = ctypes.create_string_buffer(cap)
+            n = int(fn(data, len(data), buf, cap))
+            if n == -2:
+                return None  # needs Python fallback
+            if n > 0:
+                out: list[str] = []
+                start = 0
+                raw_bytes = buf.raw
+                for i in range(cap):
+                    if raw_bytes[i] == 0:
+                        chunk = raw_bytes[start:i]
+                        if not chunk:
+                            return None
+                        out.append(chunk.decode("utf-8", errors="strict"))
+                        start = i + 1
+                        if len(out) >= n:
+                            return out
+                return None
+            if n == 0:
+                return []
+            if cap >= 65536:
+                return None
+            cap = min(cap * 4, 65536)
+        return None
+    except Exception:
+        return None
+
+
 def extract_words_native(text: str) -> list[str] | None:
     """Return lowercased word tokens via C++ native core, or None on fallback.
 

@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -699,6 +701,380 @@ NOAH_NATIVE_EXPORT std::int32_t noah_text_lat_to_ru_utf8(
         if (static_cast<std::int32_t>(result.size()) > out_cap) return -1;
         if (!result.empty()) std::memcpy(out, result.data(), result.size());
         return static_cast<std::int32_t>(result.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
+
+static std::optional<std::string> lower_ru_ascii_checked(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(in.size());
+    while (pos < size) {
+        Utf8Char ch = decode_one(in.data(), size, pos);
+        if (ch.len == 0) return std::nullopt;
+        char32_t cp = ch.cp;
+        if (cp >= U'A' && cp <= U'Z') {
+            cp = cp + (U'a' - U'A');
+        } else if (cp >= 0x0410U && cp <= 0x042FU) {
+            cp = cp + 0x20U;
+        } else if (cp == 0x0401U) {
+            cp = 0x0451U;
+        } else if (cp == 0x212AU) {
+            cp = static_cast<char32_t>('k');
+        } else if (cp > 0x7FU && !(cp >= 0x0430U && cp <= 0x044FU) && cp != 0x0451U) {
+            return std::nullopt;
+        }
+        if (cp <= 0x7FU) out.push_back(static_cast<char>(cp));
+        else append_utf8(out, cp);
+        pos += static_cast<std::int32_t>(ch.len);
+    }
+    return out;
+}
+
+static std::optional<std::string> swap_layout_str_checked(const std::string& in) {
+    // input is expected to be already lowercased by lower_ru_ascii_checked
+    std::string result;
+    result.reserve(in.size() * 2);
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(in.size());
+    while (pos < size) {
+        Utf8Char ch = decode_one(in.data(), size, pos);
+        if (ch.len == 0) return std::nullopt;
+        char32_t cp = ch.cp;
+        if (cp <= 0x7FU) {
+            const char c = static_cast<char>(cp);
+            if (is_ascii_layout_char(c)) {
+                const auto mapped = en_to_ru_layout(c);
+                result.append(mapped.data(), mapped.size());
+            } else {
+                result.push_back(c);
+            }
+        } else if (is_ru_lat_mapped_cp(cp)) {
+            const char mapped = ru_to_en_layout(cp);
+            if (mapped != '\0') result.push_back(mapped);
+            else append_utf8(result, cp);
+        } else {
+            return std::nullopt;
+        }
+        pos += static_cast<std::int32_t>(ch.len);
+    }
+    return result;
+}
+
+static std::optional<std::string> ru_to_lat_str_checked(const std::string& in) {
+    std::string result;
+    result.reserve(in.size() * 2);
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(in.size());
+    while (pos < size) {
+        Utf8Char ch = decode_one(in.data(), size, pos);
+        if (ch.len == 0) return std::nullopt;
+        char32_t cp = ch.cp;
+        if (is_ru_lat_mapped_cp(cp)) {
+            const auto mapped = ru_to_lat_map(cp);
+            result.append(mapped.data(), mapped.size());
+        } else if (cp <= 0x7FU) {
+            result.push_back(static_cast<char>(cp));
+        } else {
+            return std::nullopt;
+        }
+        pos += static_cast<std::int32_t>(ch.len);
+    }
+    return result;
+}
+
+static std::optional<std::string> lat_to_ru_str_checked(const std::string& in) {
+    // input is lowercased ASCII+RU only
+    std::string result;
+    result.reserve(in.size() * 2);
+    std::size_t i = 0;
+    while (i < in.size()) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c > 0x7FU) {
+            // Cyrillic UTF-8 char - copy through
+            Utf8Char ch = decode_one(in.data(), static_cast<std::int32_t>(in.size()), static_cast<std::int32_t>(i));
+            if (ch.len == 0) return std::nullopt;
+            append_utf8(result, ch.cp);
+            i += ch.len;
+            continue;
+        }
+        auto starts = [&](const char* dig, std::size_t n) -> bool {
+            return i + n <= in.size() && std::memcmp(in.data() + i, dig, n) == 0;
+        };
+        bool matched = false;
+        if (starts("sch", 3)) { result.append("щ"); i += 3; matched = true; }
+        else if (starts("sh", 2)) { result.append("ш"); i += 2; matched = true; }
+        else if (starts("ch", 2)) { result.append("ч"); i += 2; matched = true; }
+        else if (starts("zh", 2)) { result.append("ж"); i += 2; matched = true; }
+        else if (starts("ts", 2)) { result.append("ц"); i += 2; matched = true; }
+        else if (starts("ya", 2)) { result.append("я"); i += 2; matched = true; }
+        else if (starts("yu", 2)) { result.append("ю"); i += 2; matched = true; }
+        else if (starts("yo", 2)) { result.append("ё"); i += 2; matched = true; }
+        else if (starts("kh", 2)) { result.append("х"); i += 2; matched = true; }
+        else if (starts("ja", 2)) { result.append("я"); i += 2; matched = true; }
+        else if (starts("ju", 2)) { result.append("ю"); i += 2; matched = true; }
+        if (matched) continue;
+        const auto mapped = lat_single_to_ru(static_cast<char>(c));
+        if (!mapped.empty()) result.append(mapped.data(), mapped.size());
+        else result.push_back(static_cast<char>(c));
+        i += 1;
+    }
+    return result;
+}
+
+static std::string normalize_yo_e(const std::string& in) {
+    // replace ё/Ё -> е (Cyrillic U+0435). Input is already lowercase so only ё.
+    std::string out;
+    out.reserve(in.size());
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(in.size());
+    while (pos < size) {
+        Utf8Char ch = decode_one(in.data(), size, pos);
+        if (ch.len == 0) { out.push_back(in[pos]); pos += 1; continue; }
+        if (ch.cp == 0x0451U || ch.cp == 0x0401U) append_utf8(out, 0x0435U);
+        else if (ch.cp <= 0x7FU) out.push_back(static_cast<char>(ch.cp));
+        else append_utf8(out, ch.cp);
+        pos += static_cast<std::int32_t>(ch.len);
+    }
+    return out;
+}
+
+static bool ends_with_ru_cyrillic(const std::string& s) {
+    if (s.empty()) return false;
+    // find last codepoint
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(s.size());
+    char32_t last = 0;
+    bool has = false;
+    while (pos < size) {
+        Utf8Char ch = decode_one(s.data(), size, pos);
+        if (ch.len == 0) { pos += 1; continue; }
+        last = ch.cp;
+        has = true;
+        pos += static_cast<std::int32_t>(ch.len);
+    }
+    if (!has) return false;
+    return (last >= 0x0430U && last <= 0x044FU) || last == 0x0451U;
+}
+
+static std::size_t utf8_char_count(const std::string& s) {
+    std::size_t n = 0;
+    std::int32_t pos = 0;
+    const std::int32_t size = static_cast<std::int32_t>(s.size());
+    while (pos < size) {
+        Utf8Char ch = decode_one(s.data(), size, pos);
+        if (ch.len == 0) { pos += 1; n += 1; continue; }
+        pos += static_cast<std::int32_t>(ch.len);
+        n += 1;
+    }
+    return n;
+}
+
+static std::string utf8_trim(const std::string& s) {
+    std::size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r')) ++a;
+    std::size_t b = s.size();
+    while (b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\n' || s[b-1] == '\r')) --b;
+    return s.substr(a, b-a);
+}
+
+static std::string collapse_spaces(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool prev_space = false;
+    for (char c : s) {
+        bool sp = (c == ' ' || c == '\t' || c == '\n' || c == '\r');
+        if (sp) {
+            if (!prev_space && !out.empty()) out.push_back(' ');
+            prev_space = true;
+        } else {
+            out.push_back(c);
+            prev_space = false;
+        }
+    }
+    // trim trailing space
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+static std::vector<std::string> split_spaces(const std::string& s) {
+    std::vector<std::string> parts;
+    std::size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && s[i] == ' ') ++i;
+        if (i >= s.size()) break;
+        std::size_t j = i;
+        while (j < s.size() && s[j] != ' ') ++j;
+        parts.push_back(s.substr(i, j - i));
+        i = j;
+    }
+    return parts;
+}
+
+static std::vector<std::string> stems_ru(const std::string& word) {
+    // Mirrors Python _stems(): only for russian words ending with cyrillic/ё, len>=5 chars.
+    std::vector<std::string> out;
+    if (utf8_char_count(word) < 5) return out;
+    if (!ends_with_ru_cyrillic(word)) return out;
+    static const char* kTails[] = {
+        "ами","ями","ов","ев","ей","ам","ям","ах","ях","ую","юю",
+        "ого","его","ому","ему","ые","ие","ая","яя","ой","ий",
+        "ым","им","ом","ем","у","ю","а","я","ы","и","е","ь"
+    };
+    // Note: tails are UTF-8; "ами" is 6 bytes / 3 chars etc.
+    for (const char* tail : kTails) {
+        std::string t(tail);
+        if (word.size() >= t.size() && word.compare(word.size() - t.size(), t.size(), t) == 0) {
+            std::string stem = word.substr(0, word.size() - t.size());
+            if (utf8_char_count(stem) >= 4) {
+                bool dup = false;
+                for (const auto& x : out) { if (x == stem) { dup = true; break; } }
+                if (!dup) out.push_back(std::move(stem));
+            }
+        }
+    }
+    return out;
+}
+
+// Expand a file-search query into deterministic variants (NUL-separated).
+// Mirrors Python noah.fileindex.expand_query() for ASCII + Russian Cyrillic input.
+// Returns: number of variants (>=0), or -1 on invalid args/buffer, or -2 on fallback needed.
+NOAH_NATIVE_EXPORT std::int32_t noah_text_expand_file_query_utf8(
+    const char* text,
+    std::int32_t text_bytes,
+    char* out_buf,
+    std::int32_t out_cap
+) noexcept {
+    if (text_bytes < 0 || out_cap < 0) return -1;
+    if (text_bytes > 0 && text == nullptr) return -1;
+    if (out_cap > 0 && out_buf == nullptr) return -1;
+    if (text_bytes == 0) return 0;
+    try {
+        std::string raw_in(text, static_cast<std::size_t>(text_bytes));
+        // strip
+        raw_in = utf8_trim(raw_in);
+        // remove % and _
+        std::string cleaned;
+        cleaned.reserve(raw_in.size());
+        for (unsigned char c : raw_in) {
+            if (c == '%' || c == '_') continue;
+            cleaned.push_back(static_cast<char>(c));
+        }
+        // lower (checked)
+        auto lowered = lower_ru_ascii_checked(cleaned);
+        if (!lowered.has_value()) return -2;
+        std::string raw = collapse_spaces(*lowered);
+        // trim leading/trailing spaces after collapse
+        raw = utf8_trim(raw);
+        if (raw.empty()) return 0;
+
+        std::vector<std::string> words = split_spaces(raw);
+        std::vector<std::string> variants;
+        variants.reserve(16);
+
+        auto norm_yo = [&](const std::string& s) -> std::string {
+            // also trim
+            std::string t = utf8_trim(s);
+            // replace ё -> e
+            return normalize_yo_e(t);
+        };
+
+        auto add = [&](const std::string& vraw) {
+            std::string v = norm_yo(vraw);
+            if (v.size() < 2) return; // Python checks len(v) >= 2 (bytes/chars roughly; ascii+ё normalized)
+            // Python: len(v) >= 2 and not v.startswith('.')
+            // Use char count for Cyrillic safety? Python uses len() on str (codepoints).
+            if (utf8_char_count(v) < 2) return;
+            if (!v.empty() && v[0] == '.') return;
+            for (const auto& x : variants) { if (x == v) return; }
+            variants.push_back(v);
+        };
+
+        // base
+        variants.push_back(norm_yo(raw));
+
+        // 1) transliteration whole query and words
+        {
+            auto ru = ru_to_lat_str_checked(raw);
+            if (!ru.has_value()) return -2;
+            add(*ru);
+        }
+        {
+            auto lr = lat_to_ru_str_checked(raw);
+            if (!lr.has_value()) return -2;
+            add(*lr);
+        }
+        if (words.size() > 1) {
+            for (const auto& w : words) {
+                auto ru = ru_to_lat_str_checked(w);
+                if (!ru.has_value()) return -2;
+                add(*ru);
+                auto lr = lat_to_ru_str_checked(w);
+                if (!lr.has_value()) return -2;
+                add(*lr);
+            }
+        }
+
+        // 2) layout swap
+        {
+            auto sw = swap_layout_str_checked(raw);
+            if (!sw.has_value()) return -2;
+            if (*sw != raw) {
+                add(*sw);
+                auto ru = ru_to_lat_str_checked(*sw);
+                if (!ru.has_value()) return -2;
+                add(*ru);
+            }
+            for (const auto& w : words) {
+                auto sw_w = swap_layout_str_checked(w);
+                if (!sw_w.has_value()) return -2;
+                if (*sw_w != w) add(*sw_w);
+            }
+        }
+
+        // 3) Russian endings/stems
+        for (const auto& w : words) {
+            auto st = stems_ru(w);
+            for (const auto& stem : st) {
+                add(stem);
+                auto ru = ru_to_lat_str_checked(stem);
+                if (!ru.has_value()) return -2;
+                add(*ru);
+            }
+        }
+
+        // 4) plural latin s-tail
+        if (!variants.empty()) {
+            const std::string& first = variants[0];
+            if (utf8_char_count(first) >= 4) {
+                bool ascii_alpha = !first.empty();
+                for (unsigned char c : first) {
+                    if (!( (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') )) { ascii_alpha = false; break; }
+                }
+                // Python checks: first.isascii() and first.isalpha() (on str)
+                // our first is already lowercased ascii/russian; but isascii() in python is true for ascii.
+                // so only pure a-z qualifies.
+                if (ascii_alpha) add(first + "s");
+            }
+        }
+
+        // limit 9
+        if (variants.size() > 9) variants.resize(9);
+
+        // pack as NUL-separated
+        std::int32_t needed = 0;
+        for (const auto& v : variants) needed += static_cast<std::int32_t>(v.size()) + 1;
+        if (needed > out_cap) return -1;
+        std::int32_t offset = 0;
+        for (const auto& v : variants) {
+            std::memcpy(out_buf + offset, v.data(), v.size());
+            offset += static_cast<std::int32_t>(v.size());
+            out_buf[offset++] = '\0';
+        }
+        return static_cast<std::int32_t>(variants.size());
     } catch (...) {
         return -1;
     }

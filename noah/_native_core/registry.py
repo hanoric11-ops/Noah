@@ -107,6 +107,7 @@ class _NativeRegistry:
         self.text_swap_layout = None
         self.text_ru_to_lat = None
         self.text_lat_to_ru = None
+        self.text_expand_file_query = None
         self.reload()
 
     def reload(self) -> None:
@@ -259,6 +260,7 @@ class _NativeRegistry:
         self.text_swap_layout = None
         self.text_ru_to_lat = None
         self.text_lat_to_ru = None
+        self.text_expand_file_query = None
         if self.text is not None:
             self.text.noah_text_abi_version.restype = ctypes.c_int32
             self.text.noah_text_dialogue_tokens_utf8.argtypes = [
@@ -301,6 +303,13 @@ class _NativeRegistry:
                     ctypes.c_char_p, ctypes.c_int32,
                 ]
                 self.text_lat_to_ru.restype = ctypes.c_int32
+            self.text_expand_file_query = getattr(self.text, "noah_text_expand_file_query_utf8", None)
+            if self.text_expand_file_query is not None:
+                self.text_expand_file_query.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_expand_file_query.restype = ctypes.c_int32
 
 _NAT = _NativeRegistry()
 
@@ -323,5 +332,6 @@ def native_status() -> dict[str, Any]:
         "text_swap_layout_loaded": getattr(_NAT, 'text_swap_layout', None) is not None,
         "text_ru_to_lat_loaded": getattr(_NAT, 'text_ru_to_lat', None) is not None,
         "text_lat_to_ru_loaded": getattr(_NAT, 'text_lat_to_ru', None) is not None,
+        "text_expand_file_query_loaded": getattr(_NAT, 'text_expand_file_query', None) is not None,
         "build_dir": str(_NATIVE_BUILD),
     }

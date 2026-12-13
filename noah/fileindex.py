@@ -123,6 +123,8 @@ _ru_to_lat_native = None
 _ru_to_lat_loaded = False
 _lat_to_ru_native = None
 _lat_to_ru_loaded = False
+_expand_file_query_native = None
+_expand_file_query_loaded = False
 
 
 def _lower_e(text: str) -> str:
@@ -293,7 +295,7 @@ def _stems(word: str) -> list[str]:
     return out
 
 
-def expand_query(query: str) -> list[str]:
+def expand_query_py(query: str) -> list[str]:
     """Все разумные варианты поискового запроса (без дублей, порядок важен).
 
     Сюда входят: сам запрос, транслит туда-обратно («кира» ↔ «kira»),
@@ -337,6 +339,28 @@ def expand_query(query: str) -> list[str]:
     if len(first) >= 4 and first.isascii() and first.isalpha():
         add(first + "s")
     return [v for v in out if v][:9]
+
+
+def expand_query(query: str) -> list[str]:
+    """Expand file-search query to variants (native fast path with Python fallback)."""
+    global _expand_file_query_native, _expand_file_query_loaded
+    raw = str(query or "")
+    if not _expand_file_query_loaded:
+        _expand_file_query_loaded = True
+        try:
+            from noah.native_core import expand_file_query_native as _fn
+            _expand_file_query_native = _fn
+        except Exception:
+            _expand_file_query_native = None
+    fn = _expand_file_query_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _expand_file_query_native = None
+    return expand_query_py(raw)
 
 
 class FileIndex:

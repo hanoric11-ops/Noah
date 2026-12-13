@@ -69,3 +69,4 @@ normalize_lower_native = _text.normalize_lower_native
 swap_layout_native = _text.swap_layout_native
 ru_to_lat_native = _text.ru_to_lat_native
 lat_to_ru_native = _text.lat_to_ru_native
+expand_file_query_native = _text.expand_file_query_native

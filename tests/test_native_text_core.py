@@ -208,3 +208,36 @@ def test_native_fileindex_translit_and_layout_parity(monkeypatch):
     assert nc.lat_to_ru_native("abc") is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_expand_file_query_parity(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+    from noah.fileindex import expand_query_py
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("text_expand_file_query_loaded"):
+        pytest.skip("expand file query native symbol not loaded")
+
+    cases = [
+        "", "a", "ab", "кира", "kira", "dogovor", "договоры", "ribf",
+        "отчёт за март", "KIRA", "Привет Мир", "schet", "report",
+        "договор 2024", "my_file%", "  hello  world  ", "ёжик", "Фото",
+        "invoice_2024", "тест", "ssh ключ", "resume.pdf", "ДОГОВОРЫ",
+        "папка проектов", "file-name_v2",
+    ]
+    for s in cases:
+        got = nc.expand_file_query_native(s)
+        expected = expand_query_py(s)
+        assert got == expected, (s, got, expected)
+
+    # non-Russian unicode should fallback to Python
+    assert nc.expand_file_query_native("Ärger") is None
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.expand_file_query_native("abc") is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
