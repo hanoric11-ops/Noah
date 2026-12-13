@@ -119,3 +119,56 @@ def test_native_fuzzy_ratio_batch_parity_and_fallback(monkeypatch):
     assert nc.fuzzy_ratio_batch("abc", ["abc"]) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fuzzy_score_batch_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_score_batch_loaded"):
+        pytest.skip("index fuzzy score batch native symbol not loaded")
+
+    q = "raport"
+    candidates = ["report", "report.pdf", "invoice_2024.docx", "dogovor.docx", "raport", "", "something"]
+    scores = nc.fuzzy_score_batch(q, candidates, min_length_ratio=0.62, min_ratio=0.72)
+    assert scores is not None
+    assert len(scores) == len(candidates)
+    for cand, got in zip(candidates, scores):
+        py = difflib.SequenceMatcher(None, q, cand).ratio()
+        # Compute the same upper bound as the production path.
+        q_len = len(q)
+        c_len = len(cand)
+        denom = q_len + c_len
+        if denom == 0:
+            upper_ok = True
+        else:
+            len_ok = (2 * min(q_len, c_len) / denom) >= 0.62
+            if not len_ok:
+                upper_ok = False
+            else:
+                remaining = {}
+                for ch in q:
+                    remaining[ch] = remaining.get(ch, 0) + 1
+                common = 0
+                for ch in cand:
+                    avail = remaining.get(ch, 0)
+                    if avail:
+                        common += 1
+                        remaining[ch] = avail - 1
+                upper_ok = (2 * common / denom) >= 0.72
+        if not upper_ok:
+            assert got == -2.0, (cand, got, py, "expected filtered")
+        else:
+            assert got >= 0.0
+            assert abs(got - py) < 1e-9, (cand, got, py)
+
+    assert nc.fuzzy_score_batch("abc", []) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_score_batch("abc", ["abc"]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

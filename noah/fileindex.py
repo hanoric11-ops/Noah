@@ -622,6 +622,7 @@ class FileIndex:
         native_prefilter = False
         native_ratio_enabled = False
         native_ratio_batch_enabled = False
+        native_score_batch_enabled = False
         try:
             from noah import native_core as native_core_module
 
@@ -629,7 +630,8 @@ class FileIndex:
             native_prefilter = bool(native_status.get("index_fuzzy_prefilter_loaded"))
             native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
             native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
-            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled:
+            native_score_batch_enabled = bool(native_status.get("index_fuzzy_score_batch_loaded"))
+            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled:
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
@@ -637,6 +639,7 @@ class FileIndex:
             native_prefilter = False
             native_ratio_enabled = False
             native_ratio_batch_enabled = False
+            native_score_batch_enabled = False
 
         if not native_prefilter:
             row_chunks = (rows,)
@@ -654,8 +657,9 @@ class FileIndex:
         out: list[tuple] = []
         for chunk_index, chunk in enumerate(row_chunks):
             native_mask: list[bool] | None = None
+            native_scores: list[float] | None = None
             native_bases: list[str] | None = None
-            if native_prefilter and native_module is not None:
+            if (native_score_batch_enabled or native_prefilter) and native_module is not None:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:
@@ -665,21 +669,36 @@ class FileIndex:
                             base = nl[: -len(row[2])] if row[2] and nl.endswith(row[2]) else nl
                             native_bases.append(base)
                             native_candidates.extend((base, nl))
-                    native_mask = native_module.fuzzy_upper_bound_mask(
-                        q_low, native_candidates,
-                        min_length_ratio=0.62, min_ratio=0.72,
-                    )
-                    if native_mask is not None and len(native_mask) != len(native_candidates):
-                        native_mask = None
-                    if native_mask is None:
-                        # Prefilter unavailable for this batch; keep ratio available.
-                        native_prefilter = False
+                    if native_score_batch_enabled:
+                        try:
+                            native_scores = native_module.fuzzy_score_batch(
+                                q_low, native_candidates,
+                                min_length_ratio=0.62, min_ratio=0.72,
+                            )
+                            if native_scores is not None and len(native_scores) != len(native_candidates):
+                                native_scores = None
+                        except Exception:
+                            native_scores = None
+                            native_score_batch_enabled = False
+                    if native_scores is None and native_prefilter:
+                        native_mask = native_module.fuzzy_upper_bound_mask(
+                            q_low, native_candidates,
+                            min_length_ratio=0.62, min_ratio=0.72,
+                        )
+                        if native_mask is not None and len(native_mask) != len(native_candidates):
+                            native_mask = None
+                        if native_mask is None:
+                            # Prefilter unavailable for this batch; keep ratio available.
+                            native_prefilter = False
+                    if native_scores is None and native_mask is None:
                         native_bases = None
                 except Exception:
                     # A failed optional batch falls back exactly for this and later rows.
                     native_mask = None
+                    native_scores = None
                     native_bases = None
                     native_prefilter = False
+                    native_score_batch_enabled = False
 
             native_row_index = 0
             for path, name, ext, dir_, size, mtime, nl in chunk:
@@ -688,14 +707,48 @@ class FileIndex:
                 if native_bases is not None:
                     base = native_bases[native_row_index]
                     native_passes = None
-                    if native_mask is not None:
+                    row_scores = None
+                    if native_scores is not None:
+                        score_offset = native_row_index * 2
+                        row_scores = native_scores[score_offset:score_offset + 2]
+                    elif native_mask is not None:
                         mask_offset = native_row_index * 2
                         native_passes = native_mask[mask_offset:mask_offset + 2]
                     native_row_index += 1
                 else:
                     base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
                     native_passes = None
+                    row_scores = None
                 best = ""
+
+                # Fast path: combined native prefilter+ratio score batch.
+                if row_scores is not None:
+                    for candidate_index, cand in enumerate((base, nl)):
+                        ratio = row_scores[candidate_index] if candidate_index < len(row_scores) else -1.0
+                        if ratio < -1.5:
+                            # -2.0: filtered by upper bound.
+                            continue
+                        if ratio < 0:
+                            # -1.0: invalid slot; fall back for this candidate only.
+                            ratio = None
+                            if native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
+                                try:
+                                    ratio = native_module.fuzzy_ratio(q_low, cand)
+                                except Exception:
+                                    ratio = None
+                                    native_ratio_enabled = False
+                            if ratio is None:
+                                sm.set_seq2(cand)
+                                ratio = sm.ratio()
+                        if ratio >= 0.72:
+                            best = cand
+                            break
+                    if best:
+                        out.append((path, name, ext, dir_, size, mtime))
+                    if len(out) > limit:
+                        return out
+                    continue
+
                 passed: list[str] = []
                 for candidate_index, cand in enumerate((base, nl)):
                     if native_passes is not None:

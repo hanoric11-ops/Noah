@@ -61,6 +61,7 @@ fast_fnv1a = _index.fast_fnv1a
 fuzzy_upper_bound_mask = _index.fuzzy_upper_bound_mask
 fuzzy_ratio = _index.fuzzy_ratio
 fuzzy_ratio_batch = _index.fuzzy_ratio_batch
+fuzzy_score_batch = _index.fuzzy_score_batch
 count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
 extract_words_native = _text.extract_words_native
