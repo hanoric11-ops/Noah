@@ -168,7 +168,7 @@ def process_non_chat_message(
         elif file_action == "read":
             try:
                 path = Path(file_path)
-                content_text = path.read_text(encoding="utf-8")[:5000]
+                content_text = path.read_text(encoding="utf-8")
                 result = {
                     "status": "ok",
                     "content": content_text,

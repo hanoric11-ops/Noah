@@ -21,7 +21,11 @@ NoahCore.handle_message:
 """
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import shutil
+import stat
 import threading
 from pathlib import Path
 
@@ -47,6 +51,12 @@ from noah.mind.knowledge import SemanticLayer
 from noah.mind.evolution import EvolutionEngine
 from noah.mind.modules import ModuleRegistry
 
+_EVOLUTION_ARTIFACTS = (
+    "evolution_state.json", "recovery_state.json", "ideas.db",
+    "ideas.db-wal", "ideas.db-shm", "ideas.db-journal",
+    "reviews", "proposals", "checkpoints",
+)
+
 
 class Mind:
     """Фасад Разума: память + саморазвитие + модули по запросу."""
@@ -61,38 +71,348 @@ class Mind:
         if not usage_patterns_enabled:
             usage_provider = None
         root = Path(data_dir) if data_dir else Path(data_root()) / "mind"
-        root.mkdir(parents=True, exist_ok=True)
-        self.dir = root
-        self.profile = str(profile or "default")
-        self.knowledge = KnowledgeStore(root / "memory.db", profile=self.profile)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.dir = root.resolve(strict=True)
+        self.profile = str(profile or "default").strip() or "default"
+        self._evolution_cfg = mcfg
+        self._version = str(version or "")
+        self._usage_provider = usage_provider
+        self._usage_patterns_enabled = usage_patterns_enabled
+        self._evolution_core = None
+        self.knowledge = KnowledgeStore(self.dir / "memory.db", profile=self.profile)
         self.semantic = SemanticLayer(self.knowledge, profile=self.profile)
-        self.evolution = EvolutionEngine(
-            root, knowledge=self.knowledge, brain=self._ask_brain,
-            cfg=mcfg, version=version, base_dir=BASE_DIR,
-            usage_provider=usage_provider,
-            usage_patterns_enabled=usage_patterns_enabled,
-            brain_local_only=True,
-        )
+        self.evolution = self._create_evolution()
         self.modules = ModuleRegistry(
             root, base_dir=BASE_DIR,
             modules_dir=(mcfg.get("modules_dir") or None),
             store=self.knowledge)
         self._brain_lock = threading.Lock()
+        self._evolution_control_lock = threading.RLock()
         self._router = None
         self._router_sig: str = ""
         self._pending_confirm: str | None = None
         self._dialogue_mem = None
+
+    def _evolution_dir_for(self, profile: str) -> Path:
+        """Use legacy Mind storage only for default; isolate named profiles."""
+        if profile == "default":
+            return self.dir
+        profiles_root = self.dir / "profiles"
+        profiles_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        root_info = profiles_root.lstat()
+        if not stat.S_ISDIR(root_info.st_mode) or stat.S_ISLNK(root_info.st_mode):
+            raise PermissionError("Mind profile storage must be a private directory")
+        profiles_resolved = profiles_root.resolve(strict=True)
+        if profiles_resolved.parent != self.dir:
+            raise PermissionError("Mind profile storage escaped its root")
+        if os.name != "nt":
+            try:
+                os.chmod(profiles_root, 0o700)
+            except OSError:
+                pass
+        digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()
+        target = profiles_root / digest
+        try:
+            target_info = target.lstat()
+        except FileNotFoundError:
+            return target
+        if not stat.S_ISDIR(target_info.st_mode) or stat.S_ISLNK(target_info.st_mode):
+            raise PermissionError("Mind profile workspace must be a private directory")
+        if target.resolve(strict=True).parent != profiles_resolved:
+            raise PermissionError("Mind profile workspace escaped its root")
+        return target
+
+    @classmethod
+    def _private_tree_is_safe(cls, path: Path) -> bool:
+        """Reject links, special files, and multiply-linked files before cleanup/move."""
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            return False
+        if stat.S_ISDIR(info.st_mode):
+            try:
+                return all(cls._private_tree_is_safe(child) for child in path.iterdir())
+            except OSError:
+                return False
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+    def _ensure_profile_workspace(self, path: Path) -> bool:
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = path.lstat()
+            resolved = path.resolve(strict=True)
+            root = self.dir.resolve(strict=True)
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                return False
+            resolved.relative_to(root)
+            if os.name != "nt":
+                os.chmod(path, 0o700)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def _move_evolution_profile_data(self, old: str, new: str) -> bool:
+        if old == new:
+            return True
+        try:
+            old_dir = self._evolution_dir_for(old)
+            new_dir = self._evolution_dir_for(new)
+        except (OSError, RuntimeError, TypeError, ValueError, PermissionError):
+            return False
+        if old == "default" or new == "default":
+            source_root = old_dir
+            destination_root = new_dir
+            if not self._ensure_profile_workspace(destination_root):
+                return False
+            success = True
+            for name in _EVOLUTION_ARTIFACTS:
+                source = source_root / name
+                destination = destination_root / name
+                if not os.path.lexists(source):
+                    continue
+                if os.path.lexists(destination) or not self._private_tree_is_safe(source):
+                    success = False
+                    continue
+                try:
+                    os.replace(source, destination)
+                except OSError:
+                    success = False
+            if old != "default" and os.path.lexists(old_dir):
+                try:
+                    if self._private_tree_is_safe(old_dir) and not any(old_dir.iterdir()):
+                        old_dir.rmdir()
+                except OSError:
+                    success = False
+            return success
+        if not os.path.lexists(old_dir):
+            return True
+        if os.path.lexists(new_dir) or not self._private_tree_is_safe(old_dir):
+            return False
+        try:
+            if not self._ensure_profile_workspace(new_dir.parent):
+                return False
+            os.replace(old_dir, new_dir)
+            return True
+        except OSError:
+            return False
+
+    def _remove_evolution_profile_data(self, profile: str) -> bool:
+        try:
+            directory = self._evolution_dir_for(profile)
+        except (OSError, RuntimeError, TypeError, ValueError, PermissionError):
+            return False
+        targets = (
+            [directory / name for name in _EVOLUTION_ARTIFACTS]
+            if profile == "default" else [directory]
+        )
+        success = True
+        for target in targets:
+            if not os.path.lexists(target):
+                continue
+            if not self._private_tree_is_safe(target):
+                success = False
+                continue
+            try:
+                info = target.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            except OSError:
+                success = False
+        return success
+
+    def _create_evolution(self) -> EvolutionEngine:
+        return EvolutionEngine(
+            self._evolution_dir_for(self.profile),
+            knowledge=self.knowledge,
+            brain=self._ask_brain,
+            cfg=self._evolution_cfg,
+            version=self._version,
+            base_dir=BASE_DIR,
+            usage_provider=self._usage_provider,
+            usage_patterns_enabled=self._usage_patterns_enabled,
+            brain_local_only=True,
+        )
+
+    def _usage_patterns_for_child(self, *, limit: int = 20) -> list[dict]:
+        if not self._usage_patterns_enabled or self._usage_provider is None:
+            return []
+        try:
+            rows = self.evolution._collect_usage_patterns()
+        except Exception:
+            return []
+        return rows[:max(0, min(20, int(limit)))] if isinstance(rows, list) else []
+
+    def set_evolution_core(self, client) -> bool:
+        """Attach the profile-bound process client; never silently fall back."""
+        self._evolution_core = client
+        if client is None:
+            return True
+        try:
+            client.set_usage_provider(self._usage_patterns_for_child)
+            return bool(client.configure_usage(
+                enabled=self._usage_patterns_enabled,
+                retention_days=self.evolution._usage_retention_days,
+                usage_provider=self._usage_patterns_for_child,
+            ))
+        except Exception:
+            return False
+
+    def configure_usage_patterns(
+        self,
+        *,
+        enabled: bool,
+        retention_days: int,
+        usage_provider,
+    ) -> bool:
+        """Apply usage consent to the local facade and isolated evolution core."""
+        self._usage_patterns_enabled = bool(enabled)
+        self._usage_provider = usage_provider if enabled else None
+        self.evolution.configure_usage_patterns(
+            enabled=enabled,
+            retention_days=retention_days,
+            usage_provider=self._usage_provider,
+        )
+        client = self._evolution_core
+        if client is None:
+            return True
+        try:
+            return bool(client.configure_usage(
+                enabled=enabled,
+                retention_days=retention_days,
+                usage_provider=self._usage_patterns_for_child if enabled else None,
+            ))
+        except Exception:
+            return False
+
+    def _set_evolve(self, enabled: bool) -> dict:
+        """Persist scheduler state and stop an in-flight child cycle on disable."""
+        with self._evolution_control_lock:
+            state = self.evolution.set_evolve(bool(enabled))
+            client = self._evolution_core
+            if enabled and client is not None:
+                try:
+                    state["worker_ready"] = bool(client.start())
+                    if not state["worker_ready"]:
+                        _jlog(
+                            "разум", "evolution_worker_start_error",
+                            detail="саморазвитие включено, но отдельное ядро не прошло handshake",
+                            level="w",
+                        )
+                except Exception as exc:
+                    state["worker_ready"] = False
+                    _jlog(
+                        "разум", "evolution_worker_start_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w",
+                    )
+            elif not enabled and client is not None:
+                try:
+                    if client.suspend(force=True) is False:
+                        _jlog(
+                            "разум", "evolution_worker_stop_error",
+                            detail="не удалось остановить отдельное ядро после отключения саморазвития",
+                            level="w",
+                        )
+                except Exception as exc:
+                    _jlog(
+                        "разум", "evolution_worker_stop_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w",
+                    )
+            return state
 
     def set_dialogue_memory(self, mem) -> None:
         """Привязать историю диалогов (noah.memory.Memory) для поиска и консолидации."""
         self._dialogue_mem = mem
 
     def set_profile(self, profile: str) -> None:
-        """Переключить активный профиль Разума (KnowledgeStore + SemanticLayer)."""
-        prof = str(profile or "default")
+        """Переключить Mind и саморазвитие на отдельное пространство профиля."""
+        prof = str(profile or "default").strip() or "default"
+        if prof == self.profile:
+            return
+        client = self._evolution_core
+        if client is not None:
+            try:
+                if client.suspend(force=True) is False:
+                    return
+            except Exception:
+                return
+        old_evolution = self.evolution
+        try:
+            old_evolution.close()
+        except Exception:
+            pass
         self.profile = prof
         self.knowledge.profile = prof
         self.semantic.profile = prof
+        self.evolution = self._create_evolution()
+        if client is not None:
+            try:
+                client.set_profile(prof)
+                client.configure_usage(
+                    enabled=self._usage_patterns_enabled,
+                    retention_days=self.evolution._usage_retention_days,
+                    usage_provider=self._usage_patterns_for_child
+                    if self._usage_patterns_enabled else None,
+                )
+            except Exception:
+                # The primary Mind remains available, but self-development
+                # calls fail closed when its dedicated process is unavailable.
+                pass
+
+    def rename_profile(self, old: str, new: str) -> bool:
+        """Rename scoped knowledge and move only that profile's selfdev files."""
+        old_profile = str(old or "default").strip() or "default"
+        new_profile = str(new or "default").strip() or "default"
+        if not old_profile or not new_profile:
+            return False
+        is_active = self.profile == old_profile
+        client = self._evolution_core
+        if is_active:
+            if client is not None:
+                try:
+                    if client.suspend(force=True) is False:
+                        return False
+                except Exception:
+                    return False
+            try:
+                self.evolution.close()
+            except Exception:
+                pass
+        moved = self._move_evolution_profile_data(old_profile, new_profile)
+        try:
+            self.knowledge.rename_profile(old_profile, new_profile)
+        except Exception:
+            return False
+        if is_active:
+            self.set_profile(new_profile)
+        return moved
+
+    def delete_profile(self, profile: str) -> bool:
+        """Delete one profile's selfdev files and profile-scoped knowledge."""
+        target = str(profile or "default").strip() or "default"
+        is_active = self.profile == target
+        client = self._evolution_core
+        if is_active:
+            if client is not None:
+                try:
+                    if client.suspend(force=True) is False:
+                        return False
+                except Exception:
+                    return False
+            try:
+                self.evolution.close()
+            except Exception:
+                pass
+        try:
+            self.knowledge.delete_profile(target)
+        except Exception:
+            return False
+        return self._remove_evolution_profile_data(target)
 
     def reset_router(self) -> None:
         """Сбросить кэш маршрутизатора (после смены настроек мозгов)."""
@@ -101,11 +421,44 @@ class Mind:
             self._router_sig = ""
 
     def mark_user_activity(self, ts: float | None = None) -> None:
-        """Сообщить движку саморазвития о диалоге с пользователем."""
+        """Сообщить локальному фасаду и отдельному selfdev-ядру о диалоге."""
         try:
             self.evolution.mark_user_activity(ts=ts)
         except Exception:
             pass
+        if self._evolution_core is not None:
+            try:
+                self._evolution_core.mark_user_activity(ts=ts)
+            except Exception:
+                pass
+
+    def _review_now(self, trigger: str, *, background: bool = True) -> str:
+        """Route cycle execution to the child whenever one is attached."""
+        client = self._evolution_core
+        if client is None:
+            return self.evolution.review_now(trigger=trigger, background=background)
+        try:
+            result = client.review(trigger, background=background)
+        except Exception:
+            result = None
+        if result is None:
+            return (
+                "Ядро саморазвития временно недоступно; обычная работа Ноя "
+                "продолжается, самоанализ в основном ядре не запускается."
+            )
+        error = str(result.get("error") or "") if isinstance(result, dict) else ""
+        if error == "busy":
+            return "Самоанализ уже идёт — подождите немного, потом скажите «что ты надумал»."
+        if error:
+            return "Ядро саморазвития отклонило запрос; цикл не запускался."
+        if background:
+            return (
+                "Принято — отдельное ядро саморазвития проводит анализ. "
+                "Это займёт немного времени: потом скажите «что ты надумал», "
+                "отчёт сохранится в памяти."
+            )
+        text = result.get("text") if isinstance(result, dict) else None
+        return str(text or "Самоанализ не завершён: ответ ядра пуст.")
 
     # ------------------------------------------------------------ мозг (роль selfdev)
     def _ask_brain(self, system: str, user: str, *,
@@ -191,12 +544,18 @@ class Mind:
 
         # 2) саморазвитие вкл/выкл/статус
         if re.search(r"(?:включи|запусти|включить)\s+(?:режим\s+)?саморазвит", low):
-            self.evolution.set_evolve(True)
+            state = self._set_evolve(True)
+            if state.get("worker_ready") is False:
+                return (
+                    "Саморазвитие включено, но отдельное ядро пока недоступно. "
+                    "Я не буду запускать цикл в основном процессе; повторная попытка "
+                    "произойдёт автоматически."
+                )
             return ("Саморазвитие включено: буду раз в час тихо оглядывать себя "
                     "и собирать идеи. Код сам не правлю — каждое изменение "
                     "сначала показываю вам.")
         if re.search(r"(?:выключи|останови|отключи)\s+(?:режим\s+)?саморазвит", low):
-            self.evolution.set_evolve(False)
+            self._set_evolve(False)
             return "Саморазвитие выключено. Память и модули по запросу продолжат работать."
         if re.search(r"(?:статус|состояние)\s+(?:саморазвит|разума)", low) \
                 or low in ("статус разума", "как ты развиваешься"):
@@ -206,7 +565,7 @@ class Mind:
         if re.search(r"(проверь|проверьте)\s+(себя|себя,?\s*ноя|себя\s*ноя)", low) \
                 or low in ("самоанализ", "отчёт о развитии", "самообследование") \
                 or re.search(r"(?:сделай|запусти)\s+самоанализ", low):
-            return self.evolution.review_now(trigger="пользователь")
+            return self._review_now(trigger="пользователь", background=True)
 
         # 4) результат самоанализа
         if low in ("что ты надумал", "что надумал", "результат самоанализа",
@@ -351,10 +710,18 @@ class Mind:
             return None
 
     # ------------------------------------------------------------ пульс задач
-    def pulse(self) -> dict | None:
-        """Вызывается задачей selfdev в TaskManager (раз в 30 минут)."""
+    def pulse(self, *, user_busy: bool = False) -> dict | None:
+        """Сигнал планировщика; цикл выполняет отдельное selfdev-ядро."""
         try:
-            return self.evolution.pulse()
+            client = self._evolution_core
+            if client is None:
+                if not self.evolution.evolve_enabled():
+                    return None
+                return self.evolution.pulse(user_busy=bool(user_busy))
+            with self._evolution_control_lock:
+                if not self.evolution.evolve_enabled():
+                    return None
+                return client.pulse(user_busy=bool(user_busy), wait=False)
         except Exception:
             return None
 
@@ -479,13 +846,16 @@ class Mind:
             if a == "review_now":
                 bg = bool(kw.get("background", not bool(kw.get("sync", False))))
                 return {"status": "ok",
-                        "text": self.evolution.review_now(trigger="ядро", background=bg)}
+                        "text": self._review_now(trigger="ядро", background=bg)}
             if a == "review_status":
                 return {"status": "ok", "text": self.evolution.status_summary(),
                         "last_report": self.evolution.last_report()}
             if a in ("evolve_on", "evolve_off"):
-                st = self.evolution.set_evolve(a == "evolve_on")
-                return {"status": "ok", "evolve": bool(st.get("evolve"))}
+                st = self._set_evolve(a == "evolve_on")
+                result = {"status": "ok", "evolve": bool(st.get("evolve"))}
+                if "worker_ready" in st:
+                    result["worker_ready"] = bool(st["worker_ready"])
+                return result
             if a == "ideas":
                 return {"status": "ok",
                         "items": self.evolution.ideas(status=kw.get("status"))}
@@ -589,6 +959,16 @@ class Mind:
             return "Разум Ной активен (память ещё не читалась)."
 
     def close(self) -> None:
+        client = self._evolution_core
+        if client is not None:
+            try:
+                client.suspend(force=True)
+            except Exception:
+                pass
+        try:
+            self.evolution.close()
+        except Exception:
+            pass
         try:
             self.knowledge.close()
         except Exception:

@@ -57,7 +57,6 @@ def test_mind_bootstrap_and_confirmation_keep_constructor_order(monkeypatch, tmp
     assert events == [
         ("app_data_dir",),
         ("migrate", data_dir),
-        ("app_data_dir",),
         (
             "mind",
             {

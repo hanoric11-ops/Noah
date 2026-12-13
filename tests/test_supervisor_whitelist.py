@@ -99,6 +99,7 @@ def test_all_registry_actions_reachable_in_select_tools_for_query():
     probe_queries = [
         "экран монитор процесс автозапуск персонализация; инвентаризация приложений",
         "проверь состояние защиты firewall defender ufw антивирус",
+        "покажи перечень служб systemd Windows services",
         "почта письмо gmail telegram discord мессенджер шлюз",
         "синхронизация перенос бандл exo кластер узел",
         "код python проверка песочница навык mcp cli наука аудит надзиратель белый список ревью архитектура",
@@ -126,6 +127,10 @@ def test_all_registry_actions_reachable_in_select_tools_for_query():
         all_tools, "проверь состояние защиты firewall defender ufw антивирус"
     )
     assert "os_control" in {(t.get("function") or {}).get("name") for t in (protection_tools or [])}
+    service_tools = NoahCore._select_tools_for_query(
+        all_tools, "покажи перечень служб systemd Windows services"
+    )
+    assert "os_control" in {(t.get("function") or {}).get("name") for t in (service_tools or [])}
 
     simple = NoahCore._select_tools_for_query(all_tools, "привет, как дела?")
     simple_names = {(t.get("function") or {}).get("name") for t in (simple or [])}

@@ -149,59 +149,76 @@ def poll_companion_life(core: Any, bus: Any, *, journal_log: Callable[..., Any],
                 "mood_state": engine.mood_snapshot(),
                 "status": engine.status(),
             })
-        # Фоновый проактивный самоанализ (если пользователь включил evolve и сейчас не занят)
+        # Сигнал планировщика уходит в отдельный selfdev-процесс; основное
+        # ядро не запускает EvolutionEngine в своём фоновом потоке.
+        mind = getattr(self, "_mind", None)
         if (
             not ctx.get("user_busy")
             and not ctx.get("fullscreen_active")
-            and getattr(self, "_mind", None) is not None
-            and hasattr(self._mind, "evolution")
-            and not getattr(self, "_proactive_evo_running", False)
+            and mind is not None
+            and hasattr(mind, "evolution")
+            and mind.evolution.evolve_enabled()
         ):
-            evo = self._mind.evolution
-            if evo.evolve_enabled():
-                self._proactive_evo_running = True
+            try:
+                mind.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
+            except Exception:
+                pass
 
-                def _bg_evo() -> None:
-                    try:
-                        res = evo.pulse(user_busy=bool(getattr(self, "_chat_busy", False)))
-                        if isinstance(res, dict) and bus is not None:
-                            journal_log("разум", "proactive_evolution_pulse", detail=str(res.get("mode") or "bg"))
-                            new_cnt = int(res.get("new_ideas_count", 0) or 0)
-                            idea_ttl = str(res.get("latest_idea_title") or "").strip()
-                            st_cur = engine.status()
-                            if (
-                                new_cnt > 0
-                                and not st_cur.get("quiet_now")
-                                and not st_cur.get("dnd_active")
-                            ):
-                                ev_idea = {
-                                    "kind": "selfdev_idea",
-                                    "title": f"Новая идея саморазвития ({new_cnt})" if new_cnt > 1 else "Новая идея саморазвития",
-                                    "text": (
-                                        f"В фоновом самоанализе родилась идея: «{idea_ttl}»."
-                                        if idea_ttl
-                                        else "Фоновый самоанализ подготовил предложения по улучшению в разделе «Разум»."
-                                    ),
-                                    "emotion": "curious",
-                                    "ts": time.time(),
-                                    "suggested_action": {
-                                        "label": "Открыть Разум",
-                                        "action_type": "switch_page",
-                                        "payload": {"page": "mind"},
-                                    },
-                                }
-                                bus.send({
-                                    "type": "companion_life.pulse",
-                                    "event": ev_idea,
-                                    "mood_state": engine.mood_snapshot(),
-                                    "status": st_cur,
-                                })
-                    except Exception:
-                        pass
-                    finally:
-                        self._proactive_evo_running = False
-
-                threading.Thread(target=_bg_evo, daemon=True, name="noah-proactive-evo").start()
+        # Асинхронный worker присылает только короткий итог, без текста отчёта
+        # и пользовательских агрегатов. Обработчик не блокирует чат на время LLM.
+        evolution_core = getattr(self, "_selfdev_evolution", None)
+        if evolution_core is not None:
+            try:
+                events = evolution_core.drain_events()
+            except Exception:
+                events = []
+            for completion in events:
+                if (
+                    completion.get("event") != "pulse_complete"
+                    or completion.get("ok") is not True
+                ):
+                    continue
+                result = completion.get("result")
+                if not isinstance(result, dict):
+                    continue
+                journal_log(
+                    "разум", "proactive_evolution_pulse",
+                    detail=str(result.get("mode") or result.get("status") or "bg"),
+                )
+                try:
+                    new_cnt = max(0, int(result.get("new_ideas_count", 0) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    new_cnt = 0
+                st_cur = engine.status()
+                if (
+                    new_cnt > 0
+                    and not st_cur.get("quiet_now")
+                    and not st_cur.get("dnd_active")
+                ):
+                    ev_idea = {
+                        "kind": "selfdev_idea",
+                        "title": (
+                            f"Новая идея саморазвития ({new_cnt})"
+                            if new_cnt > 1 else "Новая идея саморазвития"
+                        ),
+                        "text": (
+                            "Фоновый самоанализ подготовил предложения по улучшению "
+                            "в разделе «Разум»."
+                        ),
+                        "emotion": "curious",
+                        "ts": time.time(),
+                        "suggested_action": {
+                            "label": "Открыть Разум",
+                            "action_type": "switch_page",
+                            "payload": {"page": "mind"},
+                        },
+                    }
+                    bus.send({
+                        "type": "companion_life.pulse",
+                        "event": ev_idea,
+                        "mood_state": engine.mood_snapshot(),
+                        "status": st_cur,
+                    })
     except Exception:
         pass
 

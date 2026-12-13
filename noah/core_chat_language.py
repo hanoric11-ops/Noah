@@ -94,8 +94,8 @@ def repair_chat_response(
                 {
                     "role": "user",
                     "content": (
-                        f"Вопрос пользователя: {query_user[:300]}\n\n"
-                        f"Черновик ответа: {text_response[:1500]}"
+                        f"Вопрос пользователя: {query_user}\n\n"
+                        f"Черновик ответа: {text_response}"
                     ),
                 },
             ]

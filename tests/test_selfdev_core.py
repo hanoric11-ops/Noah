@@ -169,6 +169,43 @@ def test_usage_client_applies_pause_monitor_exclusions_and_consent_live(tmp_path
         client.close()
 
 
+def test_selfdev_core_restarts_unresponsive_worker_and_keeps_committed_data(
+    tmp_path, monkeypatch,
+):
+    from noah.selfdev_core import SelfDevCoreClient
+
+    client = SelfDevCoreClient(
+        tmp_path, "Alice", enabled=True, monitor_os=False,
+    )
+    try:
+        assert client.record_usage("noah_function", "before_timeout") is True
+        initial = client.summary()
+        assert [item["subject_id"] for item in initial] == ["before_timeout"]
+        old_process = client._proc
+        assert old_process is not None
+
+        real_exchange = client._exchange
+
+        def _timeout_summary(command, payload, *, wait):
+            if command == "summary":
+                return None
+            return real_exchange(command, payload, wait=wait)
+
+        monkeypatch.setattr(client, "_exchange", _timeout_summary)
+        assert client.summary() == []
+        assert client._proc is None
+        assert old_process.poll() is not None
+
+        monkeypatch.undo()
+        assert client.record_usage("noah_function", "after_restart") is True
+        assert client._proc is not None and client._proc is not old_process
+        items = client.summary()
+        counts = {item["subject_id"]: item["uses"] for item in items}
+        assert counts == {"before_timeout": 1, "after_restart": 1}
+    finally:
+        client.close()
+
+
 def test_selfdev_usage_history_tracks_profile_switch_rename_and_delete(tmp_path):
     from noah.selfdev_core import SelfDevCoreClient
 

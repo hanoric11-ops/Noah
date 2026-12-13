@@ -42,11 +42,12 @@ class TaskManager:
     """Запуск/остановка/статус фоновых задач Ной."""
 
     def __init__(self, supervisor=None, systemwatch=None, data_dir=None,
-                 mind=None, gateway_daemon=None) -> None:
+                 mind=None, gateway_daemon=None, *, mind_autocreate: bool = True) -> None:
         self.supervisor = supervisor
         self.syswatch = systemwatch
         self.data_dir = Path(data_dir) if data_dir else None
         self.mind = mind                    # v0.29.0: Разум Ной (или None)
+        self._mind_autocreate = bool(mind_autocreate)
         self.gateway_daemon = gateway_daemon
         self._stop = threading.Event()
         self._threads: dict[str, threading.Thread] = {}
@@ -64,7 +65,7 @@ class TaskManager:
         # v0.29.0: если Разум не передали снаружи — создаём сами (пульс
         # памяти и саморазвития должен жить на любом способе запуска).
         # Секция "mind" с enabled=false полностью выключает Разум.
-        if self.mind is None:
+        if self.mind is None and self._mind_autocreate:
             try:
                 from noah.config import load as _load_cfg
                 _mind_cfg = (_load_cfg().get("mind") or {})
@@ -175,7 +176,22 @@ class TaskManager:
                 selfdev_info = self.mind.status_summary()
             except Exception:
                 selfdev_info = "Разум Ной активен"
-            selfdev_running = True
+            evolution_core = getattr(self.mind, "_evolution_core", None)
+            if evolution_core is None:
+                selfdev_running = True
+            else:
+                selfdev_running = bool(getattr(evolution_core, "running", False))
+                evolution = getattr(self.mind, "evolution", None)
+                try:
+                    evolution_enabled = bool(evolution.evolve_enabled())
+                except Exception:
+                    evolution_enabled = True
+                if selfdev_running:
+                    selfdev_info += "; отдельное ядро процесса активно"
+                elif evolution_enabled:
+                    selfdev_info += "; отдельное ядро саморазвития недоступно"
+                else:
+                    selfdev_info += "; саморазвитие выключено, процесс остановлен"
         else:
             selfdev_info = f"пульс ×{self._selfdev_beats} (Разум не инициализирован)"
             selfdev_running = self._selfdev_beats > 0

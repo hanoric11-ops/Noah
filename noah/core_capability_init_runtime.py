@@ -142,20 +142,12 @@ def quick_run(core: Any, name: str, args: dict | None = None) -> dict:
             or "не найдена:" in lowered_result
             or "не установлен" in lowered_result
         )
-        # Typed OS inventories already cap row counts and field lengths. Keep
-        # their bounded JSON intact for the UI instead of cutting it mid-string;
-        # the legacy 300-character cap remains for all other quick actions.
-        result_limit = (
-            64_000
-            if str(name) == "os_control" and act_args.get("phase") == "inspect"
-            else 300
-        )
         return {
             "ok": ok,
             "action": str(name),
             "args": act_args,
             "quick": True,
-            "result": result_text[:result_limit],
+            "result": result_text,
         }
     except Exception as exc:
         return {

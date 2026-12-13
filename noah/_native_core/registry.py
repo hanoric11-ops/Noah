@@ -12,9 +12,10 @@ _NATIVE_BUILD = _ROOT / "native" / "build"
 
 _IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "build", "dist"}
 _NATIVE_ABI_VERSION = 20260701
-# Measured backend crossovers differ by kernel; keep normal wake chunks native
-# and route oversized buffers through NumPy when it is already loaded.
-_NATIVE_PCM_DECODE_MAX_SAMPLES = 12_288
+# Measured backend crossovers differ by kernel. PCM decode+RMS shows a
+# repeatable native win through 16,384 samples; beyond that, crossover results
+# vary more by run and host, so keep the automatic dispatch conservative.
+_NATIVE_PCM_DECODE_MAX_SAMPLES = 16_384
 _NATIVE_PCM_DECIMATE_MAX_SAMPLES = 16_384
 _RMS_NATIVE_MAX_SAMPLES = 12_288
 _RMS_NUMPY_MIN_SAMPLES = 64

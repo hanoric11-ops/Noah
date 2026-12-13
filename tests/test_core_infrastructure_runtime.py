@@ -100,6 +100,7 @@ def test_initialize_infrastructure_preserves_service_order_and_ports(
         "systemwatch": systemwatch_instance,
         "data_dir": data_dir,
         "mind": core._mind,
+        "mind_autocreate": False,
     }
     assert events[5][1]["cfg"] is config
     assert events[7] == (
@@ -323,3 +324,19 @@ def test_connect_isolated_supervisor_swallows_unavailable_worker_errors(
         os_module=SimpleNamespace(environ={}, getpid=lambda: 123),
     ) is None
     assert core._supervisor_proc is None
+
+
+def test_task_status_reports_intentionally_stopped_evolution_worker():
+    from noah.tasks import TaskManager
+
+    mind = SimpleNamespace(
+        _evolution_core=SimpleNamespace(running=False),
+        evolution=SimpleNamespace(evolve_enabled=lambda: False),
+        status_summary=lambda: "Разум активен",
+    )
+    manager = TaskManager(mind=mind, mind_autocreate=False)
+
+    status = manager.status()["selfdev"]
+    assert status["running"] is False
+    assert "саморазвитие выключено" in status["info"]
+    assert "недоступно" not in status["info"]

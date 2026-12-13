@@ -69,6 +69,14 @@ def _parser() -> argparse.ArgumentParser:
         default=200,
         help="untimed calls per mode and frame size (default: 200)",
     )
+    parser.add_argument(
+        "--measure-native-crossover",
+        action="store_true",
+        help=(
+            "force native decode, RMS, and decimation kernels at every selected "
+            "size, then compare with the NumPy fallback beyond normal dispatch limits"
+        ),
+    )
     return parser
 
 
@@ -155,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     original_disable = os.environ.get("NOAH_DISABLE_NATIVE")
+    audio_module = None
+    original_dispatch_limits: dict[str, int] = {}
     rows: list[tuple[int, float, float | None]] = []
     rms_rows: list[tuple[int, float, float | None]] = []
     decimation_rows: list[tuple[int, int, float, float | None]] = []
@@ -172,6 +182,17 @@ def main(argv: list[str] | None = None) -> int:
         if not native_status.get("io_pcm16le_resample_loaded"):
             raise RuntimeError("Native PCM16LE resampler is unavailable; rebuild Native Core")
         has_native_rms = bool(native_status.get("io_pcm16le_loaded"))
+
+        if args.measure_native_crossover:
+            from noah._native_core import audio as audio_module
+
+            for limit_name in (
+                "_NATIVE_PCM_DECODE_MAX_SAMPLES",
+                "_NATIVE_PCM_DECIMATE_MAX_SAMPLES",
+                "_RMS_NATIVE_MAX_SAMPLES",
+            ):
+                original_dispatch_limits[limit_name] = getattr(audio_module, limit_name)
+                setattr(audio_module, limit_name, MAX_SAMPLE_COUNT)
 
         for sample_count in args.sample_counts:
             frame = _make_pcm16le(sample_count)
@@ -193,7 +214,8 @@ def main(argv: list[str] | None = None) -> int:
                     repeats=args.repeats,
                     warmup=args.warmup,
                 )
-                if sample_count > native_core._RMS_NATIVE_MAX_SAMPLES:
+                if (not args.measure_native_crossover
+                        and sample_count > native_core._RMS_NATIVE_MAX_SAMPLES):
                     python_ns = None
                 else:
                     _set_native_enabled(native_core, False)
@@ -224,7 +246,8 @@ def main(argv: list[str] | None = None) -> int:
                 repeats=args.repeats,
                 warmup=args.warmup,
             )
-            if sample_count > native_core._NATIVE_PCM_DECODE_MAX_SAMPLES:
+            if (not args.measure_native_crossover
+                    and sample_count > native_core._NATIVE_PCM_DECODE_MAX_SAMPLES):
                 python_ns = None
             else:
                 _set_native_enabled(native_core, False)
@@ -270,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
                     repeats=args.repeats,
                     warmup=args.warmup,
                 )
-                if output_samples > native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES:
+                if (not args.measure_native_crossover
+                        and output_samples > native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES):
                     python_ns = None
                 else:
                     _set_native_enabled(native_core, False)
@@ -336,7 +360,11 @@ def main(argv: list[str] | None = None) -> int:
                     native_ns, python_ns,
                 ))
 
-        print("Native Core PCM16LE decode + RMS (median; native-enabled wrapper)")
+        benchmark_mode = (
+            "forced C++ crossover" if args.measure_native_crossover
+            else "native-enabled wrapper"
+        )
+        print(f"Native Core PCM16LE decode + RMS (median; {benchmark_mode})")
         print(f"iterations/repeat={args.iterations}, repeats={args.repeats}, warmup={args.warmup}")
         print(
             "Auto dispatch: decode uses NumPy above "
@@ -345,10 +373,16 @@ def main(argv: list[str] | None = None) -> int:
             f"{native_core._RMS_NATIVE_MAX_SAMPLES} when NumPy is loaded "
             f"(fallback from {native_core._RMS_NUMPY_MIN_SAMPLES})"
         )
-        print("samples  frame_ms  auto_path  auto_us/call  fallback_us/call  speedup")
+        if args.measure_native_crossover:
+            print(
+                "Crossover mode: native decode/RMS/decimation are forced at every "
+                "selected size; fallback timings disable Native Core."
+            )
+        print("samples  frame_ms  selected_path  selected_us/call  fallback_us/call  speedup")
         for sample_count, auto_ns, fallback_ns in rows:
             frame_ms = sample_count / 16.0  # 16 kHz input
-            auto_path = (
+            selected_path = (
+                "C++ forced" if args.measure_native_crossover else
                 "NumPy" if sample_count > native_core._NATIVE_PCM_DECODE_MAX_SAMPLES
                 else "C++"
             )
@@ -360,15 +394,16 @@ def main(argv: list[str] | None = None) -> int:
                 else f"{fallback_ns / auto_ns:.2f}x" if auto_ns else "inf"
             )
             print(
-                f"{sample_count:7d}  {frame_ms:8.2f}  {auto_path:>8}  "
-                f"{auto_ns / 1000:12.3f}  {fallback_us:>16}  {speedup:>7}"
+                f"{sample_count:7d}  {frame_ms:8.2f}  {selected_path:>13}  "
+                f"{auto_ns / 1000:16.3f}  {fallback_us:>16}  {speedup:>7}"
             )
 
         if rms_rows:
-            print("\nNative Core PCM16LE RMS-only (median; native-enabled wrapper)")
-            print("samples  auto_path  auto_us/call  fallback_us/call  speedup")
+            print(f"\nNative Core PCM16LE RMS-only (median; {benchmark_mode})")
+            print("samples  selected_path  selected_us/call  fallback_us/call  speedup")
             for sample_count, auto_ns, fallback_ns in rms_rows:
-                auto_path = (
+                selected_path = (
+                    "C++ forced" if args.measure_native_crossover else
                     "NumPy" if sample_count > native_core._RMS_NATIVE_MAX_SAMPLES
                     else "C++"
                 )
@@ -380,15 +415,16 @@ def main(argv: list[str] | None = None) -> int:
                     else f"{fallback_ns / auto_ns:.2f}x" if auto_ns else "inf"
                 )
                 print(
-                    f"{sample_count:7d}  {auto_path:>8}  {auto_ns / 1000:12.3f}  "
+                    f"{sample_count:7d}  {selected_path:>13}  {auto_ns / 1000:16.3f}  "
                     f"{fallback_us:>16}  {speedup:>7}"
                 )
 
         print("\nNative Core integer-ratio PCM16LE decimation to 16 kHz")
-        print("out_samples  input_khz  frame_ms  auto_path  auto_us/call  fallback_us/call  speedup")
+        print("out_samples  input_khz  frame_ms  selected_path  selected_us/call  fallback_us/call  speedup")
         for output_samples, step, auto_ns, fallback_ns in decimation_rows:
             frame_ms = output_samples / 16.0
-            auto_path = (
+            selected_path = (
+                "C++ forced" if args.measure_native_crossover else
                 "NumPy" if output_samples > native_core._NATIVE_PCM_DECIMATE_MAX_SAMPLES
                 else "C++"
             )
@@ -401,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 f"{output_samples:11d}  {16 * step:9d}  {frame_ms:8.2f}  "
-                f"{auto_path:>8}  {auto_ns / 1000:12.3f}  "
+                f"{selected_path:>13}  {auto_ns / 1000:16.3f}  "
                 f"{fallback_us:>16}  {speedup:>7}"
             )
 
@@ -421,6 +457,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Native Core benchmark failed: {exc}", file=sys.stderr)
         return 2
     finally:
+        if audio_module is not None:
+            for limit_name, limit_value in original_dispatch_limits.items():
+                setattr(audio_module, limit_name, limit_value)
         if original_disable is None:
             os.environ.pop("NOAH_DISABLE_NATIVE", None)
         else:

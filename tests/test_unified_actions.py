@@ -63,6 +63,25 @@ def test_unified_files_read_actions(tmp_path, monkeypatch):
     assert "индекс" in out
 
 
+def test_unified_file_read_returns_full_content_by_default_with_optional_limit(tmp_path):
+    content = "long file content " * 3_000
+    path = tmp_path / "large.txt"
+    path.write_text(content, encoding="utf-8")
+
+    full_result = _execute("files", {"action": "read", "path": str(path)})
+    limited_result = _execute("files", {
+        "action": "read",
+        "path": str(path),
+        "max_chars": 9_000,
+    })
+
+    assert full_result == content
+    assert len(full_result) > 40_000
+    assert limited_result.startswith(content[:9_000])
+    assert "файл обрезан" in limited_result
+    assert str(len(content)) in limited_result
+
+
 def test_unified_files_write_actions(tmp_path, monkeypatch):
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))

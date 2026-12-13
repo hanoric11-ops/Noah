@@ -69,6 +69,13 @@ def stop_core(
             pass
         self._supervisor_proc = None
 
+    if getattr(self, "_selfdev_evolution", None) is not None:
+        try:
+            self._selfdev_evolution.close()
+        except Exception:
+            pass
+        self._selfdev_evolution = None
+
     if getattr(self, "_selfdev_usage", None) is not None:
         try:
             self._selfdev_usage.close()

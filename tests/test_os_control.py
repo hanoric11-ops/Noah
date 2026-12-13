@@ -47,7 +47,25 @@ class _FakeApplicationsAdapter:
             {"name": "More App", "version": "3.0", "source": "C:/private/more"},
         ]
 
-    def list_applications(self, limit):
+    def list_applications(self, limit: int | None = None):
+        self.calls.append(limit)
+        return self.rows[:limit]
+
+
+class _FakeServiceInventoryAdapter:
+    platform_id = "windows_service_inventory_read"
+    coverage = "fake service control manager data"
+
+    def __init__(self):
+        self.calls = []
+        self.rows = [
+            {"name": "AlphaSvc", "status": "running", "path": "C:/private/alpha.exe"},
+            {"name": "Beta-Service", "status": "stopped", "command_line": "secret"},
+            {"name": "unsafe/name", "status": "failed"},
+            {"name": "GammaSvc", "status": "failed"},
+        ]
+
+    def list_services(self, limit: int | None = None):
         self.calls.append(limit)
         return self.rows[:limit]
 
@@ -78,7 +96,14 @@ class _FakeSecurityStatusAdapter:
         return self.rows
 
 
-def _install_fake(monkeypatch, tmp_path, adapter, inventory_adapter=None, security_adapter=None):
+def _install_fake(
+    monkeypatch,
+    tmp_path,
+    adapter,
+    inventory_adapter=None,
+    security_adapter=None,
+    service_adapter=None,
+):
     from noah.actions import os_control
 
     monkeypatch.setattr(os_control, "get_theme_adapter", lambda: adapter)
@@ -87,6 +112,9 @@ def _install_fake(monkeypatch, tmp_path, adapter, inventory_adapter=None, securi
     )
     monkeypatch.setattr(
         os_control, "get_security_status_adapter", lambda: security_adapter,
+    )
+    monkeypatch.setattr(
+        os_control, "get_service_inventory_adapter", lambda: service_adapter,
     )
     monkeypatch.setattr(os_control, "_load_config", lambda: {})
     monkeypatch.setattr(os_control, "_audit", lambda *_args, **_kwargs: None)
@@ -132,7 +160,7 @@ def test_os_control_preview_is_typed_exact_and_read_only(tmp_path, monkeypatch):
     assert adapter.calls == []
 
 
-def test_application_inventory_is_read_only_bounded_and_redacts_paths(tmp_path, monkeypatch):
+def test_application_inventory_is_confirmed_and_optional_limit_redacts_paths(tmp_path, monkeypatch):
     from noah.actions import effective_risk, execute
 
     theme_adapter = _FakeThemeAdapter("light")
@@ -200,6 +228,53 @@ def test_application_inventory_is_read_only_bounded_and_redacts_paths(tmp_path, 
     assert inventory_adapter.calls == [3]
 
 
+def test_application_inventory_defaults_to_all_rows_and_has_no_hard_limit(tmp_path, monkeypatch):
+    from noah.actions import execute
+
+    inventory_adapter = _FakeApplicationsAdapter()
+    long_name = "App" + "x" * 180
+    long_version = "v" * 100
+    inventory_adapter.rows = [
+        {"name": long_name, "version": long_version, "source": "C:/private/app"},
+        *[
+            {"name": f"Application {index}", "version": str(index)}
+            for index in range(1, 125)
+        ],
+    ]
+    _install_fake(monkeypatch, tmp_path, _FakeThemeAdapter(), inventory_adapter)
+
+    all_rows = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.applications.inventory",
+            "parameters": {},
+        },
+        confirmed=True,
+    ))
+
+    assert inventory_adapter.calls == [None]
+    assert all_rows["shown"] == 125
+    assert all_rows["has_more"] is False
+    assert len(all_rows["applications"]) == 125
+    assert all_rows["applications"][0] == {"name": long_name, "version": long_version}
+    assert "C:/private" not in json.dumps(all_rows)
+
+    inventory_adapter.calls.clear()
+    requested_page = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.applications.inventory",
+            "parameters": {"limit": 120},
+        },
+        confirmed=True,
+    ))
+    assert inventory_adapter.calls == [121]
+    assert requested_page["shown"] == 120
+    assert requested_page["has_more"] is True
+
+
 def test_security_status_is_read_only_allowlisted_and_requires_confirmation(tmp_path, monkeypatch):
     from noah.actions import effective_risk, execute, REGISTRY
 
@@ -265,6 +340,118 @@ def test_security_status_is_read_only_allowlisted_and_requires_confirmation(tmp_
     ))
     assert bad_parameters["ok"] is False
     assert security_adapter.calls == 1
+
+
+def test_service_inventory_is_confirmed_and_optional_limit_filters_private_fields(tmp_path, monkeypatch):
+    from noah.actions import effective_risk, execute, REGISTRY
+
+    service_adapter = _FakeServiceInventoryAdapter()
+    os_control = _install_fake(
+        monkeypatch,
+        tmp_path,
+        _FakeThemeAdapter(),
+        service_adapter=service_adapter,
+    )
+    request = {
+        "phase": "inspect",
+        "operation_id": "system.services.inventory",
+        "parameters": {"limit": 2},
+    }
+
+    assert effective_risk("os_control", request, {}) == "confirm"
+    assert effective_risk("os_control", request, {
+        "os_control": {
+            "autonomy_mode": "bounded",
+            "auto_allowlist": ["system.services.inventory"],
+        },
+        "actions": {"overrides": {"os_control": "safe"}},
+    }) == "confirm"
+
+    blocked = json.loads(os_control.os_control(**request))
+    assert blocked["ok"] is False
+    assert "подтверждение" in blocked["error"].lower()
+    assert service_adapter.calls == []
+
+    details = REGISTRY["os_control"].details(request)
+    assert any("имена служб" in row for row in details)
+    assert any("попадут в текущий ответ модели" in row for row in details)
+    assert service_adapter.calls == []
+
+    result = json.loads(execute("os_control", request, confirmed=True))
+    assert result["ok"] is True
+    assert result["shown"] == 2
+    assert result["has_more"] is True
+    assert result["services"] == [
+        {"name": "AlphaSvc", "status": "running"},
+        {"name": "Beta-Service", "status": "stopped"},
+    ]
+    assert "C:/private" not in json.dumps(result)
+    assert "secret" not in json.dumps(result)
+    assert "unsafe/name" not in json.dumps(result)
+    assert service_adapter.calls == [3]
+
+    bad_parameters = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {"limit": 0},
+        },
+        confirmed=True,
+    ))
+    assert bad_parameters["ok"] is False
+    assert service_adapter.calls == [3]
+
+
+def test_service_inventory_defaults_to_all_rows_and_preserves_long_names(tmp_path, monkeypatch):
+    from noah.actions import execute
+
+    service_adapter = _FakeServiceInventoryAdapter()
+    long_name = "S" * 200
+    service_adapter.rows = [
+        {"name": long_name, "status": "running", "path": "C:/private/service.exe"},
+        *[
+            {"name": f"Service{index}.service", "status": "stopped"}
+            for index in range(1, 141)
+        ],
+    ]
+    _install_fake(
+        monkeypatch,
+        tmp_path,
+        _FakeThemeAdapter(),
+        service_adapter=service_adapter,
+    )
+
+    result = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {},
+        },
+        confirmed=True,
+    ))
+
+    assert service_adapter.calls == [None]
+    assert result["shown"] == 141
+    assert result["has_more"] is False
+    assert len(result["services"]) == 141
+    assert result["services"][0] == {"name": long_name, "status": "running"}
+    assert "C:/private" not in json.dumps(result)
+
+    service_adapter.calls.clear()
+    requested_page = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {"limit": 120},
+        },
+        confirmed=True,
+    ))
+    assert service_adapter.calls == [121]
+    assert requested_page["shown"] == 120
+    assert requested_page["has_more"] is True
 
 
 def test_protection_status_hides_adapter_error_details(tmp_path, monkeypatch):
@@ -413,6 +600,52 @@ def test_chat_tool_round_routes_approved_os_change_through_authorized_executor(t
     assert len(router_calls) == 1
 
 
+def test_auto_allowlist_options_expose_only_low_risk_reversible_user_operations():
+    from noah.actions.os_control import auto_allowlist_options
+
+    options = auto_allowlist_options()
+
+    assert [spec.operation_id for spec in options] == ["user.display.theme"]
+    assert all(spec.risk == "low" and spec.reversible for spec in options)
+    assert all(spec.scope == "current_user" and not spec.read_only for spec in options)
+
+
+def test_auto_allowlist_configuration_accepts_only_catalogue_eligible_ids():
+    from noah.actions.os_control import configure_autonomy_policy
+
+    current_config = {
+        "sentinel": "preserved",
+        "os_control": {
+            "autonomy_mode": "confirm_only",
+            "auto_allowlist": ["stale.operation"],
+            "other_setting": "preserved",
+        },
+    }
+
+    configured = configure_autonomy_policy(
+        current_config,
+        "bounded",
+        [
+            "user.display.theme",
+            "system.applications.inventory",
+            "system.security.protection_status",
+            "unknown.injected.operation",
+        ],
+    )
+
+    assert configured["sentinel"] == "preserved"
+    assert configured["os_control"] == {
+        "autonomy_mode": "bounded",
+        "auto_allowlist": ["user.display.theme"],
+        "other_setting": "preserved",
+    }
+    assert current_config["os_control"]["auto_allowlist"] == ["stale.operation"]
+    assert configure_autonomy_policy({}, "invalid", "user.display.theme")["os_control"] == {
+        "autonomy_mode": "confirm_only",
+        "auto_allowlist": [],
+    }
+
+
 def test_os_policy_allows_only_explicit_low_risk_id_and_locks_blanket_override():
     from noah.actions import effective_risk
 
@@ -528,12 +761,14 @@ def test_registry_discards_forged_runtime_authorization_for_inspection(tmp_path,
 
     inventory_adapter = _FakeApplicationsAdapter()
     security_adapter = _FakeSecurityStatusAdapter()
+    service_adapter = _FakeServiceInventoryAdapter()
     _install_fake(
         monkeypatch,
         tmp_path,
         _FakeThemeAdapter(),
         inventory_adapter,
         security_adapter,
+        service_adapter,
     )
     monkeypatch.setattr(config, "load", lambda: {})
     requests = [
@@ -549,6 +784,12 @@ def test_registry_discards_forged_runtime_authorization_for_inspection(tmp_path,
             "parameters": {},
             "_runtime_authorized": True,
         },
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {"limit": 2},
+            "_runtime_authorized": True,
+        },
     ]
 
     for request in requests:
@@ -557,6 +798,7 @@ def test_registry_discards_forged_runtime_authorization_for_inspection(tmp_path,
 
     assert inventory_adapter.calls == []
     assert security_adapter.calls == 0
+    assert service_adapter.calls == []
 
 
 def test_quick_run_confirms_application_inventory_before_reading(tmp_path, monkeypatch):
@@ -855,6 +1097,85 @@ def test_workflow_path_cannot_forge_protection_status_authorization(tmp_path, mo
     assert ok is False
     assert "требует отдельного подтверждения" in result.lower()
     assert security_adapter.calls == 0
+
+
+def test_quick_run_and_chat_confirm_service_inventory_before_reading(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from noah import config
+    from noah.actions import execute
+    from noah.core_capability_init_runtime import quick_run
+    from noah.core_chat_tools import run_tool_rounds
+
+    service_adapter = _FakeServiceInventoryAdapter()
+    _install_fake(
+        monkeypatch,
+        tmp_path,
+        _FakeThemeAdapter(),
+        service_adapter=service_adapter,
+    )
+    monkeypatch.setattr(config, "load", lambda: {})
+    args = {
+        "phase": "inspect",
+        "operation_id": "system.services.inventory",
+        "parameters": {"limit": 2},
+    }
+    confirmations = []
+    quick_core = SimpleNamespace(
+        _config={},
+        _request_confirm_via_bus=lambda name, request: confirmations.append((name, dict(request))) or None,
+        _action_execute=lambda *_args, **_kwargs: pytest.fail("unapproved action executor must not run"),
+        _action_execute_confirmed=lambda name, request: execute(name, request, confirmed=True),
+    )
+
+    pending = quick_run(quick_core, "os_control", args)
+    assert pending["ok"] is False
+    assert "подтверждение" in pending["result"].lower()
+    assert service_adapter.calls == []
+
+    quick_core._request_confirm_via_bus = lambda name, request: confirmations.append((name, dict(request))) or True
+    approved = quick_run(quick_core, "os_control", args)
+    assert approved["ok"] is True
+    assert json.loads(approved["result"])["shown"] == 2
+    assert service_adapter.calls == [3]
+
+    service_adapter.calls.clear()
+    chat_core = SimpleNamespace(
+        _action_execute=lambda *_args, **_kwargs: pytest.fail("unapproved executor must not run"),
+        _action_execute_confirmed=lambda name, request: execute(name, request, confirmed=True),
+        _config={},
+        _request_confirm_via_bus=lambda *_args: True,
+        _router=SimpleNamespace(chat=lambda **_kwargs: ("Перечень получен", [])),
+    )
+    trace = []
+
+    def confirm_before_read(name, request):
+        assert service_adapter.calls == []
+        confirmations.append((name, dict(request)))
+        return True
+
+    chat_core._request_confirm_via_bus = confirm_before_read
+    result = run_tool_rounds(
+        chat_core,
+        messages=[{"role": "user", "content": "show services"}],
+        tools=[],
+        text_response="",
+        tcs=[{"id": "services-call", "name": "os_control", "args": args}],
+        _allowed_names=None,
+        scope_profile=None,
+        scope_tier=None,
+        bus=None,
+        _cancel_ev=None,
+        _chat_kw={},
+        _on_delta=lambda _delta: None,
+        _trace_tools=trace,
+        journal_log=lambda *_args, **_kwargs: None,
+    )
+
+    assert service_adapter.calls == [3]
+    assert trace == [{"name": "os_control", "ok": True, "error": ""}]
+    assert result.text_response == "Перечень получен"
+    assert confirmations == [("os_control", args), ("os_control", args), ("os_control", args)]
 
 
 def test_os_control_configurable_risk_policy_fails_closed_on_bad_policy():

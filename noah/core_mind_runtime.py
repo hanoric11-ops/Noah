@@ -74,13 +74,15 @@ def initialize_mind(
     """Create the active-profile Mind and begin its guarded startup window."""
     self = core
     self._mind = None
+    self._selfdev_evolution = None
     if mind_factory is not None and bool(
         self._config.get("mind", {}).get("enabled", True)
     ):
         try:
-            migrate_mind_db(app_data_dir())
+            data_dir = app_data_dir()
+            migrate_mind_db(data_dir)
             self._mind = mind_factory(
-                data_dir=app_data_dir() / "mind",
+                data_dir=data_dir / "mind",
                 profile=self._profile,
                 cfg=self._config,
                 # Only the active profile gets its own opt-in usage summary;
@@ -98,6 +100,29 @@ def initialize_mind(
                 ).startup_begin_boot()
             except Exception:
                 self._recovery_startup = None
+
+            # The EvolutionEngine cycle is owned by a profile-bound child
+            # process. Unit tests keep the in-process Mind seam so they do not
+            # spawn background services; production never silently falls back
+            # to running a failed child cycle in the primary core.
+            import os
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
+                client = SelfDevEvolutionCoreClient(data_dir, self._profile)
+                self._selfdev_evolution = client
+                attach = getattr(self._mind, "set_evolution_core", None)
+                if callable(attach) and not attach(client):
+                    journal_log_fn(
+                        "ядро", "selfdev_evolution_config_error",
+                        detail="не удалось применить начальные настройки worker-а",
+                        level="w",
+                    )
+                if not client.start():
+                    journal_log_fn(
+                        "ядро", "selfdev_evolution_start_error",
+                        detail="отдельное ядро саморазвития не прошло handshake",
+                        level="w",
+                    )
         except Exception as exc:
             if self._journal_file:
                 journal_log_fn(

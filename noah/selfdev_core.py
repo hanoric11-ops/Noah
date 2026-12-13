@@ -502,6 +502,11 @@ class SelfDevCoreClient:
             if not self._ensure_started():
                 return []
             response = self._exchange("summary", {"limit": limit}, wait=True)
+            if response is None:
+                # A live but unresponsive worker is not healthy. Stop it now;
+                # the next request can spawn a clean process over the same DB.
+                self._stop_locked(force=True)
+                return []
         result = response.get("result") if response else None
         items = result.get("items") if isinstance(result, dict) else None
         return items if isinstance(items, list) else []

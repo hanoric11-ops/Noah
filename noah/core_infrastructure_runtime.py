@@ -111,6 +111,9 @@ def initialize_infrastructure(
             systemwatch=self._syswatch,
             data_dir=data_dir,
             mind=self._mind,
+            # NoahCore owns the profile-bound EvolutionEngine process. Do not
+            # silently construct another in-process Mind if its setup failed.
+            mind_autocreate=False,
         )
     except Exception as exc:
         journal_log_fn(

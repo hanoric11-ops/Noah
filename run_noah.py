@@ -691,11 +691,14 @@ def _run_smoke_check() -> int:
 
 
 def main() -> None:
-    # Packaged builds route the isolated JSONL worker through the same exe;
-    # source builds invoke selfdev_worker.py directly.
+    # Packaged builds route isolated JSONL workers through the same exe;
+    # source builds invoke their modules with ``python -m``.
     if len(sys.argv) > 1 and sys.argv[1] == "--selfdev-worker":
         from noah.selfdev_worker import main as _selfdev_worker_main
         raise SystemExit(_selfdev_worker_main(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "--selfdev-evolution-worker":
+        from noah.selfdev_evolution_worker import main as _evolution_worker_main
+        raise SystemExit(_evolution_worker_main(sys.argv[2:]))
 
     parser = argparse.ArgumentParser(description="Лаунчер Ной")
     parser.add_argument("--console", action="store_true", help="консольный режим без графики")
