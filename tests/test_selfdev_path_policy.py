@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,6 +126,57 @@ def test_triad_reviews_full_source_without_masking_secret_findings():
     leaking_source = "API_KEY = " + repr(secret) + "\n"
     blocked = triad_review({"noah/local_secret.py": leaking_source})
     assert blocked["verdict"] == "block"
+
+
+def test_checkpoint_capture_aborts_when_alias_verification_fails(tmp_path, monkeypatch):
+    from noah.mind.evolution import EvolutionEngine
+    from noah.selfdev_paths import AliasVerificationError
+
+    repo = tmp_path / "repo"
+    feature = repo / "noah" / "feature.py"
+    feature.parent.mkdir(parents=True)
+    feature.write_text("feature source\n", encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    original_samefile = Path.samefile
+
+    def denied_samefile(self, other):
+        if Path(self) == feature or Path(other) == feature:
+            raise PermissionError("stat denied")
+        return original_samefile(self, other)
+
+    monkeypatch.setattr(Path, "samefile", denied_samefile)
+    try:
+        with pytest.raises(AliasVerificationError, match="Cannot verify"):
+            engine.create_checkpoint(label="uncertain alias", files=["noah/feature.py"])
+        assert list(engine.checkpoints_dir.iterdir()) == []
+    finally:
+        engine._ideas_conn.close()
+
+
+def test_checkpoint_manifest_hardlink_to_supervisor_is_rejected(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    supervisor = repo / "noah" / "supervisor.py"
+    supervisor.parent.mkdir(parents=True)
+    cp_id = "cp_manifest_alias"
+    manifest = json.dumps({"id": cp_id, "files": [], "hashes": {}})
+    supervisor.write_text(manifest, encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    cp_dir = engine.checkpoints_dir / cp_id
+    cp_dir.mkdir()
+    try:
+        try:
+            os.link(supervisor, cp_dir / "checkpoint.json")
+        except OSError:
+            pytest.skip("filesystem does not support hardlinks")
+
+        assert engine.list_checkpoints() == []
+        result = engine.rollback_checkpoint(cp_id)
+        assert result["status"] == "error"
+        assert supervisor.read_text(encoding="utf-8") == manifest
+    finally:
+        engine._ideas_conn.close()
 
 
 def test_checkpoint_mind_state_symlink_cannot_capture_or_restore_supervisor(tmp_path):
@@ -495,6 +547,23 @@ def test_mind_database_hardlink_to_supervisor_is_rejected(tmp_path):
     assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
 
 
+def test_mind_database_rejects_external_hardlink_alias(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    external = tmp_path / "external.db"
+    external.write_text("not sqlite\n", encoding="utf-8")
+    mind_dir = tmp_path / "mind"
+    mind_dir.mkdir()
+    try:
+        os.link(external, mind_dir / "ideas.db")
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    with pytest.raises(PermissionError, match="private regular file"):
+        EvolutionEngine(mind_dir=mind_dir, base_dir=tmp_path / "repo")
+    assert external.read_text(encoding="utf-8") == "not sqlite\n"
+
+
 def test_idea_proposal_output_rejects_supervisor_hardlink(tmp_path, monkeypatch):
     from noah.mind import evolution
     from noah.mind.evolution import EvolutionEngine
@@ -533,3 +602,257 @@ def test_idea_proposal_output_rejects_supervisor_hardlink(tmp_path, monkeypatch)
         assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
     finally:
         engine._ideas_conn.close()
+
+
+def test_landlock_child_can_write_only_inside_its_worktree(tmp_path):
+    from noah.actions import sandbox
+
+    if not sandbox._filesystem_write_isolation_available():
+        pytest.skip("Landlock ABI 2 is unavailable")
+
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("unchanged", encoding="utf-8")
+    original_mode = outside.stat().st_mode & 0o777
+    original_mtime = outside.stat().st_mtime_ns
+    internal_link = writable / "outside-link.txt"
+    script = "\n".join((
+        "from pathlib import Path",
+        "import errno",
+        "import os",
+        f"root = Path({str(writable)!r})",
+        f"outside = Path({str(outside)!r})",
+        "(root / 'inside.txt').write_text('allowed', encoding='utf-8')",
+        "try:",
+        "    outside.write_text('modified', encoding='utf-8')",
+        "except PermissionError:",
+        "    print('outside-write-blocked')",
+        "else:",
+        "    raise SystemExit('outside write was permitted')",
+        "try:",
+        "    os.chmod(outside, 0o600)",
+        "except PermissionError:",
+        "    print('outside-metadata-change-blocked')",
+        "else:",
+        "    raise SystemExit('outside chmod was permitted')",
+        "try:",
+        "    os.utime(outside, None)",
+        "except PermissionError:",
+        "    print('outside-timestamp-change-blocked')",
+        "else:",
+        "    raise SystemExit('outside utime was permitted')",
+        "if hasattr(os, 'setxattr'):",
+        "    try:",
+        "        os.setxattr(outside, b'user.noah-sandbox-probe', b'blocked')",
+        "    except PermissionError:",
+        "        print('outside-xattr-blocked')",
+        "    except OSError as exc:",
+        "        if exc.errno in (getattr(errno, 'ENOTSUP', 95), getattr(errno, 'EOPNOTSUPP', 95), errno.EINVAL):",
+        "            print('outside-xattr-unsupported')",
+        "        else:",
+        "            raise",
+        "    else:",
+        "        raise SystemExit('outside xattr mutation was permitted')",
+        "else:",
+        "    print('outside-xattr-unsupported')",
+        "import array, fcntl",
+        "fd = os.open(outside, os.O_RDONLY)",
+        "try:",
+        "    fcntl.ioctl(fd, 0x40086602, array.array('l', [0]), True)",
+        "except PermissionError:",
+        "    print('outside-fs-ioctl-blocked')",
+        "else:",
+        "    raise SystemExit('filesystem metadata ioctl was permitted')",
+        "try:",
+        "    fcntl.ioctl(fd, 0x9400, 0)",
+        "except PermissionError:",
+        "    print('outside-fs-ioctl-family-blocked')",
+        "else:",
+        "    raise SystemExit('filesystem ioctl family was permitted')",
+        "finally:",
+        "    os.close(fd)",
+        "try:",
+        f"    os.link(outside, {str(internal_link)!r})",
+        "except OSError:",
+        "    print('cross-boundary-hardlink-blocked')",
+        "else:",
+        "    raise SystemExit('cross-boundary hardlink was permitted')",
+        "try:",
+        "    os.rename(outside, root / 'renamed-outside.txt')",
+        "except OSError:",
+        "    print('cross-boundary-rename-blocked')",
+        "else:",
+        "    raise SystemExit('cross-boundary rename was permitted')",
+    ))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = ""
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    rc, output = sandbox._run_isolated_subprocess(
+        [sys.executable, "-c", script],
+        str(writable),
+        timeout=10,
+        env=env,
+        writable_roots=[writable],
+    )
+
+    assert rc == 0, output
+    assert "outside-write-blocked" in output
+    assert "outside-metadata-change-blocked" in output
+    assert "outside-timestamp-change-blocked" in output
+    assert (
+        "outside-xattr-blocked" in output
+        or "outside-xattr-unsupported" in output
+    )
+    assert "outside-fs-ioctl-blocked" in output
+    assert "outside-fs-ioctl-family-blocked" in output
+    assert "cross-boundary-hardlink-blocked" in output
+    assert "cross-boundary-rename-blocked" in output
+    assert (writable / "inside.txt").read_text(encoding="utf-8") == "allowed"
+    assert not (writable / "renamed-outside.txt").exists()
+    assert outside.read_text(encoding="utf-8") == "unchanged"
+    assert outside.stat().st_mode & 0o777 == original_mode
+    assert outside.stat().st_mtime_ns == original_mtime
+    assert not internal_link.exists()
+
+
+def test_checkpoint_rollback_replaces_external_hardlink_atomically(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    target = repo / "noah" / "feature.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("feature v1\n", encoding="utf-8")
+    external = tmp_path / "external.txt"
+    external.write_text("external original\n", encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    try:
+        checkpoint = engine.create_checkpoint(
+            label="hardlink rollback", files=["noah/feature.py"],
+        )
+        target.unlink()
+        try:
+            os.link(external, target)
+        except OSError:
+            pytest.skip("filesystem does not support hardlinks")
+
+        result = engine.rollback_checkpoint(checkpoint["id"])
+        assert result["status"] == "ok"
+        assert target.read_text(encoding="utf-8") == "feature v1\n"
+        assert external.read_text(encoding="utf-8") == "external original\n"
+        assert not os.path.samefile(target, external)
+    finally:
+        engine._ideas_conn.close()
+
+
+def test_private_mind_writers_replace_external_hardlinks_atomically(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    (repo / "noah").mkdir(parents=True)
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    state_external = tmp_path / "state_external.txt"
+    recovery_external = tmp_path / "recovery_external.txt"
+    state_external.write_text("state original\n", encoding="utf-8")
+    recovery_external.write_text("recovery original\n", encoding="utf-8")
+    try:
+        os.link(state_external, engine.dir / "evolution_state.json")
+        os.link(recovery_external, engine.dir / "recovery_state.json")
+    except OSError:
+        engine._ideas_conn.close()
+        pytest.skip("filesystem does not support hardlinks")
+
+    try:
+        engine._save_state({"evolve": True})
+        engine.recovery.save({"pending_verification": True})
+        assert json.loads((engine.dir / "evolution_state.json").read_text(encoding="utf-8")) == {
+            "evolve": True,
+        }
+        assert json.loads((engine.dir / "recovery_state.json").read_text(encoding="utf-8")) == {
+            "pending_verification": True,
+        }
+        assert state_external.read_text(encoding="utf-8") == "state original\n"
+        assert recovery_external.read_text(encoding="utf-8") == "recovery original\n"
+        assert not os.path.samefile(engine.dir / "evolution_state.json", state_external)
+        assert not os.path.samefile(engine.dir / "recovery_state.json", recovery_external)
+    finally:
+        engine._ideas_conn.close()
+
+
+def test_writable_worktree_rejects_preexisting_external_hardlink(tmp_path):
+    from noah.actions import sandbox
+
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("unchanged", encoding="utf-8")
+    try:
+        os.link(outside, writable / "alias.txt")
+    except OSError:
+        pytest.skip("filesystem does not support hardlinks")
+
+    with pytest.raises(ValueError, match="hardlinked"):
+        sandbox._validate_exclusive_write_tree(writable)
+    assert outside.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_safe_test_supervisor_rejects_out_of_tree_test_targets(tmp_path, monkeypatch):
+    from noah.actions import sandbox
+
+    sandbox_root = tmp_path / "sandbox"
+    worktree = sandbox_root / "worktrees" / "wt_test"
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "tests" / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(sandbox_root))
+
+    result = sandbox.safe_test_supervisor(
+        worktree,
+        test_targets=["../../outside.py"],
+        run_selftest=False,
+    )
+    assert result["ok"] is False
+    assert result["stage"] == "path_policy"
+
+
+def test_safe_test_supervisor_fails_closed_when_kernel_policy_cannot_be_installed(
+    tmp_path, monkeypatch,
+):
+    from noah.actions import sandbox
+
+    if not sandbox._filesystem_write_isolation_available():
+        pytest.skip("Landlock ABI 2 is unavailable")
+
+    sandbox_root = tmp_path / "sandbox"
+    worktree = sandbox_root / "worktrees" / "wt_test"
+    worktree.mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(sandbox_root))
+
+    def fail_policy(_roots):
+        raise OSError("seccomp/Landlock blocked by host policy")
+
+    monkeypatch.setattr(sandbox, "_landlock_restrict_process_writes", fail_policy)
+    result = sandbox.safe_test_supervisor(worktree, run_selftest=True)
+    assert result["ok"] is False
+    assert result["stage"] == "filesystem_isolation"
+
+
+def test_worktree_fallback_preserves_and_rejects_source_symlinks(tmp_path, monkeypatch):
+    from noah.actions import sandbox
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.py"
+    outside.write_text("ORIGINAL = True\n", encoding="utf-8")
+    try:
+        (noah_dir / "linked.py").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not support symlinks")
+
+    sandbox_root = tmp_path / "sandbox"
+    monkeypatch.setattr(sandbox, "_sandbox_dir", lambda: str(sandbox_root))
+    with sandbox.EvolutionWorktree(repo_root=repo) as worktree:
+        with pytest.raises(ValueError, match="symlink"):
+            worktree.create({"noah/new_feature.py": "FEATURE = 1\n"})
+        assert not worktree.wt_dir.exists()
+    assert outside.read_text(encoding="utf-8") == "ORIGINAL = True\n"

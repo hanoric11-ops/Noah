@@ -20,14 +20,17 @@ import json
 import re
 import shutil
 import sqlite3
+import stat
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Callable
 
+import noah.atomic_io as atomic_io
 from noah.selfdev_protocol import normalise_identifier
 from noah.selfdev_paths import (
+    AliasVerificationError,
     PROTECTED_SELFDEV_PATHS,
     is_protected_selfdev_path,
     normalise_selfdev_path,
@@ -73,13 +76,15 @@ class EvolutionEngine:
                  usage_patterns_enabled: bool = False,
                  brain_local_only: bool = False):
         self.dir = Path(mind_dir)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.dir = self.dir.resolve(strict=True)
         self.reviews_dir = self.dir / "reviews"
-        self.reviews_dir.mkdir(parents=True, exist_ok=True)
         self.proposals_dir = self.dir / "proposals"
-        self.proposals_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoints_dir = self.dir / "checkpoints"
-        self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        for private_dir in (self.reviews_dir, self.proposals_dir, self.checkpoints_dir):
+            private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if private_dir.is_symlink() or private_dir.resolve(strict=True) != private_dir:
+                raise ValueError(f"Mind private directory must not be a symlink: {private_dir}")
         self.knowledge = knowledge
         self._brain = brain                      # callable(system, user) -> str|None
         self._brain_local_only = bool(brain_local_only)
@@ -98,6 +103,21 @@ class EvolutionEngine:
         self._busy = threading.Lock()            # один самоанализ за раз
         self._state_lock = threading.RLock()
         self._last_user_activity = 0.0           # когда пользователь последний раз писал в чат
+        for database_name in (
+            "ideas.db", "ideas.db-wal", "ideas.db-shm", "ideas.db-journal",
+        ):
+            database_path = self._resolve_private_target(database_name)
+            try:
+                database_info = database_path.lstat()
+            except FileNotFoundError:
+                continue
+            if (
+                not stat.S_ISREG(database_info.st_mode)
+                or database_info.st_nlink != 1
+            ):
+                raise PermissionError(
+                    f"Mind database path must be a private regular file: {database_path}"
+                )
         ideas_db = self._resolve_private_target("ideas.db")
         self._ideas_conn = sqlite3.connect(str(ideas_db),
                                            timeout=10, check_same_thread=False)
@@ -146,14 +166,11 @@ class EvolutionEngine:
                 return
             payload = json.dumps(state, ensure_ascii=False, indent=1)
             try:
-                from noah.atomic_io import atomic_write_text
-                atomic_write_text(state_path, payload, encoding="utf-8")
-            except Exception:
-                try:
-                    fallback_path = self._resolve_private_target("evolution_state.json")
-                except (TypeError, ValueError, PermissionError):
-                    return
-                fallback_path.write_text(payload, encoding="utf-8")
+                atomic_io.atomic_write_text(state_path, payload, encoding="utf-8")
+            except Exception as exc:
+                # Never fall back to an in-place write after an atomic failure:
+                # it could follow a raced symlink or mutate a hardlink alias.
+                _jlog("разум", "state_write_error", detail=f"{type(exc).__name__}: {exc}", level="e")
 
     def set_evolve(self, on: bool) -> dict:
         with self._state_lock:
@@ -591,12 +608,14 @@ class EvolutionEngine:
         except (OSError, RuntimeError, TypeError, ValueError):
             path = None
         if path is not None:
-            path.write_text(
+            atomic_io.atomic_write_text(
+                path,
                 f"# Самоанализ Ной — {stamp}\n\n- триггер: {trigger}\n"
                 f"- версия: {self.version}\n\n## Факты\n```json\n"
                 + json.dumps(archived_facts, ensure_ascii=False, indent=1)
                 + "\n```\n\n## Размышление\n" + archived_report_body + "\n",
-                encoding="utf-8")
+                encoding="utf-8",
+            )
         self._prune_reviews()
 
         # Обычные уроки → долговременная память. Usage-инсайты остаются только
@@ -811,13 +830,15 @@ class EvolutionEngine:
                 "WHERE id = ?",
                 (time.time(), f"одобрил: {by}", int(idea_id)))
             self._ideas_conn.commit()
-        p.write_text(
+        atomic_io.atomic_write_text(
+            p,
             f"# Предложение №{int(idea_id)}: {row[0]}\n\n"
             f"- автор: {row[2]}\n- одобрил: {by}\n- статус: ОДОБРЕНО\n\n"
             f"## Суть\n{row[1] or '(без деталей)'}\n\n"
             "## Порядок Ной\nИзменения кода НЕ применялись автоматически. "
             "Реализация проходит через обслуживающую сессию и Надзирателя.\n",
-            encoding="utf-8")
+            encoding="utf-8",
+        )
         _jlog("разум", "idea_approved", detail=f"№{idea_id} → {p.name}")
         return {"status": "ok", "id": int(idea_id), "proposal": str(p)}
 
@@ -932,11 +953,26 @@ class EvolutionEngine:
                 state_dst, _checkpoint_rel = resolve_selfdev_target(
                     cp_root, sf, protected_root=root,
                 )
+            except AliasVerificationError:
+                shutil.rmtree(cp_root, ignore_errors=True)
+                raise
             except (TypeError, ValueError, PermissionError):
                 continue
             if sp.is_file():
+                try:
+                    state_info = sp.lstat()
+                except OSError as exc:
+                    shutil.rmtree(cp_root, ignore_errors=True)
+                    raise AliasVerificationError(
+                        f"Cannot verify Mind state file {sf}"
+                    ) from exc
+                if (
+                    not stat.S_ISREG(state_info.st_mode)
+                    or state_info.st_nlink != 1
+                ):
+                    continue
                 data = sp.read_bytes()
-                state_dst.write_bytes(data)
+                atomic_io.atomic_write_bytes(state_dst, data)
                 manifest_hashes[f"mind/{sf}"] = hashlib.sha256(data).hexdigest()
 
         # Сохраняем указанные файлы проекта
@@ -953,19 +989,37 @@ class EvolutionEngine:
             seen_paths.add(path_key)
             try:
                 src, _canonical_rel = resolve_selfdev_target(root, rel)
+            except AliasVerificationError:
+                shutil.rmtree(cp_root, ignore_errors=True)
+                raise
             except (TypeError, ValueError, PermissionError):
                 continue
             if not src.is_file():
                 continue
             try:
+                source_info = src.lstat()
+            except OSError as exc:
+                shutil.rmtree(cp_root, ignore_errors=True)
+                raise AliasVerificationError(
+                    f"Cannot verify checkpoint source {rel}"
+                ) from exc
+            if (
+                not stat.S_ISREG(source_info.st_mode)
+                or source_info.st_nlink != 1
+            ):
+                continue
+            try:
                 dst, _checkpoint_rel = resolve_selfdev_target(
                     cp_root, f"files/{rel}", protected_root=root,
                 )
+            except AliasVerificationError:
+                shutil.rmtree(cp_root, ignore_errors=True)
+                raise
             except (TypeError, ValueError, PermissionError):
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             data = src.read_bytes()
-            dst.write_bytes(data)
+            atomic_io.atomic_write_bytes(dst, data)
             manifest_hashes[rel] = hashlib.sha256(data).hexdigest()
             targets.append(rel)
 
@@ -978,11 +1032,17 @@ class EvolutionEngine:
             "files": targets,
             "hashes": manifest_hashes,
         }
-        manifest_path, _manifest_rel = resolve_selfdev_target(
-            cp_root, "checkpoint.json", protected_root=root,
-        )
-        manifest_path.write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        try:
+            manifest_path, _manifest_rel = resolve_selfdev_target(
+                cp_root, "checkpoint.json", protected_root=root,
+            )
+        except AliasVerificationError:
+            shutil.rmtree(cp_root, ignore_errors=True)
+            raise
+        atomic_io.atomic_write_text(
+            manifest_path,
+            json.dumps(meta, ensure_ascii=False, indent=2),
+            encoding="utf-8",
         )
         self._prune_checkpoints(keep=12)
         _jlog("разум", "checkpoint_created", detail=f"{cp_id} ({len(targets)} файлов)")
@@ -1001,42 +1061,95 @@ class EvolutionEngine:
 
     def list_checkpoints(self, limit: int = 20) -> list[dict]:
         out: list[dict] = []
-        if not self.checkpoints_dir.is_dir():
+        try:
+            checkpoints_root = self.checkpoints_dir.resolve(strict=True)
+            project_root = (
+                self.base_dir or Path(__file__).resolve().parent.parent.parent
+            ).resolve()
+            entries = sorted(
+                self.checkpoints_dir.iterdir(), key=lambda p: p.name, reverse=True,
+            )
+            max_items = max(1, int(limit or 20))
+        except (OSError, RuntimeError, TypeError, ValueError):
             return out
-        for cp_dir in sorted(self.checkpoints_dir.iterdir(), key=lambda p: p.name, reverse=True):
-            meta_f = cp_dir / "checkpoint.json"
-            if not meta_f.is_file():
-                continue
+        for cp_dir in entries:
             try:
-                out.append(json.loads(meta_f.read_text(encoding="utf-8")))
-            except Exception:
+                cp_info = cp_dir.lstat()
+                if not stat.S_ISDIR(cp_info.st_mode):
+                    continue
+                cp_root = cp_dir.resolve(strict=True)
+                if cp_dir.absolute() != cp_root or cp_root.parent != checkpoints_root:
+                    continue
+                meta_path, _meta_rel = resolve_selfdev_target(
+                    cp_root, "checkpoint.json", protected_root=project_root,
+                )
+                meta_info = meta_path.lstat()
+                if (
+                    not stat.S_ISREG(meta_info.st_mode)
+                    or meta_info.st_nlink != 1
+                ):
+                    continue
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict) or meta.get("id") != cp_root.name:
+                    continue
+                out.append(meta)
+            except AliasVerificationError:
+                # Do not return a partial view when an alias cannot be verified.
+                return []
+            except (OSError, RuntimeError, UnicodeError, json.JSONDecodeError, PermissionError):
                 continue
-            if len(out) >= max(1, int(limit or 20)):
+            if len(out) >= max_items:
                 break
         return out
 
     def rollback_checkpoint(self, checkpoint_id: str) -> dict:
         """Восстановить состояние и файлы из чекпоинта (без права менять Надзирателя)."""
         cp_id = str(checkpoint_id or "").strip()
-        if not cp_id or "/" in cp_id or "\\" in cp_id or ".." in cp_id:
+        if (
+            not cp_id
+            or any(char in cp_id for char in ("/", "\\", ":", "\x00"))
+            or ".." in cp_id
+        ):
             return {"status": "error", "message": "Некорректный ID чекпоинта."}
         cp_dir = self.checkpoints_dir / cp_id
-        meta_f = cp_dir / "checkpoint.json"
         try:
-            checkpoints_root = self.checkpoints_dir.resolve()
-            cp_root = cp_dir.resolve()
-            meta_path = meta_f.resolve()
+            checkpoints_root = self.checkpoints_dir.resolve(strict=True)
+            cp_info = cp_dir.lstat()
+            cp_root = cp_dir.resolve(strict=True)
         except (OSError, RuntimeError):
             return {"status": "error", "message": "Некорректный путь чекпоинта."}
-        if not cp_root.is_relative_to(checkpoints_root) or not meta_path.is_relative_to(cp_root):
-            return {"status": "error", "message": "Путь чекпоинта выходит за его каталог."}
-        if not meta_path.is_file():
+        if (
+            not stat.S_ISDIR(cp_info.st_mode)
+            or cp_dir.absolute() != cp_root
+            or cp_root.parent != checkpoints_root
+        ):
+            return {"status": "error", "message": "Путь чекпоинта не является каноническим."}
+        root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
+        try:
+            meta_path, _meta_rel = resolve_selfdev_target(
+                cp_root, "checkpoint.json", protected_root=root,
+            )
+            meta_info = meta_path.lstat()
+        except AliasVerificationError:
+            return {"status": "error", "message": "Не удалось проверить алиасы манифеста чекпоинта."}
+        except PermissionError:
+            return {"status": "error", "message": "Манифест чекпоинта связан с защищённым файлом."}
+        except (OSError, RuntimeError, TypeError, ValueError):
             return {"status": "error", "message": f"Чекпоинт «{cp_id}» не найден."}
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        hashes = meta.get("hashes") or {}
+        if (
+            not stat.S_ISREG(meta_info.st_mode)
+            or meta_info.st_nlink != 1
+        ):
+            return {"status": "error", "message": "Манифест чекпоинта должен быть приватным обычным файлом."}
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return {"status": "error", "message": "Некорректный манифест чекпоинта."}
+        if not isinstance(meta, dict) or meta.get("id") != cp_id:
+            return {"status": "error", "message": "Некорректный манифест чекпоинта."}
+        hashes = meta.get("hashes", {})
         if not isinstance(hashes, dict):
             return {"status": "error", "message": "Некорректная таблица контрольных сумм чекпоинта."}
-        root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
         raw_files = meta.get("files") or []
         if not isinstance(raw_files, list):
             return {"status": "error", "message": "Некорректный список файлов чекпоинта."}
@@ -1059,17 +1172,37 @@ class EvolutionEngine:
                 return {"status": "error", "message": f"Недопустимый путь файла состояния: {exc}"}
             if not state_src.is_file():
                 return {"status": "error", "message": "Файл состояния чекпоинта отсутствует или повреждён."}
+            try:
+                state_info = state_src.lstat()
+            except OSError:
+                return {"status": "error", "message": "Не удалось проверить файл состояния чекпоинта."}
+            if (
+                not stat.S_ISREG(state_info.st_mode)
+                or state_info.st_nlink != 1
+            ):
+                return {"status": "error", "message": "Файл состояния чекпоинта не должен иметь жёстких ссылок."}
             expected_state = hashes.get(f"mind/{sf}")
             if expected_state and hashlib.sha256(state_src.read_bytes()).hexdigest() != expected_state:
                 return {"status": "error", "message": "Повреждена контрольная сумма состояния чекпоинта."}
             safe_state = (state_src, state_dst)
 
-        files_root = cp_dir / "files"
+        files_root = cp_root / "files"
         try:
-            files_root_resolved = files_root.resolve()
+            files_root_info = files_root.lstat()
+        except FileNotFoundError:
+            files_root_info = None
+        except OSError:
+            return {"status": "error", "message": "Некорректный каталог файлов чекпоинта."}
+        if files_root_info is not None and not stat.S_ISDIR(files_root_info.st_mode):
+            return {"status": "error", "message": "Каталог файлов чекпоинта должен быть обычным каталогом."}
+        try:
+            files_root_resolved = files_root.resolve(strict=files_root_info is not None)
         except (OSError, RuntimeError):
             return {"status": "error", "message": "Некорректный каталог файлов чекпоинта."}
-        if not files_root_resolved.is_relative_to(cp_root):
+        if (
+            not files_root_resolved.is_relative_to(cp_root)
+            or files_root_resolved != files_root
+        ):
             return {"status": "error", "message": "Каталог файлов чекпоинта выходит за его пределы."}
 
         safe_targets: list[tuple[str, str, Path]] = []
@@ -1106,6 +1239,15 @@ class EvolutionEngine:
                 return {"status": "error", "message": f"Недопустимый путь файла чекпоинта {rel}: {exc}"}
             if not src.is_file():
                 return {"status": "error", "message": f"В чекпоинте отсутствует файл {rel}."}
+            try:
+                source_info = src.lstat()
+            except OSError:
+                return {"status": "error", "message": f"Не удалось проверить файл чекпоинта {rel}."}
+            if (
+                not stat.S_ISREG(source_info.st_mode)
+                or source_info.st_nlink != 1
+            ):
+                return {"status": "error", "message": f"Файл чекпоинта {rel} не должен иметь жёстких ссылок."}
             expected = hashes.get(raw_rel, hashes.get(rel))
             if expected and hashlib.sha256(src.read_bytes()).hexdigest() != expected:
                 return {"status": "error", "message": f"Повреждена контрольная сумма файла {rel}."}
@@ -1115,11 +1257,11 @@ class EvolutionEngine:
         if safe_state is not None:
             state_src, state_dst = safe_state
             state_dst.parent.mkdir(parents=True, exist_ok=True)
-            state_dst.write_bytes(state_src.read_bytes())
+            atomic_io.atomic_write_bytes(state_dst, state_src.read_bytes())
 
         for _raw_rel, rel, src, dst in safe_files:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src.read_bytes())
+            atomic_io.atomic_write_bytes(dst, src.read_bytes())
             restored.append(rel)
 
         _jlog("разум", "checkpoint_rollback", detail=f"{cp_id} -> {len(restored)} файлов")
@@ -1216,7 +1358,8 @@ class EvolutionEngine:
                 "supervisor": sup_res,
                 "message": "Небезопасный путь файла предложения.",
             }
-        prop_file.write_text(
+        atomic_io.atomic_write_text(
+            prop_file,
             f"# Проверенный патч саморазвития: {title}\n\n"
             f"- Чекпоинт до проверки: `{cp['id']}`\n"
             f"- Triad review: **{triad.get('verdict')}**\n"
@@ -1447,8 +1590,11 @@ class UpdateRecovery:
 
     def save(self, data: dict) -> None:
         path = self._engine._resolve_private_target("recovery_state.json")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_io.atomic_write_text(
+            path,
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     def mark_update_begin(self, checkpoint_id: str, label: str = "update") -> dict:
         st = {

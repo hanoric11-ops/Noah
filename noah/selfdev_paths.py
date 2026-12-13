@@ -9,6 +9,10 @@ PROTECTED_SELFDEV_PATHS = frozenset({
 })
 
 
+class AliasVerificationError(PermissionError):
+    """Raised when the filesystem prevents a trustworthy alias check."""
+
+
 def normalise_selfdev_path(value: object) -> str:
     """Return a safe slash-separated relative path, without dot aliases."""
     raw = str(value or "").replace("\\", "/")
@@ -46,7 +50,9 @@ def resolve_selfdev_target(
     try:
         target = (root_path / rel).resolve()
     except (OSError, RuntimeError) as exc:
-        raise ValueError("cannot resolve self-development path") from exc
+        raise AliasVerificationError(
+            f"Cannot verify whether {rel} stays inside its trusted root"
+        ) from exc
     if not target.is_relative_to(root_path):
         raise ValueError("self-development path escapes its root")
 
@@ -65,7 +71,7 @@ def resolve_selfdev_target(
         except FileNotFoundError:
             continue
         except OSError as exc:
-            raise PermissionError(
+            raise AliasVerificationError(
                 f"Cannot verify whether {rel} aliases protected file {protected_rel}"
             ) from exc
         if aliases_protected:
