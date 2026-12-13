@@ -324,3 +324,19 @@ def test_connect_isolated_supervisor_swallows_unavailable_worker_errors(
         os_module=SimpleNamespace(environ={}, getpid=lambda: 123),
     ) is None
     assert core._supervisor_proc is None
+
+
+def test_task_status_reports_intentionally_stopped_evolution_worker():
+    from noah.tasks import TaskManager
+
+    mind = SimpleNamespace(
+        _evolution_core=SimpleNamespace(running=False),
+        evolution=SimpleNamespace(evolve_enabled=lambda: False),
+        status_summary=lambda: "Разум активен",
+    )
+    manager = TaskManager(mind=mind, mind_autocreate=False)
+
+    status = manager.status()["selfdev"]
+    assert status["running"] is False
+    assert "саморазвитие выключено" in status["info"]
+    assert "недоступно" not in status["info"]

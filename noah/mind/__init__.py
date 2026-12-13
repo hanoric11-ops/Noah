@@ -87,6 +87,7 @@ class Mind:
             modules_dir=(mcfg.get("modules_dir") or None),
             store=self.knowledge)
         self._brain_lock = threading.Lock()
+        self._evolution_control_lock = threading.RLock()
         self._router = None
         self._router_sig: str = ""
         self._pending_confirm: str | None = None
@@ -288,6 +289,26 @@ class Mind:
             ))
         except Exception:
             return False
+
+    def _set_evolve(self, enabled: bool) -> dict:
+        """Persist scheduler state and stop an in-flight child cycle on disable."""
+        with self._evolution_control_lock:
+            state = self.evolution.set_evolve(bool(enabled))
+            client = self._evolution_core
+            if not enabled and client is not None:
+                try:
+                    if client.suspend(force=True) is False:
+                        _jlog(
+                            "разум", "evolution_worker_stop_error",
+                            detail="не удалось остановить отдельное ядро после отключения саморазвития",
+                            level="w",
+                        )
+                except Exception as exc:
+                    _jlog(
+                        "разум", "evolution_worker_stop_error",
+                        detail=f"{type(exc).__name__}: {exc}", level="w",
+                    )
+            return state
 
     def set_dialogue_memory(self, mem) -> None:
         """Привязать историю диалогов (noah.memory.Memory) для поиска и консолидации."""
@@ -508,12 +529,12 @@ class Mind:
 
         # 2) саморазвитие вкл/выкл/статус
         if re.search(r"(?:включи|запусти|включить)\s+(?:режим\s+)?саморазвит", low):
-            self.evolution.set_evolve(True)
+            self._set_evolve(True)
             return ("Саморазвитие включено: буду раз в час тихо оглядывать себя "
                     "и собирать идеи. Код сам не правлю — каждое изменение "
                     "сначала показываю вам.")
         if re.search(r"(?:выключи|останови|отключи)\s+(?:режим\s+)?саморазвит", low):
-            self.evolution.set_evolve(False)
+            self._set_evolve(False)
             return "Саморазвитие выключено. Память и модули по запросу продолжат работать."
         if re.search(r"(?:статус|состояние)\s+(?:саморазвит|разума)", low) \
                 or low in ("статус разума", "как ты развиваешься"):
@@ -671,11 +692,15 @@ class Mind:
     def pulse(self, *, user_busy: bool = False) -> dict | None:
         """Сигнал планировщика; цикл выполняет отдельное selfdev-ядро."""
         try:
-            if not self.evolution.evolve_enabled():
-                return None
-            if self._evolution_core is not None:
-                return self._evolution_core.pulse(user_busy=bool(user_busy), wait=False)
-            return self.evolution.pulse(user_busy=bool(user_busy))
+            client = self._evolution_core
+            if client is None:
+                if not self.evolution.evolve_enabled():
+                    return None
+                return self.evolution.pulse(user_busy=bool(user_busy))
+            with self._evolution_control_lock:
+                if not self.evolution.evolve_enabled():
+                    return None
+                return client.pulse(user_busy=bool(user_busy), wait=False)
         except Exception:
             return None
 
@@ -805,7 +830,7 @@ class Mind:
                 return {"status": "ok", "text": self.evolution.status_summary(),
                         "last_report": self.evolution.last_report()}
             if a in ("evolve_on", "evolve_off"):
-                st = self.evolution.set_evolve(a == "evolve_on")
+                st = self._set_evolve(a == "evolve_on")
                 return {"status": "ok", "evolve": bool(st.get("evolve"))}
             if a == "ideas":
                 return {"status": "ok",

@@ -181,11 +181,17 @@ class TaskManager:
                 selfdev_running = True
             else:
                 selfdev_running = bool(getattr(evolution_core, "running", False))
-                selfdev_info += (
-                    "; отдельное ядро процесса активно"
-                    if selfdev_running
-                    else "; отдельное ядро саморазвития недоступно"
-                )
+                evolution = getattr(self.mind, "evolution", None)
+                try:
+                    evolution_enabled = bool(evolution.evolve_enabled())
+                except Exception:
+                    evolution_enabled = True
+                if selfdev_running:
+                    selfdev_info += "; отдельное ядро процесса активно"
+                elif evolution_enabled:
+                    selfdev_info += "; отдельное ядро саморазвития недоступно"
+                else:
+                    selfdev_info += "; саморазвитие выключено, процесс остановлен"
         else:
             selfdev_info = f"пульс ×{self._selfdev_beats} (Разум не инициализирован)"
             selfdev_running = self._selfdev_beats > 0

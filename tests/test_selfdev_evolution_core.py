@@ -496,6 +496,89 @@ def test_mind_profile_evolution_storage_moves_on_rename_and_delete(tmp_path):
     mind.close()
 
 
+def test_disabling_self_development_stops_running_child_core(tmp_path):
+    from noah.mind import Mind
+
+    class _RunningCore:
+        def __init__(self):
+            self.stopped = False
+
+        def suspend(self, *, force=False):
+            assert force is True
+            self.stopped = True
+            return True
+
+    mind = Mind(tmp_path / "mind", profile="Alice", cfg={})
+    core = _RunningCore()
+    mind._evolution_core = core
+    mind.evolution.set_evolve(True)
+    try:
+        message = mind.preprocess("выключи саморазвитие")
+        assert "выключено" in message
+        assert mind.evolution.evolve_enabled() is False
+        assert core.stopped is True
+    finally:
+        mind.close()
+
+
+def test_disabling_evolution_serializes_with_scheduled_pulse(tmp_path):
+    from threading import Event, Thread
+    from noah.mind import Mind
+
+    class _RunningCore:
+        def __init__(self):
+            self.pulse_started = Event()
+            self.release_pulse = Event()
+            self.stopped = False
+
+        def pulse(self, **_kwargs):
+            self.pulse_started.set()
+            assert self.release_pulse.wait(timeout=3.0)
+            return {"accepted": True}
+
+        def suspend(self, *, force=False):
+            assert force is True
+            self.stopped = True
+            return True
+
+    mind = Mind(tmp_path / "mind", profile="Alice", cfg={})
+    core = _RunningCore()
+    mind._evolution_core = core
+    mind.evolution.set_evolve(True)
+    pulse_thread = Thread(target=mind.pulse)
+    disable_started = Event()
+    disable_done = Event()
+
+    def _disable():
+        disable_started.set()
+        mind._set_evolve(False)
+        disable_done.set()
+
+    disable_thread = Thread(target=_disable)
+    try:
+        pulse_thread.start()
+        assert core.pulse_started.wait(timeout=3.0)
+        disable_thread.start()
+        assert disable_started.wait(timeout=3.0)
+        assert disable_done.wait(timeout=0.05) is False
+        assert mind.evolution.evolve_enabled() is True
+
+        core.release_pulse.set()
+        pulse_thread.join(timeout=3.0)
+        disable_thread.join(timeout=3.0)
+        assert not pulse_thread.is_alive()
+        assert not disable_thread.is_alive()
+        assert mind.evolution.evolve_enabled() is False
+        assert core.stopped is True
+    finally:
+        core.release_pulse.set()
+        if pulse_thread.ident is not None:
+            pulse_thread.join(timeout=3.0)
+        if disable_thread.ident is not None:
+            disable_thread.join(timeout=3.0)
+        mind.close()
+
+
 def test_mind_with_attached_unavailable_core_fails_closed(tmp_path):
     from noah.mind import Mind
 
