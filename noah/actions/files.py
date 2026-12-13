@@ -155,12 +155,14 @@ def find_files(folder: str = "~", pattern: str = "*", recursive: bool = True, li
     return "\n".join(lines)
 
 
-def read_text_file(path: str, max_chars: int = 6000) -> str:
-    """Прочитать текстовый файл (txt, md, csv, код, конфиги)."""
+def read_text_file(path: str, max_chars: int | None = None) -> str:
+    """Read all text by default; optionally return a caller-selected prefix."""
     p = _norm(path)
     if not p.is_file():
         return f"Файл не найден: {p}"
-    max_chars = max(200, min(int(max_chars or 6000), 40000))
+    if max_chars is not None:
+        if type(max_chars) is not int or max_chars < 1:
+            return "max_chars должен быть положительным целым числом."
     data = None
     for enc in ("utf-8", "cp1251", "utf-16"):
         try:
@@ -172,7 +174,7 @@ def read_text_file(path: str, max_chars: int = 6000) -> str:
             return f"Нет доступа к файлу: {p}"
     if data is None:
         return f"Не удалось прочитать «{p.name}» как текст (возможно, это бинарный файл)."
-    if len(data) > max_chars:
+    if max_chars is not None and len(data) > max_chars:
         return data[:max_chars] + f"\n\n[… файл обрезан, всего символов: {len(data)}]"
     return data
 
@@ -386,13 +388,13 @@ def _d_write(args: dict) -> list[str]:
 def files(action: str = "list", path: str = "", folder: str = "",
           pattern: str = "*", limit: int = 0, recursive: bool = True,
           text: str = "", new_name: str = "", content: str = "",
-          append: bool = False) -> str:
+          append: bool = False, max_chars: int | None = None) -> str:
     """Единый фасад для работы с файлами (под-действия).
 
     read-actions (safe):
       list    — список файлов и папок в каталоге;
       find    — поиск файлов по маске (поиск по имени);
-      read    — прочитать текстовый файл;
+      read    — прочитать весь текстовый файл (необязательный max_chars ограничивает результат);
       info    — информация о файле/папке;
       index   — мгновенный поиск по фоновому индексу.
     write-actions (confirm):
@@ -407,7 +409,8 @@ def files(action: str = "list", path: str = "", folder: str = "",
     a = str(action or "list").strip().lower()
     kw = {"path": path, "folder": folder, "pattern": pattern,
           "limit": limit, "recursive": recursive, "text": text,
-          "new_name": new_name, "content": content, "append": append}
+          "new_name": new_name, "content": content, "append": append,
+          "max_chars": max_chars}
     if a in ("list", "list_files"):
         return list_files(path=kw["path"] or "~", pattern=kw["pattern"],
                           limit=kw["limit"] or 200)
@@ -416,7 +419,7 @@ def files(action: str = "list", path: str = "", folder: str = "",
                           pattern=kw["pattern"], recursive=kw["recursive"],
                           limit=kw["limit"] or 50)
     if a == "read":
-        return read_text_file(kw["path"])
+        return read_text_file(kw["path"], max_chars=kw["max_chars"])
     if a in ("info", "file_info"):
         return file_info(kw["path"])
     if a in ("index", "file_index_search"):
@@ -504,7 +507,12 @@ register(Action(
             "path": {"type": "string", "description": "Путь (файла, папки или нового пути)."},
             "folder": {"type": "string", "description": "Путь-цель (move/copy) или каталог (find)."},
             "pattern": {"type": "string", "description": "Маска для list/find (по умолчанию *)."},
-            "limit": {"type": "integer", "description": "Лимит объектов/результатов."},
+            "limit": {"type": "integer", "description": "Лимит объектов/результатов для list/find."},
+            "max_chars": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Необязательный предел длины для read; без него возвращается весь файл.",
+            },
             "recursive": {"type": "boolean", "description": "find: искать в подпапках."},
             "text": {"type": "string", "description": "Запрос для index (или текст для write)."},
             "new_name": {"type": "string", "description": "Новое имя для rename."},

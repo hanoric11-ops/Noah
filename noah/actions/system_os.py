@@ -361,10 +361,21 @@ def restore_os_backup(name: str = "latest") -> dict:
     }
 
 
-def collect_installed_apps(limit: int = 200) -> list[dict]:
-    """Собрать снимок установленного ПО (Windows Uninstall / Linux desktop & dpkg)."""
+def _optional_inventory_limit(limit: int | None) -> int | None:
+    """Normalize an optional caller-requested cap without imposing a hard maximum."""
+    return None if limit is None else max(1, int(limit))
+
+
+def _application_entry_directories() -> tuple[Path, ...]:
+    """Return the system and current-user desktop launcher directories."""
+    return (Path("/usr/share/applications"), Path.home() / ".local" / "share" / "applications")
+
+
+def collect_installed_apps(limit: int | None = None) -> list[dict]:
+    """Collect all available app records; an optional caller limit is not capped."""
     apps: list[dict] = []
     seen: set[str] = set()
+    selected_limit = _optional_inventory_limit(limit)
     if os.name == "nt":
         try:
             import winreg  # type: ignore
@@ -378,6 +389,8 @@ def collect_installed_apps(limit: int = 200) -> list[dict]:
                     with winreg.OpenKey(hive, sub) as key:
                         count = winreg.QueryInfoKey(key)[0]
                         for i in range(count):
+                            if selected_limit is not None and len(apps) >= selected_limit:
+                                return apps
                             try:
                                 sk_name = winreg.EnumKey(key, i)
                                 with winreg.OpenKey(key, sk_name) as sk:
@@ -398,17 +411,19 @@ def collect_installed_apps(limit: int = 200) -> list[dict]:
         except Exception:
             pass
     else:
-        for d in (Path("/usr/share/applications"), Path.home() / ".local" / "share" / "applications"):
-            if not d.is_dir():
+        for directory in _application_entry_directories():
+            if not directory.is_dir():
                 continue
-            for fp in sorted(d.glob("*.desktop")):
-                nm = fp.stem
-                if nm.lower() not in seen:
-                    seen.add(nm.lower())
-                    apps.append({"name": nm, "source": str(d)})
-                    if len(apps) >= limit:
-                        break
-    return apps[: max(1, int(limit or 200))]
+            for fp in sorted(directory.glob("*.desktop")):
+                name = fp.stem
+                if name.lower() not in seen:
+                    seen.add(name.lower())
+                    apps.append({"name": name, "source": str(directory)})
+                if selected_limit is not None and len(apps) >= selected_limit:
+                    break
+            if selected_limit is not None and len(apps) >= selected_limit:
+                break
+    return apps if selected_limit is None else apps[:selected_limit]
 
 
 def _security_state_from_bool(value: object) -> str:
@@ -603,20 +618,16 @@ def _normalize_service_state(value: object) -> str:
     return "unknown"
 
 
-def _collect_windows_services(limit: int = 100) -> list[dict]:
-    """Read only service names and states using the inbox Service Control Manager API."""
+def _collect_windows_services(limit: int | None = None) -> list[dict]:
+    """Read all service names and coarse states using the inbox Service Control Manager API."""
     powershell = _windows_powershell_executable()
     if not powershell:
         return []
-    try:
-        bounded_limit = max(1, min(int(limit), 100))
-    except Exception:
-        bounded_limit = 100
+    selected_limit = _optional_inventory_limit(limit)
     script = r"""
 $ErrorActionPreference = 'Stop'
 $services = @(Get-Service -ErrorAction Stop |
     Sort-Object -Property Name |
-    Select-Object -First 101 |
     ForEach-Object {
         [PSCustomObject]@{ name = [string]$_.Name; status = [string]$_.Status }
     })
@@ -635,25 +646,22 @@ ConvertTo-Json -InputObject $services -Compress -Depth 3
     if not isinstance(payload, list):
         return []
     rows: list[dict] = []
-    for row in payload[:101]:
+    for row in payload:
         if not isinstance(row, dict):
             continue
         name = str(row.get("name") or "").strip()
         if not name:
             continue
-        rows.append({"name": name[:160], "status": _normalize_service_state(row.get("status"))})
-    return rows[:bounded_limit]
+        rows.append({"name": name, "status": _normalize_service_state(row.get("status"))})
+    return rows if selected_limit is None else rows[:selected_limit]
 
 
-def _collect_linux_services(limit: int = 100) -> list[dict]:
-    """List loaded systemd service units, omitting descriptions and other columns."""
+def _collect_linux_services(limit: int | None = None) -> list[dict]:
+    """List all loaded systemd service units, omitting descriptions and other columns."""
     systemctl = _trusted_linux_command("systemctl")
     if systemctl is None:
         return []
-    try:
-        bounded_limit = max(1, min(int(limit), 100))
-    except Exception:
-        bounded_limit = 100
+    selected_limit = _optional_inventory_limit(limit)
     rc, stdout, _stderr = _run_cmd(
         [systemctl, "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"],
         timeout=12,
@@ -668,13 +676,13 @@ def _collect_linux_services(limit: int = 100) -> list[dict]:
         unit = fields[0]
         if not unit.endswith(".service"):
             continue
-        rows.append({"name": unit[:160], "status": _normalize_service_state(fields[2])})
+        rows.append({"name": unit, "status": _normalize_service_state(fields[2])})
     rows.sort(key=lambda row: row["name"].casefold())
-    return rows[:bounded_limit]
+    return rows if selected_limit is None else rows[:selected_limit]
 
 
-def collect_services(limit: int = 100) -> list[dict]:
-    """Return a bounded inventory of service names and coarse runtime states."""
+def collect_services(limit: int | None = None) -> list[dict]:
+    """Return all available service names and coarse runtime states by default."""
     if os.name == "nt":
         return _collect_windows_services(limit)
     if sys.platform.startswith("linux"):
@@ -771,7 +779,7 @@ def os_backup(action: str = "list", name: str = "latest", tag: str = "", descrip
             f"Импортировано веток реестра: {res['reg_imported']}; параметры: {', '.join(res['applied']) or 'восстановлены'}."
         )
     if act in ("snapshot_apps", "apps"):
-        apps = collect_installed_apps(limit=300)
+        apps = collect_installed_apps()
         snap_p = os_backups_dir() / f"apps_snapshot_{_dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         snap_p.write_text(json.dumps(apps, ensure_ascii=False, indent=2), encoding="utf-8")
         return f"Снимок установленных программ сохранён: {snap_p.name} (программ: {len(apps)})."

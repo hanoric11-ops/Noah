@@ -48,12 +48,12 @@ class ThemeParameters:
 
 @dataclass(frozen=True)
 class ApplicationInventoryParameters:
-    limit: int = 30
+    limit: int | None = None
 
 
 @dataclass(frozen=True)
 class ServiceInventoryParameters:
-    limit: int = 30
+    limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ class ApplicationInventoryAdapter(Protocol):
     platform_id: str
     coverage: str
 
-    def list_applications(self, limit: int) -> list[dict]: ...
+    def list_applications(self, limit: int | None = None) -> list[dict]: ...
 
 
 class SecurityStatusAdapter(Protocol):
@@ -105,7 +105,7 @@ class ServiceInventoryAdapter(Protocol):
     platform_id: str
     coverage: str
 
-    def list_services(self, limit: int) -> list[dict]: ...
+    def list_services(self, limit: int | None = None) -> list[dict]: ...
 
 
 @dataclass(frozen=True)
@@ -128,7 +128,7 @@ class _SystemApplicationInventoryAdapter:
     platform_id: str
     coverage: str
 
-    def list_applications(self, limit: int) -> list[dict]:
+    def list_applications(self, limit: int | None = None) -> list[dict]:
         return system_os.collect_installed_apps(limit=limit)
 
 
@@ -146,7 +146,7 @@ class _SystemServiceInventoryAdapter:
     platform_id: str
     coverage: str
 
-    def list_services(self, limit: int) -> list[dict]:
+    def list_services(self, limit: int | None = None) -> list[dict]:
         return system_os.collect_services(limit=limit)
 
 
@@ -210,7 +210,7 @@ def get_theme_adapter() -> ThemeAdapter | None:
 
 
 def get_application_inventory_adapter() -> ApplicationInventoryAdapter | None:
-    """Resolve bounded read-only inventory sources; do not invoke package managers."""
+    """Resolve read-only inventory sources; do not invoke package managers."""
     if os.name == "nt":
         return _SystemApplicationInventoryAdapter(
             "windows_registry_read", "Windows Uninstall registry keys"
@@ -267,19 +267,19 @@ def _parse_parameters(operation_id: str, value: object) -> ThemeParameters:
 
 def _parse_inventory_parameters(value: object) -> ApplicationInventoryParameters:
     if not isinstance(value, dict) or set(value) - {"limit"}:
-        raise OSOperationError("Для inventory разрешён только целочисленный параметр limit.")
-    limit = value.get("limit", 30)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise OSOperationError("limit должен быть целым числом от 1 до 100.")
+        raise OSOperationError("Для inventory разрешён только необязательный целочисленный параметр limit.")
+    limit = value.get("limit")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise OSOperationError("limit должен быть положительным целым числом; без limit выводятся все записи.")
     return ApplicationInventoryParameters(limit=limit)
 
 
 def _parse_service_inventory_parameters(value: object) -> ServiceInventoryParameters:
     if not isinstance(value, dict) or set(value) - {"limit"}:
-        raise OSOperationError("Для services inventory разрешён только параметр limit.")
-    limit = value.get("limit", 30)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise OSOperationError("limit служб должен быть целым числом от 1 до 100.")
+        raise OSOperationError("Для services inventory разрешён только необязательный параметр limit.")
+    limit = value.get("limit")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise OSOperationError("limit служб должен быть положительным целым числом; без limit выводятся все записи.")
     return ServiceInventoryParameters(limit=limit)
 
 
@@ -486,9 +486,9 @@ def _restore_theme(adapter: ThemeAdapter, theme: str) -> bool:
         return False
 
 
-def _clean_inventory_value(value: object, max_chars: int) -> str:
-    text = str(value or "")
-    return "".join(char for char in text if char.isprintable()).strip()[:max_chars]
+def _clean_inventory_value(value: object, max_chars: int | None = None) -> str:
+    text = "".join(char for char in str(value or "") if char.isprintable()).strip()
+    return text if max_chars is None else text[:max_chars]
 
 
 _ALLOWED_PROTECTION_COMPONENTS = frozenset({
@@ -574,13 +574,14 @@ _ALLOWED_SERVICE_STATES = frozenset({
 
 
 def _inspect_service_inventory(parameters: object, spec: OSOperationSpec) -> str:
-    """Expose bounded service identifiers and allowlisted coarse states only."""
+    """Expose the full service inventory by default and only coarse states."""
     try:
         parsed = _parse_service_inventory_parameters(parameters)
         adapter = get_service_inventory_adapter()
         if adapter is None or adapter.platform_id not in spec.platforms:
             raise OSOperationError("Для этой платформы нет адаптера инвентаризации служб.")
-        raw_rows = adapter.list_services(parsed.limit + 1)
+        requested_limit = parsed.limit + 1 if parsed.limit is not None else None
+        raw_rows = adapter.list_services(requested_limit)
         if not isinstance(raw_rows, list):
             raise OSOperationError("Адаптер служб вернул некорректный формат списка.")
     except Exception as exc:
@@ -594,10 +595,10 @@ def _inspect_service_inventory(parameters: object, spec: OSOperationSpec) -> str
 
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
-    for row in raw_rows[:parsed.limit + 1]:
+    for row in raw_rows:
         if not isinstance(row, dict):
             continue
-        name = _clean_inventory_value(row.get("name"), 160)
+        name = _clean_inventory_value(row.get("name"))
         if not name or not all(char.isalnum() or char in "._@-" for char in name):
             continue
         if name.casefold() in seen:
@@ -615,8 +616,12 @@ def _inspect_service_inventory(parameters: object, spec: OSOperationSpec) -> str
             "error": "Адаптер не вернул поддерживаемых служб.",
         })
 
-    has_more = len(raw_rows) > parsed.limit or len(rows) > parsed.limit
-    shown = rows[:parsed.limit]
+    if parsed.limit is None:
+        shown = rows
+        has_more = False
+    else:
+        has_more = len(raw_rows) > parsed.limit or len(rows) > parsed.limit
+        shown = rows[:parsed.limit]
     _audit("os_service_inventory_completed", spec.operation_id, f"shown={len(shown)};more={int(has_more)}")
     return _json_result({
         "ok": True,
@@ -636,7 +641,7 @@ def _inspect_os_control(
     parameters: object,
     runtime_authorized: bool,
 ) -> str:
-    """Run a bounded read-only inspection only after its policy gate succeeds."""
+    """Run a read-only inventory only after its policy gate succeeds."""
     op_id = str(operation_id or "").strip()
     spec = OPERATIONS.get(op_id)
     if spec is None or not spec.read_only:
@@ -667,7 +672,8 @@ def _inspect_os_control(
         adapter = get_application_inventory_adapter()
         if adapter is None or adapter.platform_id not in spec.platforms:
             raise OSOperationError("Для этой платформы нет адаптера инвентаризации приложений.")
-        raw_rows = adapter.list_applications(parsed.limit + 1)
+        requested_limit = parsed.limit + 1 if parsed.limit is not None else None
+        raw_rows = adapter.list_applications(requested_limit)
         if not isinstance(raw_rows, list):
             raise OSOperationError("Адаптер вернул некорректный формат списка приложений.")
     except Exception as exc:
@@ -679,18 +685,22 @@ def _inspect_os_control(
     for row in raw_rows:
         if not isinstance(row, dict):
             continue
-        name = _clean_inventory_value(row.get("name"), 160)
+        name = _clean_inventory_value(row.get("name"))
         if not name or name.casefold() in seen:
             continue
         seen.add(name.casefold())
         item = {"name": name}
-        version = _clean_inventory_value(row.get("version"), 80)
+        version = _clean_inventory_value(row.get("version"))
         if version:
             item["version"] = version
         rows.append(item)
 
-    has_more = len(raw_rows) > parsed.limit or len(rows) > parsed.limit
-    shown = rows[:parsed.limit]
+    if parsed.limit is None:
+        shown = rows
+        has_more = False
+    else:
+        has_more = len(raw_rows) > parsed.limit or len(rows) > parsed.limit
+        shown = rows[:parsed.limit]
     _audit("os_inventory_completed", op_id, f"shown={len(shown)};more={int(has_more)}")
     return _json_result({
         "ok": True,
@@ -880,8 +890,13 @@ def _confirmation_details(args: dict) -> list[str]:
                 if adapter is None or adapter.platform_id not in spec.platforms:
                     raise OSOperationError("платформенный адаптер недоступен")
                 details.append(f"Источник: {_clean_inventory_value(adapter.coverage, 240)}.")
+                inventory_scope = (
+                    f"не более {parsed.limit} записей"
+                    if parsed.limit is not None
+                    else "все доступные записи"
+                )
                 details.append(
-                    f"Будут показаны имена служб и грубые статусы максимум {parsed.limit} записей; описания, пути и командные строки не включаются."
+                    f"Будут показаны имена служб и грубые статусы ({inventory_scope}); описания, пути и командные строки не включаются."
                 )
             except Exception as exc:
                 details.append(f"Предварительная проверка: недоступна ({type(exc).__name__}).")
@@ -893,8 +908,13 @@ def _confirmation_details(args: dict) -> list[str]:
             if adapter is None or adapter.platform_id not in spec.platforms:
                 raise OSOperationError("платформенный адаптер недоступен")
             details.append(f"Источник: {_clean_inventory_value(adapter.coverage, 200)}.")
+            inventory_scope = (
+                f"не более {parsed.limit} записей"
+                if parsed.limit is not None
+                else "все доступные записи"
+            )
             details.append(
-                f"Будут показаны имена и версии максимум {parsed.limit} приложений; пути и издатели не передаются."
+                f"Будут показаны имена и версии приложений ({inventory_scope}); пути и издатели не передаются."
             )
         except Exception as exc:
             details.append(f"Предварительная проверка: недоступна ({type(exc).__name__}).")
@@ -919,7 +939,7 @@ def _base_risk(args: dict) -> str:
 
 register(Action(
     name="os_control",
-    description="Типизированные операции ОС: тема, инвентаризации приложений и служб, статусы встроенной защиты.",
+    description="Типизированные операции ОС: тема, полные по умолчанию инвентаризации приложений и служб, статусы встроенной защиты. Необязательный limit позволяет запросить только часть записей.",
     parameters={
         "type": "object",
         "properties": {
@@ -937,7 +957,11 @@ register(Action(
                 "type": "object",
                 "properties": {
                     "theme": {"type": "string", "enum": ["dark", "light"]},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Необязательное ограничение результата; если не задано, вернуть все записи.",
+                    },
                 },
                 "additionalProperties": False,
             },

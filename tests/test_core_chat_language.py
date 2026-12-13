@@ -40,6 +40,32 @@ def test_repair_chat_response_retries_with_original_chat_options():
     )
 
 
+def test_repair_chat_response_keeps_the_full_query_and_long_draft():
+    from noah.core_chat_language import CJK_RE, repair_chat_response
+
+    query = "вопрос " * 80
+    draft = "draft " * 400
+    calls = []
+
+    result = repair_chat_response(
+        draft,
+        query,
+        "ru",
+        router_chat=lambda **kwargs: calls.append(kwargs) or ("Исправлено полностью.", []),
+        chat_kwargs={},
+        on_delta=lambda _chunk: None,
+        cancel_event=None,
+        needs_russian_retry_fn=lambda *_args: True,
+        user_asked_cjk_fn=lambda _text: False,
+        cjk_regex=CJK_RE,
+    )
+
+    assert result == "Исправлено полностью."
+    assert calls[0]["messages"][1]["content"] == (
+        f"Вопрос пользователя: {query}\n\nЧерновик ответа: {draft}"
+    )
+
+
 def test_repair_chat_response_cleans_unrequested_cjk_and_respects_language():
     from noah.core_chat_language import CJK_RE, repair_chat_response
 

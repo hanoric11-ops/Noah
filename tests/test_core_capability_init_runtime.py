@@ -230,3 +230,19 @@ def test_quick_run_preserves_result_classification_and_exception_shape(monkeypat
         "quick": True,
         "result": "Ошибка: risk unavailable",
     }
+
+
+def test_quick_run_preserves_complete_large_results(monkeypatch):
+    from noah import actions
+    from noah.core_capability_init_runtime import quick_run
+
+    core = SimpleNamespace(_config={})
+    monkeypatch.setattr(actions, "effective_risk", lambda *_args: "safe")
+    monkeypatch.setattr(actions, "execute", lambda *_args: "x" * 70_000)
+
+    full_result = "x" * 70_000
+    inventory_result = quick_run(core, "os_control", {"phase": "inspect"})
+    ordinary_result = quick_run(core, "lock_screen")
+
+    assert inventory_result["result"] == full_result
+    assert ordinary_result["result"] == full_result

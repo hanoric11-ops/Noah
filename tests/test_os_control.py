@@ -47,7 +47,7 @@ class _FakeApplicationsAdapter:
             {"name": "More App", "version": "3.0", "source": "C:/private/more"},
         ]
 
-    def list_applications(self, limit):
+    def list_applications(self, limit: int | None = None):
         self.calls.append(limit)
         return self.rows[:limit]
 
@@ -65,7 +65,7 @@ class _FakeServiceInventoryAdapter:
             {"name": "GammaSvc", "status": "failed"},
         ]
 
-    def list_services(self, limit):
+    def list_services(self, limit: int | None = None):
         self.calls.append(limit)
         return self.rows[:limit]
 
@@ -160,7 +160,7 @@ def test_os_control_preview_is_typed_exact_and_read_only(tmp_path, monkeypatch):
     assert adapter.calls == []
 
 
-def test_application_inventory_is_read_only_bounded_and_redacts_paths(tmp_path, monkeypatch):
+def test_application_inventory_is_confirmed_and_optional_limit_redacts_paths(tmp_path, monkeypatch):
     from noah.actions import effective_risk, execute
 
     theme_adapter = _FakeThemeAdapter("light")
@@ -226,6 +226,53 @@ def test_application_inventory_is_read_only_bounded_and_redacts_paths(tmp_path, 
     assert bad_limit["ok"] is False
     assert extra_param["ok"] is False
     assert inventory_adapter.calls == [3]
+
+
+def test_application_inventory_defaults_to_all_rows_and_has_no_hard_limit(tmp_path, monkeypatch):
+    from noah.actions import execute
+
+    inventory_adapter = _FakeApplicationsAdapter()
+    long_name = "App" + "x" * 180
+    long_version = "v" * 100
+    inventory_adapter.rows = [
+        {"name": long_name, "version": long_version, "source": "C:/private/app"},
+        *[
+            {"name": f"Application {index}", "version": str(index)}
+            for index in range(1, 125)
+        ],
+    ]
+    _install_fake(monkeypatch, tmp_path, _FakeThemeAdapter(), inventory_adapter)
+
+    all_rows = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.applications.inventory",
+            "parameters": {},
+        },
+        confirmed=True,
+    ))
+
+    assert inventory_adapter.calls == [None]
+    assert all_rows["shown"] == 125
+    assert all_rows["has_more"] is False
+    assert len(all_rows["applications"]) == 125
+    assert all_rows["applications"][0] == {"name": long_name, "version": long_version}
+    assert "C:/private" not in json.dumps(all_rows)
+
+    inventory_adapter.calls.clear()
+    requested_page = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.applications.inventory",
+            "parameters": {"limit": 120},
+        },
+        confirmed=True,
+    ))
+    assert inventory_adapter.calls == [121]
+    assert requested_page["shown"] == 120
+    assert requested_page["has_more"] is True
 
 
 def test_security_status_is_read_only_allowlisted_and_requires_confirmation(tmp_path, monkeypatch):
@@ -295,7 +342,7 @@ def test_security_status_is_read_only_allowlisted_and_requires_confirmation(tmp_
     assert security_adapter.calls == 1
 
 
-def test_service_inventory_is_confirmed_bounded_and_filters_private_fields(tmp_path, monkeypatch):
+def test_service_inventory_is_confirmed_and_optional_limit_filters_private_fields(tmp_path, monkeypatch):
     from noah.actions import effective_risk, execute, REGISTRY
 
     service_adapter = _FakeServiceInventoryAdapter()
@@ -354,6 +401,57 @@ def test_service_inventory_is_confirmed_bounded_and_filters_private_fields(tmp_p
     ))
     assert bad_parameters["ok"] is False
     assert service_adapter.calls == [3]
+
+
+def test_service_inventory_defaults_to_all_rows_and_preserves_long_names(tmp_path, monkeypatch):
+    from noah.actions import execute
+
+    service_adapter = _FakeServiceInventoryAdapter()
+    long_name = "S" * 200
+    service_adapter.rows = [
+        {"name": long_name, "status": "running", "path": "C:/private/service.exe"},
+        *[
+            {"name": f"Service{index}.service", "status": "stopped"}
+            for index in range(1, 141)
+        ],
+    ]
+    _install_fake(
+        monkeypatch,
+        tmp_path,
+        _FakeThemeAdapter(),
+        service_adapter=service_adapter,
+    )
+
+    result = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {},
+        },
+        confirmed=True,
+    ))
+
+    assert service_adapter.calls == [None]
+    assert result["shown"] == 141
+    assert result["has_more"] is False
+    assert len(result["services"]) == 141
+    assert result["services"][0] == {"name": long_name, "status": "running"}
+    assert "C:/private" not in json.dumps(result)
+
+    service_adapter.calls.clear()
+    requested_page = json.loads(execute(
+        "os_control",
+        {
+            "phase": "inspect",
+            "operation_id": "system.services.inventory",
+            "parameters": {"limit": 120},
+        },
+        confirmed=True,
+    ))
+    assert service_adapter.calls == [121]
+    assert requested_page["shown"] == 120
+    assert requested_page["has_more"] is True
 
 
 def test_protection_status_hides_adapter_error_details(tmp_path, monkeypatch):
