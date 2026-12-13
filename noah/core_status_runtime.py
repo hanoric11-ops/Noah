@@ -15,8 +15,9 @@ def stats_payload(
     self = core
     time = time_module
     try:
-        from noah.cores import core_statuses
-        _cores = core_statuses(probe_health=False)
+        from noah.core_cores_runtime import cores_status_payload
+
+        _cores = cores_status_payload(probe_health=False).get("cores", [])
     except Exception:
         _cores = []
     _st = self._memory.stats() if self._memory is not None else {}
@@ -120,9 +121,10 @@ def supervisor_report_text(core: Any, *, time_module: Any) -> str:
     dlp = bool((self._config.get("privacy") or {}).get("block_cloud_on_card_numbers", True))
     lines.append(f"• DLP-защита (блокировка отправки карт в облако): {'вкл' if dlp else 'выкл'}")
     try:
-        from noah.cores import core_statuses
-        cores = core_statuses(probe_health=False)
-        lines.append(f"• Ядра: {len(cores)} ({', '.join(str(c.get('name') or '?') for c in cores)})")
+        from noah.core_cores_runtime import cores_names
+
+        names = cores_names(probe_health=False)
+        lines.append(f"• Ядра: {len(names)} ({', '.join(names)})")
     except Exception:
         pass
     return "\n".join(lines)

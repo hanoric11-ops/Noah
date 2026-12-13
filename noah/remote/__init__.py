@@ -2317,10 +2317,12 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
+            q = parse_qs(parsed.query)
+            probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
             cores_info = []
             try:
                 from noah.cores import core_statuses
-                cores_info = core_statuses(probe_health=False)
+                cores_info = core_statuses(probe_health=probe)
             except Exception:
                 cores_info = []
             self._json(200, {
@@ -2331,18 +2333,21 @@ class _Handler(BaseHTTPRequestHandler):
                 "device": self.state._profile.get("device"),
                 "relay": get_relay_status(),
                 "cores": [c.get("name") for c in cores_info],
+                "cores_health": probe,
             })
             return
         if parsed.path == "/api/cores":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
+            q = parse_qs(parsed.query)
+            probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
             try:
                 from noah.cores import core_statuses, cores_report_text
                 self._json(200, {
                     "ok": True,
-                    "cores": core_statuses(probe_health=False),
-                    "report": cores_report_text(probe_health=False),
+                    "cores": core_statuses(probe_health=probe),
+                    "report": cores_report_text(probe_health=probe),
                 })
             except Exception as exc:
                 self._json(500, {"ok": False, "error": str(exc)})
