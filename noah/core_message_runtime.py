@@ -114,6 +114,18 @@ def process_non_chat_message(
             scoped_mgr.record_turn(scope, "tool_call", f"{tool_name}(arguments={tool_args})", brain="main")
             scoped_mgr.record_turn(scope, "tool_response", str(result), brain="main")
 
+    elif msg_type == "cores.status":
+        try:
+            from noah.cores import core_statuses
+            probe = bool(content.get("probe_health")) if isinstance(content, dict) else False
+            result = {
+                "status": "ok",
+                "type": "cores.status",
+                "cores": core_statuses(probe_health=probe),
+            }
+        except Exception as exc:
+            result = {"status": "error", "message": f"cores.status: {exc}"}
+
     elif msg_type in ("vision", "file", "clipboard", "supervisor.host_add", "supervisor.host_remove") and scope is not None and scope.tier != "owner":
         result = {"status": "denied",
                   "message": f"Операция «{msg_type}» доступна только владельцу."}
