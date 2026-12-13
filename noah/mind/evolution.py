@@ -30,6 +30,7 @@ from noah.selfdev_paths import (
     PROTECTED_SELFDEV_PATHS,
     is_protected_selfdev_path,
     normalise_selfdev_path,
+    resolve_selfdev_target,
 )
 
 try:                                    # журнал Ной — не критичен
@@ -870,12 +871,18 @@ class EvolutionEngine:
         manifest_hashes: dict[str, str] = {}
         seen_paths: set[str] = set()
 
-        # Сохраняем state-файлы разума
+        # Сохраняем state-файлы разума, не следуя symlink/hardlink наружу.
         for sf in ("evolution_state.json",):
-            sp = self.dir / sf
+            try:
+                sp, _state_rel = resolve_selfdev_target(
+                    self.dir, sf, protected_root=root,
+                )
+                state_dst, _checkpoint_rel = resolve_selfdev_target(cp_dir, sf)
+            except (TypeError, ValueError, PermissionError):
+                continue
             if sp.is_file():
                 data = sp.read_bytes()
-                (cp_dir / sf).write_bytes(data)
+                state_dst.write_bytes(data)
                 manifest_hashes[f"mind/{sf}"] = hashlib.sha256(data).hexdigest()
 
         # Сохраняем указанные файлы проекта
@@ -890,8 +897,11 @@ class EvolutionEngine:
             if path_key in seen_paths:
                 continue
             seen_paths.add(path_key)
-            src = (root / rel).resolve()
-            if not src.is_relative_to(root) or not src.is_file():
+            try:
+                src, _canonical_rel = resolve_selfdev_target(root, rel)
+            except (TypeError, ValueError, PermissionError):
+                continue
+            if not src.is_file():
                 continue
             dst = cp_files_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -950,16 +960,57 @@ class EvolutionEngine:
             return {"status": "error", "message": "Некорректный ID чекпоинта."}
         cp_dir = self.checkpoints_dir / cp_id
         meta_f = cp_dir / "checkpoint.json"
-        if not meta_f.is_file():
+        try:
+            checkpoints_root = self.checkpoints_dir.resolve()
+            cp_root = cp_dir.resolve()
+            meta_path = meta_f.resolve()
+        except (OSError, RuntimeError):
+            return {"status": "error", "message": "Некорректный путь чекпоинта."}
+        if not cp_root.is_relative_to(checkpoints_root) or not meta_path.is_relative_to(cp_root):
+            return {"status": "error", "message": "Путь чекпоинта выходит за его каталог."}
+        if not meta_path.is_file():
             return {"status": "error", "message": f"Чекпоинт «{cp_id}» не найден."}
-        meta = json.loads(meta_f.read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
         hashes = meta.get("hashes") or {}
+        if not isinstance(hashes, dict):
+            return {"status": "error", "message": "Некорректная таблица контрольных сумм чекпоинта."}
         root = (self.base_dir or Path(__file__).resolve().parent.parent.parent).resolve()
         raw_files = meta.get("files") or []
         if not isinstance(raw_files, list):
             return {"status": "error", "message": "Некорректный список файлов чекпоинта."}
 
-        safe_files: list[tuple[str, str]] = []
+        safe_state: tuple[Path, Path] | None = None
+        for sf in ("evolution_state.json",):
+            state_source = cp_root / sf
+            if not (state_source.exists() or state_source.is_symlink()):
+                continue
+            try:
+                state_src, _state_src_rel = resolve_selfdev_target(
+                    cp_root, sf, protected_root=root,
+                )
+                state_dst, _state_dst_rel = resolve_selfdev_target(
+                    self.dir, sf, protected_root=root,
+                )
+            except PermissionError:
+                return {"status": "error", "message": "Файл состояния чекпоинта связан с защищённым файлом."}
+            except (TypeError, ValueError) as exc:
+                return {"status": "error", "message": f"Недопустимый путь файла состояния: {exc}"}
+            if not state_src.is_file():
+                return {"status": "error", "message": "Файл состояния чекпоинта отсутствует или повреждён."}
+            expected_state = hashes.get(f"mind/{sf}")
+            if expected_state and hashlib.sha256(state_src.read_bytes()).hexdigest() != expected_state:
+                return {"status": "error", "message": "Повреждена контрольная сумма состояния чекпоинта."}
+            safe_state = (state_src, state_dst)
+
+        files_root = cp_dir / "files"
+        try:
+            files_root_resolved = files_root.resolve()
+        except (OSError, RuntimeError):
+            return {"status": "error", "message": "Некорректный каталог файлов чекпоинта."}
+        if not files_root_resolved.is_relative_to(cp_root):
+            return {"status": "error", "message": "Каталог файлов чекпоинта выходит за его пределы."}
+
+        safe_targets: list[tuple[str, str, Path]] = []
         seen_paths: set[str] = set()
         for raw_rel in raw_files:
             try:
@@ -972,28 +1023,39 @@ class EvolutionEngine:
             if path_key in seen_paths:
                 return {"status": "error", "message": f"Повторяющийся путь в чекпоинте: {rel}"}
             seen_paths.add(path_key)
-            safe_files.append((str(raw_rel), rel))
+            try:
+                dst, _canonical_rel = resolve_selfdev_target(root, rel)
+            except PermissionError:
+                return {"status": "error", "message": f"Путь {rel} указывает на защищённый файл."}
+            except (TypeError, ValueError) as exc:
+                return {"status": "error", "message": f"Недопустимая цель чекпоинта {rel}: {exc}"}
+            safe_targets.append((str(raw_rel), rel, dst))
 
-        # Проверяем SHA-256 до начала восстановления
-        for raw_rel, rel in safe_files:
-            src = cp_dir / "files" / rel
+        # Validate sources and hashes before restoring state or project files.
+        safe_files: list[tuple[str, str, Path, Path]] = []
+        for raw_rel, rel, dst in safe_targets:
+            try:
+                src, _canonical_rel = resolve_selfdev_target(
+                    files_root_resolved, rel, protected_root=root,
+                )
+            except PermissionError:
+                return {"status": "error", "message": f"Источник {rel} связан с защищённым файлом."}
+            except (TypeError, ValueError) as exc:
+                return {"status": "error", "message": f"Недопустимый путь файла чекпоинта {rel}: {exc}"}
             if not src.is_file():
                 return {"status": "error", "message": f"В чекпоинте отсутствует файл {rel}."}
             expected = hashes.get(raw_rel, hashes.get(rel))
             if expected and hashlib.sha256(src.read_bytes()).hexdigest() != expected:
                 return {"status": "error", "message": f"Повреждена контрольная сумма файла {rel}."}
+            safe_files.append((raw_rel, rel, src, dst))
 
         restored: list[str] = []
-        for sf in ("evolution_state.json",):
-            sp = cp_dir / sf
-            if sp.is_file():
-                (self.dir / sf).write_bytes(sp.read_bytes())
+        if safe_state is not None:
+            state_src, state_dst = safe_state
+            state_dst.parent.mkdir(parents=True, exist_ok=True)
+            state_dst.write_bytes(state_src.read_bytes())
 
-        for _raw_rel, rel in safe_files:
-            src = cp_dir / "files" / rel
-            dst = (root / rel).resolve()
-            if not dst.is_relative_to(root):
-                continue
+        for _raw_rel, rel, src, dst in safe_files:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(src.read_bytes())
             restored.append(rel)

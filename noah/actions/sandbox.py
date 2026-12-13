@@ -30,6 +30,7 @@ from noah.selfdev_paths import (
     PROTECTED_SELFDEV_PATHS,
     is_protected_selfdev_path,
     normalise_selfdev_path,
+    resolve_selfdev_target,
 )
 
 TIMEOUT_S = 20
@@ -762,6 +763,9 @@ class EvolutionWorktree:
                 raise PermissionError(
                     f"Файл {rel} защищён Надзирателем и не может изменяться самоэволюцией."
                 )
+            # Check the source tree too: a safe-looking path may be a symlink
+            # or hard link to a protected file before the isolated copy exists.
+            resolve_selfdev_target(self.repo_root, rel)
             normalised_patch[rel] = str(content)
 
         self.wt_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -788,9 +792,7 @@ class EvolutionWorktree:
 
         self.written_files = []
         for rel, content in normalised_patch.items():
-            dst = (self.wt_dir / rel).resolve()
-            if not dst.is_relative_to(self.wt_dir.resolve()):
-                raise ValueError(f"Выход за пределы worktree: {rel}")
+            dst, _canonical_rel = resolve_selfdev_target(self.wt_dir, rel)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(str(content), encoding="utf-8")
             self.written_files.append(rel)

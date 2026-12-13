@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -121,3 +122,102 @@ def test_triad_reviews_full_source_without_masking_secret_findings():
     leaking_source = "API_KEY = " + repr(secret) + "\n"
     blocked = triad_review({"noah/local_secret.py": leaking_source})
     assert blocked["verdict"] == "block"
+
+
+def test_checkpoint_mind_state_symlink_cannot_capture_or_restore_supervisor(tmp_path):
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    supervisor = repo / "noah" / "supervisor.py"
+    supervisor.parent.mkdir(parents=True)
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    state_path = engine.dir / "evolution_state.json"
+    try:
+        if state_path.exists() or state_path.is_symlink():
+            state_path.unlink()
+        try:
+            state_path.symlink_to(supervisor)
+        except (OSError, NotImplementedError):
+            pytest.skip("filesystem does not support symlinks")
+
+        checkpoint = engine.create_checkpoint(label="state alias", files=[])
+        cp_dir = engine.checkpoints_dir / checkpoint["id"]
+        assert not (cp_dir / "evolution_state.json").exists()
+
+        forged = engine.checkpoints_dir / "cp_state_alias"
+        forged.mkdir(parents=True)
+        (forged / "evolution_state.json").write_text("overwrite attempt\n", encoding="utf-8")
+        (forged / "checkpoint.json").write_text(
+            json.dumps({"id": forged.name, "files": [], "hashes": {}}),
+            encoding="utf-8",
+        )
+        result = engine.rollback_checkpoint(forged.name)
+        assert result["status"] == "error"
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    finally:
+        if state_path.is_symlink():
+            state_path.unlink()
+        engine._ideas_conn.close()
+
+
+def test_symlink_and_hardlink_aliases_cannot_reach_supervisor(tmp_path):
+    from noah.actions.sandbox import EvolutionWorktree
+    from noah.mind.evolution import EvolutionEngine
+
+    repo = tmp_path / "repo"
+    noah_dir = repo / "noah"
+    noah_dir.mkdir(parents=True)
+    supervisor = noah_dir / "supervisor.py"
+    supervisor.write_text("guardian policy\n", encoding="utf-8")
+
+    aliases: list[str] = []
+    symlink_alias = noah_dir / "guardian_symlink.py"
+    hardlink_alias = noah_dir / "guardian_hardlink.py"
+    try:
+        symlink_alias.symlink_to(supervisor.name)
+        aliases.append("noah/guardian_symlink.py")
+    except (OSError, NotImplementedError):
+        pass
+    try:
+        os.link(supervisor, hardlink_alias)
+        aliases.append("noah/guardian_hardlink.py")
+    except OSError:
+        pass
+    if not aliases:
+        pytest.skip("filesystem does not support symlinks or hardlinks")
+
+    engine = EvolutionEngine(mind_dir=tmp_path / "mind", base_dir=repo)
+    try:
+        checkpoint = engine.create_checkpoint(label="alias guard", files=aliases)
+        assert checkpoint["files"] == []
+
+        for alias in aliases:
+            with EvolutionWorktree(repo_root=repo) as worktree:
+                with pytest.raises(PermissionError):
+                    worktree.create({alias: "overwritten\n"})
+
+        proposal = engine.propose_and_verify_patch(
+            "linked supervisor alias", {aliases[0]: "VALUE = 1\n"},
+            run_selftest=False,
+        )
+        assert proposal["status"] == "error"
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+
+        forged = engine.checkpoints_dir / "cp_link_alias"
+        forged_file = forged / "files" / aliases[0]
+        forged_file.parent.mkdir(parents=True)
+        forged_file.write_text("overwrite attempt\n", encoding="utf-8")
+        (forged / "checkpoint.json").write_text(
+            json.dumps({
+                "id": forged.name,
+                "files": [aliases[0]],
+                "hashes": {},
+            }),
+            encoding="utf-8",
+        )
+        result = engine.rollback_checkpoint(forged.name)
+        assert result["status"] == "error"
+        assert supervisor.read_text(encoding="utf-8") == "guardian policy\n"
+    finally:
+        engine._ideas_conn.close()

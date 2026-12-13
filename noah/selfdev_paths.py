@@ -1,4 +1,8 @@
 """Canonical paths accepted by proposal-only self-development."""
+from __future__ import annotations
+
+from pathlib import Path
+
 PROTECTED_SELFDEV_PATHS = frozenset({
     "noah/supervisor.py",
     "noah/supervisor_worker.py",
@@ -22,3 +26,47 @@ def normalise_selfdev_path(value: object) -> str:
 def is_protected_selfdev_path(value: object) -> bool:
     """Check protected targets after canonicalising separators and dot segments."""
     return normalise_selfdev_path(value).casefold() in PROTECTED_SELFDEV_PATHS
+
+
+def resolve_selfdev_target(
+    root: str | Path,
+    value: object,
+    *,
+    protected_root: str | Path | None = None,
+) -> tuple[Path, str]:
+    """Resolve an allowed patch target and reject symlink/hardlink aliases.
+
+    A lexical path can look harmless while resolving to a protected supervisor
+    file. Reject such aliases before any reads or writes, and ensure the final
+    target remains inside the supplied root.
+    """
+    rel = normalise_selfdev_path(value)
+    root_path = Path(root).resolve()
+    protected_root_path = Path(protected_root or root_path).resolve()
+    try:
+        target = (root_path / rel).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("cannot resolve self-development path") from exc
+    if not target.is_relative_to(root_path):
+        raise ValueError("self-development path escapes its root")
+
+    resolved_rel = normalise_selfdev_path(target.relative_to(root_path).as_posix())
+    if is_protected_selfdev_path(resolved_rel):
+        raise PermissionError(
+            f"File {resolved_rel} is protected by the supervisor policy"
+        )
+    if resolved_rel.casefold() != rel.casefold():
+        raise ValueError("self-development paths may not traverse symlinks")
+
+    if target.exists():
+        for protected_rel in PROTECTED_SELFDEV_PATHS:
+            protected = (protected_root_path / protected_rel).resolve()
+            try:
+                aliases_protected = protected.exists() and target.samefile(protected)
+            except OSError:
+                continue
+            if aliases_protected:
+                raise PermissionError(
+                    f"File {rel} aliases protected file {protected_rel}"
+                )
+    return target, rel

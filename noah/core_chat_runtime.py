@@ -7,6 +7,7 @@ from typing import Any
 from noah.core_chat_errors import build_chat_error_response
 from noah.core_chat_language import repair_chat_response
 from noah.core_chat_prepare import prepare_chat_turn
+from noah.core_chat_stream import make_chat_delta_callback
 from noah.core_chat_tools import run_tool_rounds
 
 
@@ -59,41 +60,7 @@ def run_chat_turn(
     want_lang = prepared.want_lang
     cache_key = prepared.cache_key
 
-    _first_tok_marked = [False]
-    try:
-        from noah.voice_director import get_latency_profiler as _get_lp
-        _lp = _get_lp()
-        _lp.mark("llm_start")
-    except Exception:
-        _lp = None
-
-    def _on_delta(chunk: str | None) -> None:
-        if chunk and not _first_tok_marked[0] and _lp is not None:
-            _first_tok_marked[0] = True
-            try:
-                _lp.mark("llm_first_token")
-            except Exception:
-                pass
-        if bus is None:
-            return
-        try:
-            if chunk is None:
-                # сброс потока (tool_calls обнаружены) — панель чистит
-                pkt_d: dict = {"type": "chat.delta", "text": "", "reset": True}
-                if bus_rid:
-                    pkt_d["rid"] = str(bus_rid)
-                if bus_session:
-                    pkt_d["session"] = str(bus_session)
-                bus.send(pkt_d)
-            elif chunk:
-                pkt_d = {"type": "chat.delta", "text": str(chunk)}
-                if bus_rid:
-                    pkt_d["rid"] = str(bus_rid)
-                if bus_session:
-                    pkt_d["session"] = str(bus_session)
-                bus.send(pkt_d)
-        except Exception:
-            pass
+    _on_delta = make_chat_delta_callback(bus, bus_rid, bus_session)
 
     _trace_t0 = time.perf_counter()
     _trace_tools: list[dict] = []
