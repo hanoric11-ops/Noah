@@ -2319,12 +2319,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             q = parse_qs(parsed.query)
             probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
-            cores_info = []
+            cores_payload = {}
             try:
-                from noah.cores import core_statuses
-                cores_info = core_statuses(probe_health=probe)
+                from noah.core_cores_runtime import cores_status_payload
+                cores_payload = cores_status_payload(probe_health=probe)
             except Exception:
-                cores_info = []
+                cores_payload = {"cores": []}
+            cores_info = cores_payload.get("cores") or []
             self._json(200, {
                 "ok": True,
                 "version": __version__,
@@ -2343,11 +2344,13 @@ class _Handler(BaseHTTPRequestHandler):
             q = parse_qs(parsed.query)
             probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
             try:
-                from noah.cores import core_statuses, cores_report_text
+                from noah.core_cores_runtime import cores_status_payload
+                payload = cores_status_payload(probe_health=probe)
                 self._json(200, {
                     "ok": True,
-                    "cores": core_statuses(probe_health=probe),
-                    "report": cores_report_text(probe_health=probe),
+                    "cores": payload.get("cores", []),
+                    "report": payload.get("report", ""),
+                    "probe": probe,
                 })
             except Exception as exc:
                 self._json(500, {"ok": False, "error": str(exc)})

@@ -8,6 +8,7 @@ def cores_status_payload(
     content: Any = None,
     *,
     probe_health: bool | None = None,
+    data_dir: str | None = None,
 ) -> dict[str, Any]:
     """Build a bus-safe cores status payload."""
     from noah.cores import core_statuses, cores_report_text
@@ -17,11 +18,31 @@ def cores_status_payload(
         if probe_health is None and isinstance(content, dict)
         else bool(probe_health)
     )
+    cores = core_statuses(probe_health=probe)
+    if probe:
+        try:
+            from noah.cores.runtime import probe_runtime_status
+            if data_dir is None:
+                try:
+                    from noah.paths import app_data_dir
+                    data_dir = app_data_dir()
+                except Exception:
+                    data_dir = None
+            for item in cores:
+                try:
+                    item["runtime"] = probe_runtime_status(
+                        str(item.get("name") or ""), data_dir=data_dir,
+                    )
+                except Exception:
+                    item["runtime"] = {"known": False, "reason": "probe_error"}
+        except Exception:
+            pass
+    report = cores_report_text(probe_health=probe)
     return {
         "status": "ok",
         "type": "cores.status",
-        "cores": core_statuses(probe_health=probe),
-        "report": cores_report_text(probe_health=probe),
+        "cores": cores,
+        "report": report,
     }
 
 

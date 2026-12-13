@@ -123,3 +123,44 @@ def test_core_cores_runtime_payload_shape():
     assert names[:3] == ["main", "supervisor", "selfdev"]
     assert "index" in names and "voice" in names
     assert cores_names(probe_health=False) == names
+
+
+def test_probe_runtime_status_supervisor_redacts_token(tmp_path):
+    import json
+    import os
+
+    from noah.cores.runtime import probe_runtime_status
+
+    # No metadata file
+    res = probe_runtime_status("supervisor", data_dir=tmp_path)
+    assert res["known"] is False
+    assert res["reason"] == "ipc_metadata_missing"
+
+    # Metadata exists: only safe fields returned.
+    meta = {
+        "protocol": "noah.supervisor",
+        "protocol_version": 1,
+        "host": "127.0.0.1",
+        "port": 12345,
+        "token": "SECRET_TOKEN_MUST_NOT_LEAK",
+        "pid": os.getpid(),
+        "core_pid": 999,
+        "strict": True,
+        "started_at": 1.0,
+    }
+    (tmp_path / "supervisor_ipc.json").write_text(json.dumps(meta), encoding="utf-8")
+    res2 = probe_runtime_status("supervisor", data_dir=tmp_path)
+    assert res2["known"] is True
+    assert res2["pid_alive"] is True
+    assert res2["port"] == 12345
+    assert "token" not in res2
+    assert "SECRET_TOKEN_MUST_NOT_LEAK" not in str(res2)
+
+
+def test_cores_status_payload_probe_includes_runtime():
+    from noah.core_cores_runtime import cores_status_payload
+
+    payload = cores_status_payload(probe_health=True)
+    main = [c for c in payload["cores"] if c["name"] == "main"][0]
+    assert "runtime" in main
+    assert main["runtime"]["pid_alive"] is True
