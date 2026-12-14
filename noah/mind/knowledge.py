@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -77,7 +78,14 @@ _ENTITY_LINK_RE = re.compile(
 )
 
 
-def _roots(text: str) -> list[str]:
+# The note side of retrieve() is query-independent but used to be recomputed
+# for every note on every dialogue turn (measured: 92 ms/call at 500 notes,
+# ~70% of it in roots+trigram rebuilds). Cache the pure per-text work; the
+# public wrappers below hand out fresh containers so callers may mutate them.
+
+
+@functools.lru_cache(maxsize=8192)
+def _roots_cached(text: str) -> tuple[str, ...]:
     out: list[str] = []
     for w in _words(text):
         if w in _STOP:
@@ -85,13 +93,22 @@ def _roots(text: str) -> list[str]:
         r = w[:4] if len(w) >= 5 else w
         if r not in out:
             out.append(r)
-    return out
+    return tuple(out)
 
 
-def _char_trigrams(text: str) -> dict[str, float]:
+def _roots(text: str) -> list[str]:
+    """Корни слов для поиска (чистая функция, результат кэшируется по тексту).
+
+    Каждый вызов возвращает новый список — вызывающий код может мутировать.
+    """
+    return list(_roots_cached(str(text or "")))
+
+
+@functools.lru_cache(maxsize=4096)
+def _char_trigrams_cached(text: str) -> tuple[tuple[str, float], ...]:
     norm = re.sub(r"\s+", " ", str(text or "").lower()).strip()
     if len(norm) < 3:
-        return {norm: 1.0} if norm else {}
+        return ((norm, 1.0),) if norm else ()
     counts: Counter[str] = Counter()
     padded = f" {norm} "
     for i in range(len(padded) - 2):
@@ -99,7 +116,26 @@ def _char_trigrams(text: str) -> dict[str, float]:
         if g.strip():
             counts[g] += 1
     total = math.sqrt(sum(v * v for v in counts.values())) or 1.0
-    return {k: round(v / total, 4) for k, v in counts.most_common(64)}
+    return tuple((k, round(v / total, 4)) for k, v in counts.most_common(64))
+
+
+def _char_trigrams(text: str) -> dict[str, float]:
+    """Нормированные char 3-граммы (чистая функция, кэш по тексту).
+
+    Каждый вызов возвращает новый dict — мутировать результат безопасно.
+    """
+    return dict(_char_trigrams_cached(str(text or "")))
+
+
+@functools.lru_cache(maxsize=2048)
+def _loads_cached(raw: str):
+    """json.loads с кэшем по сырому тексту для чанков retrieve().
+
+    Исключения не кэшируются (lru_cache перезапускает функцию), поэтому
+    поведение при битом JSON не меняется. Результат делится между вызовами
+    и используется в retrieve() только для чтения.
+    """
+    return json.loads(raw)
 
 
 def _cosine_dict(a: dict[str, float], b: dict[str, float]) -> float:
@@ -614,15 +650,15 @@ class SemanticLayer:
             ).fetchall()
         for nid, ctext, rj, tj, ej, sec in c_rows:
             try:
-                c_roots = json.loads(rj or "[]")
+                c_roots = _loads_cached(rj or "[]")
             except Exception:
                 c_roots = []
             try:
-                c_tri = json.loads(tj or "{}")
+                c_tri = _loads_cached(tj or "{}")
             except Exception:
                 c_tri = {}
             try:
-                c_emb = json.loads(ej or "[]")
+                c_emb = _loads_cached(ej or "[]")
             except Exception:
                 c_emb = []
             nid_int = int(nid or 0)
