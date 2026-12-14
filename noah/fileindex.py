@@ -125,6 +125,11 @@ _lat_to_ru_native = None
 _lat_to_ru_loaded = False
 _expand_file_query_native = None
 _expand_file_query_loaded = False
+_prepare_index_rows_native = None
+_prepare_index_rows_loaded = False
+# ctypes packing costs more than splitext/lower for tiny batches, so only
+# scan-flush-sized batches take the native path.
+_PREPARE_NATIVE_MIN_ROWS = 16
 
 
 def _lower_e(text: str) -> str:
@@ -147,6 +152,39 @@ def _lower_e(text: str) -> str:
         except Exception:
             _normalize_lower_native = None
     return s.lower().replace("ё", "е")
+
+
+def _prepare_index_rows(
+    names: list[str], dirs: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Batch (name_low, ext, dir_low) with optional native fast path.
+
+    Parity contract: ``name_low == name.lower().replace("ё", "е")``,
+    ``ext == os.path.splitext(name)[1][:12]``, ``dir_low == dir.lower()``.
+    """
+    global _prepare_index_rows_native, _prepare_index_rows_loaded
+    if len(names) != len(dirs):
+        raise ValueError("prepare_index_rows: names/dirs length mismatch")
+    if not _prepare_index_rows_loaded:
+        _prepare_index_rows_loaded = True
+        try:
+            from noah.native_core import prepare_index_rows as _fn
+            _prepare_index_rows_native = _fn
+        except Exception:
+            _prepare_index_rows_native = None
+    fn = _prepare_index_rows_native
+    if fn is not None and len(names) >= _PREPARE_NATIVE_MIN_ROWS:
+        try:
+            out = fn(names, dirs)
+            if out is not None:
+                return out
+        except Exception:
+            _prepare_index_rows_native = None
+    return (
+        [name.lower().replace("ё", "е") for name in names],
+        [os.path.splitext(name)[1][:12] for name in names],
+        [d.lower() for d in dirs],
+    )
 
 
 def _path_is_within(path: str | Path, root: str | Path) -> bool:
@@ -1081,8 +1119,20 @@ class FileIndex:
     def _flush_batch(self, batch: list[tuple], existing_mtimes: dict[str, float]) -> None:
         if not batch:
             return
-        rows_snapshot = list(batch)
+        raw_rows = list(batch)
         batch.clear()
+        # Raw rows carry (path, name, parent, size, mtime); normalize the
+        # whole batch in one call instead of per-row inside the scan loop.
+        name_lows, exts, dir_lows = _prepare_index_rows(
+            [row[1] for row in raw_rows],
+            [row[2] for row in raw_rows],
+        )
+        rows_snapshot = [
+            (path, name, name_low, ext, parent, dir_low, size, mtime)
+            for (path, name, parent, size, mtime), name_low, ext, dir_low in zip(
+                raw_rows, name_lows, exts, dir_lows,
+            )
+        ]
         fts_rows = []
         if self._has_fts5:
             for path, name, _nl, ext, _dir, _dl, size, _mt in rows_snapshot:
@@ -1244,10 +1294,7 @@ class FileIndex:
                                 if batch is not None:
                                     parent = os.path.dirname(entry.path)
                                     batch.append((
-                                        entry.path, entry.name,
-                                        entry.name.lower().replace("ё", "е"),
-                                        os.path.splitext(entry.name)[1][:12],
-                                        parent, parent.lower(),
+                                        entry.path, entry.name, parent,
                                         int(st.st_size), st.st_mtime,
                                     ))
                                     if is_new:
@@ -1287,13 +1334,13 @@ class FileIndex:
 
     def _upsert(self, path: str, name: str, st: os.stat_result) -> None:
         parent = os.path.dirname(path)
-        name_low = name.lower().replace("ё", "е")
-        ext = os.path.splitext(name)[1][:12]
         with self._lock:
             row = self._conn.execute(
                 "SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
             if row and abs((row[0] or 0) - st.st_mtime) < 1.0:
                 return
+            name_lows, exts, dir_lows = _prepare_index_rows([name], [parent])
+            name_low, ext, dir_low = name_lows[0], exts[0], dir_lows[0]
             self._conn.execute(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -1301,7 +1348,7 @@ class FileIndex:
                 "name_low = excluded.name_low, ext = excluded.ext, "
                 "dir = excluded.dir, dir_low = excluded.dir_low, "
                 "size = excluded.size, mtime = excluded.mtime",
-                (path, name, name_low, ext, parent, parent.lower(),
+                (path, name, name_low, ext, parent, dir_low,
                  int(st.st_size), st.st_mtime))
             if self._has_fts5:
                 body = self._read_snippet_for_fts(path, ext, int(st.st_size))

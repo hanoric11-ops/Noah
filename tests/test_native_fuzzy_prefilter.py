@@ -125,20 +125,34 @@ def test_fileindex_native_batches_match_python_fallback(tmp_path, monkeypatch):
     )
     index._conn.commit()
 
+    native_match_rows = native_core.fuzzy_match_rows
     native_prefilter = native_core.fuzzy_upper_bound_mask
     native_calls: list[list[str]] = []
 
-    def _record_native_call(query, candidates, **kwargs):
+    def _record_match_rows(query, candidates, *args, **kwargs):
+        native_calls.append(list(candidates))
+        return native_match_rows(query, candidates, *args, **kwargs)
+
+    def _record_prefilter(query, candidates, **kwargs):
         native_calls.append(list(candidates))
         return native_prefilter(query, candidates, **kwargs)
 
-    monkeypatch.setattr(native_core, "fuzzy_upper_bound_mask", _record_native_call)
+    # _fuzzy_scan prefers the native match-rows fast path and only reaches
+    # the upper-bound prefilter in its fallback chain, so record both.
+    monkeypatch.setattr(native_core, "fuzzy_match_rows", _record_match_rows)
+    monkeypatch.setattr(native_core, "fuzzy_upper_bound_mask", _record_prefilter)
     try:
         native_matches = index._fuzzy_scan("qzvornotfoundword", limit=1)
         assert native_calls, "later native batches should be exercised"
         assert [row[0] for row in native_matches] == [rows[-1][0]]
 
-        monkeypatch.setattr(native_core._NAT, "index_fuzzy_prefilter", None)
+        # Disable every optional native fuzzy op to force the Python path.
+        for attr in (
+            "index_fuzzy_match_rows", "index_fuzzy_score_rows",
+            "index_fuzzy_prefilter", "index_fuzzy_ratio",
+            "index_fuzzy_ratio_batch", "index_fuzzy_score_batch",
+        ):
+            monkeypatch.setattr(native_core._NAT, attr, None)
         fallback_matches = index._fuzzy_scan("qzvornotfoundword", limit=1)
         assert native_matches == fallback_matches
     finally:
