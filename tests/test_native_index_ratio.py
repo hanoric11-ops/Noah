@@ -204,3 +204,89 @@ def test_native_name_match_bonus_batch_parity(monkeypatch):
     assert nc.name_match_bonus_batch("abc", ["abc"]) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fuzzy_score_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_score_rows_loaded"):
+        pytest.skip("index fuzzy score rows native symbol not loaded")
+
+    q = "report"
+    name_lowers = [
+        "report.txt",          # exact base match
+        "raport.txt",          # fuzzy match
+        "notes.txt",           # filtered
+        "report",              # exact, no ext
+        "my_report_final.pdf", # contains-ish but fuzzy check is on whole base
+        "",                    # empty
+        "договор.pdf",        # cyrillic, filtered
+    ]
+    exts = [".txt", ".txt", ".txt", "", ".pdf", "", ".pdf"]
+
+    got = nc.fuzzy_score_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72)
+    assert got is not None
+    assert len(got) == len(name_lowers)
+
+    def _expected_ratio(query: str, candidate: str) -> float:
+        # mirror production: compute upper bounds then exact ratio
+        q_len = len(query)
+        c_len = len(candidate)
+        denom = q_len + c_len
+        if denom == 0:
+            return 1.0
+        len_ok = (2 * min(q_len, c_len) / denom) >= 0.62
+        if not len_ok:
+            return -2.0
+        remaining = {}
+        for ch in query:
+            remaining[ch] = remaining.get(ch, 0) + 1
+        common = 0
+        for ch in candidate:
+            avail = remaining.get(ch, 0)
+            if avail:
+                common += 1
+                remaining[ch] = avail - 1
+        if (2 * common / denom) < 0.72:
+            return -2.0
+        return difflib.SequenceMatcher(None, query, candidate).ratio()
+
+    for nl, ext, g in zip(name_lowers, exts, got):
+        base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+        base_score = _expected_ratio(q, base)
+        if base_score >= 0.72:
+            exp = base_score
+        elif base == nl:
+            exp = base_score
+        else:
+            name_score = _expected_ratio(q, nl)
+            if name_score >= 0.72:
+                exp = name_score
+            elif base_score >= 0.0:
+                exp = base_score
+            elif name_score >= 0.0:
+                exp = name_score
+            elif base_score == -1.0 or name_score == -1.0:
+                exp = -1.0
+            else:
+                exp = -2.0
+        if exp == -2.0:
+            assert g == -2.0, (nl, ext, g, exp)
+        elif exp == -1.0:
+            assert g == -1.0, (nl, ext, g, exp)
+        else:
+            assert g >= 0.0
+            assert abs(g - exp) < 1e-9, (nl, ext, g, exp)
+
+    assert nc.fuzzy_score_rows("abc", [], []) == []
+    assert nc.fuzzy_score_rows("abc", ["a"], [".txt", ".x"]) is None  # length mismatch
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_score_rows("abc", ["abc"], [""]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

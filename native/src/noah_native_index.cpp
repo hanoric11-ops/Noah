@@ -593,6 +593,201 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_batch_utf8(
     }
 }
 
+// Per-row fuzzy score for file search: for each row (name_lower, ext_lower)
+// computes best ratio among (base=name without ext, name_lower). This avoids
+// building 2*N Python candidate strings in the hot fuzzy scan path.
+// Returns per-row ratio: >=0.0 exact ratio, -2.0 filtered by upper bound,
+// -1.0 invalid row. Return value: row_count on success, -1 on invalid args.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_rows_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* names_utf8, std::int32_t names_bytes,
+    const std::int32_t* name_offsets, const std::int32_t* name_lengths,
+    const char* exts_utf8, std::int32_t exts_bytes,
+    const std::int32_t* ext_offsets, const std::int32_t* ext_lengths,
+    std::int32_t row_count,
+    double min_length_ratio, double min_ratio,
+    double* out_ratios, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || names_bytes < 0 || exts_bytes < 0 || row_count < 0 ||
+        out_cap < row_count ||
+        (query_bytes > 0 && !query_utf8) ||
+        (names_bytes > 0 && !names_utf8) ||
+        (exts_bytes > 0 && !exts_utf8) ||
+        (row_count > 0 && (!name_offsets || !name_lengths || !ext_offsets || !ext_lengths || !out_ratios)) ||
+        !std::isfinite(min_length_ratio) || !std::isfinite(min_ratio) ||
+        min_length_ratio < 0.0 || min_length_ratio > 1.0 ||
+        min_ratio < 0.0 || min_ratio > 1.0) {
+        return -1;
+    }
+    if (row_count == 0) return 0;
+
+    try {
+        const std::string_view query_bytes_view = query_utf8
+            ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
+            : std::string_view{};
+        const bool query_ascii = is_ascii(query_bytes_view);
+        std::u32string query_u32;
+        std::vector<char32_t> query_cp;
+        std::size_t query_length = query_bytes_view.size();
+        std::array<std::int32_t, 128> remaining_ascii_counts{};
+        std::unordered_map<char32_t, std::int32_t> remaining_counts;
+        if (query_ascii) {
+            for (const unsigned char codepoint : query_bytes_view) {
+                ++remaining_ascii_counts[codepoint];
+            }
+        } else {
+            if (!decode_utf8(query_bytes_view, query_u32)) return -1;
+            query_length = query_u32.size();
+            remaining_counts.reserve(query_u32.size());
+            for (const char32_t codepoint : query_u32) ++remaining_counts[codepoint];
+        }
+        std::vector<char32_t> matched_codepoints;
+        matched_codepoints.reserve(query_length);
+        bool query_cp_ready = false;
+
+        auto ensure_query_cp = [&]() {
+            if (query_cp_ready) return;
+            query_cp.clear();
+            query_cp.reserve(query_length);
+            if (query_ascii) {
+                for (const unsigned char c : query_bytes_view) query_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                query_cp.assign(query_u32.begin(), query_u32.end());
+            }
+            query_cp_ready = true;
+        };
+
+        std::u32string candidate_u32;
+
+        auto score_candidate = [&](std::string_view candidate_view) -> double {
+            const bool candidate_ascii = is_ascii(candidate_view);
+            std::size_t candidate_length = candidate_view.size();
+            if (!candidate_ascii) {
+                if (!decode_utf8(candidate_view, candidate_u32)) return -1.0;
+                candidate_length = candidate_u32.size();
+            }
+
+            const std::size_t denominator = query_length + candidate_length;
+            if (denominator == 0) return 1.0;
+            const double length_upper_bound =
+                2.0 * static_cast<double>(std::min(query_length, candidate_length)) /
+                static_cast<double>(denominator);
+            if (length_upper_bound < min_length_ratio) return -2.0;
+
+            std::int32_t common = 0;
+            matched_codepoints.clear();
+            if (query_ascii) {
+                const auto count_ascii = [&](unsigned char codepoint) {
+                    if (codepoint < 0x80U && remaining_ascii_counts[codepoint] > 0) {
+                        --remaining_ascii_counts[codepoint];
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_ascii(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) {
+                        if (codepoint < 0x80U) count_ascii(static_cast<unsigned char>(codepoint));
+                    }
+                }
+            } else {
+                const auto count_unicode = [&](char32_t codepoint) {
+                    const auto found = remaining_counts.find(codepoint);
+                    if (found != remaining_counts.end() && found->second > 0) {
+                        --found->second;
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_unicode(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) count_unicode(codepoint);
+                }
+            }
+            const double multiset_upper_bound =
+                2.0 * static_cast<double>(common) / static_cast<double>(denominator);
+
+            // Restore query counts before any continue/ratio compute.
+            if (query_ascii) {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_ascii_counts[static_cast<unsigned char>(codepoint)];
+                }
+            } else {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_counts.find(codepoint)->second;
+                }
+            }
+
+            if (multiset_upper_bound < min_ratio) return -2.0;
+
+            // Passed upper bound: compute exact Ratcliff-Obershelp ratio.
+            ensure_query_cp();
+            std::vector<char32_t> cand_cp;
+            cand_cp.reserve(candidate_length);
+            if (candidate_ascii) {
+                for (const unsigned char c : candidate_view) cand_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
+            }
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            return 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
+        };
+
+        for (std::int32_t index = 0; index < row_count; ++index) {
+            const std::int32_t noff = name_offsets[index];
+            const std::int32_t nlen = name_lengths[index];
+            const std::int32_t eoff = ext_offsets[index];
+            const std::int32_t elen = ext_lengths[index];
+            if (noff < 0 || nlen < 0 || static_cast<std::int64_t>(noff) + nlen > names_bytes ||
+                eoff < 0 || elen < 0 || static_cast<std::int64_t>(eoff) + elen > exts_bytes) {
+                out_ratios[index] = -1.0;
+                continue;
+            }
+            const std::string_view name_view = nlen > 0
+                ? std::string_view(names_utf8 + noff, static_cast<std::size_t>(nlen))
+                : std::string_view{};
+            const std::string_view ext_view = elen > 0
+                ? std::string_view(exts_utf8 + eoff, static_cast<std::size_t>(elen))
+                : std::string_view{};
+
+            std::string_view base_view = name_view;
+            if (!ext_view.empty() && name_view.size() >= ext_view.size() &&
+                name_view.substr(name_view.size() - ext_view.size()) == ext_view) {
+                base_view = name_view.substr(0, name_view.size() - ext_view.size());
+            }
+
+            const double base_score = score_candidate(base_view);
+            if (base_score >= min_ratio) {
+                out_ratios[index] = base_score;
+                continue;
+            }
+            // If base was invalid (-1) or just below threshold, still try full name.
+            if (base_view.size() == name_view.size()) {
+                out_ratios[index] = base_score;
+                continue;
+            }
+            const double name_score = score_candidate(name_view);
+            // Prefer a real match; else preserve -2 if both filtered, or -1 if invalid.
+            if (name_score >= min_ratio) {
+                out_ratios[index] = name_score;
+            } else if (base_score >= 0.0) {
+                out_ratios[index] = base_score; // better than -2
+            } else if (name_score >= 0.0) {
+                out_ratios[index] = name_score;
+            } else if (base_score == -1.0 || name_score == -1.0) {
+                out_ratios[index] = -1.0;
+            } else {
+                out_ratios[index] = -2.0;
+            }
+        }
+        return row_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
 // Batch name-match bonus for file search ranking.
 // For each candidate name (already lowercased/normalized UTF-8), returns:
 // 40 = exact match, 25 = prefix match, 12 = word-boundary substring, 0 = none.

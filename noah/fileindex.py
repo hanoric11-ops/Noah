@@ -685,6 +685,7 @@ class FileIndex:
         native_ratio_enabled = False
         native_ratio_batch_enabled = False
         native_score_batch_enabled = False
+        native_score_rows_enabled = False
         try:
             from noah import native_core as native_core_module
 
@@ -693,7 +694,8 @@ class FileIndex:
             native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
             native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
             native_score_batch_enabled = bool(native_status.get("index_fuzzy_score_batch_loaded"))
-            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled:
+            native_score_rows_enabled = bool(native_status.get("index_fuzzy_score_rows_loaded"))
+            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled or native_score_rows_enabled:
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
@@ -702,6 +704,7 @@ class FileIndex:
             native_ratio_enabled = False
             native_ratio_batch_enabled = False
             native_score_batch_enabled = False
+            native_score_rows_enabled = False
 
         if not native_prefilter:
             row_chunks = (rows,)
@@ -721,7 +724,21 @@ class FileIndex:
             native_mask: list[bool] | None = None
             native_scores: list[float] | None = None
             native_bases: list[str] | None = None
-            if (native_score_batch_enabled or native_prefilter) and native_module is not None:
+            native_row_scores: list[float] | None = None
+            if native_score_rows_enabled and native_module is not None:
+                try:
+                    name_lows = [(row[6] or "") for row in chunk]
+                    ext_lows = [(row[2] or "") for row in chunk]
+                    native_row_scores = native_module.fuzzy_score_rows(
+                        q_low, name_lows, ext_lows,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                    )
+                    if native_row_scores is not None and len(native_row_scores) != len(chunk):
+                        native_row_scores = None
+                except Exception:
+                    native_row_scores = None
+                    native_score_rows_enabled = False
+            if native_row_scores is None and (native_score_batch_enabled or native_prefilter) and native_module is not None:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:
@@ -763,13 +780,30 @@ class FileIndex:
                     native_score_batch_enabled = False
 
             native_row_index = 0
-            for path, name, ext, dir_, size, mtime, nl in chunk:
+            for row_pos, (path, name, ext, dir_, size, mtime, nl) in enumerate(chunk):
                 if not nl:
                     continue
-                if native_bases is not None:
+
+                # Fastest path: one native score per row (base+name handled in C++).
+                row_scores = None
+                native_passes = None
+                if native_row_scores is not None:
+                    ratio = native_row_scores[row_pos] if row_pos < len(native_row_scores) else -1.0
+                    if ratio >= 0.72:
+                        out.append((path, name, ext, dir_, size, mtime))
+                        if len(out) > limit:
+                            return out
+                        continue
+                    if ratio < -1.5:
+                        # -2.0: filtered by upper bound.
+                        continue
+                    if ratio >= 0.0:
+                        # valid ratio but below threshold
+                        continue
+                    # -1.0 invalid row: fall back to Python path below.
+                    base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+                elif native_bases is not None:
                     base = native_bases[native_row_index]
-                    native_passes = None
-                    row_scores = None
                     if native_scores is not None:
                         score_offset = native_row_index * 2
                         row_scores = native_scores[score_offset:score_offset + 2]
@@ -779,11 +813,9 @@ class FileIndex:
                     native_row_index += 1
                 else:
                     base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
-                    native_passes = None
-                    row_scores = None
                 best = ""
 
-                # Fast path: combined native prefilter+ratio score batch.
+                # Fast path: combined native prefilter+ratio score batch (2 candidates/row).
                 if row_scores is not None:
                     for candidate_index, cand in enumerate((base, nl)):
                         ratio = row_scores[candidate_index] if candidate_index < len(row_scores) else -1.0
