@@ -66,6 +66,7 @@ fuzzy_score_rows = _index.fuzzy_score_rows
 fuzzy_match_rows = _index.fuzzy_match_rows
 name_match_bonus_batch = _index.name_match_bonus_batch
 score_search_rows = _index.score_search_rows
+score_search_rows_topk = _index.score_search_rows_topk
 count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
 extract_words_native = _text.extract_words_native

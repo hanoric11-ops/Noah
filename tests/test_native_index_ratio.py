@@ -347,3 +347,30 @@ def test_native_score_search_rows_parity_and_fallback(monkeypatch):
     assert nc.score_search_rows("abc", ["abc"], base_score=1) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_score_search_rows_topk_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_score_search_rows_topk_loaded"):
+        pytest.skip("index score search rows topk native symbol not loaded")
+
+    q = "report"
+    candidates = ["other", "report.txt", "my report", "report", "reports"]
+    got = nc.score_search_rows_topk(q, candidates, base_score=60, top_k=3)
+    assert got is not None
+    # expected scores: other=60, report.txt=85(prefix), my report=72(word), report=100(exact), reports=85(prefix)
+    # top3 by score desc, tie by index asc: (3,100), (1,85), (4,85)
+    assert got == [(3, 100), (1, 85), (4, 85)]
+
+    assert nc.score_search_rows_topk("abc", [], base_score=1, top_k=5) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.score_search_rows_topk("abc", ["abc"], base_score=1, top_k=1) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

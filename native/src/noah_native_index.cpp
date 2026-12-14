@@ -1086,6 +1086,80 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_score_search_rows_utf8(
     }
 }
 
+// Score search rows and return top-k indices by score desc (stable by index).
+// out_indices/out_scores receive top_k results (or fewer).
+NOAH_NATIVE_EXPORT std::int32_t noah_index_score_search_rows_topk_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* candidates_utf8, std::int32_t candidates_bytes,
+    const std::int32_t* offsets, const std::int32_t* lengths, std::int32_t candidate_count,
+    std::int32_t base_score,
+    std::int32_t top_k,
+    std::int32_t* out_indices, std::int32_t* out_scores, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || candidates_bytes < 0 || candidate_count < 0 || out_cap < 0 || top_k < 0) return -1;
+    if (!query_utf8 && query_bytes > 0) return -1;
+    if (!candidates_utf8 && candidates_bytes > 0) return -1;
+    if (candidate_count > 0 && (!offsets || !lengths)) return -1;
+    if (top_k > out_cap) top_k = out_cap;
+    if (candidate_count == 0 || top_k == 0) return 0;
+    if (!out_indices || !out_scores) return -1;
+    try {
+        const std::string_view q = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
+        std::vector<std::pair<std::int32_t, std::int32_t>> scored;
+        scored.reserve(static_cast<std::size_t>(candidate_count));
+        for (std::int32_t i = 0; i < candidate_count; ++i) {
+            const std::int32_t off = offsets[i];
+            const std::int32_t len = lengths[i];
+            std::int32_t bonus = 0;
+            if (off < 0 || len < 0 || off > candidates_bytes || len > candidates_bytes - off) {
+                bonus = 0;
+            } else {
+                const std::string_view name(candidates_utf8 + off, static_cast<std::size_t>(len));
+                if (name == q) {
+                    bonus = 40;
+                } else if (!q.empty() && name.size() >= q.size() && name.substr(0, q.size()) == q) {
+                    bonus = 25;
+                } else if (!q.empty()) {
+                    bool found = false;
+                    for (std::size_t p = 0; p < name.size(); ++p) {
+                        if (name[p] == ' ') {
+                            if (p + 1 + q.size() <= name.size() && name.substr(p + 1, q.size()) == q) {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (found) bonus = 12;
+                }
+            }
+            scored.emplace_back(base_score + bonus, i);
+        }
+        const std::size_t k = static_cast<std::size_t>(std::min(top_k, candidate_count));
+        if (k < scored.size()) {
+            std::partial_sort(scored.begin(), scored.begin() + k, scored.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first > b.first;
+                    return a.second < b.second;
+                });
+        } else {
+            std::sort(scored.begin(), scored.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first > b.first;
+                    return a.second < b.second;
+                });
+        }
+        std::int32_t n = 0;
+        for (std::size_t i = 0; i < k && n < out_cap; ++i) {
+            out_indices[n] = scored[i].second;
+            out_scores[n] = scored[i].first;
+            ++n;
+        }
+        return n;
+    } catch (...) {
+        return -1;
+    }
+}
+
 NOAH_NATIVE_EXPORT std::int64_t noah_index_count_files(
     const char* root_utf8,
     std::int32_t max_depth

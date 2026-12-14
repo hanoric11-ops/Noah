@@ -586,9 +586,12 @@ class FileIndex:
         # Optional native batch scorer (lowercased name_low vs q_low).
         native_name_bonus = None
         native_score_rows = None
+        native_score_rows_topk = None
         try:
             from noah import native_core as _nc
             _st = _nc.native_status()
+            if _st.get("index_score_search_rows_topk_loaded"):
+                native_score_rows_topk = _nc.score_search_rows_topk
             if _st.get("index_score_search_rows_loaded"):
                 native_score_rows = _nc.score_search_rows
             if _st.get("index_name_match_bonus_batch_loaded"):
@@ -596,6 +599,7 @@ class FileIndex:
         except Exception:
             native_name_bonus = None
             native_score_rows = None
+            native_score_rows_topk = None
 
         def _row_name_low(row: tuple) -> str:
             # New SQL rows include name_low as 7th column; fuzzy rows may be 6.
@@ -607,6 +611,27 @@ class FileIndex:
             if not rows:
                 return
             nls = [_row_name_low(r) for r in rows]
+
+            # Fast path: native score+topk returns only best candidates for this batch.
+            if native_score_rows_topk is not None and nls:
+                try:
+                    k = min(len(rows), max(int(limit) * 3, 20))
+                    top = native_score_rows_topk(q_low, nls, base_score=base_score, top_k=k)
+                    if top is not None:
+                        for idx, score in top:
+                            if idx < 0 or idx >= len(rows):
+                                continue
+                            row = rows[idx]
+                            path, name, ext, dir_, size, mtime = row[:6]
+                            item = {"path": path, "name": name, "ext": ext,
+                                    "dir": dir_, "size": size, "mtime": mtime}
+                            old = best.get(path)
+                            if old is None or int(score) > old[0]:
+                                best[path] = (int(score), item)
+                        return
+                except Exception:
+                    pass
+
             scores: list[int] | None = None
             if native_score_rows is not None and nls:
                 try:

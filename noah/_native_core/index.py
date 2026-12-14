@@ -465,6 +465,56 @@ def score_search_rows(query: str, candidates: list[str] | tuple[str, ...], *, ba
         return None
 
 
+def score_search_rows_topk(query: str, candidates: list[str] | tuple[str, ...], *, base_score: int, top_k: int) -> list[tuple[int, int]] | None:
+    """Return [(index, score), ...] top-k rows by score desc, or None."""
+    native_fn = getattr(_NAT, "index_score_search_rows_topk", None)
+    if native_fn is None:
+        return None
+    if not candidates or top_k <= 0:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        cap = min(int(top_k), len(candidates))
+        out_indices = (ctypes.c_int32 * cap)()
+        out_scores = (ctypes.c_int32 * cap)()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.c_char_p),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            int(base_score),
+            int(cap),
+            out_indices,
+            out_scores,
+            int(cap),
+        ))
+        if written < 0:
+            return None
+        return [(int(out_indices[i]), int(out_scores[i])) for i in range(min(written, cap))]
+    except Exception:
+        return None
+
+
 def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     p = Path(root)
     if not p.is_dir():
