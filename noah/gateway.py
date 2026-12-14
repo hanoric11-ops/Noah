@@ -964,6 +964,11 @@ class GatewayDaemon:
         self._thread: threading.Thread | None = None
         self.running = False
         self.last_poll: dict = {}
+        self._started_at_ts = 0.0
+        self._last_ok_ts = 0.0
+        self._last_error = ""
+        self._poll_count = 0
+        self._error_count = 0
 
     def poll_once(self) -> dict:
         from noah.config import load as _load_cfg
@@ -984,6 +989,19 @@ class GatewayDaemon:
             "ts": round(time.time(), 2),
         }
         self.last_poll = out
+        self._poll_count = int(getattr(self, "_poll_count", 0) or 0) + 1
+        self._last_ok_ts = time.time()
+        # count per-channel errors (non-secret)
+        err_n = 0
+        for k in ("telegram", "discord", "email", "gmail"):
+            v = out.get(k)
+            if isinstance(v, dict) and v.get("ok") is False:
+                err_n += 1
+        if err_n:
+            self._error_count = int(getattr(self, "_error_count", 0) or 0) + err_n
+            self._last_error = f"channel_errors={err_n}"
+        else:
+            self._last_error = ""
         return out
 
     def start(self) -> None:
@@ -991,6 +1009,7 @@ class GatewayDaemon:
             return
         self._stop.clear()
         self.running = True
+        self._started_at_ts = time.time()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="noah-gateway-daemon")
         self._thread.start()
 
@@ -1011,6 +1030,8 @@ class GatewayDaemon:
             ts = float(ts) if ts is not None else None
         except Exception:
             ts = None
+        started = float(getattr(self, "_started_at_ts", 0.0) or 0.0)
+        uptime_s = max(0.0, time.time() - started) if (self.running and started > 0) else 0.0
         return {
             "name": "gateway",
             "kind": "gateway",
@@ -1018,6 +1039,11 @@ class GatewayDaemon:
             "ready": True,
             "enabled": bool(getattr(self, "running", False)),
             "interval_s": float(getattr(self, "interval_s", 0.0) or 0.0),
+            "uptime_s": round(uptime_s, 3),
+            "poll_count": int(getattr(self, "_poll_count", 0) or 0),
+            "error_count": int(getattr(self, "_error_count", 0) or 0),
+            "last_ok_ts": float(getattr(self, "_last_ok_ts", 0.0) or 0.0),
+            "last_error": str(getattr(self, "_last_error", "") or "")[:200],
             "last_poll_ts": ts,
             "last_poll_channels": channels,
         }

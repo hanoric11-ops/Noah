@@ -94,6 +94,13 @@ def initialize_mind(
             )
             self._mind.set_dialogue_memory(self._memory)
             try:
+                km = getattr(self, "_kernel_manager", None)
+                if km is not None:
+                    km.register_component("mind", self._mind, kind="component", process_isolated=False,
+                                          entrypoint="noah.mind.mind_engine:Mind", protocol="internal")
+            except Exception:
+                pass
+            try:
                 from noah.mind.evolution import UpdateRecovery
                 self._recovery_startup = UpdateRecovery(
                     self._mind.evolution

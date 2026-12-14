@@ -490,3 +490,142 @@ def test_manager_bootstrap_known_kernels_registers_all_registry_cores():
     assert snaps["selfdev"].get("meta_file") == "selfdev_evolution_runtime.json"
     assert snaps["usage"].get("meta_file") == "selfdev_usage_runtime.json"
 
+
+
+def test_manager_component_snapshots_use_same_pattern():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    class BusLike:
+        def status(self):
+            return {"running": True, "ready": True}
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.bootstrap_known_kernels()
+    mgr.register_component("bus", BusLike(), kind="component", process_isolated=False,
+                           entrypoint="noah.bus:BusClient", protocol="ws-bus")
+    comps = mgr.component_snapshots()
+    assert "bus" in comps
+    snap = comps["bus"]
+    assert snap["name"] == "bus"
+    assert snap["source"] == "live_handle"
+    assert snap["running"] is True
+    # component should not be treated as a kernel control target name collision by default;
+    # kernels are still present
+    kernels = mgr.snapshots()
+    assert "main" in kernels
+
+
+def test_manager_health_tick_backoff_and_recovery(monkeypatch):
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    class FlakyHandle:
+        def __init__(self):
+            self.running = False
+            self.starts = 0
+
+        def start(self):
+            self.starts += 1
+            # fail first time, succeed later
+            if self.starts == 1:
+                return False
+            self.running = True
+            return True
+
+        def close(self):
+            self.running = False
+
+        def status(self):
+            return {"running": self.running, "pid": 1 if self.running else None}
+
+    h = FlakyHandle()
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", h, kind="selfdev", process_isolated=True)
+
+    t = 1000.0
+    r1 = mgr.health_tick(["selfdev"], now=t)
+    assert r1["results"]["selfdev"]["ok"] is False
+    assert h.starts == 1
+    # within backoff -> skipped
+    r2 = mgr.health_tick(["selfdev"], now=t + 1.0)
+    assert r2["results"]["selfdev"].get("skipped") == "backoff"
+    assert h.starts == 1
+    # after backoff -> retry and succeed
+    r3 = mgr.health_tick(["selfdev"], now=t + 20.0)
+    assert r3["results"]["selfdev"]["ok"] is True
+    assert h.starts == 2
+    # now running -> already running, no extra start
+    r4 = mgr.health_tick(["selfdev"], now=t + 21.0)
+    assert r4["results"]["selfdev"]["ok"] is True
+    assert h.starts == 2
+
+
+def test_cores_status_payload_includes_components_and_health():
+    from noah.core_kernel_runtime import CoreKernelManager, set_current_kernel_manager
+    from noah.core_cores_runtime import cores_status_payload
+
+    class _Comp:
+        def status(self):
+            return {"running": True, "ready": True, "secret": "NOPE"}
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.bootstrap_known_kernels()
+    mgr.register_component("bus", _Comp(), kind="component", process_isolated=False)
+    mgr.health_tick(["selfdev"], now=100.0)
+    set_current_kernel_manager(mgr)
+    try:
+        payload = cores_status_payload(probe_health=False)
+        assert "components" in payload
+        assert "bus" in payload["components"]
+        bus = payload["components"]["bus"]
+        assert bus["source"] == "live_handle"
+        assert "secret" not in bus
+        assert "health" in payload
+        assert "kernels" in payload["health"]
+        assert "selfdev" in payload["health"]["kernels"]
+    finally:
+        set_current_kernel_manager(None)
+
+
+def test_manager_health_report_contains_non_secret_fields():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", kind="selfdev", process_isolated=True)
+    # no handle => ensure_running will be noop/not_startable (ok)
+    res = mgr.health_tick(["selfdev"], now=10.0)
+    assert res["ok"] is True
+    rep = mgr.health_report()
+    assert rep["ok"] is True
+    assert "selfdev" in rep["kernels"]
+    entry = rep["kernels"]["selfdev"]
+    for k in ("failures", "backoff_s", "last_attempt_ts", "last_ok_ts", "last_error"):
+        assert k in entry
+    assert "token" not in str(rep).lower()
+    assert "secret" not in str(rep).lower()
+
+
+def test_cores_control_bus_message_owner_only():
+    from noah.core_message_runtime import process_non_chat_message
+
+    class FakeCore:
+        _kernel_manager = None
+
+    class Scope:
+        tier = "guest"
+
+    res = process_non_chat_message(
+        FakeCore(),
+        {"type": "cores.control"},
+        "cores.control",
+        {"name": "selfdev", "op": "status"},
+        Scope(),
+        None,
+        False,
+        journal_log=lambda *a, **k: None,
+        path_class=__import__('pathlib').Path,
+        datetime_module=__import__('datetime').datetime,
+        clip_store_class=object,
+        screen_reader=lambda: None,
+    )
+    assert isinstance(res, dict)
+    assert res.get("status") == "denied"

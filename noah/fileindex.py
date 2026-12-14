@@ -125,6 +125,11 @@ _lat_to_ru_native = None
 _lat_to_ru_loaded = False
 _expand_file_query_native = None
 _expand_file_query_loaded = False
+_prepare_index_rows_native = None
+_prepare_index_rows_loaded = False
+# ctypes packing costs more than splitext/lower for tiny batches, so only
+# scan-flush-sized batches take the native path.
+_PREPARE_NATIVE_MIN_ROWS = 16
 
 
 def _lower_e(text: str) -> str:
@@ -147,6 +152,39 @@ def _lower_e(text: str) -> str:
         except Exception:
             _normalize_lower_native = None
     return s.lower().replace("ё", "е")
+
+
+def _prepare_index_rows(
+    names: list[str], dirs: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Batch (name_low, ext, dir_low) with optional native fast path.
+
+    Parity contract: ``name_low == name.lower().replace("ё", "е")``,
+    ``ext == os.path.splitext(name)[1][:12]``, ``dir_low == dir.lower()``.
+    """
+    global _prepare_index_rows_native, _prepare_index_rows_loaded
+    if len(names) != len(dirs):
+        raise ValueError("prepare_index_rows: names/dirs length mismatch")
+    if not _prepare_index_rows_loaded:
+        _prepare_index_rows_loaded = True
+        try:
+            from noah.native_core import prepare_index_rows as _fn
+            _prepare_index_rows_native = _fn
+        except Exception:
+            _prepare_index_rows_native = None
+    fn = _prepare_index_rows_native
+    if fn is not None and len(names) >= _PREPARE_NATIVE_MIN_ROWS:
+        try:
+            out = fn(names, dirs)
+            if out is not None:
+                return out
+        except Exception:
+            _prepare_index_rows_native = None
+    return (
+        [name.lower().replace("ё", "е") for name in names],
+        [os.path.splitext(name)[1][:12] for name in names],
+        [d.lower() for d in dirs],
+    )
 
 
 def _path_is_within(path: str | Path, root: str | Path) -> bool:
@@ -585,12 +623,21 @@ class FileIndex:
 
         # Optional native batch scorer (lowercased name_low vs q_low).
         native_name_bonus = None
+        native_score_rows = None
+        native_score_rows_topk = None
         try:
             from noah import native_core as _nc
-            if _nc.native_status().get("index_name_match_bonus_batch_loaded"):
+            _st = _nc.native_status()
+            if _st.get("index_score_search_rows_topk_loaded"):
+                native_score_rows_topk = _nc.score_search_rows_topk
+            if _st.get("index_score_search_rows_loaded"):
+                native_score_rows = _nc.score_search_rows
+            if _st.get("index_name_match_bonus_batch_loaded"):
                 native_name_bonus = _nc.name_match_bonus_batch
         except Exception:
             native_name_bonus = None
+            native_score_rows = None
+            native_score_rows_topk = None
 
         def _row_name_low(row: tuple) -> str:
             # New SQL rows include name_low as 7th column; fuzzy rows may be 6.
@@ -602,8 +649,37 @@ class FileIndex:
             if not rows:
                 return
             nls = [_row_name_low(r) for r in rows]
+
+            # Fast path: native score+topk returns only best candidates for this batch.
+            if native_score_rows_topk is not None and nls:
+                try:
+                    k = min(len(rows), max(int(limit) * 3, 20))
+                    top = native_score_rows_topk(q_low, nls, base_score=base_score, top_k=k)
+                    if top is not None:
+                        for idx, score in top:
+                            if idx < 0 or idx >= len(rows):
+                                continue
+                            row = rows[idx]
+                            path, name, ext, dir_, size, mtime = row[:6]
+                            item = {"path": path, "name": name, "ext": ext,
+                                    "dir": dir_, "size": size, "mtime": mtime}
+                            old = best.get(path)
+                            if old is None or int(score) > old[0]:
+                                best[path] = (int(score), item)
+                        return
+                except Exception:
+                    pass
+
+            scores: list[int] | None = None
+            if native_score_rows is not None and nls:
+                try:
+                    scores = native_score_rows(q_low, nls, base_score=base_score)
+                    if scores is None or len(scores) != len(rows):
+                        scores = None
+                except Exception:
+                    scores = None
             bonuses: list[int] | None = None
-            if native_name_bonus is not None and nls:
+            if scores is None and native_name_bonus is not None and nls:
                 try:
                     bonuses = native_name_bonus(q_low, nls)
                     if bonuses is None or len(bonuses) != len(rows):
@@ -612,19 +688,22 @@ class FileIndex:
                     bonuses = None
             for idx, row in enumerate(rows):
                 path, name, ext, dir_, size, mtime = row[:6]
-                score = base_score
-                bonus = bonuses[idx] if bonuses is not None else None
-                if bonus is None:
-                    nl = nls[idx]
-                    if nl == q_low:
-                        bonus = 40                        # точное совпадение
-                    elif nl.startswith(q_low):
-                        bonus = 25                        # начало имени
-                    elif f" {q_low}" in f" {nl}":
-                        bonus = 12                        # начало слова внутри имени
-                    else:
-                        bonus = 0
-                score += int(bonus)
+                if scores is not None:
+                    score = int(scores[idx])
+                else:
+                    score = base_score
+                    bonus = bonuses[idx] if bonuses is not None else None
+                    if bonus is None:
+                        nl = nls[idx]
+                        if nl == q_low:
+                            bonus = 40                        # точное совпадение
+                        elif nl.startswith(q_low):
+                            bonus = 25                        # начало имени
+                        elif f" {q_low}" in f" {nl}":
+                            bonus = 12                        # начало слова внутри имени
+                        else:
+                            bonus = 0
+                    score += int(bonus)
                 item = {"path": path, "name": name, "ext": ext,
                         "dir": dir_, "size": size, "mtime": mtime}
                 old = best.get(path)
@@ -685,6 +764,8 @@ class FileIndex:
         native_ratio_enabled = False
         native_ratio_batch_enabled = False
         native_score_batch_enabled = False
+        native_score_rows_enabled = False
+        native_match_rows_enabled = False
         try:
             from noah import native_core as native_core_module
 
@@ -693,7 +774,10 @@ class FileIndex:
             native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
             native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
             native_score_batch_enabled = bool(native_status.get("index_fuzzy_score_batch_loaded"))
-            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled:
+            native_score_rows_enabled = bool(native_status.get("index_fuzzy_score_rows_loaded"))
+            native_match_rows_enabled = bool(native_status.get("index_fuzzy_match_rows_loaded"))
+            if (native_prefilter or native_ratio_enabled or native_ratio_batch_enabled
+                    or native_score_batch_enabled or native_score_rows_enabled or native_match_rows_enabled):
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
@@ -702,6 +786,8 @@ class FileIndex:
             native_ratio_enabled = False
             native_ratio_batch_enabled = False
             native_score_batch_enabled = False
+            native_score_rows_enabled = False
+            native_match_rows_enabled = False
 
         if not native_prefilter:
             row_chunks = (rows,)
@@ -721,7 +807,47 @@ class FileIndex:
             native_mask: list[bool] | None = None
             native_scores: list[float] | None = None
             native_bases: list[str] | None = None
-            if (native_score_batch_enabled or native_prefilter) and native_module is not None:
+            native_row_scores: list[float] | None = None
+
+            # Fastest path: native filter returns matched row indices directly.
+            if native_match_rows_enabled and native_module is not None:
+                try:
+                    name_lows = [(row[6] or "") for row in chunk]
+                    ext_lows = [(row[2] or "") for row in chunk]
+                    mr = native_module.fuzzy_match_rows(
+                        q_low, name_lows, ext_lows,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                        limit=max(1, limit),
+                    )
+                    if mr is not None and not mr.get("fallback_needed"):
+                        for idx in mr.get("indices", []):
+                            if 0 <= idx < len(chunk):
+                                path, name, ext, dir_, size, mtime, nl = chunk[idx]
+                                if nl:
+                                    out.append((path, name, ext, dir_, size, mtime))
+                        if len(out) > limit:
+                            return out
+                        continue
+                    # fallback_needed or None -> fall through to existing paths
+                    if mr is None:
+                        native_match_rows_enabled = False
+                except Exception:
+                    native_match_rows_enabled = False
+
+            if native_score_rows_enabled and native_module is not None:
+                try:
+                    name_lows = [(row[6] or "") for row in chunk]
+                    ext_lows = [(row[2] or "") for row in chunk]
+                    native_row_scores = native_module.fuzzy_score_rows(
+                        q_low, name_lows, ext_lows,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                    )
+                    if native_row_scores is not None and len(native_row_scores) != len(chunk):
+                        native_row_scores = None
+                except Exception:
+                    native_row_scores = None
+                    native_score_rows_enabled = False
+            if native_row_scores is None and (native_score_batch_enabled or native_prefilter) and native_module is not None:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:
@@ -763,13 +889,30 @@ class FileIndex:
                     native_score_batch_enabled = False
 
             native_row_index = 0
-            for path, name, ext, dir_, size, mtime, nl in chunk:
+            for row_pos, (path, name, ext, dir_, size, mtime, nl) in enumerate(chunk):
                 if not nl:
                     continue
-                if native_bases is not None:
+
+                # Fastest path: one native score per row (base+name handled in C++).
+                row_scores = None
+                native_passes = None
+                if native_row_scores is not None:
+                    ratio = native_row_scores[row_pos] if row_pos < len(native_row_scores) else -1.0
+                    if ratio >= 0.72:
+                        out.append((path, name, ext, dir_, size, mtime))
+                        if len(out) > limit:
+                            return out
+                        continue
+                    if ratio < -1.5:
+                        # -2.0: filtered by upper bound.
+                        continue
+                    if ratio >= 0.0:
+                        # valid ratio but below threshold
+                        continue
+                    # -1.0 invalid row: fall back to Python path below.
+                    base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+                elif native_bases is not None:
                     base = native_bases[native_row_index]
-                    native_passes = None
-                    row_scores = None
                     if native_scores is not None:
                         score_offset = native_row_index * 2
                         row_scores = native_scores[score_offset:score_offset + 2]
@@ -779,11 +922,9 @@ class FileIndex:
                     native_row_index += 1
                 else:
                     base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
-                    native_passes = None
-                    row_scores = None
                 best = ""
 
-                # Fast path: combined native prefilter+ratio score batch.
+                # Fast path: combined native prefilter+ratio score batch (2 candidates/row).
                 if row_scores is not None:
                     for candidate_index, cand in enumerate((base, nl)):
                         ratio = row_scores[candidate_index] if candidate_index < len(row_scores) else -1.0
@@ -978,8 +1119,20 @@ class FileIndex:
     def _flush_batch(self, batch: list[tuple], existing_mtimes: dict[str, float]) -> None:
         if not batch:
             return
-        rows_snapshot = list(batch)
+        raw_rows = list(batch)
         batch.clear()
+        # Raw rows carry (path, name, parent, size, mtime); normalize the
+        # whole batch in one call instead of per-row inside the scan loop.
+        name_lows, exts, dir_lows = _prepare_index_rows(
+            [row[1] for row in raw_rows],
+            [row[2] for row in raw_rows],
+        )
+        rows_snapshot = [
+            (path, name, name_low, ext, parent, dir_low, size, mtime)
+            for (path, name, parent, size, mtime), name_low, ext, dir_low in zip(
+                raw_rows, name_lows, exts, dir_lows,
+            )
+        ]
         fts_rows = []
         if self._has_fts5:
             for path, name, _nl, ext, _dir, _dl, size, _mt in rows_snapshot:
@@ -1141,10 +1294,7 @@ class FileIndex:
                                 if batch is not None:
                                     parent = os.path.dirname(entry.path)
                                     batch.append((
-                                        entry.path, entry.name,
-                                        entry.name.lower().replace("ё", "е"),
-                                        os.path.splitext(entry.name)[1][:12],
-                                        parent, parent.lower(),
+                                        entry.path, entry.name, parent,
                                         int(st.st_size), st.st_mtime,
                                     ))
                                     if is_new:
@@ -1184,13 +1334,13 @@ class FileIndex:
 
     def _upsert(self, path: str, name: str, st: os.stat_result) -> None:
         parent = os.path.dirname(path)
-        name_low = name.lower().replace("ё", "е")
-        ext = os.path.splitext(name)[1][:12]
         with self._lock:
             row = self._conn.execute(
                 "SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
             if row and abs((row[0] or 0) - st.st_mtime) < 1.0:
                 return
+            name_lows, exts, dir_lows = _prepare_index_rows([name], [parent])
+            name_low, ext, dir_low = name_lows[0], exts[0], dir_lows[0]
             self._conn.execute(
                 "INSERT INTO files (path, name, name_low, ext, dir, dir_low, size, mtime) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -1198,7 +1348,7 @@ class FileIndex:
                 "name_low = excluded.name_low, ext = excluded.ext, "
                 "dir = excluded.dir, dir_low = excluded.dir_low, "
                 "size = excluded.size, mtime = excluded.mtime",
-                (path, name, name_low, ext, parent, parent.lower(),
+                (path, name, name_low, ext, parent, dir_low,
                  int(st.st_size), st.st_mtime))
             if self._has_fts5:
                 body = self._read_snippet_for_fts(path, ext, int(st.st_size))

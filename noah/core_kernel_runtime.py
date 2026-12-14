@@ -29,13 +29,21 @@ _KNOWN_KERNEL_NAMES = {
 
 
 class CoreKernelManager:
-    """Tracks live kernel adapters/handles and produces non-secret snapshots."""
+    """Tracks live kernel/component adapters/handles and produces non-secret snapshots."""
 
     def __init__(self, *, data_dir: str | Path | None = None) -> None:
         self.data_dir = str(Path(data_dir).expanduser().resolve()) if data_dir else None
         self._adapters: dict[str, Any] = {}
         self._meta: dict[str, dict[str, Any]] = {}
         self._started_at = time.time()
+        self._component_names: set[str] = set()
+        # Health-tick backoff (no aggressive restart loops).
+        self._health_last_attempt: dict[str, float] = {}
+        self._health_backoff_s: dict[str, float] = {}
+        self._health_failures: dict[str, int] = {}
+        self._health_last_ok_ts: dict[str, float] = {}
+        self._health_last_error: dict[str, str] = {}
+        self._health_last_result: dict[str, Any] | None = None
 
     def _ensure_adapter(self, name: str) -> Any:
         key = str(name or "").strip().lower()
@@ -170,6 +178,112 @@ class CoreKernelManager:
                           entrypoint="noah.core:main", protocol="ws-bus+internal")
         except Exception:
             pass
+
+    def register_component(
+        self,
+        name: str,
+        handle: Any = None,
+        *,
+        kind: str = "component",
+        process_isolated: bool = False,
+        entrypoint: str = "",
+        protocol: str = "",
+        meta_file: str = "",
+    ) -> None:
+        """Register a non-kernel runtime component using the same snapshot pattern."""
+        key = str(name or "").strip().lower()
+        if not key:
+            return
+        self._component_names.add(key)
+        # Use read-only adapter for components to prevent accidental lifecycle control.
+        try:
+            from noah.cores.adapters import ReadOnlyHandleAdapter
+            self.register_adapter(ReadOnlyHandleAdapter(
+                key, handle, kind=kind or "component",
+                process_isolated=process_isolated, entrypoint=entrypoint,
+                protocol=protocol, meta_file=meta_file,
+            ))
+        except Exception:
+            # Fallback to generic registration.
+            self.register(
+                key,
+                handle,
+                kind=kind or "component",
+                process_isolated=process_isolated,
+                entrypoint=entrypoint,
+                protocol=protocol,
+                meta_file=meta_file,
+            )
+
+    def component_names(self) -> list[str]:
+        return sorted(self._component_names)
+
+    def component_snapshots(self) -> dict[str, dict[str, Any]]:
+        return {name: self.snapshot(name) for name in self.component_names()}
+
+    def health_report(self) -> dict[str, Any]:
+        """Compact non-secret health/backoff report for diagnostics."""
+        kernels = {}
+        names = set(self._health_last_attempt.keys()) | set(self._health_backoff_s.keys()) | set(self._health_failures.keys()) | {"supervisor", "selfdev", "usage"}
+        for name in sorted(names):
+            kernels[name] = {
+                "name": name,
+                "failures": int(self._health_failures.get(name, 0) or 0),
+                "backoff_s": float(self._health_backoff_s.get(name, 0.0) or 0.0),
+                "last_attempt_ts": float(self._health_last_attempt.get(name, 0.0) or 0.0),
+                "last_ok_ts": float(self._health_last_ok_ts.get(name, 0.0) or 0.0),
+                "last_error": str(self._health_last_error.get(name, "") or "")[:200],
+            }
+        last = self._health_last_result if isinstance(self._health_last_result, dict) else None
+        return {
+            "ok": True,
+            "kernels": kernels,
+            "last_tick_ts": float((last or {}).get("ts", 0.0) or 0.0),
+        }
+
+    def health_tick(self, names: list[str] | tuple[str, ...] | None = None, *, now: float | None = None) -> dict[str, Any]:
+        """Safe periodic health tick for process kernels.
+
+        - Idempotent: uses ensure_running (no-op if already running).
+        - Backoff on failures (per kernel, capped) to avoid aggressive loops.
+        - Never controls main.
+        """
+        ts = time.time() if now is None else float(now)
+        targets = list(names) if names else ["supervisor", "selfdev", "usage"]
+        results: dict[str, Any] = {}
+        for name in targets:
+            key = str(name or "").strip().lower()
+            if not key or key == "main":
+                continue
+            backoff = float(self._health_backoff_s.get(key, 0.0) or 0.0)
+            last = float(self._health_last_attempt.get(key, 0.0) or 0.0)
+            if backoff > 0 and (ts - last) < backoff:
+                results[key] = {"ok": True, "skipped": "backoff", "backoff_s": backoff, "name": key}
+                continue
+            self._health_last_attempt[key] = ts
+            try:
+                res = self.ensure_running(key)
+            except Exception as e:
+                res = {"ok": False, "name": key, "op": "ensure_running", "error": f"{type(e).__name__}: {e}"}
+            results[key] = res
+            ok = bool(isinstance(res, dict) and res.get("ok"))
+            # noop/already_running/not_startable are ok and should reset backoff.
+            if ok:
+                self._health_failures[key] = 0
+                self._health_backoff_s[key] = 0.0
+                self._health_last_ok_ts[key] = ts
+                self._health_last_error.pop(key, None)
+            else:
+                fails = int(self._health_failures.get(key, 0) or 0) + 1
+                self._health_failures[key] = fails
+                self._health_backoff_s[key] = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
+                err = ""
+                if isinstance(res, dict):
+                    err = str(res.get("error") or res.get("reason") or "")
+                self._health_last_error[key] = err[:200]
+        summary = {"ok": True, "ts": ts, "results": results}
+        self._health_last_result = summary
+        return summary
 
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()

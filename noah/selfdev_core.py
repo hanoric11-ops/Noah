@@ -81,6 +81,10 @@ class SelfDevCoreClient:
         self._pending: dict[int, queue.Queue] = {}
         self._next_id = 0
         self._closed = False
+        self._started_at_ts = 0.0
+        self._last_error = ""
+        self._restart_count = 0
+        self._start_failures = 0
 
     @property
     def running(self) -> bool:
@@ -94,17 +98,24 @@ class SelfDevCoreClient:
 
     def status(self) -> dict:
         """Non-secret runtime snapshot for the kernel manager."""
+        started_at = float(getattr(self, "_started_at_ts", 0.0) or 0.0)
+        running = self.running
+        uptime_s = max(0.0, time.time() - started_at) if (running and started_at > 0) else 0.0
         return {
             "name": "usage",
             "kind": "usage_patterns",
             "managed": True,
-            "running": self.running,
+            "running": bool(running),
             "pid": self.pid,
             "profile": self._profile,
             "enabled": bool(self.enabled),
             "paused": bool(self.paused),
             "monitor_os": bool(self.monitor_os),
             "closed": bool(getattr(self, "_closed", False)),
+            "start_failures": int(getattr(self, "_start_failures", 0) or 0),
+            "restart_count": int(getattr(self, "_restart_count", 0) or 0),
+            "uptime_s": round(uptime_s, 3),
+            "last_error": str(getattr(self, "_last_error", "") or "")[:200],
         }
 
     def _db_path_for(self, profile: str) -> Path:
@@ -510,6 +521,8 @@ class SelfDevCoreClient:
             if self._proc is not None:
                 self._stop_locked(force=True)
             if not self._spawn():
+                self._start_failures = int(getattr(self, "_start_failures", 0) or 0) + 1
+                self._last_error = "spawn_failed"
                 return False
             settings = self._worker_settings(paused_override=paused_override)
             if (self._exchange("configure", settings, wait=True) is not None
@@ -517,8 +530,13 @@ class SelfDevCoreClient:
                 proc = self._proc
                 if proc is not None and proc.poll() is None:
                     self._write_runtime_meta(proc)
+                self._started_at_ts = time.time()
+                self._last_error = ""
+                self._start_failures = 0
                 return True
             self._stop_locked(force=True)
+            self._start_failures = int(getattr(self, "_start_failures", 0) or 0) + 1
+            self._last_error = "handshake_failed"
             return False
 
     def start(self) -> bool:
@@ -668,6 +686,7 @@ class SelfDevCoreClient:
     def restart(self) -> bool:
         """Stop worker and start a fresh one (clears closed state)."""
         with self._lifecycle_lock:
+            self._restart_count = int(getattr(self, "_restart_count", 0) or 0) + 1
             self._stop_locked(force=True)
             self._closed = False
             return self._ensure_started()

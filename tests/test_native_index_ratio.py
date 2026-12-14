@@ -204,3 +204,288 @@ def test_native_name_match_bonus_batch_parity(monkeypatch):
     assert nc.name_match_bonus_batch("abc", ["abc"]) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fuzzy_score_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_score_rows_loaded"):
+        pytest.skip("index fuzzy score rows native symbol not loaded")
+
+    q = "report"
+    name_lowers = [
+        "report.txt",          # exact base match
+        "raport.txt",          # fuzzy match
+        "notes.txt",           # filtered
+        "report",              # exact, no ext
+        "my_report_final.pdf", # contains-ish but fuzzy check is on whole base
+        "",                    # empty
+        "договор.pdf",        # cyrillic, filtered
+    ]
+    exts = [".txt", ".txt", ".txt", "", ".pdf", "", ".pdf"]
+
+    got = nc.fuzzy_score_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72)
+    assert got is not None
+    assert len(got) == len(name_lowers)
+
+    def _expected_ratio(query: str, candidate: str) -> float:
+        # mirror production: compute upper bounds then exact ratio
+        q_len = len(query)
+        c_len = len(candidate)
+        denom = q_len + c_len
+        if denom == 0:
+            return 1.0
+        len_ok = (2 * min(q_len, c_len) / denom) >= 0.62
+        if not len_ok:
+            return -2.0
+        remaining = {}
+        for ch in query:
+            remaining[ch] = remaining.get(ch, 0) + 1
+        common = 0
+        for ch in candidate:
+            avail = remaining.get(ch, 0)
+            if avail:
+                common += 1
+                remaining[ch] = avail - 1
+        if (2 * common / denom) < 0.72:
+            return -2.0
+        return difflib.SequenceMatcher(None, query, candidate).ratio()
+
+    for nl, ext, g in zip(name_lowers, exts, got):
+        base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
+        base_score = _expected_ratio(q, base)
+        if base_score >= 0.72:
+            exp = base_score
+        elif base == nl:
+            exp = base_score
+        else:
+            name_score = _expected_ratio(q, nl)
+            if name_score >= 0.72:
+                exp = name_score
+            elif base_score >= 0.0:
+                exp = base_score
+            elif name_score >= 0.0:
+                exp = name_score
+            elif base_score == -1.0 or name_score == -1.0:
+                exp = -1.0
+            else:
+                exp = -2.0
+        if exp == -2.0:
+            assert g == -2.0, (nl, ext, g, exp)
+        elif exp == -1.0:
+            assert g == -1.0, (nl, ext, g, exp)
+        else:
+            assert g >= 0.0
+            assert abs(g - exp) < 1e-9, (nl, ext, g, exp)
+
+    assert nc.fuzzy_score_rows("abc", [], []) == []
+    assert nc.fuzzy_score_rows("abc", ["a"], [".txt", ".x"]) is None  # length mismatch
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_score_rows("abc", ["abc"], [""]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+
+def test_native_fuzzy_match_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_match_rows_loaded"):
+        pytest.skip("index fuzzy match rows native symbol not loaded")
+
+    q = "report"
+    name_lowers = ["report.txt", "notes.txt", "raport.txt", "договор.pdf", "report"]
+    exts = [".txt", ".txt", ".txt", ".pdf", ""]
+    res = nc.fuzzy_match_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72, limit=10)
+    assert res is not None
+    assert res["fallback_needed"] is False
+    # indices 0 (report.txt exact base), 2 (raport fuzzy), 4 (report exact)
+    assert res["indices"] == [0, 2, 4]
+
+    # limit
+    res2 = nc.fuzzy_match_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72, limit=1)
+    assert res2 is not None
+    assert res2["indices"] == [0]
+
+    assert nc.fuzzy_match_rows("abc", [], [], limit=10) == {"indices": [], "fallback_needed": False}
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_match_rows("abc", ["abc"], [""], limit=10) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+
+def test_native_score_search_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_score_search_rows_loaded"):
+        pytest.skip("index score search rows native symbol not loaded")
+
+    q = "report"
+    candidates = ["report", "report.txt", "my report", "other", ""]
+    got = nc.score_search_rows(q, candidates, base_score=60)
+    assert got == [100, 85, 72, 60, 60]
+
+    assert nc.score_search_rows("abc", [], base_score=10) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.score_search_rows("abc", ["abc"], base_score=1) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+
+def test_native_score_search_rows_topk_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_score_search_rows_topk_loaded"):
+        pytest.skip("index score search rows topk native symbol not loaded")
+
+    q = "report"
+    candidates = ["other", "report.txt", "my report", "report", "reports"]
+    got = nc.score_search_rows_topk(q, candidates, base_score=60, top_k=3)
+    assert got is not None
+    # expected scores: other=60, report.txt=85(prefix), my report=72(word), report=100(exact), reports=85(prefix)
+    # top3 by score desc, tie by index asc: (3,100), (1,85), (4,85)
+    assert got == [(3, 100), (1, 85), (4, 85)]
+
+    assert nc.score_search_rows_topk("abc", [], base_score=1, top_k=5) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.score_search_rows_topk("abc", ["abc"], base_score=1, top_k=1) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+
+def test_native_prepare_rows_parity_and_fallback(monkeypatch):
+    import os
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_prepare_rows_loaded"):
+        pytest.skip("index prepare rows native symbol not loaded")
+
+    names = [
+        "",  # empty row keeps the join layout honest
+        "Report.TXT",
+        "файл.txt",
+        "Ёлка.MD",
+        "кафé.log",  # é needs Python's full Unicode casefold
+        "\u212aK_on.txt",  # Kelvin sign lowercases to k in Python
+        ".bashrc",
+        "..a",
+        "a..b",
+        "a.b.c.d",
+        "file.",
+        "...",
+        ".tar.gz",
+        "файл.оченьдлинноерасширение",  # ext[:12] counts code points
+        "İstanbul.txt",  # İ lowercases to two code points in Python
+        "no_dot",
+        "данные.Ёж",  # ext keeps original case
+    ]
+    dirs = [
+        "",
+        "/home/user",
+        "/Дом/Документы",
+        "/Дом/Ёлка",  # dir_low keeps ё (plain str.lower, no е swap)
+        "/tmp/café",
+        "/opt/kelvin",
+        "/var/log",
+        "/a/b",
+        "/a/b/c",
+        "/x",
+        "/y",
+        "/z",
+        "/w",
+        "/v",
+        "/u",
+        "/t",
+        "/s",
+    ]
+    assert len(names) == len(dirs)
+
+    got = nc.prepare_index_rows(names, dirs)
+    assert got is not None
+    expected = (
+        [n.lower().replace("ё", "е") for n in names],
+        [os.path.splitext(n)[1][:12] for n in names],
+        [d.lower() for d in dirs],
+    )
+    assert got == expected
+
+    assert nc.prepare_index_rows([], []) == ([], [], [])
+    assert nc.prepare_index_rows(["a"], ["b", "c"]) is None
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.prepare_index_rows(["a.txt"], ["/"]) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+
+def test_fileindex_scan_rows_match_python_normalization(tmp_path, monkeypatch):
+    import noah.native_core as nc
+    from noah import fileindex
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()
+
+    root = tmp_path / "docs"
+    root.mkdir()
+    tricky = [
+        "Report.TXT", "файл.txt", "Ёлка.MD", ".bashrc", "..a", "a..b",
+        "file.", "...", ".tar.gz", "файл.оченьдлинноерасширение",
+        "no_dot", "кафé.log", "\u212aK_on.txt",
+    ] + [f"extra_{i}.txt" for i in range(16)]  # >= native batch threshold
+    for i, name in enumerate(tricky):
+        (root / name).write_text(f"content {i}", encoding="utf-8")
+    sub = root / "Ёлка"
+    sub.mkdir()
+    (sub / "inner.txt").write_text("inner", encoding="utf-8")
+
+    index = fileindex.FileIndex(
+        tmp_path / "fileindex.db",
+        cfg={"index_enabled": False, "index_roots": [str(root)]},
+    )
+    try:
+        index._scan_all()
+        query = (
+            "SELECT name, name_low, ext, dir, dir_low FROM files "
+            "ORDER BY dir, name"
+        )
+        rows = index._conn.execute(query).fetchall()
+        assert len(rows) == len(tricky) + 1
+        for name, name_low, ext, dir_, dir_low in rows:
+            assert name_low == name.lower().replace("ё", "е"), name
+            assert ext == os.path.splitext(name)[1][:12], name
+            assert dir_low == dir_.lower(), dir_
+        # Unchanged rescan must keep every normalized column identical.
+        index._scan_all()
+        rows2 = index._conn.execute(query).fetchall()
+        assert rows2 == rows
+    finally:
+        index.close()

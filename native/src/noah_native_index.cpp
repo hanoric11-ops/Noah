@@ -593,6 +593,386 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_batch_utf8(
     }
 }
 
+// Per-row fuzzy score for file search: for each row (name_lower, ext_lower)
+// computes best ratio among (base=name without ext, name_lower). This avoids
+// building 2*N Python candidate strings in the hot fuzzy scan path.
+// Returns per-row ratio: >=0.0 exact ratio, -2.0 filtered by upper bound,
+// -1.0 invalid row. Return value: row_count on success, -1 on invalid args.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_rows_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* names_utf8, std::int32_t names_bytes,
+    const std::int32_t* name_offsets, const std::int32_t* name_lengths,
+    const char* exts_utf8, std::int32_t exts_bytes,
+    const std::int32_t* ext_offsets, const std::int32_t* ext_lengths,
+    std::int32_t row_count,
+    double min_length_ratio, double min_ratio,
+    double* out_ratios, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || names_bytes < 0 || exts_bytes < 0 || row_count < 0 ||
+        out_cap < row_count ||
+        (query_bytes > 0 && !query_utf8) ||
+        (names_bytes > 0 && !names_utf8) ||
+        (exts_bytes > 0 && !exts_utf8) ||
+        (row_count > 0 && (!name_offsets || !name_lengths || !ext_offsets || !ext_lengths || !out_ratios)) ||
+        !std::isfinite(min_length_ratio) || !std::isfinite(min_ratio) ||
+        min_length_ratio < 0.0 || min_length_ratio > 1.0 ||
+        min_ratio < 0.0 || min_ratio > 1.0) {
+        return -1;
+    }
+    if (row_count == 0) return 0;
+
+    try {
+        const std::string_view query_bytes_view = query_utf8
+            ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
+            : std::string_view{};
+        const bool query_ascii = is_ascii(query_bytes_view);
+        std::u32string query_u32;
+        std::vector<char32_t> query_cp;
+        std::size_t query_length = query_bytes_view.size();
+        std::array<std::int32_t, 128> remaining_ascii_counts{};
+        std::unordered_map<char32_t, std::int32_t> remaining_counts;
+        if (query_ascii) {
+            for (const unsigned char codepoint : query_bytes_view) {
+                ++remaining_ascii_counts[codepoint];
+            }
+        } else {
+            if (!decode_utf8(query_bytes_view, query_u32)) return -1;
+            query_length = query_u32.size();
+            remaining_counts.reserve(query_u32.size());
+            for (const char32_t codepoint : query_u32) ++remaining_counts[codepoint];
+        }
+        std::vector<char32_t> matched_codepoints;
+        matched_codepoints.reserve(query_length);
+        bool query_cp_ready = false;
+
+        auto ensure_query_cp = [&]() {
+            if (query_cp_ready) return;
+            query_cp.clear();
+            query_cp.reserve(query_length);
+            if (query_ascii) {
+                for (const unsigned char c : query_bytes_view) query_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                query_cp.assign(query_u32.begin(), query_u32.end());
+            }
+            query_cp_ready = true;
+        };
+
+        std::u32string candidate_u32;
+
+        auto score_candidate = [&](std::string_view candidate_view) -> double {
+            const bool candidate_ascii = is_ascii(candidate_view);
+            std::size_t candidate_length = candidate_view.size();
+            if (!candidate_ascii) {
+                if (!decode_utf8(candidate_view, candidate_u32)) return -1.0;
+                candidate_length = candidate_u32.size();
+            }
+
+            const std::size_t denominator = query_length + candidate_length;
+            if (denominator == 0) return 1.0;
+            const double length_upper_bound =
+                2.0 * static_cast<double>(std::min(query_length, candidate_length)) /
+                static_cast<double>(denominator);
+            if (length_upper_bound < min_length_ratio) return -2.0;
+
+            std::int32_t common = 0;
+            matched_codepoints.clear();
+            if (query_ascii) {
+                const auto count_ascii = [&](unsigned char codepoint) {
+                    if (codepoint < 0x80U && remaining_ascii_counts[codepoint] > 0) {
+                        --remaining_ascii_counts[codepoint];
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_ascii(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) {
+                        if (codepoint < 0x80U) count_ascii(static_cast<unsigned char>(codepoint));
+                    }
+                }
+            } else {
+                const auto count_unicode = [&](char32_t codepoint) {
+                    const auto found = remaining_counts.find(codepoint);
+                    if (found != remaining_counts.end() && found->second > 0) {
+                        --found->second;
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_unicode(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) count_unicode(codepoint);
+                }
+            }
+            const double multiset_upper_bound =
+                2.0 * static_cast<double>(common) / static_cast<double>(denominator);
+
+            // Restore query counts before any continue/ratio compute.
+            if (query_ascii) {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_ascii_counts[static_cast<unsigned char>(codepoint)];
+                }
+            } else {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_counts.find(codepoint)->second;
+                }
+            }
+
+            if (multiset_upper_bound < min_ratio) return -2.0;
+
+            // Passed upper bound: compute exact Ratcliff-Obershelp ratio.
+            ensure_query_cp();
+            std::vector<char32_t> cand_cp;
+            cand_cp.reserve(candidate_length);
+            if (candidate_ascii) {
+                for (const unsigned char c : candidate_view) cand_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
+            }
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            return 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
+        };
+
+        for (std::int32_t index = 0; index < row_count; ++index) {
+            const std::int32_t noff = name_offsets[index];
+            const std::int32_t nlen = name_lengths[index];
+            const std::int32_t eoff = ext_offsets[index];
+            const std::int32_t elen = ext_lengths[index];
+            if (noff < 0 || nlen < 0 || static_cast<std::int64_t>(noff) + nlen > names_bytes ||
+                eoff < 0 || elen < 0 || static_cast<std::int64_t>(eoff) + elen > exts_bytes) {
+                out_ratios[index] = -1.0;
+                continue;
+            }
+            const std::string_view name_view = nlen > 0
+                ? std::string_view(names_utf8 + noff, static_cast<std::size_t>(nlen))
+                : std::string_view{};
+            const std::string_view ext_view = elen > 0
+                ? std::string_view(exts_utf8 + eoff, static_cast<std::size_t>(elen))
+                : std::string_view{};
+
+            std::string_view base_view = name_view;
+            if (!ext_view.empty() && name_view.size() >= ext_view.size() &&
+                name_view.substr(name_view.size() - ext_view.size()) == ext_view) {
+                base_view = name_view.substr(0, name_view.size() - ext_view.size());
+            }
+
+            const double base_score = score_candidate(base_view);
+            if (base_score >= min_ratio) {
+                out_ratios[index] = base_score;
+                continue;
+            }
+            // If base was invalid (-1) or just below threshold, still try full name.
+            if (base_view.size() == name_view.size()) {
+                out_ratios[index] = base_score;
+                continue;
+            }
+            const double name_score = score_candidate(name_view);
+            // Prefer a real match; else preserve -2 if both filtered, or -1 if invalid.
+            if (name_score >= min_ratio) {
+                out_ratios[index] = name_score;
+            } else if (base_score >= 0.0) {
+                out_ratios[index] = base_score; // better than -2
+            } else if (name_score >= 0.0) {
+                out_ratios[index] = name_score;
+            } else if (base_score == -1.0 || name_score == -1.0) {
+                out_ratios[index] = -1.0;
+            } else {
+                out_ratios[index] = -2.0;
+            }
+        }
+        return row_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// Filter rows by fuzzy match (same scoring as fuzzy_score_rows) and return
+// matching row indices in order. If out_fallback_needed is non-NULL it is set
+// to 1 when any row could not be scored natively (caller should fall back to
+// the Python path for this chunk), else 0.
+// Returns number of matched indices written (>=0), or -1 on invalid args.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_match_rows_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* names_utf8, std::int32_t names_bytes,
+    const std::int32_t* name_offsets, const std::int32_t* name_lengths,
+    const char* exts_utf8, std::int32_t exts_bytes,
+    const std::int32_t* ext_offsets, const std::int32_t* ext_lengths,
+    std::int32_t row_count,
+    double min_length_ratio, double min_ratio,
+    std::int32_t limit,
+    std::int32_t* out_indices, std::int32_t out_cap,
+    std::int32_t* out_fallback_needed
+) noexcept {
+    if (out_fallback_needed) *out_fallback_needed = 0;
+    if (query_bytes < 0 || names_bytes < 0 || exts_bytes < 0 || row_count < 0 ||
+        limit < 0 || out_cap < 0 ||
+        (query_bytes > 0 && !query_utf8) ||
+        (names_bytes > 0 && !names_utf8) ||
+        (exts_bytes > 0 && !exts_utf8) ||
+        (row_count > 0 && (!name_offsets || !name_lengths || !ext_offsets || !ext_lengths)) ||
+        (limit > 0 && !out_indices) ||
+        !std::isfinite(min_length_ratio) || !std::isfinite(min_ratio) ||
+        min_length_ratio < 0.0 || min_length_ratio > 1.0 ||
+        min_ratio < 0.0 || min_ratio > 1.0) {
+        return -1;
+    }
+    if (row_count == 0 || limit == 0) return 0;
+
+    try {
+        const std::string_view query_bytes_view = query_utf8
+            ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
+            : std::string_view{};
+        const bool query_ascii = is_ascii(query_bytes_view);
+        std::u32string query_u32;
+        std::vector<char32_t> query_cp;
+        std::size_t query_length = query_bytes_view.size();
+        std::array<std::int32_t, 128> remaining_ascii_counts{};
+        std::unordered_map<char32_t, std::int32_t> remaining_counts;
+        if (query_ascii) {
+            for (const unsigned char codepoint : query_bytes_view) {
+                ++remaining_ascii_counts[codepoint];
+            }
+        } else {
+            if (!decode_utf8(query_bytes_view, query_u32)) return -1;
+            query_length = query_u32.size();
+            remaining_counts.reserve(query_u32.size());
+            for (const char32_t codepoint : query_u32) ++remaining_counts[codepoint];
+        }
+        std::vector<char32_t> matched_codepoints;
+        matched_codepoints.reserve(query_length);
+        bool query_cp_ready = false;
+
+        auto ensure_query_cp = [&]() {
+            if (query_cp_ready) return;
+            query_cp.clear();
+            query_cp.reserve(query_length);
+            if (query_ascii) {
+                for (const unsigned char c : query_bytes_view) query_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                query_cp.assign(query_u32.begin(), query_u32.end());
+            }
+            query_cp_ready = true;
+        };
+
+        std::u32string candidate_u32;
+        auto score_candidate = [&](std::string_view candidate_view) -> double {
+            const bool candidate_ascii = is_ascii(candidate_view);
+            std::size_t candidate_length = candidate_view.size();
+            if (!candidate_ascii) {
+                if (!decode_utf8(candidate_view, candidate_u32)) return -1.0;
+                candidate_length = candidate_u32.size();
+            }
+            const std::size_t denominator = query_length + candidate_length;
+            if (denominator == 0) return 1.0;
+            const double length_upper_bound =
+                2.0 * static_cast<double>(std::min(query_length, candidate_length)) /
+                static_cast<double>(denominator);
+            if (length_upper_bound < min_length_ratio) return -2.0;
+            std::int32_t common = 0;
+            matched_codepoints.clear();
+            if (query_ascii) {
+                const auto count_ascii = [&](unsigned char codepoint) {
+                    if (codepoint < 0x80U && remaining_ascii_counts[codepoint] > 0) {
+                        --remaining_ascii_counts[codepoint];
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_ascii(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) {
+                        if (codepoint < 0x80U) count_ascii(static_cast<unsigned char>(codepoint));
+                    }
+                }
+            } else {
+                const auto count_unicode = [&](char32_t codepoint) {
+                    const auto found = remaining_counts.find(codepoint);
+                    if (found != remaining_counts.end() && found->second > 0) {
+                        --found->second;
+                        ++common;
+                        matched_codepoints.push_back(codepoint);
+                    }
+                };
+                if (candidate_ascii) {
+                    for (const unsigned char codepoint : candidate_view) count_unicode(codepoint);
+                } else {
+                    for (const char32_t codepoint : candidate_u32) count_unicode(codepoint);
+                }
+            }
+            const double multiset_upper_bound =
+                2.0 * static_cast<double>(common) / static_cast<double>(denominator);
+            if (query_ascii) {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_ascii_counts[static_cast<unsigned char>(codepoint)];
+                }
+            } else {
+                for (const char32_t codepoint : matched_codepoints) {
+                    ++remaining_counts.find(codepoint)->second;
+                }
+            }
+            if (multiset_upper_bound < min_ratio) return -2.0;
+            ensure_query_cp();
+            std::vector<char32_t> cand_cp;
+            cand_cp.reserve(candidate_length);
+            if (candidate_ascii) {
+                for (const unsigned char c : candidate_view) cand_cp.push_back(static_cast<char32_t>(c));
+            } else {
+                cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
+            }
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            return 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
+        };
+
+        std::int32_t match_count = 0;
+        const std::int32_t max_out = std::min(limit, out_cap);
+        for (std::int32_t index = 0; index < row_count; ++index) {
+            if (match_count >= max_out) break;
+            const std::int32_t noff = name_offsets[index];
+            const std::int32_t nlen = name_lengths[index];
+            const std::int32_t eoff = ext_offsets[index];
+            const std::int32_t elen = ext_lengths[index];
+            if (noff < 0 || nlen < 0 || static_cast<std::int64_t>(noff) + nlen > names_bytes ||
+                eoff < 0 || elen < 0 || static_cast<std::int64_t>(eoff) + elen > exts_bytes) {
+                if (out_fallback_needed) *out_fallback_needed = 1;
+                continue;
+            }
+            const std::string_view name_view = nlen > 0
+                ? std::string_view(names_utf8 + noff, static_cast<std::size_t>(nlen))
+                : std::string_view{};
+            const std::string_view ext_view = elen > 0
+                ? std::string_view(exts_utf8 + eoff, static_cast<std::size_t>(elen))
+                : std::string_view{};
+            std::string_view base_view = name_view;
+            if (!ext_view.empty() && name_view.size() >= ext_view.size() &&
+                name_view.substr(name_view.size() - ext_view.size()) == ext_view) {
+                base_view = name_view.substr(0, name_view.size() - ext_view.size());
+            }
+
+            const double base_score = score_candidate(base_view);
+            if (base_score >= min_ratio) {
+                out_indices[match_count++] = index;
+                continue;
+            }
+            if (base_view.size() == name_view.size()) {
+                if (base_score == -1.0 && out_fallback_needed) *out_fallback_needed = 1;
+                continue;
+            }
+            const double name_score = score_candidate(name_view);
+            if (name_score >= min_ratio) {
+                out_indices[match_count++] = index;
+            } else if ((base_score == -1.0 || name_score == -1.0) && out_fallback_needed) {
+                *out_fallback_needed = 1;
+            }
+        }
+        return match_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
 // Batch name-match bonus for file search ranking.
 // For each candidate name (already lowercased/normalized UTF-8), returns:
 // 40 = exact match, 25 = prefix match, 12 = word-boundary substring, 0 = none.
@@ -652,6 +1032,365 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_name_match_bonus_batch_utf8(
         }
         return candidate_count;
     } catch (...) {
+        return -1;
+    }
+}
+
+// Combined search score: base_score + name_match_bonus for each candidate.
+// Same bonus logic as noah_index_name_match_bonus_batch_utf8.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_score_search_rows_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* candidates_utf8, std::int32_t candidates_bytes,
+    const std::int32_t* offsets, const std::int32_t* lengths, std::int32_t candidate_count,
+    std::int32_t base_score,
+    std::int32_t* out_scores, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || candidates_bytes < 0 || candidate_count < 0 || out_cap < 0) return -1;
+    if (candidate_count == 0) return 0;
+    if (!query_utf8 && query_bytes > 0) return -1;
+    if (!candidates_utf8 && candidates_bytes > 0) return -1;
+    if (!offsets || !lengths || !out_scores) return -1;
+    if (out_cap < candidate_count) return -1;
+    try {
+        const std::string_view q = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
+        for (std::int32_t i = 0; i < candidate_count; ++i) {
+            const std::int32_t off = offsets[i];
+            const std::int32_t len = lengths[i];
+            if (off < 0 || len < 0 || off > candidates_bytes || len > candidates_bytes - off) {
+                out_scores[i] = base_score;
+                continue;
+            }
+            const std::string_view name(candidates_utf8 + off, static_cast<std::size_t>(len));
+            std::int32_t bonus = 0;
+            if (name == q) {
+                bonus = 40;
+            } else if (!q.empty() && name.size() >= q.size() && name.substr(0, q.size()) == q) {
+                bonus = 25;
+            } else if (!q.empty()) {
+                bool found = false;
+                for (std::size_t p = 0; p < name.size(); ++p) {
+                    if (name[p] == ' ') {
+                        if (p + 1 + q.size() <= name.size() && name.substr(p + 1, q.size()) == q) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) bonus = 12;
+            }
+            out_scores[i] = base_score + bonus;
+        }
+        return candidate_count;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// Score search rows and return top-k indices by score desc (stable by index).
+// out_indices/out_scores receive top_k results (or fewer).
+NOAH_NATIVE_EXPORT std::int32_t noah_index_score_search_rows_topk_utf8(
+    const char* query_utf8, std::int32_t query_bytes,
+    const char* candidates_utf8, std::int32_t candidates_bytes,
+    const std::int32_t* offsets, const std::int32_t* lengths, std::int32_t candidate_count,
+    std::int32_t base_score,
+    std::int32_t top_k,
+    std::int32_t* out_indices, std::int32_t* out_scores, std::int32_t out_cap
+) noexcept {
+    if (query_bytes < 0 || candidates_bytes < 0 || candidate_count < 0 || out_cap < 0 || top_k < 0) return -1;
+    if (!query_utf8 && query_bytes > 0) return -1;
+    if (!candidates_utf8 && candidates_bytes > 0) return -1;
+    if (candidate_count > 0 && (!offsets || !lengths)) return -1;
+    if (top_k > out_cap) top_k = out_cap;
+    if (candidate_count == 0 || top_k == 0) return 0;
+    if (!out_indices || !out_scores) return -1;
+    try {
+        const std::string_view q = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
+        std::vector<std::pair<std::int32_t, std::int32_t>> scored;
+        scored.reserve(static_cast<std::size_t>(candidate_count));
+        for (std::int32_t i = 0; i < candidate_count; ++i) {
+            const std::int32_t off = offsets[i];
+            const std::int32_t len = lengths[i];
+            std::int32_t bonus = 0;
+            if (off < 0 || len < 0 || off > candidates_bytes || len > candidates_bytes - off) {
+                bonus = 0;
+            } else {
+                const std::string_view name(candidates_utf8 + off, static_cast<std::size_t>(len));
+                if (name == q) {
+                    bonus = 40;
+                } else if (!q.empty() && name.size() >= q.size() && name.substr(0, q.size()) == q) {
+                    bonus = 25;
+                } else if (!q.empty()) {
+                    bool found = false;
+                    for (std::size_t p = 0; p < name.size(); ++p) {
+                        if (name[p] == ' ') {
+                            if (p + 1 + q.size() <= name.size() && name.substr(p + 1, q.size()) == q) {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (found) bonus = 12;
+                }
+            }
+            scored.emplace_back(base_score + bonus, i);
+        }
+        const std::size_t k = static_cast<std::size_t>(std::min(top_k, candidate_count));
+        if (k < scored.size()) {
+            std::partial_sort(scored.begin(), scored.begin() + k, scored.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first > b.first;
+                    return a.second < b.second;
+                });
+        } else {
+            std::sort(scored.begin(), scored.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first > b.first;
+                    return a.second < b.second;
+                });
+        }
+        std::int32_t n = 0;
+        for (std::size_t i = 0; i < k && n < out_cap; ++i) {
+            out_indices[n] = scored[i].second;
+            out_scores[n] = scored[i].first;
+            ++n;
+        }
+        return n;
+    } catch (...) {
+        return -1;
+    }
+}
+
+namespace {
+void append_utf8(std::string& out, char32_t cp) {
+    if (cp <= 0x7FU) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFU) {
+        out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else if (cp <= 0xFFFFU) {
+        out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else {
+        out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    }
+}
+
+// genericpath._splitext parity on bytes: returns the extension suffix (the
+// empty view when Python would return none) before the caller applies [:12].
+// '.' and '/' never appear inside a UTF-8 multibyte sequence, so byte-level
+// rfind matches Python's codepoint-level rfind for valid UTF-8 names.
+std::string_view split_ext_bytes(std::string_view p) noexcept {
+    std::ptrdiff_t sep_index = -1;
+    const std::size_t slash = p.rfind('/');
+    if (slash != std::string_view::npos) {
+        sep_index = static_cast<std::ptrdiff_t>(slash);
+    }
+#ifdef _WIN32
+    // ntpath treats both '\\' and '/' as separators (posixpath: '/' only).
+    const std::size_t bslash = p.rfind('\\');
+    if (bslash != std::string_view::npos &&
+        static_cast<std::ptrdiff_t>(bslash) > sep_index) {
+        sep_index = static_cast<std::ptrdiff_t>(bslash);
+    }
+#endif
+    const std::size_t dot = p.rfind('.');
+    if (dot == std::string_view::npos) return {};
+    const auto dot_index = static_cast<std::ptrdiff_t>(dot);
+    if (dot_index <= sep_index) return {};
+    std::ptrdiff_t filename_index = sep_index + 1;
+    while (filename_index < dot_index) {
+        if (p[static_cast<std::size_t>(filename_index)] != '.') {
+            return p.substr(dot);
+        }
+        ++filename_index;
+    }
+    return {};
+}
+
+// Python's ext[:12] slices code points, not bytes.
+std::string_view truncate_ext12(std::string_view ext) noexcept {
+    std::size_t i = 0;
+    int codepoints = 0;
+    while (i < ext.size() && codepoints < 12) {
+        ++i;
+        ++codepoints;
+        while (i < ext.size() &&
+               (static_cast<unsigned char>(ext[i]) & 0xC0U) == 0x80U) {
+            ++i;
+        }
+    }
+    return ext.substr(0, i);
+}
+
+// Python str.lower() for the codepoint sets fileindex rows model: ASCII,
+// Russian Cyrillic, and the Kelvin sign. replace_yo selects name_low
+// (lower + Ё/ё -> е) versus dir_low (plain lower keeps ё). Returns false
+// when Python's full Unicode casefold is required (caller marks the row).
+bool index_row_lower(char32_t cp, bool replace_yo, char32_t& out) noexcept {
+    if (cp <= 0x7FU) {
+        out = (cp >= U'A' && cp <= U'Z') ? cp + (U'a' - U'A') : cp;
+        return true;
+    }
+    if (cp >= 0x0410U && cp <= 0x042FU) {
+        out = cp + 0x20U;  // А-Я -> а-я
+        return true;
+    }
+    if (cp >= 0x0430U && cp <= 0x044FU) {
+        out = cp;  // а-я unchanged
+        return true;
+    }
+    if (cp == 0x0401U || cp == 0x0451U) {
+        out = replace_yo ? 0x0435U : 0x0451U;  // Ё/ё -> е or ё
+        return true;
+    }
+    if (cp == 0x212AU) {
+        out = U'k';  // Kelvin sign -> k (Python lowercases it)
+        return true;
+    }
+    return false;
+}
+
+std::int32_t count_nuls(const char* data, std::int32_t len) noexcept {
+    std::int32_t n = 0;
+    for (std::int32_t i = 0; i < len; ++i) {
+        if (data[i] == '\0') ++n;
+    }
+    return n;
+}
+}  // namespace
+
+// Prepare fileindex row fields for a batch of (name, dir) pairs:
+//   name_low = name.lower().replace("ё", "е")
+//   ext      = os.path.splitext(name)[1][:12]
+//   dir_low  = dir.lower()
+// names/dirs are NUL-separated UTF-8 blobs produced by joining exactly
+// row_count strings (so the NUL count is row_count - 1, verified below);
+// one native call then replaces the per-row Python normalization in the
+// scan loop. Outputs use the same NUL-separated layout. out_status[i] == 1
+// marks a row whose codepoints need Python's full Unicode casefold; the
+// wrapper recomputes that row in Python. Returns row_count on success,
+// -1 on invalid or mismatched input, -2 when an output buffer is too small.
+NOAH_NATIVE_EXPORT std::int32_t noah_index_prepare_rows_utf8(
+    const char* names_utf8, std::int32_t names_bytes,
+    const char* dirs_utf8, std::int32_t dirs_bytes,
+    std::int32_t row_count,
+    char* out_names, std::int32_t out_names_cap,
+    char* out_exts, std::int32_t out_exts_cap,
+    char* out_dirs, std::int32_t out_dirs_cap,
+    std::int32_t* out_status, std::int32_t out_status_cap
+) noexcept {
+    if (row_count < 0 || names_bytes < 0 || dirs_bytes < 0) return -1;
+    if (row_count == 0) return 0;
+    if (!out_status || out_status_cap < row_count) return -1;
+    if (!out_names || !out_exts || !out_dirs) return -1;
+    if (names_bytes > 0 && !names_utf8) return -1;
+    if (dirs_bytes > 0 && !dirs_utf8) return -1;
+    // join() of row_count strings inserts exactly row_count - 1 separators;
+    // a NUL inside a row (impossible for filesystem names) is caught here.
+    if (count_nuls(names_utf8, names_bytes) != row_count - 1) return -1;
+    if (count_nuls(dirs_utf8, dirs_bytes) != row_count - 1) return -1;
+    try {
+        std::string names_out;
+        std::string exts_out;
+        std::string dirs_out;
+        names_out.reserve(static_cast<std::size_t>(names_bytes));
+        exts_out.reserve(static_cast<std::size_t>(names_bytes));
+        dirs_out.reserve(static_cast<std::size_t>(dirs_bytes));
+        std::int32_t name_pos = 0;
+        std::int32_t dir_pos = 0;
+        std::u32string decoded;
+        for (std::int32_t i = 0; i < row_count; ++i) {
+            const bool last = (i == row_count - 1);
+            std::int32_t name_end = names_bytes;
+            std::int32_t dir_end = dirs_bytes;
+            if (!last) {
+                const void* name_nul = std::memchr(
+                    names_utf8 + name_pos, '\0',
+                    static_cast<std::size_t>(names_bytes - name_pos));
+                const void* dir_nul = std::memchr(
+                    dirs_utf8 + dir_pos, '\0',
+                    static_cast<std::size_t>(dirs_bytes - dir_pos));
+                if (!name_nul || !dir_nul) return -1;
+                name_end = static_cast<std::int32_t>(
+                    static_cast<const char*>(name_nul) - names_utf8);
+                dir_end = static_cast<std::int32_t>(
+                    static_cast<const char*>(dir_nul) - dirs_utf8);
+            }
+            const std::string_view name(
+                names_utf8 + name_pos,
+                static_cast<std::size_t>(name_end - name_pos));
+            const std::string_view dir(
+                dirs_utf8 + dir_pos,
+                static_cast<std::size_t>(dir_end - dir_pos));
+            if (!last) {
+                name_pos = name_end + 1;
+                dir_pos = dir_end + 1;
+            }
+
+            // name_low: lower + ё->е.
+            std::string name_low;
+            bool name_ok = decode_utf8(name, decoded);
+            if (name_ok) {
+                for (const char32_t cp : decoded) {
+                    char32_t norm = 0;
+                    if (!index_row_lower(cp, true, norm)) {
+                        name_ok = false;
+                        break;
+                    }
+                    append_utf8(name_low, norm);
+                }
+            }
+            if (!name_ok) name_low.assign(name);  // placeholder; Python recomputes
+
+            // ext: splitext parity truncated to 12 code points.
+            const std::string ext(truncate_ext12(split_ext_bytes(name)));
+
+            // dir_low: plain lower (keeps ё, no е replacement).
+            std::string dir_low;
+            bool dir_ok = decode_utf8(dir, decoded);
+            if (dir_ok) {
+                for (const char32_t cp : decoded) {
+                    char32_t norm = 0;
+                    if (!index_row_lower(cp, false, norm)) {
+                        dir_ok = false;
+                        break;
+                    }
+                    append_utf8(dir_low, norm);
+                }
+            }
+            if (!dir_ok) dir_low.assign(dir);
+
+            out_status[i] = (name_ok && dir_ok) ? 0 : 1;
+            if (i > 0) {
+                names_out.push_back('\0');
+                exts_out.push_back('\0');
+                dirs_out.push_back('\0');
+            }
+            names_out.append(name_low);
+            exts_out.append(ext);
+            dirs_out.append(dir_low);
+        }
+        if (static_cast<std::int32_t>(names_out.size()) > out_names_cap ||
+            static_cast<std::int32_t>(exts_out.size()) > out_exts_cap ||
+            static_cast<std::int32_t>(dirs_out.size()) > out_dirs_cap) {
+            return -2;
+        }
+        if (!names_out.empty()) {
+            std::memcpy(out_names, names_out.data(), names_out.size());
+        }
+        if (!exts_out.empty()) {
+            std::memcpy(out_exts, exts_out.data(), exts_out.size());
+        }
+        if (!dirs_out.empty()) {
+            std::memcpy(out_dirs, dirs_out.data(), dirs_out.size());
+        }
+        return row_count;
+    } catch (...) {
+        // Exceptions must not cross the optional C ABI boundary.
         return -1;
     }
 }

@@ -215,6 +215,8 @@ class HandleKernelAdapter(KernelAdapter):
                         "ready", "files", "roots_count", "scanning", "fts5",
                         "wake_active", "wake_wanted", "busy", "built",
                         "interval_s", "last_poll_ts", "last_poll_channels",
+                        "last_ok_ts", "poll_count", "error_count",
+                        "tasks_alive", "tasks_total", "guard_ticks", "queue_size",
                     ):
                         if k in raw:
                             out[k] = raw[k]

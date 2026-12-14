@@ -132,6 +132,9 @@ class SelfDevEvolutionCoreClient:
         self._closed = False
         self._start_failures = 0
         self._restart_not_before = 0.0
+        self._started_at_ts = 0.0
+        self._last_error = ""
+        self._restart_count = 0
         self._usage_enabled = False
         self._usage_retention_days = 90
         self._usage_provider: Callable[..., list[dict]] | None = None
@@ -158,6 +161,8 @@ class SelfDevEvolutionCoreClient:
         """Non-secret runtime snapshot for the kernel manager."""
         proc = self._proc
         pid = proc.pid if proc is not None and proc.poll() is None else None
+        started_at = float(getattr(self, "_started_at_ts", 0.0) or 0.0)
+        uptime_s = max(0.0, time.time() - started_at) if (pid is not None and started_at > 0) else 0.0
         return {
             "name": "selfdev",
             "kind": "evolution",
@@ -168,6 +173,9 @@ class SelfDevEvolutionCoreClient:
             "closed": bool(self._closed),
             "start_failures": int(getattr(self, "_start_failures", 0) or 0),
             "restart_pending": bool(getattr(self, "_restart_not_before", 0.0) > time.monotonic()),
+            "restart_count": int(getattr(self, "_restart_count", 0) or 0),
+            "uptime_s": round(uptime_s, 3),
+            "last_error": str(getattr(self, "_last_error", "") or "")[:200],
             "usage_enabled": bool(getattr(self, "_usage_enabled", False)),
         }
 
@@ -529,10 +537,12 @@ class SelfDevEvolutionCoreClient:
             return None
         return response
 
-    def _record_start_failure(self) -> None:
+    def _record_start_failure(self, error: str = "") -> None:
         self._start_failures = min(8, self._start_failures + 1)
         delay = min(30.0, 0.25 * (2 ** (self._start_failures - 1)))
         self._restart_not_before = time.monotonic() + delay
+        if error:
+            self._last_error = str(error)[:200]
 
     def _reset_start_backoff(self) -> None:
         self._start_failures = 0
@@ -548,7 +558,7 @@ class SelfDevEvolutionCoreClient:
         if time.monotonic() < self._restart_not_before:
             return False
         if not self._spawn():
-            self._record_start_failure()
+            self._record_start_failure("spawn_failed")
             return False
         response = self._exchange("ping", {}, wait=True, timeout_s=self.startup_timeout_s)
         ready = response is not None and response.get("ok") is True
@@ -569,12 +579,14 @@ class SelfDevEvolutionCoreClient:
             )
         if not ready:
             self._stop_locked(force=True)
-            self._record_start_failure()
+            self._record_start_failure("handshake_failed")
             return False
         self._reset_start_backoff()
         proc = self._proc
         if proc is not None and proc.poll() is None:
             self._write_runtime_meta(proc)
+        self._started_at_ts = time.time()
+        self._last_error = ""
         return True
 
     def start(self) -> bool:
@@ -874,6 +886,7 @@ class SelfDevEvolutionCoreClient:
     def restart(self) -> bool:
         """Stop worker and start a fresh one (clears closed state)."""
         with self._lifecycle_lock:
+            self._restart_count = int(getattr(self, "_restart_count", 0) or 0) + 1
             self._stop_locked(force=True)
             self._closed = False
             self._reset_start_backoff()
