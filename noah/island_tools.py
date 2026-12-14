@@ -708,7 +708,7 @@ class TelemetrySampler:
 
         if include_gpu:
             try:
-                from noah.home_widgets import _read_gpu_cached
+                from noah.gpu_cache import _read_gpu_cached
                 _gname, gload = _read_gpu_cached()
                 if isinstance(gload, dict) and gload.get("util_pct") is not None:
                     gpu_util_pct = float(gload["util_pct"])

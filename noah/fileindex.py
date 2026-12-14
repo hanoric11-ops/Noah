@@ -1060,7 +1060,7 @@ class FileIndex:
 
     def open_result(self, item: dict) -> str:
         """Открыть найденное: папка → проводник, файл — системный обработчик."""
-        from noah.actions.files import open_path
+        from noah.opener import open_path
         return open_path(str(item.get("path", "")))
 
     # ------------------------------------------------------------------ поток

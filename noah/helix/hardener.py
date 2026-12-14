@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from noah.access_tiers import UNVERIFIED, tier_can_receive
-from noah.helix import helix_data_dir
+from noah.helix.paths import helix_data_dir
 from noah.helix.guardrails import check_input, check_output
 from noah.helix.pii_shield import scan_text
 from noah.supervisor import guard_outbound_url, inspect_outgoing_text

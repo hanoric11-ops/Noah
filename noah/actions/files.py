@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from noah.actions.registry import Action, register
+from noah.opener import norm_path as _norm, open_path
 
 try:
     from send2trash import send2trash
@@ -31,10 +32,6 @@ SKIP_DIRS = {"$RECYCLE.BIN", "System Volume Information", ".git", "__pycache__",
 
 # ---------------------------------------------------------------- helpers
 
-def _norm(path: str) -> Path:
-    p = Path(str(path)).expanduser()
-    p = Path(os.path.expandvars(str(p)))
-    return p
 
 
 # Защита критичных системных путей от записи и удаления через действия:
@@ -347,20 +344,6 @@ def delete_to_trash(path: str) -> str:
         return f"Не удалось удалить: {e}"
 
 
-def open_path(path: str) -> str:
-    p = _norm(path)
-    if not p.exists():
-        return f"Не найдено: {p}"
-    try:
-        if os.name == "nt":
-            os.startfile(str(p))  # noqa
-        elif platform.system() == "Darwin":
-            subprocess.Popen(["open", str(p)])
-        else:
-            subprocess.Popen(["xdg-open", str(p)])
-        return f"Открыто: {p}"
-    except Exception as e:
-        return f"Не удалось открыть: {e}"
 
 
 # ---------------------------------------------------------------- детали подтверждений
