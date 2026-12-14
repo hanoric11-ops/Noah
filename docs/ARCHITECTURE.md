@@ -17,6 +17,7 @@ Noah — кроссплатформенное настольное прилож�
 Ядра зафиксированы в коде как явный модульный реестр (`noah.cores`): `main` (оркестратор), `supervisor` (надзиратель, изолированный процесс), `selfdev` (саморазвитие EvolutionEngine, изолированный процесс), `usage` (opt-in агрегаты использования, изолированный процесс), `remote` (удалённый доступ/API/синхронизация, отдельный процессный entrypoint), `gateway` (шлюз сообщений/мессенджеров, in-process lifecycle-сервис), `index` (файловая индексация, in-process lifecycle-сервис) и `voice` (голосовой I/O, in-process lifecycle-сервис). Реестр даёт единый контракт описания/статуса ядра без изменения существующих runtime-контрактов.
 При probe (`cores.status probe_health`, `/api/cores?probe=1`) статус может включать безопасные runtime-подсказки (pid/alive/port/profile) из non-secret runtime metadata файлов (`main_runtime.json`, `supervisor_ipc.json`, `selfdev_evolution_runtime.json`, `selfdev_usage_runtime.json`); токены/секреты не экспортируются.
 Внутри main-процесса `CoreKernelManager` (`noah/core_kernel_runtime.py`) держит live-snapshot активных kernel handle (supervisor/selfdev/usage/main) и дополняет probe-статус (`live`/promoted runtime) без изменения IPC/bus/action контрактов. Адаптеры runtime-хендлов (`noah/cores/adapters.py`) унифицируют snapshot-интерфейс для process/in-process ядер.
+Менеджер также ведёт не-secret диагностический контракт: `health_tick()` с ограниченным экспоненциальным backoff опрашивает supervisor/selfdev/usage, `health_report()` возвращает сводку последних успешных/неудачных проверок, а `cores.status` и действие `cores_status()` отдают аддитивные поля `components` (снимки компонентов) и `health` (отчёт менеджера). Owner-only действие `cores_health(tick=False)` (`risk="medium"`) по запросу выполняет безопасный тик или возвращает отчёт без тика. Единые top-level метрики непустоты и простоев (`running`/`ready`/`uptime_s`/`tasks_alive`/`tasks_total`/`guard_ticks`/`last_ok_ts`/`last_error` в `TaskManager.status()`, `uptime_s`/`poll_count`/`error_count`/`last_ok_ts`/`last_error` в `GatewayDaemon.status()`, `queue_size`/`last_error` в `BusClient.status()`) попадают в статус через allowlist `noah/cores/adapters.py`. Все эти поля аддитивны и не содержат секретов, токенов и текста сообщений.
 
 ### Не смешивать ядра-процессы и C++ Native Core
 
@@ -116,6 +117,7 @@ Execution-контур: `selfdev_evolution_worker` общается с осно�
 3. `config.json`, данные в `data/`/`NOAH_DATA_DIR`, схемы SQLite и изоляцию профилей.
 4. Точки входа GUI/CLI, пути упаковки, поведение без необязательных зависимостей и режим работы только на Python.
 5. Проверки Надзирателя, защитные правила и настройки подтверждений.
+6. Диагностические статусы (`cores.status`, `cores_status`, `cores_health`, runtime `status()`): остаются не-secret и аддитивными — новые метрики добавляются новыми полями, существующие не переименовываются и не меняют тип.
 
 ## Очерёдность миграции
 
