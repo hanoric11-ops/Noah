@@ -289,6 +289,88 @@ def fuzzy_score_rows(
         return None
 
 
+def fuzzy_match_rows(
+    query: str,
+    name_lowers: list[str] | tuple[str, ...],
+    exts: list[str] | tuple[str, ...],
+    *,
+    min_length_ratio: float = 0.62,
+    min_ratio: float = 0.72,
+    limit: int = 100,
+) -> dict[str, Any] | None:
+    """Filter rows by fuzzy match via native core.
+
+    Returns {"indices": [row_index, ...], "fallback_needed": bool} or None.
+    """
+    native_fn = getattr(_NAT, "index_fuzzy_match_rows", None)
+    if native_fn is None:
+        return None
+    n = len(name_lowers)
+    if n != len(exts):
+        return None
+    if n == 0 or limit <= 0:
+        return {"indices": [], "fallback_needed": False}
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or n > 0x7FFFFFFF:
+            return None
+
+        def _pack(values):
+            encoded = [str(v).encode("utf-8") for v in values]
+            offsets: list[int] = []
+            lengths: list[int] = []
+            total = 0
+            for b in encoded:
+                if total + len(b) > 0x7FFFFFFF:
+                    return None
+                offsets.append(total)
+                lengths.append(len(b))
+                total += len(b)
+            blob = b"".join(encoded)
+            buf = ctypes.create_string_buffer(blob, len(blob) + 1)
+            off_arr = (ctypes.c_int32 * len(offsets))(*offsets)
+            len_arr = (ctypes.c_int32 * len(lengths))(*lengths)
+            return blob, buf, off_arr, len_arr
+
+        names_pack = _pack(name_lowers)
+        exts_pack = _pack(exts)
+        if names_pack is None or exts_pack is None:
+            return None
+        names_blob, names_buf, name_off, name_len_arr = names_pack
+        exts_blob, exts_buf, ext_off, ext_len_arr = exts_pack
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        out_cap = min(int(limit), n)
+        out_indices = (ctypes.c_int32 * out_cap)()
+        fallback = ctypes.c_int32(0)
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(names_buf, ctypes.c_char_p),
+            len(names_blob),
+            name_off,
+            name_len_arr,
+            ctypes.cast(exts_buf, ctypes.c_char_p),
+            len(exts_blob),
+            ext_off,
+            ext_len_arr,
+            n,
+            float(min_length_ratio),
+            float(min_ratio),
+            int(out_cap),
+            out_indices,
+            int(out_cap),
+            ctypes.byref(fallback),
+        ))
+        if written < 0:
+            return None
+        return {
+            "indices": [int(out_indices[i]) for i in range(min(written, out_cap))],
+            "fallback_needed": bool(fallback.value),
+        }
+    except Exception:
+        return None
+
+
 def name_match_bonus_batch(query: str, candidates: list[str] | tuple[str, ...]) -> list[int] | None:
     """Batch filename match bonus via native core, or None.
 

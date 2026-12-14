@@ -686,6 +686,7 @@ class FileIndex:
         native_ratio_batch_enabled = False
         native_score_batch_enabled = False
         native_score_rows_enabled = False
+        native_match_rows_enabled = False
         try:
             from noah import native_core as native_core_module
 
@@ -695,7 +696,9 @@ class FileIndex:
             native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
             native_score_batch_enabled = bool(native_status.get("index_fuzzy_score_batch_loaded"))
             native_score_rows_enabled = bool(native_status.get("index_fuzzy_score_rows_loaded"))
-            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled or native_score_rows_enabled:
+            native_match_rows_enabled = bool(native_status.get("index_fuzzy_match_rows_loaded"))
+            if (native_prefilter or native_ratio_enabled or native_ratio_batch_enabled
+                    or native_score_batch_enabled or native_score_rows_enabled or native_match_rows_enabled):
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
@@ -705,6 +708,7 @@ class FileIndex:
             native_ratio_batch_enabled = False
             native_score_batch_enabled = False
             native_score_rows_enabled = False
+            native_match_rows_enabled = False
 
         if not native_prefilter:
             row_chunks = (rows,)
@@ -725,6 +729,32 @@ class FileIndex:
             native_scores: list[float] | None = None
             native_bases: list[str] | None = None
             native_row_scores: list[float] | None = None
+
+            # Fastest path: native filter returns matched row indices directly.
+            if native_match_rows_enabled and native_module is not None:
+                try:
+                    name_lows = [(row[6] or "") for row in chunk]
+                    ext_lows = [(row[2] or "") for row in chunk]
+                    mr = native_module.fuzzy_match_rows(
+                        q_low, name_lows, ext_lows,
+                        min_length_ratio=0.62, min_ratio=0.72,
+                        limit=max(1, limit),
+                    )
+                    if mr is not None and not mr.get("fallback_needed"):
+                        for idx in mr.get("indices", []):
+                            if 0 <= idx < len(chunk):
+                                path, name, ext, dir_, size, mtime, nl = chunk[idx]
+                                if nl:
+                                    out.append((path, name, ext, dir_, size, mtime))
+                        if len(out) > limit:
+                            return out
+                        continue
+                    # fallback_needed or None -> fall through to existing paths
+                    if mr is None:
+                        native_match_rows_enabled = False
+                except Exception:
+                    native_match_rows_enabled = False
+
             if native_score_rows_enabled and native_module is not None:
                 try:
                     name_lows = [(row[6] or "") for row in chunk]

@@ -290,3 +290,36 @@ def test_native_fuzzy_score_rows_parity_and_fallback(monkeypatch):
     assert nc.fuzzy_score_rows("abc", ["abc"], [""]) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_fuzzy_match_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_fuzzy_match_rows_loaded"):
+        pytest.skip("index fuzzy match rows native symbol not loaded")
+
+    q = "report"
+    name_lowers = ["report.txt", "notes.txt", "raport.txt", "договор.pdf", "report"]
+    exts = [".txt", ".txt", ".txt", ".pdf", ""]
+    res = nc.fuzzy_match_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72, limit=10)
+    assert res is not None
+    assert res["fallback_needed"] is False
+    # indices 0 (report.txt exact base), 2 (raport fuzzy), 4 (report exact)
+    assert res["indices"] == [0, 2, 4]
+
+    # limit
+    res2 = nc.fuzzy_match_rows(q, name_lowers, exts, min_length_ratio=0.62, min_ratio=0.72, limit=1)
+    assert res2 is not None
+    assert res2["indices"] == [0]
+
+    assert nc.fuzzy_match_rows("abc", [], [], limit=10) == {"indices": [], "fallback_needed": False}
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.fuzzy_match_rows("abc", ["abc"], [""], limit=10) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

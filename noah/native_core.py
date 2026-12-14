@@ -63,6 +63,7 @@ fuzzy_ratio = _index.fuzzy_ratio
 fuzzy_ratio_batch = _index.fuzzy_ratio_batch
 fuzzy_score_batch = _index.fuzzy_score_batch
 fuzzy_score_rows = _index.fuzzy_score_rows
+fuzzy_match_rows = _index.fuzzy_match_rows
 name_match_bonus_batch = _index.name_match_bonus_batch
 count_files_fast = _index.count_files_fast
 dialogue_tokens_native = _text.dialogue_tokens_native
