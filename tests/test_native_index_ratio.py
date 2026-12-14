@@ -323,3 +323,27 @@ def test_native_fuzzy_match_rows_parity_and_fallback(monkeypatch):
     assert nc.fuzzy_match_rows("abc", ["abc"], [""], limit=10) is None
     monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
     nc.reload_native()
+
+
+def test_native_score_search_rows_parity_and_fallback(monkeypatch):
+    import pytest
+    import noah.native_core as nc
+
+    _ensure_built()
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    st = nc.reload_native()
+    if not st.get("index_score_search_rows_loaded"):
+        pytest.skip("index score search rows native symbol not loaded")
+
+    q = "report"
+    candidates = ["report", "report.txt", "my report", "other", ""]
+    got = nc.score_search_rows(q, candidates, base_score=60)
+    assert got == [100, 85, 72, 60, 60]
+
+    assert nc.score_search_rows("abc", [], base_score=10) == []
+
+    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
+    nc.reload_native()
+    assert nc.score_search_rows("abc", ["abc"], base_score=1) is None
+    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
+    nc.reload_native()

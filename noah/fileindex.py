@@ -585,12 +585,17 @@ class FileIndex:
 
         # Optional native batch scorer (lowercased name_low vs q_low).
         native_name_bonus = None
+        native_score_rows = None
         try:
             from noah import native_core as _nc
-            if _nc.native_status().get("index_name_match_bonus_batch_loaded"):
+            _st = _nc.native_status()
+            if _st.get("index_score_search_rows_loaded"):
+                native_score_rows = _nc.score_search_rows
+            if _st.get("index_name_match_bonus_batch_loaded"):
                 native_name_bonus = _nc.name_match_bonus_batch
         except Exception:
             native_name_bonus = None
+            native_score_rows = None
 
         def _row_name_low(row: tuple) -> str:
             # New SQL rows include name_low as 7th column; fuzzy rows may be 6.
@@ -602,8 +607,16 @@ class FileIndex:
             if not rows:
                 return
             nls = [_row_name_low(r) for r in rows]
+            scores: list[int] | None = None
+            if native_score_rows is not None and nls:
+                try:
+                    scores = native_score_rows(q_low, nls, base_score=base_score)
+                    if scores is None or len(scores) != len(rows):
+                        scores = None
+                except Exception:
+                    scores = None
             bonuses: list[int] | None = None
-            if native_name_bonus is not None and nls:
+            if scores is None and native_name_bonus is not None and nls:
                 try:
                     bonuses = native_name_bonus(q_low, nls)
                     if bonuses is None or len(bonuses) != len(rows):
@@ -612,19 +625,22 @@ class FileIndex:
                     bonuses = None
             for idx, row in enumerate(rows):
                 path, name, ext, dir_, size, mtime = row[:6]
-                score = base_score
-                bonus = bonuses[idx] if bonuses is not None else None
-                if bonus is None:
-                    nl = nls[idx]
-                    if nl == q_low:
-                        bonus = 40                        # точное совпадение
-                    elif nl.startswith(q_low):
-                        bonus = 25                        # начало имени
-                    elif f" {q_low}" in f" {nl}":
-                        bonus = 12                        # начало слова внутри имени
-                    else:
-                        bonus = 0
-                score += int(bonus)
+                if scores is not None:
+                    score = int(scores[idx])
+                else:
+                    score = base_score
+                    bonus = bonuses[idx] if bonuses is not None else None
+                    if bonus is None:
+                        nl = nls[idx]
+                        if nl == q_low:
+                            bonus = 40                        # точное совпадение
+                        elif nl.startswith(q_low):
+                            bonus = 25                        # начало имени
+                        elif f" {q_low}" in f" {nl}":
+                            bonus = 12                        # начало слова внутри имени
+                        else:
+                            bonus = 0
+                    score += int(bonus)
                 item = {"path": path, "name": name, "ext": ext,
                         "dir": dir_, "size": size, "mtime": mtime}
                 old = best.get(path)
