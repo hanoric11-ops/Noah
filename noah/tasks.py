@@ -167,6 +167,14 @@ class TaskManager:
                     self.gateway_daemon.start()
             except Exception:
                 pass
+            # Unified kernel-manager health tick (safe/idempotent; backoff-limited).
+            try:
+                from noah.core_kernel_runtime import get_current_kernel_manager
+                km = get_current_kernel_manager()
+                if km is not None:
+                    km.health_tick(("supervisor", "selfdev", "usage"))
+            except Exception:
+                pass
 
     # -------------------------------------------------------------- статусы
     def status(self) -> dict:

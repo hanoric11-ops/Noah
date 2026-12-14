@@ -513,3 +513,47 @@ def test_manager_component_snapshots_use_same_pattern():
     # kernels are still present
     kernels = mgr.snapshots()
     assert "main" in kernels
+
+
+def test_manager_health_tick_backoff_and_recovery(monkeypatch):
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    class FlakyHandle:
+        def __init__(self):
+            self.running = False
+            self.starts = 0
+
+        def start(self):
+            self.starts += 1
+            # fail first time, succeed later
+            if self.starts == 1:
+                return False
+            self.running = True
+            return True
+
+        def close(self):
+            self.running = False
+
+        def status(self):
+            return {"running": self.running, "pid": 1 if self.running else None}
+
+    h = FlakyHandle()
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", h, kind="selfdev", process_isolated=True)
+
+    t = 1000.0
+    r1 = mgr.health_tick(["selfdev"], now=t)
+    assert r1["results"]["selfdev"]["ok"] is False
+    assert h.starts == 1
+    # within backoff -> skipped
+    r2 = mgr.health_tick(["selfdev"], now=t + 1.0)
+    assert r2["results"]["selfdev"].get("skipped") == "backoff"
+    assert h.starts == 1
+    # after backoff -> retry and succeed
+    r3 = mgr.health_tick(["selfdev"], now=t + 20.0)
+    assert r3["results"]["selfdev"]["ok"] is True
+    assert h.starts == 2
+    # now running -> already running, no extra start
+    r4 = mgr.health_tick(["selfdev"], now=t + 21.0)
+    assert r4["results"]["selfdev"]["ok"] is True
+    assert h.starts == 2

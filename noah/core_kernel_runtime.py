@@ -37,6 +37,10 @@ class CoreKernelManager:
         self._meta: dict[str, dict[str, Any]] = {}
         self._started_at = time.time()
         self._component_names: set[str] = set()
+        # Health-tick backoff (no aggressive restart loops).
+        self._health_last_attempt: dict[str, float] = {}
+        self._health_backoff_s: dict[str, float] = {}
+        self._health_failures: dict[str, int] = {}
 
     def _ensure_adapter(self, name: str) -> Any:
         key = str(name or "").strip().lower()
@@ -213,6 +217,42 @@ class CoreKernelManager:
 
     def component_snapshots(self) -> dict[str, dict[str, Any]]:
         return {name: self.snapshot(name) for name in self.component_names()}
+
+    def health_tick(self, names: list[str] | tuple[str, ...] | None = None, *, now: float | None = None) -> dict[str, Any]:
+        """Safe periodic health tick for process kernels.
+
+        - Idempotent: uses ensure_running (no-op if already running).
+        - Backoff on failures (per kernel, capped) to avoid aggressive loops.
+        - Never controls main.
+        """
+        ts = time.time() if now is None else float(now)
+        targets = list(names) if names else ["supervisor", "selfdev", "usage"]
+        results: dict[str, Any] = {}
+        for name in targets:
+            key = str(name or "").strip().lower()
+            if not key or key == "main":
+                continue
+            backoff = float(self._health_backoff_s.get(key, 0.0) or 0.0)
+            last = float(self._health_last_attempt.get(key, 0.0) or 0.0)
+            if backoff > 0 and (ts - last) < backoff:
+                results[key] = {"ok": True, "skipped": "backoff", "backoff_s": backoff, "name": key}
+                continue
+            self._health_last_attempt[key] = ts
+            try:
+                res = self.ensure_running(key)
+            except Exception as e:
+                res = {"ok": False, "name": key, "op": "ensure_running", "error": f"{type(e).__name__}: {e}"}
+            results[key] = res
+            ok = bool(isinstance(res, dict) and res.get("ok"))
+            # noop/already_running/not_startable are ok and should reset backoff.
+            if ok:
+                self._health_failures[key] = 0
+                self._health_backoff_s[key] = 0.0
+            else:
+                fails = int(self._health_failures.get(key, 0) or 0) + 1
+                self._health_failures[key] = fails
+                self._health_backoff_s[key] = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
+        return {"ok": True, "ts": ts, "results": results}
 
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()
