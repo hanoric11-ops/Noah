@@ -409,9 +409,11 @@ def test_panel_ui_invariants_and_fixes():
     src = raw.decode("utf-8")
 
     # 1. Иконки и чипы без текстовых «brain»/«eye» и дублей #chipBtn
+    # (QSS-шаблон вынесен в noah/ui/theme.py — контракт читает его оттуда)
     assert 'QLabel("brain")' not in src
     assert 'QLabel("eye")' not in src
-    assert src.count("QPushButton#chipBtn {") == 1
+    theme_src = (ROOT / "noah" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert theme_src.count("QPushButton#chipBtn {") == 1
     assert "self.PAGE_MEMORY" in src and "edit_btn.clicked.connect(lambda: self._switch_page(self.PAGE_MEMORY))" in src
 
     # 2. Быстрые действия используют реальные action names
@@ -448,8 +450,8 @@ def test_panel_ui_invariants_and_fixes():
     # 7. Ревизия 14 скриншотов: miniGhost, скролл правого блока, WordWrap в Разуме,
     # высокий placeholder sk_steps, current_dir в Проводнике, _sync_avatar_overlap,
     # стиль QTreeView и компактный padding для QLineEdit
-    assert "QPushButton#miniGhost" in src
-    assert "QTreeView {" in src
+    assert "QPushButton#miniGhost" in theme_src
+    assert "QTreeView {" in theme_src
     assert "self.system_skills_status" in src
     assert "self.sk_steps.setFixedHeight(132)" in src
     assert "self.mind_notes_list.setWordWrap(True)" in src
@@ -558,7 +560,8 @@ def test_e2e_audit_panel_and_core_voice_guards(tmp_path, monkeypatch):
         _process_bus_message(core, bus, {"type": tp, "enabled": True, "origin": "panel"})
 
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
-    assert "QComboBox QLineEdit" in panel_src
+    theme_src = (ROOT / "noah" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert "QComboBox QLineEdit" in theme_src  # QSS-шаблон переехал в theme.py
     assert "self.clear_btn.setFixedWidth(320)" not in panel_src
     assert "self.clear_btn.setMinimumWidth(320)" in panel_src
     assert 'out.append((f"{icons.get(' not in panel_src
