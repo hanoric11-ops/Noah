@@ -998,6 +998,30 @@ class GatewayDaemon:
         self.running = False
         self._stop.set()
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for kernel manager / diagnostics."""
+        lp = self.last_poll if isinstance(getattr(self, "last_poll", None), dict) else {}
+        channels = []
+        for k in ("telegram", "discord", "email", "gmail"):
+            v = lp.get(k)
+            if isinstance(v, dict):
+                channels.append(k)
+        ts = lp.get("ts")
+        try:
+            ts = float(ts) if ts is not None else None
+        except Exception:
+            ts = None
+        return {
+            "name": "gateway",
+            "kind": "gateway",
+            "running": bool(getattr(self, "running", False)),
+            "ready": True,
+            "enabled": bool(getattr(self, "running", False)),
+            "interval_s": float(getattr(self, "interval_s", 0.0) or 0.0),
+            "last_poll_ts": ts,
+            "last_poll_channels": channels,
+        }
+
     def _loop(self) -> None:
         # Первая пауза, чтобы службы ядра и шина успели полностью подняться
         if self._stop.wait(4.0):

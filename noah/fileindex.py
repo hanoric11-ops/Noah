@@ -115,6 +115,40 @@ _FUZZY_NATIVE_BATCH_ROWS = 2048  # Bound temporary UTF-8 and ctypes buffers.
 _FUZZY_NATIVE_INITIAL_BATCH_MAX_ROWS = 64  # Preserve early exit for dense matches.
 
 
+_normalize_lower_native = None
+_normalize_lower_loaded = False
+_swap_layout_native = None
+_swap_layout_loaded = False
+_ru_to_lat_native = None
+_ru_to_lat_loaded = False
+_lat_to_ru_native = None
+_lat_to_ru_loaded = False
+_expand_file_query_native = None
+_expand_file_query_loaded = False
+
+
+def _lower_e(text: str) -> str:
+    """Lowercase + ё->е with optional native fast path (safe fallback)."""
+    global _normalize_lower_native, _normalize_lower_loaded
+    s = str(text or "")
+    if not _normalize_lower_loaded:
+        _normalize_lower_loaded = True
+        try:
+            from noah.native_core import normalize_lower_native as _fn
+            _normalize_lower_native = _fn
+        except Exception:
+            _normalize_lower_native = None
+    fn = _normalize_lower_native
+    if fn is not None:
+        try:
+            out = fn(s)
+            if out is not None:
+                return out
+        except Exception:
+            _normalize_lower_native = None
+    return s.lower().replace("ё", "е")
+
+
 def _path_is_within(path: str | Path, root: str | Path) -> bool:
     """Return whether path is lexically beneath root, without touching the filesystem."""
     try:
@@ -154,7 +188,7 @@ _RU_TAILS = ("ами", "ями", "ов", "ев", "ей", "ам", "ям", "ах",
              "ым", "им", "ом", "ем", "у", "ю", "а", "я", "ы", "и", "е", "ь")
 
 
-def _swap_layout(s: str) -> str:
+def _swap_layout_py(s: str) -> str:
     out = []
     for ch in s.lower():
         if ch in _LAYOUT_RU2EN:
@@ -166,11 +200,11 @@ def _swap_layout(s: str) -> str:
     return "".join(out)
 
 
-def _ru_to_lat(s: str) -> str:
+def _ru_to_lat_py(s: str) -> str:
     return "".join(_RU2LAT.get(ch, ch) for ch in s.lower())
 
 
-def _lat_to_ru(s: str) -> str:
+def _lat_to_ru_py(s: str) -> str:
     out, i = [], 0
     low = s.lower()
     while i < len(low):
@@ -183,6 +217,69 @@ def _lat_to_ru(s: str) -> str:
             out.append(_LAT2RU.get(low[i], low[i]))
             i += 1
     return "".join(out)
+
+
+def _swap_layout(s: str) -> str:
+    global _swap_layout_native, _swap_layout_loaded
+    raw = str(s or "")
+    if not _swap_layout_loaded:
+        _swap_layout_loaded = True
+        try:
+            from noah.native_core import swap_layout_native as _fn
+            _swap_layout_native = _fn
+        except Exception:
+            _swap_layout_native = None
+    fn = _swap_layout_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _swap_layout_native = None
+    return _swap_layout_py(raw)
+
+
+def _ru_to_lat(s: str) -> str:
+    global _ru_to_lat_native, _ru_to_lat_loaded
+    raw = str(s or "")
+    if not _ru_to_lat_loaded:
+        _ru_to_lat_loaded = True
+        try:
+            from noah.native_core import ru_to_lat_native as _fn
+            _ru_to_lat_native = _fn
+        except Exception:
+            _ru_to_lat_native = None
+    fn = _ru_to_lat_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _ru_to_lat_native = None
+    return _ru_to_lat_py(raw)
+
+
+def _lat_to_ru(s: str) -> str:
+    global _lat_to_ru_native, _lat_to_ru_loaded
+    raw = str(s or "")
+    if not _lat_to_ru_loaded:
+        _lat_to_ru_loaded = True
+        try:
+            from noah.native_core import lat_to_ru_native as _fn
+            _lat_to_ru_native = _fn
+        except Exception:
+            _lat_to_ru_native = None
+    fn = _lat_to_ru_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _lat_to_ru_native = None
+    return _lat_to_ru_py(raw)
 
 
 def _stems(word: str) -> list[str]:
@@ -198,7 +295,7 @@ def _stems(word: str) -> list[str]:
     return out
 
 
-def expand_query(query: str) -> list[str]:
+def expand_query_py(query: str) -> list[str]:
     """Все разумные варианты поискового запроса (без дублей, порядок важен).
 
     Сюда входят: сам запрос, транслит туда-обратно («кира» ↔ «kira»),
@@ -242,6 +339,28 @@ def expand_query(query: str) -> list[str]:
     if len(first) >= 4 and first.isascii() and first.isalpha():
         add(first + "s")
     return [v for v in out if v][:9]
+
+
+def expand_query(query: str) -> list[str]:
+    """Expand file-search query to variants (native fast path with Python fallback)."""
+    global _expand_file_query_native, _expand_file_query_loaded
+    raw = str(query or "")
+    if not _expand_file_query_loaded:
+        _expand_file_query_loaded = True
+        try:
+            from noah.native_core import expand_file_query_native as _fn
+            _expand_file_query_native = _fn
+        except Exception:
+            _expand_file_query_native = None
+    fn = _expand_file_query_native
+    if fn is not None:
+        try:
+            out = fn(raw)
+            if out is not None:
+                return out
+        except Exception:
+            _expand_file_query_native = None
+    return expand_query_py(raw)
 
 
 class FileIndex:
@@ -373,15 +492,21 @@ class FileIndex:
             finally:
                 self._lock.release()
         idle = getattr(self, "_idle", None)
+        scanning = bool(self._scanning_now
+                        or (self._thread and self._thread.is_alive()
+                            and idle is not None and not idle.is_set()))
         return {
+            "name": "index",
+            "kind": "index",
+            "running": True,  # in-process index object is alive/ready
+            "ready": True,
             "files": int(n),
             "scanned_total": self.scanned,
             "last_scan": self.last_scan,
             "roots": [str(r) for r in self._roots_cache],
+            "roots_count": len(getattr(self, "_roots_cache", []) or []),
             "fts5": self._has_fts5,
-            "scanning": bool(self._scanning_now
-                             or (self._thread and self._thread.is_alive()
-                                 and idle is not None and not idle.is_set())),
+            "scanning": scanning,
         }
 
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
@@ -458,16 +583,48 @@ class FileIndex:
         q_low = variants[0]
         best: dict[str, tuple[int, dict]] = {}
 
+        # Optional native batch scorer (lowercased name_low vs q_low).
+        native_name_bonus = None
+        try:
+            from noah import native_core as _nc
+            if _nc.native_status().get("index_name_match_bonus_batch_loaded"):
+                native_name_bonus = _nc.name_match_bonus_batch
+        except Exception:
+            native_name_bonus = None
+
+        def _row_name_low(row: tuple) -> str:
+            # New SQL rows include name_low as 7th column; fuzzy rows may be 6.
+            if len(row) >= 7 and isinstance(row[6], str):
+                return row[6]
+            return _lower_e(row[1])
+
         def put(rows: list[tuple], base_score: int) -> None:
-            for path, name, ext, dir_, size, mtime in rows:
-                nl = str(name).lower().replace("ё", "е")
+            if not rows:
+                return
+            nls = [_row_name_low(r) for r in rows]
+            bonuses: list[int] | None = None
+            if native_name_bonus is not None and nls:
+                try:
+                    bonuses = native_name_bonus(q_low, nls)
+                    if bonuses is None or len(bonuses) != len(rows):
+                        bonuses = None
+                except Exception:
+                    bonuses = None
+            for idx, row in enumerate(rows):
+                path, name, ext, dir_, size, mtime = row[:6]
                 score = base_score
-                if nl == q_low:
-                    score += 40                        # точное совпадение
-                elif nl.startswith(q_low):
-                    score += 25                        # начало имени
-                elif f" {q_low}" in f" {nl}":
-                    score += 12                        # начало слова внутри имени
+                bonus = bonuses[idx] if bonuses is not None else None
+                if bonus is None:
+                    nl = nls[idx]
+                    if nl == q_low:
+                        bonus = 40                        # точное совпадение
+                    elif nl.startswith(q_low):
+                        bonus = 25                        # начало имени
+                    elif f" {q_low}" in f" {nl}":
+                        bonus = 12                        # начало слова внутри имени
+                    else:
+                        bonus = 0
+                score += int(bonus)
                 item = {"path": path, "name": name, "ext": ext,
                         "dir": dir_, "size": size, "mtime": mtime}
                 old = best.get(path)
@@ -478,7 +635,7 @@ class FileIndex:
             for v in variants:
                 like = f"%{v}%"
                 rows = self._conn.execute(
-                    "SELECT path, name, ext, dir, size, mtime FROM files "
+                    "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
                     "WHERE name_low LIKE ? "
                     "ORDER BY (name_low = ?) DESC, (name_low LIKE ?) DESC, size DESC "
                     "LIMIT ?", (like, v, v + "%", int(limit) * 3)).fetchall()
@@ -487,7 +644,7 @@ class FileIndex:
                 # совпадение по ИМЕНИ ПАПКИ: «кира» → всё, что лежит в Kira/
                 for v in variants:
                     rows = self._conn.execute(
-                        "SELECT path, name, ext, dir, size, mtime FROM files "
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
                         "WHERE dir_low LIKE ? ORDER BY size DESC LIMIT ?",
                         (f"%{v}%", int(limit) * 2)).fetchall()
                     put(rows, 35)
@@ -524,16 +681,29 @@ class FileIndex:
         query_counts = dict(Counter(q_low))
         query_length = len(q_low)
         native_module = None
+        native_prefilter = False
+        native_ratio_enabled = False
+        native_ratio_batch_enabled = False
+        native_score_batch_enabled = False
         try:
             from noah import native_core as native_core_module
 
-            if native_core_module.native_status().get("index_fuzzy_prefilter_loaded"):
+            native_status = native_core_module.native_status()
+            native_prefilter = bool(native_status.get("index_fuzzy_prefilter_loaded"))
+            native_ratio_enabled = bool(native_status.get("index_fuzzy_ratio_loaded"))
+            native_ratio_batch_enabled = bool(native_status.get("index_fuzzy_ratio_batch_loaded"))
+            native_score_batch_enabled = bool(native_status.get("index_fuzzy_score_batch_loaded"))
+            if native_prefilter or native_ratio_enabled or native_ratio_batch_enabled or native_score_batch_enabled:
                 native_module = native_core_module
         except Exception:
             # Native Core is optional; the Python upper-bound path below is exact.
-            pass
+            native_module = None
+            native_prefilter = False
+            native_ratio_enabled = False
+            native_ratio_batch_enabled = False
+            native_score_batch_enabled = False
 
-        if native_module is None:
+        if not native_prefilter:
             row_chunks = (rows,)
         else:
             first_batch_rows = min(
@@ -549,8 +719,9 @@ class FileIndex:
         out: list[tuple] = []
         for chunk_index, chunk in enumerate(row_chunks):
             native_mask: list[bool] | None = None
+            native_scores: list[float] | None = None
             native_bases: list[str] | None = None
-            if native_module is not None and chunk_index > 0:
+            if (native_score_batch_enabled or native_prefilter) and native_module is not None:
                 native_candidates: list[str] = []
                 native_bases = []
                 try:
@@ -560,19 +731,36 @@ class FileIndex:
                             base = nl[: -len(row[2])] if row[2] and nl.endswith(row[2]) else nl
                             native_bases.append(base)
                             native_candidates.extend((base, nl))
-                    native_mask = native_module.fuzzy_upper_bound_mask(
-                        q_low, native_candidates,
-                        min_length_ratio=0.62, min_ratio=0.72,
-                    )
-                    if native_mask is not None and len(native_mask) != len(native_candidates):
-                        native_mask = None
-                    if native_mask is None:
-                        native_module = None
+                    if native_score_batch_enabled:
+                        try:
+                            native_scores = native_module.fuzzy_score_batch(
+                                q_low, native_candidates,
+                                min_length_ratio=0.62, min_ratio=0.72,
+                            )
+                            if native_scores is not None and len(native_scores) != len(native_candidates):
+                                native_scores = None
+                        except Exception:
+                            native_scores = None
+                            native_score_batch_enabled = False
+                    if native_scores is None and native_prefilter:
+                        native_mask = native_module.fuzzy_upper_bound_mask(
+                            q_low, native_candidates,
+                            min_length_ratio=0.62, min_ratio=0.72,
+                        )
+                        if native_mask is not None and len(native_mask) != len(native_candidates):
+                            native_mask = None
+                        if native_mask is None:
+                            # Prefilter unavailable for this batch; keep ratio available.
+                            native_prefilter = False
+                    if native_scores is None and native_mask is None:
+                        native_bases = None
                 except Exception:
                     # A failed optional batch falls back exactly for this and later rows.
                     native_mask = None
+                    native_scores = None
                     native_bases = None
-                    native_module = None
+                    native_prefilter = False
+                    native_score_batch_enabled = False
 
             native_row_index = 0
             for path, name, ext, dir_, size, mtime, nl in chunk:
@@ -581,14 +769,49 @@ class FileIndex:
                 if native_bases is not None:
                     base = native_bases[native_row_index]
                     native_passes = None
-                    if native_mask is not None:
+                    row_scores = None
+                    if native_scores is not None:
+                        score_offset = native_row_index * 2
+                        row_scores = native_scores[score_offset:score_offset + 2]
+                    elif native_mask is not None:
                         mask_offset = native_row_index * 2
                         native_passes = native_mask[mask_offset:mask_offset + 2]
                     native_row_index += 1
                 else:
                     base = nl[: -len(ext)] if ext and nl.endswith(ext) else nl
                     native_passes = None
+                    row_scores = None
                 best = ""
+
+                # Fast path: combined native prefilter+ratio score batch.
+                if row_scores is not None:
+                    for candidate_index, cand in enumerate((base, nl)):
+                        ratio = row_scores[candidate_index] if candidate_index < len(row_scores) else -1.0
+                        if ratio < -1.5:
+                            # -2.0: filtered by upper bound.
+                            continue
+                        if ratio < 0:
+                            # -1.0: invalid slot; fall back for this candidate only.
+                            ratio = None
+                            if native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
+                                try:
+                                    ratio = native_module.fuzzy_ratio(q_low, cand)
+                                except Exception:
+                                    ratio = None
+                                    native_ratio_enabled = False
+                            if ratio is None:
+                                sm.set_seq2(cand)
+                                ratio = sm.ratio()
+                        if ratio >= 0.72:
+                            best = cand
+                            break
+                    if best:
+                        out.append((path, name, ext, dir_, size, mtime))
+                    if len(out) > limit:
+                        return out
+                    continue
+
+                passed: list[str] = []
                 for candidate_index, cand in enumerate((base, nl)):
                     if native_passes is not None:
                         if not native_passes[candidate_index]:
@@ -613,8 +836,36 @@ class FileIndex:
                         # upper bound, computed without building its per-char index.
                         if 2 * common / denominator < 0.72:
                             continue
-                    sm.set_seq2(cand)
-                    if sm.ratio() >= 0.72:
+                    passed.append(cand)
+
+                ratios: list[float] | None = None
+                if passed and native_ratio_batch_enabled and query_length < 200 and native_module is not None:
+                    if all(len(c) < 200 for c in passed):
+                        try:
+                            ratios = native_module.fuzzy_ratio_batch(q_low, passed)
+                            if ratios is None or len(ratios) != len(passed):
+                                ratios = None
+                        except Exception:
+                            ratios = None
+                            native_ratio_batch_enabled = False
+
+                for idx_cand, cand in enumerate(passed):
+                    ratio = None
+                    if ratios is not None:
+                        ratio = ratios[idx_cand]
+                        if ratio < 0:
+                            ratio = None
+                    # Native single-ratio fallback (or when batch unavailable).
+                    if ratio is None and native_ratio_enabled and query_length < 200 and len(cand) < 200 and native_module is not None:
+                        try:
+                            ratio = native_module.fuzzy_ratio(q_low, cand)
+                        except Exception:
+                            ratio = None
+                            native_ratio_enabled = False
+                    if ratio is None:
+                        sm.set_seq2(cand)
+                        ratio = sm.ratio()
+                    if ratio >= 0.72:
                         best = cand
                         break
                 if best:

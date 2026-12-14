@@ -269,7 +269,9 @@ def list_shared_files() -> list[dict]:
 
 _FORBIDDEN_STAGE_NAMES = frozenset({
     "noah.token", "config.json", "secrets.json", ".env", "credentials.json",
-    "supervisor_ipc.json", "access.json",
+    "supervisor_ipc.json", "selfdev_evolution_runtime.json", "selfdev_usage_runtime.json",
+    "main_runtime.json",
+    "access.json",
 })
 _FORBIDDEN_STAGE_EXTS = frozenset({
     ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",
@@ -2317,6 +2319,15 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
+            q = parse_qs(parsed.query)
+            probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
+            cores_payload = {}
+            try:
+                from noah.core_cores_runtime import cores_status_payload
+                cores_payload = cores_status_payload(probe_health=probe)
+            except Exception:
+                cores_payload = {"cores": []}
+            cores_info = cores_payload.get("cores") or []
             self._json(200, {
                 "ok": True,
                 "version": __version__,
@@ -2324,7 +2335,27 @@ class _Handler(BaseHTTPRequestHandler):
                 "actions": len(REGISTRY),
                 "device": self.state._profile.get("device"),
                 "relay": get_relay_status(),
+                "cores": [c.get("name") for c in cores_info],
+                "cores_health": probe,
             })
+            return
+        if parsed.path == "/api/cores":
+            if not self._token_ok(parsed):
+                self._json(401, {"error": "токен"})
+                return
+            q = parse_qs(parsed.query)
+            probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
+            try:
+                from noah.core_cores_runtime import cores_status_payload
+                payload = cores_status_payload(probe_health=probe)
+                self._json(200, {
+                    "ok": True,
+                    "cores": payload.get("cores", []),
+                    "report": payload.get("report", ""),
+                    "probe": probe,
+                })
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": str(exc)})
             return
         if parsed.path == "/api/relay/status":
             if not self._token_ok(parsed):

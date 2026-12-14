@@ -12,7 +12,8 @@ endif
 TARGETS := \
 	$(BUILD_DIR)/noah_native_io$(EXT) \
 	$(BUILD_DIR)/noah_native_index$(EXT) \
-	$(BUILD_DIR)/noah_game_layer$(EXT)
+	$(BUILD_DIR)/noah_game_layer$(EXT) \
+	$(BUILD_DIR)/noah_native_text$(EXT)
 
 .PHONY: all clean
 
@@ -28,6 +29,9 @@ $(BUILD_DIR)/noah_native_index$(EXT): src/noah_native_index.cpp | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
 
 $(BUILD_DIR)/noah_game_layer$(EXT): src/noah_game_layer.cpp | $(BUILD_DIR)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
+
+$(BUILD_DIR)/noah_native_text$(EXT): src/noah_native_text.cpp | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared $< -o $@
 
 clean:

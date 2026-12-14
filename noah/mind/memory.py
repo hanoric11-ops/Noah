@@ -38,8 +38,25 @@ def guess_topic(text: str) -> str:
     return "факт"
 
 
-def _words(text: str) -> list[str]:
+def _words_py(text: str) -> list[str]:
     return re.findall(r"[а-яёa-z0-9]{2,}", str(text or "").lower())
+
+
+def _words(text: str) -> list[str]:
+    """Extract lowercased word tokens (duplicates preserved).
+
+    Uses optional C++ Native Core (noah_native_text) when available, then falls
+    back to the pure-Python implementation with identical semantics.
+    """
+    try:
+        from noah.native_core import extract_words_native
+
+        native = extract_words_native(text)
+        if native is not None:
+            return native
+    except Exception:
+        pass
+    return _words_py(text)
 
 
 class KnowledgeStore:

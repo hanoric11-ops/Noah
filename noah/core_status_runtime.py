@@ -14,6 +14,15 @@ def stats_payload(
     """Собрать единую статистику состояния ядра для панели и чипов Главной."""
     self = core
     time = time_module
+    try:
+        from noah.core_cores_runtime import cores_status_payload
+
+        _cores = cores_status_payload(
+            probe_health=False,
+            kernel_manager=getattr(self, "_kernel_manager", None),
+        ).get("cores", [])
+    except Exception:
+        _cores = []
     _st = self._memory.stats() if self._memory is not None else {}
     _rm = self._reminders.pending(limit=1000) if self._reminders else []
     _acts = len(self._tools_schema) if self._tools_schema else 0
@@ -67,6 +76,7 @@ def stats_payload(
         "screen": _sc,
         "brain": chat_model_label(self),
         "mood_state": _mood_snap,
+        "cores": _cores,
     }
 
 
@@ -113,4 +123,11 @@ def supervisor_report_text(core: Any, *, time_module: Any) -> str:
         pass
     dlp = bool((self._config.get("privacy") or {}).get("block_cloud_on_card_numbers", True))
     lines.append(f"• DLP-защита (блокировка отправки карт в облако): {'вкл' if dlp else 'выкл'}")
+    try:
+        from noah.core_cores_runtime import cores_names
+
+        names = cores_names(probe_health=False)
+        lines.append(f"• Ядра: {len(names)} ({', '.join(names)})")
+    except Exception:
+        pass
     return "\n".join(lines)

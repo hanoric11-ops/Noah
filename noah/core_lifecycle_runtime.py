@@ -68,6 +68,7 @@ def stop_core(
         except Exception:
             pass
         self._supervisor_proc = None
+        self._supervisor_ipc = None
 
     if getattr(self, "_selfdev_evolution", None) is not None:
         try:
@@ -82,6 +83,18 @@ def stop_core(
         except Exception:
             pass
         self._selfdev_usage = None
+    try:
+        km = getattr(self, "_kernel_manager", None)
+        if km is not None:
+            km.clear_handle("selfdev")
+            km.clear_handle("usage")
+            km.clear_handle("supervisor")
+            km.clear_handle("supervisor_proc")
+            km.clear_handle("gateway")
+            km.clear_handle("index")
+            km.clear_handle("voice")
+    except Exception:
+        pass
     for store in (getattr(self, "_personal", None), getattr(self, "_reminders", None)):
         if store is not None:
             try:

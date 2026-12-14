@@ -110,6 +110,12 @@ def initialize_mind(
                 from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
                 client = SelfDevEvolutionCoreClient(data_dir, self._profile)
                 self._selfdev_evolution = client
+                try:
+                    km = getattr(self, "_kernel_manager", None)
+                    if km is not None:
+                        km.set_handle("selfdev", client)
+                except Exception:
+                    pass
                 attach = getattr(self._mind, "set_evolution_core", None)
                 if callable(attach) and not attach(client):
                     journal_log_fn(

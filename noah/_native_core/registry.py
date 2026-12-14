@@ -42,6 +42,10 @@ _NATIVE_ABI_CONTRACTS: dict[str, tuple[str, tuple[str, ...]]] = {
             "noah_game_clamp_frame",
         ),
     ),
+    "noah_native_text": (
+        "noah_text_abi_version",
+        ("noah_text_dialogue_tokens_utf8",),
+    ),
 }
 
 def _load_lib(stem: str, *, build_dir: Path | None = None) -> ctypes.CDLL | None:
@@ -93,7 +97,18 @@ class _NativeRegistry:
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index = None
         self.index_fuzzy_prefilter = None
+        self.index_fuzzy_ratio = None
+        self.index_fuzzy_ratio_batch = None
+        self.index_fuzzy_score_batch = None
+        self.index_name_match_bonus_batch = None
         self.game = None
+        self.text = None
+        self.text_extract_words = None
+        self.text_normalize_lower = None
+        self.text_swap_layout = None
+        self.text_ru_to_lat = None
+        self.text_lat_to_ru = None
+        self.text_expand_file_query = None
         self.reload()
 
     def reload(self) -> None:
@@ -102,6 +117,10 @@ class _NativeRegistry:
         self.io_pcm16le_decimate_to_float32_with_rms = None
         self.io_pcm16le_resample_linear_to_float32_with_rms = None
         self.index_fuzzy_prefilter = None
+        self.index_fuzzy_ratio = None
+        self.index_fuzzy_ratio_batch = None
+        self.index_fuzzy_score_batch = None
+        self.index_name_match_bonus_batch = None
         self.io = _load_lib("noah_native_io")
         if self.io is not None:
             self.io.noah_io_abi_version.restype = ctypes.c_int32
@@ -179,6 +198,55 @@ class _NativeRegistry:
                     uint8_ptr, ctypes.c_int32,
                 ]
                 self.index_fuzzy_prefilter.restype = ctypes.c_int32
+            self.index_fuzzy_ratio = getattr(
+                self.index, "noah_index_fuzzy_ratio_utf8", None,
+            )
+            if self.index_fuzzy_ratio is not None:
+                self.index_fuzzy_ratio.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.index_fuzzy_ratio.restype = ctypes.c_double
+            self.index_fuzzy_ratio_batch = getattr(
+                self.index, "noah_index_fuzzy_ratio_batch_utf8", None,
+            )
+            if self.index_fuzzy_ratio_batch is not None:
+                int32_ptr = ctypes.POINTER(ctypes.c_int32)
+                double_ptr = ctypes.POINTER(ctypes.c_double)
+                self.index_fuzzy_ratio_batch.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                    int32_ptr, int32_ptr, ctypes.c_int32,
+                    double_ptr, ctypes.c_int32,
+                ]
+                self.index_fuzzy_ratio_batch.restype = ctypes.c_int32
+            self.index_fuzzy_score_batch = getattr(
+                self.index, "noah_index_fuzzy_score_batch_utf8", None,
+            )
+            if self.index_fuzzy_score_batch is not None:
+                int32_ptr = ctypes.POINTER(ctypes.c_int32)
+                double_ptr = ctypes.POINTER(ctypes.c_double)
+                self.index_fuzzy_score_batch.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                    int32_ptr, int32_ptr, ctypes.c_int32,
+                    ctypes.c_double, ctypes.c_double,
+                    double_ptr, ctypes.c_int32,
+                ]
+                self.index_fuzzy_score_batch.restype = ctypes.c_int32
+
+            self.index_name_match_bonus_batch = getattr(
+                self.index, "noah_index_name_match_bonus_batch_utf8", None,
+            )
+            if self.index_name_match_bonus_batch is not None:
+                int32_ptr = ctypes.POINTER(ctypes.c_int32)
+                self.index_name_match_bonus_batch.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                    int32_ptr, int32_ptr, ctypes.c_int32,
+                    int32_ptr, ctypes.c_int32,
+                ]
+                self.index_name_match_bonus_batch.restype = ctypes.c_int32
 
         self.game = _load_lib("noah_game_layer")
         if self.game is not None:
@@ -201,6 +269,63 @@ class _NativeRegistry:
             ]
             self.game.noah_game_clamp_frame.restype = None
 
+        self.text = _load_lib("noah_native_text")
+        self.text_extract_words = None
+        self.text_normalize_lower = None
+        self.text_swap_layout = None
+        self.text_ru_to_lat = None
+        self.text_lat_to_ru = None
+        self.text_expand_file_query = None
+        if self.text is not None:
+            self.text.noah_text_abi_version.restype = ctypes.c_int32
+            self.text.noah_text_dialogue_tokens_utf8.argtypes = [
+                ctypes.c_char_p, ctypes.c_int32,
+                ctypes.c_char_p, ctypes.c_int32,
+            ]
+            self.text.noah_text_dialogue_tokens_utf8.restype = ctypes.c_int32
+            self.text_extract_words = getattr(self.text, "noah_text_extract_words_utf8", None)
+            if self.text_extract_words is not None:
+                self.text_extract_words.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_extract_words.restype = ctypes.c_int32
+            self.text_normalize_lower = getattr(self.text, "noah_text_normalize_lower_utf8", None)
+            if self.text_normalize_lower is not None:
+                self.text_normalize_lower.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_normalize_lower.restype = ctypes.c_int32
+            self.text_swap_layout = getattr(self.text, "noah_text_swap_layout_utf8", None)
+            if self.text_swap_layout is not None:
+                self.text_swap_layout.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_swap_layout.restype = ctypes.c_int32
+            self.text_ru_to_lat = getattr(self.text, "noah_text_ru_to_lat_utf8", None)
+            if self.text_ru_to_lat is not None:
+                self.text_ru_to_lat.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_ru_to_lat.restype = ctypes.c_int32
+            self.text_lat_to_ru = getattr(self.text, "noah_text_lat_to_ru_utf8", None)
+            if self.text_lat_to_ru is not None:
+                self.text_lat_to_ru.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_lat_to_ru.restype = ctypes.c_int32
+            self.text_expand_file_query = getattr(self.text, "noah_text_expand_file_query_utf8", None)
+            if self.text_expand_file_query is not None:
+                self.text_expand_file_query.argtypes = [
+                    ctypes.c_char_p, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                self.text_expand_file_query.restype = ctypes.c_int32
+
 _NAT = _NativeRegistry()
 
 def native_status() -> dict[str, Any]:
@@ -212,6 +337,17 @@ def native_status() -> dict[str, Any]:
         "io_pcm16le_resample_loaded": _NAT.io_pcm16le_resample_linear_to_float32_with_rms is not None,
         "index_loaded": _NAT.index is not None,
         "index_fuzzy_prefilter_loaded": _NAT.index_fuzzy_prefilter is not None,
+        "index_fuzzy_ratio_loaded": _NAT.index_fuzzy_ratio is not None,
+        "index_fuzzy_ratio_batch_loaded": getattr(_NAT, 'index_fuzzy_ratio_batch', None) is not None,
+        "index_fuzzy_score_batch_loaded": getattr(_NAT, 'index_fuzzy_score_batch', None) is not None,
+        "index_name_match_bonus_batch_loaded": getattr(_NAT, 'index_name_match_bonus_batch', None) is not None,
         "game_loaded": _NAT.game is not None,
+        "text_loaded": _NAT.text is not None,
+        "text_extract_words_loaded": _NAT.text_extract_words is not None,
+        "text_normalize_lower_loaded": _NAT.text_normalize_lower is not None,
+        "text_swap_layout_loaded": getattr(_NAT, 'text_swap_layout', None) is not None,
+        "text_ru_to_lat_loaded": getattr(_NAT, 'text_ru_to_lat', None) is not None,
+        "text_lat_to_ru_loaded": getattr(_NAT, 'text_lat_to_ru', None) is not None,
+        "text_expand_file_query_loaded": getattr(_NAT, 'text_expand_file_query', None) is not None,
         "build_dir": str(_NATIVE_BUILD),
     }

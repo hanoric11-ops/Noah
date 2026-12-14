@@ -114,7 +114,43 @@ def process_non_chat_message(
             scoped_mgr.record_turn(scope, "tool_call", f"{tool_name}(arguments={tool_args})", brain="main")
             scoped_mgr.record_turn(scope, "tool_response", str(result), brain="main")
 
-    elif msg_type in ("vision", "file", "clipboard", "supervisor.host_add", "supervisor.host_remove") and scope is not None and scope.tier != "owner":
+    elif msg_type == "cores.status":
+        try:
+            from noah.core_cores_runtime import cores_status_payload
+
+            result = cores_status_payload(
+                content,
+                kernel_manager=getattr(self, "_kernel_manager", None),
+            )
+        except Exception as exc:
+            result = {"status": "error", "message": f"cores.status: {exc}"}
+
+    elif msg_type == "cores.control":
+        try:
+            if scope is not None and scope.tier != "owner":
+                result = {"status": "denied", "message": "Операция cores.control доступна только владельцу."}
+            else:
+                name = str((content or {}).get("name") or "").strip().lower()
+                op = str((content or {}).get("op") or "status").strip().lower()
+                allowed_names = {"main", "supervisor", "selfdev", "usage", "gateway", "index", "voice", "remote"}
+                allowed_ops = {"status", "start", "stop", "restart", "ensure_running"}
+                if name not in allowed_names:
+                    result = {"status": "error", "message": f"cores.control: unknown kernel '{name}'"}
+                elif op not in allowed_ops:
+                    result = {"status": "error", "message": f"cores.control: unsupported op '{op}'"}
+                else:
+                    km = getattr(self, "_kernel_manager", None)
+                    if km is None:
+                        result = {"status": "error", "message": "cores.control: kernel manager unavailable"}
+                    else:
+                        result = km.control_kernel(name, op)
+                        if isinstance(result, dict):
+                            result.setdefault("status", "ok" if result.get("ok") else "error")
+                            result.setdefault("type", "cores.control")
+        except Exception as exc:
+            result = {"status": "error", "message": f"cores.control: {exc}"}
+
+    elif msg_type in ("vision", "file", "clipboard", "supervisor.host_add", "supervisor.host_remove", "cores.control") and scope is not None and scope.tier != "owner":
         result = {"status": "denied",
                   "message": f"Операция «{msg_type}» доступна только владельцу."}
 

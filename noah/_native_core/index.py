@@ -76,6 +76,187 @@ def fuzzy_upper_bound_mask(
         # Any encoding/ctypes/native issue should leave the Python path intact.
         return None
 
+def fuzzy_ratio(a: str, b: str) -> float | None:
+    """Ratcliff-Obershelp similarity ratio via native core, or None.
+
+    Equivalent to ``difflib.SequenceMatcher(None, a, b).ratio()`` when
+    autojunk has no effect (short strings, < 200 chars). Returns None when the
+    optional native symbol is unavailable or inputs cannot be processed.
+    """
+    native_fn = getattr(_NAT, "index_fuzzy_ratio", None)
+    if native_fn is None:
+        return None
+    try:
+        a_bytes = str(a).encode("utf-8")
+        b_bytes = str(b).encode("utf-8")
+        res = float(native_fn(a_bytes, len(a_bytes), b_bytes, len(b_bytes)))
+        if res < 0.0:
+            return None
+        return res
+    except Exception:
+        return None
+
+
+def fuzzy_ratio_batch(query: str, candidates: list[str] | tuple[str, ...]) -> list[float] | None:
+    """Batch Ratcliff-Obershelp ratios via native core, or None.
+
+    Returns one ratio per candidate (or -1.0 for an invalid candidate slot).
+    Returns None when the optional native symbol is unavailable or inputs
+    cannot be processed safely; callers should fall back to Python.
+    """
+    native_fn = getattr(_NAT, "index_fuzzy_ratio_batch", None)
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_double * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.c_char_p),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [float(v) for v in output]
+    except Exception:
+        return None
+
+
+def fuzzy_score_batch(
+    query: str,
+    candidates: list[str] | tuple[str, ...],
+    *,
+    min_length_ratio: float = 0.62,
+    min_ratio: float = 0.72,
+) -> list[float] | None:
+    """Combined prefilter+ratio batch via native core, or None.
+
+    For each candidate returns:
+      -2.0  filtered out by upper bound (no exact ratio computed)
+      -1.0  invalid candidate/input
+      >=0.0 exact Ratcliff-Obershelp ratio (passed upper bound)
+
+    Returns None when the optional native symbol is unavailable or inputs
+    cannot be processed safely; callers should fall back to Python.
+    """
+    native_fn = getattr(_NAT, "index_fuzzy_score_batch", None)
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_double * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.c_char_p),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            float(min_length_ratio),
+            float(min_ratio),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [float(v) for v in output]
+    except Exception:
+        return None
+
+
+def name_match_bonus_batch(query: str, candidates: list[str] | tuple[str, ...]) -> list[int] | None:
+    """Batch filename match bonus via native core, or None.
+
+    For each candidate returns: 40 exact, 25 prefix, 12 word-boundary, 0 none.
+    """
+    native_fn = getattr(_NAT, "index_name_match_bonus_batch", None)
+    if native_fn is None:
+        return None
+    if not candidates:
+        return []
+    try:
+        query_bytes = str(query).encode("utf-8")
+        if len(query_bytes) > 0x7FFFFFFF or len(candidates) > 0x7FFFFFFF:
+            return None
+        encoded = [str(candidate).encode("utf-8") for candidate in candidates]
+        offsets: list[int] = []
+        lengths: list[int] = []
+        total_bytes = 0
+        for value in encoded:
+            if total_bytes + len(value) > 0x7FFFFFFF:
+                return None
+            offsets.append(total_bytes)
+            lengths.append(len(value))
+            total_bytes += len(value)
+        blob = b"".join(encoded)
+        query_buffer = ctypes.create_string_buffer(query_bytes, len(query_bytes) + 1)
+        candidates_buffer = ctypes.create_string_buffer(blob, len(blob) + 1)
+        offset_array = (ctypes.c_int32 * len(offsets))(*offsets)
+        length_array = (ctypes.c_int32 * len(lengths))(*lengths)
+        output = (ctypes.c_int32 * len(candidates))()
+        written = int(native_fn(
+            ctypes.cast(query_buffer, ctypes.c_char_p),
+            len(query_bytes),
+            ctypes.cast(candidates_buffer, ctypes.c_char_p),
+            len(blob),
+            offset_array,
+            length_array,
+            len(candidates),
+            output,
+            len(candidates),
+        ))
+        if written != len(candidates):
+            return None
+        return [int(v) for v in output]
+    except Exception:
+        return None
+
+
 def count_files_fast(root: str | Path, max_depth: int = 0) -> int:
     p = Path(root)
     if not p.is_dir():

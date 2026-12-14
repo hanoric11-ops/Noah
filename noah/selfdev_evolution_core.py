@@ -154,6 +154,23 @@ class SelfDevEvolutionCoreClient:
         proc = self._proc
         return proc.pid if proc is not None and proc.poll() is None else None
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for the kernel manager."""
+        proc = self._proc
+        pid = proc.pid if proc is not None and proc.poll() is None else None
+        return {
+            "name": "selfdev",
+            "kind": "evolution",
+            "managed": True,
+            "running": bool(pid is not None),
+            "pid": pid,
+            "profile": self.profile,
+            "closed": bool(self._closed),
+            "start_failures": int(getattr(self, "_start_failures", 0) or 0),
+            "restart_pending": bool(getattr(self, "_restart_not_before", 0.0) > time.monotonic()),
+            "usage_enabled": bool(getattr(self, "_usage_enabled", False)),
+        }
+
     def set_usage_provider(
         self, provider: Callable[..., list[dict]] | None,
     ) -> None:
@@ -178,6 +195,53 @@ class SelfDevEvolutionCoreClient:
         env["NOAH_DATA_DIR"] = str(self._data_dir)
         env["PYTHONUNBUFFERED"] = "1"
         return env
+
+    def _runtime_meta_path(self) -> Path:
+        return self._data_dir / "selfdev_evolution_runtime.json"
+
+    def _write_runtime_meta(self, proc: subprocess.Popen) -> None:
+        meta = {
+            "core": "selfdev",
+            "kind": "evolution",
+            "protocol": EVOLUTION_PROTOCOL,
+            "protocol_version": EVOLUTION_PROTOCOL_VERSION,
+            "pid": int(proc.pid),
+            "profile": self.profile,
+            "started_at": time.time(),
+            "data_dir": str(self._data_dir),
+        }
+        path = self._runtime_meta_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            tmp.replace(path)
+        except Exception:
+            pass
+
+    def _remove_runtime_meta(self, *, expected_pid: int | None = None) -> None:
+        path = self._runtime_meta_path()
+        try:
+            if not path.exists():
+                return
+            if expected_pid is not None:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        pid = data.get("pid")
+                        if pid is not None and int(pid) != int(expected_pid):
+                            return
+                except Exception:
+                    # If unreadable, fall through and remove only our own best effort.
+                    pass
+            path.unlink()
+        except Exception:
+            pass
 
     def _spawn(self) -> bool:
         args = ["--data-dir", str(self._data_dir), "--profile", self.profile]
@@ -508,6 +572,9 @@ class SelfDevEvolutionCoreClient:
             self._record_start_failure()
             return False
         self._reset_start_backoff()
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            self._write_runtime_meta(proc)
         return True
 
     def start(self) -> bool:
@@ -796,12 +863,21 @@ class SelfDevEvolutionCoreClient:
             self._proc = None
             self._reader = None
             self._proc_grouped = False
+        self._remove_runtime_meta(expected_pid=getattr(proc, "pid", None))
         return proc.poll() is not None
 
     def close(self) -> None:
         with self._lifecycle_lock:
             self._closed = True
             self._stop_locked()
+
+    def restart(self) -> bool:
+        """Stop worker and start a fresh one (clears closed state)."""
+        with self._lifecycle_lock:
+            self._stop_locked(force=True)
+            self._closed = False
+            self._reset_start_backoff()
+            return self._ensure_started_locked()
 
     def __enter__(self) -> "SelfDevEvolutionCoreClient":
         return self

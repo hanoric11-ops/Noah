@@ -85,6 +85,56 @@ def initialize_infrastructure(
             adapt_whitelist_from_config(self._config, who="core_startup")
         except Exception:
             pass
+        try:
+            km = getattr(self, "_kernel_manager", None)
+            if km is not None:
+                km.set_handle("supervisor", self._supervisor_ipc)
+                km.set_handle("supervisor_proc", self._supervisor_proc)
+
+                def _supervisor_stop():
+                    proc = getattr(self, "_supervisor_proc", None)
+                    if proc is not None:
+                        try:
+                            if proc.poll() is None:
+                                proc.terminate()
+                        except Exception:
+                            pass
+                    self._supervisor_proc = None
+                    # keep ipc client reference stale-safe; will be replaced on start
+                    self._supervisor_ipc = None
+                    try:
+                        km.set_handle("supervisor_proc", None)
+                        km.set_handle("supervisor", None)
+                    except Exception:
+                        pass
+                    return {"ok": True}
+
+                def _supervisor_start():
+                    # If already alive, don't spawn duplicate.
+                    proc = getattr(self, "_supervisor_proc", None)
+                    if proc is not None:
+                        try:
+                            if proc.poll() is None:
+                                return {"ok": True, "already_running": True}
+                        except Exception:
+                            pass
+                    client = self._connect_isolated_supervisor(data_dir)
+                    self._supervisor_ipc = client
+                    try:
+                        km.set_handle("supervisor", self._supervisor_ipc)
+                        km.set_handle("supervisor_proc", self._supervisor_proc)
+                    except Exception:
+                        pass
+                    return {"ok": client is not None}
+
+                try:
+                    adapter = km._ensure_adapter("supervisor")  # internal but within our runtime
+                    if hasattr(adapter, "set_controller"):
+                        adapter.set_controller(start_fn=_supervisor_start, stop_fn=_supervisor_stop)
+                except Exception:
+                    pass
+        except Exception:
+            pass
     except Exception as exc:
         journal_log_fn(
             "ядро",
@@ -153,6 +203,16 @@ def initialize_infrastructure(
         try:
             from noah.actions.files import set_file_index
             set_file_index(self._fileindex)
+        except Exception:
+            pass
+        try:
+            km = getattr(self, "_kernel_manager", None)
+            if km is not None and self._fileindex is not None:
+                from noah.cores.adapters import ReadOnlyHandleAdapter
+                km.register_adapter(ReadOnlyHandleAdapter(
+                    "index", self._fileindex, kind="index", process_isolated=False,
+                    entrypoint="noah.fileindex:FileIndex", protocol="internal",
+                ))
         except Exception:
             pass
     except Exception as exc:

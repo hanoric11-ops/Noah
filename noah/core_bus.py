@@ -90,6 +90,9 @@ _KNOWN_TYPES = frozenset((
     # поддержка ПО: диагностика и письма разработчику
     "support.status", "support.preview", "support.send",
     "support.flush", "support.clear", "support.save_settings",
+    # модульный реестр ядер (main/supervisor/selfdev/usage/remote)
+    "cores.status",
+    "cores.control",
 ))
 
 

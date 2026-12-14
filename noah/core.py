@@ -206,6 +206,13 @@ class NoahCore:
     
     def __init__(self, port=None):
         _data_dir = self._initialize_storage()
+        self._data_dir = _data_dir
+        self._write_main_runtime_meta()
+        try:
+            from noah.core_kernel_runtime import install_core_kernel_manager
+            install_core_kernel_manager(self)
+        except Exception:
+            self._kernel_manager = None
         self._handlers: dict[str, Callable] = {}
         # v0.30.0 «Пути данных — один источник правды» (аудит п.1.4):
         # папка данных ОДНА — из noah/paths.py::app_data_dir (data/ рядом
@@ -363,8 +370,76 @@ class NoahCore:
             os_module=os,
         )
 
+    def _main_runtime_meta_path(self):
+        data_dir = getattr(self, "_data_dir", None)
+        if data_dir is None:
+            try:
+                from noah.paths import app_data_dir
+                data_dir = Path(app_data_dir())
+            except Exception:
+                return None
+        return Path(data_dir) / "main_runtime.json"
+
+    def _write_main_runtime_meta(self) -> None:
+        import json as _json
+        path = self._main_runtime_meta_path()
+        if path is None:
+            return
+        meta = {
+            "core": "main",
+            "kind": "main",
+            "protocol": "noah.bus",
+            "protocol_version": 1,
+            "pid": os.getpid(),
+            "started_at": time.time(),
+            "data_dir": str(getattr(self, "_data_dir", "") or ""),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            tmp.replace(path)
+        except Exception:
+            pass
+
+    def _remove_main_runtime_meta(self) -> None:
+        import json as _json
+        path = self._main_runtime_meta_path()
+        if path is None:
+            return
+        try:
+            if not path.exists():
+                return
+            try:
+                data = _json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    pid = data.get("pid")
+                    if pid is not None and int(pid) != int(os.getpid()):
+                        return
+            except Exception:
+                pass
+            path.unlink()
+        except Exception:
+            pass
+
     def stop(self) -> None:
         """Остановить ядро Noah."""
+        try:
+            self._remove_main_runtime_meta()
+        except Exception:
+            pass
+        try:
+            from noah.core_kernel_runtime import get_current_kernel_manager, set_current_kernel_manager
+            mgr = getattr(self, "_kernel_manager", None)
+            if mgr is not None and get_current_kernel_manager() is mgr:
+                set_current_kernel_manager(None)
+        except Exception:
+            pass
         _stop_core_runtime(
             self,
             journal_log_fn=journal_log,

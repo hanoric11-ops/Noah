@@ -23,7 +23,7 @@ _DWI_STOP = frozenset({
 })
 
 
-def _dialogue_tokens(text: str) -> list[str]:
+def _dialogue_tokens_py(text: str) -> list[str]:
     """Извлечь нормализованные слова и 4-буквенные стемы для быстрого индекса."""
     raw = str(text or "").lower().replace("ё", "е")
     seen: list[str] = []
@@ -43,6 +43,23 @@ def _dialogue_tokens(text: str) -> list[str]:
         if len(seen) >= 120:
             break
     return seen
+
+
+def _dialogue_tokens(text: str) -> list[str]:
+    """Извлечь нормализованные слова и 4-буквенные стемы для быстрого индекса.
+
+    Uses the optional C++ Native Core (noah_native_text) when available, then
+    falls back to the pure-Python implementation with identical semantics.
+    """
+    try:
+        from noah.native_core import dialogue_tokens_native
+
+        native = dialogue_tokens_native(text)
+        if native is not None:
+            return native
+    except Exception:
+        pass
+    return _dialogue_tokens_py(text)
 
 
 class Memory:

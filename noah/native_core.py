@@ -44,7 +44,7 @@ def native_status() -> dict[str, Any]:
     return status
 
 
-from ._native_core import audio as _audio, game as _game, index as _index  # noqa: E402
+from ._native_core import audio as _audio, game as _game, index as _index, text as _text  # noqa: E402
 
 _ctypes_i16_array = _audio._ctypes_i16_array
 _numpy_rms_pcm16le_if_loaded = _audio._numpy_rms_pcm16le_if_loaded
@@ -59,4 +59,15 @@ smooth_pos = _game.smooth_pos
 clamp_frame = _game.clamp_frame
 fast_fnv1a = _index.fast_fnv1a
 fuzzy_upper_bound_mask = _index.fuzzy_upper_bound_mask
+fuzzy_ratio = _index.fuzzy_ratio
+fuzzy_ratio_batch = _index.fuzzy_ratio_batch
+fuzzy_score_batch = _index.fuzzy_score_batch
+name_match_bonus_batch = _index.name_match_bonus_batch
 count_files_fast = _index.count_files_fast
+dialogue_tokens_native = _text.dialogue_tokens_native
+extract_words_native = _text.extract_words_native
+normalize_lower_native = _text.normalize_lower_native
+swap_layout_native = _text.swap_layout_native
+ru_to_lat_native = _text.ru_to_lat_native
+lat_to_ru_native = _text.lat_to_ru_native
+expand_file_query_native = _text.expand_file_query_native

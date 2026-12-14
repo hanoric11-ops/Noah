@@ -300,6 +300,16 @@ def serve_forever(
     # после старта и не зависят от открытой панели.
     voice = VoiceService(core._config, bus.send, local_dispatch=inbox.put)
     core.voice = voice
+    try:
+        km = getattr(core, "_kernel_manager", None)
+        if km is not None:
+            from noah.cores.adapters import ReadOnlyHandleAdapter
+            km.register_adapter(ReadOnlyHandleAdapter(
+                "voice", voice, kind="voice", process_isolated=False,
+                entrypoint="noah.core_voice_runtime:VoiceService", protocol="internal",
+            ))
+    except Exception:
+        pass
 
     label = _chat_model_label(core)
     journal_log("ядро", "serve_started",
@@ -335,6 +345,13 @@ def serve_forever(
                     core=core,
                     on_notice=_on_gateway_notice,
                 )
+                try:
+                    km = getattr(core, "_kernel_manager", None)
+                    if km is not None:
+                        km.register("gateway", core._tasks.gateway_daemon, kind="gateway", process_isolated=False,
+                                    entrypoint="noah.gateway:GatewayDaemon", protocol="internal")
+                except Exception:
+                    pass
             core._tasks.start(version=core._config.get("_version", ""))
             journal_log("ядро", "tasks_started",
                         detail="менеджер задач запущен (systemwatch, "

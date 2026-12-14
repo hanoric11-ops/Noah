@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,26 @@ class SelfDevCoreClient:
     def running(self) -> bool:
         proc = self._proc
         return bool(proc is not None and proc.poll() is None)
+
+    @property
+    def pid(self) -> int | None:
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for the kernel manager."""
+        return {
+            "name": "usage",
+            "kind": "usage_patterns",
+            "managed": True,
+            "running": self.running,
+            "pid": self.pid,
+            "profile": self._profile,
+            "enabled": bool(self.enabled),
+            "paused": bool(self.paused),
+            "monitor_os": bool(self.monitor_os),
+            "closed": bool(getattr(self, "_closed", False)),
+        }
 
     def _db_path_for(self, profile: str) -> Path:
         profile_key = hashlib.sha256(
@@ -299,6 +320,54 @@ class SelfDevCoreClient:
         env["NOAH_DATA_DIR"] = str(data_dir)
         return env
 
+    def _runtime_meta_path(self) -> Path:
+        return self._data_dir / "selfdev_usage_runtime.json"
+
+    def _write_runtime_meta(self, proc: subprocess.Popen) -> None:
+        meta = {
+            "core": "usage",
+            "kind": "usage_patterns",
+            "protocol": PROTOCOL,
+            "protocol_version": PROTOCOL_VERSION,
+            "pid": int(proc.pid),
+            "profile": self._profile,
+            "started_at": time.time(),
+            "db_path": str(self.db_path),
+            "monitor_os_apps": bool(self.monitor_os),
+            "enabled": bool(self.enabled),
+        }
+        path = self._runtime_meta_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            tmp.replace(path)
+        except Exception:
+            pass
+
+    def _remove_runtime_meta(self, *, expected_pid: int | None = None) -> None:
+        path = self._runtime_meta_path()
+        try:
+            if not path.exists():
+                return
+            if expected_pid is not None:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        pid = data.get("pid")
+                        if pid is not None and int(pid) != int(expected_pid):
+                            return
+                except Exception:
+                    pass
+            path.unlink()
+        except Exception:
+            pass
+
     def _spawn(self) -> bool:
         args = [
             "--db-path", str(self.db_path),
@@ -445,6 +514,9 @@ class SelfDevCoreClient:
             settings = self._worker_settings(paused_override=paused_override)
             if (self._exchange("configure", settings, wait=True) is not None
                     and self._exchange("ping", {}, wait=True) is not None):
+                proc = self._proc
+                if proc is not None and proc.poll() is None:
+                    self._write_runtime_meta(proc)
                 return True
             self._stop_locked(force=True)
             return False
@@ -583,13 +655,22 @@ class SelfDevCoreClient:
         reader = self._reader
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=0.5)
+        stopped_pid = getattr(proc, "pid", None)
         self._proc = None
         self._reader = None
+        self._remove_runtime_meta(expected_pid=stopped_pid)
 
     def close(self) -> None:
         with self._lifecycle_lock:
             self._closed = True
             self._stop_locked()
+
+    def restart(self) -> bool:
+        """Stop worker and start a fresh one (clears closed state)."""
+        with self._lifecycle_lock:
+            self._stop_locked(force=True)
+            self._closed = False
+            return self._ensure_started()
 
     def __enter__(self) -> "SelfDevCoreClient":
         return self
