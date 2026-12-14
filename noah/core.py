@@ -101,6 +101,7 @@ from noah.core_confirmation_runtime import (
     request_confirm_via_bus as _request_confirm_via_bus_runtime,
     resolve_confirm_response as _resolve_confirm_response_runtime,
     save_action_override as _save_action_override_runtime,
+    save_action_override_to_config as _save_action_override_to_config_runtime,
 )
 from noah.core_file_runtime import (
     files_action as _files_action_runtime,
@@ -108,6 +109,11 @@ from noah.core_file_runtime import (
     open_path as _open_path_runtime,
 )
 from noah.core_init_runtime import initialize_core_storage as _initialize_core_storage_runtime
+from noah.core_runtime_meta_runtime import (
+    remove_main_runtime_meta as _remove_main_runtime_meta_runtime,
+    runtime_meta_path as _runtime_meta_path_runtime,
+    write_main_runtime_meta as _write_main_runtime_meta_runtime,
+)
 from noah.core_integrations_runtime import initialize_integrations as _initialize_integrations_runtime
 from noah.core_infrastructure_runtime import (
     connect_isolated_supervisor as _connect_isolated_supervisor_runtime,
@@ -176,10 +182,12 @@ def _migrate_mind_db(data_dir) -> None:
 
 def _save_action_override_to_config(name: str, approved: bool) -> dict:
     """Сохранить политику подтверждения действия ('safe' / 'deny') в config.json."""
-    cfg = load_config()
-    cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = "safe" if approved else "deny"
-    save_config(cfg)
-    return cfg
+    return _save_action_override_to_config_runtime(
+        name,
+        approved,
+        load_config_fn=load_config,
+        save_config_fn=save_config,
+    )
 
 
 def _needs_russian_retry(reply: str, user_text: str, want_lang: str = "ru") -> bool:
@@ -371,61 +379,27 @@ class NoahCore:
         )
 
     def _main_runtime_meta_path(self):
-        data_dir = getattr(self, "_data_dir", None)
-        if data_dir is None:
-            try:
-                from noah.paths import app_data_dir
-                data_dir = Path(app_data_dir())
-            except Exception:
-                return None
-        return Path(data_dir) / "main_runtime.json"
+        """Compatibility facade for the main_runtime.json location."""
+        return _runtime_meta_path_runtime(
+            self,
+            path_class=Path,
+            app_data_dir_fn=app_data_dir,
+        )
 
     def _write_main_runtime_meta(self) -> None:
-        import json as _json
-        path = self._main_runtime_meta_path()
-        if path is None:
-            return
-        meta = {
-            "core": "main",
-            "kind": "main",
-            "protocol": "noah.bus",
-            "protocol_version": 1,
-            "pid": os.getpid(),
-            "started_at": time.time(),
-            "data_dir": str(getattr(self, "_data_dir", "") or ""),
-        }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            if os.name != "nt":
-                try:
-                    os.chmod(tmp, 0o600)
-                except OSError:
-                    pass
-            tmp.replace(path)
-        except Exception:
-            pass
+        """Compatibility facade for the atomic main_runtime.json write."""
+        return _write_main_runtime_meta_runtime(
+            self,
+            os_module=os,
+            time_module=time,
+        )
 
     def _remove_main_runtime_meta(self) -> None:
-        import json as _json
-        path = self._main_runtime_meta_path()
-        if path is None:
-            return
-        try:
-            if not path.exists():
-                return
-            try:
-                data = _json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    pid = data.get("pid")
-                    if pid is not None and int(pid) != int(os.getpid()):
-                        return
-            except Exception:
-                pass
-            path.unlink()
-        except Exception:
-            pass
+        """Compatibility facade for the pid-guarded main_runtime.json removal."""
+        return _remove_main_runtime_meta_runtime(
+            self,
+            os_module=os,
+        )
 
     def stop(self) -> None:
         """Остановить ядро Noah."""
@@ -507,29 +481,12 @@ class NoahCore:
 
     def _collect_proactive_context(self) -> dict:
         """Собрать срез обстановки для проактивной заботы (ПК, задачи, экран, привычки, полноэкран)."""
-        def _fullscreen_probe() -> bool:
-            try:
-                from noah.ui.window_perch import (
-                    ScreenBounds,
-                    enumerate_desktop_windows,
-                    is_fullscreen_app_active,
-                )
-                wins = enumerate_desktop_windows()
-                if not wins:
-                    return False
-                max_r = max(w.right for w in wins)
-                max_b = max(w.bottom for w in wins)
-                min_l = min(w.left for w in wins)
-                min_t = min(w.top for w in wins)
-                if max_r - min_l >= 800 and max_b - min_t >= 600:
-                    return bool(is_fullscreen_app_active(
-                        wins, ScreenBounds(min_l, min_t, max_r, max_b)
-                    ))
-            except Exception:
-                pass
-            return False
-
-        return collect_proactive_context(self, fullscreen_probe=_fullscreen_probe)
+        try:
+            from noah.ui.window_perch import probe_fullscreen_context
+            probe = probe_fullscreen_context
+        except Exception:  # pragma: no cover - probe is strictly best-effort
+            probe = lambda: False
+        return collect_proactive_context(self, fullscreen_probe=probe)
 
     def _poll_due_reminders(self, bus) -> None:
         """Проверить наступившие напоминания, занести в архив и отправить уведомление."""

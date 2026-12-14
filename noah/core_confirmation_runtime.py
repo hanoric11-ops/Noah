@@ -50,6 +50,25 @@ def list_pending_confirms(core: Any) -> list[dict]:
         return pending
 
 
+def save_action_override_to_config(
+    name: str,
+    approved: bool,
+    *,
+    load_config_fn: Callable[..., Any],
+    save_config_fn: Callable[..., Any],
+) -> dict:
+    """Persist a raw 'safe'/'deny' action policy into config.json.
+
+    Unlike :func:`save_action_override` this writes the override without
+    registry or policy-locked checks — it is the historical module-level
+    helper kept importable from ``noah.core``.
+    """
+    cfg = load_config_fn()
+    cfg.setdefault("actions", {}).setdefault("overrides", {})[str(name)] = "safe" if approved else "deny"
+    save_config_fn(cfg)
+    return cfg
+
+
 def save_action_override(
     core: Any,
     name: str,
