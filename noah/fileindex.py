@@ -125,11 +125,6 @@ _lat_to_ru_native = None
 _lat_to_ru_loaded = False
 _expand_file_query_native = None
 _expand_file_query_loaded = False
-_prepare_index_rows_native = None
-_prepare_index_rows_loaded = False
-# ctypes packing costs more than splitext/lower for tiny batches, so only
-# scan-flush-sized batches take the native path.
-_PREPARE_NATIVE_MIN_ROWS = 16
 
 
 def _lower_e(text: str) -> str:
@@ -157,29 +152,22 @@ def _lower_e(text: str) -> str:
 def _prepare_index_rows(
     names: list[str], dirs: list[str],
 ) -> tuple[list[str], list[str], list[str]]:
-    """Batch (name_low, ext, dir_low) with optional native fast path.
+    """Batch (name_low, ext, dir_low) for index writes — the parity contract.
 
-    Parity contract: ``name_low == name.lower().replace("ё", "е")``,
+    ``name_low == name.lower().replace("ё", "е")``,
     ``ext == os.path.splitext(name)[1][:12]``, ``dir_low == dir.lower()``.
+    Batched at flush time so the scandir loop stays I/O-focused.
+
+    Deliberately pure Python: a ctypes batch transfer of this operation was
+    built and measured (2026-12, 50k rows) and lost to the builtins —
+    native 1.95 us/row vs Python 1.09 us/row, first scan 332 ms vs 320 ms
+    on 8448 files. The C-boundary tax (join+encode of the input blob and
+    decode+split of three result blobs, ~150k string allocations) exceeds
+    the compute saved by C++. Do not re-transfer without a new measurement
+    that accounts for that marshalling floor.
     """
-    global _prepare_index_rows_native, _prepare_index_rows_loaded
     if len(names) != len(dirs):
         raise ValueError("prepare_index_rows: names/dirs length mismatch")
-    if not _prepare_index_rows_loaded:
-        _prepare_index_rows_loaded = True
-        try:
-            from noah.native_core import prepare_index_rows as _fn
-            _prepare_index_rows_native = _fn
-        except Exception:
-            _prepare_index_rows_native = None
-    fn = _prepare_index_rows_native
-    if fn is not None and len(names) >= _PREPARE_NATIVE_MIN_ROWS:
-        try:
-            out = fn(names, dirs)
-            if out is not None:
-                return out
-        except Exception:
-            _prepare_index_rows_native = None
     return (
         [name.lower().replace("ё", "е") for name in names],
         [os.path.splitext(name)[1][:12] for name in names],
