@@ -41,6 +41,9 @@ class CoreKernelManager:
         self._health_last_attempt: dict[str, float] = {}
         self._health_backoff_s: dict[str, float] = {}
         self._health_failures: dict[str, int] = {}
+        self._health_last_ok_ts: dict[str, float] = {}
+        self._health_last_error: dict[str, str] = {}
+        self._health_last_result: dict[str, Any] | None = None
 
     def _ensure_adapter(self, name: str) -> Any:
         key = str(name or "").strip().lower()
@@ -218,6 +221,26 @@ class CoreKernelManager:
     def component_snapshots(self) -> dict[str, dict[str, Any]]:
         return {name: self.snapshot(name) for name in self.component_names()}
 
+    def health_report(self) -> dict[str, Any]:
+        """Compact non-secret health/backoff report for diagnostics."""
+        kernels = {}
+        names = set(self._health_last_attempt.keys()) | set(self._health_backoff_s.keys()) | set(self._health_failures.keys()) | {"supervisor", "selfdev", "usage"}
+        for name in sorted(names):
+            kernels[name] = {
+                "name": name,
+                "failures": int(self._health_failures.get(name, 0) or 0),
+                "backoff_s": float(self._health_backoff_s.get(name, 0.0) or 0.0),
+                "last_attempt_ts": float(self._health_last_attempt.get(name, 0.0) or 0.0),
+                "last_ok_ts": float(self._health_last_ok_ts.get(name, 0.0) or 0.0),
+                "last_error": str(self._health_last_error.get(name, "") or "")[:200],
+            }
+        last = self._health_last_result if isinstance(self._health_last_result, dict) else None
+        return {
+            "ok": True,
+            "kernels": kernels,
+            "last_tick_ts": float((last or {}).get("ts", 0.0) or 0.0),
+        }
+
     def health_tick(self, names: list[str] | tuple[str, ...] | None = None, *, now: float | None = None) -> dict[str, Any]:
         """Safe periodic health tick for process kernels.
 
@@ -248,11 +271,19 @@ class CoreKernelManager:
             if ok:
                 self._health_failures[key] = 0
                 self._health_backoff_s[key] = 0.0
+                self._health_last_ok_ts[key] = ts
+                self._health_last_error.pop(key, None)
             else:
                 fails = int(self._health_failures.get(key, 0) or 0) + 1
                 self._health_failures[key] = fails
                 self._health_backoff_s[key] = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
-        return {"ok": True, "ts": ts, "results": results}
+                err = ""
+                if isinstance(res, dict):
+                    err = str(res.get("error") or res.get("reason") or "")
+                self._health_last_error[key] = err[:200]
+        summary = {"ok": True, "ts": ts, "results": results}
+        self._health_last_result = summary
+        return summary
 
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()

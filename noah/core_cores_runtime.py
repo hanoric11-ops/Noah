@@ -75,11 +75,16 @@ def cores_status_payload(
                     pass
 
     components: dict[str, Any] = {}
+    health: dict[str, Any] = {}
     if mgr is not None:
         try:
             components = mgr.component_snapshots()
         except Exception:
             components = {}
+        try:
+            health = mgr.health_report()
+        except Exception:
+            health = {}
 
     report = cores_report_text(probe_health=probe, statuses=cores)
     return {
@@ -87,6 +92,7 @@ def cores_status_payload(
         "type": "cores.status",
         "cores": cores,
         "components": components,
+        "health": health,
         "report": report,
     }
 
