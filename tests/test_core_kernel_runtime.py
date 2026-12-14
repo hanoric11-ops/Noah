@@ -557,3 +557,48 @@ def test_manager_health_tick_backoff_and_recovery(monkeypatch):
     r4 = mgr.health_tick(["selfdev"], now=t + 21.0)
     assert r4["results"]["selfdev"]["ok"] is True
     assert h.starts == 2
+
+
+def test_cores_status_payload_includes_components_and_health():
+    from noah.core_kernel_runtime import CoreKernelManager, set_current_kernel_manager
+    from noah.core_cores_runtime import cores_status_payload
+
+    class _Comp:
+        def status(self):
+            return {"running": True, "ready": True, "secret": "NOPE"}
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.bootstrap_known_kernels()
+    mgr.register_component("bus", _Comp(), kind="component", process_isolated=False)
+    mgr.health_tick(["selfdev"], now=100.0)
+    set_current_kernel_manager(mgr)
+    try:
+        payload = cores_status_payload(probe_health=False)
+        assert "components" in payload
+        assert "bus" in payload["components"]
+        bus = payload["components"]["bus"]
+        assert bus["source"] == "live_handle"
+        assert "secret" not in bus
+        assert "health" in payload
+        assert "kernels" in payload["health"]
+        assert "selfdev" in payload["health"]["kernels"]
+    finally:
+        set_current_kernel_manager(None)
+
+
+def test_manager_health_report_contains_non_secret_fields():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.register("selfdev", kind="selfdev", process_isolated=True)
+    # no handle => ensure_running will be noop/not_startable (ok)
+    res = mgr.health_tick(["selfdev"], now=10.0)
+    assert res["ok"] is True
+    rep = mgr.health_report()
+    assert rep["ok"] is True
+    assert "selfdev" in rep["kernels"]
+    entry = rep["kernels"]["selfdev"]
+    for k in ("failures", "backoff_s", "last_attempt_ts", "last_ok_ts", "last_error"):
+        assert k in entry
+    assert "token" not in str(rep).lower()
+    assert "secret" not in str(rep).lower()
