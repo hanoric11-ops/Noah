@@ -9,11 +9,29 @@ def cores_status(probe: bool = False) -> str:
     """Вернуть человекочитаемый статус зарегистрированных ядер Noah."""
     try:
         from noah.cores import core_statuses, cores_report_text
-
         probe = bool(probe)
         items = core_statuses(probe_health=probe)
         names = ", ".join(str(item.get("name") or "?") for item in items)
-        return f"Ядер: {len(items)} ({names})\n\n{cores_report_text(probe_health=probe)}"
+        lines = [f"Ядер: {len(items)} ({names})", "", cores_report_text(probe_health=probe)]
+
+        # Add live component snapshots (non-secret, best-effort).
+        try:
+            from noah.core_kernel_runtime import get_current_kernel_manager
+            km = get_current_kernel_manager()
+            if km is not None:
+                comps = km.component_snapshots()
+                if comps:
+                    lines.append("")
+                    lines.append(f"Компоненты: {len(comps)} ({', '.join(comps.keys())})")
+                    for name, snap in comps.items():
+                        parts = [name]
+                        for k in ("running", "ready", "enabled", "source", "pid"):
+                            if k in snap and snap.get(k) is not None:
+                                parts.append(f"{k}={snap.get(k)}")
+                        lines.append("- " + ", ".join(parts))
+        except Exception:
+            pass
+        return "\n".join(lines)
     except Exception as e:
         return f"Не удалось получить статус ядер: {e}"
 

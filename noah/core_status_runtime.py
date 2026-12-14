@@ -16,13 +16,15 @@ def stats_payload(
     time = time_module
     try:
         from noah.core_cores_runtime import cores_status_payload
-
-        _cores = cores_status_payload(
+        _cp = cores_status_payload(
             probe_health=False,
             kernel_manager=getattr(self, "_kernel_manager", None),
-        ).get("cores", [])
+        )
+        _cores = _cp.get("cores", [])
+        _components = _cp.get("components", {})
     except Exception:
         _cores = []
+        _components = {}
     _st = self._memory.stats() if self._memory is not None else {}
     _rm = self._reminders.pending(limit=1000) if self._reminders else []
     _acts = len(self._tools_schema) if self._tools_schema else 0
@@ -77,6 +79,7 @@ def stats_payload(
         "brain": chat_model_label(self),
         "mood_state": _mood_snap,
         "cores": _cores,
+        "components": _components,
     }
 
 

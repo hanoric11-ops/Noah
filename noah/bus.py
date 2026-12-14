@@ -57,6 +57,16 @@ class BusClient:
     def connected(self) -> bool:
         return self._ws is not None
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for diagnostics."""
+        return {
+            "name": "bus",
+            "kind": "component",
+            "running": bool(getattr(self, "_running", False)),
+            "ready": bool(self.connected),
+            "enabled": True,
+        }
+
     # ---------- внутреннее ----------
     def _run(self) -> None:
         while self._running:

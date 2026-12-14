@@ -79,6 +79,21 @@ class ScreenWatcher:
     def stop(self) -> None:
         self._stop.set()
 
+    def status(self) -> dict:
+        """Non-secret runtime snapshot for diagnostics."""
+        thread = getattr(self, "_thread", None)
+        running = bool(thread is not None and thread.is_alive())
+        failed = bool(getattr(self, "_failed", False))
+        enabled = bool(getattr(self, "enabled", False))
+        return {
+            "name": "screenwatcher",
+            "kind": "component",
+            "running": running,
+            "ready": bool(enabled and not failed),
+            "enabled": enabled,
+            "last_error": "unavailable" if failed else None,
+        }
+
     # ------------------------------------------------------------ цикл взгляда
     def _loop(self) -> None:
         try:
