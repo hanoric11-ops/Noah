@@ -59,12 +59,20 @@ class BusClient:
 
     def status(self) -> dict:
         """Non-secret runtime snapshot for diagnostics."""
+        outbox = getattr(self, "_outbox", None)
+        qsize = 0
+        try:
+            qsize = int(outbox.qsize()) if outbox is not None else 0
+        except Exception:
+            qsize = 0
         return {
             "name": "bus",
             "kind": "component",
             "running": bool(getattr(self, "_running", False)),
             "ready": bool(self.connected),
             "enabled": True,
+            "queue_size": qsize,
+            "last_error": "",
         }
 
     # ---------- внутреннее ----------

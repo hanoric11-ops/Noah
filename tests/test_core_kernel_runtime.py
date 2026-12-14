@@ -602,3 +602,30 @@ def test_manager_health_report_contains_non_secret_fields():
         assert k in entry
     assert "token" not in str(rep).lower()
     assert "secret" not in str(rep).lower()
+
+
+def test_cores_control_bus_message_owner_only():
+    from noah.core_message_runtime import process_non_chat_message
+
+    class FakeCore:
+        _kernel_manager = None
+
+    class Scope:
+        tier = "guest"
+
+    res = process_non_chat_message(
+        FakeCore(),
+        {"type": "cores.control"},
+        "cores.control",
+        {"name": "selfdev", "op": "status"},
+        Scope(),
+        None,
+        False,
+        journal_log=lambda *a, **k: None,
+        path_class=__import__('pathlib').Path,
+        datetime_module=__import__('datetime').datetime,
+        clip_store_class=object,
+        screen_reader=lambda: None,
+    )
+    assert isinstance(res, dict)
+    assert res.get("status") == "denied"

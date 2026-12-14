@@ -53,6 +53,9 @@ class TaskManager:
         self._threads: dict[str, threading.Thread] = {}
         self._started_at = 0.0
         self._selfdev_beats = 0
+        self._last_ok_ts = 0.0
+        self._last_error = ""
+        self._guard_ticks = 0
 
     # ------------------------------------------------------------------- API
     def start(self, version: str = "") -> None:
@@ -173,8 +176,10 @@ class TaskManager:
                 km = get_current_kernel_manager()
                 if km is not None:
                     km.health_tick(("supervisor", "selfdev", "usage"))
-            except Exception:
-                pass
+            except Exception as e:
+                self._last_error = f"health_tick:{type(e).__name__}"[:200]
+            self._guard_ticks = int(getattr(self, "_guard_ticks", 0) or 0) + 1
+            self._last_ok_ts = time.time()
 
     # -------------------------------------------------------------- статусы
     def status(self) -> dict:
@@ -203,7 +208,9 @@ class TaskManager:
         else:
             selfdev_info = f"пульс ×{self._selfdev_beats} (Разум не инициализирован)"
             selfdev_running = self._selfdev_beats > 0
-        return {
+        started = float(getattr(self, "_started_at", 0.0) or 0.0)
+        uptime_s = max(0.0, time.time() - started) if started > 0 else 0.0
+        tasks = {
             "interface": {"running": True, "info": "панель активна"},
             "selfdev": {"running": selfdev_running, "info": selfdev_info},
             "supervisor": {"running": bool(self.supervisor and self.supervisor.running),
@@ -211,15 +218,31 @@ class TaskManager:
             "systemwatch": {"running": bool(self.syswatch and self.syswatch.running),
                             "info": "CPU/RAM/процессы + привычки"},
         }
+        alive = sum(1 for v in tasks.values() if v.get("running"))
+        return {
+            **tasks,
+            "name": "tasks",
+            "kind": "component",
+            "running": bool(started > 0 and not self._stop.is_set()),
+            "ready": alive > 0,
+            "uptime_s": round(uptime_s, 3),
+            "tasks_alive": alive,
+            "tasks_total": len(tasks),
+            "guard_ticks": int(getattr(self, "_guard_ticks", 0) or 0),
+            "last_ok_ts": float(getattr(self, "_last_ok_ts", 0.0) or 0.0),
+            "last_error": str(getattr(self, "_last_error", "") or "")[:200],
+        }
 
     def status_report(self) -> str:
         """Текст в чат: «какие задачи работают?»."""
         st = self.status()
-        alive = sum(1 for v in st.values() if v.get("running"))
+        task_keys = ("interface", "selfdev", "supervisor", "systemwatch")
+        alive = sum(1 for key in task_keys if isinstance(st.get(key), dict) and st[key].get("running"))
         lines = [f"Работаю по плану пользователя: {alive} из 4 задач живы."]
-        for key in ("interface", "selfdev", "supervisor", "systemwatch"):
-            mark = "●" if st[key].get("running") else "○"
-            lines.append(f"{mark} {TASK_TITLES[key]} — {st[key].get('info')}")
+        for key in task_keys:
+            item = st.get(key) if isinstance(st.get(key), dict) else {}
+            mark = "●" if item.get("running") else "○"
+            lines.append(f"{mark} {TASK_TITLES[key]} — {item.get('info')}")
         if self.mind is not None:
             lines.append("Разум Ной (v0.29.1): память «запомни …», самоанализ "
                          "«проверь себя», модули «запусти модуль …». Правки "
