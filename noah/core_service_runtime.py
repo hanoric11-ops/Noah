@@ -290,6 +290,13 @@ def serve_forever(
     try:
         bus.start()
         core._bus = bus
+        try:
+            km = getattr(core, "_kernel_manager", None)
+            if km is not None:
+                km.register_component("bus", bus, kind="component", process_isolated=False,
+                                      entrypoint="noah.bus:BusClient", protocol="ws-bus")
+        except Exception:
+            pass
     except RuntimeError as _no_ws:
         print(f"[NoahCore] {_CORE_BUS_HINT}")
         journal_log("ядро", "serve_no_websockets", detail=str(_no_ws), level="e")
@@ -353,6 +360,13 @@ def serve_forever(
                 except Exception:
                     pass
             core._tasks.start(version=core._config.get("_version", ""))
+            try:
+                km = getattr(core, "_kernel_manager", None)
+                if km is not None:
+                    km.register_component("tasks", core._tasks, kind="component", process_isolated=False,
+                                          entrypoint="noah.tasks:TaskManager", protocol="internal")
+            except Exception:
+                pass
             journal_log("ядро", "tasks_started",
                         detail="менеджер задач запущен (systemwatch, "
                                "supervisor, selfdev, gateway)")
@@ -368,6 +382,13 @@ def serve_forever(
             from noah.actions.vision import set_watcher
             set_watcher(core._screenwatcher)
             core._screenwatcher.start()
+            try:
+                km = getattr(core, "_kernel_manager", None)
+                if km is not None:
+                    km.register_component("screenwatcher", core._screenwatcher, kind="component", process_isolated=False,
+                                          entrypoint="noah.vision:ScreenWatcher", protocol="internal")
+            except Exception:
+                pass
             journal_log("ядро", "screensense_started",
                         detail=f"наблюдатель экрана запущен (каждые "
                                f"{core._screenwatcher.interval} с)")

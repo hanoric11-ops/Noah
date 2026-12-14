@@ -29,13 +29,14 @@ _KNOWN_KERNEL_NAMES = {
 
 
 class CoreKernelManager:
-    """Tracks live kernel adapters/handles and produces non-secret snapshots."""
+    """Tracks live kernel/component adapters/handles and produces non-secret snapshots."""
 
     def __init__(self, *, data_dir: str | Path | None = None) -> None:
         self.data_dir = str(Path(data_dir).expanduser().resolve()) if data_dir else None
         self._adapters: dict[str, Any] = {}
         self._meta: dict[str, dict[str, Any]] = {}
         self._started_at = time.time()
+        self._component_names: set[str] = set()
 
     def _ensure_adapter(self, name: str) -> Any:
         key = str(name or "").strip().lower()
@@ -170,6 +171,48 @@ class CoreKernelManager:
                           entrypoint="noah.core:main", protocol="ws-bus+internal")
         except Exception:
             pass
+
+    def register_component(
+        self,
+        name: str,
+        handle: Any = None,
+        *,
+        kind: str = "component",
+        process_isolated: bool = False,
+        entrypoint: str = "",
+        protocol: str = "",
+        meta_file: str = "",
+    ) -> None:
+        """Register a non-kernel runtime component using the same snapshot pattern."""
+        key = str(name or "").strip().lower()
+        if not key:
+            return
+        self._component_names.add(key)
+        # Use read-only adapter for components to prevent accidental lifecycle control.
+        try:
+            from noah.cores.adapters import ReadOnlyHandleAdapter
+            self.register_adapter(ReadOnlyHandleAdapter(
+                key, handle, kind=kind or "component",
+                process_isolated=process_isolated, entrypoint=entrypoint,
+                protocol=protocol, meta_file=meta_file,
+            ))
+        except Exception:
+            # Fallback to generic registration.
+            self.register(
+                key,
+                handle,
+                kind=kind or "component",
+                process_isolated=process_isolated,
+                entrypoint=entrypoint,
+                protocol=protocol,
+                meta_file=meta_file,
+            )
+
+    def component_names(self) -> list[str]:
+        return sorted(self._component_names)
+
+    def component_snapshots(self) -> dict[str, dict[str, Any]]:
+        return {name: self.snapshot(name) for name in self.component_names()}
 
     def set_handle(self, name: str, handle: Any) -> None:
         key = str(name or "").strip().lower()

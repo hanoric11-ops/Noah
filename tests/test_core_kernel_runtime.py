@@ -490,3 +490,26 @@ def test_manager_bootstrap_known_kernels_registers_all_registry_cores():
     assert snaps["selfdev"].get("meta_file") == "selfdev_evolution_runtime.json"
     assert snaps["usage"].get("meta_file") == "selfdev_usage_runtime.json"
 
+
+
+def test_manager_component_snapshots_use_same_pattern():
+    from noah.core_kernel_runtime import CoreKernelManager
+
+    class BusLike:
+        def status(self):
+            return {"running": True, "ready": True}
+
+    mgr = CoreKernelManager(data_dir="/tmp/noah-test")
+    mgr.bootstrap_known_kernels()
+    mgr.register_component("bus", BusLike(), kind="component", process_isolated=False,
+                           entrypoint="noah.bus:BusClient", protocol="ws-bus")
+    comps = mgr.component_snapshots()
+    assert "bus" in comps
+    snap = comps["bus"]
+    assert snap["name"] == "bus"
+    assert snap["source"] == "live_handle"
+    assert snap["running"] is True
+    # component should not be treated as a kernel control target name collision by default;
+    # kernels are still present
+    kernels = mgr.snapshots()
+    assert "main" in kernels

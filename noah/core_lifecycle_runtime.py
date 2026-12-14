@@ -93,6 +93,10 @@ def stop_core(
             km.clear_handle("gateway")
             km.clear_handle("index")
             km.clear_handle("voice")
+            km.clear_handle("bus")
+            km.clear_handle("tasks")
+            km.clear_handle("screenwatcher")
+            km.clear_handle("mind")
     except Exception:
         pass
     for store in (getattr(self, "_personal", None), getattr(self, "_reminders", None)):
