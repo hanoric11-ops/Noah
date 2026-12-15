@@ -573,7 +573,7 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
 
         # 3) _on_chat_anchor_clicked не портит имена файлов с %20 через двойной unquote
         opened_paths: list[str] = []
-        from noah.ui import panel_conversation_mixin as conversation_mod
+        from noah.ui import panel_chat_render_mixin as conversation_mod
         old_open = conversation_mod.QDesktopServices.openUrl
         old_qurl = conversation_mod.QUrl
         try:
