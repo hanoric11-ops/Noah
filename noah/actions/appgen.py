@@ -1051,6 +1051,52 @@ register(Action(
     func=appgen_status,
 ))
 
+def _appgen_generate_confirm_details(args: dict) -> list[str]:
+    """Human-readable scope preview shown before app generation is authorized."""
+    name = str((args or {}).get("name") or "").strip()
+    slug = _slug(name) if name else "(не задано)"
+    kind = str((args or {}).get("kind") or "web")
+    template = str((args or {}).get("template") or "default")
+    description = str((args or {}).get("description") or "")
+    rows = [
+        "План: создать новый проект приложения; существующие файлы не перезаписываются.",
+        f"Каталог проекта: {_path(slug)}" if name else "Каталог проекта: будет выбран после указания имени.",
+        f"Формат: {kind}; шаблон: {template}.",
+        f"Описание: {description[:200] or '(не задано)'}",
+        (
+            "Описание будет отправлено в настроенный маршрут appgen (локальная модель или, "
+            "если разрешено настройками, облачный провайдер); при недоступности модели "
+            "может использоваться встроенный шаблон."
+            if bool((args or {}).get("use_llm", True))
+            else "LLM отключена: будет использован встроенный шаблон."
+        ),
+    ]
+    return rows
+
+
+def _appgen_iterate_confirm_details(args: dict) -> list[str]:
+    args = args or {}
+    slug = _slug(str(args.get("slug") or ""))
+    file_name = str(args.get("file") or "")
+    mode = "полностью заменить содержимое" if str(args.get("content") or "") else "точечно заменить фрагмент"
+    return [
+        f"План: {mode} файла приложения.",
+        f"Область: проект «{slug}», файл «{file_name}».",
+        "Перед записью сохраняется ревизия; Python-файл проходит AST-проверку.",
+        f"Изменение: {str(args.get('content') or args.get('replace') or '')[:200]}",
+    ]
+
+
+def _appgen_open_confirm_details(args: dict) -> list[str]:
+    args = args or {}
+    slug = _slug(str(args.get("slug") or ""))
+    kind = str(args.get("kind") or "автоопределение")
+    return [
+        f"План: открыть/запустить приложение «{slug}» (тип: {kind}).",
+        "Для Python/full-stack будет запущен локальный процесс; web откроется в браузере.",
+    ]
+
+
 register(Action(
     name="appgen_generate",
     description="Создать приложение по описанию и шаблону (требует подтверждения).",
@@ -1067,12 +1113,7 @@ register(Action(
     },
     risk="confirm",
     func=appgen_generate,
-    details_fn=lambda a: [
-        f"Имя: {a.get('name')}",
-        f"Тип: {a.get('kind', 'web')}",
-        f"Шаблон: {a.get('template', 'default')}",
-        f"Описание: {str(a.get('description', ''))[:200]}",
-    ],
+    details_fn=_appgen_generate_confirm_details,
 ))
 
 register(Action(
@@ -1112,6 +1153,7 @@ register(Action(
     },
     risk="confirm",
     func=appgen_iterate,
+    details_fn=_appgen_iterate_confirm_details,
 ))
 
 register(Action(
@@ -1177,6 +1219,7 @@ register(Action(
     },
     risk="confirm",
     func=appgen_open,
+    details_fn=_appgen_open_confirm_details,
 ))
 
 

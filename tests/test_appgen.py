@@ -47,6 +47,27 @@ def test_appgen_risk_levels():
     assert A.REGISTRY["appgen_open"].risk_for({}) == "confirm"
 
 
+def test_appgen_confirmation_details_show_plan_and_scope():
+    generate = "\\n".join(A.REGISTRY["appgen_generate"].details({
+        "name": "Demo board", "description": "A small project tracker",
+        "kind": "web", "template": "dashboard", "use_llm": False,
+    }))
+    assert "создать новый проект" in generate
+    assert "Каталог проекта:" in generate and "demo-board" in generate
+    assert "встроенный шаблон" in generate
+
+    iterate = "\\n".join(A.REGISTRY["appgen_iterate"].details({
+        "slug": "demo-board", "file": "index.html", "content": "<main>updated</main>",
+    }))
+    assert "Область:" in iterate and "index.html" in iterate
+    assert "ревизия" in iterate
+
+    launch = "\\n".join(A.REGISTRY["appgen_open"].details({
+        "slug": "demo-board", "kind": "python",
+    }))
+    assert "локальный процесс" in launch
+
+
 def test_generate_and_list(tmp_path, monkeypatch):
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))

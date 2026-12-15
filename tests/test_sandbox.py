@@ -34,6 +34,16 @@ def test_sandbox_actions_registered():
     assert A.REGISTRY["sandbox_list"].risk_for({}) == "safe"
 
 
+def test_sandbox_python_confirmation_explains_scope_and_network():
+    details = "\\n".join(A.REGISTRY["sandbox_python"].details({
+        "code": "print(2 + 2)", "timeout": 999, "allow_network": True,
+    }))
+    assert "изолированной песочнице" in details
+    assert "300 с" in details
+    assert "сети: разрешён по whitelist" in details
+    assert "print(2 + 2)" in details
+
+
 def test_sandbox_python_runs_code(tmp_path):
     from noah.paths import set_data_dir_override
     set_data_dir_override(str(tmp_path))

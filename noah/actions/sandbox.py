@@ -1181,7 +1181,12 @@ register(Action(
     },
     risk="confirm",
     func=sandbox_python,
-    details_fn=lambda a: [f"Код: {str(a.get('code', ''))[:200]}"],
+    details_fn=lambda a: [
+        "План: выполнить Python-код в изолированной песочнице.",
+        f"Лимит времени: {max(1, min(300, int(a.get('timeout', TIMEOUT_S) or TIMEOUT_S)))} с.",
+        f"Доступ к сети: {'разрешён по whitelist' if a.get('allow_network', False) else 'запрещён'}.",
+        f"Код: {str(a.get('code', ''))[:200]}",
+    ],
 ))
 
 register(Action(
