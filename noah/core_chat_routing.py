@@ -38,6 +38,10 @@ _GENERIC_CODE_QUESTIONS = frozenset({
     "what is a script", "что такое код", "что такое python", "что такое питон",
     "что такое программирование", "что такое функция", "что такое скрипт",
 })
+_CODE_TASK_MARKERS = (
+    "код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор",
+    "review", "code", "script", "function", "bug", "error", "refactor",
+)
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
@@ -215,10 +219,7 @@ def detect_task_profile(text: str) -> str:
     if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
         return "planner"
     if not _is_generic_code_question(low) and (
-        any(k in low for k in (
-            "код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор",
-            "review", "code", "script", "function", "bug", "error", "refactor",
-        ))
+        any(k in low for k in _CODE_TASK_MARKERS)
         or (
             any(v in low for v in (
                 "созда", "напиш", "сдела", "разработ", "собер", "генерир",
@@ -275,12 +276,16 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
 
 
 def task_guidances_for_query(text: str, language: str = "ru") -> list[str]:
-    """Return all relevant guidance blocks for a compound Appgen + creative request."""
+    """Return relevant guidance blocks for compound app, creative, and code tasks."""
     low = str(text or "").lower().replace("ё", "е")
     primary = detect_task_profile(low)
     profiles = [primary] if primary in {"appgen", "studio", "code"} else []
     if primary == "appgen" and _is_creation_request(low, _CREATIVE_OUTPUT_TERMS):
         profiles.append("studio")
+    if primary in {"appgen", "studio"} and any(
+        marker in low for marker in _CODE_TASK_MARKERS
+    ):
+        profiles.append("code")
     return [task_profile_guidance(profile, language) for profile in profiles]
 
 

@@ -142,6 +142,29 @@ def test_compound_app_and_logo_request_gets_both_task_guidance_blocks():
     assert "code_agent" not in selected
 
 
+def test_compound_app_or_studio_requests_add_code_guidance_when_needed():
+    cases = (
+        (
+            "Build a website with a Python script for data import",
+            {"appgen_generate", "code_agent"},
+            {"For app creation", "For programming"},
+        ),
+        (
+            "Design a logo and write a Python image generator",
+            {"studio_generate_image", "code_agent"},
+            {"For creative work", "For programming"},
+        ),
+    )
+    for query, expected_tools, expected_guidance in cases:
+        guidance = task_guidances_for_query(query, "en")
+        assert all(any(text in block for block in guidance) for text in expected_guidance)
+        selected = _selected(
+            query,
+            ("appgen_generate", "studio_generate_image", "code_agent"),
+        )
+        assert expected_tools.issubset(selected)
+
+
 def test_task_profiles_route_app_studio_and_code_requests():
     assert detect_task_profile("Сделай сайт-портфолио") == "appgen"
     assert detect_task_profile("Build me a mobile app for tracking habits") == "appgen"

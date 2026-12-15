@@ -120,6 +120,22 @@ def test_compound_app_and_studio_request_reaches_prompt_with_both_guidances() ->
     assert "code_agent" not in selected_names
 
 
+def test_compound_app_and_code_request_reaches_prompt_with_both_guidances() -> None:
+    query = "Build a website with a Python script for data import"
+    prompt = _build_prompt(_Core("en"), query)
+    system_text = _system_text(prompt)
+
+    assert "For app creation" in system_text
+    assert "For programming" in system_text
+    selected = select_tools_for_query(get_tools_schema(), query)
+    selected_names = {
+        (tool.get("function") or {}).get("name")
+        for tool in selected or []
+    }
+    assert {"appgen_generate", "code_agent"}.issubset(selected_names)
+    assert "studio_generate_image" not in selected_names
+
+
 def test_informational_product_question_gets_no_task_specific_guidance() -> None:
     prompt = _build_prompt(_Core("en"), "What is Studio?")
 
@@ -253,6 +269,10 @@ class _RecordingRouter:
             {"appgen_generate", "studio_generate_image"}, {"code_agent"}, "owner", True,
         ),
         (
+            "Build a website with a Python script for data import", "en", "appgen", "For app creation",
+            {"appgen_generate", "code_agent"}, {"studio_generate_image"}, "owner", True,
+        ),
+        (
             "Проверь этот Python-код", "ru", "code", "Для программирования",
             {"code_agent", "sandbox_python"}, {"appgen_generate", "studio_generate_image"}, "owner", True,
         ),
@@ -362,6 +382,8 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
         assert expected_guidance in system
         if "logo" in query.lower():
             assert "For creative work" in system
+        if "python" in query.lower() and expected_profile == "appgen":
+            assert "For programming" in system
     else:
         assert all(
             instruction not in system
