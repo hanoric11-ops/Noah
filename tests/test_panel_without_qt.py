@@ -263,6 +263,16 @@ def test_panel_module_imports_with_stub_qt():
         ):
             assert mro_names.count(name) == 1, f"MRO должен содержать {name} ровно один раз"
         assert max(mro_names.index(name) for name in mro_names if name.endswith("HandlersMixin")) < mro_names.index("_PanelBusDispatchMixin")
+        panel_mixins = [cls for cls in mro if cls.__name__.startswith("_Panel")]
+        empty_mixins = [cls.__name__ for cls in panel_mixins if not any(callable(value) for name, value in cls.__dict__.items() if not name.startswith("__"))]
+        assert empty_mixins == ["_PanelBusMessageHandlersMixin"], f"Лишние пустые mixins в MRO: {empty_mixins}"
+        owners: dict[str, list[str]] = {}
+        for cls in panel_mixins:
+            for name, value in cls.__dict__.items():
+                if callable(value) and not name.startswith("__"):
+                    owners.setdefault(name, []).append(cls.__name__)
+        collisions = {name: classes for name, classes in owners.items() if len(classes) > 1}
+        assert not collisions, f"Повторяющиеся методы Panel mixins: {collisions}"
 
 
 def test_bus_dispatch_has_one_handler_for_each_message_type():
