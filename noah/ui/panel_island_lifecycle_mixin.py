@@ -1,6 +1,10 @@
 """ Panelislandlifecyclemixin feature mixin."""
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger("noah.ui.panel")
+
 from noah import APP_NAME
 from .avatar import Avatar
 from noah.ui.panel_components import NotificationBubble

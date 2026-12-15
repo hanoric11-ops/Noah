@@ -1,6 +1,10 @@
 """ Panelchatrendermixin feature mixin."""
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger("noah.ui.panel")
+
 from noah.ui.theme import ACCENT, ACCENT_2, ACCENT_TEXT, TEXT2
 from noah import APP_NAME, BASE_DIR
 from pathlib import Path

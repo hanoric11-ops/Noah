@@ -39,6 +39,7 @@ def _read_panel_bundle() -> str:
         "panel_notifications_mixin.py", "panel_conversation_mixin.py", "panel_bus_runtime_mixin.py",
         "panel_memory_mixin.py", "panel_studio_mixin.py", "panel_tools_pages_mixin.py",
         "panel_bus_dispatch_mixin.py", "panel_provider_settings_mixin.py", "panel_security_hosts_mixin.py",
+        "panel_bus_message_handlers_mixin.py",
         "panel_home_dashboard_mixin.py", "panel_home_widgets_mixin.py",
         "panel_shell_controls_mixin.py", "panel_voice_controls_mixin.py", "panel_profile_controls_mixin.py",
         "panel_avatar_setup_mixin.py", "panel_avatar_persona_mixin.py", "panel_island_lifecycle_mixin.py",

@@ -1,6 +1,10 @@
 """ Panelavatarpersonamixin feature mixin."""
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger("noah.ui.panel")
+
 from noah import APP_NAME
 from pathlib import Path
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QLabel, QFormLayout, QDialog, QFileDialog

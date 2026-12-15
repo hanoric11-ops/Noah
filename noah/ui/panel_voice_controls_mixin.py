@@ -1,6 +1,10 @@
 """ Panelvoicecontrolsmixin feature mixin."""
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger("noah.ui.panel")
+
 from noah.ui.theme import TEXT1, TEXT2
 from noah import APP_NAME, BASE_DIR, RESOURCE_DIR
 from noah.ui.panel_helpers import _qicon
