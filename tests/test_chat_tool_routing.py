@@ -21,7 +21,9 @@ def test_natural_app_requests_select_appgen_profile_and_tools():
     query = "Собери мне сайт-визитку для мастерской"
     names = ("appgen_generate", "appgen_iterate", "studio_generate_image", "code_agent")
     assert detect_task_profile(query) == "appgen"
-    assert "appgen_generate" in _selected(query, names)
+    selected = _selected(query, names)
+    assert "appgen_generate" in selected
+    assert "code_agent" not in selected
 
 
 def test_natural_creative_requests_select_studio_profile_and_tools():
@@ -74,6 +76,14 @@ def test_task_profiles_route_app_studio_and_code_requests():
     assert detect_task_profile("Build me a mobile app for tracking habits") == "appgen"
     assert detect_task_profile("Create an application to track expenses") == "appgen"
     assert detect_task_profile("Design a website for my bakery") == "appgen"
+    english_app = "Build me a mobile app for tracking habits"
+    assert detect_task_profile(english_app) == "appgen"
+    assert "appgen_generate" in _selected(
+        english_app, ("appgen_generate", "code_agent", "studio_generate_image")
+    )
+    assert "code_agent" not in _selected(
+        english_app, ("appgen_generate", "code_agent", "studio_generate_image")
+    )
     assert detect_task_profile("Generate an image of a cat") == "studio"
     assert detect_task_profile("Draw a logo for my bakery") == "studio"
     assert detect_task_profile("Design a logo for my bakery") == "studio"
