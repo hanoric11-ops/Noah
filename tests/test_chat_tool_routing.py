@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from noah.core_chat_routing import (
+    BASE_TOOLS,
     detect_task_profile,
     select_tools_for_query,
     task_profile_guidance,
@@ -8,7 +9,7 @@ from noah.core_chat_routing import (
 
 
 def _tools(*names: str) -> list[dict]:
-    all_names = list(names) + [f"unrelated_{i}" for i in range(30)]
+    all_names = list(names) + sorted(BASE_TOOLS) + [f"unrelated_{i}" for i in range(30)]
     return [{"function": {"name": name}} for name in all_names]
 
 
@@ -67,6 +68,24 @@ def test_studio_design_request_does_not_enable_appgen_tools():
 def test_questions_about_apps_do_not_become_creation_tasks():
     assert detect_task_profile("Объясни, как устроены сайты-визитки") == "chat"
     assert detect_task_profile("Что такое логотип и зачем он нужен?") == "chat"
+    appgen_question = "What is Appgen?"
+    assert detect_task_profile(appgen_question) == "chat"
+    assert "appgen_generate" not in _selected(
+        appgen_question, ("appgen_generate", "appgen_status", "code_agent")
+    )
+
+
+def test_appgen_operations_still_route_to_appgen_tools():
+    rollback = "Roll back the Appgen project"
+    assert detect_task_profile(rollback) == "appgen"
+    assert "appgen_rollback" in _selected(
+        rollback, ("appgen_rollback", "appgen_style", "code_agent")
+    )
+    styling = "Поменяй стиль Appgen проекта"
+    assert detect_task_profile(styling) == "appgen"
+    assert "appgen_style" in _selected(
+        styling, ("appgen_rollback", "appgen_style", "code_agent")
+    )
 
 
 def test_task_guidance_preserves_chat_first_and_confirmation_contracts():

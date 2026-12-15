@@ -20,6 +20,12 @@ _APP_BUILD_TERMS = (
     "web app", "webapp", "website", "landing page", "fullstack", "appgen",
     "application", "mobile app", "desktop app", " app",
 )
+_APPGEN_ACTION_TERMS = (
+    "измен", "прав", "откат", "rollback", "roll back", "restore", "восстанов",
+    "запусти", "запуск", "launch", "run", "open", "открой", "стил",
+    "style", "обнов", "update", "исправ", "fix", "inspect", "проверь",
+    "status", "статус", "deploy", "опубликуй",
+)
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
@@ -123,7 +129,7 @@ def select_tools_for_query(
         task_profile not in {"studio", "code"}
         and any(k in low for k in (
             "приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс",
-            "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж",
+            "ui_ux", "ui/ux", "верст", "макет", "платеж",
             "оплат", "фикс", "исправ", "логи", "журнал", "штамп",
             "slop", "unslop", "красив",
         ))
@@ -143,7 +149,7 @@ def select_tools_for_query(
         keep.update({"mind", "knowledge_graph", "folder_rag", "daily_digest"})
     if any(k in low for k in ("не беспоко", "тихие час", "пауза", "отдохн", "перерыв", "передыш", "companion", "забот", "жизн")):
         keep.update({"companion_life_status", "companion_mood", "park_resume"})
-    if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "восстанов", "restore")):
+    if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "roll back", "восстанов", "restore")):
         keep.update({"noah_backup", "os_backup", "game_saves", "appgen_rollback"})
 
     selected = [t for t in filtered if (t.get("function") or {}).get("name") in keep]
@@ -156,9 +162,12 @@ def detect_task_profile(text: str) -> str:
     if len(raw_t) > 1800:
         raw_t = raw_t[:1400] + "\n" + raw_t[-400:]
     low = raw_t.lower().replace("ё", "е")
-    if _is_creation_request(low, _APP_BUILD_TERMS) or any(
-        k in low for k in ("приложен", "fullstack", "веб-сайт", "appgen", "лендинг")
-    ):
+    app_domain_mentioned = any(term in low for term in _APP_BUILD_TERMS)
+    app_creation = _is_creation_request(low, _APP_BUILD_TERMS)
+    app_operation = app_domain_mentioned and any(
+        term in low for term in _APPGEN_ACTION_TERMS
+    )
+    if app_creation or app_operation:
         return "appgen"
     if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or any(
         k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")
