@@ -148,25 +148,30 @@ class _RecordingRouter:
 
 
 @pytest.mark.parametrize(
-    ("query", "language", "expected_profile", "expected_guidance", "required_tools", "forbidden_tools"),
+    ("query", "language", "expected_profile", "expected_guidance", "required_tools", "forbidden_tools", "scope_tier", "is_default_owner"),
     [
         (
             "Create a mobile app for budgeting", "en", "appgen", "For app creation",
-            {"appgen_generate"}, {"studio_generate_image", "code_agent"},
+            {"appgen_generate"}, {"studio_generate_image", "code_agent"}, "owner", True,
         ),
         (
             "Generate an image of a cat", "en", "studio", "For creative work",
-            {"studio_generate_image"}, {"appgen_generate", "code_agent"},
+            {"studio_generate_image"}, {"appgen_generate", "code_agent"}, "owner", True,
         ),
         (
             "Проверь этот Python-код", "ru", "code", "Для программирования",
-            {"code_agent", "sandbox_python"}, {"appgen_generate", "studio_generate_image"},
+            {"code_agent", "sandbox_python"}, {"appgen_generate", "studio_generate_image"}, "owner", True,
         ),
         (
             "What is Studio?", "en", "chat", None,
-            set(), {"appgen_generate", "studio_generate_image", "code_agent"},
+            set(), {"appgen_generate", "studio_generate_image", "code_agent"}, "owner", True,
+        ),
+        (
+            "Generate an image of a cat", "en", "studio", "For creative work",
+            set(), {"appgen_generate", "studio_generate_image", "studio_video"}, "unverified", False,
         ),
     ],
+
 )
 def test_runtime_passes_prompt_profile_and_real_selected_tools(
     monkeypatch: pytest.MonkeyPatch,
@@ -176,6 +181,8 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     expected_guidance: str | None,
     required_tools: set[str],
     forbidden_tools: set[str],
+    scope_tier: str,
+    is_default_owner: bool,
 ) -> None:
     from noah import core_chat_runtime
 
@@ -190,7 +197,19 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     core._chat_cancel_event = None
     core._journal_file = ""
 
-    prompt = _build_prompt(core, query)
+    scope = (
+        SimpleNamespace(tier=scope_tier, can_read_long_term=False, profile="guest")
+        if scope_tier == "unverified"
+        else None
+    )
+    scoped_mgr = _ScopedMemory() if scope is not None else None
+    prompt = _build_prompt(
+        core,
+        query,
+        scope=scope,
+        scoped_mgr=scoped_mgr,
+        is_default_owner=is_default_owner,
+    )
     monkeypatch.setattr(
         core_chat_runtime,
         "prepare_chat_turn",
@@ -219,8 +238,8 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     result = run_chat_turn(
         core,
         prompt.messages,
-        scope_profile="default",
-        scope_tier="owner",
+        scope_profile="default" if is_default_owner else "guest",
+        scope_tier=scope_tier,
         quick_reply=lambda *_args, **_kwargs: None,
         needs_russian_retry=lambda *_args, **_kwargs: False,
         user_asked_cjk=lambda *_args, **_kwargs: False,
@@ -251,3 +270,6 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     }
     assert required_tools.issubset(names)
     assert forbidden_tools.isdisjoint(names)
+    if scope_tier == "unverified":
+        assert "unverified" in system
+        assert names.issubset({"web_search", "get_weather", "list_skills"})
