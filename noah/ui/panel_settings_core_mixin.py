@@ -600,10 +600,46 @@ class _PanelSettingsCoreMixin:
         iv.addWidget(gb_usage)
         return gb_selfdev, gb_usage
 
+    def _build_settings_exo_cluster(self, iv) -> None:
+        """Настройки явно включаемого узла Exo; сетевой опрос только по кнопке."""
+        exo_cfg = ((self.cfg.get("brains") or {}).get("exo") or {})
+        group = QGroupBox("Локальный кластер Exo (экспериментально)")
+        self._reg_i18n(group, "settings.gb.exo", "title")
+        form = QFormLayout(group)
+        self.cb_exo_enabled = QCheckBox("Разрешить отправку запросов на настроенные узлы")
+        self.cb_exo_enabled.setChecked(bool(exo_cfg.get("enabled", False)))
+        form.addRow(self.cb_exo_enabled)
+
+        self.ed_exo_nodes = QLineEdit(", ".join(str(x) for x in (exo_cfg.get("nodes") or [])))
+        self.ed_exo_nodes.setPlaceholderText("HTTPS-адреса узлов через запятую (пример: защищённый адрес Exo)")
+        form.addRow("HTTPS-узлы:", self.ed_exo_nodes)
+
+        self.ed_exo_api_key = QLineEdit(str(exo_cfg.get("api_key") or ""))
+        self.ed_exo_api_key.setEchoMode(QLineEdit.Password)
+        self.ed_exo_api_key.setPlaceholderText("Bearer-токен удалённого узла; не передавать по HTTP")
+        form.addRow("Токен узла:", self.ed_exo_api_key)
+
+        self.btn_exo_status = QPushButton("Проверить подключение")
+        self.btn_exo_status.clicked.connect(
+            lambda: self.bus.send({"type": "quick.run", "name": "exo_status"})
+        )
+        form.addRow(self.btn_exo_status)
+        hint = QLabel(
+            "По умолчанию выключено. Проверка узлов выполняется только по кнопке. "
+            "Удалённые узлы требуют HTTPS и Bearer-токен; запрос отправляется только "
+            "после подтверждения. Не добавляйте узел, которому не доверяете."
+        )
+        hint.setObjectName("pageSub")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        iv.addWidget(group)
+        self._settings_extra.append(group)
+
     def _build_settings_core_sections(self, w, iv):
         _spec_boxes: list = []
         self._build_settings_identity_profiles(iv)
         self._build_settings_local_brain(iv)
+        self._build_settings_exo_cluster(iv)
         self._build_settings_cloud_brain(iv)
         self._build_settings_specialists(iv, _spec_boxes)
         self._build_settings_routing(iv)
