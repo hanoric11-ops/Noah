@@ -13,6 +13,7 @@ BASE_TOOLS = frozenset({
 _CREATE_VERBS = (
     "созда", "сдела", "собер", "разработ", "постро", "напиш", "сгенер",
     "наброс", "create", "make", "build", "develop", "generate", "write",
+    "draw", "compose",
 )
 _APP_BUILD_TERMS = (
     "приложен", "веб-прилож", "веб приложен", "сайт", "лендинг", "веб-сервис",
@@ -22,6 +23,8 @@ _APP_BUILD_TERMS = (
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
+    "image", "picture", "illustration", "logo", "cover", "video", "music",
+    "song", "track", "story", "comic",
 )
 
 
@@ -148,7 +151,7 @@ def detect_task_profile(text: str) -> str:
         return "rag"
     if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
         return "planner"
-    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")) or (
+    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review", "code", "script", "function", "bug", "error", "refactor")) or (
         any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
         and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
     ):
