@@ -37,7 +37,8 @@ def _read_panel_bundle() -> str:
         "panel_helpers.py", "panel_components.py", "panel_controls_mixin.py",
         "panel_navigation_home_mixin.py", "panel_content_mixin.py", "panel_settings_mixin.py",
         "panel_notifications_mixin.py", "panel_conversation_mixin.py", "panel_bus_runtime_mixin.py",
-        "panel_avatar_lifecycle_mixin.py", "panel_window_mixin.py", "panel_accounts_mixin.py",
+        "panel_memory_mixin.py", "panel_studio_mixin.py", "panel_tools_pages_mixin.py",
+        "panel_avatar_lifecycle_mixin.py", "panel_lifecycle_mixin.py", "panel_window_mixin.py", "panel_accounts_mixin.py",
         "panel_files_mixin.py", "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py",
     )]
     return "\n".join(p.read_text(encoding="utf-8") for p in files)
