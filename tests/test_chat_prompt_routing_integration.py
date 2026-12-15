@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from noah.actions import get_tools_schema
 from noah.core_chat_prompt import build_chat_prompt
+from noah.core_chat_routing import select_tools_for_query
 
 
 class _Memory:
@@ -55,18 +57,19 @@ def _system_text(prompt: object) -> str:
 
 
 @pytest.mark.parametrize(
-    ("query", "language", "expected"),
+    ("query", "language", "expected", "expected_tools"),
     [
-        ("Собери сайт-портфолио", "ru", "Перед созданием"),
-        ("Create a mobile app for budgeting", "en", "For app creation"),
-        ("Generate an image of a cat", "en", "For creative work"),
-        ("Проверь этот Python-код", "ru", "Для программирования"),
+        ("Собери сайт-портфолио", "ru", "Перед созданием", {"appgen_generate"}),
+        ("Create a mobile app for budgeting", "en", "For app creation", {"appgen_generate"}),
+        ("Generate an image of a cat", "en", "For creative work", {"studio_generate_image"}),
+        ("Проверь этот Python-код", "ru", "Для программирования", {"code_agent", "sandbox_python"}),
     ],
 )
 def test_task_guidance_reaches_real_chat_system_prompt(
     query: str,
     language: str,
     expected: str,
+    expected_tools: set[str],
 ) -> None:
     prompt = build_chat_prompt(
         _Core(language),
@@ -82,6 +85,13 @@ def test_task_guidance_reaches_real_chat_system_prompt(
     system_text = _system_text(prompt)
     assert expected in system_text
     assert prompt.messages[0]["role"] == "system"
+
+    selected = select_tools_for_query(get_tools_schema(), query)
+    selected_names = {
+        (tool.get("function") or {}).get("name")
+        for tool in selected or []
+    }
+    assert expected_tools.issubset(selected_names)
 
 
 def test_informational_product_question_gets_no_task_specific_guidance() -> None:
