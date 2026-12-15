@@ -170,6 +170,10 @@ class _RecordingRouter:
             "Generate an image of a cat", "en", "studio", "For creative work",
             set(), {"appgen_generate", "studio_generate_image", "studio_video"}, "unverified", False,
         ),
+        (
+            "Create a mobile app for budgeting", "en", "appgen", "For app creation",
+            set(), {"appgen_generate", "studio_generate_image", "code_agent"}, "verified", False,
+        ),
     ],
 
 )
@@ -198,8 +202,12 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     core._journal_file = ""
 
     scope = (
-        SimpleNamespace(tier=scope_tier, can_read_long_term=False, profile="guest")
-        if scope_tier == "unverified"
+        SimpleNamespace(
+            tier=scope_tier,
+            can_read_long_term=scope_tier == "verified",
+            profile="guest",
+        )
+        if scope_tier != "owner"
         else None
     )
     scoped_mgr = _ScopedMemory() if scope is not None else None
@@ -273,3 +281,5 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     if scope_tier == "unverified":
         assert "unverified" in system
         assert names.issubset({"web_search", "get_weather", "list_skills"})
+    elif scope_tier == "verified":
+        assert names.issubset({"web_search", "get_weather", "list_skills", "job_search"})
